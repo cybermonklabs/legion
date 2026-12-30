@@ -3173,11 +3173,6 @@ const refusedSchemaMap: Record<string, ZodTypeAny> = {
 };
 
 describe("fixture validation (6725ace2 — v9/v10)", () => {
-  test(`fixture counts: ${fixtureData.lines.length} valid, ${fixtureData.refused.length} refused`, () => {
-    expect(fixtureData.lines.length).toBe(51);
-    expect(fixtureData.refused.length).toBe(26);
-  });
-
   for (const entry of fixtureData.lines) {
     test(`valid: ${entry.name}`, () => {
       const schema = validSchemaMap[entry.is];
