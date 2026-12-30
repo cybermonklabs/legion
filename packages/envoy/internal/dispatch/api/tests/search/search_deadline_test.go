@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,7 +127,10 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 	var ahead atomic.Int64
 	start := time.Now()
 	still := clocktest.WithNow(clock.Real(), func() time.Time { return start.Add(time.Duration(ahead.Load())) })
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: still})
+	const treeRead = "the display trees"
+	bounds := &readBounds{pageEndsPastTheDeadline: &pageEndsPastTheDeadline{}, reads: map[string]string{treeRead: texttrees.ReadStatement}}
+	bounds.forget()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: still, Tracer: bounds})
 	issue := apitest.CreateInteractionIssue(t, handler, "TREES", "Lighthouse keeper roster", "The keeper logs the tide.")
 	ask := apitest.CreateSearchAsk(t, handler, issue.Key, "Does the lighthouse lamp need a new wick?")
 	apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": "It needs a **new** wick."})
@@ -141,13 +145,7 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 	testserver.EndSearchStatementsAt(t, served, bound)
 	*api.ServerSearchFallbackBudgetForTest(served) = fallback
 	api.ServerDetachedForTest(served).Wait()
-	for _, conn := range database.Pool.AcquireAllIdle(t.Context()) {
-		_, err := texttrees.ReadKeysOn(t.Context(), conn, []texttrees.Key{{Mode: pmdoc.DisplayLatest}})
-		conn.Release()
-		if err != nil {
-			t.Fatalf("prepare the read of the display trees: %v", err)
-		}
-	}
+	prepareTheTreeReadOnEveryIdleConnection(t, database)
 
 	var held atomic.Pointer[tableHold]
 	release := func() {
@@ -161,6 +159,7 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 		if err == nil {
 			held.Store(hold)
 			ahead.Store(int64(passed))
+			bounds.forget()
 		}
 		return err
 	}
@@ -205,6 +204,26 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 		return hit.Kind == "ask" && hit.ID == ask && hit.Ask.Answer.TextTree.Type == "doc"
 	}) {
 		t.Errorf("the search answered %s, want the ask %s with the tree of its answer", answer.Body.String(), ask)
+	}
+	bounds.mu.Lock()
+	defer bounds.mu.Unlock()
+	if bound, sent := bounds.sent[treeRead]; !sent || bound <= 0 || bound > left {
+		t.Errorf("the read of the held display trees was sent = %t under a limit of %s, want it sent under more than 0 and at most the %s left", sent, bound, left)
+	}
+}
+
+func prepareTheTreeReadOnEveryIdleConnection(t *testing.T, database *store.Store) {
+	t.Helper()
+	idle := database.Pool.AcquireAllIdle(t.Context())
+	defer func() {
+		for _, conn := range idle {
+			conn.Release()
+		}
+	}()
+	for _, conn := range idle {
+		if _, err := texttrees.ReadKeysOn(t.Context(), conn, []texttrees.Key{{Mode: pmdoc.DisplayLatest}}); err != nil {
+			t.Fatalf("prepare the read of the display trees: %v", err)
+		}
 	}
 }
 
@@ -277,6 +296,48 @@ func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 			response.Results, response.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
 	}
 }
+
+type batchTimeoutKey struct{}
+
+// readBounds records, for each statement that holds one of the fragments in reads, the
+// statement_timeout that its batch sets before it.
+type readBounds struct {
+	*pageEndsPastTheDeadline
+	reads map[string]string
+	mu    sync.Mutex
+	sent  map[string]time.Duration
+}
+
+func (p *readBounds) forget() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent = map[string]time.Duration{}
+}
+
+func (p *readBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return context.WithValue(ctx, batchTimeoutKey{}, new(time.Duration))
+}
+
+func (p *readBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	timeout, _ := ctx.Value(batchTimeoutKey{}).(*time.Duration)
+	if timeout == nil {
+		return
+	}
+	if strings.Contains(data.SQL, "set_config('statement_timeout'") && len(data.Args) > 0 {
+		if ms, err := strconv.Atoi(fmt.Sprint(data.Args[0])); err == nil {
+			*timeout = time.Duration(ms) * time.Millisecond
+		}
+	}
+	for name, fragment := range p.reads {
+		if strings.Contains(data.SQL, fragment) {
+			p.mu.Lock()
+			p.sent[name] = *timeout
+			p.mu.Unlock()
+		}
+	}
+}
+
+func (p *readBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func answerHoldsHit(response displaymodel.SearchResponse, kind, id string) bool {
 	return slices.ContainsFunc(response.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == kind && hit.ID == id })

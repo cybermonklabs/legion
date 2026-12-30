@@ -919,11 +919,14 @@ func (p SearchParameters) readScan(scan []string) []string {
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
 
-func (p SearchParameters) countScan() []string {
-	if !p.namesProjects() {
-		return nil
+func (p SearchParameters) countScan() (set []string, reset string) {
+	switch {
+	case p.countsAuthorFirst():
+		return searchAuthorCountScan, searchAuthorCountReset
+	case p.namesProjects():
+		return []string{searchCountWorkMem}, searchCountWorkMemReset
 	}
-	return []string{searchCountWorkMem}
+	return nil, ""
 }
 
 const searchCountWorkMemSize = "16MB"
@@ -1377,7 +1380,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{}, err
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
-		if read.Missing != 0 {
+		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
 		if parameters.Engine == nil {
@@ -1481,7 +1484,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	if busy && response.Total == 0 {
 		return displaymodel.SearchResponse{}, searchBusyError()
 	}
-	if parameters.missingIndexes != 0 && response.Degraded == "" {
+	if parameters.missingIndexes.LeavesOut() && response.Degraded == "" {
 		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
 	return response, nil
