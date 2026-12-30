@@ -579,3 +579,64 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 			c.LaunchFailureTimes, c.Readmissions, *readmitted)
 	}
 }
+
+func TestAChildArchitectRetryWaitsForItsFailedStartRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		retries bool
+	}{
+		{name: "the original row finishes"},
+		{name: "the original row backs off", retries: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION",
+				Repo: "acme/widgets", Phase: phase.Admitted, Status: "in_progress", Rank: "U", Generation: 1}
+			child := root
+			child.Key, child.Parent, child.Rank = "LEGION-2", new(root.Key), "V"
+			rig := newTodoMoveRig(t, root, child).onTheStore()
+			start := record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: child.Generation}
+			original := leasedOutboxRow(t, rig.pool, rig.records, mustOutboxRow(t, child.Key, start, time.Now().Add(-time.Minute)))
+			failed := supervise.Claim{Token: mustClaimToken(t, child.Key, claim.RoleArchitect), Project: "legion", Tree: root.Key,
+				Issue: child.Key, Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 2, LastStartRow: original.ID,
+				Failure: "the launcher refused the process", FailureCause: supervise.CauseLaunchRefused, FailedAt: time.Now()}
+			machine, _, err := createPinnedForTest(t, rig.sup, rig.ctx, failed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			applyFact(t, rig.pool, terminalSource, terminalEventID(failed, failed.State),
+				intake.ClaimFailedOf(failed, rig.sup.deps.Limits), rig.engine)
+			drain := func() {
+				t.Helper()
+				if drained, _ := rig.runner.drain(rig.ctx, child.Key, record.LaneKinds(record.LaneLifecycle)); !drained {
+					t.Fatal("the child's lifecycle lane did not drain")
+				}
+			}
+			drain()
+			if got := machine.Claim().Generation; got != failed.Generation {
+				t.Fatalf("the retry started generation %d while the original row was leased, want failed generation %d", got, failed.Generation)
+			}
+			if tc.retries {
+				err = rig.runner.retry(rig.ctx, original, errors.New("the launcher refused the process"))
+			} else {
+				err = rig.runner.finish(rig.ctx, original)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			afterBackoff := time.Now().Add(2 * time.Minute)
+			rig.runner.now = func() time.Time { return afterBackoff }
+			drain()
+			if got := machine.Claim(); got.Generation != failed.Generation+1 || got.Locator == nil || got.State != supervise.StateLaunching {
+				t.Fatalf("the claim after settlement = %+v, want a process in generation %d", got, failed.Generation+1)
+			}
+			if got := len(rig.rt.CallsOf("Spawn")); got != 1 {
+				t.Fatalf("the original start and its successor spawned %d processes, want one", got)
+			}
+			if left := startRowsOf(t, rig.pool, child.Key); len(left) != 0 {
+				t.Fatalf("start rows after the replacement = %v, want none", left)
+			}
+		})
+	}
+}

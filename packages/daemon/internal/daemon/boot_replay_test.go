@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -110,6 +112,44 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 	last := next[len(next)-1]
 	if want := (intake.ClaimReady{Issue: last.Issue, Role: last.Role, Launch: last.Generation}); facts[len(facts)-1] != want {
 		t.Fatalf("the replay applied %#v, want %#v", facts[len(facts)-1], want)
+	}
+}
+
+func TestABootRequeuesAnAlreadyRecordedFailedChildArchitect(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const root, child = "LEGION-1", "LEGION-2"
+	rootIssue := record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "acme/widgets",
+		Phase: phase.Admitted, Status: "in_progress", Generation: 1, Rank: "U"}
+	childIssue := rootIssue
+	childIssue.Key, childIssue.Parent, childIssue.Rank = child, new(root), "V"
+	rig := newTodoMoveRig(t, rootIssue, childIssue)
+	st := openOutboxStore(t, rig.pool)
+	failed := supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Project: "legion", Tree: root, Issue: child,
+		Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 3, Failure: "launches failed",
+		FailureCause: supervise.CauseLaunchRefused, FailedAt: time.Now()}
+	if _, err := st.PutClaim(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	applyFact(t, rig.pool, terminalSource, terminalEventID(failed, failed.State),
+		intake.ClaimFailedOf(failed, rig.sup.deps.Limits), &outboxFactHandler{})
+	w := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, handlers: []intake.Handler{rig.engine},
+		bootStore: st, log: quietLogger(), limits: rig.sup.deps.Limits}
+	for range 2 {
+		if err := w.replayTerminal(ctx, []supervise.Claim{failed}, bootTimeout); err != nil {
+			t.Fatalf("replay the stored failure: %v", err)
+		}
+	}
+	var starts int
+	if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'role' = 'architect'`, child).Scan(&starts); err != nil {
+		t.Fatal(err)
+	}
+	if starts != 1 {
+		t.Fatalf("replayed boot queued %d starts for the already-recorded failed child architect, want one", starts)
+	}
+	if notices := queuedNotices(t, rig.pool); len(notices) != 0 {
+		t.Fatalf("replayed boot repeated the recorded failure notice: %v", notices)
 	}
 }
 
