@@ -53,6 +53,15 @@ func taskLaunchFrom(ctx context.Context) (taskLaunchSpec, bool) {
 	return task, ok
 }
 
+type undefinedTaskRoleError struct {
+	role  claim.Role
+	issue string
+}
+
+func (e undefinedTaskRoleError) Error() string {
+	return fmt.Sprintf("task role %q is undefined for %s", e.role, e.issue)
+}
+
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
 	var read planRoleReader
 	d := task.Definition
@@ -85,7 +94,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		return claimRole{}, err
 	}
 	if resolved.source == stepplan.SourceNone {
-		return claimRole{}, fmt.Errorf("task role %q is undefined for %s", c.Role, c.Issue)
+		return claimRole{}, undefinedTaskRoleError{role: c.Role, issue: c.Issue}
 	}
 	if task.Definition.Model != "" {
 		resolved.def.Model = task.Definition.Model

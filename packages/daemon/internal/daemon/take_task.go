@@ -124,13 +124,17 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		if !claim.IsBuiltin(role) {
 			read, err := w.defaultBranches.Fresh(ctx, repo)
 			if err != nil {
-				return err
+				return takeRepositoryReadError(repo, err)
 			}
 			branch = read.DefaultBranch
 		}
 		worker := supervise.Claim{Issue: issue, Role: role}
 		resolved, err := launch.resolveTaskRole(ctx, worker, taskLaunchSpec{Definition: task}, repo, branch)
 		if err != nil {
+			var undefinedRole undefinedTaskRoleError
+			if errors.As(err, &undefinedRole) {
+				return fmt.Errorf("%w: %s", api.ErrTaskTakeRefused, err)
+			}
 			return err
 		}
 		if _, err := runtime.LookupBackend(runtime.Backend(resolved.def.Backend)); err != nil {
@@ -171,12 +175,7 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		served := w.repositories.serving(repo)
 		read, err := ghbranch.Read(ctx, githubrest.Client{Token: token, API: githubrest.RepositoryAPI(w.githubAPI, served)}, served)
 		if err != nil {
-			var answer *githubrest.Answer
-			if errors.As(err, &answer) && !answer.RateLimited &&
-				(answer.Status == http.StatusForbidden || answer.Status == http.StatusNotFound) {
-				return fmt.Errorf("%w: the launch credential was denied access to %s", api.ErrTaskTakeRefused, repo)
-			}
-			return err
+			return takeRepositoryReadError(repo, err)
 		}
 		if !strings.EqualFold(read.Name.String(), served.String()) {
 			return fmt.Errorf("the launch credential answered for %s instead of %s", read.Name, served)
@@ -184,4 +183,16 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		_, err = launch.repositoryRole(ctx, worker, repo, read.DefaultBranch)
 		return err
 	}
+}
+
+func takeRepositoryReadError(repo ghrepo.Repository, err error) error {
+	if errors.Is(err, appauth.ErrNotInstalled) {
+		return fmt.Errorf("%w: no GitHub App credential to read %s", api.ErrTaskTakeRefused, repo)
+	}
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) && !answer.RateLimited &&
+		(answer.Status == http.StatusForbidden || answer.Status == http.StatusNotFound) {
+		return fmt.Errorf("%w: the daemon's credential was denied access to %s", api.ErrTaskTakeRefused, repo)
+	}
+	return err
 }

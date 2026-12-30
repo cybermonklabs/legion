@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -35,7 +36,8 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 		attempt    = "24ba7cc0-9418-4c22-9ce0-52148a4bd885"
 	)
 	var takes, recoveries, sourceStatus, githubStatus, githubReads atomic.Int32
-	var modelUnavailable, roleUnavailable atomic.Bool
+	var modelUnavailable, roleUnavailable, githubRateLimited atomic.Bool
+	var roleOverride atomic.Pointer[dispatch.WorkflowTask]
 	requests := make(chan dispatch.TaskTake, 2)
 	queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, false, func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
@@ -47,6 +49,9 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 			definition := dispatch.WorkflowTask{ID: "build", BlockID: key, Role: "implementer", Agent: "borrowed-runner", Needs: []string{}}
 			if roleUnavailable.Load() {
 				definition.Role = "missing/source-role"
+			}
+			if role := roleOverride.Load(); role != nil {
+				definition.Role, definition.Type, definition.RolePrompt = role.Role, role.Type, role.RolePrompt
 			}
 			if modelUnavailable.Load() {
 				definition.Model = "unavailable-model"
@@ -100,11 +105,15 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 		}
 		githubReads.Add(1)
 		if status := githubStatus.Load(); status != 0 {
+			if githubRateLimited.Load() {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+			}
 			w.WriteHeader(int(status))
 			return
 		}
 		writeOutsideTaskTestJSON(t, w, map[string]string{"full_name": repository, "default_branch": "main"})
 	}})
+	w.defaultBranches = newDefaultBranches(w.apps, w.repositories, w.githubAPI, time.Minute, time.Now)
 	sup, rt := newOutboxSupervisor(t, r.project, t.TempDir())
 	onTheClaimsStore(sup, r.st, true)
 	const session, secret = "ses_take_architect", "outside-task-tests"
@@ -156,35 +165,69 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 		}
 		return answer
 	}
+	requireFailure := func(name string, status int, code string) {
+		t.Helper()
+		answer := post("/legion/v1/tasks/take", api.TaskTakeRequest{GrantID: grant.GrantID, Issue: source, Task: "build"})
+		var failure api.Failure
+		if answer.Code != status || json.Unmarshal(answer.Body.Bytes(), &failure) != nil || failure.Code != code {
+			t.Errorf("%s: Take answered HTTP %d %s, want HTTP %d %s", name, answer.Code, answer.Body, status, code)
+		}
+	}
 	roleUnavailable.Store(true)
-	call(http.StatusConflict)
+	requireFailure("unavailable role", http.StatusConflict, "TASK_TAKE_REFUSED")
 	roleUnavailable.Store(false)
 	modelUnavailable.Store(true)
-	call(http.StatusConflict)
+	requireFailure("unavailable model", http.StatusConflict, "TASK_TAKE_REFUSED")
 	modelUnavailable.Store(false)
 	delete(s.plan.tools, "git")
-	call(http.StatusConflict)
+	requireFailure("unavailable tool", http.StatusConflict, "TASK_TAKE_REFUSED")
 	s.plan.tools["git"] = executable
 	pod.outsideWorkerMissing = true
-	call(http.StatusConflict)
+	requireFailure("unavailable worker slot", http.StatusConflict, "TASK_TAKE_REFUSED")
 	pod.outsideWorkerMissing = false
 	if githubReads.Load() != 0 {
 		t.Fatal("a task with an unavailable role, model, tool or worker slot reached the repository credential read")
 	}
 	sourceStatus.Store(http.StatusServiceUnavailable)
-	call(http.StatusServiceUnavailable)
+	requireFailure("unavailable source workflow", http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE")
 	sourceStatus.Store(0)
-	githubStatus.Store(http.StatusForbidden)
-	call(http.StatusConflict)
-	githubStatus.Store(http.StatusNotFound)
-	call(http.StatusConflict)
-	githubStatus.Store(http.StatusServiceUnavailable)
-	call(http.StatusServiceUnavailable)
+	for _, role := range []struct {
+		name       string
+		definition *dispatch.WorkflowTask
+	}{
+		{name: "implementer"},
+		{name: "defined custom role", definition: &dispatch.WorkflowTask{
+			Role: "source-builder", Type: "implementation", RolePrompt: new("Build the original task."),
+		}},
+	} {
+		roleOverride.Store(role.definition)
+		for _, check := range []struct {
+			name        string
+			github      int
+			rateLimited bool
+			status      int
+			code        string
+		}{
+			{"denied repository", http.StatusForbidden, false, http.StatusConflict, "TASK_TAKE_REFUSED"},
+			{"hidden repository", http.StatusNotFound, false, http.StatusConflict, "TASK_TAKE_REFUSED"},
+			{"temporary outage", http.StatusServiceUnavailable, false, http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE"},
+			{"rate-limited repository read", http.StatusForbidden, true, http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE"},
+		} {
+			githubStatus.Store(int32(check.github))
+			githubRateLimited.Store(check.rateLimited)
+			requireFailure(role.name+" with "+check.name, check.status, check.code)
+		}
+	}
+	githubStatus.Store(0)
+	githubRateLimited.Store(false)
+	roleOverride.Store(&dispatch.WorkflowTask{Role: "undefined-source-role"})
+	requireFailure("undefined custom role on a readable repository", http.StatusConflict, "TASK_TAKE_REFUSED")
+	roleOverride.Store(nil)
 	var reservations int
 	if err := r.st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where issue = $1 and task_key = $2`, source, key).Scan(&reservations); err != nil || reservations != 0 {
 		t.Fatalf("refused work reserved %d source takes, error %v", reservations, err)
 	}
-	if githubReads.Load() != 3 || takes.Load() != 0 || slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
+	if githubReads.Load() != 9 || takes.Load() != 0 || slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
 		return call.Method == "Spawn" || call.Method == "Resume"
 	}) {
 		t.Fatalf("negative controls: GitHub reads=%d, Dispatch take writes=%d, process calls=%v", githubReads.Load(), takes.Load(), rt.Calls())
