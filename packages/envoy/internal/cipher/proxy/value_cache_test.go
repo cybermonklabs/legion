@@ -114,21 +114,33 @@ func TestAThousandEndedGrantsLeaveTheValueCache(t *testing.T) {
 
 // TestAValueUnusedForAnHourLeaves: a grant that lasts until its session ends has no end of its own,
 // so its entry leaves an hour after a request last took it, at that hour exactly and not a
-// nanosecond before, with its values cleared; a use before the hour moves it. The grant's next
-// request reads its values again, into a new generation.
+// nanosecond before, with its values cleared; a use before the hour moves it. The grant's value is
+// a stored one, which the proxy holds ten minutes from its read (storedRecheck): a use nine
+// minutes on is answered from the held value with no read, and a use 59 minutes on reads the
+// grant's values again into the same entry. Each use moves the hour. The grant's next request
+// after the hour reads its values again, into a new entry and a new generation.
 func TestAValueUnusedForAnHourLeaves(t *testing.T) {
 	fake := fakeClock()
 	r, registry := newCacheRig(t, Options{Clock: fake})
 	client := r.client(workerPlaceholder)
 	start := fake.Now()
 	served(t, r, client, workerPlaceholder, "/v1/first")
+	first := heldEntry(r.proxy, testGrantID)
+	fake.Set(start.Add(9 * time.Minute))
+	served(t, r, client, workerPlaceholder, "/v1/within")
+	if reads := r.grants.valueReads(testGrantID); reads != 1 {
+		t.Fatalf("AirlockValues ran %d times for two requests nine minutes apart; want once: the second is inside the stored value's ten-minute hold and reuses the held value", reads)
+	}
 	fake.Set(start.Add(59 * time.Minute))
 	served(t, r, client, workerPlaceholder, "/v1/second")
-	if reads := r.grants.valueReads(testGrantID); reads != 1 {
-		t.Fatalf("AirlockValues ran %d times for two requests 59 minutes apart; want once: the entry was used, not left", reads)
+	held := heldEntry(r.proxy, testGrantID)
+	if held == nil || held != first {
+		t.Fatal("the request 59 minutes after the first is held in another entry; want the first request's: the entry was used, not left")
+	}
+	if reads := r.grants.valueReads(testGrantID); reads != 2 {
+		t.Fatalf("AirlockValues ran %d times for requests 59 minutes after the read; want twice: the stored value's ten-minute hold had passed, so the request read the grant again", reads)
 	}
 	used := fake.Now()
-	held := heldEntry(r.proxy, testGrantID)
 
 	fake.Set(used.Add(valueUnusedFor - time.Nanosecond))
 	if heldEntry(r.proxy, testGrantID) != held || valueEntriesOf(t, registry) != 1 {
@@ -143,8 +155,8 @@ func TestAValueUnusedForAnHourLeaves(t *testing.T) {
 	}
 
 	served(t, r, client, workerPlaceholder, "/v1/third")
-	if reads := r.grants.valueReads(testGrantID); reads != 2 {
-		t.Fatalf("AirlockValues ran %d times; want twice: the request after the hour reads the grant's values again", reads)
+	if reads := r.grants.valueReads(testGrantID); reads != 3 {
+		t.Fatalf("AirlockValues ran %d times; want three times: the request after the hour reads the grant's values again", reads)
 	}
 	if again := cachedGeneration(r.proxy, testGrantID); again <= held.gen {
 		t.Fatalf("the request after the hour holds generation %d of the grant's entry; want a new one, after %d", again, held.gen)
@@ -668,6 +680,58 @@ func TestAnUnspentHandoffHasABoundedSpendWindow(t *testing.T) {
 	r.grants.endGrant(workerPlaceholder, testGrantID)
 	answer, body := connectWith(t, r, workerPlaceholder)
 	refusedEnded(t, "the grant after its hand-off was returned", answer, body, "")
+}
+
+// TestAForgottenGenerationIsNotCountedOnceItsHandoffExpires: a refresh that fails forgets the
+// values the entry held (valueCache.forget), and broker_airlock_value_entries stops counting the
+// entry. A hand-off that arrives after that is counted while it may be spent. Once its spend
+// window passes unspent, the entry holds neither values nor a hand-off, and the gauge counts it no
+// more. The read after that is a new generation of the grant, as every read after a kept one is
+// (valueCache.advance), and it is counted again.
+//
+// The negative controls: hasValues answering that a read once succeeded, as it did, and the gauge
+// counts the empty entry once the hand-off is given back; forget making the entry read as never
+// kept, and the read after it begins no new generation.
+func TestAForgottenGenerationIsNotCountedOnceItsHandoffExpires(t *testing.T) {
+	fake := fakeClock()
+	r, registry := newCacheRig(t, Options{Clock: fake})
+	start := fake.Now()
+	takeValues(t, r, cacheGrant{id: testGrantID, placeholder: workerPlaceholder})
+	if n := valueEntriesOf(t, registry); n != 1 {
+		t.Fatalf("broker_airlock_value_entries = %d after the grant's first read; want 1", n)
+	}
+
+	fake.Set(start.Add(10 * time.Minute))
+	r.grants.refuseValues(databaseDown)
+	if _, err := r.proxy.valuesFor(t.Context(), testConnection()); !errors.Is(err, databaseDown) {
+		t.Fatalf("the refresh ten minutes after the read answered %v; want its read error", err)
+	}
+	held := heldEntry(r.proxy, testGrantID)
+	if held == nil || heldValue(held) != "" || valueEntriesOf(t, registry) != 0 {
+		t.Fatalf("after the failed refresh the entry holds %q, broker_airlock_value_entries %d; want the entry kept with no value, and 0", heldValue(held), valueEntriesOf(t, registry))
+	}
+	forgotten := held.gen
+
+	handed := fake.Now()
+	if !r.proxy.HandOff(testGrantID, nil, &requests.HandedValues{}) {
+		t.Fatal("the entry whose values a failed refresh forgot refused a hand-off")
+	}
+	if n := valueEntriesOf(t, registry); n != 1 {
+		t.Fatalf("broker_airlock_value_entries = %d with the hand-off held; want 1", n)
+	}
+	fake.Set(handed.Add(handedSpendWindow))
+	if n := valueEntriesOf(t, registry); n != 0 {
+		t.Fatalf("broker_airlock_value_entries = %d once the unspent hand-off of an entry with no values was given back; want 0", n)
+	}
+
+	r.grants.refuseValues(nil)
+	takeValues(t, r, cacheGrant{id: testGrantID, placeholder: workerPlaceholder})
+	if heldEntry(r.proxy, testGrantID) != held || heldValue(held) != workerValue || valueEntriesOf(t, registry) != 1 {
+		t.Fatalf("after the next read the entry holds %q, broker_airlock_value_entries %d; want the same entry with %q, and 1", heldValue(held), valueEntriesOf(t, registry), workerValue)
+	}
+	if again := cachedGeneration(r.proxy, testGrantID); again <= forgotten {
+		t.Fatalf("the read after the forgotten generation holds generation %d; want a new one, after %d", again, forgotten)
+	}
 }
 
 func TestAnUnspentCheckTokenIsGivenBackWithinItsSpendWindow(t *testing.T) {
