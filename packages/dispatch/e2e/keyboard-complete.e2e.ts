@@ -1,4 +1,6 @@
 /** @stack real The keyboard preferences take effect across two signed-in browser tabs. */
+import { mkdirSync, writeFileSync } from "node:fs";
+
 import type { Locator, Page } from "@playwright/test";
 
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
@@ -731,11 +733,100 @@ test("k-link-copy: y on a focused link copies its address in the Inbox's reading
   }
 
   await page.goto("/projects/CORE");
+  // FOCUS PROBE (scratch commit only, never for the row): record every focus change, every
+  // focus() call in the page and every insertion/removal of a node that holds the
+  // "a page elsewhere" link, from before `i` opens the drawer.
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const lines: string[] = [];
+    w.__probe = lines;
+    const t0 = performance.now();
+    const describe = (n: unknown): string => {
+      if (n === null || n === undefined) return "null";
+      if (!(n instanceof Element)) return n instanceof Node ? n.nodeName : String(n);
+      const data = Array.from(n.attributes)
+        .filter((a) => a.name.startsWith("data-") || a.name === "id" || a.name === "tabindex")
+        .map((a) => `${a.name}=${a.value.slice(0, 48)}`)
+        .join(" ");
+      const name = (n.getAttribute("aria-label") ?? n.textContent ?? "")
+        .trim()
+        .replace(/\s+/g, " ")
+        .slice(0, 48);
+      return `<${n.tagName.toLowerCase()} role=${n.getAttribute("role") ?? ""} name="${name}" ${data} connected=${n.isConnected}>`;
+    };
+    w.__describe = describe;
+    const log = (s: string) => lines.push(`${(performance.now() - t0).toFixed(1)}ms ${s}`);
+    w.__log = log;
+    for (const type of ["focusin", "focusout"]) {
+      document.addEventListener(
+        type,
+        (e) => {
+          log(`${type} target=${describe(e.target)} related=${describe((e as FocusEvent).relatedTarget)}`);
+          queueMicrotask(() => log(`  after ${type}: active=${describe(document.activeElement)}`));
+        },
+        true
+      );
+    }
+    const original = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+      const stack = (new Error().stack ?? "").split("\n").slice(2, 7).map((l) => l.trim()).join(" | ");
+      log(`focus() called on ${describe(this)} from ${stack}`);
+      return original.call(this, options);
+    };
+    const holdsLink = (n: Node) =>
+      n instanceof Element &&
+      (n.matches("a") ? [n] : Array.from(n.querySelectorAll("a"))).some(
+        (a) => a.textContent?.trim() === "a page elsewhere"
+      );
+    new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.removedNodes) if (holdsLink(n)) log(`REMOVED ${describe(n)} from ${describe(r.target)}`);
+        for (const n of r.addedNodes) if (holdsLink(n)) log(`ADDED ${describe(n)} to ${describe(r.target)}`);
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+    log(`recorder on; active=${describe(document.activeElement)}`);
+  });
   await pressOnceTheShellListens(page, "i");
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   const question = drawer.locator(`[data-inbox-row="${seed.askId}"]`);
   const drawerLink = question.getByRole("link", { exact: true, name: "a page elsewhere" });
+  const handle = await drawerLink.elementHandle();
+  await page.evaluate(() => {
+    const probeLog = (window as unknown as { __log: (s: string) => void }).__log;
+    probeLog("TEST: handle taken, calling locator.focus()");
+  });
   await drawerLink.focus();
+  await page.evaluate(() => {
+    const probeLog = (window as unknown as { __log: (s: string) => void }).__log;
+    probeLog("TEST: locator.focus() returned");
+  });
+  const polls: string[] = [];
+  const pollStart = Date.now();
+  while (Date.now() - pollStart < 2000) {
+    const active = await page.evaluate(() => {
+      const describeNode = (window as unknown as { __describe: (n: unknown) => string }).__describe;
+      return describeNode(document.activeElement);
+    });
+    const connected = await handle
+      ?.evaluate((n) => n.isConnected)
+      .catch((e: Error) => `error ${e.message.slice(0, 80)}`);
+    const same = await drawerLink
+      .evaluate((n, old) => n === old, handle, { timeout: 1000 })
+      .catch((e: Error) => `error ${e.message.slice(0, 80)}`);
+    polls.push(`+${Date.now() - pollStart}ms active=${active} handleConnected=${connected} locatorNodeIsHandle=${same}`);
+    await page.waitForTimeout(20);
+  }
+  const probe = await page.evaluate(() => {
+    const recorded = (window as unknown as { __probe: string[] }).__probe;
+    return recorded;
+  });
+  const dump = [`FOCUSPROBE pid=${process.pid} at=${new Date().toISOString()}`, ...probe, "POLLS", ...polls].join("\n");
+  console.log(dump);
+  const outDir = process.env.TEST_UNDECLARED_OUTPUTS_DIR;
+  if (outDir) {
+    mkdirSync(`${outDir}/focusprobe`, { recursive: true });
+    writeFileSync(`${outDir}/focusprobe/probe-${process.pid}-${Date.now()}.txt`, dump);
+  }
   await expectCopiedLink(page, drawerLink, AWAY);
 });
 
