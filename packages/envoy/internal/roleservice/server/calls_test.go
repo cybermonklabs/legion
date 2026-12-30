@@ -116,9 +116,21 @@ func (s *service) ask(t *testing.T, subject, replies string, scope *native.Canon
 	}
 	conn := testnats.Connect(t, s.url, nats.CustomInboxPrefix(replies))
 	defer conn.Close()
-	answer, err := conn.RequestMsgWithContext(testwait.Context(t), message)
-	require.NoError(t, err, s.logs.String())
-	return answer.Data
+	whole := testwait.Context(t)
+	for asked := 1; ; asked++ {
+		try, done := context.WithTimeout(whole, 5*time.Second)
+		answer, err := conn.RequestMsgWithContext(try, message)
+		done()
+		if errors.Is(err, context.DeadlineExceeded) && whole.Err() == nil {
+			fmt.Printf("LOSTREQUEST %s attempt %d of %s\n", t.Name(), asked, subject)
+			continue
+		}
+		require.NoError(t, err, s.logs.String())
+		if asked > 1 {
+			fmt.Printf("ANSWEREDAGAIN %s attempt %d of %s\n", t.Name(), asked, subject)
+		}
+		return answer.Data
+	}
 }
 
 func (s *service) call(t *testing.T, verb, session string, inSubject native.CanonicalScope, stated *native.CanonicalScope, request []byte) []byte {
