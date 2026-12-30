@@ -150,8 +150,9 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 	var response parentApprovalResponse
 	owner := core.IssueOwner(key)
 	var parent string
+	var first *string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if parent, err = lockParentApprover(ctx, tx, key, project, actor.ID); err != nil {
+		if parent, err = lockParentApprover(ctx, tx, &first, key, project, actor.ID); err != nil {
 			return err
 		}
 		return s.RequireOpenOwner(ctx, tx, owner)
@@ -288,7 +289,7 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 	return response, "", nil
 }
 
-func lockParentApprover(ctx context.Context, tx pgx.Tx, key, callerProject, session string) (string, error) {
+func lockParentApprover(ctx context.Context, tx pgx.Tx, first **string, key, callerProject, session string) (string, error) {
 	forbidden := core.Errorf(apicode.ParentApproverRequired, "Only the session that holds the child's parent architect claim can approve it.")
 	var parent *string
 	if err := tx.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent); err != nil {
@@ -297,7 +298,10 @@ func lockParentApprover(ctx context.Context, tx pgx.Tx, key, callerProject, sess
 		}
 		return "", err
 	}
-	if parent == nil {
+	if *first == nil {
+		*first = parent
+	}
+	if parent = *first; parent == nil {
 		return "", forbidden
 	}
 	var stillParent, private bool

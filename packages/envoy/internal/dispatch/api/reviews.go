@@ -499,8 +499,10 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	}
 	var artifact model.Artifact
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if artifact, err = s.LoadArtifactForRequest(ctx, tx, r); err != nil {
-			return err
+		if artifact.ID == "" {
+			if artifact, err = s.LoadArtifactForRequest(ctx, tx, r); err != nil {
+				return err
+			}
 		}
 		if err := planReviewDocumentRefusal(artifact); err != nil {
 			return err
