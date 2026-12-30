@@ -208,6 +208,9 @@ worker.
 - **macOS has nothing like it.** It has no seccomp and no `ptrace` that can stop a call; its sandbox cannot report what a
   process used, and `DYLD_INSERT_LIBRARIES` is refused for a program that is signed, which every system program is. On
   macOS a plug-in has to vouch for its own records (`observed_by: plug-in`).
+- **Locks by `fcntl` of the program that uses the recorder.** The recorder opens files in the process of that program and closes
+  them again, and with that the kernel drops each `fcntl` lock that the process has on such a file. The engine locks by `flock`,
+  which stays. A program that links the recorder itself loses its `fcntl` locks on files that the work looks at.
 - A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
   recorder. Nobody has tried that here.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
