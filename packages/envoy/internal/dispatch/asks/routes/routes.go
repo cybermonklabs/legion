@@ -228,7 +228,7 @@ func (h *Routes) decode(w http.ResponseWriter, r *http.Request, input any) bool 
 }
 
 func (h *Routes) shaped(r *http.Request, ask asks.Ask) displaymodel.ShapedAsk {
-	return texttrees.NewShapedAsk(ask, texttrees.Wanted(r))
+	return texttrees.NewShapedAsk(ask.Wire(), texttrees.Wanted(r))
 }
 
 func textOf(text *string) string {

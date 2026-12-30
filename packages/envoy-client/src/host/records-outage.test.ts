@@ -127,6 +127,43 @@ test("a successful open restores an outage after its failed opening runtime clos
   outage.close();
 });
 
+test.each([
+  ["runs on", false],
+  ["was left at the close", true],
+] as const)(
+  "a failed start that closed before the minute and had no later try, in a session that %s",
+  (_label, leaves) => {
+    jest.useFakeTimers();
+    const told: string[] = [];
+    let clock = 0;
+    let isStopping = false;
+    const outage = recordsOutage({
+      show: (text) => told.push(text),
+      stopping: () => isStopping,
+      now: () => clock,
+    });
+    const advance = (ms: number): void => {
+      clock += ms;
+      jest.advanceTimersByTime(ms);
+    };
+    try {
+      outage.openRefused(DOWN, PLACE);
+      advance(45_000);
+      outage.openRefused(DOWN, PLACE);
+      isStopping = leaves;
+      outage.close();
+      isStopping = false;
+      advance(15_001);
+      outage.answered();
+      const notices = leaves ? [] : ["Envoy inbound unavailable", "Envoy inbound restored"];
+      expect(told).toEqual(notices.map((notice) => expect.stringContaining(notice)));
+    } finally {
+      outage.close();
+      jest.useRealTimers();
+    }
+  }
+);
+
 test("one unanswered save tells the held conversation after a minute without another refusal", async () => {
   jest.useFakeTimers();
   const told: string[] = [];
