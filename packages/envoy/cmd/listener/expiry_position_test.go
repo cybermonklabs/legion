@@ -147,7 +147,7 @@ func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
 	t.Parallel()
 	probe := &bucketWriteProbe{}
 	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
-	rig.joinAs(t, expirySession, expiryReturn{confirms: true})
+	rig.join(t, expirySession)
 	lost := rig.store(t, rig.inbox())
 	rig.setClock(rig.storedAt(t, lost).Add(20 * time.Hour))
 	read, waits := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())

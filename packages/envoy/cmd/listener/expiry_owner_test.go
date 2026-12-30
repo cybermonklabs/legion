@@ -14,8 +14,7 @@ import (
 
 func TestALossIsToldOnceWhereAnotherListenerTakesTheSessionOver(t *testing.T) {
 	t.Parallel()
-	first := expiryRigOn(t, expiryRelay(t))
-	first.joinAs(t, expirySession, expiryReturn{confirms: true})
+	first := newExpiryRig(t)
 	second := expiryRigOn(t, expiryRelay(t))
 	second.sessionID, second.resume = first.sessionID, first.resume
 	lost, next := first.store(t, first.inbox()), first.store(t, first.inbox())
