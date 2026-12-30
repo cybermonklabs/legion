@@ -126,9 +126,9 @@ test("a failing stack interrupts and reaps the waiting browser command", async (
   const waiting = `
     const fs = require("node:fs");
     fs.writeFileSync(process.argv[1] + ".part", String(process.pid));
-    fs.renameSync(process.argv[1] + ".part", process.argv[1]);
     process.on("message", () => {});
     process.send("dispatch-cross-build-stack");
+    fs.renameSync(process.argv[1] + ".part", process.argv[1]);
   `;
   const readPid = async (): Promise<number> => {
     const text = await readFile(pidFile, "utf8").catch(() => "");
