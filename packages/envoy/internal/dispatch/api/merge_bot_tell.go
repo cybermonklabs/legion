@@ -3,13 +3,19 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,12 +24,51 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type MergeBotTeller struct{ s *server }
+type MergeBotTeller struct {
+	s        *server
+	comments PullRequestComments
+}
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
+// PullRequestComments reads and writes the comments of a pull request on GitHub.
+type PullRequestComments interface {
+	Comments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error)
+	Comment(ctx context.Context, repo string, number int, body string) (githubapp.IssueComment, error)
+}
+
 func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
-	return &MergeBotTeller{s: &server{Server: &core.Server{Deps: deps}}}
+	t := &MergeBotTeller{s: &server{Server: &core.Server{Deps: deps}}}
+	if deps.GitHub != nil {
+		t.comments = appPullRequestComments{deps.GitHub}
+	}
+	return t
+}
+
+// WithPullRequestComments makes t write the comment of a member with no issue through comments.
+func (t *MergeBotTeller) WithPullRequestComments(comments PullRequestComments) *MergeBotTeller {
+	t.comments = comments
+	return t
+}
+
+type appPullRequestComments struct{ c *githubapp.Client }
+
+func (a appPullRequestComments) Comments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	token, err := a.c.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return nil, err
+	}
+	return a.c.ListIssueCommentsSince(ctx, token, owner, name, number, time.Time{})
+}
+
+func (a appPullRequestComments) Comment(ctx context.Context, repo string, number int, body string) (githubapp.IssueComment, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	token, _, err := a.c.RepositoryPullRequestsToken(ctx, owner, name)
+	if err != nil {
+		return githubapp.IssueComment{}, err
+	}
+	return a.c.CreateIssueComment(ctx, token, owner, name, number, body)
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
@@ -49,6 +94,11 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 		return false, err
 	}
 	if quiet {
+		if left.IssueKey == "" && left.Reason != mergebot.LeftFromFork {
+			if err := t.tellPullRequest(ctx, tx, left); err != nil {
+				return false, err
+			}
+		}
 		err := tx.Commit(ctx)
 		return err == nil, err
 	}
@@ -85,6 +135,38 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	s.Publish(ctx, core.AppendedEvents(created)...)
 	s.StoreBodyDisplayTrees(ctx, commentID, stored)
 	return true, nil
+}
+
+// tellPullRequest writes left's comment on its pull request, the place of a member with no issue,
+// and records it on left's tell row. A comment that GitHub took in an earlier try, whose answer
+// or row was lost, starts with the same first line; it is recorded and not written again.
+func (t *MergeBotTeller) tellPullRequest(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) error {
+	if t.comments == nil {
+		return errors.New("the merge bot has no GitHub writer for the comment on a pull request with no issue")
+	}
+	mode, err := mergebotstore.StagingModeTx(ctx, tx, left)
+	if err != nil {
+		return err
+	}
+	body, err := mergeBotTellBody(left, mode)
+	if err != nil {
+		return err
+	}
+	first, _, _ := strings.Cut(body, "\n")
+	comments, err := t.comments.Comments(ctx, left.Repo, left.Number)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(comments, func(c githubapp.IssueComment) bool { return strings.HasPrefix(c.Body, first+"\n") })
+	var comment githubapp.IssueComment
+	if i >= 0 {
+		comment = comments[i]
+	} else if comment, err = t.comments.Comment(ctx, left.Repo, left.Number, body); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`,
+		left.Repo, left.Number, left.Head, left.Staging, "github:"+strconv.FormatInt(comment.ID, 10))
+	return err
 }
 
 func mergeBotForkNotice(left mergebot.StagingLeft) bool {

@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,13 +44,61 @@ func issueTellingRig(t *testing.T, key string) *stagingRig {
 	return r
 }
 
-func startIssueTeller(t *testing.T, r *stagingRig) {
+// pullRequestComments stands in for GitHub's comments of a pull request. loseNext loses the
+// answer of the next post after GitHub took the comment.
+type pullRequestComments struct {
+	mu       sync.Mutex
+	posted   []postedComment
+	loseNext bool
+}
+
+type postedComment struct {
+	number  int
+	comment githubapp.IssueComment
+}
+
+func (c *pullRequestComments) Comments(_ context.Context, _ string, number int) ([]githubapp.IssueComment, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []githubapp.IssueComment
+	for _, p := range c.posted {
+		if p.number == number {
+			out = append(out, p.comment)
+		}
+	}
+	return out, nil
+}
+
+func (c *pullRequestComments) Comment(_ context.Context, _ string, number int, body string) (githubapp.IssueComment, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	comment := githubapp.IssueComment{ID: int64(len(c.posted) + 1), Body: body}
+	c.posted = append(c.posted, postedComment{number, comment})
+	if c.loseNext {
+		c.loseNext = false
+		return githubapp.IssueComment{}, errors.New("GitHub's answer to the comment was lost")
+	}
+	return comment, nil
+}
+
+func (c *pullRequestComments) bodies(number int) []string {
+	comments, _ := c.Comments(context.Background(), stagingRepo, number)
+	bodies := make([]string, len(comments))
+	for i, comment := range comments {
+		bodies[i] = comment.Body
+	}
+	return bodies
+}
+
+func startIssueTeller(t *testing.T, r *stagingRig) *pullRequestComments {
 	t.Helper()
 	database := &store.Store{Pool: r.p}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	r.b.Teller = api.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker})
+	comments := &pullRequestComments{}
+	r.b.Teller = api.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker}).WithPullRequestComments(comments)
+	return comments
 }
 
 func issueCommentBodies(t *testing.T, r *stagingRig) []string {
@@ -454,16 +504,26 @@ func TestMergeBotTellsTheIssueAgainForANewGroup(t *testing.T) {
 	}
 }
 
-func TestMergeBotTellsTheIssueNothingForAPullRequestWithNoIssue(t *testing.T) {
+func TestMergeBotTellsThePullRequestWhenThereIsNoIssue(t *testing.T) {
 	t.Parallel()
 	r := issueTellingRig(t, "")
+	comments := startIssueTeller(t, r)
+	comments.loseNext = true
 	r.step(t)
-	var n int
-	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells where comment_id is null`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("unlinked tell rows = %d: %v", n, err)
+	if posts := comments.bodies(2); len(posts) != 1 {
+		t.Fatalf("#2's pull request comments after a lost answer = %q; want the one comment GitHub took", posts)
+	}
+	r.step(t)
+	posts := comments.bodies(2)
+	if len(posts) != 1 || !strings.HasPrefix(posts[0], "#2 at bbbbbbbbbbbb left merge bot staging ") || !strings.Contains(posts[0], "\nReason: ") {
+		t.Fatalf("#2's pull request comments = %q; want one comment with the departure and its reason", posts)
 	}
 	if bodies := issueCommentBodies(t, r); len(bodies) != 0 {
-		t.Fatalf("unexpected comments %q", bodies)
+		t.Fatalf("the issue got comments %q; want the pull request's comment alone", bodies)
+	}
+	var commentID string
+	if err := r.p.QueryRow(t.Context(), `select comment_id from merge_bot_tells where repo=$1 and number=2`, stagingRepo).Scan(&commentID); err != nil || commentID != "github:1" {
+		t.Fatalf("#2's tell row holds comment %q (%v); want the pull request comment github:1", commentID, err)
 	}
 	left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 100)
 	if err != nil || len(left) != 0 {

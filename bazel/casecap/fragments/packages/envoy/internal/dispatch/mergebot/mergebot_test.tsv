@@ -230,11 +230,11 @@
 ["TestMergeBotStagingTwoOverlappingPodsStartOneGroup"]	300
 ["TestMergeBotTellsAMemberThatLeavesNotReadyAtItsStagingsEnd"]	300
 ["TestMergeBotTellsTheIssueAgainForANewGroup"]	300
-["TestMergeBotTellsTheIssueNothingForAPullRequestWithNoIssue"]	300
 ["TestMergeBotTellsTheIssueOncePerHeadAndGroup"]	300
 ["TestMergeBotTellsTheIssueRollsBackTheRowWhenTheCommentFails"]	300
 ["TestMergeBotTellsTheIssueTheReasonTheRunAndTheTest"]	300
 ["TestMergeBotTellsTheMemberWhoseChangeEndsALanding"]	300
+["TestMergeBotTellsThePullRequestWhenThereIsNoIssue"]	300
 ["TestMergeBotUnreadChangesNeverNameAnOwnFailure"]	300
 ["TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove"]	300
 ["TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest"]	300
