@@ -209,6 +209,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TaskClaim:            st.HasTaskClaim,
 		TaskStartDue:         p.taskStartDue,
 		TaskProcessHeld:      st.TaskProcessHeld,
+		TaskSessionOwed:      st.TaskSessionOwed,
 		HeldRefreshPending: func(ctx context.Context, issue string) (bool, error) {
 			return store.ReadOnly(ctx, st.Pool(), "read the root's pending held refresh", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 				return record.NewStore().HeldRefreshPending(ctx, tx, issue)
