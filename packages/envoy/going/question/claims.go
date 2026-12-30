@@ -89,7 +89,8 @@ func refusalOf(refused []claim) string {
 
 var (
 	bareMarker = regexp.MustCompile(`(?m)^[ \t]*(?:[-*+]|\d+[.)])[ \t]*(?:\n|\z)`)
-	leadIn     = regexp.MustCompile(`(?:(?:\n|\A)(?:[^\n]*:|\|[^\n]*\|[ \t]*\n\|[-:| \t]+\|)\s*)+\z`)
+	bareTable  = regexp.MustCompile(`(?:\A|\n)\|[^\n]*\|[ \t]*\n\|[-:| \t]+\|\s*\z`)
+	bareLeadIn = regexp.MustCompile(`(\A|\n|[.!?]["')\]*_]*\s)[^\n.!?]*:\s*\z`)
 )
 
 // without is the answer with no sentence of the refused claims. It says that a number is left out,
@@ -97,15 +98,17 @@ var (
 func (a *answer) without(refused []claim, text string) string {
 	var about []string
 	for _, said := range refused {
-		var gone string
-		text, gone = cutSentence(text, said.written)
-		for _, link := range markdownLink.FindAllString(gone, -1) {
-			if !slices.Contains(about, link) {
-				about = append(about, link)
+		for rest, gone := cutSentence(text, said.written); gone != ""; rest, gone = cutSentence(text, said.written) {
+			text = rest
+			for _, link := range markdownLink.FindAllString(gone, -1) {
+				if !slices.Contains(about, link) {
+					about = append(about, link)
+				}
 			}
 		}
 	}
-	text = strings.TrimSpace(leadIn.ReplaceAllString(bareMarker.ReplaceAllString(text, ""), ""))
+	text = bareTable.ReplaceAllString(bareMarker.ReplaceAllString(text, ""), "")
+	text = strings.TrimSpace(bareLeadIn.ReplaceAllString(text, "$1"))
 	if a.check(text) != "" {
 		return ""
 	}
@@ -116,10 +119,14 @@ func (a *answer) without(refused []claim, text string) string {
 	return text + "\n\nDispatch could not confirm a number " + of + ", so it is left out."
 }
 
+// cutSentence takes out the first sentence that a claim was written as. A claim of a long sentence
+// is only a part of it.
 func cutSentence(text, written string) (rest, sentence string) {
 	from := 0
 	for _, end := range append(sentenceEnd.FindAllStringIndex(text, -1), []int{len(text), len(text)}) {
-		if sentence = text[from:end[1]]; !strings.Contains(sentence, written) {
+		sentence = text[from:end[1]]
+		whole, unnumbered := strings.TrimSpace(sentence), strings.TrimSpace(listMarker.ReplaceAllString(sentence, ""))
+		if whole != written && unnumbered != written && (len(whole) <= sentenceChars || !strings.Contains(whole, written)) {
 			from = end[1]
 			continue
 		}

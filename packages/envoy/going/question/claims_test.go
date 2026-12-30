@@ -84,6 +84,29 @@ func TestATrueSentenceThatIsRefusedCostsOneMoreDraftAndNeverTheAnswer(t *testing
 	}
 }
 
+func TestOnlyTheRefusedSentenceIsCutWhereverItsWordsStandInAnother(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "how many sailings are there", Now: noon})
+	a.facts = []string{"There were 15 sailings in May, 5 in June and 25 in July."}
+	const said = "\n\nDispatch could not confirm a number of this answer, so it is left out."
+	long := "The ferry " + strings.Repeat("sails past the pier and ", 14) + "makes 5 stops."
+	for _, tc := range []struct{ text, refused, want string }{
+		{"15 were late. 5 were late.", "5 were late.", "15 were late." + said},
+		{"1) 15 were late.\n2) 5 were late.\n3) 25 were late.", "5 were late.", "1) 15 were late.\n3) 25 were late." + said},
+		{"5 were late. 15 were late. 5 were late.", "5 were late.", "15 were late." + said},
+		{"- 15 were late\n- 5 were late\n- 25 were late", "- 5 were late", "- 15 were late\n- 25 were late" + said},
+		{"15 were late. Of those in June:\n\n- 5 were late", "- 5 were late", "15 were late." + said},
+		{"It is June. " + long + " It rains.", "makes 5 stops.", "It is June. It rains." + said},
+	} {
+		at := slices.IndexFunc(a.claims(tc.text), func(c claim) bool { return strings.HasSuffix(c.Says, tc.refused) && !strings.HasPrefix(c.Says, "15") })
+		if at < 0 {
+			t.Fatalf("%q holds no claim %q: %+v", tc.text, tc.refused, a.claims(tc.text))
+		}
+		if got := a.without([]claim{a.claims(tc.text)[at]}, tc.text); got != tc.want {
+			t.Errorf("%q without %q is %q, want %q", tc.text, tc.refused, got, tc.want)
+		}
+	}
+}
+
 func TestAnAnswerOfOneSentenceThatIsRefusedTwiceNamesItsItemAndNeverSaysThereIsNone(t *testing.T) {
 	run := berthRun("[FERRY-7](1) has 3 sailings a day.")
 	run.denied = "3 sailings"
