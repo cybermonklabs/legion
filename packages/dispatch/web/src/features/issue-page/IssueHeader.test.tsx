@@ -10,7 +10,12 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
-import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
@@ -2865,6 +2870,38 @@ test("the actions menu shuts once a focus moved by code goes to a control outsid
     await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
     await afterFrameAndTasks();
     expect(status).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("an input method's Escape in the title's editor leaves the actions menu open, and a plain Escape closes it", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const { control, first } = await openIssueActionsByKey(user);
+    act(() => first.blur());
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("e");
+    const editor = await screen.findByRole("textbox", { name: "Issue title" });
+    await waitFor(() => expect(editor).toHaveFocus());
+    expect(control, "the title's editor closed the menu").toHaveAttribute("aria-expanded", "true");
+
+    expect(
+      pressAsInputMethod(editor, "Escape", {
+        beforePlain: () => {
+          expect(control, "an input method's Escape closed the menu").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+          expect(editor, "an input method's Escape took the focus from the editor").toHaveFocus();
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
   } finally {
     view.unmount();
     restore();
