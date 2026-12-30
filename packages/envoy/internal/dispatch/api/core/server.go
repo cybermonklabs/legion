@@ -158,6 +158,8 @@ type Deps struct {
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// InvocationsDeclared controls the whole-document OpenAPI declaration, never invocation handling.
+	InvocationsDeclared bool
 	// SafeDeleteHooks are the test switches shared with the document service.
 	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
@@ -829,13 +831,32 @@ func serviceCaller(issuer, subject string) string {
 }
 
 func (s *Server) RecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
-	if !present {
-		var err error
-		if caller, err = s.BearerSessionActor(r, caller, supplied); err != nil {
-			return model.Actor{}, err
-		}
+	actor, noted, err := s.ResolveRecordedActor(r, caller, present, supplied)
+	if err == nil {
+		NoteActorSession(r, noted, supplied)
 	}
-	return caller.Recorded(), nil
+	return actor, err
+}
+
+func NoteActorSession(r *http.Request, noted string, supplied *model.Actor) {
+	if noted == "" {
+		return
+	}
+	accesslog.Note(r.Context(), accesslog.KindSession, noted)
+	if named := apiform.NamedSession(supplied); named != "" {
+		accesslog.NoteActingSession(r.Context(), named)
+	}
+}
+
+func (s *Server) ResolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
+	if present {
+		return caller.Recorded(), "", nil
+	}
+	actor, noted, err := s.ResolveBearerSession(r, caller, supplied)
+	if err != nil {
+		return model.Actor{}, "", err
+	}
+	return actor.Recorded(), noted, nil
 }
 
 // credentialProvesSession is whether the request's credential proved a session of its own - a
@@ -869,20 +890,32 @@ func actScopes(credential *model.Credential) []string {
 	return credential.Scopes
 }
 
+// BearerSessionActor resolves the session a bearer caller acts as, and charges the request's
+// database time to it or, for a delegated token, to the session that acts for its subject. A caller
+// that may discard the answer takes ResolveBearerSession, which charges nothing, and calls NoteActorSession
+// on the branch that proceeds as that session. A check that makes no request takes SessionActorOf.
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, noted, err := s.ResolveBearerSession(r, authenticated, supplied)
+	if err == nil {
+		NoteActorSession(r, noted, supplied)
+	}
+	return actor, err
+}
+
+func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
 	var q Queryer
 	if s.Deps.Store != nil {
 		q = s.Deps.Store.Pool
 	}
 	actor, err := SessionActorOf(r.Context(), q, authenticated, supplied)
 	if err != nil {
-		return model.Actor{}, err
+		return model.Actor{}, "", err
 	}
-	if !CredentialProvesSession(authenticated) {
-		apiform.WarnLoneCR(r.Context(), "actor.id", actor.ID)
+	if CredentialProvesSession(authenticated) {
+		return actor, notedSession(actor.ID, authenticated.Credential), nil
 	}
-	accesslog.Note(r.Context(), accesslog.KindSession, actor.ID)
-	return actor, nil
+	apiform.WarnLoneCR(r.Context(), "actor.id", actor.ID)
+	return actor, actor.ID, nil
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
@@ -1058,6 +1091,8 @@ func RouteScopeRefusal(credential *model.Credential, scopes RouteScopeSet) error
 
 func (s *Server) RefuseLimitedToken(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	facts := LimitedTokenFactsOf(&route)
+	// A client may percent-encode a value that a pattern's wildcard takes, so only a pattern with none holds a path to its literal form.
+	literalPath := !strings.Contains(route.Pattern, "{")
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := AuthTimeOf(r.Context())
 		timed.Start()
@@ -1067,11 +1102,12 @@ func (s *Server) RefuseLimitedToken(route ApiRoute, next http.HandlerFunc) http.
 		var err error
 		if actor, decided := resolvedActor(r.Context()); decided {
 			asked := facts
-			asked.escapedPath = r.URL.EscapedPath() != r.URL.Path
+			asked.escapedPath = literalPath && r.URL.EscapedPath() != r.URL.Path
 			err = LimitedCallerRefusal(actor, asked, s.LimitedTokenMessages(), r.Method, r)
 		}
 		timed.Stop()
 		if err != nil {
+			noteLimitedCaller(r)
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -1268,6 +1304,9 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 	if err != nil {
 		return model.Actor{}, err
 	}
+	if named := strings.TrimSpace(sent); person.Act != nil && named != "" {
+		accesslog.NoteActingSession(r.Context(), named)
+	}
 	if GoingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		person.Act = actor.Act
 	}
@@ -1339,14 +1378,27 @@ func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 	acting, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return model.Actor{}, false
 	}
-	return acting, err == nil
+	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
+		accesslog.NoteActingSession(r.Context(), named)
+	}
+	return acting, true
 }
 
 func ActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (model.Actor, error) {
-	return apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, func(ctx context.Context, person model.Actor, session string) error {
+	return apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, mayNameSessionIn(q))
+}
+
+// UnchangedActSessionOf is apiform.UnchangedActingSession for a check, which reads through q.
+func UnchangedActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (string, error) {
+	return apiform.UnchangedActingSession(ctx, actor, supplied, mayNameSessionIn(q))
+}
+
+func mayNameSessionIn(q Queryer) func(ctx context.Context, person model.Actor, session string) error {
+	return func(ctx context.Context, person model.Actor, session string) error {
 		return PathSessionPersonRefusal(ctx, q, person, session)
-	})
+	}
 }
 
 func (s *Server) CallerHoldsScope(r *http.Request, scope string) bool {

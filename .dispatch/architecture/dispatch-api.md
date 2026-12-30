@@ -25,6 +25,7 @@ depends_on:
   dispatch-graph: build
   dispatch-identity: build
   dispatch-inbox: build
+  dispatch-invocations: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
