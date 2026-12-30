@@ -574,6 +574,7 @@ A check that it makes before that transaction reads through `core.ReadIssueWrite
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
 Dump the database with `pg_dump --enable-row-security` as a login that does not own the tables: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login the table `issues`.
+Keep the rights in the dump and in the restore: after `--no-privileges`, `dispatch_app` has no right to any table and each request fails.
 Row security on `issues` is enabled without `FORCE`, and a second policy gives every login but `dispatch_app` each row that it had, so that a server of the build before keeps working during a roll.
 `dispatch_request_role()` also reads `session_user`, because a function that runs as its owner sees neither `current_user` nor the `role` setting of a connection that logged in as `dispatch_app`.
 `20261225194950_issue_row_security` sets a `lock_timeout` of three seconds, because its exclusive lock on `issues` waits for each open read and later reads wait behind it.
@@ -605,6 +606,15 @@ A decorator that wraps a transaction must implement `WrappedTx`, or the store ca
 
 Set `security_invoker` on each view, also on one that a later migration replaces, because a view otherwise reads its tables as its owner, past every policy.
 In a migration that makes a `security definer` function, revoke `EXECUTE` from `PUBLIC`, which PostgreSQL grants on each new function, and pin `search_path` to `pg_catalog, public, pg_temp`.
+
+Read a delivery-rank revision with `IssueRankRevisionOf` or `ProjectRankRevisionOf` (`rank_revisions.go`): the two tables hold no project, so no policy can judge their rows, and these answer a request only for what its viewer sees, and null otherwise.
+A list that is read only at a past time takes the stored number, `StoredIssueRankRevision`, because the shadow of the table answers there.
+Record in an event the stored number, `StoredIssueRankRevision` or `StoredProjectRankRevision`, because a null there makes the whole payload null.
+While a project is private, the one who creates another project does not see the new one yet, so the event of its creation would fail.
+
+CI runs the parts `request_write_guard_*` of `api/tests/access`, which send each write route once on the request pool and require the answer that the route's drive declares.
+The parts `request_public_writes_*`, `request_session_writes_*` and `request_listed_writes_*` send each write on the owner's pool and on the request pool, as the drive's caller, as a session and under a token that lists its project, and require the same answers.
+They are tagged `manual`, because together they take over an hour of computing: run them after a change to a policy, a grant or an owner rule, by the labels that `bazel query 'filter("request_(public|session|listed)_writes_", //packages/envoy/internal/dispatch/api/tests/access:all)'` prints.
 
 ## Statement classes
 
@@ -643,7 +653,7 @@ Where a request's viewer is resolved in the snapshot, the first batch takes a ro
 `ConnectSnapshots` owns a dedicated connection that exposes only Snapshot transactions.
 `Pool.Rooms` and `Pool.Compaction` return a `SeparatePool`, which gives document work judged single reads, Snapshots and background transactions without the shared pool's nested-acquire guard.
 `SeparatePool.Snapshot` sends its idle bound in the begin message; zero keeps the session's bound.
-`SeparatePool.Acquire` marks its raw loan for retirement before any judged reuse, while ordinary reads and Snapshots reuse clean connections.
+`SeparatePool.Acquire` marks its raw loan for retirement before any judged reuse, while ordinary reads, Snapshots and the loans of `SeparatePool.AcquireJudged` reuse clean connections.
 `SeparatePool.Begin` inherits no request commit steps.
 
 `DECLARE` carries the class of its query, and `WITH HOLD` is a Write because it can run the query during commit; `FETCH`, `MOVE` and `CLOSE` are Read because the declaration already carried the query's effects.

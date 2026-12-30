@@ -1645,10 +1645,10 @@ var textTreeSessionSettings = map[string]string{
 // TextTrees is where the background display tree fill takes its connections: the reads that take
 // a batch's rows and texts by key, the count of the rows left that a pass makes as it begins, the
 // inserts of the trees and the retention's detaches and drops of partitions. The
-// fill is housekeeping that runs for hours - its first pass of a version ends only once every
-// stored text has a tree - so on the shared pool it would hold a connection every request reads
-// through for that whole time, and on the compaction pool it would queue a document's fold behind
-// a batch of markdown readings.
+// fill is housekeeping that can run for long - its first pass of a version reads the rows of every
+// kind of text but the document versions, and rests after each batch as long as the batch ran - so on
+// the shared pool it would hold a connection every request reads through for that whole time, and on
+// the compaction pool it would queue a document's fold behind a batch of markdown readings.
 // Unlike the rooms and compaction pools it is inside the nested-acquire guard, because the fill
 // reaches it through this type and stores its trees through texttrees.Table, which takes a *Pool:
 // the fill drains each batch's cursor before it stores anything, so it never asks for a second

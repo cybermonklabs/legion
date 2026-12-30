@@ -229,7 +229,7 @@ func TestACompactionDropsItsFoldWhenARebuildRunsInsideIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 		}
-		if _, err := versioned.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, newProofHistory(t, 303).write("rebuilt\n")); err != nil {
+		if _, err := versioned.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, newProofHistory(t, 303).write("rebuilt\n"), judged(t, versioned, tx, artifactID)); err != nil {
 			t.Fatalf("rebuild the document: %v", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -268,7 +268,7 @@ func TestACompactionDropsItsFoldWhenAnotherProcessCompactsInsideIt(t *testing.T)
 	reading := storedReading(t, versioned, artifactID)
 	var left []updateRow
 	duringCompactionFold(versioned, artifactID, func() {
-		other := NewPgVersioned(database)
+		other := newTakingProcess(database)
 		if result := compactUnderTail(t, other, artifactID); result.outcome != compactCompacted {
 			t.Fatalf("the other process's compaction = %+v, want it compacted", result)
 		}
@@ -289,8 +289,8 @@ func TestACompactionDropsItsFoldWhenAnOlderBuildCompactsInsideIt(t *testing.T) {
 	reading := storedReading(t, versioned, artifactID)
 	var left []updateRow
 	duringCompactionFold(versioned, artifactID, func() {
-		if deleted, err := NewPgVersioned(database).Compact(context.Background(), artifactID, 1); err != nil || deleted != 4 {
-			t.Fatalf("the older build's compaction deleted %d rows (%v), want 4", deleted, err)
+		if deleted := compactAsTheBuildBefore(t, database, artifactID); deleted != 4 {
+			t.Fatalf("the older build's compaction deleted %d rows, want 4", deleted)
 		}
 		left = storedRows(t, database, artifactID)
 	})
@@ -486,8 +486,8 @@ func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 	if after.InUse != 0 || after.Returned != before.Returned {
 		t.Fatalf("shared and rooms pools went from %+v to %+v across the compaction, want no connection handed out", before, after)
 	}
-	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 2 {
-		t.Fatalf("the compaction took %d compaction-pool connections, want its read's and its write's", taken)
+	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 7 {
+		t.Fatalf("the compaction took %d compaction-pool connections, want 7: those of its two judgements, its read, its take, its write and its give-up, and the write's again, which the give-up gets, closes and replaces since a raw borrower had it", taken)
 	}
 }
 

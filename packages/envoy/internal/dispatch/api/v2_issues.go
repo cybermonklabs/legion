@@ -199,6 +199,16 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
+func (body patchIssueV2Input) designGates(warn func(string, ...string)) ([]core.IssueDesignGate, error) {
+	if body.DesignGates == nil {
+		return nil, nil
+	}
+	if body.FoldedInto != nil || body.FoldReason != nil {
+		return nil, core.Errorf(apicode.InvalidIssue, "a fold cannot also write design_gates")
+	}
+	return designGatesOf(*body.DesignGates, warn)
+}
+
 func (body patchIssueV2Input) statusChangeInput() (core.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
@@ -567,18 +577,10 @@ func (s *server) patchIssueStatusV2(w http.ResponseWriter, r *http.Request, reco
 
 func (s *server) patchIssueFieldsV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueAdmissionRecovery]) {
 	body := core.V2Body[patchIssueV2Input](r)
-	var gates []core.IssueDesignGate
-	if body.DesignGates != nil {
-		if body.FoldedInto != nil || body.FoldReason != nil {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidIssue, "a fold cannot also write design_gates"))
-			return
-		}
-		valid, err := validDesignGates(r, *body.DesignGates)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		gates = valid
+	gates, err := body.designGates(apiform.LoneCRWarner(r.Context()))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, Admission: recovery})
 }
@@ -837,7 +839,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 	if !ok {
 		return
 	}
@@ -867,7 +869,7 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
 }
 
 const resultHeldSQL = `select exists (select 1 from check_results where id = $1)`

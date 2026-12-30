@@ -45,6 +45,15 @@ func (s SeparatePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return lend(conn), nil
 }
 
+// AcquireJudged takes a connection for several statements, as Pool.AcquireJudged does.
+func (s SeparatePool) AcquireJudged(ctx context.Context) (*JudgedConn, error) {
+	conn, err := checkedConn(ctx, s.pool)
+	if err != nil {
+		return nil, err
+	}
+	return &JudgedConn{conn: conn}, nil
+}
+
 // Begin opens a transaction for background work: it takes none of the steps that ctx carries for a request
 // (WithBeforeCommit, WithBeforeRequestWriteCommit).
 func (s SeparatePool) Begin(ctx context.Context) (pgx.Tx, error) {

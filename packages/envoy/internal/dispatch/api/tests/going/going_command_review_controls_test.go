@@ -1118,7 +1118,7 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	t.Parallel()
 	gate, reads := storetest.NewStatementGate(), &apitest.AccessCaseReads{}
-	f := testserver.SeedCommandDocument(t, testserver.NewCookieCommandWitness(t, storetest.TracedStore(t, storetest.Open(t), multitracer.New(gate, reads)), false))
+	f := testserver.SeedCommandDocument(t, testserver.NewCookieCommandWitness(t, storetest.TracedStore(t, storetest.Open(t), multitracer.New(storetest.CallersStatement(gate), reads)), false))
 	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.SuggestChange(t), 0)
 	header, err := api.ServerRecordGoingRequestForTest(f.Server, store.WithSystemWork(t.Context()), model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}, "", "A live header run.")
 	if err != nil {

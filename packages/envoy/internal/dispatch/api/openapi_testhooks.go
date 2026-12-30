@@ -16,7 +16,7 @@ const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
 func renderOpenAPIHooks() ([]OpenAPIFile, error) {
 	hooked := &server{Server: &core.Server{Deps: everyRouteDeps()}}
-	routes := slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !hooked.isTestHook(route) })
+	routes := slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook })
 	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, openAPIHooksInfo(), apicode.HookCodes(), markTestHook)
 	if err != nil {
 		return nil, fmt.Errorf("emit the test hooks' OpenAPI document: %w", err)
@@ -54,12 +54,8 @@ func openAPIHooksInfo() openapi31.Info {
 	return info
 }
 
-func (s *server) isTestHook(route core.ApiRoute) bool {
-	return !route.Ref.Row && s.Registries().Declaration(route.Ref).TestHook
-}
-
 func (s *server) servedOpenAPIRoutes(routes []core.ApiRoute) []core.ApiRoute {
-	return slices.DeleteFunc(slices.Clone(routes), s.isTestHook)
+	return slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRoute) bool { return route.TestHook })
 }
 
 func markTestHook(operation *openapi31.Operation) {

@@ -124,6 +124,28 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 		http.StatusOK)
 }
 
+func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	key, blocker := rig.Issue.Key, testserver.NewRule7Issue(t, rig, "Open, then closed")
+	daemon := rig.Class("the project's daemon", rig.Daemon)
+	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
+	judged := func(state string, want apitest.MatrixWant) {
+		t.Helper()
+		var sequence int64
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&sequence); err != nil {
+			t.Fatal(err)
+		}
+		step, call := rig.JudgedStep(t, daemon, "PATCH /api/v2/issues/{key}", key, map[string]any{"expected_sequence": sequence, "check_admission": true})
+		if step.Verdict != want.Verdict || step.Code != want.Code {
+			t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", state, step, want, call.Status, call.Body)
+		}
+		apitest.RequireStepAsCall(t, state, step, call, want)
+	}
+	judged("an issue whose blocker is open", apitest.WantDenied("ISSUE_CHANGED"))
+	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	judged("an issue whose blocker is closed", apitest.WantAllowed())
+}
+
 func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {

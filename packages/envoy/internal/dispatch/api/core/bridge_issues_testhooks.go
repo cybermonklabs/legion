@@ -4,7 +4,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -93,8 +92,6 @@ type CreateIssueInputForTest = CreateIssueInput
 
 func CreateIssueInputWaitsForTest(v *CreateIssueInput) IssueWaitsInput { return v.waits }
 
-var DecodeIssueWaitsForTest = DecodeIssueWaits
-
 var DedupeTrimmedKeysForTest = dedupeTrimmedKeys
 
 var DeliveryComponentKeyForTest = deliveryComponentKey
@@ -159,6 +156,10 @@ var IssueContinuationRowArgumentsForTest = issueContinuationRow.arguments
 
 type IssueContinuationRowForTest = issueContinuationRow
 
+func NewIssueContinuationRowForTest(id uuid.UUID, owner, route, path, filters string, projects []string) IssueContinuationRowForTest {
+	return issueContinuationRow{id: id, owner: owner, route: route, path: path, filters: filters, projects: projects}
+}
+
 const IssueContinuationTransactionStatementForTest = issueContinuationTransactionStatement
 
 var IssueContinuedFilteredForTest = issueContinuedFiltered
@@ -166,11 +167,6 @@ var IssueContinuedFilteredForTest = issueContinuedFiltered
 var IssueContinuedKeyWriteForTest = issueContinuedKeyWrite
 
 var IssueCrossParentSQLForTest = issueCrossParentSQL
-
-type IssueDependencyMembersFieldsForTest struct {
-	BlockedBy json.RawMessage
-	Owner     string
-}
 
 type IssueDetailForTest = IssueDetail
 
@@ -305,14 +301,6 @@ func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
 
 func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
-}
-
-func NewIssueContinuationRowForTest(id uuid.UUID, owner, route, path, filters string, projects []string) IssueContinuationRowForTest {
-	return issueContinuationRow{id: id, owner: owner, route: route, path: path, filters: filters, projects: projects}
-}
-
-func NewIssueDependencyMembersForTest(f IssueDependencyMembersFieldsForTest) *IssueDependencyMembers {
-	return &IssueDependencyMembers{BlockedBy: f.BlockedBy, Owner: f.Owner}
 }
 
 type NewIssueSettingsForTest = NewIssueSettings

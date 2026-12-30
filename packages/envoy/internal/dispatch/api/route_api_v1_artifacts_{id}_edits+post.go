@@ -30,7 +30,8 @@ var routePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 		fmt.Sprintf("It refuses an edit if the Markdown that GET .../text returns would exceed %d MiB ", pmdoc.MaxDocumentBytes>>20) +
 		"and be longer than before. It also refuses an increase in rendered Markdown weight if the result " +
 		core.RouteDescriptionNumbers.Sprintf("exceeds %d weighted elements. ", pmdoc.MaxDocumentElements) +
-		editDecodeCapDescription + ". Each refusal returns 413 CAP_EXCEEDED, puts the reason in error and writes nothing.",
+		"These Markdown size refusals return 413 CAP_EXCEEDED, put the reason in error and write nothing. " +
+		editDecodeCapDescription + " Other decode-cap refusals return 413 CAP_EXCEEDED and write nothing.",
 	Handler:       (*core.Server).EditArtifact,
 	Successor:     core.SuccessorIs(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    core.ScopeProjectForAPI,

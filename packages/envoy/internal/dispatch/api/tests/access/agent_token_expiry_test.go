@@ -72,8 +72,17 @@ func listedTokens(t *testing.T, handler http.Handler, prefix, login string) []ap
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
 	}
+	return tokenRowsOf(t, prefix, response)
+}
+
+func tokenRowsOf(t *testing.T, prefix string, response *httptest.ResponseRecorder) []apitest.AgentTokenRow {
+	t.Helper()
 	if prefix == "/api/v2" {
-		return apitest.DecodeBody[core.PageForTest[apitest.AgentTokenRow]](t, response).Items
+		listed := apitest.DecodeBody[core.PageForTest[apitest.AgentTokenRow]](t, response)
+		if listed.Total != len(listed.Items) {
+			t.Errorf("a list of %d tokens gives the total %d", len(listed.Items), listed.Total)
+		}
+		return listed.Items
 	}
 	return apitest.DecodeBody[[]apitest.AgentTokenRow](t, response)
 }
@@ -351,7 +360,7 @@ func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
 	kind := tokenKinds[0]
 	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "counts its round trips", kind.scopes, nil)
 	sent := new(storetest.SentStatements)
-	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+	deps.System = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
 	deps.IdentityCache = identity.NewCache(clocktest.New(time.Now()))
 	served := testserver.DirectServer(deps)
 	hash := sha256.Sum256([]byte(minted.Token))
@@ -362,7 +371,7 @@ func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
 		}
 	}
 	look()
-	backend := apitest.SingleConnectionBackend(t, ctx, deps.Store)
+	backend := apitest.SingleConnectionBackend(t, ctx, deps.System)
 	before := sent.RoundTripCount()
 	look()
 	trips := slices.DeleteFunc(sent.RoundTripsSince(before), func(trip storetest.RoundTrip) bool {
@@ -371,7 +380,7 @@ func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
 	if len(trips) != 1 || len(trips[0].Statements) != 1 {
 		t.Errorf("a lookup whose text its connection prepared made %d round trips, want one of one statement: %+v", len(trips), trips)
 	}
-	if after := apitest.SingleConnectionBackend(t, ctx, deps.Store); after != backend {
+	if after := apitest.SingleConnectionBackend(t, ctx, deps.System); after != backend {
 		t.Errorf("backend %d follows the lookup on %d, want the same connection", after, backend)
 	}
 }

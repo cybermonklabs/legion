@@ -101,12 +101,25 @@ func TestASeparatePoolReusesCleanConnectionsWithoutTheSharedGuard(t *testing.T) 
 		if _, err := pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
 			t.Fatal(err)
 		}
+		judged, err := pool.AcquireJudged(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lent uint32
+		err = judged.QueryRow(ctx, "select pg_backend_pid()").Scan(&lent)
+		judged.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lent != before {
+			t.Error("a clean read and a judged loan used different connections")
+		}
 		tx, err := pool.Snapshot(ctx, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if BackendPID(tx) != before {
-			t.Error("a clean read and Snapshot used different connections")
+			t.Error("a judged loan and the Snapshot after it used different connections")
 		}
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)

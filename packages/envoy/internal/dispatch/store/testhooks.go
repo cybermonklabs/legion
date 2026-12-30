@@ -45,6 +45,9 @@ func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.R
 // What a test sends there reaches no record of the transaction.
 func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
 
+// PgxPoolForTest is the pool behind s, for a test that compares the one a tracer names.
+func (s SeparatePool) PgxPoolForTest() *pgxpool.Pool { return s.pool }
+
 // RequestViewerStateForTest is what the database held for one request operation: the role it ran
 // as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
 type RequestViewerStateForTest struct {

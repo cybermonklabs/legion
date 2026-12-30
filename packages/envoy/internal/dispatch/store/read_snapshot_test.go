@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
@@ -163,8 +163,7 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 	})
 	pool := database.Pool
 	failedSQL := func(err error) bool {
-		var refused *pgconn.PgError
-		return errors.As(err, &refused) && refused.Code == "22012"
+		return ReadSQLState(err).Is(pgerrcode.DivisionByZero)
 	}
 	fault := errors.New("the callback's own panic")
 	panicOnScan := func() { panic(fault) }
