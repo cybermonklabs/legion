@@ -6,20 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -355,7 +357,7 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("info: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, "ses_settings"), Created: true, StartSeq: 1, StreamID: streamIDOf(t, consumers), CreatedAt: info.Created}) {
+	if withoutPosition(start) != (SessionConsumerStart{Name: fixedName(t, "ses_settings"), Created: true, StartSeq: 1, StreamID: streamIDOf(t, consumers), CreatedAt: info.Created}) {
 		t.Fatalf("Ensure of a new consumer on an empty stream = %+v, want created at 1 with no gap, naming the consumer it created", start)
 	}
 	config := info.Config
@@ -401,7 +403,7 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 		return err
 	})
 	want := SessionConsumerStart{Name: fixedName(t, "ses_settings"), StartSeq: config.OptStartSeq, PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer, CreatedAt: info.Created}
-	if againErr != nil || again != want {
+	if againErr != nil || withoutPosition(again) != want {
 		t.Fatalf("Ensure of a consumer as it stands = %+v, %v; want %+v, nothing done and its start %d", again, againErr, want, config.OptStartSeq)
 	}
 }
@@ -413,7 +415,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	const session = "ses_fresh"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent, "notifications.dispatch.issue.K-1.>"}
-	publishStored(t, owner, "notifications.dispatch.issue.K-1.comment", "before 1")
+	oldest := publishStored(t, owner, "notifications.dispatch.issue.K-1.comment", "before 1")
 	publishStored(t, owner, "notifications.github.o.r.push", "unfiltered")
 	last := publishStored(t, owner, "notifications.dispatch.issue.K-1.comment", "before 2")
 
@@ -443,9 +445,9 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	want := SessionConsumerStart{Name: fixedName(t, session), StartSeq: last + 1, StreamID: streamIDOf(t, consumers), AckFloor: last, LastSeq: last,
+	want := SessionConsumerStart{Name: fixedName(t, session), StartSeq: last + 1, StreamID: streamIDOf(t, consumers), AckFloor: last, FirstSeq: oldest, LastSeq: last,
 		PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer, CreatedAt: info.Created}
-	if start != want {
+	if withoutPosition(start) != want {
 		t.Fatalf("RestartAtFloor of a consumer that delivered nothing = %+v, want %+v, it kept at %d with no gap", start, want, last+1)
 	}
 
@@ -610,9 +612,9 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, LastSeq: written,
+	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, FirstSeq: written, LastSeq: written,
 		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
-	if start != kept {
+	if withoutPosition(start) != kept {
 		t.Fatalf("RestartAtFloor with nothing awaiting an ack = %+v, want %+v, the consumer kept at %d", start, kept, written+1)
 	}
 	var after *jetstream.ConsumerInfo
@@ -686,9 +688,9 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckKeepsTheConsumerAndDeliversItAga
 	}); err != nil {
 		t.Fatalf("info after the restart: %v", err)
 	}
-	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1, Redeliver: true, Requeued: 1, LastSeq: held,
+	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1, Redeliver: true, Requeued: 1, FirstSeq: held, LastSeq: held,
 		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
-	if start != kept {
+	if withoutPosition(start) != kept {
 		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want %+v, the consumer kept at %d with the message put back", start, kept, held)
 	}
 	if !after.Created.Equal(before.Created) {
@@ -1023,9 +1025,9 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers), AckFloor: gone[0] - 1, LastSeq: last,
+	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers), AckFloor: gone[0] - 1, FirstSeq: last, LastSeq: last,
 		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
-	if start != kept {
+	if withoutPosition(start) != kept {
 		t.Fatalf("RestartAtFloor below the stream's first sequence = %+v, want %+v, it kept at %d with a gap", start, kept, gone[0])
 	}
 
@@ -1036,8 +1038,8 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ensure seeded: %v", err)
 	}
-	if want := (SessionConsumerStart{Name: fixedName(t, "ses_seeded"), Created: true, StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers), AckFloor: gone[0] - 1, LastSeq: last,
-		CreatedAt: consumerInfo(t, consumers, "ses_seeded").Created}); seeded != want {
+	if want := (SessionConsumerStart{Name: fixedName(t, "ses_seeded"), Created: true, StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers), AckFloor: gone[0] - 1, FirstSeq: last, LastSeq: last,
+		CreatedAt: consumerInfo(t, consumers, "ses_seeded").Created}); withoutPosition(seeded) != want {
 		t.Fatalf("Ensure seeded below the stream's first sequence = %+v, want %+v, created at %d with a gap", seeded, want, gone[0])
 	}
 	var held SessionConsumerStart
@@ -1092,9 +1094,9 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 	}
 	wg.Wait()
 	for i := range ids {
-		want := SessionConsumerStart{Name: fixedName(t, ids[i]), StartSeq: seqs[i], Gap: i < gone, StreamID: streamID, AckFloor: seqs[i] - 1, LastSeq: seqs[sessions-1],
+		want := SessionConsumerStart{Name: fixedName(t, ids[i]), StartSeq: seqs[i], Gap: i < gone, StreamID: streamID, AckFloor: seqs[i] - 1, FirstSeq: seqs[gone], LastSeq: seqs[sessions-1],
 			PriorDelivered: before[i].Delivered.Stream, PriorCreated: before[i].Created, PriorSent: before[i].Delivered.Consumer, CreatedAt: before[i].Created}
-		if errs[i] != nil || starts[i] != want {
+		if errs[i] != nil || withoutPosition(starts[i]) != want {
 			t.Errorf("RestartAtFloor of %s = %+v, %v; want %+v", ids[i], starts[i], errs[i], want)
 		}
 	}
@@ -1295,79 +1297,38 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	}
 }
 
-// TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce holds the passed-over count of a filter
-// change whose kept filters overlap in part, where a message a follow and an own form both match is
-// kept once: it is taken off the count once, and an overlap that another contains is left out of
-// the counting consumer, whose create the server would refuse. A change that drops no filter
-// reports nothing.
-func TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce(t *testing.T) {
+func TestAFilterChangeReportsPatternsThatLoseCoverage(t *testing.T) {
 	t.Parallel()
 	const session = "ses_passed_over_once"
 	const everyDispatch, infraForms, infra = "notifications.dispatch.>", "notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.INFRA.>"
-	const ownForm, otherIssue = "notifications.dispatch.agent.INFRA." + session, "notifications.dispatch.issue.OTHER.OTHER-1.comment.created"
 	for _, row := range []struct {
-		name            string
-		before, follows []string
-		stored          []string
-		want            map[string]uint64
+		name                  string
+		before, follows, want []string
 	}{
-		{"one message passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue}, map[string]uint64{everyDispatch: 1}},
-		{"two messages passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue, otherIssue}, map[string]uint64{everyDispatch: 2}},
-		{"two overlaps with the dropped filter that are one subject", []string{infraForms}, []string{"notifications.dispatch.*.INFRA." + session}, []string{ownForm, "notifications.dispatch.agent.INFRA.ses_b"}, map[string]uint64{infraForms: 1}},
-		{"the same follow, from its own filters to the session's", followFilters(session, []string{infra}), []string{infra}, []string{ownForm, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created"}, nil},
+		{"a broad pattern partially covered by narrower follows", []string{everyDispatch}, []string{infra}, []string{everyDispatch}},
+		{"a pattern partially covered by overlapping follows", []string{infraForms}, []string{"notifications.dispatch.*.INFRA." + session}, []string{infraForms}},
+		{"the same follow, from its own filters to the session's", followFilters(session, []string{infra}), []string{infra}, nil},
+		{"disjoint lengths together keep all subjects", []string{"notifications.team.>"}, []string{"notifications.team.*", "notifications.team.*.>"}, nil},
+		{"missing one length leaves a hole", []string{"notifications.team.>"}, []string{"notifications.team.*", "notifications.team.*.*.>"}, []string{"notifications.team.>"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			owner, consumers := sessionConsumersOnStream(t)
 			addSessionConsumer(t, owner.JS(), session, row.before, 1)
-			for _, subject := range row.stored {
-				publishStored(t, owner, subject, "pending at the change")
-			}
-			var reports []map[string]uint64
-			consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
-				reports = append(reports, maps.Clone(passedOver))
+			var reports [][]string
+			consumers.SetNarrowed(func(_ string, dropped []string, _ bool) {
+				reports = append(reports, slices.Clone(dropped))
 			})
 			if err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
 				t.Fatalf("change the filters: %v", err)
 			}
 			switch {
 			case row.want == nil && len(reports) != 0:
-				t.Fatalf("the change reported %v passed over, want nothing", reports)
-			case row.want != nil && (len(reports) != 1 || !maps.Equal(reports[0], row.want)):
-				t.Fatalf("the change reported %v passed over, want %v once", reports, row.want)
+				t.Fatalf("the change reported %v dropped patterns, want nothing", reports)
+			case row.want != nil && (len(reports) != 1 || !slices.Equal(reports[0], row.want)):
+				t.Fatalf("the change reported %v dropped patterns, want %v once", reports, row.want)
 			}
 		})
-	}
-}
-
-// TestAFilterChangeWhoseOverlapGoesUncountedReportsNoNumber holds a dropped filter whose own messages
-// are counted and whose overlap with a kept filter is not, since the second counting consumer is
-// refused: the count is unknown, and the change reports nothing rather than the whole of it.
-func TestAFilterChangeWhoseOverlapGoesUncountedReportsNoNumber(t *testing.T) {
-	t.Parallel()
-	const session, everyDispatch, infra = "ses_passed_over_unknown", "notifications.dispatch.>", "notifications.dispatch.*.INFRA.>"
-	owner, consumers := sessionConsumersOnStream(t)
-	addSessionConsumer(t, owner.JS(), session, []string{everyDispatch}, 1)
-	publishStored(t, owner, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created", "kept by the change")
-	var reports []map[string]uint64
-	consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
-		reports = append(reports, maps.Clone(passedOver))
-	})
-	counts := 0
-	consumers.SetCreateFault(func(consumer string) error {
-		if !strings.HasPrefix(consumer, passedOverConsumerPrefix) {
-			return nil
-		}
-		if counts++; counts == 2 {
-			return errors.New("the overlap's counting consumer is refused")
-		}
-		return nil
-	})
-	if err := consumers.UpdateFilter(testwait.Context(t), session, []string{infra}); err != nil {
-		t.Fatalf("change the filters: %v", err)
-	}
-	if counts != 2 || len(reports) != 0 {
-		t.Fatalf("%d counting consumers were asked for and the change reported %v; want 2 and nothing, since the count is unknown", counts, reports)
 	}
 }
 
@@ -1886,7 +1847,7 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	}
 	testwait.Returns(t, "ListSessionConsumers without the list grant to return the server's refusal", func() {
 		err = madeAgainOnceBack(day, func() error {
-			_, err := consumers.ListSessionConsumers(day)
+			_, _, err := consumers.ListSessionConsumers(day)
 			return err
 		})
 	})
@@ -1998,7 +1959,7 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 
 	var listed map[string]*jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		listed, err = consumers.ListSessionConsumers(ctx)
+		listed, _, err = consumers.ListSessionConsumers(ctx)
 		return err
 	}); err != nil {
 		t.Fatalf("list: %v", err)
@@ -2014,9 +1975,9 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 		start, ok, err = consumers.KeepListed(ctx, kept, []string{contracts.LegacyAgentSubject(kept)}, listed[kept])
 		return err
 	})
-	want := SessionConsumerStart{Name: fixedName(t, kept), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, LastSeq: unacked,
+	want := SessionConsumerStart{Name: fixedName(t, kept), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, FirstSeq: written, LastSeq: unacked,
 		PriorDelivered: listed[kept].Delivered.Stream, PriorCreated: listed[kept].Created, PriorSent: listed[kept].Delivered.Consumer, CreatedAt: listed[kept].Created}
-	if err != nil || !ok || start != want {
+	if err != nil || !ok || withoutPosition(start) != want {
 		t.Fatalf("KeepListed of an acked consumer = %+v, %t, %v; want %+v kept, its AckFloor StartSeq-1", start, ok, err, want)
 	}
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -2041,6 +2002,7 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 	}
 	for _, tc := range []struct {
 		name        string
+		complete    bool
 		total, held int
 		at          func(t *testing.T, i int) listPosition
 		offsets     []int
@@ -2064,7 +2026,7 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			return shapes.session(t, i)
 		}},
-		{name: "non_session_position", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+		{name: "non_session_position", complete: true, total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 0 {
 				return shapes.listener(t, i)
 			}
@@ -2082,19 +2044,35 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			return shapes.session(t, i)
 		}},
-		{name: "repeated_record", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+		{name: "repeated_record", complete: true, total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.answeredTwice(t, i)
 			}
 			return shapes.session(t, i)
 		}},
-		{name: "unnamed_create_sorted_first", total: 301, held: 301, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+		{name: "unnamed_create_sorted_first", complete: true, total: 301, held: 301, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 0 {
 				return shapes.session(t, 999)
 			}
 			return shapes.session(t, i)
 		}},
 		{name: "empty_terminal", total: 300, held: 256, offsets: []int{0, 255, 0, 255, 0, 255}, at: shapes.session, unsettled: true},
+		{name: "empty_complete_list", complete: true, offsets: []int{0}, at: shapes.session},
+		{name: "unnamed_record", total: 260, held: 260, offsets: []int{0, 254, 0, 254, 0, 254}, unsettled: true, at: func(t *testing.T, i int) listPosition {
+			if i == 100 {
+				p := shapes.standIn(t, i)
+				p.missing = false
+				return p
+			}
+			return shapes.session(t, i)
+		}},
+		{name: "nil_record", total: 260, held: 260, offsets: []int{0, 254, 0, 254, 0, 254}, unsettled: true, at: func(t *testing.T, i int) listPosition {
+			p := shapes.session(t, i)
+			if i == 100 {
+				p.record, p.listed = json.RawMessage("null"), ""
+			}
+			return p
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2116,8 +2094,9 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 
 			ctx := testwait.Context(t)
 			var listed map[string]*jetstream.ConsumerInfo
+			var complete bool
 			err = madeAgainOnceBack(ctx, func() (err error) {
-				listed, err = consumers.ListSessionConsumers(ctx)
+				listed, complete, err = consumers.ListSessionConsumers(ctx)
 				return err
 			})
 			if tc.unsettled {
@@ -2133,6 +2112,9 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			if err != nil {
 				t.Fatalf("list the session consumers: %v; the list asked for the pages at offsets %v", err, asked())
+			}
+			if complete != tc.complete {
+				t.Errorf("the scan is complete: %t, want %t", complete, tc.complete)
 			}
 			if got := asked(); !slices.Equal(got, tc.offsets) {
 				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
@@ -2234,7 +2216,8 @@ func TestTheConsumerListIsReadAgainFromItsStartUntilItsPagesAddUp(t *testing.T) 
 			var handed []string
 			err = madeAgainOnceBack(ctx, func() error {
 				handed = nil
-				return consumers.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) { handed = append(handed, info.Name) })
+				_, err := consumers.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) { handed = append(handed, info.Name) })
+				return err
 			})
 			if got := asked(); !slices.Equal(got, tc.offsets) {
 				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
@@ -2634,6 +2617,303 @@ func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	}
 }
 
+type unansweredRead struct {
+	name   string
+	owner  *Client
+	client *Client
+	relay  *testnats.UnansweredRelay
+	fake   *clocktest.Fake
+	logs   *logtest.Buffer
+	start  time.Time
+}
+
+func newUnansweredRead(t *testing.T, sessionID string, fake *clocktest.Fake) *unansweredRead {
+	t.Helper()
+	r := &unansweredRead{name: fixedName(t, sessionID), fake: fake, logs: &logtest.Buffer{}, start: fake.Now()}
+	r.owner, _ = sessionConsumersOnStream(t)
+	r.relay = testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("INFO", r.name))
+	r.client = relayedClient(t, r.relay, WithClock(r.fake), withLossAtOnce(), WithLogger(slog.New(slog.NewJSONHandler(r.logs, nil))))
+	return r
+}
+
+func (r *unansweredRead) create(t *testing.T) {
+	t.Helper()
+	config := jetstream.ConsumerConfig{Durable: r.name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "notifications.agent." + r.name}
+	if _, err := r.owner.upsertConsumer(testwait.Context(t), r.name, config, "create"); err != nil {
+		t.Fatalf("create the consumer the read is of: %v", err)
+	}
+}
+
+func (r *unansweredRead) begin(t *testing.T) *running[*jetstream.ConsumerInfo] {
+	t.Helper()
+	ctx, cancel := clock.WithShownTimeout(r.fake, testwait.Context(t), 5*time.Second)
+	t.Cleanup(cancel)
+	return runCall(func() (*jetstream.ConsumerInfo, error) { return r.client.consumerInfo(ctx, r.name) })
+}
+
+func (r *unansweredRead) requireLine(t *testing.T, requests int, answered bool) {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, r.logs.String()) {
+		if line["msg"] == "consumer read asked again, since no server had answered it" {
+			lines = append(lines, line)
+		}
+	}
+	if requests == 1 {
+		if len(lines) != 0 {
+			t.Errorf("a read of one request logged %v, want no line", lines)
+		}
+		return
+	}
+	if len(lines) != 1 || lines[0]["consumer"] != r.name || lines[0]["requests"] != float64(requests) || lines[0]["answered"] != answered {
+		t.Errorf("the read logged %v, want one line of %s with %d requests, answered %t", lines, r.name, requests, answered)
+	}
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadNoServerAnswersIsAskedAgain(t *testing.T) {
+	for _, exists := range []bool{true, false} {
+		t.Run(fmt.Sprintf("consumer exists %t", exists), func(t *testing.T) {
+			r := newUnansweredRead(t, fmt.Sprintf("ses_asked_again_%t", exists), clocktest.New(time.Now()))
+			if exists {
+				r.create(t)
+			}
+			before := r.client.Connection().NumSubscriptions()
+			r.relay.Arm(1)
+			read := r.begin(t)
+			awaitSent(t, r.relay, 1, "the first request, which no server answers")
+			standJustBefore(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+			if sends := r.relay.Sent(); sends != 1 {
+				t.Fatalf("%d requests before 2 s, want one", sends)
+			}
+			r.fake.Set(r.start.Add(2 * time.Second))
+			info, err := read.await(t, "the repeat's answer")
+			switch {
+			case exists && (err != nil || info.Name != r.name):
+				t.Fatalf("the read = %+v, %v; want the consumer", info, err)
+			case !exists && !errors.Is(err, jetstream.ErrConsumerNotFound):
+				t.Fatalf("the read = %+v, %v; want the server's not-found answer", info, err)
+			}
+			untilSubscriptions(t, r.client.Connection(), before, "both requests to end their reply subscriptions")
+			r.requireLine(t, 2, true)
+		})
+	}
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadTakesALateAnswerToItsFirstRequest(t *testing.T) {
+	r := newUnansweredRead(t, "ses_answered_late", clocktest.New(time.Now()))
+	r.create(t)
+	release := make(chan struct{})
+	r.relay.HoldNext(release)
+	read := r.begin(t)
+	awaitSent(t, r.relay, 1, "the first request, which the relay holds")
+	r.relay.Arm(2)
+	moveTo(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+	awaitSent(t, r.relay, 1, "the first repeat, which no server answers")
+	moveTo(t, r.fake, r.start.Add(3*time.Second), "the second repeat")
+	awaitSent(t, r.relay, 2, "the second repeat, which no server answers")
+	r.fake.Set(r.start.Add(3500 * time.Millisecond))
+	close(release)
+	if info, err := read.await(t, "the first request's late answer"); err != nil || info.Name != r.name {
+		t.Fatalf("the read = %+v, %v; want the consumer of the first request's answer", info, err)
+	}
+	r.requireLine(t, 3, true)
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadNoServerEverAnswersEndsWithItsCallersBudget(t *testing.T) {
+	r := newUnansweredRead(t, "ses_never_answered", clocktest.New(time.Now()))
+	before := r.client.Connection().NumSubscriptions()
+	r.relay.Arm(16)
+	read := r.begin(t)
+	awaitSent(t, r.relay, 1, "the first request")
+	moveTo(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+	awaitSent(t, r.relay, 2, "the first repeat")
+	moveTo(t, r.fake, r.start.Add(3*time.Second), "the second repeat")
+	awaitSent(t, r.relay, 3, "the second repeat")
+	standJustBefore(t, r.fake, r.start.Add(5*time.Second), "the budget's end")
+	if read.ended() {
+		t.Fatal("the read ended before its budget")
+	}
+	r.fake.Set(r.start.Add(5 * time.Second))
+	if info, err := read.await(t, "the read to end with its budget"); info != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the read = %+v, %v; want deadline exceeded", info, err)
+	}
+	if sends := r.relay.Sent(); sends != 3 {
+		t.Errorf("%d requests, want 3", sends)
+	}
+	untilSubscriptions(t, r.client.Connection(), before, "the three requests to end their reply subscriptions")
+	r.requireLine(t, 3, false)
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadThatFailsIsNotAskedAgain(t *testing.T) {
+	const refused = "test.consumer.info.refused"
+	for _, row := range []struct {
+		name    string
+		answer  func(t *testing.T, r *unansweredRead)
+		fails   func(r *unansweredRead)
+		want    func(err error) bool
+		repeats int
+	}{
+		{name: "an answer that is an error", answer: func(t *testing.T, r *unansweredRead) {
+			answer := fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":%d,"description":"JetStream system temporarily unavailable"}}`, clusterNotAvailable)
+			if _, err := r.owner.Connection().Subscribe(refused, func(m *nats.Msg) { _ = m.Respond(answer) }); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.owner.Connection().Flush(); err != nil {
+				t.Fatal(err)
+			}
+			r.relay.Misdirect(0, 2, refused)
+		}, want: func(err error) bool {
+			var api *jetstream.APIError
+			return errors.As(err, &api) && api.ErrorCode == clusterNotAvailable
+		}},
+		{name: "no responders", answer: func(_ *testing.T, r *unansweredRead) { r.relay.Misdirect(0, 2, "test.consumer.info.nobody") },
+			want: func(err error) bool { return errors.Is(err, nats.ErrNoResponders) }},
+		{name: "the connection lost", answer: func(_ *testing.T, r *unansweredRead) { r.relay.Arm(16) },
+			fails: func(r *unansweredRead) { r.relay.Drop() },
+			want:  func(err error) bool { return errors.Is(err, ErrRequestLostWithConnection) }},
+		{name: "the connection lost with a repeat open", answer: func(_ *testing.T, r *unansweredRead) { r.relay.Arm(16) }, repeats: 1,
+			fails: func(r *unansweredRead) { r.relay.Drop() },
+			want:  func(err error) bool { return errors.Is(err, ErrRequestLostWithConnection) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newUnansweredRead(t, "ses_read_fails", clocktest.New(time.Now()))
+			row.answer(t, r)
+			read := r.begin(t)
+			awaitSent(t, r.relay, 1, "the first request")
+			if row.repeats > 0 {
+				moveTo(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+				awaitSent(t, r.relay, 2, "the first repeat")
+			}
+			if row.fails != nil {
+				row.fails(r)
+			}
+			if info, err := read.await(t, "the read to end with the failure"); info != nil || !row.want(err) {
+				t.Fatalf("the read = %+v, %v; want %s", info, err, row.name)
+			}
+			if sends := r.relay.Sent(); sends != 1+row.repeats {
+				t.Errorf("%d requests, want %d", sends, 1+row.repeats)
+			}
+			r.requireLine(t, 1+row.repeats, false)
+		})
+	}
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadEndsWithItsBudgetWhileItsRepeatsAreStuckAtTheirPublish(t *testing.T) {
+	r := newUnansweredRead(t, "ses_repeats_stuck", clocktest.New(time.Now()))
+	r.relay.Arm(16)
+	read := r.begin(t)
+	awaitSent(t, r.relay, 1, "the first request")
+	stuck, release := make(chan struct{}, 2), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	publish := func(context.Context) {
+		stuck <- struct{}{}
+		<-release
+	}
+	r.client.beforeConfirmedPublish.Store(&publish)
+	moveTo(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+	testwait.Receive(t, "the first repeat to be stuck at its publish", stuck)
+	moveTo(t, r.fake, r.start.Add(3*time.Second), "the second repeat")
+	testwait.Receive(t, "the second repeat to be stuck at its publish", stuck)
+	moveTo(t, r.fake, r.start.Add(5*time.Second), "the budget's end")
+	if info, err := read.await(t, "the read to end with its budget while both repeats are stuck"); info != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the read = %+v, %v; want deadline exceeded", info, err)
+	}
+	if open := len(openConsumerReadRepeats); open != 2 {
+		t.Errorf("%d repeats are counted open while two are stuck, want 2", open)
+	}
+	free()
+	untilNoRepeatIsOpen(t)
+	r.requireLine(t, 3, false)
+}
+
+func untilNoRepeatIsOpen(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "every repeat to end and give its place back (the last read is how many are open)", func() (int, bool) {
+		open := len(openConsumerReadRepeats)
+		return open, open == 0
+	})
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestTenUnansweredConsumerReadsKeepTwoRepeatsOpen(t *testing.T) {
+	const reads = 10
+	rows := make([]*unansweredRead, reads)
+	calls := make([]*running[*jetstream.ConsumerInfo], reads)
+	sent := func() (total int) {
+		for _, r := range rows {
+			total += r.relay.Sent()
+		}
+		return total
+	}
+	fake := clocktest.New(time.Now())
+	for i := range rows {
+		rows[i] = newUnansweredRead(t, fmt.Sprintf("ses_unanswered_together_%d", i), fake)
+		rows[i].relay.Arm(16)
+		calls[i] = rows[i].begin(t)
+		awaitSent(t, rows[i].relay, 1, "the first request")
+	}
+	start := fake.Now()
+	for _, step := range []struct {
+		at    time.Duration
+		armed int
+	}{{2 * time.Second, reads}, {2250 * time.Millisecond, reads - 2}, {3 * time.Second, reads}, {3250 * time.Millisecond, reads}} {
+		fake.AwaitArmedCountAt(t, "the reads' next repeats, or the ends of their waits for a place", start.Add(step.at), step.armed)
+		fake.Set(start.Add(step.at))
+	}
+	testwait.Until(t, "two repeats to be sent", func() (int, bool) { total := sent(); return total, total >= reads+2 })
+	fake.AwaitArmedCountAt(t, "every read's budget", start.Add(5*time.Second), reads)
+	fake.Set(start.Add(5 * time.Second))
+	for i, call := range calls {
+		if _, err := call.await(t, "the read to end with its budget"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("read %d = %v, want deadline exceeded", i, err)
+		}
+		if err := rows[i].client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if total := sent(); total != reads+2 {
+		t.Errorf("ten reads sent %d requests, want their ten first ones and two repeats", total)
+	}
+	untilNoRepeatIsOpen(t)
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestABurstOfUnansweredConsumerReadsTakesTurnsForTheTwoRepeats(t *testing.T) {
+	const reads = 5
+	fake := clocktest.New(time.Now())
+	rows := make([]*unansweredRead, reads)
+	calls := make([]*running[*jetstream.ConsumerInfo], reads)
+	for i := range rows {
+		rows[i] = newUnansweredRead(t, fmt.Sprintf("ses_unanswered_burst_%d", i), fake)
+		rows[i].create(t)
+		rows[i].relay.Arm(1)
+		calls[i] = rows[i].begin(t)
+		awaitSent(t, rows[i].relay, 1, "the first request, which no server answers")
+	}
+	for range cap(openConsumerReadRepeats) {
+		openConsumerReadRepeats <- struct{}{}
+	}
+	start := fake.Now()
+	fake.AwaitArmedCountAt(t, "every read's first repeat", start.Add(2*time.Second), reads)
+	fake.Set(start.Add(2 * time.Second))
+	fake.AwaitArmedCountAt(t, "every read's wait for a place", start.Add(2250*time.Millisecond), reads)
+	for range cap(openConsumerReadRepeats) {
+		<-openConsumerReadRepeats
+	}
+	for i, call := range calls {
+		if info, err := call.await(t, "the answer of the read's repeat"); err != nil || info.Name != rows[i].name {
+			t.Errorf("read %d = %+v, %v; want the consumer", i, info, err)
+		}
+		rows[i].requireLine(t, 2, true)
+	}
+}
+
 func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 	t.Parallel()
 	t.Run("fixed mode: an id that names no consumer", func(t *testing.T) {
@@ -2957,7 +3237,7 @@ func TestTheResumeLaneIsTheListenersOwn(t *testing.T) {
 	}
 	lane := SessionResumeSubjectPrefix + ">"
 	if slices.Contains(StreamSubjects(), lane) {
-		t.Errorf("StreamSubjects() = %q, want no %s among them: no consumer filter takes the lane", StreamSubjects(), lane)
+		t.Errorf("StreamSubjects() = %q, want no %s among them: no session consumer's filter takes the lane", StreamSubjects(), lane)
 	}
 	if !slices.Contains(StreamCarriedSubjects(), lane) {
 		t.Errorf("StreamCarriedSubjects() = %q, want %s among them", StreamCarriedSubjects(), lane)
@@ -3001,7 +3281,7 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 
 	var listed map[string]*jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		listed, err = consumers.ListSessionConsumers(ctx)
+		listed, _, err = consumers.ListSessionConsumers(ctx)
 		return err
 	}); err != nil {
 		t.Fatalf("list: %v", err)
@@ -3234,182 +3514,34 @@ func deleteOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID 
 	return deleted, err
 }
 
-func TestGitHubWildcardNarrowingCountsOnlyNamedKindsPassedOver(t *testing.T) {
+func TestGitHubWildcardNarrowingNamesPatternsThatLoseCoverage(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t)
-	consumers.SetNarrowed(func(string, map[string]uint64, bool) {})
+	consumers := SessionConsumers{narrowed: func(string, []string, bool) {}}
 	const prefix = "notifications.github.acme.widgets"
 	const ci = prefix + ".ci.>"
 	const eventStream = prefix + ".stream.>"
-	for _, subject := range []string{prefix + ".pr.7", prefix + ".stream.7.read", prefix + ".ci.workflow_job.completed"} {
-		publishStored(t, owner, subject, subject)
-	}
-	info := &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{FilterSubject: prefix + ".>"}}
+	config := jetstream.ConsumerConfig{FilterSubject: prefix + ".>"}
 	filters := contracts.GithubSessionTopics(prefix + ".>")
+	withoutStream := []string{
+		prefix + ".body", prefix + ".body.>",
+		prefix + ".ci", ci,
+		prefix + ".readiness", prefix + ".readiness.>",
+	}
+	allNamed := append(slices.Clone(withoutStream), prefix+".stream", eventStream)
 	for _, row := range []struct {
 		name    string
 		filters []string
-		want    map[string]uint64
+		want    []string
 	}{
-		{"no explicit follow", filters, map[string]uint64{ci: 1, eventStream: 1}},
-		{"with a stream follow", append(slices.Clone(filters), eventStream), map[string]uint64{ci: 1}},
-		{"with a partial CI follow", append(slices.Clone(filters), prefix+".ci.workflow_job.>"), map[string]uint64{eventStream: 1}},
-		{"with both follows", append(slices.Clone(filters), prefix+".ci.workflow_job.>", eventStream), map[string]uint64{}},
+		{"no explicit follow", filters, allNamed},
+		{"with a stream follow", slices.Concat(filters, []string{prefix + ".stream", eventStream}), withoutStream},
+		{"with a partial CI follow", append(slices.Clone(filters), prefix+".ci.workflow_job.>"), allNamed},
+		{"with all named follows", slices.Concat(filters, allNamed), nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, err := consumers.passedOverBy(testwait.Context(t), "s-ci-narrowing", info, row.filters, 1)
-			if err != nil || !maps.Equal(got, row.want) {
-				t.Fatalf("passed over %v, %v; want %v", got, err, row.want)
-			}
-		})
-	}
-}
-
-func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		restart bool
-		fresh   bool
-	}{
-		{name: "update"},
-		{name: "restart_at_floor", restart: true},
-		{name: "fresh_restart_at_floor", restart: true, fresh: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			url := testnats.URL(t)
-			owner, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1), WithKeepClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(owner.Close)
-			ctx := testwait.Context(t)
-			observer := testnats.Connect(t, url)
-			t.Cleanup(observer.Close)
-			if row.fresh {
-				if _, err := consumernames.CreateSessionBucket(ctx, observer, ConnRequester{Conn: observer}, 1,
-					consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			hold := testnats.StartReplyHold(t, url)
-			var consumers *SessionConsumers
-			var sendsUntilCut atomic.Int32
-			options := answered(t, WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), withBeforeRequestSend(func() {
-				if sendsUntilCut.Add(-1) != 0 {
-					return
-				}
-				hold.Cut()
-				consumers.CloseConnection()
-				testwait.Until(t, "the counting consumer's connection to read down before its send", func() (bool, bool) {
-					up := consumers.client.Connected()
-					return up, !up
-				})
-			}))
-			if row.fresh {
-				options = append(options, WithConsumerNames(consumernames.ModeFresh))
-			}
-			consumers, err = ConnectSessionConsumers([]string{hold.URL()}, 0, nil, options...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			consumers.ackWait = pastTheDeadline(t)
-			t.Cleanup(consumers.Close)
-			t.Cleanup(hold.Restore)
-			const session, dropped = "ses_count_loss", "notifications.team.count-loss"
-			agent := contracts.LegacyAgentSubject(session)
-			type report struct {
-				sessionID string
-				counts    map[string]uint64
-				confirmed bool
-			}
-			var reports []report
-			consumers.SetNarrowed(func(sessionID string, counts map[string]uint64, confirmed bool) {
-				reports = append(reports, report{sessionID, maps.Clone(counts), confirmed})
-			})
-			start, err := consumers.Ensure(ctx, session, []string{agent, dropped}, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			publishStored(t, owner, dropped, "one")
-			publishStored(t, owner, dropped, "two")
-			if row.restart {
-				pull := pullSessionNamed(t, consumers, session, start.Name)
-				next(t, pull)
-				next(t, pull)
-				pull.Stop()
-				waitForAckPending(t, consumers, session, 2)
-			}
-			info := consumerInfo(t, consumers, session)
-			filters := SessionConsumerFilters(SessionOwnSubjects(session), []string{agent})
-			call := func() error {
-				if row.fresh {
-					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, false)
-					return err
-				}
-				if row.restart {
-					_, err := consumers.restartAtFloor(ctx, session, []string{agent}, false)
-					return err
-				}
-				_, err := consumers.update(ctx, session, start.Name, info, filters)
-				return err
-			}
-			if row.restart {
-				if cause := consumers.recreateBeforeKeep(info, filters, false); cause != recreateFilterChanged {
-					t.Fatalf("the restart makes the consumer again for %q, want %q: its unacknowledged messages and the changed filter require it", cause, recreateFilterChanged)
-				}
-				streamRequests := make(chan *nats.Msg, 1)
-				if _, err := observer.ChanSubscribe("$JS.API.STREAM.INFO."+Stream, streamRequests); err != nil {
-					t.Fatal(err)
-				}
-				if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-					t.Fatal(err)
-				}
-				consumers.SetInfoFault(func(string) error {
-					testwait.Receive(t, "the restart's stream info request", streamRequests)
-					sendsUntilCut.Store(2)
-					return nil
-				})
-			} else {
-				sendsUntilCut.Store(1)
-			}
-			err = call()
-			consumers.SetInfoFault(nil)
-			counter := passedOverConsumerPrefix + strings.TrimPrefix(start.Name, sessionConsumerPrefix)
-			if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) ||
-				!strings.Contains(err.Error(), consumerAPI("CREATE", counter)) {
-				t.Fatalf("the narrowing call returned %v; want the counting consumer %s's unsent create loss", err, counter)
-			}
-			loss := err
-			unchanged, err := owner.consumerInfo(ctx, start.Name)
-			if err != nil {
-				t.Fatalf("read the original consumer while the narrowing connection is down: %v", err)
-			}
-			if !unchanged.Created.Equal(info.Created) || unchanged.Config.FilterSubject != info.Config.FilterSubject ||
-				!slices.Equal(unchanged.Config.FilterSubjects, info.Config.FilterSubjects) ||
-				unchanged.Delivered.Consumer != info.Delivered.Consumer || unchanged.Delivered.Stream != info.Delivered.Stream ||
-				unchanged.AckFloor.Consumer != info.AckFloor.Consumer || unchanged.AckFloor.Stream != info.AckFloor.Stream ||
-				unchanged.NumAckPending != info.NumAckPending {
-				t.Fatalf("the failed count changed the consumer: before %+v, after %+v", info, unchanged)
-			}
-			if len(reports) != 0 {
-				t.Fatalf("the failed count reported passed-over messages: %+v", reports)
-			}
-			hold.Restore()
-			if !Reconnected(ctx, loss) {
-				t.Fatal("the counting consumer's connection did not come back")
-			}
-			if err := call(); err != nil {
-				t.Fatalf("retry the same narrowing call after reconnect: %v", err)
-			}
-			narrowed := consumerInfo(t, consumers, session)
-			if narrowed.Config.FilterSubject != "" || !slices.Equal(narrowed.Config.FilterSubjects, filters) {
-				t.Fatalf("the retry left filters %q, %q; want only %q", narrowed.Config.FilterSubject, narrowed.Config.FilterSubjects, filters)
-			}
-			if len(reports) != 1 || reports[0].sessionID != session || !reports[0].confirmed ||
-				!maps.Equal(reports[0].counts, map[string]uint64{dropped: 2}) {
-				t.Fatalf("the retry reported %+v, want one confirmed report of both messages on %s for %s", reports, dropped, session)
+			got := consumers.droppedFilterSubjects(config, row.filters)
+			if !slices.Equal(got, row.want) {
+				t.Fatalf("dropped filters %v; want %v", got, row.want)
 			}
 		})
 	}

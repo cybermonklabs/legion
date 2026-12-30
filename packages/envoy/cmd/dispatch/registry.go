@@ -74,7 +74,8 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 
 func isConnectionError(err error) bool {
 	if s := store.ReadSQLState(err); s.PgError() != nil {
-		return s.ConnectionException() || s.Is(pgerrcode.TooManyConnections, pgerrcode.AdminShutdown, pgerrcode.CrashShutdown, pgerrcode.CannotConnectNow)
+		return s.ConnectionException() || s.Is(pgerrcode.TooManyConnections, pgerrcode.AdminShutdown, pgerrcode.CrashShutdown, pgerrcode.CannotConnectNow,
+			pgerrcode.IdleInTransactionSessionTimeout)
 	}
 	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
 		return true

@@ -53,6 +53,7 @@ workspace_sources(
 # keep
 exports_files(
     [
+        "docker/Dockerfile",
         "docker/rds-global-bundle.pem",
     ],
     visibility = ["//packages/envoy:__subpackages__"],
@@ -265,28 +266,28 @@ _VET_TAG_SETS = vet_tag_sets()
 go_vet(
     name = "go_vet_moto_cipher",
     data = ["//packages/envoy/cmd/cipher:vet_inputs"],
-    variants = {"host": ["moto"]},
+    variants = {"host": ["moto,testhooks"]},
 )
 
 # keep
 go_vet(
     name = "go_vet_cipher_no_kubernetes",
     data = _CIPHER_VET_INPUTS,
-    variants = {"host": ["cipher_no_kubernetes"]},
+    variants = {"host": ["cipher_no_kubernetes,testhooks"]},
 )
 
 # keep
 go_vet(
     name = "go_vet_cipher_no_google",
     data = _CIPHER_VET_INPUTS,
-    variants = {"host": ["cipher_no_google"]},
+    variants = {"host": ["cipher_no_google,testhooks"]},
 )
 
 # keep
 go_vet(
     name = "go_vet_cipher_no_github",
     data = _CIPHER_VET_INPUTS,
-    variants = {"host": ["cipher_no_github"]},
+    variants = {"host": ["cipher_no_github,testhooks"]},
 )
 
 # keep
@@ -301,13 +302,17 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_linux",
-    variants = {"host": [""]},
+    derived_host = True,
+    tag_set_test_tags = ["cpu:2"],
+    tag_sources = _VET_TAG_SOURCES,
+    variants = {"host": [""] + _VET_TAG_SETS},
 )
 
 # keep
 go_vet(
     name = "code_rules_vet",
     derived_host = True,
+    tag_set_test_tags = ["cpu:2"],
     tag_sources = _VET_TAG_SOURCES,
     variants = {"host": _VET_TAG_SETS},
 )
@@ -431,6 +436,7 @@ sh_binary(
     name = "edited_migrations_command",
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
+        "//packages/envoy/internal/cipher/logindb:files_migrations_any",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
@@ -519,7 +525,7 @@ static_binaries(
     name = "delivery_intents_binaries",
     binaries = {
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",

@@ -17,18 +17,17 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -279,14 +278,14 @@ func streamMessages(t *testing.T, conn *natsgo.Conn) []*natsgo.RawStreamMsg {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
 	if info.State.Msgs == 0 {
 		return nil
 	}
-	sub, err := js.SubscribeSync(">", natsgo.BindStream(bus.Stream), natsgo.OrderedConsumer(), natsgo.StartSequence(info.State.FirstSeq))
+	sub, err := js.SubscribeSync(">", natsgo.BindStream(testnatsstream.NotificationsStream), natsgo.OrderedConsumer(), natsgo.StartSequence(info.State.FirstSeq))
 	if err != nil {
 		t.Fatalf("subscribe to the stream snapshot: %v", err)
 	}
@@ -359,7 +358,7 @@ const throughputHolder = "ses_reviewer"
 
 type throughputRig struct {
 	database *store.Store
-	client   *bus.Client
+	client   *envoybustest.Client
 	reader   *natsgo.Conn
 	broker   *events.Broker
 	clock    *clocktest.Fake
@@ -378,7 +377,7 @@ type outstandingSends struct {
 	stop        <-chan struct{}
 }
 
-func (c *outstandingSends) WindowUntil(deadline func() time.Time) bus.Sender {
+func (c *outstandingSends) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return outstandingWindow{Sender: c.Publisher.WindowUntil(deadline), sends: c}
 }
 
@@ -407,8 +406,14 @@ func (c *outstandingSends) peakOutstanding() int {
 }
 
 type outstandingWindow struct {
-	bus.Sender
+	envoybustest.Sender
 	sends *outstandingSends
+}
+
+// The backlog's gate counts sends outstanding one at a time, so this rig keeps each lane's sends one
+// at a time.
+func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+	return (publishOnly{}).PublishBatchAsync(ctx, items)
 }
 
 func (s outstandingWindow) PublishAsync(item contracts.Envelope) <-chan error {
@@ -419,7 +424,7 @@ func (s outstandingWindow) PublishStoredAsync(subject string, item contracts.Env
 	return s.count(s.Sender.PublishStoredAsync(subject, item, msgID))
 }
 
-func (s outstandingWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (s outstandingWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
 	return s.count(s.Sender.Request(subject, item, opts))
 }
 
@@ -489,8 +494,8 @@ func runProxyClock(t *testing.T, c proxyChunkClock) {
 func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	direct, err := bus.Connect([]string{url})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	direct, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect directly to seed role holders: %v", err)
 	}
@@ -500,11 +505,11 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	chunks := proxyChunkClock{Fake: clocktest.New(time.Time{}), armed: make(chan struct{}, 1)}
 	proxied := testnats.StartProxy(t, url, testnats.ProxyLatency(rtt), testnats.ProxyClock(chunks)).URL()
 	runProxyClock(t, chunks)
-	client, err := bus.Connect([]string{proxied})
+	client, err := envoybustest.Connect([]string{proxied})
 	if err != nil {
 		t.Fatalf("connect the outbox's client through the latency proxy: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	reader := direct.Connection()
 	rig := &throughputRig{database: storetest.Open(t), client: client, reader: reader, broker: events.NewBroker(), clock: chunks.Fake}
 	if _, err := reader.Subscribe(contracts.LegacyAgentSubject(throughputHolder), func(message *natsgo.Msg) {
@@ -522,12 +527,12 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	return rig
 }
 
-func seedRoleHolders(t *testing.T, client *bus.Client, holders map[string]string) {
+func seedRoleHolders(t *testing.T, client *envoybustest.Client, holders map[string]string) {
 	t.Helper()
 	stamp := fixtureTime.UnixMilli()
-	claims := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
-	sessions := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Storage: natsgo.FileStorage})
-	put := func(kv bus.KeyValue, key string, entry any) {
+	claims := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: envoybustest.RoleClaimBucket, Storage: natsgo.FileStorage})
+	sessions := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: envoybustest.SessionBucket, Storage: natsgo.FileStorage})
+	put := func(kv envoybustest.KeyValue, key string, entry any) {
 		t.Helper()
 		value, err := json.Marshal(entry)
 		if err != nil {
@@ -538,10 +543,10 @@ func seedRoleHolders(t *testing.T, client *bus.Client, holders map[string]string
 		}
 	}
 	for role, holder := range holders {
-		put(claims, envoystore.RoleClaimKeyOf(role), envoystore.RoleClaim{
+		put(claims, roleresolutiontest.RoleClaimKeyOf(role), roleresolution.RoleClaim{
 			HolderSessionID: holder, ClaimedAt: stamp, RenewedAt: stamp,
 		})
-		put(sessions, holder, session.SessionEntry{
+		put(sessions, holder, roleresolution.SessionEntry{
 			SessionID: holder, MachineID: "test-machine", UpdatedAt: stamp, SelfSubscribed: true,
 		})
 	}
@@ -616,7 +621,7 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 						sends.floor = 0
 						close(sends.ready)
 					}
-					outbox := wiredOutboxJudgedBy(t, outboxStore, rig.client, sends, rig.broker, roles.Windows{Now: func() time.Time { return fixtureTime }})
+					outbox := wiredOutboxJudgedBy(t, outboxStore, rig.client, sends, rig.broker, roleresolution.Windows{Now: func() time.Time { return fixtureTime }})
 					stop := runOn(t, outbox)
 					defer stop()
 					defer close(stopRelaying)
@@ -706,23 +711,23 @@ func logDestinations(t *testing.T, name string, seeded []model.Event, stream []i
 	}
 }
 
-func runOutbox(t *testing.T, database *store.Store, client *bus.Client, broker *events.Broker) func() {
+func runOutbox(t *testing.T, database *store.Store, client *envoybustest.Client, broker *events.Broker) func() {
 	t.Helper()
 	return runOn(t, wiredOutbox(t, database, client, client, broker))
 }
 
-func wiredOutbox(t *testing.T, database *store.Store, client *bus.Client, publisher Publisher, broker *events.Broker) *Outbox {
+func wiredOutbox(t *testing.T, database *store.Store, client *envoybustest.Client, publisher Publisher, broker *events.Broker) *Outbox {
 	t.Helper()
-	return wiredOutboxJudgedBy(t, database, client, publisher, broker, roles.Windows{})
+	return wiredOutboxJudgedBy(t, database, client, publisher, broker, roleresolution.Windows{})
 }
 
-func wiredOutboxJudgedBy(t *testing.T, database *store.Store, client *bus.Client, publisher Publisher, broker *events.Broker, windows roles.Windows) *Outbox {
+func wiredOutboxJudgedBy(t *testing.T, database *store.Store, client *envoybustest.Client, publisher Publisher, broker *events.Broker, windows roleresolution.Windows) *Outbox {
 	t.Helper()
 	pool, err := database.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open the outbox's pool: %v", err)
 	}
-	holders := roles.NewBuckets(client, windows)
+	holders := roleresolution.NewBuckets(client, windows)
 	return New(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
 		RoleClaims: holders, Sessions: holders})
 }

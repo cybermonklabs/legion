@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolecaller",
+    srcs = [
+        "question_generated.go",
+        "rolecaller.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/rolecaller",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/listenerwire/native"],
+)
+
+go_test(
+    name = "rolecaller_test",
+    size = "small",
+    srcs = ["rolecaller_test.go"],
+    data = ["//packages/contracts:fixtures/envoy-native/role-question.json"],  # keep
+    deps = [
+        ":rolecaller",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["question_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

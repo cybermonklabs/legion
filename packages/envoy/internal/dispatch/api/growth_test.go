@@ -9,8 +9,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -443,33 +445,51 @@ func refusedTooLarge(t *testing.T, response *httptest.ResponseRecorder) bool {
 
 func TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	words := make([]string, 30)
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	words := make([]string, 12)
 	for index := range words {
 		words[index] = fmt.Sprintf("word%02d", index)
 	}
 	issue := createInteractionIssue(t, handler, "TEST", "Anchors", strings.Join(words, " ")+"\n")
-	actor := map[string]any{"kind": "session", "id": "s" + strings.Repeat("a", 200_000)}
-	refused := 0
-	for index, word := range words {
-		response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-			"question": fmt.Sprintf("Why %s?", word),
-			"anchor":   map[string]any{"artifact": "spec", "quote": word},
-			"actor":    actor,
-		})
-		if response.Code == http.StatusCreated && refused == 0 {
-			continue
-		}
-		if !refusedTooLarge(t, response) || !strings.Contains(response.Body.String(), "carry at most 1 MiB") {
-			t.Fatalf("anchored ask %d: status=%d body=%.500s, want 201 until one is refused with 413 CAP_EXCEEDED naming the marks' bound, and 413 after it", index+1, response.Code, response.Body.String())
-		}
-		if refused == 0 {
-			refused = index + 1
-			t.Logf("anchored ask %d refused: %.300s", refused, response.Body.String())
-		}
+	const limit, person = 1 << 20, "user:"
+	agentsMark := len("00000000-0000-0000-0000-000000000000") + len("unknown")
+	filled := 0
+	for left := limit - agentsMark; left > 0; filled++ {
+		id, size := fmt.Sprintf("fill-%d", filled), min(left, 200_000)
+		writeBrowserMark(t, database, deps.Docs.(*docs.Service), issue.PrimaryArtifactID, docs.MarkSpec{
+			Kind: docs.MarkComment, ID: id, By: model.Actor{Kind: "user", ID: "alice"},
+			Attrs: &pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{
+				ID: pmdoc.Some(id), By: pmdoc.Some(person + strings.Repeat("a", size-len(id)-len(person))),
+			}},
+		}, words[filled])
+		left -= size
 	}
-	if refused == 0 || refused > 6 {
-		t.Fatalf("the first refused anchor was %d of %d, want the sixth, whose 200 KB actor id passes 1 MiB", refused, len(words))
+
+	target := "/api/v1/issues/" + issue.Key + "/asks"
+	question := func(index int) map[string]any {
+		return map[string]any{"question": "Why " + words[index] + "?", "anchor": map[string]any{"artifact": "spec", "quote": words[index]}}
+	}
+	byAgent := func(index int) *httptest.ResponseRecorder {
+		body := question(index)
+		body["actor"] = sessionActor()
+		return sessionRequest(t, handler, http.MethodPost, target, body)
+	}
+	if response := byAgent(filled); response.Code != http.StatusCreated {
+		t.Fatalf("an agent's ask whose mark fills the last %d bytes: status=%d body=%.500s, want 201", agentsMark, response.Code, response.Body.String())
+	}
+	full := fmt.Sprintf("(they carried %d)", limit)
+	for index := filled + 1; index < len(words); index++ {
+		for _, ask := range []struct {
+			by       string
+			response *httptest.ResponseRecorder
+		}{
+			{"an agent", byAgent(index)},
+			{"a person", dispatchRequest(t, handler, http.MethodPost, target, question(index), "alice")},
+		} {
+			if !refusedTooLarge(t, ask.response) || !strings.Contains(ask.response.Body.String(), "carry at most 1 MiB") || !strings.Contains(ask.response.Body.String(), full) {
+				t.Fatalf("the ask of %s on %s, over full marks: status=%d body=%.500s, want 413 CAP_EXCEEDED naming the marks' bound and %q", ask.by, words[index], ask.response.Code, ask.response.Body.String(), full)
+			}
+		}
 	}
 	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the document's text after the refused anchors: status=%d body=%.300s", response.Code, response.Body.String())

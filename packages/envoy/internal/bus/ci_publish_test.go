@@ -110,20 +110,18 @@ func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 		_, err := client.PublishCI(ctx, ciTestEnvelope)
 		published <- err
 	}()
-	paused := func(after int, least, below time.Duration) time.Duration {
+	paused := func(after int) time.Duration {
 		t.Helper()
 		pause := testwait.Receive(t, fmt.Sprintf("the publish to pause after send %d", after), pauses.asked)
-		if pause < least || pause >= below {
-			t.Fatalf("the publish pauses %s after send %d, want at least %s and less than %s", pause, after, least, below)
-		}
+		requireDrawnRedialWait(t, after, pause)
 		if pause > 0 {
 			pauses.AwaitArmed(t, fmt.Sprintf("the pause after send %d", after), 1)
 		}
 		return pause
 	}
-	pauses.Advance(paused(1, 0, promptRedialJitter))
-	pauses.Advance(paused(2, promptRedialBase/2, promptRedialBase))
-	paused(3, promptRedialBase, 2*promptRedialBase)
+	pauses.Advance(paused(1))
+	pauses.Advance(paused(2))
+	paused(3)
 	bounds.endCI()
 
 	err := testwait.Receive(t, "the publish to end once its CI bound had ended in the pause after its third send", published)

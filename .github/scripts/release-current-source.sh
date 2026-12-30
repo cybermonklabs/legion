@@ -141,6 +141,11 @@ for candidate in $versions; do
       public)
         printf 'Release source %s has been superseded by public release %s at %s; re-run all jobs for a fresh plan.\n' \
           "$sha" "$tag" "$tag_commit" >&2
+        # A superseded publisher skips its writes and succeeds; the run's summary says why.
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          printf '%s is not published: public release %s at %s supersedes source %s.\n' \
+            "$exact_tag" "$tag" "$tag_commit" "$sha" >> "$GITHUB_STEP_SUMMARY"
+        fi
         printf 'current=false\n'
         exit 0 ;;
       unpublished) continue ;;

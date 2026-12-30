@@ -57,13 +57,13 @@ func (a *appliedEvents) appliedFrom(source, eventID string) (uint64, bool) {
 }
 
 func (r consumerRun) remember(metadata *jetstream.MsgMetadata, decoded decodedMessage) {
-	if metadata != nil && decoded.EventID != "" {
+	if decoded.EventID != "" {
 		r.applied.add(decoded.Source, decoded.EventID, metadata.Sequence.Stream)
 	}
 }
 
 func (r consumerRun) appliedCopy(ctx context.Context, metadata *jetstream.MsgMetadata, position *streamPosition, decoded decodedMessage) bool {
-	if metadata == nil || position == nil || decoded.EventID == "" || factApplies(decoded.Fact, false) {
+	if decoded.EventID == "" || factApplies(decoded.Fact, false) {
 		return false
 	}
 	seq, held := r.applied.appliedFrom(decoded.Source, decoded.EventID)

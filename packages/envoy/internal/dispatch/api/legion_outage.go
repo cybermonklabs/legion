@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -185,27 +186,26 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	writes := writequeue.New(tx, writequeue.Hooks{})
 	var event *model.Event
 	if !ended {
 		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issueOwner(issue), writer.actor, outageJoinComment(input)); err != nil {
+		if event, _, err = s.queueIssueComment(ctx, tx, writes, issueOwner(issue), writer.actor, outageJoinComment(input)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+	if err := writes.AfterWrites(func(b *store.WriteBatch) error {
 		queueOutageEffect(b, project, input)
 		return queueRequestKeyRecovery(ctx, b, outageRecovery{Answer: answer})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := writes.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

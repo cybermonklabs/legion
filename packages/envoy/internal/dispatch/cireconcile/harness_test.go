@@ -89,6 +89,7 @@ type harness struct {
 	verify         bool
 	mergeWindowApp string
 	loopLogs       *syncBuffer
+	stopLoop       func()
 	defaults       int
 	bound          *clocktest.Fake
 	ciClock        *clocktest.Fake
@@ -246,8 +247,12 @@ func (h *harness) startListener(options ...cistore.Option) {
 	loop, endLoop := context.WithCancel(h.ctx)
 	h.t.Cleanup(endLoop)
 	h.loopLogs = &syncBuffer{}
-	cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
+	ended := cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
+	h.stopLoop = func() {
+		endLoop()
+		<-ended
+	}
 	h.listener = listener
 	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }

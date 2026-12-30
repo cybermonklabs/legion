@@ -113,6 +113,7 @@ func (startup *startupState) configureRuntime() {
 		}
 		embedder = client
 	}
+	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
 	answerer, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
@@ -155,6 +156,7 @@ func (startup *startupState) configureRuntime() {
 		Docs:           documentService,
 		SpecForm:       &specForm,
 		Embedder:       embedder,
+		HedgeEmbedder:  hedge,
 		Events:         broker,
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
@@ -166,6 +168,9 @@ func (startup *startupState) configureRuntime() {
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+	}
+	if keepWarm != nil {
+		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
 	built.MergeWindowRepos = mergeWindow
@@ -184,7 +189,7 @@ func (startup *startupState) configureRuntime() {
 		client, err := google.DefaultClient(ctx, podview.Scope)
 		if err != nil {
 			slog.Error("dispatch: find the Google credential the pod view reads with", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		boot.PodView.PersonDomain = boot.SignInDomain
 		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)
@@ -216,6 +221,7 @@ func (startup *startupState) configureRuntime() {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
 	startup.embedder = embedder
+	startup.keepWarm = keepWarm
 	startup.gitHubCalls = gitHubCalls
 	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.gitHubConditional = gitHubConditional
@@ -280,6 +286,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
+	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects
 	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders

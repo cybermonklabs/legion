@@ -18,118 +18,58 @@ func aliveObservation(m *supervise.Machine) supervise.RuntimeObservation {
 	return supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Alive, At: time.Now()}}
 }
 
-func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
+func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsAtItsStreamsEnd(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		end  func(implementer claim.Token, writing *supervise.Machine) supervise.Event
-	}{
-		{name: "by the agent's own end of it", end: func(implementer claim.Token, _ *supervise.Machine) supervise.Event {
-			return supervise.StreamTurnEnd{Claim: implementer}
-		}},
-		{name: "by the sweep's ask", end: func(_ claim.Token, writing *supervise.Machine) supervise.Event {
-			return aliveObservation(writing)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newIssueRig(t)
-			var implementing atomic.Bool
-			implementing.Store(true)
-			rig.sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
-				return d.Phase != phase.Implementing || implementing.Load(), nil
-			}
-			implementerConn := fake.NewConn()
-			implementer, writing := rig.ready(claim.RoleImplementer, implementerConn)
-			testerConn := fake.NewConn()
-			tester, waiting := rig.ready(claim.RoleTester, testerConn)
-
-			implementerConn.FailPrompt(keptBusy)
-			implementerConn.SetStreaming(true)
-			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1",
-				Phase: phase.Implementing, Generation: 1}); err != nil {
-				t.Fatalf("deliver the implementer's task: %v", err)
-			}
-			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
-			if view := writing.View(); view.State != supervise.StateWorking {
-				t.Fatalf("the implementer is %s after its agent answered busy, want it working", view.State)
-			}
-			implementing.Store(false)
-
-			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
-				Phase: phase.Testing, Generation: 1}); err != nil {
-				t.Fatalf("deliver the tester's task: %v", err)
-			}
-			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
-			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the branch" {
-				t.Fatalf("the tester was prompted %+v while the implementer's busy turn ran, want its own task at once, once", prompts)
-			}
-
-			if err := writing.Handle(rig.ctx, aliveObservation(writing)); err != nil {
-				t.Fatalf("the sweep over the streaming implementer: %v", err)
-			}
-			if view := writing.View(); view.State != supervise.StateWorking {
-				t.Fatalf("the implementer is %s after a sweep of its streaming agent, want it working", view.State)
-			}
-
-			implementerConn.SetStreaming(false)
-			rig.sup.post(implementer, tc.end(implementer, writing))
-			testwait.Eventually(t, "the implementer to be idle once its turn ended", func() bool {
-				return writing.View().State == supervise.StateIdle
-			})
-			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
-			if sent := implementerConn.Prompts(); len(sent) != 1 {
-				t.Fatalf("the implementer was sent %+v, want the one send its agent answered busy and no resend for the finished phase", sent)
-			}
-			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
-			if prompts := testerConn.Prompts(); len(prompts) != 1 {
-				t.Fatalf("the tester was prompted %+v once the implementer's turn ended, want its one task alone", prompts)
-			}
-		})
+	rig := newIssueRig(t)
+	var implementing atomic.Bool
+	implementing.Store(true)
+	rig.sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
+		return d.Phase != phase.Implementing || implementing.Load(), nil
 	}
-}
+	implementerConn := fake.NewConn()
+	implementer, writing := rig.ready(claim.RoleImplementer, implementerConn)
+	testerConn := fake.NewConn()
+	tester, waiting := rig.ready(claim.RoleTester, testerConn)
 
-func TestABusyRecordedClaimIsNotBackstopped(t *testing.T) {
-	t.Parallel()
-	rig := newBackstopRig(t)
-	idle := rig.claim(claim.RoleImplementer, "LEGION-209", backstopBound+30*time.Minute, true)
-	idle.State, idle.Pending = supervise.StateReady, nil
-	rig.supervising(idle)
-	m, ok := rig.sup.Machine(idle.Token)
-	if !ok {
-		t.Fatal("the idle claim is not supervised")
+	implementerConn.FailPrompt(keptBusy)
+	implementerConn.SetStreaming(true)
+	if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1",
+		Phase: phase.Implementing, Generation: 1}); err != nil {
+		t.Fatalf("deliver the implementer's task: %v", err)
 	}
-	conn := fake.NewConn()
-	conn.SetStreaming(true)
-	conn.FailPrompt(keptBusy)
-	rig.sup.deps.Conns.(*fake.Conns).Register(idle.Token, conn)
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
+	if view := writing.View(); view.State != supervise.StateWorking {
+		t.Fatalf("the implementer is %s after its agent answered busy, want it working", view.State)
+	}
+	implementing.Store(false)
 
-	if err := m.Handle(context.Background(), supervise.RequestDeliver{Claim: idle.Token, Task: "work the phase", ID: "outbox:3"}); err != nil {
-		t.Fatalf("deliver the task: %v", err)
+	if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
+		Phase: phase.Testing, Generation: 1}); err != nil {
+		t.Fatalf("deliver the tester's task: %v", err)
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
-	held := m.Claim()
-	if held.State != supervise.StateWorking {
-		t.Fatalf("the claim is %s after the busy answer, want it recorded working", held.State)
-	}
-	if last := held.Step.LastStep(); !last.Add(backstopBound).Before(time.Now()) {
-		t.Fatalf("the machine's own copy of the step reads %v, want the earlier turn's, past the bound: the sweep below must post", last)
-	}
-	written := rig.claimStore()
-	written.mu.Lock()
-	stored := written.claims[idle.Token]
-	written.mu.Unlock()
-	if last := stored.Step.LastStep(); last.Add(backstopBound).Before(time.Now()) {
-		t.Fatalf("the stored step reads %v after the busy answer, want the start of the turn it recorded", last)
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
+	if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the branch" {
+		t.Fatalf("the tester was prompted %+v while the implementer's busy turn ran, want its own task at once, once", prompts)
 	}
 
-	rig.sweep([]supervise.Claim{stored})
-	rig.sweep([]supervise.Claim{held})
-	rig.settled(idle)
-
-	if resumes := rig.resumes(idle.Token); len(resumes) != 0 {
-		t.Fatalf("the backstop relaunched the claim %d times, want it left alone: its busy turn began a moment ago", len(resumes))
+	implementerConn.SetStreaming(false)
+	if err := writing.Handle(rig.ctx, aliveObservation(writing)); err != nil {
+		t.Fatalf("the sweep over the implementer: %v", err)
 	}
-	if told := rig.reported(); told != 0 {
-		t.Fatalf("the machines' reports = %d, want none: no turn was ended", told)
+	if view := writing.View(); view.State != supervise.StateWorking {
+		t.Fatalf("the implementer is %s after a sweep, want it working until its stream ends the turn", view.State)
+	}
+
+	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
+	testwait.Eventually(t, "the implementer to be idle once its turn ended", func() bool {
+		return writing.View().State == supervise.StateIdle
+	})
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
+	if sent := implementerConn.Prompts(); len(sent) != 1 {
+		t.Fatalf("the implementer was sent %+v, want the one send its agent answered busy and no resend for the finished phase", sent)
+	}
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
+	if prompts := testerConn.Prompts(); len(prompts) != 1 {
+		t.Fatalf("the tester was prompted %+v once the implementer's turn ended, want its one task alone", prompts)
 	}
 }

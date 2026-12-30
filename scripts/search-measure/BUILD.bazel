@@ -21,6 +21,7 @@ test_suite(
         ":unittest_copy_test",
         ":unittest_judge_test",
         ":unittest_measure_test",
+        ":unittest_quality_test",
     ],
 )
 
@@ -40,12 +41,22 @@ harness_test(
     data = _UNITTEST_INPUTS,
 )
 
+harness_test(
+    name = "unittest_quality_test",
+    size = "small",
+    src = "unittest.test.sh",
+    args = ["quality"],
+    data = _UNITTEST_INPUTS,
+)
+
 tool_harness_test(
     name = "unittest_measure_test",
     size = "small",
     src = "unittest.test.sh",
     args = ["measure"],
-    data = _UNITTEST_INPUTS,
+    data = _UNITTEST_INPUTS + [
+        "//packages/envoy/internal/dispatch/store:reads_scripts_search_measure",
+    ],
     services = ["postgres"],
     tools = ["postgresql"],
 )

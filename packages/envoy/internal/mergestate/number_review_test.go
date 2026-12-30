@@ -24,7 +24,7 @@ func TestReviewPullRequestNumberUsesPositiveGraphQLInt(t *testing.T) {
 
 type numberBoundaryGitHub struct{ numbers []string }
 
-func (g *numberBoundaryGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
+func (g *numberBoundaryGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	for _, p := range pulls {
 		g.numbers = append(g.numbers, p.Number)
 	}
@@ -40,10 +40,10 @@ func TestReviewInvalidNumberCannotPoisonValidReadOrStartDiscovery(t *testing.T) 
 	}
 	gh := &numberBoundaryGitHub{}
 	discoveries := 0
-	reader := &Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return time.Unix(100, 0) }, NewResolver: func() RepositoryResolver {
+	reader := &Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Installation: byOwner, Now: func() time.Time { return time.Unix(100, 0) }, NewResolver: func() RepositoryResolver {
 		return func(context.Context, PullRequest) ([]PullRequest, error) { discoveries++; return nil, nil }
 	}}
-	reader.Pass(t.Context())
+	resolveThenPass(t.Context(), reader)
 	if !slices.Equal(gh.numbers, []string{"1"}) || discoveries != 0 {
 		t.Fatalf("read numbers=%v discoveries=%d, want only [1] and zero invalid discoveries", gh.numbers, discoveries)
 	}
