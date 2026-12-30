@@ -50,11 +50,9 @@ type defaultBranchState struct {
 
 // mapAuthority answers the repository's default branch and whether branch is it, from the read the
 // process holds while it is an hour old at most, else from a read of the repository object. A read
-// GitHub did not answer (a 5xx, a rate limit, a network failure, a deadline) is the read's failure:
-// the caller records it, so the source stays owed and waits its retry time, and no read of the
-// source is stored as though the map were current. GitHub's refusal of the repository object
-// (githubapp.ErrRepositoryUnreadable) is an answer: the source is read with no authority over the map.
-func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo, branch string) (string, bool, error) {
+// GitHub did not answer leaves the caller without authority to update or retire the map. The
+// next import can check the default branch again.
+func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo, branch string) (string, bool) {
 	now := cmp.Or[clock.Clock](i.Clock, clock.Real()).Now()
 	i.defaultBranchesMu.Lock()
 	if i.defaultBranches == nil {
@@ -68,7 +66,7 @@ func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo
 	if state.held.answers(now) {
 		named := state.held.branch
 		i.defaultBranchesMu.Unlock()
-		return named, named == branch, nil
+		return named, named == branch
 	}
 	state.began++
 	seq := state.began
@@ -90,16 +88,10 @@ func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo
 		}
 		state.held = defaultBranchRead{failed: true, seq: seq}
 	}
-	if state.held.answers(now) {
-		return state.held.branch, state.held.branch == branch, nil
+	if !state.held.answers(now) {
+		return "", false
 	}
-	switch {
-	case err == nil:
-		return repository.DefaultBranch, repository.DefaultBranch == branch, nil
-	case errors.Is(err, githubapp.ErrRepositoryUnreadable):
-		return "", false, nil
-	}
-	return "", false, fmt.Errorf("read the default branch of %s for the CI checks map: %w", mapRepo, err)
+	return state.held.branch, state.held.branch == branch
 }
 
 func (i *Importer) sourceImports(ctx context.Context, repo, branch string) (bool, error) {

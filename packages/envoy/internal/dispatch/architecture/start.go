@@ -14,9 +14,9 @@ import (
 // each process may make the mark, since the statement marks only a source not owed already. A
 // push, a grant or an end of the App's access that never reached the importer, or a GitHub outage,
 // so leaves a source stale for a day after its last answer, plus the hour to the next mark, the
-// minute to the next claim and the read. Every other read follows an event: a push of the source's
-// branch (Pushed), a grant or an end of the App's access (MarkReached), a save of the source in
-// Settings, or a person's sync.
+// minute to the next claim and the read. The scheduled mark also picks up idle Settings saves.
+// Pushes, grants, loss of App access, a Settings save during an existing read and a person's sync
+// can start a read before the scheduled mark.
 func Run(ctx context.Context, importer *Importer) {
 	if !importer.HasApp() {
 		slog.Info("dispatch architecture: no GitHub App key — the architecture importer is idle")

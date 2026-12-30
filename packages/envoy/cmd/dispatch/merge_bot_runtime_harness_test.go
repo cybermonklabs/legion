@@ -110,6 +110,7 @@ type runtimeRun struct {
 	SHA, Branch, Event, Title, Status, Conclusion string
 	Attempt                                       int
 	Push                                          int
+	Base                                          string
 }
 type runtimeCheck struct {
 	ID         int64         `json:"id"`
@@ -633,9 +634,9 @@ func (h *mergeBotRuntime) headRef(number int) string {
 func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 	h.publish("pull_request_review", map[string]any{
 		"action":       "submitted",
-		"repository":   map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
+		"repository":   map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
 		"review":       map[string]any{"id": 700 + p.Number, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
-		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": "main"}},
+		"pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": "main"}},
 	})
 }
 

@@ -3,6 +3,7 @@ package architecture
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -393,6 +394,116 @@ func TestAMarkDuringAReadIsReadAgainAfterIt(t *testing.T) {
 	requireNothingOwed(t, database, "the read after the second push")
 }
 
+func TestAnOldSettingsSaveFencesANewImporter(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{
+		commitOne:   validFiles(),
+		commitTwo:   infraFiles(),
+		commitThree: {"queue.md": "---\ntitle: Queue\n---\nThe new queue.\n"},
+	})
+	reader, other, database, heads := countedProcesses(t, branch)
+	if _, err := reader.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("Refresh at A: %v", err)
+	}
+	waitForPushWorkers(t, reader)
+
+	branch.moveHead(commitTwo)
+	branch.holdBlobs(commitTwo)
+	if err := reader.Pushed(ctx, archRepo, "main", nil); err != nil {
+		t.Fatalf("mark the push of B: %v", err)
+	}
+	branch.waitHeld(t)
+	claimState := func() (claim string, saves, marks int64) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(read_claim, ''), settings_saves, read_marks
+			from architecture_sources where project_key = 'CORE' and repo = $1
+		`, archRepo).Scan(&claim, &saves, &marks); err != nil {
+			t.Fatalf("read the held claim: %v", err)
+		}
+		return
+	}
+	claim, saves, marks := claimState()
+	if claim == "" || heads.heads.Load() != 2 {
+		t.Fatalf("B is held with claim %q and %d total head reads, want its claim and two reads", claim, heads.heads.Load())
+	}
+	branch.moveHead(commitThree)
+	saveArchitectureSourceAsOldReplica(t, database)
+	afterClaim, afterSaves, afterMarks := claimState()
+	other.Wake()
+	waitForPushWorkers(t, other)
+	if got := heads.heads.Load(); got != 2 {
+		t.Errorf("while B held its claim there were %d head reads in total, want two", got)
+	}
+	branch.releaseHeld()
+	waitForPushWorkers(t, reader)
+
+	if got, want := projectEvents(t, database), []string{"architecture.synced " + commitOne, "architecture.synced " + commitThree}; !slices.Equal(got, want) {
+		t.Errorf("architecture events = %v, want %v; B must never project after the old save", got, want)
+	}
+	if got := lastCommitOf(t, database, archRepo); got != commitThree {
+		t.Errorf("the only follow-up must store C: got %q, want %q", got, commitThree)
+	}
+	if got := heads.heads.Load(); got != 3 {
+		t.Errorf("total head reads = %d, want three (A, B, C)", got)
+	}
+	if afterClaim != claim || afterSaves != saves+1 || afterMarks != marks+1 {
+		t.Errorf("old save changed claim %q to %q, generation by %d and marks by %d; want the same claim, one save and one mark",
+			claim, afterClaim, afterSaves-saves, afterMarks-marks)
+	}
+	requireNothingOwed(t, database, "the import after the old Settings save")
+}
+
+func TestTheNormalMarkPicksUpAnIdleOldSettingsSave(t *testing.T) {
+	t.Parallel()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	reader, _, database, heads := countedProcesses(t, branch)
+	startReads(t, reader)
+	if got := lastCommitOf(t, database, archRepo); got != commitOne {
+		t.Fatalf("the first scheduled import stored %q, want %q", got, commitOne)
+	}
+
+	branch.moveHead(commitTwo)
+	saveArchitectureSourceAsOldReplica(t, database)
+	drainOwed(t, reader)
+	if got := heads.heads.Load(); got != 1 {
+		t.Fatalf("a claim-only pass read the head after an idle old Settings save: %d total reads, want one", got)
+	}
+	requireNothingOwed(t, database, "the idle old Settings save before the scheduled mark")
+
+	startReads(t, reader)
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Errorf("the scheduled mark after Settings stored %q, want %q", got, commitTwo)
+	}
+	if got := heads.heads.Load(); got != 2 {
+		t.Errorf("total head reads after the scheduled mark = %d, want two", got)
+	}
+	requireNothingOwed(t, database, "the scheduled import after the idle Settings save")
+}
+
+func saveArchitectureSourceAsOldReplica(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := t.Context()
+	saved, err := ScanSource(database.Pool.QueryRow(ctx, `
+		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
+		values ($1, $2, $3, true, $4, $5)
+		on conflict (project_key, repo) do update set
+			branch = excluded.branch,
+			enabled = true,
+			installation_id = excluded.installation_id,
+			created_by = excluded.created_by,
+			last_sync_at = null,
+			last_commit = null,
+			last_tree_sha = null,
+			last_error = null
+		returning `+SourceColumns,
+		"CORE", archRepo, "main", int64(11), `{"kind":"user","id":"alice"}`))
+	if err != nil || saved.LastCommit != nil || saved.Branch != "main" {
+		t.Fatalf("the old Settings upsert returned %+v, %v; want main with cleared last commit", saved, err)
+	}
+}
+
 // A person's sync whose read stored nothing, since its claim lapsed and a worker took the source and
 // answered, answers with the worker's answer: the worker claimed the source after the person's mark,
 // so its answer covers the mark, and the person's sync starts no read of its own once it is stored.
@@ -667,4 +778,151 @@ func TestAMarkOfManySourcesAndAStoreLockTheirRowsInOneOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestARefreshBeforeAPushReadsItsHeadSharesTheRead(t *testing.T) {
+	t.Parallel()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{
+		commitOne: validFiles(), commitTwo: infraFiles(),
+	})
+	first, second, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var letGo sync.Once
+	finish := func() { letGo.Do(func() { close(release) }) }
+	defer finish()
+	var metadata atomic.Int64
+	next := branch.handler()
+	head := &headCounter{next: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/legion/arch" {
+			if got := r.Header.Get("Authorization"); got != "Bearer ghs_fake_source" {
+				t.Errorf("repository metadata used the wrong credential")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			switch metadata.Add(1) {
+			case 1:
+				close(first)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			case 2:
+				close(second)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})}
+	_, _, database := twoProcesses(t, branch)
+	importer := NewImporter(database, newGitHubClient(t, head), events.NewBroker())
+	t.Cleanup(importer.Close)
+	taken := countFlightsTaken(importer)
+	if err := importer.Pushed(t.Context(), archRepo, "main", nil); err != nil {
+		t.Fatalf("mark a push: %v", err)
+	}
+	testwait.Receive(t, "the first authenticated metadata GET", first)
+	if got := head.heads.Load(); got != 0 {
+		t.Fatalf("the push read the ref before the metadata gate: %d", got)
+	}
+	branch.moveHead(commitTwo)
+	before := taken.Load()
+	refresh := syncInBackground(importer)
+	testwait.Eventually(t, "Refresh to enter its flight", func() bool { return taken.Load() > before })
+	testwait.Quiet(t, "a second authenticated metadata GET while the push's first GET is held", second, time.Second,
+		"the two real receiver handlers are independent and Refresh must join the push's held read")
+	finish()
+	answer := waitForSync(t, refresh, "the Refresh")
+	waitForPushWorkers(t, importer)
+	requireSettledAtTheNewerHead(t, database, answer, commitTwo, infraComponents, []string{"architecture.synced " + commitTwo})
+	if reads, refs := metadata.Load(), head.heads.Load(); reads != 1 || refs != 1 {
+		t.Errorf("push plus Refresh made %d metadata GETs and %d ref GETs, want one of each", reads, refs)
+	}
+	requireNothingOwed(t, database, "the shared read")
+}
+
+func TestARefreshAfterAPushStartsItsHeadTakesTheClaim(t *testing.T) {
+	t.Parallel()
+	for _, otherProcess := range []bool{false, true} {
+		name := "same process"
+		if otherProcess {
+			name = "another process"
+		}
+		t.Run(name, func(t *testing.T) {
+			branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+			reader, other, database, heads := countedProcesses(t, branch)
+			branch.holdNextHeadLookup()
+			if err := reader.Pushed(t.Context(), archRepo, "main", nil); err != nil {
+				t.Fatalf("mark a push: %v", err)
+			}
+			branch.waitHeld(t)
+			branch.moveHead(commitTwo)
+			refresh := reader
+			if otherProcess {
+				refresh = other
+			}
+			answer := waitForSync(t, syncInBackground(refresh), "the Refresh while the push's head lookup is held")
+			branch.releaseHeld()
+			waitForPushWorkers(t, reader)
+			waitForPushWorkers(t, other)
+			requireSettledAtTheNewerHead(t, database, answer, commitTwo, infraComponents, []string{"architecture.synced " + commitTwo})
+			if got := heads.heads.Load(); got != 2 {
+				t.Errorf("ref GETs = %d, want one per claim", got)
+			}
+			requireNothingOwed(t, database, "the Refresh that took the push's claim")
+		})
+	}
+}
+
+func TestAnOldPushMarkSurvivesAnOverlappingNewRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	reader, _, database, heads := countedProcesses(t, branch)
+	startReads(t, reader)
+	if got := lastCommitOf(t, database, archRepo); got != commitOne {
+		t.Fatalf("initial read stored %q, want %q", got, commitOne)
+	}
+	storedOld, release := make(chan struct{}), make(chan struct{})
+	var letGo sync.Once
+	finish := func() { letGo.Do(func() { close(release) }) }
+	defer finish()
+	var finished atomic.Int64
+	reader.afterRead = func(_ *readClaim, _ error) {
+		if finished.Add(1) == 1 {
+			close(storedOld)
+			<-release
+		}
+	}
+	branch.holdNextHeadLookup()
+	if err := reader.Pushed(ctx, archRepo, "main", nil); err != nil {
+		t.Fatalf("mark the push whose read will be held: %v", err)
+	}
+	branch.waitHeld(t)
+	branch.moveHead(commitTwo)
+	var project, repo string
+	if err := database.Pool.QueryRow(ctx, `
+		update architecture_sources set succeeded_at = null
+		where enabled and lower(repo) = lower($1) and branch = $2
+		returning project_key, repo
+	`, archRepo, "main").Scan(&project, &repo); err != nil || project != "CORE" || repo != archRepo {
+		t.Fatalf("old push mark returned %q/%q, %v; want CORE/%s", project, repo, err, archRepo)
+	}
+	branch.releaseHeld()
+	testwait.Receive(t, "the first worker read to finish writing before the follow-up", storedOld)
+	var owed, legacyDue bool
+	if err := database.Pool.QueryRow(ctx, `select read_owed_at is not null, succeeded_at is null
+		from architecture_sources where project_key = 'CORE' and repo = $1`, archRepo).Scan(&owed, &legacyDue); err != nil {
+		t.Fatal(err)
+	}
+	if !owed || !legacyDue {
+		t.Errorf("the old-head read erased the committed old push: new debt=%t, legacy due marker=%t", owed, legacyDue)
+	}
+	finish()
+	waitForPushWorkers(t, reader)
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Errorf("the follow-up stored %q, want %q without new events or timer marks", got, commitTwo)
+	}
+	if got := heads.heads.Load(); got != 3 {
+		t.Errorf("total head reads = %d, want initial, held, and follow-up", got)
+	}
+	requireNothingOwed(t, database, "the follow-up for the old push")
 }

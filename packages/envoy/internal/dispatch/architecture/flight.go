@@ -19,11 +19,12 @@ import (
 )
 
 type syncFlight struct {
-	startedAt time.Time
-	headAt    time.Time
-	source    model.ArchitectureSource
-	eventID   int64
-	err       error
+	startedAt  time.Time
+	headAt     time.Time
+	source     model.ArchitectureSource
+	eventID    int64
+	err        error
+	background *backgroundRead
 }
 
 func (f *syncFlight) servedAt() time.Time {
@@ -41,8 +42,68 @@ type endedFlights struct {
 }
 
 type keyFlights struct {
-	calls int
-	ended *syncFlight
+	calls      int
+	ended      *syncFlight
+	background *backgroundRead
+}
+
+type backgroundRead struct {
+	done   chan struct{}
+	headAt time.Time
+	result *syncFlight
+}
+
+func (e *endedFlights) beginBackground(key string) *backgroundRead {
+	e.enter(key)
+	read := &backgroundRead{done: make(chan struct{})}
+	e.mu.Lock()
+	e.byKey[key].background = read
+	e.mu.Unlock()
+	return read
+}
+
+func (e *endedFlights) backgroundFor(key string, calledAt time.Time) *backgroundRead {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	entry := e.byKey[key]
+	if entry == nil || entry.background == nil {
+		return nil
+	}
+	read := entry.background
+	if !read.headAt.IsZero() && read.headAt.Before(calledAt) {
+		return nil
+	}
+	return read
+}
+
+func (e *endedFlights) startHead(flight *syncFlight) {
+	if flight.background == nil {
+		flight.headAt = time.Now()
+		return
+	}
+	e.mu.Lock()
+	flight.headAt = time.Now()
+	flight.background.headAt = flight.headAt
+	e.mu.Unlock()
+}
+
+func (e *endedFlights) endBackground(key string, read *backgroundRead, result *syncFlight) {
+	e.mu.Lock()
+	entry := e.byKey[key]
+	if entry.background == read {
+		entry.background = nil
+	}
+	entry.record(result)
+	read.result = result
+	close(read.done)
+	e.mu.Unlock()
+	e.leave(key)
+}
+
+func (entry *keyFlights) record(flight *syncFlight) {
+	if flight != nil && (entry.ended == nil || entry.ended.servedAt().Before(flight.servedAt())) {
+		entry.ended = flight
+	}
 }
 
 func (e *endedFlights) enter(key string) {
@@ -83,12 +144,12 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if entry := e.byKey[key]; entry != nil {
-		entry.ended = flight
+		entry.record(flight)
 	}
 }
 
-func (i *Importer) flight(ctx context.Context, project, repo string, claim *readClaim) (*syncFlight, error) {
-	flight := &syncFlight{startedAt: time.Now()}
+func (i *Importer) flight(ctx context.Context, project, repo string, claim *readClaim, background *backgroundRead) (*syncFlight, error) {
+	flight := &syncFlight{startedAt: time.Now(), background: background}
 	if !i.running.Begin(1) {
 		i.endClaim(claim)
 		return flight, i.owner.Err()
@@ -201,10 +262,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, importErr, flight, nil, claim)
 	}
 	mapRepo := refs.RepoKey(source.Repo)
-	defaultBranch, authority, importErr := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
-	if importErr != nil {
-		return i.failed(ctx, parent, source, importErr, flight, nil, claim)
-	}
+	defaultBranch, authority := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
 	orphaned := false
 	if !authority && defaultBranch != "" {
 		imported, err := i.sourceImports(ctx, mapRepo, defaultBranch)
@@ -224,7 +282,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if orphaned {
 		retirement = &ciChecksMapWrite{repo: mapRepo, readSeq: readSeq, retiredFor: defaultBranch}
 	}
-	flight.headAt = time.Now()
+	i.ended.startHead(flight)
 	commit, importErr := i.github.Ref(ctx, token, owner, name, source.Branch)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)

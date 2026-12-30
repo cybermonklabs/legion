@@ -239,9 +239,9 @@ func (i *Importer) awaitAnswer(ctx context.Context, mark *personMark) (*readClai
 		err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 			err := tx.QueryRow(ctx, `
 				update architecture_sources
-				set read_claim = $3, read_claim_until = now() + make_interval(secs => $4::double precision)
-				where project_key = $1 and id = $2 and `+claimFree+`
-				  and read_owed_at is not null and answered_marks < $5
+				set read_owed_at = coalesce(read_owed_at, now()),
+				    read_claim = $3, read_claim_until = now() + make_interval(secs => $4::double precision)
+				where project_key = $1 and id = $2 and `+claimFree+` and answered_marks < $5
 				returning read_marks, settings_saves
 			`, mark.project, mark.id, claim.token, claimFor.Seconds(), mark.marks).Scan(&claim.marks, &claim.saves)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -341,7 +341,15 @@ func (i *Importer) endClaim(claim *readClaim) {
 func (i *Importer) readClaimed(claim *readClaim) {
 	ctx, attempt := githubreads.Begin(i.owner, githubreads.ArchitectureImport)
 	counted, count := accesslog.CountGitHubCalls(ctx)
-	flight, err := i.flight(counted, claim.project, claim.repo, claim)
+	key := syncKey(claim.project, claim.repo)
+	background := i.ended.beginBackground(key)
+	flight, err := i.flight(counted, claim.project, claim.repo, claim, background)
+	var result *syncFlight
+	if claim.stored {
+		flight.err = err
+		result = flight
+	}
+	i.ended.endBackground(key, background, result)
 	githubreads.Finish(i.owner, attempt, i.GitHubReads, nil)
 	log := cmp.Or(i.PassLog, slog.Default())
 	fields := []any{"project", claim.project, "repo", githubapp.ShownBody(claim.repo),

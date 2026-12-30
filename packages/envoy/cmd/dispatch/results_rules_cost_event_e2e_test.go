@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -281,7 +280,6 @@ func (b *costBuildEvent) run(t *testing.T) {
 	b.restart(t)
 	b.steps.during(costStepImportEvent, func() {
 		b.server.importFrom(t, costProjectEvent)
-		awaitSavedRulesImport(t, b.server.database, costProjectEvent, rulesRepoEvent, costCommitBeforeEvent)
 		b.server.sync(t, costProjectEvent, costCommitBeforeEvent)
 	})
 	b.steps.during(costStepSettleEvent, func() { b.deliver(t) })
@@ -308,22 +306,6 @@ func (b *costBuildEvent) run(t *testing.T) {
 		}
 	}
 	b.ran = true
-}
-
-func awaitSavedRulesImport(t *testing.T, database *store.Store, project, repo, commit string) {
-	t.Helper()
-	testwait.Eventually(t, "the source save to import "+repo+" at "+commit, func() bool {
-		var imported bool
-		if err := database.Pool.QueryRow(testwait.Context(t), `
-			select exists (
-				select from architecture_sources
-				where project_key = $1 and repo = $2 and last_commit = $3 and last_error is null
-			)
-		`, project, repo, commit).Scan(&imported); err != nil {
-			t.Fatalf("read the saved architecture source's import: %v", err)
-		}
-		return imported
-	})
 }
 
 func (b *costBuildEvent) fixture(t *testing.T) {
@@ -414,7 +396,7 @@ func (b *costBuildEvent) restart(t *testing.T) {
 		}
 		read := slices.Contains(calls, costRateReadingEvent[0]) && slices.Contains(calls, costRateReadingEvent[1])
 		imported := slices.ContainsFunc(calls, func(call string) bool { return !slices.Contains(costRateReadingEvent, call) })
-		marked := s.process.logged("dispatch architecture: marked each source no answer of GitHub reached for a day")
+		marked := s.process.loggedLine(logLine("dispatch architecture: marked each source no answer of GitHub reached for a day"))
 		return strings.Join(calls, ", "), read && (marked || imported)
 	})
 }

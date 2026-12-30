@@ -65,6 +65,10 @@ func answerColumns(claimedMarks string) string {
 		read_owed_at = case when read_marks = ` + claimedMarks + ` then null else read_owed_at end`
 }
 
+func succeededAtColumn(claimedMarks, value string) string {
+	return `succeeded_at = case when read_marks = ` + claimedMarks + ` then ` + value + ` else succeeded_at end`
+}
+
 // unansweredColumns ends a read GitHub did not answer: it gives back the claim and keeps the source
 // owed, to be read again at read_retry_at.
 const unansweredColumns = `read_claim = null, read_claim_until = null, read_failures = read_failures + 1,
@@ -202,11 +206,26 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 		i.afterCalledAt()
 	}
 	for {
+		if read := i.ended.backgroundFor(key, calledAt); read != nil {
+			if i.afterFlightTaken != nil {
+				i.afterFlightTaken()
+			}
+			select {
+			case <-ctx.Done():
+				return model.ArchitectureSource{}, time.Time{}, ctx.Err()
+			case <-read.done:
+				if flight := read.result; flight != nil && !flight.servedAt().Before(calledAt) {
+					events.ObserveCommittedID(ctx, flight.eventID)
+					return flight.source, flight.servedAt(), flight.err
+				}
+			}
+			continue
+		}
 		answered := i.syncs.DoChan(key, func() (any, error) {
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
-			flight, err := i.flight(ctx, project, repo, nil)
+			flight, err := i.flight(ctx, project, repo, nil, nil)
 			flight.err = err
 			i.ended.record(key, flight)
 			return flight, err
@@ -237,7 +256,7 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 		var err error
 		updated, err = ScanSource(tx.QueryRow(ctx, `
 			update architecture_sources
-			set last_sync_at = now(), last_commit = $5, succeeded_at = now(), `+answerColumns("$7")+`
+			set last_sync_at = now(), last_commit = $5, `+succeededAtColumn("$7", "now()")+`, `+answerColumns("$7")+`
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
 			  and read_claim = $6 and settings_saves = $8 and read_claim_until > clock_timestamp()
 			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, claim.token, claim.marks, claim.saves))
@@ -586,9 +605,9 @@ func (i *Importer) project(
 
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
-		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4, succeeded_at = now(),
+		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4,
 		    failed_tree_sha = null, failed_tree_kind = null, failed_tree_build = null, failed_tree_at = null,
-		    `+answerColumns("$5")+`
+		    `+succeededAtColumn("$5", "now()")+`, `+answerColumns("$5")+`
 		where project_key = $1 and id = $2
 		returning `+SourceColumns, source.Project, source.ID, commit, treeSHA, claim.marks))
 	if err != nil {
@@ -751,18 +770,17 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	case isAuthorityFailure(failure):
 		failedKind, failedBuild = new(failedAuthority), &i.build
 	}
-	args := []any{source.Project, source.ID, message, failedTree, failedKind, failedBuild}
+	args := []any{source.Project, source.ID, message, failedTree, failedKind, failedBuild, claim.marks}
 	ended := unansweredColumns
 	if answered(failure) {
 		ended = answerColumns("$7")
-		args = append(args, claim.marks)
 	}
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
 		set last_sync_at = now(), last_error = $3,
 		    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
 		    failed_tree_at = case when $5::text is null then null else now() end,
-		    succeeded_at = coalesce(succeeded_at, '-infinity'), `+ended+`
+		    `+succeededAtColumn("$7", "coalesce(succeeded_at, '-infinity')")+`, `+ended+`
 		where project_key = $1 and id = $2
 		returning `+SourceColumns, args...))
 	if err != nil {

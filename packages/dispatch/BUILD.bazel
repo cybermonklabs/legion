@@ -9,7 +9,7 @@ load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
-load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
+load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
 load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
@@ -119,6 +119,7 @@ web_test_shards(
     ),
     small = [
         "web/src/components/list",
+        "web/src/features/conversation-tree",
         "web/src/features/issue-threads",
         "web/src/features/push",
     ],
@@ -189,6 +190,24 @@ bun_test(
     bun_args = ["e2e/pg-url.test.ts"],
     data = _LANE_DATA + ["//packages/envoy/scripts:fixtures/pg-url.json"],
     script = "test:harness",
+)
+
+bun_test(
+    name = "fake_github_pull_ids_test",
+    size = "small",
+    srcs = ["e2e/fake-github-pull-ids.test.ts"],
+    bun_args = [
+        "--timeout",
+        "30000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "e2e/fake-github-pull-ids.test.ts",
+    ],
+    data = [
+        ":verification_results_proof",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = None,
 )
 
 bun_test(
@@ -314,6 +333,33 @@ bun_test(
 )
 
 bun_test(
+    name = "fake_github_helpers_test",
+    size = "small",
+    srcs = ["e2e/fake-github-helpers.test.ts"],
+    bun_args = ["e2e/fake-github-helpers.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "run_server_test",
+    size = "small",
+    srcs = ["e2e/run-server.test.ts"],
+    bun_args = ["e2e/run-server.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "harness_restart_test",
+    size = "small",
+    srcs = ["e2e/harness-restart.test.ts"],
+    bun_args = ["e2e/harness-restart.test.ts"],
+    data = _LANE_DATA + ["//scripts/e2e/lib:reads_dispatch"],
+    script = "test:harness",
+)
+
+bun_test(
     name = "listening_addr_test",
     size = "small",
     srcs = ["e2e/listening-addr.test.ts"],
@@ -435,9 +481,33 @@ bun_script_test(
     tools = ["node"],
 )
 
+bun_script_test(
+    name = "lint",
+    size = "small",
+    data = glob(
+        [
+            "e2e/**",
+            "scripts/**",
+        ],
+        exclude = [
+            "e2e/__recordings__/**",
+            "e2e/playwright-report/**",
+            "e2e/test-results/**",
+            "e2e/tools/browser-cover/plant/**",
+            "e2e/tools/replay/**",
+        ],
+    ) + [
+        ":design_lint_sources",
+        "//:biome_config",
+    ],
+    script = "lint:gate",
+    tools = ["node"],
+)
+
 _ROUTE_BUDGET_DATA = [
     "web/route-budgets.json",
     "web/scripts/bundle-budget.ts",
+    "web/scripts/check-built-colours.ts",
     "web/scripts/check-route-chunks.ts",
     "web/scripts/today-chunks.ts",
 ]
@@ -449,9 +519,16 @@ _LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e
     "e2e/tsconfig.json",
 ]
 
-_BUILD_DATA = _LOCAL_BUILD_DATA + _LANE_LABELS + [
+_BUILD_LABELS = [
+    "//packages/contracts:srcs",
+    "//packages/design:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/proof-editor:LICENSE",
+    "//packages/proof-editor:srcs",
+    "//scripts:third-party-notices.ts",
 ]
+
+_BUILD_DATA = _LOCAL_BUILD_DATA + _BUILD_LABELS
 
 bun_script_test(
     name = "build",
@@ -468,13 +545,7 @@ _PRODUCTION_BUILD_DATA = [path for path in _LOCAL_BUILD_DATA if path.startswith(
     "package.json",
     "tsconfig.base.json",
     "tsconfig.json",
-    "//packages/contracts:srcs",
-    "//packages/design:srcs",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-    "//packages/proof-editor:LICENSE",
-    "//packages/proof-editor:srcs",
-    "//scripts:third-party-notices.ts",
-]
+] + _BUILD_LABELS
 
 bun_build(
     name = "route_budget_web_dist",
@@ -502,7 +573,9 @@ bun_script_test(
     data = _ROUTE_BUDGET_DATA + [
         "web/scripts/route-chunks.ts",
         "web/src/route-data.ts",
+        "web/src/theme/fixtures/colours-main.json",
         ":route_budget_web_dist",
+        "//packages/design:srcs",
     ],
     env = {"BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :route_budget_web_dist)"},
     install = False,
@@ -551,6 +624,7 @@ filegroup(
         "e2e/fake-envoy-publish.ts",
         "e2e/fake-github.ts",
         "e2e/fake-github-helpers.ts",
+        "e2e/fake-github-ids.ts",
         "e2e/fake-github-oauth.ts",
         "e2e/fake-listener-account-token",
         "e2e/fake-model.ts",
@@ -765,8 +839,8 @@ filegroup(
         ":web_dist",
         "//:go_work",
         "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
+        "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy-client:dispatch_cli",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -801,6 +875,8 @@ _HOST_BROWSER_TOOLS = [
 ]
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
+
+_ENGINE_ALONE_SPEC = "e2e/heavy-bodies.e2e.ts"
 
 _STUB_ENGINE_SPEC = "e2e/stub-engines.stub.e2e.ts"
 
@@ -983,6 +1059,35 @@ _PG_TEMPLATE_RUNFILE = {
     "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
 }
 
+bun_test(
+    name = "hookless_reset_test",
+    size = "small",
+    srcs = ["e2e/hookless-reset.test.ts"],
+    bun_args = ["e2e/hookless-reset.test.ts"],
+    data = _LANE_DATA + [
+        ":layout_postgres_template",
+        ":web_dist",
+        "//packages/envoy:dispatch_e2e_binaries",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//scripts/e2e/lib:reads_dispatch",
+    ],
+    deadline = 59,
+    env = _UTF8_LOCALE | _PG_TEMPLATE_RUNFILE | _BROWSER_BUILT_RUNFILES | {
+        "BUN_RUNNER_RUNFILE_ONLY_HOOKLESS_SERVER": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+    },
+    overlay = API_GENERATED,
+    script = "test:harness",
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    tools = [
+        "postgresql_server",
+        "tar",
+    ],
+)
+
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
@@ -1146,14 +1251,10 @@ filegroup(
     for project, specs in _STUB_ENGINE_SPECS.items()
 ]
 
-_SEALED_BROWSER_SCRIPTS = [
-    "e2e/name-files.hosts",
-    "e2e/name-files.resolv.conf",
-    "e2e/name-files.sh",
+_SEALED_BROWSER_DATA = _BUILT_DATA + [
+    ":e2e_harness_data",
     "e2e/sealed-browser-run.sh",
 ]
-
-_SEALED_BROWSER_DATA = _BUILT_DATA + [":e2e_harness_data"] + _SEALED_BROWSER_SCRIPTS
 
 _WORKSPACE_COPIED = "date +'startup phase %s.%N workspace copied' >&2\n"
 
@@ -1180,7 +1281,6 @@ bun_script_test(
     tags = [
         "cpu:4",
         "e2e-project:chromium-alone",
-        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1210,7 +1310,6 @@ bun_script_test(
     tags = [
         "cpu:2",
         "e2e-project:chromium-bus",
-        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS + ["tar"],
@@ -1230,7 +1329,10 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + [":layout_postgres_template"],
+    data = _SEALED_BROWSER_DATA + [
+        _ENGINE_ALONE_SPEC,
+        ":layout_postgres_template",
+    ],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     overlay = API_GENERATED,
@@ -1238,7 +1340,6 @@ bun_script_test(
         "browser",
         "cpu:3",
         "e2e-project:firefox-alone",
-        "requires-userns",
         "x86_64",
     ],
     tools = [
@@ -1263,7 +1364,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + [_ENGINE_ALONE_SPEC],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE,
     overlay = API_GENERATED,
@@ -1271,7 +1372,6 @@ bun_script_test(
         "browser",
         "cpu:4",
         "e2e-project:webkit-alone",
-        "requires-userns",
         "x86_64",
     ],
     tools = [
@@ -1331,7 +1431,8 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "embedder",
     ],
-    data = _BUILT_DATA + _REAL_BROWSER_DATA + _SEALED_BROWSER_SCRIPTS + [
+    data = _BUILT_DATA + _REAL_BROWSER_DATA + [
+        "e2e/sealed-browser-run.sh",
         ":e2e_group_command",
         ":layout_postgres_template",
     ],
@@ -1340,7 +1441,6 @@ bun_script_test(
     overlay = ":e2e_embedder_closure",
     tags = [
         "cpu:2",
-        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS + ["tar"],
@@ -1978,6 +2078,26 @@ test_suite(
     )],
 )
 
+e2e_population(
+    name = "e2e_population",
+    discovery = ["e2e_cross_build_roster"],
+    on_demand = {
+        "e2e/rewrite-instructions-pictures.e2e.ts": "it compares Rewrite's screens with the approved preview file that DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names, and each row skips without it (#10360)",
+    },
+    specs = glob(["e2e/**/*.e2e.ts"]),
+)
+
+bun_test(
+    name = "spec_targets_test",
+    size = "small",
+    srcs = ["e2e/spec-targets.test.ts"],
+    bun_args = ["e2e/spec-targets.test.ts"],
+    data = [":e2e_population"],
+    install = False,
+    script = None,
+    tools = ["tar"],
+)
+
 filegroup(
     name = "e2e_files",
     srcs = glob(
@@ -2119,6 +2239,15 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+filegroup(
+    name = "fake_github_ids",
+    srcs = [
+        "e2e/fake-github-ids.ts",
+        "e2e/package.json",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 exports_files(
     ["e2e/fake-listener-account-token"],
     visibility = ["//scripts:__pkg__"],
@@ -2163,7 +2292,7 @@ exports_files(
         "e2e/fixtures/acme-1098-premortem.json",
         "web/src/features/refs/ReferencedBy.tsx",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
 )
 
 # keep

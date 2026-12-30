@@ -124,10 +124,7 @@ func (startup *startupState) openDatabase() {
 		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
 	}
 
-	if boot.CreateStaged {
-		pmdoc.CreateStagedForTest()
-		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
+	applyStagedSetting(boot)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()
@@ -169,6 +166,7 @@ func (startup *startupState) openDatabase() {
 			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{personAnswersReleasePass, "dispatch: fill person_answers for the answers and replies stored before this release"},
+			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
@@ -284,10 +282,10 @@ func explainMigrateError(err error) error {
 		)
 	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
 		return fmt.Errorf(
-			"%w (this database's own migration role cannot CREATE ROLE, and the read role dispatch_reader does not exist "+
-				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
-				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
-				"release; not something retrying the migration fixes)",
+			"%w (this database's own migration role cannot CREATE ROLE, and a role that the migration makes does not exist "+
+				"yet: dispatch_reader, dispatch_app or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
+				"master role, must make all three before Dispatch boots - on AWS, apply the Dispatch component version whose "+
+				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
 			err,
 		)
 	}
@@ -295,8 +293,6 @@ func explainMigrateError(err error) error {
 }
 
 const dashboardPublishTimeout = 60 * time.Second
-
-const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
 
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
 
@@ -309,8 +305,6 @@ const (
 	searchFillTableStatementMargin = time.Second
 	searchFillTableClientMargin    = 4 * time.Second
 )
-
-const searchFillTableLockTimeoutFloor = time.Millisecond
 
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
 	if lock <= 0 {

@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -36,6 +37,7 @@ import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
+import { loadPanelParts } from "./components/panel-parts-store";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -338,17 +340,21 @@ function SignInPage(): ReactNode {
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
         Sign in to review your team&apos;s open decisions.
       </p>
-      <a
-        className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-        href={addressPath("/auth/start", query)}
-        onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          writesOf(queryClient).leavingToSignIn();
-        }}
-      >
-        Sign in with Google
-      </a>
-      <KeptWrites />
+      <KeptWrites>
+        {(describedBy) => (
+          <a
+            aria-describedby={describedBy}
+            className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
+            href={addressPath("/auth/start", query)}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              writesOf(queryClient).leavingToSignIn();
+            }}
+          >
+            Sign in with Google
+          </a>
+        )}
+      </KeptWrites>
     </ShellMessagePage>
   );
 }
@@ -356,15 +362,10 @@ function SignInPage(): ReactNode {
 function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
   return (
     <ShellMessagePage title="Couldn't reach Dispatch.">
-      <div className="mt-4" role="alert">
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <button
-          className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          onClick={onRetry}
-          type="button"
-        >
+      <div className="mt-4 flex" role="alert">
+        <Button onClick={onRetry} variant="link">
           Retry
-        </button>
+        </Button>
       </div>
     </ShellMessagePage>
   );
@@ -610,14 +611,11 @@ function LiveUpdatesStopped(): ReactNode {
   return (
     <p
       aria-live="polite"
-      className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
+      className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg xl:any-pointer-coarse:min-h-11 ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
       data-testid="connection-pill"
     >
       {reload.held ? UNSAVED_HOLD_WORDS : "Live updates are not reaching this page"}
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <button className="underline" onClick={reload.press} type="button">
-        Reload
-      </button>
+      <Button onClick={reload.press}>Reload</Button>
     </p>
   );
 }
@@ -728,19 +726,23 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
+  useEffect(() => {
+    setTimeout(() => void loadPanelParts().catch(() => undefined), 0);
+  }, []);
   const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
   useEffect(() => {
     const key = legacyPinnedAgentsKey(user.login);
     if (migrated.current === key) return;
-    const kept = window.localStorage.getItem(key);
-    if (kept === null) return;
+    if (window.localStorage.getItem(key) === null) return;
     migrated.current = key;
     void (async () => {
-      const old = legacyPinnedIds(kept);
-      for (const [at, sessionId] of old.entries()) {
-        if ((await writePin(sessionId, true)) === "failed") return;
-        window.localStorage.setItem(key, JSON.stringify(old.slice(at + 1)));
+      for (;;) {
+        const [sessionId] = legacyPinnedIds(window.localStorage.getItem(key));
+        if (sessionId === undefined) break;
+        if (!(await writePin(sessionId, true))) return;
+        const left = legacyPinnedIds(window.localStorage.getItem(key));
+        window.localStorage.setItem(key, JSON.stringify(left.filter((id) => id !== sessionId)));
       }
       window.localStorage.removeItem(key);
     })();
@@ -776,8 +778,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [createOpen, setCreateOpen] = useState(false);
   const unknownRoute = unknownToShell(
     location.pathname,
-    issuePageChoice === "outline",
-    location.search
+    location.search,
+    issuePageChoice === "outline"
   );
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [

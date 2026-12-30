@@ -1,12 +1,11 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
-import { encodeRecord, oneForm, RecordReader } from "./envoy-native-record-reader";
+import { encodeRecord, oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
 import {
   ENVOY_PRESENCE_LIMITS,
   type EnvoyPresence,
   encodeEnvoyPresence,
   readEnvoyPresence,
 } from "./envoy-native-records";
-import { isRandomId } from "./envoy-native-text";
 
 export const HEARTBEAT_ANSWER_WAIT_MS = 10_000;
 export const HEARTBEAT_PAUSE_MAX_MS = 30_000;
@@ -16,7 +15,10 @@ export type HeartbeatPresence = (typeof HEARTBEAT_PRESENCES)[number];
 
 export const HEARTBEAT_REFUSAL_CODES = ["unavailable", "bad_request"] as const;
 
-export const HEARTBEAT_REFUSAL_CODE_PATTERN = /^[a-z0-9_-]{1,64}$/;
+export const HEARTBEAT_REFUSAL_CODE_MAX_BYTES = 64;
+export const HEARTBEAT_REFUSAL_CODE_PATTERN = new RegExp(
+  `^[a-z0-9_-]{1,${HEARTBEAT_REFUSAL_CODE_MAX_BYTES}}$`
+);
 
 export type HeartbeatRequest =
   | { readonly request_id: string; readonly presence: EnvoyPresence }
@@ -41,10 +43,6 @@ export interface ReadServiceRecord {
 
 const HEARTBEAT_REQUEST = "heartbeat request";
 const HEARTBEAT_ANSWER = "heartbeat answer";
-
-function requestId(reader: RecordReader): string {
-  return reader.matching("request_id", isRandomId, "32 lowercase hexadecimal characters");
-}
 
 export function decodeHeartbeatRequest(body: string | Uint8Array, sid: string): HeartbeatRequest {
   const reader = RecordReader.parse(HEARTBEAT_REQUEST, body);
@@ -76,7 +74,7 @@ function readRefusal(reader: RecordReader): HeartbeatRefusal {
   const code = reader.matching(
     "code",
     (value) => HEARTBEAT_REFUSAL_CODE_PATTERN.test(value),
-    "one lowercase word of at most 64 bytes"
+    `one lowercase word of at most ${HEARTBEAT_REFUSAL_CODE_MAX_BYTES} bytes`
   );
   if (code !== "unavailable") return { code };
   return { code, retry_after_ms: reader.integer("retry_after_ms", JSON_SEQUENCE_MAX, 1) };

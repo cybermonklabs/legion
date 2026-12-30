@@ -444,6 +444,10 @@ func fixtureRows() []planRow {
 			_, err := f.st.IssuesClaimsTx(ctx, tx, "legion", []string{planIssue, "LEGION-41"})
 			return err
 		})),
+		one("internal/store Store.IssuesClaimsTx 1", byIssue(7), tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
+			_, err := f.st.ShownIssuesTx(ctx, tx, "legion", "LEGION", []string{planIssue, "LEGION-41"}, at)
+			return err
+		})),
 		one("internal/store Store.IssueRunsElsewhere 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.IssueRunsElsewhere(ctx, "legion", planIssue, planTree)
 			return err
@@ -470,6 +474,10 @@ func fixtureRows() []planRow {
 			_, err := f.st.LiveClaimsTx(ctx, tx, "legion")
 			return err
 		})),
+		one("internal/store Store.MergedHeads 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.MergedHeads(ctx, "legion", planIssue)
+			return err
+		}),
 		one("internal/store Store.RecordClaimsTx 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(3)),
 			tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
@@ -506,15 +514,10 @@ func fixtureRows() []planRow {
 			_, err := liveClaimsOf(ctx, tx, "legion", true)
 			return err
 		})),
-		{
-			keys:   []string{"internal/store lockedClaim 1", "internal/store lockedClaim 2"},
-			bounds: []planBound{{Bound: byToken()}, {Bound: byIssue(0)}},
-			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-				_, err := lockedClaim(ctx, tx, supervise.Claim{Token: "legion-legion-legion-999-implementer", Project: "legion", Issue: "LEGION-999"},
-					&statePublication{project: "LEGION"})
-				return err
-			}),
-		},
+		one("internal/store lockedClaim 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := lockedClaim(ctx, tx, supervise.Claim{Token: "legion-legion-legion-999-implementer", Project: "legion", Issue: "LEGION-999"})
+			return err
+		})),
 		one("internal/store pendingTreeClaims 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project", "tree"}, Rows: planTreeLive}),
 			tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
@@ -554,6 +557,12 @@ func projectRows() []planRow {
 		pgplan.Scan{Index: "claims_issue_lifecycle", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
 		pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion})
 	return []planRow{
+		one("internal/store Store.EveryShownIssueTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := f.st.EveryShownIssueTx(ctx, tx, "legion", "LEGION", time.Now().UTC())
+				return err
+			})
+		}),
 		one("internal/store Store.ShownClaimsPage 1", shown, func(ctx context.Context, f *planFixture) error {
 			_, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
 			return err

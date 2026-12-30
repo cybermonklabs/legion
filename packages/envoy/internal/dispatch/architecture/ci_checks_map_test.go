@@ -1199,52 +1199,49 @@ func TestAVersionAnotherSyncStoredFirstKeepsItsFirstCommit(t *testing.T) {
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
 }
 
-// A default branch GitHub does not answer fails the read: the source stays owed with its retry
-// time, no answer is stamped, the source keeps the head it held, the map head stays as it is, and the
-// failure is logged once over two failed reads. Once GitHub answers and the retry time has passed, a
-// worker's read of the owed source moves the source and the map head to the new head.
-//
 //nolint:paralleltest // It replaces the process's default logger (logtest.SetDefault).
 func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
-	ctx := context.Background()
-	mapYAML := "checks:\n  test / test:\n    - go / unit\n"
-	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(mapYAML)}
+	ctx := t.Context()
+	oldMap := "checks:\n  test / test:\n    - go / unit\n"
+	newMap := "checks:\n  test / test:\n    - go / race\n"
+	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(oldMap)}
 	importer, database := newImporterFixture(t, fake)
 	startReads(t, importer)
-	requireMapHeadOf(t, database, mapYAML, commitOne)
-	answeredAt := func() time.Time {
-		t.Helper()
-		var at time.Time
-		if err := database.Pool.QueryRow(ctx, `select answered_at from architecture_sources where project_key = 'CORE'`).Scan(&at); err != nil {
-			t.Fatalf("read answered_at: %v", err)
-		}
-		return at
-	}
-	answered := answeredAt()
+	requireMapHeadOf(t, database, oldMap, commitOne)
+	before := ciChecksMapRows(t, database)
+	version := headRowVersion(t, database)
+
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
-
-	fake.commit, fake.defaultBranchStatus = commitTwo, http.StatusBadGateway
+	fake.commit, fake.files, fake.ciChecks = commitTwo, infraFiles(), new(newMap)
+	fake.defaultBranchStatus = http.StatusServiceUnavailable
 	next := restartedImporter(t, importer)
-	pushImport(t, next)
-	for read := 1; read <= 2; read++ {
-		owed, failures, retry := sourceState(t, database)
-		if !owed || failures != read || retry == nil || *retry <= 0 {
-			t.Fatalf("after %d reads GitHub answered no default branch the source is owed %v with %d failures, retry in %v s; want owed with %d and a retry time",
-				read, owed, failures, retry, read)
-		}
-		if at := answeredAt(); !at.Equal(answered) {
-			t.Fatalf("after %d failed reads answered_at is %s; want %s, the answer before them", read, at, answered)
-		}
-		if got := lastCommitOf(t, database, archRepo); got != commitOne {
-			t.Fatalf("after %d failed reads the source holds %s; want %s, the head it held", read, got, commitOne)
-		}
-		requireMapHeadOf(t, database, mapYAML, commitOne)
-		if read == 1 {
-			passRetryTime(t, database)
-			drainOwed(t, next)
-		}
+	metadataBefore := fake.repositoryReadCount()
+	refreshed, err := next.Sync(ctx, "CORE", archRepo)
+	if err != nil || refreshed.LastCommit == nil || *refreshed.LastCommit != commitTwo || refreshed.LastError != nil {
+		t.Fatalf("Refresh while repository metadata returns 503 = %+v, %v; want notes at %s", refreshed, err, commitTwo)
 	}
+	waitForPushWorkers(t, next)
+	if got := fake.repositoryReadCount() - metadataBefore; got != 1 {
+		t.Errorf("one Refresh sent %d repository metadata requests, want exactly one", got)
+	}
+	if got := sourceComponents(t, database); !reflect.DeepEqual(got, infraComponents) {
+		t.Errorf("projected components = %v, want %v", got, infraComponents)
+	}
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Errorf("stored commit after Refresh = %q, want %q", got, commitTwo)
+	}
+	if owed, failures, retry := sourceState(t, database); owed || failures != 0 || retry != nil {
+		t.Errorf("successful notes import left owed=%v, failures=%d, retry=%v", owed, failures, retry)
+	}
+	pushImport(t, next)
+	if got := ciChecksMapRows(t, database); !reflect.DeepEqual(got, before) {
+		t.Errorf("unverified map wrote rows: before=%v after=%v", before, got)
+	}
+	if got := headRowVersion(t, database); got != version {
+		t.Errorf("unverified map updated the head row: before=%v after=%v", version, got)
+	}
+	requireMapHeadOf(t, database, oldMap, commitOne)
 	var unread []map[string]any
 	for _, line := range logtest.JSONLines(t, logged.String()) {
 		if line["msg"] == ciChecksDefaultBranchUnreadMessage {
@@ -1256,21 +1253,9 @@ func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	}
 
 	fake.defaultBranchStatus = 0
-	passRetryTime(t, database)
-	drainOwed(t, next)
-	requireNothingOwed(t, database, "the read once GitHub answers the default branch")
-	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
-		t.Fatalf("after the read once GitHub answers the source holds %s; want %s", got, commitTwo)
-	}
-	requireMapHeadOf(t, database, mapYAML, commitTwo)
-}
-
-func passRetryTime(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(),
-		`update architecture_sources set read_retry_at = now() - interval '1 second' where read_retry_at is not null`); err != nil {
-		t.Fatalf("pass the retry time: %v", err)
-	}
+	pushImport(t, next)
+	requireNothingOwed(t, database, "the next push with readable default-branch metadata")
+	requireMapHeadOf(t, database, newMap, commitTwo)
 }
 
 // A read of the default branch that began before another read of the same repository and answers

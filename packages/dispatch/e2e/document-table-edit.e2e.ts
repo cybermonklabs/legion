@@ -128,6 +128,21 @@ async function openTableMenu(page: Page) {
   return menu;
 }
 
+async function expectOnlyColoured(page: Page, name: string) {
+  await expect
+    .poll(() =>
+      tableMenu(page)
+        .getByRole("menuitem")
+        .evaluateAll((rows) => {
+          const colours = rows.map((row) => getComputedStyle(row).backgroundColor);
+          return rows
+            .filter((_, at) => colours.filter((colour) => colour === colours[at]).length === 1)
+            .map((row) => row.textContent);
+        })
+    )
+    .toEqual([name]);
+}
+
 async function pickTableItem(page: Page, name: string) {
   await item(await openTableMenu(page), name).click();
   await expect(tableMenu(page)).toHaveCount(0);
@@ -448,7 +463,7 @@ test("table menu: keyboard add and delete, Escape, header promotion and minimum 
 
   await tableChord(page);
   await page.keyboard.press("ArrowDown");
-  await expect(item(tableMenu(page), "Add row below")).toHaveAttribute("data-active", "");
+  await expectOnlyColoured(page, "Add row below");
   await page.keyboard.press("Enter");
   const added = add(rows, 3, emptyCells(3));
   await expectGrid(page, added);
@@ -458,7 +473,7 @@ test("table menu: keyboard add and delete, Escape, header promotion and minimum 
   await tableChord(page);
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
-  await expect(item(tableMenu(page), "Delete row")).toHaveAttribute("data-active", "");
+  await expectOnlyColoured(page, "Delete row");
   await page.keyboard.press("Enter");
   await expectGrid(page, rows);
   await expectSaved(page, document, specWithTable(rows, alignment));
@@ -538,6 +553,68 @@ test("table menu: a tap and a drag that start on the first cell's text reach the
   await page.mouse.up();
   await expect(table(page).locator(".selectedCell")).toHaveCount(4);
   await expect(tableMenu(page)).toHaveCount(0);
+});
+
+test("table menu: a window narrowed across 768 px keeps the button off the cell's text", async ({
+  page,
+}) => {
+  const document = await spec.seed(specWithTable(rows, alignment));
+  await page.setViewportSize({ height: 900, width: 800 });
+  await openDocument(page, document);
+  const text = cell(page, 1, 0).locator("p");
+  await placeCaret(page, "after", "A one");
+  const place = async () => {
+    const button = await tableButton(page).boundingBox();
+    const words = await text.boundingBox();
+    if (button === null || words === null) throw new Error("the button or the text has no layout");
+    const covered = Math.floor(button.x + button.width - words.x);
+    return { covers: Math.max(0, covered), width: button.width };
+  };
+  await expect.poll(place).toEqual({ covers: 0, width: 28 });
+  await page.setViewportSize({ height: 900, width: 760 });
+  await expect.poll(place).toEqual({ covers: 0, width: 36 });
+  const words = await text.boundingBox();
+  if (words === null) throw new Error("the text has no layout");
+  await page.mouse.click(words.x + 2, words.y + words.height / 2);
+  await expectCaretIn(cell(page, 1, 0));
+  await expect(tableMenu(page)).toHaveCount(0);
+});
+
+test.describe("with touch on", () => {
+  test.use({ hasTouch: true });
+
+  for (const [from, to] of [
+    [1300, 1260],
+    [1260, 1300],
+  ] as const) {
+    test(`table menu: a window that goes from ${from} to ${to} px keeps the button's press area off the cell's text`, async ({
+      page,
+    }) => {
+      const seeded = await spec.seed(specWithTable(rows, alignment));
+      await page.setViewportSize({ height: 900, width: from });
+      await openDocument(page, seeded);
+      const text = cell(page, 1, 0).locator("p");
+      await placeCaret(page, "after", "A one");
+      const button = async () => {
+        const box = await tableButton(page).boundingBox();
+        if (box === null) throw new Error("the button has no layout");
+        return box;
+      };
+      await expect.poll(async () => (await button()).width).toBe(from < 1280 ? 44 : 28);
+      await page.setViewportSize({ height: 900, width: to });
+      await expect.poll(async () => (await button()).width).toBe(to < 1280 ? 44 : 28);
+      const words = await text.boundingBox();
+      if (words === null) throw new Error("the text has no layout");
+      const { height, y } = await button();
+      await page.touchscreen.tap(words.x + 1, y + height / 2);
+      await expect
+        .poll(() => text.evaluate(() => document.getSelection()?.anchorOffset), {
+          message: "the tap moves the caret from the end of the text to its start",
+        })
+        .toBe(0);
+      await expect(tableMenu(page)).toHaveCount(0);
+    });
+  }
 });
 
 // SLOW(>=2s): Touch places the caret and picks an add and a delete, each with a saved version.
@@ -650,7 +727,7 @@ test("two readers: deleting each remaining body row keeps a table that still sav
     }).toPass(withinFive);
     await placeCaret(peer, "before", after);
     await peer.keyboard.type("Peerword ");
-    await expect(documentEditor(page)).toContainText("Peerword", withinFive);
+    await expect(documentEditor(page)).toContainText(`Peerword ${after}`, withinFive);
     await placeCaret(page, "before", after);
     await page.keyboard.type("Savedword ");
     await expect(documentEditor(peer)).toContainText("Savedword", withinFive);

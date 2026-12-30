@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -140,14 +141,7 @@ func TestAnAnswersSendEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
 	}
 }
 
-// A published write's loss check is bounded by publishedLossTimeout or, where it is longer, the
-// room queries' wait (recordPublishedLoss), on Deps.Clock: with production's wait, roomQueryWait,
-// the bound is publishedLossTimeout's 10 s, and with a wait of a minute (roomQueries.wait, as a
-// test's Deps.RoomQueryDeadline gives answerWait) it is that minute. No other process holds the
-// document and no room of it is resident here, so the check loads the stored document, and each
-// row's store holds that load until its context ends (contextBoundLoads): once the check waits
-// there, it is still pending a nanosecond short of its bound, and ends once the fake reaches it.
-func TestAPublishedLossCheckEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
+func TestAPublishedLossCheckEndsAtItsTimeout(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
@@ -156,7 +150,7 @@ func TestAPublishedLossCheckEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testin
 		wait, bound time.Duration
 	}{
 		{"production's wait", 0, publishedLossTimeout},
-		{"a wait of a minute", time.Minute, time.Minute},
+		{"a query wait of a minute", time.Minute, publishedLossTimeout},
 	} {
 		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 		loads := &contextBoundLoads{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}, 1), ended: t.Context().Done()}
@@ -188,7 +182,7 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 	at := time.Date(2026, 11, 28, 10, 30, 0, 0, time.FixedZone("UTC+1", 3600))
 	actor := model.Actor{Kind: "user", ID: "alice@example.com"}
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionWithdrawn, "Withdrawn.", actor, at, nil)
+		_, err := settleAsk(ctx, tx, service.events, artifactID, ask.ID, asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Withdrawn.", actor, at)))
 		return err
 	})
 
