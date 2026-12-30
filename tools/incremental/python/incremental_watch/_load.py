@@ -142,7 +142,7 @@ class _Load:
     def list(self, path: str) -> None:
         self.note("dir", path)
 
-    def gave(self, path: str, names: Sequence[_hooks.Name]) -> None: ...
+    def gave(self, path: str, names: Sequence[_hooks.Name] | None) -> None: ...
 
     def ask(self, path: str) -> None:
         self.note("link", path)
