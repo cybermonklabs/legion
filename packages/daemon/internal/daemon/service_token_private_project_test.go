@@ -364,14 +364,15 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 					t.Errorf("not within 90 s: %s", want.what)
 				}
 			}
-			worker := notify.WorkerTopic(rig.project)
+			worker, listened := notify.WorkerTopic(rig.project), workflowJetStream(t, rig.natsURL)
 			var reports []string
 			if !testwait.Holds(time.Minute, idleRigPoll, func() bool {
-				reports = storedReports(t, admin, worker)
+				reports = storedReports(t, listened, worker)
 				return strings.Contains(strings.Join(reports, "\n"), "wake followed_topic")
 			}) {
 				t.Errorf("no report on %s names the wake of the comment within a minute", worker)
 			}
+			t.Logf("%d reports on %s", len(reports), worker)
 			for _, report := range reports {
 				if strings.Contains(report, topic) {
 					t.Errorf("a report on %s holds the topic of the comment: %s", worker, report)
