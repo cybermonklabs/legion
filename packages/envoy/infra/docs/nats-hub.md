@@ -29,6 +29,44 @@ its identity recheck and purge are not atomic. Dispatch checks that the copy str
 retained sequence passed the recorded gap before it spends a GitHub read. The purge does not
 touch `ENVOY_CI_RECEIPTS` or `ENVOY_NOTIFICATIONS`; do not delete individual copies.
 
+## Deleting the role service's nine stores
+
+The role service keeps its data in nine streams (`natsgrant.RoleServiceStores`). The operator that
+the section above describes may delete each of them by its exact name outside a hold: while the hold
+row reads `released` or `prepare`, or cannot be read. Outside a hold it may not read, purge, create or
+change one of them, and it may delete no other stream. In `held` it may delete every stream on a hub
+with no layout step. On a hub at a step, the user `service` may delete none of the nine in `held`
+(`natsgrant.HeldClientsOperator`), and has the nine deletes again once the hold has ended. At the step
+`containment` none of these deletes reaches its store.
+
+Use this when one of the nine is lost. This release has no command that repairs them, so a person
+deletes those that are left, and the deploy job makes all nine again, empty:
+
+1. Stop every replica of the role service, and wait until each process has ended.
+2. Send the nine deletes:
+
+   ```sh
+   for store in KV_envoy_role_groups KV_envoy_role_groups_copy KV_envoy_role_leases \
+       KV_envoy_role_outcomes KV_envoy_role_succession ENVOY_ROLE_MAILBOXES_0 \
+       ENVOY_ROLE_MAILBOXES_1 ENVOY_ROLE_MAILBOXES_2 ENVOY_ROLE_MAILBOXES_3; do
+     printf '%s: ' "$store"
+     NATS_USER=service NATS_PASSWORD="$(cat <file>)" nats req --raw --server nats://<hub>:4222 \
+       --inbox-prefix _INBOX_envoy._operator "\$JS.API.STREAM.DELETE.$store" ''
+   done
+   ```
+
+   `<file>` holds the operator's platform identity token. Judge each delete by its answer, not by the
+   exit status: `"success":true` says that the store is deleted, and `stream not found`
+   (`err_code` 10059) that it was lost already. `Permissions Violation` says that the hub refused it,
+   and the store stands. The operator may not list the streams, so send all nine.
+3. Run the deploy job, and start the role service once it has made the nine.
+
+The deletes remove the holder of each role that the service has, and each role message that its holder
+has not confirmed. If the service still runs, it also answers `unavailable` to each call and each send
+from the first missing store on. A message that it stores before the delete of that mailbox is lost,
+although its sender was told that it is stored. Once the nine are made again, a write that it decided
+on an old store can land in the new one.
+
 ## What `gcp:NatsHub` deploys
 
 A hub whose `hostname` is `<h>` registers these resources, each a child of the hub and named after

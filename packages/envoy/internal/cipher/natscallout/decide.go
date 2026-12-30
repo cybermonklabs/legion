@@ -268,10 +268,10 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 	var account string
 	switch user {
 	case natscred.ServiceUser:
-		if held && layout.Step != natslayout.StepNone {
-			phase = natsgrant.OperatorPhasePrepare
-		}
 		grant = natsgrant.Operator(phase)
+		if held && layout.Step != natslayout.StepNone {
+			phase, grant = natsgrant.OperatorPhasePrepare, natsgrant.HeldClientsOperator()
+		}
 		if held && layout.Step == natslayout.StepNone {
 			rows, err := globalSourceRows()
 			if err != nil {

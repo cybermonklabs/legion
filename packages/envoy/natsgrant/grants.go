@@ -42,6 +42,7 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		"HeldAPI(JSRead())":   HeldAPI(JSRead()),
 		"HeldAPI(StepDown())": HeldAPI(StepDown()),
 
+		"HeldClientsOperator()":              HeldClientsOperator(),
 		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
 		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
 		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
