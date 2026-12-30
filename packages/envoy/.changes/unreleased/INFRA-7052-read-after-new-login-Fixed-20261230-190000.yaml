@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A CI webhook that arrives while the listener renews its NATS login no longer gets HTTP 503 because the
+  new login ended its read of the CI records. The listener sends that read again at once, inside the same
+  four seconds. The note of a re-run job's attempt, kept until the commit has a record, is sent again too.
+time: 2026-12-30T19:00:00Z
+custom:
+  Issue: INFRA-7052

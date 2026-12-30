@@ -507,6 +507,141 @@ func TestUnreadPendingJobsAreNotMissingOrReplaced(t *testing.T) {
 	}
 }
 
+type rewatchRig struct {
+	t      *testing.T
+	proxy  *testnats.Proxy
+	conn   *nats.Conn
+	store  *Store
+	writer *Store
+	job    contracts.JobAttempt
+}
+
+func newRewatchRig(t *testing.T) *rewatchRig {
+	t.Helper()
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	conn := bustest.Connect(t, proxy.URL())
+	t.Cleanup(conn.Close)
+	r := &rewatchRig{
+		t: t, proxy: proxy, conn: conn, store: openStore(t, conn), writer: openStore(t, direct),
+		job: contracts.JobAttempt{Owner: "example-org", Repo: "example-repo", SHA: heldCommit, JobID: 7301, Attempt: 2},
+	}
+	r.store.StopWatch()
+	return r
+}
+
+func (r *rewatchRig) putRecords() []head {
+	r.t.Helper()
+	heads := []head{{r.job.Owner, r.job.Repo, "131", r.job.SHA}, {r.job.Owner, r.job.Repo, "132", r.job.SHA}}
+	for _, h := range heads {
+		putRecord(r.t, r.writer, h, func(*State) {})
+	}
+	return heads
+}
+
+func (r *rewatchRig) withholdList() *testnats.Withheld {
+	return r.proxy.Withhold("$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket, "*.*.*."+r.job.SHA)
+}
+
+func (r *rewatchRig) withholdRead(key string) *testnats.Withheld {
+	return r.proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, testnats.KVSubject(bus.CIStateBucket, key))
+}
+
+func (r *rewatchRig) noteUntilHeld(open *testnats.Withheld) <-chan error {
+	r.t.Helper()
+	ctx, noted := testwait.Context(r.t), make(chan error, 1)
+	go func() {
+		_, err := r.store.NoteJobAttempt(ctx, r.job)
+		noted <- err
+	}()
+	testwait.Receive(r.t, "the note's call to the CI store to be held", open.Held())
+	return noted
+}
+
+func (r *rewatchRig) rewatch(open *testnats.Withheld, noted <-chan error) {
+	r.t.Helper()
+	open.Drop()
+	if err := r.store.Rewatch(testwait.Context(r.t), r.conn); err != nil {
+		r.t.Fatalf("rewatch the store: %v", err)
+	}
+	if err := testwait.Receive(r.t, "the note to return", noted); err != nil {
+		r.t.Fatalf("the note whose call to the CI store a rewatch ended = %v, want no error", err)
+	}
+}
+
+func (r *rewatchRig) requireNoted(heads []head) {
+	r.t.Helper()
+	for _, h := range heads {
+		if got := getRecord(r.t, r.writer, h.key()).state.JobAttempts[checkRunID(r.job.JobID)]; got != r.job.Attempt {
+			r.t.Errorf("the record of pull request %s has the job in attempt %d, want %d", h.number, got, r.job.Attempt)
+		}
+	}
+}
+
+func (r *rewatchRig) requirePending() {
+	r.t.Helper()
+	pending, err := r.writer.readPending(testwait.Context(r.t), r.job.Owner, r.job.Repo, r.job.SHA)
+	if got := pending.Jobs[checkRunID(r.job.JobID)]; err != nil || got != r.job.Attempt {
+		r.t.Errorf("the pending entry has the job in attempt %d (%v), want %d", got, err, r.job.Attempt)
+	}
+}
+
+func (r *rewatchRig) lastSequence() uint64 {
+	r.t.Helper()
+	state, err := r.writer.kv().ReadStreamState(testwait.Context(r.t))
+	if err != nil {
+		r.t.Fatalf("read the state of the CI store's stream: %v", err)
+	}
+	return state.LastSeq
+}
+
+func TestAJobAttemptListsItsRecordsAgainAfterARewatch(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	heads := r.putRecords()
+	list := r.withholdList()
+	r.rewatch(list, r.noteUntilHeld(list))
+	r.requireNoted(heads)
+}
+
+func TestAJobAttemptReadsOnlyTheOpenRecordAgainAfterARewatch(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	heads := r.putRecords()
+	read := r.withholdRead(heads[1].key())
+	noted := r.noteUntilHeld(read)
+	list := r.withholdList()
+	t.Cleanup(list.Release)
+	r.rewatch(read, noted)
+	r.requireNoted(heads)
+	if list.Requests() != 0 {
+		t.Error("the note listed the commit's records again, want only the read of the open record sent again")
+	}
+}
+
+func TestAJobAttemptReadsItsPendingEntryAgainAfterARewatch(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	read := r.withholdRead(pendingJobsKey(r.job.Owner, r.job.Repo, r.job.SHA))
+	r.rewatch(read, r.noteUntilHeld(read))
+	r.requirePending()
+}
+
+// TestAJobAttemptWhoseWriteLandedBeforeARewatchIsWrittenOnce: a rewatch ends the wait for a write that the
+// stream may already hold, so the note reads the entry before it writes again.
+func TestAJobAttemptWhoseWriteLandedBeforeARewatchIsWrittenOnce(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	landed := r.lastSequence() + 1
+	write := r.proxy.WithholdPublishAck("KV_"+bus.CIStateBucket, landed)
+	r.rewatch(write, r.noteUntilHeld(write))
+	r.requirePending()
+	if last := r.lastSequence(); last != landed {
+		t.Errorf("the CI store's stream ends at sequence %d, want %d, the note's one write", last, landed)
+	}
+}
+
 // Pending job attempts that would take a new record past its bound give way as a note does: the
 // record is made without them, not marked overflowed, and one WARN line names them.
 func TestPendingJobAttemptsPastTheBoundGiveWay(t *testing.T) {

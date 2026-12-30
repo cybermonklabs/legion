@@ -52,14 +52,13 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 	id := checkRunID(job.JobID)
 	unlock := s.pendingLock(key)
 	defer unlock()
-	for attempt := range pendingJobsAttempts {
+	for attempt := 0; attempt < pendingJobsAttempts; {
 		if attempt > 0 {
 			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
 				return err
 			}
 		}
-		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		entry, err := readAcrossRewatches(ctx, s, func(kv bus.KeyValue) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
 		pending := pendingJobs{Kind: pendingJobsKind, Owner: job.Owner, Repo: job.Repo, SHA: job.SHA}
 		var rev uint64
 		switch {
@@ -88,15 +87,20 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 		if err != nil {
 			return err
 		}
-		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
+		rewatched, kv := s.nextRewatch(), s.kv()
+		_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
 			return kv.UpdateWithin(ctx, key, buf, rev)
 		})
+		if errors.Is(err, errKVRewatched) {
+			continue
+		}
 		if err == nil || !bus.IsCASConflict(err) {
 			return err
 		}
+		attempt++
 	}
 	return fmt.Errorf("cistore: the pending jobs of %s lost every race for the entry", key)
 }
@@ -173,8 +177,7 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) (h
 				return nil, nil, err
 			}
 		}
-		kv := s.kv()
-		listed, err := kvCall(ctx, s.logger, s.nextRewatch(), func() ([]string, error) {
+		listed, err := readAcrossRewatches(ctx, s, func(kv bus.KeyValue) ([]string, error) {
 			state, err := kv.ReadStreamState(ctx)
 			eventline.APIError("Store.recordsOnLeader", "STREAM.INFO", err)
 			if err != nil {
@@ -196,8 +199,7 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) (h
 			!strings.EqualFold(tokens[0], cievidence.Segment(owner)) || !strings.EqualFold(tokens[1], cievidence.Segment(repo)) {
 			continue
 		}
-		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		entry, err := readAcrossRewatches(ctx, s, func(kv bus.KeyValue) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}

@@ -396,6 +396,16 @@ func (s *Store) nextRewatch() <-chan struct{} {
 	return s.rewatched
 }
 
+func readAcrossRewatches[T any](ctx context.Context, s *Store, read func(kv bus.KeyValue) (T, error)) (T, error) {
+	for {
+		rewatched, kv := s.nextRewatch(), s.kv()
+		answer, err := kvCall(ctx, s.logger, rewatched, func() (T, error) { return read(kv) })
+		if !errors.Is(err, errKVRewatched) {
+			return answer, err
+		}
+	}
+}
+
 func kvErrorLasts(err error) bool {
 	if bus.IsCASConflict(err) {
 		return false
