@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,14 +21,47 @@ import (
 
 func seedCatchUpAsk(t *testing.T, database *store.Store, project string) (string, string) {
 	t.Helper()
-	ask, issue := seedUnmarkedAsk(t, database, project)
-	if _, err := graphcensus.BackfillAsks(context.Background(), database); err != nil {
-		t.Fatalf("state the ask of %s on its node: %v", issue, err)
+	ctx := context.Background()
+	issue := project + "-1"
+	if _, err := database.Pool.Exec(ctx, `
+		with project as (
+			insert into projects (key, name, default_assignee) values ($1, $1, 'alice')
+		)
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($2, $1, 1, 'One', '{"kind":"user","id":"alice"}', 'U')
+	`, project, issue); err != nil {
+		t.Fatalf("seed issue %s: %v", issue, err)
 	}
-	if !askMarked(t, database, ask) {
-		t.Fatalf("the ask of %s names no node, want the backfill to have marked it", issue)
+	return openIssueAsk(t, database, issue, asks.New{Author: catchUpAlice, Kind: "question", Question: "Ship it?", Urgency: "med"}), issue
+}
+
+func openIssueAsk(t *testing.T, database *store.Store, issue string, new asks.New) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the ask of %s: %v", issue, err)
 	}
-	return ask, issue
+	defer tx.Rollback(ctx)
+	joined, ledger := queueWrites(ctx, tx)
+	lock, err := store.HoldOwner(ctx, tx, store.IssueOwner(issue))
+	if err != nil {
+		t.Fatalf("take issue %s's owner lock: %v", issue, err)
+	}
+	new.IssueKey = &issue
+	ask, opened, err := asks.Open(joined, ledger.Asks, lock, new)
+	if err != nil {
+		t.Fatalf("open the ask of %s: %v", issue, err)
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		return opened.Append(b, events.NewBroker(), func(model.Event) {})
+	}); err != nil {
+		t.Fatalf("queue the event of the ask of %s: %v", issue, err)
+	}
+	if err := ledger.Commit(joined); err != nil {
+		t.Fatalf("commit the ask of %s: %v", issue, err)
+	}
+	return ask.ID
 }
 
 func asThePreviousBuild(t *testing.T, database *store.Store, issue string, write func(ctx context.Context, tx pgx.Tx) (model.Event, error)) int64 {
@@ -83,7 +115,7 @@ func previousBuildAnswer(ask, selected string) func(ctx context.Context, tx pgx.
 		if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1::uuid`, ask, answer); err != nil {
 			return model.Event{}, err
 		}
-		answered, err := ScanAsk(tx.QueryRow(ctx, `select `+AskColumns+` from asks a where a.id = $1::uuid`, ask))
+		answered, err := asks.Scan(tx.QueryRow(ctx, `select `+asks.Columns+` from asks a where a.id = $1::uuid`, ask))
 		if err != nil {
 			return model.Event{}, err
 		}
@@ -116,14 +148,14 @@ func retractAsThisBuild(t *testing.T, database *store.Store, issue, ask string) 
 	if _, err := tx.Exec(ctx, `select 1 from issues where key = $1 for no key update`, issue); err != nil {
 		t.Fatalf("take issue %s's row: %v", issue, err)
 	}
-	resolution := model.AskResolution{Kind: "retracted", Reason: SettlementRetractionReason + " 2", Actor: SettlementActor, At: time.Now().UTC()}
+	resolution := model.AskResolution{Kind: "retracted", Reason: asks.SettlementRetractionReason + " 2", Actor: SettlementActor, At: time.Now().UTC()}
 	var held graphstore.Uncaused
 	change := asks.Recorded(asks.StateResolved, nil, &resolution)
 	change.Who, change.At, change.Held = SettlementActor, resolution.At, &held
-	if _, err := asks.Settle(ctx, tx, ask, change); err != nil {
+	if _, err := asks.SettleAtOnce(ctx, tx, ask, change); err != nil {
 		t.Fatalf("retract ask %s: %v", ask, err)
 	}
-	retracted, err := ScanAsk(tx.QueryRow(ctx, `select `+AskColumns+` from asks a where a.id = $1::uuid`, ask))
+	retracted, err := asks.Scan(tx.QueryRow(ctx, `select `+asks.Columns+` from asks a where a.id = $1::uuid`, ask))
 	if err != nil {
 		t.Fatalf("read the retracted ask: %v", err)
 	}
@@ -299,9 +331,6 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 	retraction := retractAsThisBuild(t, database, retractedIssue, retracted)
 	followed, followedIssue := seedCatchUpAsk(t, database, "FOLLOW")
 	followAsThePreviousBuild(t, database, followedIssue, followed)
-	if _, err := graphcensus.BackfillAsks(ctx, database); err != nil {
-		t.Fatalf("state the previous build's follower row: %v", err)
-	}
 	runner := storetest.SingleConnection(t, database)
 	step := NewDecisionStep(runner, catchUpCommit, nil)
 	pid := backendOf(t, runner)
