@@ -40,8 +40,9 @@ var (
 
 type backlogStopDispatch struct {
 	eventLogDispatch
-	mu       sync.Mutex
-	rowReads map[string]int
+	mu                sync.Mutex
+	rowReads          map[string]int
+	staleStatusSource map[string]*dispatch.WorkflowPeopleSource
 }
 
 func (d *backlogStopDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -186,6 +187,11 @@ func (d *backlogStopDispatch) moveAs(t *testing.T, key, changed string, by dispa
 func (d *backlogStopDispatch) statusSource(key, status string, revision int64) *dispatch.WorkflowPeople {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if source := d.staleStatusSource[key]; source != nil {
+		return &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{
+			Value: status, IssueRevision: revision, Changed: source,
+		}}
+	}
 	for _, raw := range slices.Backward(d.logs[key]) {
 		var event struct {
 			ID        int64          `json:"id"`
@@ -623,7 +629,9 @@ func TestBacklogStopATodoClearsOnlyAStopItsWriterMayClear(t *testing.T) {
 }
 
 // Cause 2: the gap's roster read (DispatchGap is requestRoster) reconciled the running root as a
-// reload, and no case of taskIssueQueue.reconcile applied the backlog it showed.
+// reload, and no case of taskIssueQueue.reconcile applied the backlog it showed. The read takes the
+// lost backlog at its own stored event (recoverMissedTaskStop), so the stop keeps the actor that event
+// names, as the delivered event's stop does, whether or not the workflow names who set the status.
 func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -634,7 +642,8 @@ func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 	}{
 		{name: "a person's backlog, its mover named by the workflow", by: backlogStopPerson, people: true, actor: "user:a-person"},
 		{name: "a session's backlog, its mover named by the workflow", by: backlogStopSession, people: true, actor: "session:ses_worker"},
-		{name: "a person's backlog, its mover named by its event alone", by: backlogStopPerson, actor: "user:a-person"},
+		{name: "a person's backlog, its mover named by its stored event alone", by: backlogStopPerson, actor: "user:a-person"},
+		{name: "a session's backlog, its mover named by its stored event alone", by: backlogStopSession, actor: "session:ses_worker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -662,7 +671,9 @@ func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 
 // Cause 1: the give-up's read (wakeIssueReconcile, reconcileIssues, reconcileTaskAdmission) took
 // nothing from a listing that is not todo (task_admission.go, the !AdmissionBound branch), so a
-// status a lost event set stayed unapplied.
+// status a lost event set stayed unapplied. This read takes the stop from the workflow alone
+// (recoverTaskStop): where the workflow does not name who set the status, the stop keeps the actor
+// dispatch, which no session can clear (stopActorOfRead).
 func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -672,6 +683,7 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 		change  func(*dispatch.IssueSummary)
 		check   func(t *testing.T, want backlogStopView)
 		actor   string
+		unnamed bool
 	}{
 		{name: "a person's backlog", changed: "status", by: backlogStopPerson, change: backlogStopTo("backlog"), actor: "user:a-person",
 			check: func(t *testing.T, want backlogStopView) {
@@ -680,6 +692,13 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 				}
 			}},
 		{name: "a session's backlog", changed: "status", by: backlogStopSession, change: backlogStopTo("backlog"), actor: "session:ses_worker",
+			check: func(t *testing.T, want backlogStopView) {
+				if want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
+					t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped: the control cannot fail", backlogStopRoot, want)
+				}
+			}},
+		{name: "a person's backlog, its mover not named by the workflow", changed: "status", by: backlogStopPerson, change: backlogStopTo("backlog"),
+			actor: "user:a-person", unnamed: true,
 			check: func(t *testing.T, want backlogStopView) {
 				if want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
 					t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped: the control cannot fail", backlogStopRoot, want)
@@ -705,7 +724,7 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 				rig.pass(t)
 			})
 			tc.check(t, want)
-			got, actor := backlogStopPath(t, "the give-up's read", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+			got, actor := backlogStopPath(t, "the give-up's read", backlogStopRoot, !tc.unnamed, func(t *testing.T, rig *backlogStopRig) {
 				rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change)
 				rig.giveUp(t, backlogStopRoot)
 				rig.client.noWrites(t)
@@ -713,8 +732,69 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 			if got != want {
 				t.Fatalf("%s after the give-up's read = %+v, want it as the delivered event leaves it, %+v", backlogStopRoot, got, want)
 			}
-			if actor != tc.actor || wantActor != tc.actor {
-				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q", actor, wantActor, tc.actor)
+			readActor := tc.actor
+			if tc.unnamed {
+				readActor = record.StopActorDispatch
+			}
+			if actor != readActor || wantActor != tc.actor {
+				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q and %q", actor, wantActor, readActor, tc.actor)
+			}
+		})
+	}
+}
+
+func TestBacklogStopTheGiveUpsReadDoesNotCreditAnUnprovenMover(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		mover  dispatch.Actor
+		people bool
+		stale  bool
+		resume bool
+	}{
+		{name: "no mover named", mover: backlogStopPerson},
+		{name: "a stale session move", mover: backlogStopPerson, people: true, stale: true},
+		{name: "a fresh session move", mover: backlogStopSession, people: true, resume: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const child = "CAPTURE-3"
+			parent := backlogStopRoot
+			rig := newBacklogStopRig(t, tc.people)
+			rig.client.mu.Lock()
+			rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, Parent: &parent,
+				ResolvedRepo: "acme/widgets", Title: child, Status: "todo", Rank: "C", HandedOver: true, LastSeq: 1})
+			rig.client.mu.Unlock()
+			started := rig.client.move(t, child, "status", backlogStopSession, backlogStopTo("in_progress"))
+			putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: parent, Parent: &parent,
+				Project: "CAPTURE", Title: child, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+				DispatchStatus: "in_progress", Rank: "C", HandedOver: true, LastDispatchSeq: started.Seq,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+			if tc.stale {
+				earlier := rig.client.statusSource(child, "in_progress", started.Seq)
+				rig.client.mu.Lock()
+				rig.client.staleStatusSource = map[string]*dispatch.WorkflowPeopleSource{child: earlier.Status.Changed}
+				rig.client.mu.Unlock()
+			}
+
+			parked := rig.client.move(t, child, "status", tc.mover, backlogStopTo("backlog"))
+			rig.giveUp(t, child)
+			stopped := backlogStopViewOf(t, rig.w.pool, child)
+			if stopped.LastDispatchSeq != parked.Seq || stopped.DispatchStatus != "backlog" || stopped.StoppedBy != child {
+				t.Fatalf("the give-up read left %s at %+v, want its stop at revision %d", child, stopped, parked.Seq)
+			}
+			rig.client.noWrites(t)
+
+			todo := rig.client.move(t, child, "status", backlogStopSession, backlogStopTo("todo"))
+			rig.receive(t, todo)
+			after := backlogStopViewOf(t, rig.w.pool, child)
+			wantStop := child
+			if tc.resume {
+				wantStop = ""
+			}
+			if after.LastDispatchSeq != todo.Seq || after.StoppedBy != wantStop {
+				t.Fatalf("the session's todo left %s at revision %d stopped by %q, want revision %d stopped by %q",
+					child, after.LastDispatchSeq, after.StoppedBy, todo.Seq, wantStop)
 			}
 		})
 	}

@@ -37,6 +37,12 @@ func signalRoleTree(*child, syscall.Signal) error { return errRoleNamespacesNeed
 
 func unstoppedRoleTree(*child) ([]int, error) { return nil, errRoleNamespacesNeedLinux }
 
+var errAdoptionNeedsLinux = errors.New("ending every process of an agent needs Linux, where a process can adopt the orphans of what it starts")
+
+func adoptOrphans() error { return errAdoptionNeedsLinux }
+
+func (g *pidGuard) endBelow(func() error) error { return errAdoptionNeedsLinux }
+
 func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux }
 
 func containEveryRoleCover(RoleCover, string, bool) error { return errRoleNamespacesNeedLinux }

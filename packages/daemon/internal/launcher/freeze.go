@@ -173,7 +173,7 @@ func (m *manager) unstoppedOfTree(active *child) ([]int, error) {
 	self, everything := os.Getpid(), os.Getpid() == 1
 	var running []int
 	for _, pid := range pids {
-		state, _, group, ok, err := readStat("/proc", pid)
+		state, _, group, _, ok, err := readStat("/proc", pid)
 		if err != nil {
 			return nil, err
 		}

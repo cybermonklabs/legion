@@ -120,10 +120,10 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 			got[index] = item.Field + " " + string(item.Value)
 		}
 		want := []string{
-			fmt.Sprintf(`admission {"cap":2,"active":[%[1]q],"waiting":[%[1]q],"blocked":[{"issue":%[1]q}],"rank":{"order":[%[1]q],"readAt":null,"unread":{"reason":"The daemon has no current delivery rank.","since":"2026-12-20T08:30:00Z"}}}`, seen),
-			fmt.Sprintf(`admission {"cap":2,"active":[%q]}`, seen),
+			fmt.Sprintf(`admission {"active":[%[1]q],"blocked":[{"issue":%[1]q}],"cap":2,"rank":{"order":[%[1]q],"readAt":null,"unread":{"reason":"The daemon has no current delivery rank.","since":"2026-12-20T08:30:00Z"}},"waiting":[%[1]q]}`, seen),
+			fmt.Sprintf(`admission {"active":[%q],"cap":2}`, seen),
 			`phase "testing"`, `phase null`, `tree null`, fmt.Sprintf(`tree %q`, seen), `tree null`, `tree null`, `slot 1`,
-			`waiting_on null`, fmt.Sprintf(`waiting_on {"kind":"ask","ask":%q}`, seenAsk), `claim.implementer "running"`, `in_turn.implementer true`, `unknown_field null`,
+			`waiting_on null`, fmt.Sprintf(`waiting_on {"ask":%q,"kind":"ask"}`, seenAsk), `claim.implementer "running"`, `in_turn.implementer true`, `unknown_field null`,
 		}
 		if strings.Join(got, "\n") != strings.Join(want, "\n") {
 			t.Errorf("%s gives a reader outside\n%s\nwant\n%s", version, strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -188,7 +188,7 @@ func TestLegionObservationsAreHeldToSightInBatches(t *testing.T) {
 			fmt.Sprintf(`{"cap": 2, "p0Holders": %d, "active": %s}`, index, active), at.Add(time.Duration(stored+1+index)*time.Second))
 	}
 	rig.MakePrivate(t)
-	want := []string{`{"cap":2}`, fmt.Sprintf(`{"cap":2,"active":[%q]}`, seen)}
+	want := []string{`{"cap":2}`, fmt.Sprintf(`{"active":[%q],"cap":2}`, seen)}
 	for _, version := range []string{"v1", "v2"} {
 		statements.armed.Store(true)
 		response := testserver.ReadObservationsAs(t, rig, version, "")

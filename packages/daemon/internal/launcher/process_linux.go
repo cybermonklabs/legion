@@ -19,6 +19,7 @@ import (
 
 type descendant struct {
 	pid, parent, depth int
+	start              uint64
 	live               bool
 }
 
@@ -30,14 +31,14 @@ func roleDescendants(self int) ([]descendant, error) {
 	read := make(map[int]descendant, len(pids))
 	var unread error
 	for _, pid := range pids {
-		state, ppid, _, ok, err := readStat("/proc", pid)
+		state, ppid, _, start, ok, err := readStat("/proc", pid)
 		unread = cmp.Or(unread, err)
 		if !ok {
 			continue
 		}
 		task, err := readLiveTask("/proc", pid, state)
 		unread = cmp.Or(unread, err)
-		read[pid] = descendant{pid: pid, parent: ppid, live: task != 0}
+		read[pid] = descendant{pid: pid, parent: ppid, start: start, live: task != 0}
 	}
 	return descendantsIn(read, self), unread
 }
@@ -154,6 +155,70 @@ func killDescendants(self int) error {
 	}
 }
 
+func adoptOrphans() error {
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		return fmt.Errorf("make this process the child subreaper of what it starts: %w", err)
+	}
+	return nil
+}
+
+// below lists the processes below this one, but for those the launcher has started for itself and what
+// these started. A dead child counts too: it can have left a process that this look did not see.
+func (g *pidGuard) below() ([]descendant, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	listed, err := roleDescendants(os.Getpid())
+	var left []descendant
+	spared := map[int]bool{}
+	for _, process := range listed {
+		began := g.began[process.pid]
+		if g.pids[process.pid] && !g.run[process.pid] && (began == 0 || began == process.start) || spared[process.parent] {
+			spared[process.pid] = true
+		} else if process.live || process.parent == os.Getpid() {
+			left = append(left, process)
+		}
+	}
+	return left, err
+}
+
+// killListed kills the process that was listed if it is still below this one, and no other one that
+// has got its number since.
+func killListed(process descendant) error {
+	return signalThroughPidfd(process.pid, syscall.SIGKILL, "signal", func() (bool, error) {
+		_, _, _, start, ok, err := readStat("/proc", process.pid)
+		return ok && start == process.start && descends(process.pid, os.Getpid(), process.depth), err
+	})
+}
+
+// endBelow kills what below lists, and returns nil once two looks in a row found nothing. Before each
+// look it calls take to take the dead orphans away, so no look depends on a signal. Nobody takes one
+// away during a look, so an orphan cannot come and go unseen: one that dies meanwhile counts, and the
+// next look sees what it left. The program of the run and its commands are waited for elsewhere, so the
+// first look can miss what one of them leaves. The second look sees it, because no other one starts by
+// then.
+func (g *pidGuard) endBelow(take func() error) error {
+	bound := time.Now().Add(roleEndRetry)
+	for empty := 0; ; time.Sleep(namespaceReapPoll) {
+		untaken := take()
+		left, err := g.below()
+		err = errors.Join(untaken, err)
+		for _, process := range left {
+			err = errors.Join(err, killListed(process))
+		}
+		switch {
+		case err != nil || len(left) != 0:
+			empty = 0
+			if !time.Now().Before(bound) {
+				return errors.Join(fmt.Errorf("%w: it counts %d processes below it", errRoleMayRun, len(left)), err)
+			}
+		case empty == 1:
+			return nil
+		default:
+			empty++
+		}
+	}
+}
+
 func endUnheldRoleInit(roleInit int) error {
 	var ended, unread error
 	if err := syscall.Kill(roleInit, syscall.SIGSTOP); err != nil {
@@ -226,7 +291,7 @@ func walkUserNamespaces(file *os.File, what string, each func(unix.Stat_t) bool)
 }
 
 func inUserNamespace(pid int, role unix.Stat_t) (bool, error) {
-	state, _, _, ok, err := readStat("/proc", pid)
+	state, _, _, _, ok, err := readStat("/proc", pid)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -378,7 +443,7 @@ func unstoppedRoleTree(active *child) ([]int, error) {
 	}
 	var running []int
 	for _, pid := range members {
-		state, _, _, ok, err := readStat("/proc", pid)
+		state, _, _, _, ok, err := readStat("/proc", pid)
 		if err != nil {
 			return nil, err
 		}
