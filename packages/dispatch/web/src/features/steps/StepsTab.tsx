@@ -199,7 +199,8 @@ export function TaskSection({
   return (
     <section
       aria-label={`Task ${task}`}
-      className="min-w-0 scroll-mt-4 space-y-2"
+      // biome-ignore lint/plugin/literal-style: INFRA-8370: room for the lines above a task's runs when the page lands here
+      className="min-w-0 scroll-mt-20 space-y-2"
       data-step-task={task}
     >
       {standalone ? (

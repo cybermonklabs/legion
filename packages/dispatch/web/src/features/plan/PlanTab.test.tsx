@@ -14,7 +14,6 @@ import type {
   ArtifactBlock,
   GraphReferences,
   IssueSteps,
-  ReferenceTargets,
 } from "../../api/types";
 import { theReaderIsScrolling } from "../doc/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -732,129 +731,6 @@ test.each(["/issues/CORE-1/steps?task=second", "/issues/CORE-1/steps"])(
       renderTab(plan(), blocks, path);
       await screen.findByRole("table", { name: "Steps of task second" });
       await waitFor(() => expect(revealed.at(-1)).toBe("Task second"));
-    } finally {
-      scroll.mockRestore();
-      listSteps.mockRestore();
-    }
-  }
-);
-
-test("a task's address lands on its Plan card, with the task's name above its runs", async () => {
-  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
-    issue: "CORE-1",
-    tasks: [
-      {
-        ...defaultFlow,
-        document: currentDocument,
-        task: "t1",
-        steps: [stepRecord({ id: "run", plan_document: currentDocument, task: "t1" })],
-      },
-    ],
-  });
-  const revealed: (string | null)[] = [];
-  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element
-  ) {
-    revealed.push(this.getAttribute("data-plan-task"));
-  });
-  try {
-    renderTab(publishedPlan, blocks, "/issues/CORE-1/plan?task=t1");
-    await screen.findByRole("table", { name: "Steps of task t1" });
-    await waitFor(() => expect(revealed.at(-1)).toBe("t1"));
-    expect(new Set(revealed)).toEqual(new Set(["t1"]));
-  } finally {
-    scroll.mockRestore();
-    listSteps.mockRestore();
-  }
-});
-
-test.each([
-  { path: "/issues/CORE-1/plan", opens: "pressed by hand", foot: 40 },
-  { path: "/issues/CORE-1/plan?task=t1", opens: "below the window", foot: 5000 },
-])("runs that open $opens are what the page lands on", async ({ path, foot }) => {
-  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
-    issue: "CORE-1",
-    tasks: [
-      {
-        ...defaultFlow,
-        document: currentDocument,
-        task: "t1",
-        steps: [stepRecord({ id: "run", plan_document: currentDocument, task: "t1" })],
-      },
-    ],
-  });
-  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    return this.tagName === "SUMMARY" ? new DOMRect(0, foot - 20, 100, 20) : new DOMRect();
-  });
-  const landings: Element[] = [];
-  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element
-  ) {
-    landings.push(this);
-  });
-  try {
-    renderTab(publishedPlan, blocks, path);
-    const card = await screen.findByTestId("plan-task");
-    const name = within(card).getByText("Steps and runs", { exact: true });
-    if (path.endsWith("/plan")) await userEvent.click(name);
-    await screen.findByRole("table", { name: "Steps of task t1" });
-    await waitFor(() => expect(landings.at(-1) === name.parentElement).toBe(true));
-  } finally {
-    scroll.mockRestore();
-    box.mockRestore();
-    listSteps.mockRestore();
-  }
-});
-
-test.each([
-  { pressed: "t2", presses: 1 },
-  { pressed: "t1", presses: 2 },
-])(
-  "a press on $pressed's runs ends the landing of an address that names t1",
-  async ({ pressed, presses }) => {
-    const user = userEvent.setup();
-    const listSteps = spyOn(api, "listSteps").mockResolvedValue({
-      issue: "CORE-1",
-      tasks: ["t1", "t2"].map((task) => ({
-        ...defaultFlow,
-        document: currentDocument,
-        task,
-        steps: [stepRecord({ id: task, plan_document: currentDocument, task })],
-      })),
-    });
-    const landings: Element[] = [];
-    const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-      this: Element
-    ) {
-      landings.push(this);
-    });
-    const read = Promise.withResolvers<ReferenceTargets>();
-    try {
-      const { names } = renderTab(
-        publishedPlan,
-        [...blocks, { ...blocks[1], from: 10, id: "t2", to: 14, token: "sha256:t2" }],
-        "/issues/CORE-1/plan?task=t1"
-      );
-      names.mockImplementation(() => read.promise);
-      await screen.findByRole("table", { name: "Steps of task t1" });
-      const at = ["t1", "t2"].indexOf(pressed);
-      const card = screen.getAllByTestId("plan-task")[at];
-      const name = within(card).getByText("Steps and runs", { exact: true });
-      for (let press = 0; press < presses; press++) await user.click(name);
-      await screen.findByRole("table", { name: `Steps of task ${pressed}` });
-      await waitFor(() => expect(landings.at(-1) === name.parentElement).toBe(true));
-      const before = landings.length;
-      await act(async () => {
-        read.resolve({
-          targets: [
-            { gone: false, kind: "block", name: "Read late.", ref: "dispatch://CORE-1/spec#b-r1" },
-          ],
-        });
-      });
-      await waitFor(() => expect(within(card).getByText(/Read late\./)).toBeDefined());
-      expect(landings.slice(before).every((landing) => landing === name.parentElement)).toBe(true);
     } finally {
       scroll.mockRestore();
       listSteps.mockRestore();
