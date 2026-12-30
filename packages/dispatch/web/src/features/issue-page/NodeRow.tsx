@@ -4,6 +4,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -76,6 +77,7 @@ import {
 import { RowText, useOutOfTabOrder } from "./RowText";
 import { rowDepthGuides } from "./row-depth-guides";
 import { titleReading } from "./statement-rules";
+import { TextMargin, TextMarginThread } from "./TextMargin";
 
 export function NodeRow({
   answerer,
@@ -135,14 +137,18 @@ export function NodeRow({
   const row = useRef<HTMLDivElement | null>(null);
   const words = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
+  const addressedThread = useContext(TextMarginThread);
+  const thread =
+    addressedThread?.reveal.map(({ id }) => id).join(">") === rowKey ? addressedThread : undefined;
   const writer = useOutlineWriter();
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   const own = author.reader && (node.type === "comment" || node.type === "message");
   const tone = context ? "context" : toneOf(node, author.kind);
   const collapsed = expanded === false;
-  const oneLine = collapsed && !body;
+  const oneLine = collapsed && !body && thread === undefined;
   const cuttable =
     !oneLine &&
+    thread === undefined &&
     editing === undefined &&
     (node.type === "ask"
       ? node.state === "answered" && !node.waiting
@@ -183,7 +189,11 @@ export function NodeRow({
       aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      className={`relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)] ${
+        thread === undefined
+          ? ""
+          : "grid gap-3 @min-[56rem]/issue-tree:grid-cols-[minmax(0,1fr)_minmax(260px,30%)]"
+      }`}
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -330,6 +340,15 @@ export function NodeRow({
         <RowMargin author={author} context={context} node={node} tabStops={tabStops} tone={tone} />
         {threadRead === undefined || oneLine ? null : <ThreadReadMark mark={threadRead} />}
       </div>
+      {thread === undefined ? null : (
+        <TextMargin
+          isClosed={isClosed}
+          key={thread.thread.key}
+          landing={thread}
+          row={row}
+          words={words}
+        />
+      )}
     </div>
   );
 }

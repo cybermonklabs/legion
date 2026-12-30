@@ -173,7 +173,7 @@ export function anchoredThreadComments(
   return comments.filter((comment) => rootOf(byId, comment).anchor?.artifact_id === artifactId);
 }
 
-function commentThreads(comments: Comment[]): Thread[] {
+export function commentThreads(comments: readonly CommentWithTrees[]): Thread[] {
   const byId = new Map(comments.map((comment) => [comment.id, comment]));
   const threads = new Map<string, { replies: Comment[]; root: Comment }>();
   for (const comment of comments) {
@@ -659,12 +659,51 @@ export function useMarginItems(
     () => [...needsYou.map((ask) => ({ ask, kind: "ask" as const })), ...items],
     [items, needsYou]
   );
-  const { actionFailures, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue<{
+  const { actionFailures, editComment, mutateItem, pendingActionIds, retryItem } =
+    useMarginCommentActions(owner, commentsQueryKey);
+
+  const answeredAskError = answeredAsks.error;
+  const retryAnsweredAsk =
+    answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
+
+  return {
+    actionFailures,
+    answeredAsksPending: answeredAsks.pending,
+    commentsError: readFailed(queryClient, commentsQueryKey),
+    commentsFetching: comments.isFetching,
+    commentsPending: readsComments && comments.isPending,
+    commentRecords: comments.data ?? [],
+    decisions,
+    editComment,
+    items,
+    marginItems,
+    needsYou,
+    mutateItem,
+    openAskCount,
+    pendingActionIds,
+    pinned: pinnedIds.length === 0 ? [] : (pinned.data ?? []),
+    pinnedConversations: pinnedCards,
+    pinnedIds,
+    resolvedThreads,
+    isClosed: owner?.kind === "document" ? false : undefined,
+    retryAnsweredAsk,
+    retryComments: () => void comments.refetch(),
+    retryItem,
+    threads,
+  };
+}
+
+export function useMarginCommentActions(
+  owner: MarginOwner | undefined,
+  commentsQueryKey: readonly unknown[]
+) {
+  const queryClient = useQueryClient();
+  const actions = useCommentActionQueue<{
     key: readonly unknown[];
     previous: Comment[] | undefined;
   }>({
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
-    issue: issueKey,
+    issue: owner?.kind === "issue" ? owner.key : undefined,
     onError: (_error, _input, context) => {
       const key = context?.key ?? commentsQueryKey;
       queryClient.setQueryData(key, context?.previous);
@@ -705,38 +744,10 @@ export function useMarginItems(
       }
     },
   });
-
-  const answeredAskError = answeredAsks.error;
-  const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
-
-  return {
-    actionFailures,
-    answeredAsksPending: answeredAsks.pending,
-    commentsError: readFailed(queryClient, commentsQueryKey),
-    commentsFetching: comments.isFetching,
-    commentsPending: readsComments && comments.isPending,
-    commentRecords: comments.data ?? [],
-    decisions,
-    editComment: (async (id, save) => {
-      const saved = await save();
-      void readAfterOwnEdit(queryClient, commentsQueryKey, id);
-      return saved;
-    }) satisfies SaveCommentEdit,
-    items,
-    marginItems,
-    needsYou,
-    mutateItem,
-    openAskCount,
-    pendingActionIds,
-    pinned: pinnedIds.length === 0 ? [] : (pinned.data ?? []),
-    pinnedConversations: pinnedCards,
-    pinnedIds,
-    resolvedThreads,
-    isClosed: owner?.kind === "document" ? false : undefined,
-    retryAnsweredAsk,
-    retryComments: () => void comments.refetch(),
-    retryItem,
-    threads,
+  const editComment: SaveCommentEdit = async (id, save) => {
+    const saved = await save();
+    void readAfterOwnEdit(queryClient, commentsQueryKey, id);
+    return saved;
   };
+  return { ...actions, editComment };
 }

@@ -23,6 +23,7 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
+  changeIssueStatus,
   createComment,
   createIssue,
   createMessage,
@@ -1687,24 +1688,127 @@ test.skip("/threads, /threads/<id> and the address of a message only Threads dra
   });
 });
 
-test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a comment on text opens by INFRA-5706's rule @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-5706 (R12): a comment on text opens in the view that draws its node, with its margin thread open, only once that part is on the base, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
+test("addresses of a comment on Outline text open its thread and focus the named post", async ({
+  browser,
+}) => {
   await phase(browser, seedThreads, async (page, seed) => {
-    const path = buildIssuePath({ id: seed.comments.text, key: seed.key, kind: "comment" });
-    await gotoIssue(page, path);
-    await expect(
-      threadsView(page),
-      `${path} opens Threads where a view draws its node`
-    ).toHaveCount(0);
-    await expect(
-      issuePage(page).locator("[data-text-margin]").getByText("Is a tie broken by the id?"),
-      `${path} opens no margin thread of the comment`
-    ).toBeVisible();
+    const { text, textReply } = seed.comments;
+    const read = await page.request.get(`/api/v1/comments/${text}`);
+    expect(read.status()).toBe(200);
+    const {
+      comment: { anchor_block: position, ...comment },
+      ...envelope
+    } = await read.json();
+    expect(comment.anchor?.quote).toBe("merges them by last activity");
+    expect(position?.id).toBe(comment.anchor.block_id);
+    expect(position?.id).not.toBe("r1");
+    expect(position?.path.map(({ id }: { id: string }) => id)).toContain("r1");
+
+    const rootPath = `/issues/${seed.key}/comments/${text}`;
+
+    const firstWidth = rowWidths()[0] ?? DESKTOP_WIDTH;
+    for (const [path, named, width] of [
+      [rootPath, text, firstWidth],
+      [`/issues/${seed.key}/conversation?comment=${textReply}`, textReply, PHONE_WIDTH],
+    ] as const) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, path);
+      await expectIssuePageDrawn(page);
+      await expectActivePreset(page, PRESET_NAMES.conversation);
+      await expect(threadsView(page)).toHaveCount(0);
+      const row = nodeRow(page, "spec#b-r1");
+      await expect(
+        row.locator("[data-node-words]").getByText("merges them by last activity", { exact: false })
+      ).toBeVisible();
+      const card = row.locator(`[data-text-margin] [data-margin-item="${text}"]`);
+      await expect(card.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+      await expect(
+        card.getByText("Yes, the larger id comes first.", { exact: true })
+      ).toBeVisible();
+      const post = named === text ? card : card.locator(`[data-issue-comment-result="${named}"]`);
+      await expect(post).toBeFocused();
+      await expect(post).toBeInViewport();
+      const composer = card.getByRole("form", { name: "Comment composer" });
+      await expect(composer).toHaveCount(0);
+      const reply = card.getByRole("button", { exact: true, name: "Reply" });
+      await reply.click();
+      const field = composer.getByRole("textbox");
+      await expect(field).toBeFocused();
+      await field.fill("Keep this draft in the margin");
+      await composer.getByRole("button", { name: "Cancel reply" }).click();
+      await expect(composer).toHaveCount(0);
+      await expect(reply).toBeFocused();
+      await expect(post).toBeVisible();
+      await reply.click();
+      await expect(field).toHaveValue("Keep this draft in the margin");
+      await field.clear();
+      await composer.getByRole("button", { name: "Cancel reply" }).click();
+    }
+
+    await page.route(
+      (url) => url.pathname === `/api/v1/comments/${text}`,
+      (route) =>
+        route.fulfill({
+          json: {
+            ...envelope,
+            comment: { ...comment, anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+          },
+        }),
+      { times: 1 }
+    );
+    await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+    await gotoIssue(page, rootPath);
+    await page.addStyleTag({ content: "[data-issue-body] { max-width: 720px; }" });
+    const failure = issuePage(page).locator("[data-issue-body] [data-failed-read]");
+    await expect(failure).toBeVisible();
+    await expect(issuePage(page).locator("[data-text-margin]")).toHaveCount(0);
+    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(failure).toHaveCount(0);
+    const row = nodeRow(page, "spec#b-r1");
+    const card = row.locator(`[data-text-margin] [data-margin-item="${text}"]`);
+    await expect(card).toBeFocused();
+    await expect
+      .poll(async () => {
+        const prose = await row.locator("[data-node-words]").boundingBox();
+        const margin = await card.boundingBox();
+        return prose !== null && margin !== null && margin.y >= prose.y + prose.height;
+      })
+      .toBe(true);
+
+    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    const replyField = card.getByRole("form", { name: "Comment composer" }).getByRole("textbox");
+    await expect(replyField).toBeFocused();
+    const draft = "A draft held through the position refresh.";
+    await replyField.fill(draft);
+
+    const readsPosition = (url: URL) => url.pathname === `/api/v1/comments/${text}`;
+    await page.route(
+      readsPosition,
+      (route) =>
+        route.fulfill({
+          json: {
+            ...envelope,
+            comment: { ...comment, anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+          },
+        }),
+      { times: 1 }
+    );
+    const refreshed = page.waitForResponse((response) => readsPosition(new URL(response.url())));
+    const reply = "A new reply while the editor is open.";
+    await createComment(seed.key, { body: reply, reply_to: text });
+    expect(await (await refreshed).json()).toMatchObject({
+      comment: { anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+    });
+    await nextFrames(page);
+    await expect(card.getByText(reply, { exact: true })).toBeVisible();
+    await expect(replyField).toHaveValue(draft);
+    await replyField.clear();
+
+    await changeIssueStatus(seed.key, { status: "done" });
+    await gotoIssue(page, rootPath);
+    await expect(card).toBeFocused();
+    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    await expect(replyField).toBeFocused();
   });
 });
 

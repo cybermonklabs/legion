@@ -2,6 +2,7 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { useDelayedFocus } from "../../../components/reader-acts";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
 import {
   primaryButtonBg,
@@ -16,6 +17,7 @@ import {
   type AddressFallback,
   landingPath,
   namedBy,
+  outlineItemRoute,
   useAddressFallback,
   useAddressTarget,
 } from "../address-target";
@@ -33,7 +35,9 @@ import { presetView } from "../presets";
 import { ContinuedRedirect, useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
-import { FailedReadLine } from "./failed-read-line";
+import { TextMarginThread } from "../TextMargin";
+import { useAddressedTextThread } from "../text-comment-landing";
+import { FailedLineLeaves, FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
 
 export function BodySlot({
@@ -52,24 +56,32 @@ export function BodySlot({
   const key = issue.key;
   const point = useCurrentPoint(root);
   const addressed = useAddressTarget(root, address);
+  const memo = useMemo(() => specSummary(root, specSlug ?? "")?.id, [root, specSlug]);
+  const { landing, pending, unavailable } = useAddressedTextThread(
+    outlineItemRoute(route, search, address),
+    issue,
+    reads.comments,
+    readsSettled,
+    root,
+    memo
+  );
   const fallback = useAddressFallback({
     address,
     issue,
     reads,
-    readsHeld,
-    reveal: addressed.reveal,
+    readsHeld: readsHeld && !pending && unavailable === undefined,
+    reveal: landing?.reveal ?? addressed.reveal,
     root,
     route,
     search,
     treeRetry: retryActs?.current,
   });
   const ancestor = fallback?.kind === "agents-only" ? fallback.ancestor : undefined;
-  const ancestorNamed = useMemo(
-    () => (ancestor === undefined ? undefined : namedBy(ancestor)),
-    [ancestor]
+  const reveal = landing?.reveal ?? ancestor;
+  const named = useMemo(
+    () => (reveal === undefined ? addressed.named : namedBy(reveal)),
+    [addressed.named, reveal]
   );
-  const named = ancestorNamed ?? addressed.named;
-  const memo = useMemo(() => specSummary(root, specSlug ?? "")?.id, [root, specSlug]);
   const view = useMemo(
     () => presetView(root, "conversation", address.filter, named, memo),
     [address.filter, memo, named, root]
@@ -77,7 +89,20 @@ export function BodySlot({
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   const request = useOutlineRequest();
   const followingActs = useFollowingReaderActs();
+  const watchPositionRetry = useDelayedFocus();
+  const positionActs = useRef<AbortController | undefined>(undefined);
+  const positionRetryFollowing = useRef<string | undefined>(undefined);
+  useEffect(
+    () => () => {
+      if (positionRetryFollowing.current !== following) return;
+      positionActs.current?.abort();
+      positionActs.current = undefined;
+      positionRetryFollowing.current = undefined;
+    },
+    [following]
+  );
   const acts = retryActs?.current === undefined ? followingActs : retryActs;
+  const addressActs = positionRetryFollowing.current === following ? positionActs : acts;
   const box = useRef<HTMLDivElement>(null);
   const retried = useLeavingWatch();
   const retry = useCallback(
@@ -87,7 +112,12 @@ export function BodySlot({
     },
     [retried]
   );
-  const retrying = fallback?.kind === "landing" && fallback.retrying;
+  const retryPosition = (again: () => void) => {
+    positionRetryFollowing.current = following;
+    positionActs.current = watchPositionRetry(() => false);
+    retry(again);
+  };
+  const retrying = unavailable?.retrying ?? (fallback?.kind === "landing" && fallback.retrying);
   useEffect(() => {
     if (!retrying) retried.take();
   }, [retried, retrying]);
@@ -102,7 +132,7 @@ export function BodySlot({
   );
   const { onEditing, panels } = useOutlineEditing(issue);
   const isClosed = issue.closed_at !== null;
-  return (
+  const body = (
     <NoTooltips>
       {}
       <div
@@ -110,7 +140,19 @@ export function BodySlot({
         data-issue-body=""
         ref={box}
       >
-        {fallback?.kind === "landing" ? (
+        {unavailable !== undefined ? (
+          <FailedLineLeaves value={undefined}>
+            {/* The addressed post takes focus when Retry removes this line. */}
+            <ItemReadFailed
+              {...ADDRESS_FALLBACK_WORDS.items.comment.unreadable}
+              failure={unavailable.failure}
+              key={following}
+              onRetry={() => retryPosition(unavailable.retry)}
+              retrying={unavailable.retrying}
+              takesFocus={takesFocus}
+            />
+          </FailedLineLeaves>
+        ) : fallback?.kind === "landing" ? (
           <ItemFallback fallback={fallback} key={following} retry={retry} takesFocus={takesFocus} />
         ) : fallback?.kind === "absent" ? (
           <NotFoundLine
@@ -121,7 +163,7 @@ export function BodySlot({
           />
         ) : (
           <IssueTree
-            addressActs={acts}
+            addressActs={addressActs}
             addressKey={following}
             artifacts={artifacts}
             context={view.context}
@@ -134,7 +176,7 @@ export function BodySlot({
             }
             failedReads={failed}
             filtering={view.filtering}
-            focusReveal
+            focusReveal={!pending}
             holdsEscape={address.filter !== ""}
             isClosed={isClosed}
             {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
@@ -142,9 +184,9 @@ export function BodySlot({
             point={point}
             published={published}
             readsHeld={readsHeld}
-            readsSettled={readsSettled}
+            readsSettled={readsSettled && !pending}
             {...(request === undefined ? {} : { request })}
-            reveal={ancestor ?? addressed.reveal}
+            reveal={pending ? undefined : (reveal ?? addressed.reveal)}
             root={view.root}
             rootRow={view.rootRow}
           />
@@ -153,6 +195,7 @@ export function BodySlot({
       {panels}
     </NoTooltips>
   );
+  return <TextMarginThread value={landing}>{body}</TextMarginThread>;
 }
 
 function ItemFallback({

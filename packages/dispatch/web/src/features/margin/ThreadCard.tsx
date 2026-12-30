@@ -86,6 +86,7 @@ export interface ThreadCardProps {
   renderDeliveries?(comment: ThreadComment): ReactNode;
   reopenControl?: string;
   replyMutationKey?: MutationKey;
+  replyOpen?: boolean;
   showReference?: boolean;
   pulseOrphanBlock?: boolean;
   selected?: boolean;
@@ -350,6 +351,7 @@ export function ThreadCard({
   renderDeliveries,
   reopenControl,
   replyMutationKey,
+  replyOpen = true,
   thread,
   viewerLogin,
   editingCommentId: editingId,
@@ -459,9 +461,10 @@ export function ThreadCard({
     ) : null;
   const heldReply = useHeldSend(replyMutationKey);
   const unsentReply = useUnsentDrafts().useKept(
-    expanded || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
+    (expanded && replyOpen) || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
   const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
+  const canOpenReply = !replyOpen && rootDeleted === null && !decidedWithNoSend;
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
@@ -470,7 +473,7 @@ export function ThreadCard({
     onToggle();
   };
   const replyComposer =
-    expanded && rootDeleted === null && !decidedWithNoSend ? (
+    expanded && replyOpen && rootDeleted === null && !decidedWithNoSend ? (
       <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
         <MentionComposer
           box="margin-thread-reply"
@@ -497,14 +500,14 @@ export function ThreadCard({
     ) : null;
   const keptReply =
     rootDeleted === null &&
-    !expanded &&
+    (!expanded || !replyOpen) &&
     !decidedWithNoSend &&
     (heldReply?.status === "refused" || unsentReply) ? (
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
           <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
         </p>
-        {reopenControl === undefined ? (
+        {!expanded && reopenControl === undefined ? (
           <Button onClick={onToggle} variant="link">
             Reply
           </Button>
@@ -535,7 +538,7 @@ export function ThreadCard({
           ? null
           : {
               quote: (blocks) => {
-                if (!expanded) onToggle();
+                if (!expanded || !replyOpen) onToggle();
                 quoteInto(replyMutationKey, blocks);
               },
             }
@@ -654,9 +657,10 @@ export function ThreadCard({
                 {renderDeliveries?.(root)}
               </>
             )}
-            {isClosed ? null : (
+            {isClosed && !canOpenReply ? null : (
               <div className="mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
-                {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
+                {isClosed || actionableSuggestion ? null : thread.resolved &&
+                  !terminalSuggestion ? (
                   <Button key="reopen" onClick={() => onAction(root.id, "reopen")} variant="link">
                     Reopen
                   </Button>
@@ -673,8 +677,13 @@ export function ThreadCard({
                     Resolve
                   </Button>
                 ) : null}
-                {editButton(root)}
-                {pendingAction ? (
+                {isClosed ? null : editButton(root)}
+                {canOpenReply ? (
+                  <Button onClick={onToggle} ref={expandButton} variant="link">
+                    Reply
+                  </Button>
+                ) : null}
+                {!isClosed && pendingAction ? (
                   <span className={`text-xs ${textMutedOnSurfaceMuted}`} role="status">
                     Saving…
                   </span>

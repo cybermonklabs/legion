@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -51,6 +52,7 @@ import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
+import { TextMarginThread } from "./TextMargin";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
 import {
   FAILED_READ_RETRY,
@@ -499,6 +501,7 @@ export function IssueTree({
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
   >(undefined);
   const targetId = target?.id;
+  const namedPost = useContext(TextMarginThread)?.named;
   const following = useFollowing();
   const takenFor = useRef(following);
   useEffect(() => {
@@ -519,8 +522,14 @@ export function IssueTree({
         : rows.some((row) => row.kind === "node" && row.node.id === targetId)
           ? nodeRowSelectorOf(targetId)
           : undefined;
-    const row = selector === undefined ? null : body.current?.querySelector<HTMLElement>(selector);
+    const focusSelector =
+      selector === undefined || namedPost === undefined
+        ? selector
+        : `${selector} [data-text-margin] [data-issue-comment-result="${CSS.escape(namedPost)}"]`;
+    const row =
+      focusSelector === undefined ? null : body.current?.querySelector<HTMLElement>(focusSelector);
     if (row === null || row === undefined) return;
+    if (namedPost !== undefined && !row.hasAttribute("tabindex")) row.tabIndex = -1;
     if (held === undefined) {
       taken.current?.acts.abort();
       const acted = addressActs?.current;
@@ -539,11 +548,11 @@ export function IssueTree({
     };
   }, [
     addressActs,
-    arrival,
     focusReveal,
     following,
     landingKey,
     landingReport,
+    namedPost,
     reportHere,
     rootId,
     rows,
@@ -610,6 +619,7 @@ export function IssueTree({
     );
     return () => listening.abort();
   }, [addressActs, arrive]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A fresh arrival re-arms the reader-activity watch.
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
@@ -618,6 +628,7 @@ export function IssueTree({
     });
     return () => settle.abort();
   }, [arrival]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A fresh arrival resets the opening state even when the rows stay the same.
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
@@ -933,7 +944,7 @@ export function IssueTree({
       )}
       <div
         aria-label={CONTROL_LABELS.tree}
-        className="flex min-w-0 flex-col"
+        className="@container/issue-tree flex min-w-0 flex-col"
         onBlur={releaseFocus}
         onMouseDown={press.onMouseDown}
         ref={body}
