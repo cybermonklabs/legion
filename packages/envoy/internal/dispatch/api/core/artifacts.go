@@ -2301,7 +2301,7 @@ var latestArtifactVersionsStatement = `
 	select ` + VersionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts
 	join lateral (
-		select number from artifact_versions where artifact_id = artifacts.id order by number desc limit 1
+		` + newestListedVersionNumber + `
 	) newest on true
 	left join lateral (
 		select version from artifact_reviews where artifact_id = artifacts.id order by ` + docs.ReviewOrder + ` limit 1
@@ -2839,10 +2839,15 @@ func LookupArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactT
 
 var VersionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
 
-var artifactVersionsStatement = `
-		select ` + VersionColumns + `, v.artifact_id::text
-		from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
-	`
+func selectListedVersions(columns, artifactID string) string {
+	return `select ` + columns + ` from artifact_versions v where v.artifact_id = ` + artifactID
+}
+
+var (
+	artifactVersionsStatement = selectListedVersions(VersionColumns+`, v.artifact_id::text`, `any($1::uuid[])`) +
+		` order by v.artifact_id, v.number`
+	newestListedVersionNumber = selectListedVersions(`v.number`, `artifacts.id`) + ` order by v.number desc limit 1`
+)
 
 type VersionAuthors map[string][]model.Actor
 
