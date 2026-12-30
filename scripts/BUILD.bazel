@@ -212,7 +212,7 @@ tool_harness_test(
         "//bazel/images:ci_busybox",
         "//packages/envoy:dispatch_proof_image_built_load",
     ],
-    services = ["postgres"],
+    services = ["postgres_dispatch_client"],
     shard_count = 1,
     tags = [
         "cpu:4",
