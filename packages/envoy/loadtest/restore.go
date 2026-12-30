@@ -219,12 +219,10 @@ func (m *dumpManifest) checkMaskedColumns() error {
 			want = append(want, columns...)
 		}
 	}
-	slices.Sort(want)
-	got := slices.Clone(m.MaskedColumns)
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		return fmt.Errorf("%s names masked columns %s; the masking decision masks %s", restoreManifestFile,
-			strings.Join(m.MaskedColumns, ", "), strings.Join(want, ", "))
+	want = slices.DeleteFunc(want, func(column string) bool { return slices.Contains(m.MaskedColumns, column) })
+	if len(want) > 0 {
+		slices.Sort(want)
+		return fmt.Errorf("%s does not name %s among its masked columns, so the dump may hold real values there", restoreManifestFile, strings.Join(want, ", "))
 	}
 	return nil
 }
@@ -573,8 +571,9 @@ as the copy's source (copy.json's source), with the restore's start as the start
 build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
 manifest.json and every part it lists.
 
-Before it loads anything, it refuses a manifest that lacks a field, has another format or names
-other masked columns than the masking decision's; a part whose SHA-256 or size differs, naming it;
+Before it loads anything, it refuses a manifest that lacks a field, has another format or does not
+name each column of the masking decision as masked, while more masked columns are taken; a part
+whose SHA-256 or size differs, naming it;
 a dump whose snapshot is more than 24 hours before the restore's own start, printing both times;
 and an extension the dump creates that the target's server does not offer, naming it. It then
 creates the dump's extensions from its custom-format parts, leaving out their comments, and loads
