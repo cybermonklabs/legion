@@ -566,7 +566,7 @@ func TestGoalRejectsOneJobEvidenceReplacedDuringRead(t *testing.T) {
 func TestStagingRetainsLegEvidenceWhenCIOKIsPresent(t *testing.T) {
 	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	r.Jobs = append(r.Jobs, job{ID: 333, Name: "ci", Status: "completed", Conclusion: "success",
-		Steps: []runStep{firstStagingStep("Collect the verdicts")}})
+		Steps: ranStagingSteps("Collect the verdicts")})
 	r.JobsTotal = new(8)
 	for i := range r.Jobs {
 		if r.Jobs[i].Name == "ci-ok" {

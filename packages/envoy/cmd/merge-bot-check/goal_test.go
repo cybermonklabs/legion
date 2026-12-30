@@ -428,8 +428,9 @@ func TestGoalReplayVerifiesJobMinutesFile(t *testing.T) {
 				if err := json.Unmarshal(data, &replayed); err != nil {
 					t.Fatal(err)
 				}
+				// A path is saved only when replay compared that file with the recorded minutes.
 				var wantPath string
-				if tc.code == 0 {
+				if tc.code == 0 && tc.hasMinutes {
 					wantPath = tc.path
 				}
 				if replayed.JobMinutesFile != wantPath {

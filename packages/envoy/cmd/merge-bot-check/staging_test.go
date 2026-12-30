@@ -260,7 +260,7 @@ func stagingVariantWithSteps(t *testing.T, name string) string {
 	if name == "synthetic-pass" {
 		return filepath.Join("testdata", "staging", "synthetic-pass.json")
 	}
-	steps := map[int64][]runStep{9: {firstStagingStep("Check title")}}
+	steps := map[int64][]runStep{9: ranStagingSteps("Check title")}
 	for _, j := range readFixture[stagingRecord](t, "staging", "synthetic-pass").Jobs {
 		steps[j.ID] = j.Steps
 	}
@@ -341,6 +341,16 @@ func firstStagingStep(name string) runStep {
 	return runStep{Name: name, Status: "completed", Conclusion: new("success"), Number: 1}
 }
 
+// ranStagingSteps is the step list GitHub records for a job that ran one step of its own: the
+// runner's opening and closing steps around it.
+func ranStagingSteps(name string) []runStep {
+	steps := []runStep{firstStagingStep("Set up job"), firstStagingStep(name), firstStagingStep("Complete job")}
+	for i := range steps {
+		steps[i].Number = i + 1
+	}
+	return steps
+}
+
 func TestStagingSplitCacheCoversEachLeg(t *testing.T) {
 	const x86 = "bazel-bep-test-x86_64-1"
 	const armEmpty = "bazel-bep-test-arm64-2"
@@ -362,7 +372,7 @@ func TestStagingSplitCacheCoversEachLeg(t *testing.T) {
 		{"renamed leg without its artifact", "", "", job{ID: 501, Name: "Test Linux (3)", Steps: []runStep{firstStagingStep("Build and test")}}, 3,
 			`job "Test Linux (3)" (501) ran "Build and test", but its artifact name cannot be determined`},
 		{"job without steps", "", "", job{ID: 501, Name: "Test Linux"}, 3, `job "Test Linux" (501) records no steps`},
-		{"job with a matrix name and no work step", "", "", job{ID: 501, Name: "lint (3)", Steps: []runStep{firstStagingStep("Check formatting")}}, 0, "PASS: staging"},
+		{"job with a matrix name and no work step", "", "", job{ID: 501, Name: "lint (3)", Steps: ranStagingSteps("Check formatting")}, 0, "PASS: staging"},
 		{"job named lint ran the work step", "", "", job{ID: 501, Name: "lint (1)", Steps: []runStep{firstStagingStep("Build and test")}}, 3,
 			"no bazel-bep-lint-1 artifact for job lint (1)"},
 	} {
@@ -416,8 +426,15 @@ func TestStagingReplayRejectsIncompleteSplitJobEvidence(t *testing.T) {
 		}, "run 101's attempt-1 jobs list 0 of their total_count 7"},
 		{"missing total count", func(record map[string]any, _ []any, leg map[string]any) {
 			delete(record, "jobs_total_count")
-			leg["steps"] = []any{map[string]any{"name": "Check formatting", "number": 1, "status": "completed", "conclusion": "success"}}
+			leg["steps"] = []any{
+				map[string]any{"name": "Set up job", "number": 1, "status": "completed", "conclusion": "success"},
+				map[string]any{"name": "Check formatting", "number": 2, "status": "completed", "conclusion": "success"},
+				map[string]any{"name": "Complete job", "number": 3, "status": "completed", "conclusion": "success"},
+			}
 		}, "run 101's attempt-1 jobs record no total_count, so the list may be partial"},
+		{"steps cut short before the work step", func(_ map[string]any, _ []any, leg map[string]any) {
+			leg["steps"] = leg["steps"].([]any)[:1]
+		}, `run 101's job "test-x86_64 (1)" (8) records no "Build and test", and its steps end at step 1 "Set up job" rather than GitHub's closing "Complete job" step, so they may be cut short`},
 		{"missing step number", func(_ map[string]any, _ []any, leg map[string]any) {
 			step := leg["steps"].([]any)[0].(map[string]any)
 			delete(step, "number")
@@ -460,6 +477,46 @@ func TestStagingReplayRejectsIncompleteSplitJobEvidence(t *testing.T) {
 	}
 }
 
+// A native run's rule depends on which jobs ran beside the configured job: with skipped helpers it
+// must show its build and its test. A record with no job count cannot show that none was dropped.
+func TestStagingNativeReplayNeedsTheJobCount(t *testing.T) {
+	t.Parallel()
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	ci := job{ID: 1, Name: "ci", Status: "completed", Conclusion: "success", HeadSHA: fixture.Run.HeadSHA}
+	cache := fixture.Caches["bazel-bep-test-arm64-1"]
+	if len(cache.Invocations) != 1 || cache.Invocations[0].Command != "test" {
+		t.Fatalf("the control needs one test invocation, got %+v", cache.Invocations)
+	}
+	cache.Invocations[0].BEPComplete = true
+	for _, tc := range []struct {
+		name  string
+		jobs  []job
+		total *int
+		want  string
+	}{
+		{"skipped helpers and their count", stagingPackageJobs(ci, fixture.Run.HeadSHA), new(3), "artifact holds no build invocation in build.json"},
+		{"one job and its count", []job{ci}, new(1), ""},
+		{"one job and no count", []job{ci}, nil, "run 101's attempt-1 jobs record no total_count, so the list may be partial"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := stagingRecord{
+				Run: fixture.Run, ExpectedSHA: fixture.ExpectedSHA, LatestAttempt: 1, Bot: fixture.Bot,
+				Caches: map[string]stagingCache{"bazel-bep": cache}, Jobs: tc.jobs, JobsTotal: tc.total,
+			}
+			out := checkStaging(&record, options{actions: fixtureActions(t)})
+			found := slices.ContainsFunc(out.unknown, func(line string) bool { return tc.want != "" && strings.Contains(line, tc.want) })
+			switch {
+			case len(out.failures) != 0:
+				t.Errorf("failures %q", out.failures)
+			case tc.want == "" && len(out.unknown) != 0:
+				t.Errorf("unknown %q, want PASS", out.unknown)
+			case tc.want != "" && (!found || len(out.unknown) != 1):
+				t.Errorf("unknown %q, want only %q", out.unknown, tc.want)
+			}
+		})
+	}
+}
+
 func TestStagingHelpUsesGenericRefPrefixExample(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"staging", "--help"}, &stdout, &stderr)
@@ -494,7 +551,7 @@ func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
 	verdict := r.Jobs[slices.IndexFunc(r.Jobs, func(j job) bool { return j.Name == "ci-ok" })]
 	verdict.Name = "ci"
 	r.Jobs = []job{verdict}
-	r.JobsTotal = nil
+	r.JobsTotal = new(1)
 	cache := r.Caches["bazel-bep-test-arm64-1"]
 	cache.Invocations[0].BEPComplete = true
 	r.Caches = map[string]stagingCache{"bazel-bep": cache}

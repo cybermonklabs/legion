@@ -185,7 +185,8 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	}
 	rawJobs := raw["jobs"].([]any)
 	wantSteps := [][]string{
-		{"Select affected targets"}, {"Check file names"}, {"Judge jobs"}, {"Run Go tests"},
+		{"Set up job", "Select affected targets", "Complete job"}, {"Set up job", "Check file names", "Complete job"},
+		{"Set up job", "Judge jobs", "Complete job"}, {"Set up job", "Run Go tests", "Complete job"},
 		{"Build and test"}, {"Build and test"}, {"Set up job", "Build and test", "Complete job"},
 	}
 	for i, j := range collected.Jobs {

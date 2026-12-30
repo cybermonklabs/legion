@@ -224,6 +224,10 @@ func checkBotActor(out *result, subject string, actor *runActor, want runActor) 
 
 const cacheArtifact = "bazel-bep-"
 
+// githubClosingStep is the step GitHub's runner records last for every job it ran. A job whose
+// recorded steps end elsewhere may have had its later steps cut from the record.
+const githubClosingStep = "Complete job"
+
 var splitBazelLeg = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*) \(([1-9][0-9]*)\)$`)
 
 func stagingCIIndex(jobs []job, actions mergebot.StagingConfig) int {
@@ -492,6 +496,11 @@ func checkStagingCache(out *result, r *stagingRecord, verdict string, nativeCI, 
 	if nativeCI {
 		artifactKind = runner.BazelBEPArtifact
 		expected[artifactKind] = verdict
+		// The configured job alone needs one complete invocation; beside skipped helpers it must
+		// show its build and its test. With no job count, a dropped helper cannot be ruled out.
+		if len(r.Jobs) == 1 && r.JobsTotal == nil {
+			out.unread("%v", stagingJobCountError(r))
+		}
 	} else {
 		expected, coverageKnown = splitStagingCacheJobs(out, r, buildStep)
 	}
@@ -602,6 +611,9 @@ func splitStagingCacheArtifact(j job, buildStep string) (string, error) {
 		}
 	}
 	if work == nil {
+		if last := steps[len(steps)-1]; last.Name != githubClosingStep {
+			return "", fmt.Errorf("records no %q, and its steps end at step %d %q rather than GitHub's closing %q step, so they may be cut short", buildStep, last.Number, last.Name, githubClosingStep)
+		}
 		return "", nil
 	}
 	if work.Status != "completed" || work.Conclusion == nil || *work.Conclusion == "" {

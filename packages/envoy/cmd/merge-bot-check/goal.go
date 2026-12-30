@@ -239,9 +239,11 @@ func goalReadJobMinutes(path string) (json.RawMessage, string) {
 	return b, ""
 }
 
-func verifyGoalJobMinutesSource(embedded json.RawMessage, path, recordPath string) error {
+// verifyGoalJobMinutesSource reports whether it compared the file at path with the minutes the
+// record holds. A record that holds no minutes is judged without the file, so it compares nothing.
+func verifyGoalJobMinutesSource(embedded json.RawMessage, path, recordPath string) (bool, error) {
 	if len(embedded) == 0 {
-		return nil
+		return false, nil
 	}
 	decode := func(raw json.RawMessage) (any, error) {
 		decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -250,23 +252,23 @@ func verifyGoalJobMinutesSource(embedded json.RawMessage, path, recordPath strin
 	}
 	recorded, err := decode(embedded)
 	if err != nil {
-		return fmt.Errorf("job_minutes in --from-file=%q cannot be verified: %w", recordPath, err)
+		return false, fmt.Errorf("job_minutes in --from-file=%q cannot be verified: %w", recordPath, err)
 	}
 	if recorded == nil {
-		return nil
+		return false, nil
 	}
 	raw, reason := goalReadJobMinutes(path)
 	if reason != "" {
-		return errors.New(reason)
+		return false, errors.New(reason)
 	}
 	supplied, err := decode(raw)
 	if err != nil {
-		return fmt.Errorf("--job-minutes-file=%q cannot be verified: %w", path, err)
+		return false, fmt.Errorf("--job-minutes-file=%q cannot be verified: %w", path, err)
 	}
 	if !reflect.DeepEqual(supplied, recorded) {
-		return fmt.Errorf("--job-minutes-file=%q differs from job_minutes in --from-file=%q", path, recordPath)
+		return false, fmt.Errorf("--job-minutes-file=%q differs from job_minutes in --from-file=%q", path, recordPath)
 	}
-	return nil
+	return true, nil
 }
 
 func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
@@ -1041,10 +1043,13 @@ func (r *goalRecord) matchWindowFlags(o options, fs *flag.FlagSet) error {
 			return fmt.Errorf("--%s=%q differs from recorded %q", selector.flag, selector.supplied, selector.recorded)
 		}
 	}
+	saveMinutesFile := true
 	if suppliedFlag(fs, "job-minutes-file") && r.JobMinutesFile == "" {
-		if err := verifyGoalJobMinutesSource(r.JobMinutes, o.jobMinutesFile, o.fromFile); err != nil {
+		verified, err := verifyGoalJobMinutesSource(r.JobMinutes, o.jobMinutesFile, o.fromFile)
+		if err != nil {
 			return err
 		}
+		saveMinutesFile = verified
 	}
 	for _, selector := range []struct {
 		flag, supplied string
@@ -1057,7 +1062,7 @@ func (r *goalRecord) matchWindowFlags(o options, fs *flag.FlagSet) error {
 		{"branch", o.branch, &r.Branch},
 		{"bot-login", o.botLogin, &r.BotLogin},
 	} {
-		if !suppliedFlag(fs, selector.flag) {
+		if !suppliedFlag(fs, selector.flag) || selector.flag == "job-minutes-file" && !saveMinutesFile {
 			continue
 		}
 		if *selector.recorded != "" && selector.supplied != *selector.recorded {
