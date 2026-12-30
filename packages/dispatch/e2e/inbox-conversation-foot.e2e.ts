@@ -12,6 +12,7 @@ import {
   getInbox,
   markThreadRead,
   patchIssue,
+  renameArtifact,
   requestApproval,
   withOpenedAsk,
 } from "./api";
@@ -426,6 +427,77 @@ for (const config of WINDOWS) {
       first.top - lineBox.bottom,
       "the document starts right under its line"
     ).toBeLessThanOrEqual(40);
+  });
+}
+
+const LONG_NAME = `${"x".repeat(197)}.md`;
+
+for (const { versions, ...config } of [
+  ...WINDOWS.map((window) => ({ ...window, versions: 1 })),
+  { height: 768, versions: 2, width: 1024 },
+]) {
+  // SLOW(>=2s): one approval of a document renamed to 200 characters seeded, then its line read at one width.
+  test(`at ${config.width} px a document name of 200 characters is cut on the line of an approval's one document, with its ${versions === 1 ? "version" : "version picker"} in the card and nothing of the card scrolling sideways`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const issue = await createIssue({ project: "FOOT", title: "Ledger cluster move" });
+    const heading = "# How to check";
+    const { artifact } = await createIssueArtifact(
+      issue.key,
+      { content: `${heading}\n\nCount the refused leases.\n`, name: "checks.md" },
+      agent
+    );
+    if (versions === 2) {
+      await editArtifact(
+        artifact.id,
+        {
+          ops: [{ find: heading, op: "replace", with: `${heading}, second draft` }],
+          summary: "A second draft",
+        },
+        agent
+      );
+    }
+    await renameArtifact(artifact.id, { name: LONG_NAME }, agent);
+    const { ask } = withOpenedAsk(
+      await requestApproval(artifact.id, { summary: "The mirror-first plan." }, agent)
+    );
+    const card = await openItem(page, config, { card: "article[data-ask-card]", row: ask.id });
+    const documentLine = card.locator("[data-approval-document-line]");
+    const link = documentLine.getByRole("link");
+    await expect(link, "the link's whole name").toHaveAccessibleName(
+      versions === 1 ? `${LONG_NAME} v1` : LONG_NAME
+    );
+    const name = link.getByText(LONG_NAME, { exact: true });
+    await expect(name, "the whole name in the tooltip").toHaveAttribute("title", LONG_NAME);
+    expect(
+      await name.evaluate((element) => element.scrollWidth > element.clientWidth),
+      "the name is cut"
+    ).toBe(true);
+    const version =
+      versions === 1
+        ? link.getByText("v1", { exact: true })
+        : documentLine.getByRole("combobox", { name: "Version 2" });
+    await expect(version, "the version").toBeVisible();
+    const frame = await card.boundingBox();
+    const box = await version.boundingBox();
+    if (frame === null || box === null) throw new Error("the card or the version is not drawn");
+    expect(box.x, "the version inside the card").toBeGreaterThanOrEqual(frame.x);
+    expect(box.x + box.width, "the version inside the card").toBeLessThanOrEqual(
+      frame.x + frame.width
+    );
+    expect(
+      await card.evaluate((element) =>
+        [element, ...element.querySelectorAll("*")]
+          .filter((one) => {
+            const { overflowX } = getComputedStyle(one);
+            const scrolls = overflowX === "auto" || overflowX === "scroll" || one === element;
+            return scrolls && one.scrollWidth > one.clientWidth;
+          })
+          .map((one) => `${one.tagName} ${one.scrollWidth} > ${one.clientWidth}`)
+      ),
+      "what scrolls sideways"
+    ).toEqual([]);
   });
 }
 

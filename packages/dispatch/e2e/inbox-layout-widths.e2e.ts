@@ -49,7 +49,7 @@ function answerBox(page: Page): Locator {
     .getByRole("textbox", { exact: true, name: "Your answer" });
 }
 
-// SLOW(>=2s): three questions seeded, then three windows, each stepped with Next and Previous.
+// SLOW(>=2s): three questions seeded, then five windows, each stepped with Next and Previous.
 test("beside the list Previous item and Next item stand once, in the opened item's head, and step the opened item", async ({
   browser,
 }) => {
@@ -57,7 +57,7 @@ test("beside the list Previous item and Next item stand once, in the opened item
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    for (const width of [SPLIT_WIDTH, 1180, 1279]) {
+    for (const width of [SPLIT_WIDTH, 1180, 1279, 1280, 1440]) {
       const named = `${width} px`;
       await openInbox(page, width, 3);
       const [first, second] = await drawnIds(page);
@@ -68,6 +68,8 @@ test("beside the list Previous item and Next item stand once, in the opened item
       await expectOpen(page, first, `${named}: the first item`);
       const previous = page.getByRole("button", { exact: true, name: "Previous item" });
       const next = page.getByRole("button", { exact: true, name: "Next item" });
+      await expect(previous, `${named}: one Previous item`).toHaveCount(1);
+      await expect(next, `${named}: one Next item`).toHaveCount(1);
       await expect(previous, `${named}: no item before the first`).toBeDisabled();
       const head = await boxOf(
         inboxPane(page).locator("[data-pane-head-line]").first(),

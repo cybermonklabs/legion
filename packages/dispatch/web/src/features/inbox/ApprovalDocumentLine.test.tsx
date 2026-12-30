@@ -43,11 +43,12 @@ test("a later version keeps the picker's room on its line while the versions are
 
 test("a first version names its number and draws no picker, before and after its versions are read", () => {
   const view = render(line(1, []));
+  const named = () => view.container.querySelector("[data-approval-document-line] > :first-child");
   try {
-    expect(screen.getByText("spec.md v1")).toBeInTheDocument();
+    expect(named()).toHaveTextContent(/^spec\.md v1$/);
     expect(screen.queryByRole("combobox")).toBeNull();
     view.rerender(line(1, [version(1)]));
-    expect(screen.getByText("spec.md v1")).toBeInTheDocument();
+    expect(named()).toHaveTextContent(/^spec\.md v1$/);
     expect(screen.queryByRole("combobox")).toBeNull();
   } finally {
     view.unmount();
