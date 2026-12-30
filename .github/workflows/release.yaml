@@ -51,6 +51,7 @@ jobs:
     steps:
       - name: Select the image source
         id: source
+        shell: bash
         env:
           SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: |

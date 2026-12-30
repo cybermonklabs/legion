@@ -1087,7 +1087,7 @@ class WorkflowRun:
         elif key == "contract_order":
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
-            r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher|dispatch-host)-manifest\.sh)|repo-paths|check-loadtest-image)"
+            r"scripts/(release-(plan|build|smoke|resolve-version|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher|dispatch-host)-manifest\.sh)|repo-paths|check-loadtest-image)"
             r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|\bgh\b", step["run"]
         )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
