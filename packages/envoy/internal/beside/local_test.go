@@ -196,6 +196,7 @@ func TestARequestThatCannotBeRead(t *testing.T) {
 		{"/subscribe", map[string]any{"topics": []string{"not a topic"}}},
 		{"/subscribe", map[string]any{"topics": []string{"a.>.b"}}},
 		{"/subscribe", map[string]any{"topics": []string{team, "notifications.role.lead"}}},
+		{"/subscribe", map[string]any{"topics": []string{team, contracts.AgentTopicPrefix + "another-session"}}},
 	} {
 		var said map[string]any
 		require.Equal(t, http.StatusBadRequest, p.ask(t, http.MethodPost, row.path, row.body, &said), "%v", row)
@@ -505,6 +506,17 @@ func TestTheSessionDoesNotNameARoleThatItLost(t *testing.T) {
 	require.Equal(t, "lead", said.Role)
 	require.False(t, said.Connected)
 	require.Contains(t, said.RegistrationError, "away")
+}
+
+func TestTheSessionNamesARoleThatCameWhileTheListenerAnswered(t *testing.T) {
+	t.Parallel()
+	var l *link
+	l, _ = startLink(t, t.TempDir(), func(string, map[string]any) (int, any) {
+		_ = l.change(func(a *asked) { a.Role = "second" })
+		return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: []string{"first"}}
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "first", ownSession }))
+	require.Equal(t, "second", l.describe(t.Context()).Role)
 }
 
 func TestARoleThatDoesNotGoBackYetIsNotReleased(t *testing.T) {
