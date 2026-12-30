@@ -168,6 +168,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_edit_ask": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/asks/{id}",
 		Path: map[string]string{"id": "ask"}, Relations: []string{"mentions"},
+		Members: map[string]Member{"images": noPictures},
 	}},
 	"dispatch_resolve_ask": {
 		{

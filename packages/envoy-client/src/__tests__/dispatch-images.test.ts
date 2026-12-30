@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { truncateSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools";
+import { DISPATCH_BLOCK_UNITS, DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -1246,25 +1246,47 @@ describe("asks check their pictures before any upload", () => {
     ]);
   });
 
-  test("edit-ask --image with --question on a server with no edit preflight refuses wording its picture line takes over 1,000 units, before any upload", async () => {
+  test("edit-ask --image with --question on a server with no edit preflight sends wording its picture line takes over 1,000 units, a limit that server holds only a new ask to", async () => {
     const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
     const question = "x".repeat(950);
+    const rendered = `${question}\n\nRef: ${OLD_REF}\n\n![south.png](dispatch://DSP-41/artifact/south-png@v1)`;
+
+    await run(
+      "dispatch_edit_ask",
+      { ask: ASK_ID, question, images: [file("south.png", PNG)] },
+      server.fetchImpl
+    );
+
+    expect(rendered.length).toBeGreaterThan(1000);
+    expect(server.uploads).toHaveLength(1);
+    expect(server.patched).toMatchObject([{ question: rendered, authored_question: question }]);
+  });
+
+  test("edit-ask --image with --question on a server with no edit preflight refuses wording and options its picture line takes past the event limit, before any upload", async () => {
+    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
+    const rendered = `${REWORDED}\n\nRef: ${OLD_REF}\n\n![south.png](dispatch://DSP-41/artifact/south-png@v1)`;
+    const options = [
+      {
+        label: "North",
+        description: "q".repeat(DISPATCH_EVENT_BODY_MAX - rendered.length - "North".length + 1),
+      },
+    ];
 
     const failure = await refusal(
       run(
         "dispatch_edit_ask",
-        { ask: ASK_ID, question, images: [file("south.png", PNG)] },
+        { ask: ASK_ID, question: REWORDED, options, images: [file("south.png", PNG)] },
         server.fetchImpl
       )
     );
 
     expect(failure).toBeInstanceOf(ToolInputError);
-    expect((failure as ToolInputError).problems[0]).toStartWith("CAP_EXCEEDED:");
+    expect((failure as ToolInputError).problems[0]).toStartWith(
+      "CAP_EXCEEDED: The question and options"
+    );
+    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2", `GET ${ISSUE_UPLOADS}`]);
     expect(server.uploads).toEqual([]);
     expect(server.patched).toEqual([]);
-
-    await run("dispatch_edit_ask", { ask: ASK_ID, question }, server.fetchImpl);
-    expect(server.patched).toMatchObject([{ question: `${question}\n\nRef: ${OLD_REF}` }]);
   });
 
   test("edit-ask --image without --question on a server with no edit preflight is refused before any upload", async () => {

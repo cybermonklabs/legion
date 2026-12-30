@@ -387,16 +387,18 @@ async function preflight(client: DispatchClient, path: string, body: object): Pr
   }
 }
 
-// An older server stores the question the CLI renders and counts all of it toward its question
-// limit. Before any upload, the question it would store is judged with projected picture
-// addresses; the upload answers, not the projection, give the addresses that are sent.
+// An older server stores the question the CLI renders. It holds question and options together to
+// the event limit, and a new ask's whole rendered question to its question limit; an edit meets
+// no question limit there. Before any upload, the question it would store is judged with projected
+// picture addresses; the upload answers, not the projection, give the addresses that are sent.
 async function olderServerGate(
   tool: string,
   client: DispatchClient,
   owner: Owner,
   photos: readonly LocalPicture[],
   render: (pictureLines: readonly string[]) => string,
-  options: unknown
+  options: unknown,
+  write: "create" | "edit"
 ): Promise<void> {
   const projected = render(
     (await projectPictureAddresses(client, owner, photos)).map(({ name, ref }) =>
@@ -407,7 +409,7 @@ async function olderServerGate(
   if (wordingProblem !== undefined) {
     throw new ToolInputError(tool, [wordingProblem], { aboutAFlag: false });
   }
-  if (projected.length > DISPATCH_ASK_QUESTION_MAX_UNITS) {
+  if (write === "create" && projected.length > DISPATCH_ASK_QUESTION_MAX_UNITS) {
     throw new ToolInputError(
       tool,
       [
@@ -509,7 +511,8 @@ async function prepareAsk(
         owner,
         photos,
         (pictureLines) => legacyQuestion(question, ref, pictureLines),
-        options
+        options,
+        "create"
       );
     }
   }
@@ -689,7 +692,8 @@ async function prepareEdit(
       owner,
       photos,
       (pictureLines) => legacyQuestion(question, reference, pictureLines),
-      Array.isArray(options) ? options : current?.options
+      Array.isArray(options) ? options : current?.options,
+      "edit"
     );
   }
   const settings = {

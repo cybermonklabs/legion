@@ -102,12 +102,14 @@ func commandCallOf(command string, given map[string]any) commandCall {
 	}
 	switch command {
 	case "dispatch_ask":
-		if images, _ := call.arguments["images"].([]any); len(images) > 0 {
-			ref := "dispatch://PIC-1/artifact/" + call.unresolved("images", "the command needs the artifact versions returned by the image uploads") + "@v1"
-			call.arguments["pictures"] = []map[string]string{{"name": "picture", "ref": ref}}
-			call.ignored = append(call.ignored, "images")
+		call.uploadedPictures()
+	case "dispatch_edit_ask":
+		// --clear-images (images null) sends an empty list of pictures.
+		if images, given := call.arguments["images"]; given && images == nil {
+			call.arguments["pictures"] = []any{}
 			delete(call.arguments, "images")
 		}
+		call.uploadedPictures()
 	case "dispatch_issue_update":
 		for _, name := range []string{"parent", "repo", "due_date"} {
 			if call.arguments[name] == "" {
@@ -286,6 +288,17 @@ func (call *commandCall) splitReply(argument, kind, block string) {
 func (call *commandCall) text(argument string) string {
 	value, _ := call.arguments[argument].(string)
 	return value
+}
+
+// uploadedPictures stands in for the pictures that a call's images become: the command uploads each
+// image and sends the artifact versions that the uploads answered.
+func (call *commandCall) uploadedPictures() {
+	if images, _ := call.arguments["images"].([]any); len(images) > 0 {
+		ref := "dispatch://PIC-1/artifact/" + call.unresolved("images", "the command needs the artifact versions returned by the image uploads") + "@v1"
+		call.arguments["pictures"] = []map[string]string{{"name": "picture", "ref": ref}}
+		call.ignored = append(call.ignored, "images")
+		delete(call.arguments, "images")
+	}
 }
 
 func (call *commandCall) standIn(held core.StandIn) string {

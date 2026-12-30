@@ -206,3 +206,21 @@ func TestAnEditPreflightRefusesAsThePatchDoes(t *testing.T) {
 		})
 	}
 }
+
+// The edit preflight takes a null urgency, as PATCH /api/v2/asks/{id} does: the closed-set test
+// lists null for both members. An urgency outside the set is refused by both alike.
+func TestAnEditPreflightTakesANullUrgencyAsThePatchDoes(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "A null urgency")
+	askID := rig.ask(t, "Which ridge?")
+	edit := func(urgency any) map[string]any {
+		return map[string]any{"question": "Which ridge now?", "urgency": urgency, "actor": apitest.SessionActor()}
+	}
+	patch := func(urgency any) *httptest.ResponseRecorder {
+		return apitest.SessionRequest(t, rig.handler, http.MethodPatch, "/api/v2/asks/"+askID, edit(urgency))
+	}
+
+	requireNoContent(t, "the edit preflight with a null urgency", rig.preflightEdit(t, askID, edit(nil)))
+	apitest.RequireTaken(t, "the edit with a null urgency", patch(nil), http.StatusOK)
+	refusedAlike(t, "the edit preflight with an urgency outside the set", rig.preflightEdit(t, askID, edit("whenever")), patch("whenever"))
+}

@@ -371,6 +371,32 @@ try {
           assert.equal(ask.question, `${afterWording}\n\nRef: ${target}`);
         }
       );
+      await check(
+        "the candidate CLI's --image with wording its picture line takes past 1,000 units edits the ask",
+        async () => {
+          const { key, id, route, target, picture } = await openPictured(
+            "Reword past the create limit"
+          );
+          const question = `What changed? ${"q".repeat(951)}😀`;
+          assert.equal(question.length, 967);
+          const changed = join(work, `${key}-long.md`);
+          await Bun.write(changed, question);
+          await good(
+            candidate,
+            "edit-ask",
+            "--ask",
+            id,
+            "--question-file",
+            changed,
+            "--image",
+            pictureB
+          );
+          const stored = `${question}\n\nRef: ${target}\n\n${picture("south-buoy")}`;
+          assert.ok(stored.length > 1000, `the stored question is ${stored.length} units`);
+          const { ask } = await api("GET", route);
+          assert.equal(ask.question, stored);
+        }
+      );
       if (previousServer) {
         await check(
           "older server refuses a 967-unit ask whose pictures exceed its rendered question limit",
@@ -414,7 +440,7 @@ try {
       await stack.stop();
     }
   }
-  assert.equal(count, 15, "UNKNOWN: some rollout cases did not run");
+  assert.equal(count, 17, "UNKNOWN: some rollout cases did not run");
   assert.deepEqual(failures, []);
 } finally {
   await rm(work, { recursive: true, force: true });

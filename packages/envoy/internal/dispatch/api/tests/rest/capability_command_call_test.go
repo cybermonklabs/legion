@@ -314,6 +314,24 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			targets: map[string]string{"issue": apitest.CapabilityControlled}, policy: map[string]any{"external_links": []any{}},
 			want: apitest.WantAllowed(),
 			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + apitest.CapabilityControlled, body: map[string]any{"external_links": []any{}}}},
+		{name: "an ask edit's pictures", command: "dispatch_edit_ask", class: person,
+			targets: map[string]string{"ask": ask}, policy: map[string]any{"images": []any{"shot.png"}},
+			want: apitest.MatrixWant{Verdict: "at-call", Reason: "INPUT_NOT_RESOLVED", Input: "images", Status: http.StatusOK}, gaps: []string{"images"},
+			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/asks/" + ask, body: map[string]any{
+				"pictures": []map[string]string{{"name": "shot.png", "ref": "dispatch://" + commented + "/artifact/shot-png@v1"}},
+			}}},
+		{name: "an ask edit that clears the pictures", command: "dispatch_edit_ask", class: person,
+			targets: map[string]string{"ask": ask}, policy: map[string]any{"images": nil},
+			want: apitest.WantAllowed(),
+			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/asks/" + ask, body: map[string]any{"pictures": []any{}}}},
+		{name: "an ask edit's reference", command: "dispatch_edit_ask", class: person,
+			targets: map[string]string{"ask": ask}, policy: map[string]any{"ref": "dispatch://" + anchors},
+			want: apitest.WantAllowed(),
+			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/asks/" + ask, body: map[string]any{"ref": "dispatch://" + anchors}}},
+		{name: "an ask edit that clears the reference", command: "dispatch_edit_ask", class: person,
+			targets: map[string]string{"ask": ask}, policy: map[string]any{"ref": nil},
+			want: apitest.WantAllowed(),
+			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/asks/" + ask, body: map[string]any{"ref": ""}}},
 	})
 }
 
