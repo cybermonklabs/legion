@@ -1015,6 +1015,8 @@ var RowSecurityClasses = RowSecurityList{
 	"refs_one_source_seed_owed":            {Class: RowSecurityServer, Holds: "an item whose references a worker owes a read", Requests: true},
 	"refs_result_forms_owed":               {Class: RowSecurityServer, Holds: "an item whose references a worker owes a read", Requests: true},
 	"refs_store_forms_owed":                {Class: RowSecurityServer, Holds: "an item whose references a worker owes a read", Requests: true},
+	"request_invocation_steps":             {Class: RowSecurityServer, Holds: "the keyed request of each step of a command", Requests: true},
+	"request_invocations":                  {Class: RowSecurityServer, Holds: "the id that a person's client gave a command, and a digest of its input", Requests: true},
 	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", Requests: true, KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700},
 	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes", Requests: true},
 	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects of each session, until the table is dropped", Requests: true},
