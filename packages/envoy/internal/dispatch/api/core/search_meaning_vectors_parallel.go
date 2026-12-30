@@ -168,18 +168,19 @@ func (role meaningRole) String() string {
 }
 
 type meaningItem struct {
-	kind     meaningItemKind
-	arm      *meaningVectorArmKind
-	project  string
-	projects []string
-	copies   int64
-	cold     bool
-	cost     float64
-	walked   int
-	own      []any
-	filtered *meaningFilteredSlice
-	pass     *meaningFilteredPassState
-	whole    meaningSlice
+	kind       meaningItemKind
+	arm        *meaningVectorArmKind
+	project    string
+	projects   []string
+	copies     int64
+	cold       bool
+	cost       float64
+	walked     int
+	sentByWalk bool
+	own        []any
+	filtered   *meaningFilteredSlice
+	pass       *meaningFilteredPassState
+	whole      meaningSlice
 }
 
 type meaningItemSeen struct {
@@ -1081,7 +1082,7 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 	defer q.mu.Unlock()
 	defer q.changed.Broadcast()
 	q.running--
-	if item.kind != meaningWalkItem {
+	if item.kind != meaningWalkItem && !item.sentByWalk {
 		q.coldFrom = q.clock.Now()
 	}
 	if !answer.dropped && !answer.exhausted {
@@ -1178,7 +1179,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 				q.causes = append(q.causes, SearchCauseGraphHeld)
 				return nil
 			}
-			q.queue(&meaningItem{kind: meaningExactItem, arm: item.arm, project: item.project, copies: item.copies})
+			q.queue(&meaningItem{kind: meaningExactItem, arm: item.arm, project: item.project, copies: item.copies, sentByWalk: true})
 			return nil
 		}
 		rows.walks[item.project] = read
@@ -1187,7 +1188,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			rows.marked = append(rows.marked, item.project)
 		}
 		if item.arm.exactWhenShort && len(read) < q.walkDepth(item.arm) {
-			q.queue(&meaningItem{kind: meaningShortItem, arm: item.arm, project: item.project, copies: item.copies, walked: len(read)})
+			q.queue(&meaningItem{kind: meaningShortItem, arm: item.arm, project: item.project, copies: item.copies, walked: len(read), sentByWalk: true})
 		}
 	case meaningShortItem:
 		if answer.flag {
