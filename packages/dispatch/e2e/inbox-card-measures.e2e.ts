@@ -378,7 +378,7 @@ const DRAWN_CONTROLS: Record<Kind, readonly string[]> = {
   approval: ["Priority", "Snooze", "More"],
   decision: ["Priority", "Snooze", "More"],
   question: ["Priority", "Snooze", "More"],
-  thread: ["Priority", "Dismiss", "More"],
+  thread: ["Priority", "Mute", "Dismiss", "More"],
 };
 
 // SLOW(>=2s): four items seeded, each opened at three widths with a mouse and with a finger.
@@ -417,7 +417,9 @@ test("every control of a card's head is as high as the others, 28 px with a mous
             expect
               .soft(controls, `${at}: the head's controls`)
               .toEqual(
-                DRAWN_CONTROLS[kind].map((name) => ({ height: HEAD_CONTROL[pointer], name }))
+                DRAWN_CONTROLS[kind]
+                  .filter((name) => name !== "Mute" || size.width > 390)
+                  .map((name) => ({ height: HEAD_CONTROL[pointer], name }))
               );
           }
         }
@@ -866,7 +868,7 @@ test("a long title keeps at least half the head, with every control on one line 
       for (const width of TITLE_WIDTHS) {
         await page.setViewportSize({ height: 900, width });
         await frames(page, 4);
-        const assign = item.dismisses && width === 1024 ? "More" : "head";
+        const assign = item.dismisses && width <= 1440 ? "More" : "head";
         const read = await readTitledHead(card);
         const line = await readControlsLine(card);
         const at = `${width} px`;
@@ -1082,6 +1084,13 @@ test("beside Dismiss, and beside Pin in an issue's Threads tab, the snoozed head
           await expect
             .soft(back, `${at}: Un-snooze's tooltip`)
             .toHaveAttribute("title", /^Un-snooze INFRA-\d+/u);
+          if (beside === "Dismiss") {
+            await head.locator("[data-ask-more]").click();
+            await expect
+              .soft(head.getByRole("menuitem", { name: /^Mute: / }), `${at}: Mute is a row of More`)
+              .toBeVisible();
+            await page.keyboard.press("Escape");
+          }
         }
       }
     } finally {

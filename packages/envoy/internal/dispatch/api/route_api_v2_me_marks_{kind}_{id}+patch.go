@@ -24,8 +24,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: core.MarkV2{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		Scope:    core.ScopeSessionForAPI,
-		IDs:      v2MarkIDs(),
-		Refusals: markWriteRefusals(),
+		Scope:                  core.ScopeSessionForAPI,
+		IDs:                    v2MarkIDs(),
+		Refusals:               markWriteRefusals(),
+		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredMark,
 	}
 })
