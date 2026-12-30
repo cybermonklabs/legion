@@ -1,23 +1,26 @@
+import { utf8Bytes } from "./dispatch-text-rules";
+import { COPY_MESSAGE_ID_MAX_BYTES, isCopyMessageId } from "./envoy-native-copy";
+import { isStreamId, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
+import { RecordReader } from "./envoy-native-record-reader";
+import { ENVOY_NATIVE_SESSION_ID_MAX_BYTES, isNativeSessionId } from "./envoy-native-subjects";
 import {
-  decodeForm,
-  encodeForm,
-  type Forms,
-  type FormValue,
-  formMaxBytes,
-} from "./envoy-native-forms";
-import { FANOUT_BUCKET, MARK_OWNER_MAX_BYTES, type MarkSessionKeyKind } from "./envoy-native-marks";
-import {
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
-  ENVOY_SESSION_LIST_MAX_BYTES,
-  isNativeSessionId,
-} from "./envoy-native-subjects";
+  isDigestHex,
+  isRandomId,
+  RANDOM_ID_HEX_LENGTH,
+  readNativeJson,
+  type NativeJsonSource,
+} from "./envoy-native-text";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const FANOUT_SLICES = 8;
 export const FANOUT_STEPS_MAX = 255;
 export const FANOUT_PROCESS_MAX_BYTES = 256;
-export const FANOUT_NEW_SESSION_NAMES = 5;
+export const FANOUT_KEY_MAX_BYTES = SUBJECT_MAX_BYTES - "$KV.envoy_fanout.".length;
+export const SESSION_LIST_MAX_BYTES = 80 * 1024;
 export const FANOUT_LOSS_STORES = ["log", "mailboxes"] as const;
 export type FanoutLossStore = (typeof FANOUT_LOSS_STORES)[number];
+export const FANOUT_LOSS_SUBJECT_MAX_BYTES =
+  "$KV.envoy_fanout.loss.".length + Math.max(...FANOUT_LOSS_STORES.map((store) => store.length));
 export const FANOUT_BEHIND_REASONS = [
   "copies_in_line",
   "mailbox_refuses",
@@ -25,551 +28,401 @@ export const FANOUT_BEHIND_REASONS = [
   "rights_not_readable",
 ] as const;
 export type FanoutBehindReason = (typeof FANOUT_BEHIND_REASONS)[number];
-export const FANOUT_STOP_CAUSES = [
-  "sign_note",
-  "loss_look",
-  "hub_refused",
-  "settings",
-  "mailboxes_full",
-] as const;
-export type FanoutStopCause = (typeof FANOUT_STOP_CAUSES)[number];
-
-const KEY_SUBJECT_PREFIX = `$KV.${FANOUT_BUCKET}.`;
-const MAIL_KEY_KIND: MarkSessionKeyKind = "mail";
-
-/** @internal The keys of FANOUT_BUCKET by the Go name of their key function: what each names
- *  after its prefix. */
-export const FANOUT_KEYS = {
-  Row: { prefix: "newest", names: "session" },
-  Behind: { prefix: "behind", names: "session" },
-  Place: { prefix: "place", names: "slice" },
-  Owner: { prefix: "owner", names: "slice" },
-  Sign: { prefix: "sign", names: "slice" },
-  Loss: { prefix: "loss", names: "store" },
-} as const;
-type KeyKind = keyof typeof FANOUT_KEYS;
-
-function sliceKey(kind: KeyKind, slice: number, session?: string): string {
-  if (!Number.isInteger(slice) || slice < 0 || slice >= FANOUT_SLICES)
-    throw new RangeError(`fanout slice is not from 0 to ${FANOUT_SLICES - 1}`);
-  if (session !== undefined && !isNativeSessionId(session))
-    throw new TypeError("fanout session is not a native session id");
-  return `${FANOUT_KEYS[kind].prefix}.${slice}${session === undefined ? "" : `.${session}`}`;
-}
-
-export const fanoutRowKey = (slice: number, session: string): string =>
-  sliceKey("Row", slice, session);
-export const fanoutBehindKey = (slice: number, session: string): string =>
-  sliceKey("Behind", slice, session);
-export const fanoutPlaceKey = (slice: number): string => sliceKey("Place", slice);
-export const fanoutOwnerKey = (slice: number): string => sliceKey("Owner", slice);
-export const fanoutSignKey = (slice: number): string => sliceKey("Sign", slice);
-export function fanoutLossKey(store: string): string {
-  if (!(FANOUT_LOSS_STORES as readonly string[]).includes(store))
-    throw new TypeError("fanout loss store must be log or mailboxes");
-  return `${FANOUT_KEYS.Loss.prefix}.${store}`;
-}
-
-function keyMaxBytes(kind: KeyKind): number {
-  const { prefix, names } = FANOUT_KEYS[kind];
-  const slice = `.${FANOUT_SLICES - 1}`.length;
-  const tail =
-    names === "store"
-      ? 1 + Math.max(...FANOUT_LOSS_STORES.map((store) => store.length))
-      : names === "session"
-        ? slice + 1 + ENVOY_NATIVE_SESSION_ID_MAX_BYTES
-        : slice;
-  return prefix.length + tail;
-}
-
-export const FANOUT_KEY_MAX_BYTES = Math.max(
-  ...(Object.keys(FANOUT_KEYS) as KeyKind[]).map(keyMaxBytes)
-);
-
-export const FANOUT_ROW_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Row");
-export const FANOUT_BEHIND_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Behind");
-export const FANOUT_PLACE_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Place");
-export const FANOUT_OWNER_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Owner");
-export const FANOUT_SIGN_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Sign");
-export const FANOUT_LOSS_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Loss");
+export const FANOUT_ROW_SUBJECT_MAX_BYTES =
+  "$KV.envoy_fanout.newest.7.".length + ENVOY_NATIVE_SESSION_ID_MAX_BYTES;
+export const FANOUT_BEHIND_SUBJECT_MAX_BYTES =
+  "$KV.envoy_fanout.behind.7.".length + ENVOY_NATIVE_SESSION_ID_MAX_BYTES;
+export const FANOUT_PLACE_SUBJECT_MAX_BYTES = "$KV.envoy_fanout.place.7".length;
+export const FANOUT_OWNER_SUBJECT_MAX_BYTES = "$KV.envoy_fanout.owner.7".length;
+export const FANOUT_SIGN_SUBJECT_MAX_BYTES = "$KV.envoy_fanout.sign.7".length;
 export const FANOUT_MAIL_SUBJECT_MAX_BYTES =
-  `${KEY_SUBJECT_PREFIX}${MAIL_KEY_KIND}.`.length +
-  MARK_OWNER_MAX_BYTES +
-  1 +
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES;
+  "$KV.envoy_fanout.mail.".length + 64 + 1 + ENVOY_NATIVE_SESSION_ID_MAX_BYTES;
+
+export interface FanoutListEntry {
+  readonly log_seq: string;
+  readonly first_seq: string;
+  readonly write_id: string;
+}
+
+export interface FanoutSubagentBeforeList {
+  readonly log_seq: string;
+  readonly stored_at: string;
+}
+
+export interface FanoutRow {
+  readonly copy: string;
+  readonly stored_at?: string;
+  readonly mailbox_id?: string;
+  readonly log_id?: string;
+  readonly log_seq?: string;
+  readonly message_id?: string;
+  readonly change?: string;
+  readonly from_change?: string;
+  readonly list?: FanoutListEntry;
+  readonly previous_list?: FanoutListEntry;
+  readonly steps: readonly string[];
+  readonly subagent_before_list?: FanoutSubagentBeforeList;
+  readonly ready_owed?: true;
+}
+
+export interface FanoutPlace {
+  readonly log_id: string;
+  readonly log_seq: string;
+  readonly log_at?: string;
+  readonly mailbox_id: string;
+  readonly mailbox_seq: string;
+  readonly named_seq: string;
+  readonly named_at: string;
+  readonly empty_at: string;
+}
+
+export interface FanoutOwner {
+  readonly process: string;
+}
+
+export interface FanoutBehind {
+  readonly log_id: string;
+  readonly log_seq: string;
+  readonly list: string;
+  readonly change: string;
+  readonly reason: FanoutBehindReason;
+}
+
+export interface FanoutSign {
+  readonly store: string;
+  readonly bucket: string;
+  readonly seq: string;
+  readonly publication_digest: string;
+  readonly stored_at: string;
+}
+
+export interface FanoutLoss {
+  readonly value: string;
+  readonly before: string;
+  readonly through: string;
+  readonly stream_id: string;
+}
+
+type Field = {
+  readonly name: string;
+  readonly go: string;
+  readonly kind:
+    | "uint"
+    | "time"
+    | "stream"
+    | "message"
+    | "id"
+    | "prior_id"
+    | "process"
+    | "list_text"
+    | "behind_reason"
+    | "digest"
+    | "true"
+    | "steps"
+    | "FanoutListEntry"
+    | "FanoutSubagentBeforeList";
+  readonly optional?: boolean;
+  readonly copy?: "only" | "kept";
+};
 
 /** @internal The generator reads these fields so that both languages keep one wire layout. */
 export const FANOUT_WIRE_FORMS = {
   FanoutListEntry: [
-    { name: "log_seq", go: "LogSeq", kind: "uint", doc: "The entry's own number in the log." },
-    { name: "write_id", go: "WriteID", kind: "id", doc: "Its Envoy-List-Write id." },
-    {
-      name: "first_seq",
-      go: "FirstSeq",
-      kind: "uint",
-      doc: "The number of its first writing, which a renewal keeps.",
-    },
-    {
-      name: "write_before",
-      go: "WriteBefore",
-      kind: "id",
-      optional: true,
-      doc: "The Envoy-List-Write id of the entry it names before it (Envoy-List-Write-Before), absent where it names none.",
-    },
-    {
-      name: "stored_at",
-      go: "StoredAt",
-      kind: "time",
-      doc: "Its server stored time as the slice read it, in nanoseconds since 1970.",
-    },
-    {
-      name: "log_id",
-      go: "LogID",
-      kind: "store",
-      doc: "The complete log identity under which the slice accepted it.",
-    },
-    {
-      name: "records_id",
-      go: "RecordsID",
-      kind: "store",
-      doc: "The identity of the session records under which the slice accepted it.",
-    },
-  ],
-  FanoutListID: [
-    { name: "log_seq", go: "LogSeq", kind: "uint", doc: "The entry's own number in the log." },
-    { name: "write_id", go: "WriteID", kind: "id", doc: "Its Envoy-List-Write id." },
+    { name: "log_seq", go: "LogSeq", kind: "uint" },
+    { name: "first_seq", go: "FirstSeq", kind: "uint" },
+    { name: "write_id", go: "WriteID", kind: "id" },
   ],
   FanoutSubagentBeforeList: [
-    {
-      name: "log_seq",
-      go: "LogSeq",
-      kind: "uint",
-      doc: "The log number of the first subagent message while no list or end of the session counted.",
-    },
-    {
-      name: "stored_at",
-      go: "StoredAt",
-      kind: "time",
-      doc: "Its server stored time, in nanoseconds since 1970.",
-    },
+    { name: "log_seq", go: "LogSeq", kind: "uint" },
+    { name: "stored_at", go: "StoredAt", kind: "time" },
   ],
   FanoutRow: [
-    {
-      name: "copy",
-      go: "Copy",
-      kind: "uint",
-      zero: "design.md line 143",
-      doc: "The number of the session's newest copy or gap entry in its mailbox, 0 before the first.",
-    },
-    {
-      name: "gap",
-      go: "Gap",
-      kind: "true",
-      when: "copy",
-      optional: true,
-      doc: "True when that newest entry is a gap, which names no source message.",
-    },
-    {
-      name: "stored_at",
-      go: "StoredAt",
-      kind: "time",
-      when: "copy",
-      doc: "Its server stored time in the mailbox, in nanoseconds since 1970.",
-    },
-    {
-      name: "mailbox_id",
-      go: "MailboxID",
-      kind: "store",
-      when: "copy",
-      kept: true,
-      doc: "The mailbox identity under which copy and steps count.",
-    },
-    {
-      name: "message_id",
-      go: "MessageID",
-      kind: "digest",
-      when: "copy",
-      doc: "Its Envoy-Message-Id.",
-    },
-    {
-      name: "log_id",
-      go: "LogID",
-      kind: "store",
-      doc: "The log identity under which every log number of the row counts.",
-    },
-    {
-      name: "log_seq",
-      go: "LogSeq",
-      kind: "uint",
-      when: "copy",
-      optionalWith: "gap",
-      doc: "The log number of the newest copy's message (Envoy-Log-Seq); for a gap, its last_lost_log_seq where that number is present and applies under log_id, and absent otherwise.",
-    },
-    {
-      name: "log_time",
-      go: "LogTime",
-      kind: "time",
-      when: "copy",
-      unless: "gap",
-      doc: "When the log stored the newest copy's message, in nanoseconds since 1970 (Envoy-Log-Time); a gap names no source time.",
-    },
-    {
-      name: "change",
-      go: "Change",
-      kind: "uint",
-      zero: "calls v58 lines 99, 401",
-      uint64: "calls v58 lines 99, 401",
-      when: "copy",
-      doc: "The change by which the session came to its path, as the newest copy or gap names it (Envoy-Change).",
-    },
-    {
-      name: "from_change",
-      go: "FromChange",
-      kind: "uint",
-      optional: true,
-      doc: "The move-start note: the came_by of the move whose from fan-out took, written before that move's first copy.",
-    },
-    {
-      name: "list",
-      go: "List",
-      kind: "FanoutListEntry",
-      optional: true,
-      doc: "The newest list entry at or below the slice's place.",
-    },
-    {
-      name: "previous_list",
-      go: "PreviousList",
-      kind: "FanoutListEntry",
-      optional: true,
-      doc: "The list entry before it.",
-    },
-    {
-      name: "removal_seq",
-      go: "RemovalSeq",
-      kind: "uint",
-      optional: true,
-      doc: "The own log number of the newest entry whose project_removed word is stored.",
-    },
-    {
-      name: "steps",
-      go: "Steps",
-      kind: "uints",
-      max: FANOUT_STEPS_MAX,
-      zero: "calls v58 line 387",
-      when: "copy",
-      doc: "Older copy numbers, newest first, ending with the number that the oldest of them names before it: a hint.",
-    },
+    { name: "copy", go: "Copy", kind: "uint" },
+    { name: "stored_at", go: "StoredAt", kind: "time", copy: "only" },
+    { name: "mailbox_id", go: "MailboxID", kind: "stream", copy: "kept" },
+    { name: "log_id", go: "LogID", kind: "stream", copy: "only" },
+    { name: "log_seq", go: "LogSeq", kind: "uint", copy: "only" },
+    { name: "message_id", go: "MessageID", kind: "message", copy: "only" },
+    { name: "change", go: "Change", kind: "uint", copy: "only" },
+    { name: "from_change", go: "FromChange", kind: "uint", copy: "only" },
+    { name: "list", go: "List", kind: "FanoutListEntry", optional: true },
+    { name: "previous_list", go: "PreviousList", kind: "FanoutListEntry", optional: true },
+    { name: "steps", go: "Steps", kind: "steps" },
     {
       name: "subagent_before_list",
       go: "SubagentBeforeList",
       kind: "FanoutSubagentBeforeList",
       optional: true,
-      doc: "The first subagent message that came while no list or end of the session counted; no text.",
     },
-    {
-      name: "ready_owed",
-      go: "ReadyOwed",
-      kind: "FanoutListID",
-      optional: true,
-      doc: "The list entry whose delivery_ready is owed.",
-    },
-  ],
-  FanoutStop: [
-    {
-      name: "cause",
-      go: "Cause",
-      kind: "word",
-      words: FANOUT_STOP_CAUSES,
-      wordPrefix: "FanoutStop",
-      doc: "Why the slice stands still.",
-    },
-    {
-      name: "since",
-      go: "Since",
-      kind: "time",
-      doc: "When it first stood still, in nanoseconds since 1970.",
-    },
+    { name: "ready_owed", go: "ReadyOwed", kind: "true", optional: true },
   ],
   FanoutPlace: [
-    { name: "log_id", go: "LogID", kind: "store", doc: "The log identity of log_seq." },
-    {
-      name: "log_seq",
-      go: "LogSeq",
-      kind: "uint",
-      zero: "design.md line 182",
-      doc: "The log number up to which every recipient has its row or behind mark.",
-    },
-    {
-      name: "log_at",
-      go: "LogAt",
-      kind: "time",
-      when: "log_seq",
-      doc: "That message's server stored time, in nanoseconds since 1970.",
-    },
-    {
-      name: "mailbox_id",
-      go: "MailboxID",
-      kind: "store",
-      doc: "The mailbox identity of mailbox_seq.",
-    },
-    {
-      name: "mailbox_seq",
-      go: "MailboxSeq",
-      kind: "uint",
-      zero: "design.md line 176",
-      doc: "The mailbox number through which the rows' copy numbers are right.",
-    },
-    {
-      name: "named_seq",
-      go: "NamedSeq",
-      kind: "uint",
-      zero: "design.md line 186",
-      doc: "The highest log number that a copy at or below mailbox_seq names.",
-    },
-    {
-      name: "named_log_id",
-      go: "NamedLogID",
-      kind: "store",
-      when: "named_seq",
-      doc: "The log identity under which named_seq and named_at count.",
-    },
-    {
-      name: "named_at",
-      go: "NamedAt",
-      kind: "time",
-      when: "named_seq",
-      doc: "That message's server stored time, in nanoseconds since 1970.",
-    },
-    {
-      name: "empty_at",
-      go: "EmptyAt",
-      kind: "time",
-      zero: "design.md line 182",
-      doc: "0 unless this write found nothing left to read; then when it wrote, in nanoseconds since 1970. A place that moved on after an empty one holds 0.",
-    },
-    {
-      name: "stopped",
-      go: "Stopped",
-      kind: "FanoutStop",
-      optional: true,
-      doc: "Why the slice stands still, until the next write that moves its place.",
-    },
+    { name: "log_id", go: "LogID", kind: "stream" },
+    { name: "log_seq", go: "LogSeq", kind: "uint" },
+    { name: "log_at", go: "LogAt", kind: "time", optional: true },
+    { name: "mailbox_id", go: "MailboxID", kind: "stream" },
+    { name: "mailbox_seq", go: "MailboxSeq", kind: "uint" },
+    { name: "named_seq", go: "NamedSeq", kind: "uint" },
+    { name: "named_at", go: "NamedAt", kind: "time" },
+    { name: "empty_at", go: "EmptyAt", kind: "time" },
   ],
-  FanoutOwner: [
-    {
-      name: "process",
-      go: "Process",
-      kind: "text",
-      max: FANOUT_PROCESS_MAX_BYTES,
-      doc: "The owning process's id, fresh at each start.",
-    },
-  ],
-  FanoutNameCount: [
-    {
-      name: "count",
-      go: "Count",
-      kind: "uint",
-      zero: "design.md line 130",
-      doc: "How many messages to the name waited at the session's first list.",
-    },
-    {
-      name: "last_seq",
-      go: "LastSeq",
-      kind: "uint",
-      zero: "design.md line 130",
-      doc: "The name's last log number then.",
-    },
-  ],
-  FanoutNewSession: [
-    {
-      name: "counts",
-      go: "Counts",
-      kind: "FanoutNameCount",
-      exactly: FANOUT_NEW_SESSION_NAMES,
-      doc: "One count for each of the session's ordinary direct names.",
-    },
-    {
-      name: "log_first",
-      go: "LogFirst",
-      kind: "uint",
-      doc: "The log's first number at the count.",
-    },
-  ],
+  FanoutOwner: [{ name: "process", go: "Process", kind: "process" }],
   FanoutBehind: [
-    { name: "log_id", go: "LogID", kind: "store", doc: "The log identity of log_seq." },
-    {
-      name: "log_seq",
-      go: "LogSeq",
-      kind: "uint",
-      zero: "design.md lines 153, 174, 180",
-      doc: "The session's own place in the log.",
-    },
-    {
-      name: "list",
-      go: "List",
-      kind: "list",
-      max: ENVOY_SESSION_LIST_MAX_BYTES,
-      doc: "The list entry in force at that place: one JSON object.",
-    },
-    {
-      name: "list_log_seq",
-      go: "ListLogSeq",
-      kind: "uint",
-      doc: "That list entry's own number in the log.",
-    },
-    {
-      name: "list_log_id",
-      go: "ListLogID",
-      kind: "store",
-      doc: "The log identity under which list_log_seq counts.",
-    },
-    {
-      name: "list_write_id",
-      go: "ListWriteID",
-      kind: "id",
-      doc: "That list entry's Envoy-List-Write id.",
-    },
-    {
-      name: "list_count_from",
-      go: "ListCountFrom",
-      kind: "uint",
-      doc: "The position in the log from which that list entry counts.",
-    },
-    {
-      name: "change",
-      go: "Change",
-      kind: "uint",
-      zero: "calls v58 lines 99, 401",
-      uint64: "calls v58 lines 99, 401",
-      doc: "The change by which the session came to its path.",
-    },
-    {
-      name: "reason",
-      go: "Reason",
-      kind: "word",
-      words: FANOUT_BEHIND_REASONS,
-      wordPrefix: "FanoutBehind",
-      doc: "Why the session's copies wait.",
-    },
-    {
-      name: "new_session",
-      go: "NewSession",
-      kind: "FanoutNewSession",
-      optional: true,
-      doc: "For a new session: the mail that waited for it at its first list.",
-    },
+    { name: "log_id", go: "LogID", kind: "stream" },
+    { name: "log_seq", go: "LogSeq", kind: "uint" },
+    { name: "list", go: "List", kind: "list_text" },
+    { name: "change", go: "Change", kind: "uint" },
+    { name: "reason", go: "Reason", kind: "behind_reason" },
   ],
   FanoutSign: [
-    {
-      name: "store",
-      go: "Store",
-      kind: "store",
-      doc: "The identity of the store that shows the sign.",
-    },
-    { name: "bucket", go: "Bucket", kind: "store", doc: "The identity of FanoutBucket." },
-    {
-      name: "seq",
-      go: "Seq",
-      kind: "uint",
-      doc: "The number that the sign names: a copy's or log message's number, or a list entry's own number in the log.",
-    },
-    {
-      name: "publication_digest",
-      go: "PublicationDigest",
-      kind: "digest",
-      optional: true,
-      doc: "For a copy or log sign: the digest of the message noted at that number.",
-    },
-    {
-      name: "write_id",
-      go: "WriteID",
-      kind: "id",
-      unless: "publication_digest",
-      doc: "For a row-entry sign, which names no digest: the entry's Envoy-List-Write id.",
-    },
-    {
-      name: "stored_at",
-      go: "StoredAt",
-      kind: "time",
-      doc: "The server stored time of the noted message, or of the list entry as its row keeps it, in nanoseconds since 1970.",
-    },
+    { name: "store", go: "Store", kind: "stream" },
+    { name: "bucket", go: "Bucket", kind: "stream" },
+    { name: "seq", go: "Seq", kind: "uint" },
+    { name: "publication_digest", go: "PublicationDigest", kind: "digest" },
+    { name: "stored_at", go: "StoredAt", kind: "time" },
   ],
   FanoutLoss: [
-    { name: "value", go: "Value", kind: "id", doc: "The store's loss value now." },
-    {
-      name: "before",
-      go: "Before",
-      kind: "prior_id",
-      doc: "The loss value before it, empty at the first draw.",
-    },
-    {
-      name: "through",
-      go: "Through",
-      kind: "uint",
-      zero: "design.md line 145",
-      zeroUnless: "before",
-      doc: "The store's last number up to which nothing was lost under before, 0 at the first draw.",
-    },
-    {
-      name: "at",
-      go: "At",
-      kind: "uint",
-      doc: "The server stored time of the store's entry at through, or, where that entry no longer stands, of the nearest lower entry that does, in milliseconds since 1970. Where no entry stands at or below through, or through is 0, the earlier of 144 hours before the value is drawn and 72 hours before the oldest writing among fan-out's places, the server's time of each place's key; after a bucket rebuild no place stands, so the first time alone counts.",
-    },
-    {
-      name: "stream_id",
-      go: "StreamID",
-      kind: "stream",
-      doc: "The store's envoy_stream_id.",
-    },
+    { name: "value", go: "Value", kind: "id" },
+    { name: "before", go: "Before", kind: "prior_id" },
+    { name: "through", go: "Through", kind: "uint" },
+    { name: "stream_id", go: "StreamID", kind: "stream" },
   ],
-} as const satisfies Forms;
+} satisfies Record<string, readonly Field[]>;
 
-type Form<N extends keyof typeof FANOUT_WIRE_FORMS> = FormValue<typeof FANOUT_WIRE_FORMS, N>;
-export type FanoutListEntry = Form<"FanoutListEntry">;
-export type FanoutListID = Form<"FanoutListID">;
-export type FanoutSubagentBeforeList = Form<"FanoutSubagentBeforeList">;
-export type FanoutRow = Form<"FanoutRow">;
-export type FanoutStop = Form<"FanoutStop">;
-export type FanoutPlace = Form<"FanoutPlace">;
-export type FanoutOwner = Form<"FanoutOwner">;
-export type FanoutNameCount = Form<"FanoutNameCount">;
-export type FanoutNewSession = Form<"FanoutNewSession">;
-export type FanoutBehind = Form<"FanoutBehind">;
-type SignFields = Form<"FanoutSign">;
-export type FanoutSign =
-  | (Omit<SignFields, "write_id"> & { readonly publication_digest: string })
-  | (Omit<SignFields, "publication_digest"> & { readonly write_id: string });
-export type FanoutLoss = Form<"FanoutLoss">;
+const U64_MAX = 18446744073709551615n;
+const I64_MAX = 9223372036854775807n;
+const DECIMAL = /^(0|[1-9][0-9]*)$/;
 
-export const FANOUT_ROW_MAX_BYTES = formMaxBytes(FANOUT_WIRE_FORMS, "FanoutRow");
-export const FANOUT_PLACE_MAX_BYTES = formMaxBytes(FANOUT_WIRE_FORMS, "FanoutPlace");
-export const FANOUT_OWNER_MAX_BYTES = formMaxBytes(FANOUT_WIRE_FORMS, "FanoutOwner");
-export const FANOUT_BEHIND_MAX_BYTES = formMaxBytes(FANOUT_WIRE_FORMS, "FanoutBehind");
-export const FANOUT_SIGN_MAX_BYTES = formMaxBytes(FANOUT_WIRE_FORMS, "FanoutSign");
-export const FANOUT_LOSS_MAX_BYTES = formMaxBytes(FANOUT_WIRE_FORMS, "FanoutLoss");
+function decimal(value: unknown, max: bigint): value is string {
+  return (
+    typeof value === "string" && value.length <= 20 && DECIMAL.test(value) && BigInt(value) <= max
+  );
+}
+
+function key(slice: number, session?: string): string {
+  if (!Number.isInteger(slice) || slice < 0 || slice >= FANOUT_SLICES)
+    throw new RangeError(`fanout slice is not from 0 to ${FANOUT_SLICES - 1}`);
+  if (session !== undefined && !isNativeSessionId(session))
+    throw new TypeError("fanout session is not a native session id");
+  return session === undefined ? String(slice) : `${slice}.${session}`;
+}
+
+function boundedKey(value: string): string {
+  if (utf8Bytes(value) > FANOUT_KEY_MAX_BYTES) throw new RangeError("fanout key is too long");
+  return value;
+}
+
+export const fanoutRowKey = (slice: number, session: string): string =>
+  boundedKey(`newest.${key(slice, session)}`);
+export const fanoutPlaceKey = (slice: number): string => boundedKey(`place.${key(slice)}`);
+export const fanoutOwnerKey = (slice: number): string => boundedKey(`owner.${key(slice)}`);
+export const fanoutBehindKey = (slice: number, session: string): string =>
+  boundedKey(`behind.${key(slice, session)}`);
+export const fanoutSignKey = (slice: number): string => boundedKey(`sign.${key(slice)}`);
+export function fanoutLossKey(store: string): string {
+  if (!(FANOUT_LOSS_STORES as readonly string[]).includes(store))
+    throw new TypeError("fanout loss store must be log or mailboxes");
+  return boundedKey(`loss.${store}`);
+}
+
+function readForm(
+  name: keyof typeof FANOUT_WIRE_FORMS,
+  reader: RecordReader
+): Record<string, unknown> {
+  const fields: readonly Field[] = FANOUT_WIRE_FORMS[name];
+  const noCopy = name === "FanoutRow" && reader.value("copy") === "0";
+  reader.keys(
+    fields.filter((field) => !field.optional && !(noCopy && field.copy)).map((field) => field.name),
+    fields.filter((field) => field.optional || (noCopy && field.copy)).map((field) => field.name)
+  );
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (field.optional && !reader.has(field.name)) continue;
+    if (noCopy && field.copy === "only") {
+      const value = reader.value(field.name);
+      const zero = field.kind === "time" || field.kind === "uint" ? "0" : "";
+      if (value !== undefined && value !== zero && value !== 0)
+        reader.fail(`${field.name} is set before the first copy`);
+      continue;
+    }
+    if (noCopy && field.copy === "kept" && !reader.has(field.name)) continue;
+    let value: unknown;
+    switch (field.kind) {
+      case "true":
+        if (reader.value(field.name) !== true)
+          reader.fail(`${field.name} must be true when present`);
+        value = true;
+        break;
+      case "uint":
+      case "time":
+        value = reader.matching(
+          field.name,
+          (text) => decimal(text, field.kind === "time" ? I64_MAX : U64_MAX),
+          "canonical decimal text"
+        );
+        break;
+      case "stream":
+        value = reader.matching(field.name, isStreamId, "a stream identity");
+        break;
+      case "id":
+        value = reader.matching(field.name, isRandomId, "a random id");
+        break;
+      case "prior_id":
+        value = reader.matching(
+          field.name,
+          (text) => text === "" || isRandomId(text),
+          "a random id or empty"
+        );
+        break;
+      case "message":
+        value = reader.matching(field.name, isCopyMessageId, "a copy message id");
+        break;
+      case "process":
+        value = reader.text(field.name, FANOUT_PROCESS_MAX_BYTES, true);
+        break;
+      case "list_text": {
+        value = reader.string(field.name);
+        if (utf8Bytes(value as string) > SESSION_LIST_MAX_BYTES)
+          reader.fail("list exceeds the stored-list byte limit");
+        readNativeJson(value as string);
+        break;
+      }
+      case "behind_reason":
+        value = reader.oneOf(field.name, FANOUT_BEHIND_REASONS);
+        break;
+      case "digest":
+        value = reader.matching(field.name, isDigestHex, "a digest");
+        break;
+      case "steps": {
+        const steps = reader.array(field.name);
+        if (noCopy && steps.length !== 0) reader.fail("steps are set before the first copy");
+        if (steps.length > FANOUT_STEPS_MAX || steps.some((step) => !decimal(step, U64_MAX)))
+          reader.fail("steps is not at most 255 uint64 decimal texts");
+        value = steps;
+        break;
+      }
+      default:
+        value = readForm(field.kind, reader.object(field.name));
+    }
+    out[field.name] = value;
+  }
+  return out;
+}
+
+const quoted = (bytes: number) => bytes + 2;
+const member = (name: string, bytes: number) => quoted(name.length) + 1 + bytes;
+const object = (members: readonly number[]) =>
+  2 + members.reduce((sum, bytes) => sum + bytes, 0) + Math.max(0, members.length - 1);
+function maxBytes(name: keyof typeof FANOUT_WIRE_FORMS): number {
+  return object(
+    (FANOUT_WIRE_FORMS[name] as readonly Field[]).map(({ name, kind }) => {
+      let bytes: number;
+      switch (kind) {
+        case "true":
+          bytes = 4;
+          break;
+        case "uint":
+          bytes = quoted(20);
+          break;
+        case "time":
+          bytes = quoted(19);
+          break;
+        case "stream":
+          bytes = quoted(STREAM_ID_MAX_BYTES);
+          break;
+        case "id":
+        case "prior_id":
+          bytes = quoted(RANDOM_ID_HEX_LENGTH);
+          break;
+        case "message":
+          bytes = quoted(2 * COPY_MESSAGE_ID_MAX_BYTES);
+          break;
+        case "process":
+          bytes = quoted(2 * FANOUT_PROCESS_MAX_BYTES);
+          break;
+        case "list_text":
+          bytes = SESSION_LIST_MAX_BYTES;
+          break;
+        case "behind_reason":
+          bytes = quoted(Math.max(...FANOUT_BEHIND_REASONS.map((reason) => reason.length)));
+          break;
+        case "digest":
+          bytes = quoted(64);
+          break;
+        case "steps":
+          bytes = 2 + FANOUT_STEPS_MAX * quoted(20) + FANOUT_STEPS_MAX - 1;
+          break;
+        default:
+          bytes = maxBytes(kind);
+      }
+      return member(name, bytes);
+    })
+  );
+}
+
+export const FANOUT_ROW_MAX_BYTES = maxBytes("FanoutRow");
+export const FANOUT_PLACE_MAX_BYTES = maxBytes("FanoutPlace");
+export const FANOUT_OWNER_MAX_BYTES = maxBytes("FanoutOwner");
+
+export const FANOUT_BEHIND_MAX_BYTES = maxBytes("FanoutBehind");
+export const FANOUT_SIGN_MAX_BYTES = maxBytes("FanoutSign");
+export const FANOUT_LOSS_MAX_BYTES = maxBytes("FanoutLoss");
+function decode<T>(
+  name: keyof typeof FANOUT_WIRE_FORMS,
+  body: string | Uint8Array,
+  max: number
+): T {
+  return readForm(name, RecordReader.parse(name, body, max)) as T;
+}
+function encode<T>(name: keyof typeof FANOUT_WIRE_FORMS, value: T, max: number): string {
+  const text = JSON.stringify(readForm(name, RecordReader.of(name, value)));
+  decode(name, text, max);
+  return text;
+}
 
 export const decodeFanoutRow = (body: string | Uint8Array): FanoutRow =>
-  decodeForm(FANOUT_WIRE_FORMS, "FanoutRow", body, FANOUT_ROW_MAX_BYTES);
+  decode("FanoutRow", body, FANOUT_ROW_MAX_BYTES);
 export const encodeFanoutRow = (value: FanoutRow): string =>
-  encodeForm(FANOUT_WIRE_FORMS, "FanoutRow", value, FANOUT_ROW_MAX_BYTES);
+  encode("FanoutRow", value, FANOUT_ROW_MAX_BYTES);
 export const decodeFanoutPlace = (body: string | Uint8Array): FanoutPlace =>
-  decodeForm(FANOUT_WIRE_FORMS, "FanoutPlace", body, FANOUT_PLACE_MAX_BYTES);
+  decode("FanoutPlace", body, FANOUT_PLACE_MAX_BYTES);
 export const encodeFanoutPlace = (value: FanoutPlace): string =>
-  encodeForm(FANOUT_WIRE_FORMS, "FanoutPlace", value, FANOUT_PLACE_MAX_BYTES);
+  encode("FanoutPlace", value, FANOUT_PLACE_MAX_BYTES);
 export const decodeFanoutOwner = (body: string | Uint8Array): FanoutOwner =>
-  decodeForm(FANOUT_WIRE_FORMS, "FanoutOwner", body, FANOUT_OWNER_MAX_BYTES);
+  decode("FanoutOwner", body, FANOUT_OWNER_MAX_BYTES);
 export const encodeFanoutOwner = (value: FanoutOwner): string =>
-  encodeForm(FANOUT_WIRE_FORMS, "FanoutOwner", value, FANOUT_OWNER_MAX_BYTES);
-export const decodeFanoutBehind = (body: string | Uint8Array): FanoutBehind =>
-  decodeForm(FANOUT_WIRE_FORMS, "FanoutBehind", body, FANOUT_BEHIND_MAX_BYTES);
-export const encodeFanoutBehind = (value: FanoutBehind): string =>
-  encodeForm(FANOUT_WIRE_FORMS, "FanoutBehind", value, FANOUT_BEHIND_MAX_BYTES);
+  encode("FanoutOwner", value, FANOUT_OWNER_MAX_BYTES);
+export function decodeFanoutBehind(body: string | Uint8Array): FanoutBehind {
+  const sources = new WeakMap<object, NativeJsonSource>();
+  const reader = RecordReader.parse("FanoutBehind", body, FANOUT_BEHIND_MAX_BYTES, sources);
+  reader.keys(["log_id", "log_seq", "list", "change", "reason"]);
+  const list = reader.value("list");
+  const text =
+    typeof list === "object" && list !== null
+      ? (sources.get(list)?.text ?? JSON.stringify(list))
+      : JSON.stringify(list);
+  return readForm(
+    "FanoutBehind",
+    RecordReader.of("FanoutBehind", {
+      log_id: reader.value("log_id"),
+      log_seq: reader.value("log_seq"),
+      list: text,
+      change: reader.value("change"),
+      reason: reader.value("reason"),
+    })
+  ) as unknown as FanoutBehind;
+}
+export function encodeFanoutBehind(value: FanoutBehind): string {
+  readForm("FanoutBehind", RecordReader.of("FanoutBehind", value));
+  const text = `{"log_id":${JSON.stringify(value.log_id)},"log_seq":${JSON.stringify(value.log_seq)},"list":${value.list},"change":${JSON.stringify(value.change)},"reason":${JSON.stringify(value.reason)}}`;
+  decodeFanoutBehind(text);
+  return text;
+}
 export const decodeFanoutSign = (body: string | Uint8Array): FanoutSign =>
-  decodeForm(FANOUT_WIRE_FORMS, "FanoutSign", body, FANOUT_SIGN_MAX_BYTES);
+  decode("FanoutSign", body, FANOUT_SIGN_MAX_BYTES);
 export const encodeFanoutSign = (value: FanoutSign): string =>
-  encodeForm(FANOUT_WIRE_FORMS, "FanoutSign", value, FANOUT_SIGN_MAX_BYTES);
+  encode("FanoutSign", value, FANOUT_SIGN_MAX_BYTES);
 export const decodeFanoutLoss = (body: string | Uint8Array): FanoutLoss =>
-  decodeForm(FANOUT_WIRE_FORMS, "FanoutLoss", body, FANOUT_LOSS_MAX_BYTES);
+  decode("FanoutLoss", body, FANOUT_LOSS_MAX_BYTES);
 export const encodeFanoutLoss = (value: FanoutLoss): string =>
-  encodeForm(FANOUT_WIRE_FORMS, "FanoutLoss", value, FANOUT_LOSS_MAX_BYTES);
+  encode("FanoutLoss", value, FANOUT_LOSS_MAX_BYTES);

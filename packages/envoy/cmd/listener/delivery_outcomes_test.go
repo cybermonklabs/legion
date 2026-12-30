@@ -2802,8 +2802,8 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		case withheldAnotherSessionForm:
 			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
 		case withheldSessionList:
-			subject, header = native.SessionListPrefix+sessionID, natsgo.Header{}
-			addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+			subject, header = bus.ListTopicPrefix+sessionID, natsgo.Header{}
+			addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
 			rig.awaitStarted(t, sessionID)
 			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
 		case bus.LaneRefusedHeaderBlock:

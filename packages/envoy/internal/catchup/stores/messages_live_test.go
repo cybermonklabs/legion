@@ -19,7 +19,7 @@ import (
 )
 
 func logConfig(identity string) nats.StreamConfig {
-	return nats.StreamConfig{Name: bus.Stream, Subjects: []string{native.SessionListPrefix + ">"}, Storage: nats.FileStorage, Replicas: 3, Metadata: map[string]string{bus.StreamIDMetadataKey: identity}}
+	return nats.StreamConfig{Name: bus.Stream, Subjects: []string{bus.ListTopicPrefix + ">"}, Storage: nats.FileStorage, Replicas: 3, Metadata: map[string]string{bus.StreamIDMetadataKey: identity}}
 }
 
 func listValue(t *testing.T, write string, count, before uint64, predecessor string) listentry.Entry {
@@ -33,7 +33,7 @@ func putList(t *testing.T, conn *nats.Conn, entry listentry.Entry) uint64 {
 	t.Helper()
 	header, body, err := listentry.Encode(entry)
 	require.NoError(t, err)
-	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), conn, native.SessionListPrefix+"ses_a", body, header, entry.Before)
+	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), conn, bus.ListTopicPrefix+"ses_a", body, header, entry.Before)
 	require.NoError(t, err)
 	return seq
 }
@@ -64,7 +64,7 @@ func TestAListWriteKeepsThePredecessorThatItsWriterBuiltOn(t *testing.T) {
 	require.Equal(t, uint64(1), putList(t, admin, first))
 	old := listValue(t, "22222222222222222222222222222222", 2, 1, first.Write)
 	newer := listValue(t, "33333333333333333333333333333333", 3, 1, first.Write)
-	relay := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], native.SessionListPrefix+"ses_a")
+	relay := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], bus.ListTopicPrefix+"ses_a")
 	store := connectedStore(t, relay.URL())
 	release := make(chan struct{})
 	relay.HoldNext(release)
@@ -80,7 +80,7 @@ func TestAListWriteKeepsThePredecessorThatItsWriterBuiltOn(t *testing.T) {
 	require.Equal(t, uint64(1), putList(t, admin, first))
 	close(release)
 	testwait.Until(t, "the older held writing to take the lost entry's reused number", func() (string, bool) {
-		message, err := js.GetLastMsg(bus.Stream, native.SessionListPrefix+"ses_a")
+		message, err := js.GetLastMsg(bus.Stream, bus.ListTopicPrefix+"ses_a")
 		if err != nil {
 			return err.Error(), false
 		}
@@ -116,7 +116,7 @@ func TestANewLogIdentityStopsARenewalBeforeAnySending(t *testing.T) {
 	info, err := js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), info.State.LastSeq)
-	last, err := js.GetLastMsg(bus.Stream, native.SessionListPrefix+"ses_a")
+	last, err := js.GetLastMsg(bus.Stream, bus.ListTopicPrefix+"ses_a")
 	require.NoError(t, err)
 	require.Equal(t, first.Write, last.Header.Get(listentry.HeaderWrite))
 }
@@ -125,18 +125,16 @@ func TestAMailboxReadKeepsAMissingNumberUnknown(t *testing.T) {
 	cluster, admin, js := recordsCluster(t)
 	cluster.CreateStream(t, nats.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{"mailbox.>"}, Replicas: 3, Storage: nats.FileStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "mail-a", "envoy_recovery.before": "mail-old", "envoy_recovery.through": "3"}})
 	cluster.CreateStream(t, nats.StreamConfig{Name: "KV_" + native.FanoutBucket, Subjects: []string{"$KV." + native.FanoutBucket + ".>"}, Replicas: 3, Storage: nats.FileStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "fanout-a"}})
-	for _, body := range []string{"one", "two", "three"} {
-		_, err := kvpublish.Put(testnats.Context(t), admin, "mailbox.ses_a", []byte(body))
-		require.NoError(t, err)
-	}
-	through, err := js.GetMsg("ENVOY_MAILBOXES", 3)
-	require.NoError(t, err)
-	loss, err := (native.FanoutLoss{Value: "11111111111111111111111111111111", Before: "22222222222222222222222222222222", Through: through.Sequence, At: uint64(through.Time.UnixMilli()), StreamID: "mail-a"}).Encode()
+	loss, err := (native.FanoutLoss{Value: "11111111111111111111111111111111", Before: "", Through: 3, StreamID: "mail-a"}).Encode()
 	require.NoError(t, err)
 	key, err := native.FanoutLossKey("mailboxes")
 	require.NoError(t, err)
 	_, err = kvpublish.Put(testnats.Context(t), admin, "$KV."+native.FanoutBucket+"."+key, loss)
 	require.NoError(t, err)
+	for _, body := range []string{"one", "two", "three"} {
+		_, err := kvpublish.Put(testnats.Context(t), admin, "mailbox.ses_a", []byte(body))
+		require.NoError(t, err)
+	}
 	require.NoError(t, js.DeleteMsg("ENVOY_MAILBOXES", 2))
 	store := connectedStore(t, cluster.URL())
 	got, err := store.ReadMailbox(testnats.Context(t), 2)

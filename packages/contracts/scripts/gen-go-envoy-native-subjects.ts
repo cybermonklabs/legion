@@ -52,7 +52,6 @@ import {
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_ID_PATTERN,
   ENVOY_SESSION_INBOX_PREFIX,
-  ENVOY_SESSION_LIST_MAX_BYTES,
   ENVOY_SESSION_LIST_PREFIX,
   ENVOY_SESSION_LIVE_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
@@ -149,10 +148,6 @@ const (
 // RoleMaxBytes is the most bytes a role holds: the longest role whose mailbox subject fits
 // SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
 const RoleMaxBytes = ${ENVOY_ROLE_MAX_BYTES}
-
-// SessionListMaxBytes is the most bytes of one stored entry on a session's list subject
-// (SessionListPrefix). Generated from ENVOY_SESSION_LIST_MAX_BYTES.
-const SessionListMaxBytes = ${ENVOY_SESSION_LIST_MAX_BYTES}
 
 // SessionIDShape is the characters of a session id of either path, which a NATS KV key token
 // holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and

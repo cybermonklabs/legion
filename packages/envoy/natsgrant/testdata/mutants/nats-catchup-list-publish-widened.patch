@@ -4,8 +4,8 @@
 # must fail: TestOnlyTheStorageLoginWritesListsAndNeitherBarrier/store
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -29,3 +29,3 @@
+@@ -36,3 +36,3 @@
  		kvSubjects + topology.SessionRecordsBucket + ".>",
--		native.SessionListPrefix + "*",
-+		native.SessionListPrefix + ">",
+-		bus.ListTopicPrefix + "*",
++		bus.ListTopicPrefix + ">",
  		native.DeadLetterPrefix + "*.*",

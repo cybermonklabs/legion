@@ -27,7 +27,7 @@ func CatchupStore() Permissions {
 		kvSubjects + native.PresenceBucket + ".>",
 		jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
 		kvSubjects + topology.SessionRecordsBucket + ".>",
-		native.SessionListPrefix + "*",
+		bus.ListTopicPrefix + "*",
 		native.DeadLetterPrefix + "*.*",
 		"notifications.envoy.notice.>",
 	}

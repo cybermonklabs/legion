@@ -80,10 +80,6 @@ const (
 // SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
 const RoleMaxBytes = 3997
 
-// SessionListMaxBytes is the most bytes of one stored entry on a session's list subject
-// (SessionListPrefix). Generated from ENVOY_SESSION_LIST_MAX_BYTES.
-const SessionListMaxBytes = 81920
-
 // SessionIDShape is the characters of a session id of either path, which a NATS KV key token
 // holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and
 // Postgres's read the shape alike. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives

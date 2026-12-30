@@ -6,83 +6,33 @@ package native
 import (
 	"encoding/json"
 	"fmt"
-	"math"
+	"slices"
 	"strconv"
 )
 
-// The numbers of fan-out's slices and the bounds of its values' parts.
+// The byte bounds of fan-out's keys and stored values.
 const (
-	FanoutSlices          = 8
-	FanoutStepsMax        = 255
-	FanoutProcessMaxBytes = 256
-	FanoutNewSessionNames = 5
-)
-
-// The longest key that fan-out's key functions make, and the longest subject of each of fan-out's
-// keys, its bucket's $KV. prefix included.
-const (
-	FanoutKeyMaxBytes           = 1914
-	FanoutRowSubjectMaxBytes    = 1931
+	FanoutBehindMaxBytes        = 82101
 	FanoutBehindSubjectMaxBytes = 1931
-	FanoutPlaceSubjectMaxBytes  = 24
-	FanoutOwnerSubjectMaxBytes  = 24
-	FanoutSignSubjectMaxBytes   = 23
+	FanoutKeyMaxBytes           = 4015
+	FanoutLossMaxBytes          = 200
 	FanoutLossSubjectMaxBytes   = 31
 	FanoutMailSubjectMaxBytes   = 1992
+	FanoutOwnerMaxBytes         = 526
+	FanoutOwnerSubjectMaxBytes  = 24
+	FanoutPlaceMaxBytes         = 359
+	FanoutPlaceSubjectMaxBytes  = 24
+	FanoutProcessMaxBytes       = 256
+	FanoutRowMaxBytes           = 7091
+	FanoutRowSubjectMaxBytes    = 1931
+	FanoutSignMaxBytes          = 303
+	FanoutSignSubjectMaxBytes   = 23
+	FanoutSlices                = 8
+	FanoutStepsMax              = 255
+	SessionListMaxBytes         = 81920
 )
 
-// The most bytes of an encoding of each of fan-out's stored values.
-const (
-	FanoutRowMaxBytes    = 6407
-	FanoutPlaceMaxBytes  = 595
-	FanoutOwnerMaxBytes  = 526
-	FanoutBehindMaxBytes = 82719
-	FanoutSignMaxBytes   = 365
-	FanoutLossMaxBytes   = 220
-)
-
-// The stores that a loss value names. Generated from FANOUT_LOSS_STORES.
-const (
-	FanoutLossStoreLog       = "log"
-	FanoutLossStoreMailboxes = "mailboxes"
-)
-
-// fanoutLossStores is every store, in FANOUT_LOSS_STORES's order.
-var fanoutLossStores = []string{FanoutLossStoreLog, FanoutLossStoreMailboxes}
-
-// FanoutRowKey names the newest value of a session in a slice in FanoutBucket.
-func FanoutRowKey(slice int, session string) (string, error) {
-	return fanoutSessionKey("newest", slice, session)
-}
-
-// FanoutBehindKey names the behind value of a session in a slice in FanoutBucket.
-func FanoutBehindKey(slice int, session string) (string, error) {
-	return fanoutSessionKey("behind", slice, session)
-}
-
-// FanoutPlaceKey names the place value of a slice in FanoutBucket.
-func FanoutPlaceKey(slice int) (string, error) { return fanoutSliceKey("place", slice) }
-
-// FanoutOwnerKey names the owner value of a slice in FanoutBucket.
-func FanoutOwnerKey(slice int) (string, error) { return fanoutSliceKey("owner", slice) }
-
-// FanoutSignKey names the sign value of a slice in FanoutBucket.
-func FanoutSignKey(slice int) (string, error) { return fanoutSliceKey("sign", slice) }
-
-// FanoutLossKey names the loss value of a store of FanoutLossStores in FanoutBucket.
-func FanoutLossKey(store string) (string, error) { return fanoutStoreKey("loss", store) }
-
-const (
-	FanoutStopSignNote      = "sign_note"
-	FanoutStopLossLook      = "loss_look"
-	FanoutStopHubRefused    = "hub_refused"
-	FanoutStopSettings      = "settings"
-	FanoutStopMailboxesFull = "mailboxes_full"
-)
-
-// fanoutStopWords is every word, in FanoutStop's cause's order.
-var fanoutStopWords = []string{FanoutStopSignNote, FanoutStopLossLook, FanoutStopHubRefused, FanoutStopSettings, FanoutStopMailboxesFull}
-
+// The reasons that a session's copies wait.
 const (
 	FanoutBehindCopiesInLine      = "copies_in_line"
 	FanoutBehindMailboxRefuses    = "mailbox_refuses"
@@ -90,94 +40,125 @@ const (
 	FanoutBehindRightsNotReadable = "rights_not_readable"
 )
 
-// fanoutBehindWords is every word, in FanoutBehind's reason's order.
-var fanoutBehindWords = []string{FanoutBehindCopiesInLine, FanoutBehindMailboxRefuses, FanoutBehindMailWaited, FanoutBehindRightsNotReadable}
+var fanoutBehindReasons = []string{"copies_in_line", "mailbox_refuses", "mail_waited", "rights_not_readable"}
+var fanoutLossStores = []string{"log", "mailboxes"}
 
-// FanoutListEntry names one entry on a session's list subject, as a row keeps it.
+// FanoutLossKey names the loss value of the log or mailbox stream.
+func FanoutLossKey(store string) (string, error) {
+	if !slices.Contains(fanoutLossStores, store) {
+		return "", fmt.Errorf("native: fanout loss store must be log or mailboxes")
+	}
+	return "loss." + store, nil
+}
+
+func fanoutKey(prefix string, slice int, session string) (string, error) {
+	if slice < 0 || slice >= FanoutSlices {
+		return "", fmt.Errorf("native: fanout slice %d is not from 0 to %d", slice, FanoutSlices-1)
+	}
+	if (prefix == "newest" || prefix == "behind") && !ValidNativeSessionID(session) {
+		return "", fmt.Errorf("native: fanout session is not a native session id")
+	}
+	key := prefix + "." + strconv.Itoa(slice)
+	if prefix == "newest" || prefix == "behind" {
+		key += "." + session
+	}
+	if len(key) > FanoutKeyMaxBytes {
+		return "", fmt.Errorf("native: fanout key is too long")
+	}
+	return key, nil
+}
+
+// FanoutRowKey names the row value in FanoutBucket.
+func FanoutRowKey(slice int, session string) (string, error) {
+	return fanoutKey("newest", slice, session)
+}
+
+// FanoutBehindKey names the behind value in FanoutBucket.
+func FanoutBehindKey(slice int, session string) (string, error) {
+	return fanoutKey("behind", slice, session)
+}
+
+// FanoutPlaceKey names the place value in FanoutBucket.
+func FanoutPlaceKey(slice int) (string, error) { return fanoutKey("place", slice, "") }
+
+// FanoutOwnerKey names the owner value in FanoutBucket.
+func FanoutOwnerKey(slice int) (string, error) { return fanoutKey("owner", slice, "") }
+
+// FanoutSignKey names the sign value in FanoutBucket.
+func FanoutSignKey(slice int) (string, error) { return fanoutKey("sign", slice, "") }
+
+func fanoutDecimal(r *recordReader, key string, timestamp bool) uint64 {
+	var text string
+	if !r.decode(key, &text, "canonical decimal text") {
+		return 0
+	}
+	v, ok := ParseSequence(text)
+	if !ok || timestamp && v > 9223372036854775807 {
+		r.fail("%s is not canonical decimal text", key)
+	}
+	return v
+}
+
+func fanoutListText(r *recordReader, key string) json.RawMessage {
+	value := r.fields[key]
+	if !json.Valid(value) {
+		r.fail("list is not valid JSON")
+	}
+	if len(value) > SessionListMaxBytes {
+		r.fail("list exceeds the stored-list byte limit")
+	}
+	return value
+}
+
+func fanoutSteps(r *recordReader, key string) []uint64 {
+	items := r.array(key)
+	if len(items) > FanoutStepsMax {
+		r.fail("steps lists more than %d copies", FanoutStepsMax)
+		return nil
+	}
+	values := make([]uint64, len(items))
+	for i, raw := range items {
+		sub := &recordReader{what: r.what, err: r.err, fields: map[string]json.RawMessage{"step": raw}}
+		values[i] = fanoutDecimal(sub, "step", false)
+	}
+	return values
+}
+
+// FanoutListEntry is a fan-out checkpoint value or one of its named parts.
 type FanoutListEntry struct {
-	// The entry's own number in the log.
-	LogSeq uint64
-	// Its Envoy-List-Write id.
-	WriteID string
-	// The number of its first writing, which a renewal keeps.
-	FirstSeq uint64
-	// The Envoy-List-Write id of the entry it names before it (Envoy-List-Write-Before), absent where
-	// it names none.
-	WriteBefore string
-	// Its server stored time as the slice read it, in nanoseconds since 1970.
-	StoredAt int64
-	// The complete log identity under which the slice accepted it.
-	LogID string
-	// The identity of the session records under which the slice accepted it.
-	RecordsID string
+	LogSeq   uint64 `json:"log_seq"`
+	FirstSeq uint64 `json:"first_seq"`
+	WriteID  string `json:"write_id"`
 }
 
 func readFanoutListEntry(r *recordReader) *FanoutListEntry {
-	r.keys([]string{"log_seq", "write_id", "first_seq", "stored_at", "log_id", "records_id"}, "write_before")
+	r.keys([]string{"log_seq", "first_seq", "write_id"})
 	v := new(FanoutListEntry)
-	v.LogSeq = r.uintText("log_seq", 1, JSONSequenceMax)
+	v.LogSeq = fanoutDecimal(r, "log_seq", false)
+	v.FirstSeq = fanoutDecimal(r, "first_seq", false)
 	v.WriteID = r.matching("write_id", isRandomID, "a random id")
-	v.FirstSeq = r.uintText("first_seq", 1, JSONSequenceMax)
-	if r.has("write_before") {
-		v.WriteBefore = r.matching("write_before", isRandomID, "a random id")
-	}
-	v.StoredAt = r.timeText("stored_at", 1)
-	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
-	v.RecordsID = r.matching("records_id", ValidStoreIdentity, "a store identity")
 	return v
 }
 
 func writeFanoutListEntry(v *FanoutListEntry) []byte {
 	o := newMarkObject()
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
-	o.text("write_id", v.WriteID)
 	o.text("first_seq", strconv.FormatUint(v.FirstSeq, 10))
-	if v.WriteBefore != "" {
-		o.text("write_before", v.WriteBefore)
-	}
-	o.text("stored_at", strconv.FormatInt(v.StoredAt, 10))
-	o.text("log_id", v.LogID)
-	o.text("records_id", v.RecordsID)
-	return o.bytes()
-}
-
-// FanoutListID names a list entry by its identity: its own log number and its Envoy-List-Write id.
-type FanoutListID struct {
-	// The entry's own number in the log.
-	LogSeq uint64
-	// Its Envoy-List-Write id.
-	WriteID string
-}
-
-func readFanoutListID(r *recordReader) *FanoutListID {
-	r.keys([]string{"log_seq", "write_id"})
-	v := new(FanoutListID)
-	v.LogSeq = r.uintText("log_seq", 1, JSONSequenceMax)
-	v.WriteID = r.matching("write_id", isRandomID, "a random id")
-	return v
-}
-
-func writeFanoutListID(v *FanoutListID) []byte {
-	o := newMarkObject()
-	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	o.text("write_id", v.WriteID)
 	return o.bytes()
 }
 
-// FanoutSubagentBeforeList is a row's note of the first subagent message that came before the
-// session had a list or end that counted.
+// FanoutSubagentBeforeList is a fan-out checkpoint value or one of its named parts.
 type FanoutSubagentBeforeList struct {
-	// The log number of the first subagent message while no list or end of the session counted.
-	LogSeq uint64
-	// Its server stored time, in nanoseconds since 1970.
-	StoredAt int64
+	LogSeq   uint64 `json:"log_seq"`
+	StoredAt int64  `json:"stored_at"`
 }
 
 func readFanoutSubagentBeforeList(r *recordReader) *FanoutSubagentBeforeList {
 	r.keys([]string{"log_seq", "stored_at"})
 	v := new(FanoutSubagentBeforeList)
-	v.LogSeq = r.uintText("log_seq", 1, JSONSequenceMax)
-	v.StoredAt = r.timeText("stored_at", 1)
+	v.LogSeq = fanoutDecimal(r, "log_seq", false)
+	v.StoredAt = int64(fanoutDecimal(r, "stored_at", true))
 	return v
 }
 
@@ -188,115 +169,80 @@ func writeFanoutSubagentBeforeList(v *FanoutSubagentBeforeList) []byte {
 	return o.bytes()
 }
 
-// FanoutRow is the value of newest.<slice>.<session>: the session's newest copy or gap entry, the
-// list entries that the slice took, and the notes a takeover needs.
+// FanoutRow is a fan-out checkpoint value or one of its named parts.
 type FanoutRow struct {
-	// The number of the session's newest copy or gap entry in its mailbox, 0 before the first.
-	Copy uint64
-	// True when that newest entry is a gap, which names no source message.
-	Gap bool
-	// Its server stored time in the mailbox, in nanoseconds since 1970.
-	StoredAt int64
-	// The mailbox identity under which copy and steps count.
-	MailboxID string
-	// Its Envoy-Message-Id.
-	MessageID string
-	// The log identity under which every log number of the row counts.
-	LogID string
-	// The log number of the newest copy's message (Envoy-Log-Seq); for a gap, its last_lost_log_seq
-	// where that number is present and applies under log_id, and absent otherwise.
-	LogSeq uint64
-	// When the log stored the newest copy's message, in nanoseconds since 1970 (Envoy-Log-Time); a gap
-	// names no source time.
-	LogTime int64
-	// The change by which the session came to its path, as the newest copy or gap names it
-	// (Envoy-Change).
-	Change uint64
-	// The move-start note: the came_by of the move whose from fan-out took, written before that move's
-	// first copy.
-	FromChange uint64
-	// The newest list entry at or below the slice's place.
-	List *FanoutListEntry
-	// The list entry before it.
-	PreviousList *FanoutListEntry
-	// The own log number of the newest entry whose project_removed word is stored.
-	RemovalSeq uint64
-	// Older copy numbers, newest first, ending with the number that the oldest of them names before
-	// it: a hint.
-	Steps []uint64
-	// The first subagent message that came while no list or end of the session counted; no text.
-	SubagentBeforeList *FanoutSubagentBeforeList
-	// The list entry whose delivery_ready is owed.
-	ReadyOwed *FanoutListID
+	Copy               uint64                    `json:"copy"`
+	StoredAt           int64                     `json:"stored_at"`
+	MailboxID          string                    `json:"mailbox_id"`
+	LogID              string                    `json:"log_id"`
+	LogSeq             uint64                    `json:"log_seq"`
+	MessageID          string                    `json:"message_id"`
+	Change             uint64                    `json:"change"`
+	FromChange         uint64                    `json:"from_change"`
+	List               *FanoutListEntry          `json:"list,omitempty"`
+	PreviousList       *FanoutListEntry          `json:"previous_list,omitempty"`
+	Steps              []uint64                  `json:"steps"`
+	SubagentBeforeList *FanoutSubagentBeforeList `json:"subagent_before_list,omitempty"`
+	ReadyOwed          bool                      `json:"ready_owed,omitempty"`
 }
 
 func readFanoutRow(r *recordReader) *FanoutRow {
-	r.keys([]string{"copy", "log_id"}, "gap", "stored_at", "mailbox_id", "message_id", "log_seq", "log_time", "change", "from_change", "list", "previous_list", "removal_seq", "steps", "subagent_before_list", "ready_owed")
+	r.keys([]string{"copy", "steps"}, "stored_at", "mailbox_id", "log_id", "log_seq", "message_id", "change", "from_change", "list", "previous_list", "subagent_before_list", "ready_owed")
 	v := new(FanoutRow)
-	v.Copy = r.uintText("copy", 0, JSONSequenceMax)
-	if r.has("gap") {
-		if !(v.Copy > 0) {
-			r.fail("%s is not held here", "gap")
+	v.Copy = fanoutDecimal(r, "copy", false)
+	if v.Copy > 0 {
+		r.required("stored_at", "mailbox_id", "log_id", "log_seq", "message_id", "change", "from_change")
+	}
+	if v.Copy > 0 {
+		v.StoredAt = int64(fanoutDecimal(r, "stored_at", true))
+	} else if r.has("stored_at") {
+		var zero string
+		if !r.decode("stored_at", &zero, "zero before the first copy") || zero != "0" {
+			r.fail("%s is set before the first copy", "stored_at")
 		}
-		v.Gap = r.boolean("gap")
-		if !v.Gap {
-			r.fail("%s must be true when present", "gap")
+	}
+	if v.Copy > 0 || r.has("mailbox_id") {
+		v.MailboxID = r.streamIdentity("mailbox_id")
+	}
+	if v.Copy > 0 {
+		v.LogID = r.streamIdentity("log_id")
+	} else if r.has("log_id") {
+		var zero string
+		if !r.decode("log_id", &zero, "zero before the first copy") || zero != "" {
+			r.fail("%s is set before the first copy", "log_id")
 		}
 	}
 	if v.Copy > 0 {
-		r.required("stored_at")
-	}
-	if r.has("stored_at") {
-		if !(v.Copy > 0) {
-			r.fail("%s is not held here", "stored_at")
+		v.LogSeq = fanoutDecimal(r, "log_seq", false)
+	} else if r.has("log_seq") {
+		var zero string
+		if !r.decode("log_seq", &zero, "zero before the first copy") || zero != "0" {
+			r.fail("%s is set before the first copy", "log_seq")
 		}
-		v.StoredAt = r.timeText("stored_at", 1)
 	}
 	if v.Copy > 0 {
-		r.required("mailbox_id")
-	}
-	if r.has("mailbox_id") {
-		v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
+		v.MessageID = r.matching("message_id", ValidCopyMessageID, "a copy message id")
+	} else if r.has("message_id") {
+		var zero string
+		if !r.decode("message_id", &zero, "zero before the first copy") || zero != "" {
+			r.fail("%s is set before the first copy", "message_id")
+		}
 	}
 	if v.Copy > 0 {
-		r.required("message_id")
-	}
-	if r.has("message_id") {
-		if !(v.Copy > 0) {
-			r.fail("%s is not held here", "message_id")
+		v.Change = fanoutDecimal(r, "change", false)
+	} else if r.has("change") {
+		var zero string
+		if !r.decode("change", &zero, "zero before the first copy") || zero != "0" {
+			r.fail("%s is set before the first copy", "change")
 		}
-		v.MessageID = r.digest("message_id")
-	}
-	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
-	if v.Copy > 0 && !v.Gap {
-		r.required("log_seq")
-	}
-	if r.has("log_seq") {
-		if !(v.Copy > 0) {
-			r.fail("%s is not held here", "log_seq")
-		}
-		v.LogSeq = r.uintText("log_seq", 1, JSONSequenceMax)
-	}
-	if v.Copy > 0 && !v.Gap {
-		r.required("log_time")
-	}
-	if r.has("log_time") {
-		if !(v.Copy > 0 && !v.Gap) {
-			r.fail("%s is not held here", "log_time")
-		}
-		v.LogTime = r.timeText("log_time", 1)
 	}
 	if v.Copy > 0 {
-		r.required("change")
-	}
-	if r.has("change") {
-		if !(v.Copy > 0) {
-			r.fail("%s is not held here", "change")
+		v.FromChange = fanoutDecimal(r, "from_change", false)
+	} else if r.has("from_change") {
+		var zero string
+		if !r.decode("from_change", &zero, "zero before the first copy") || zero != "0" {
+			r.fail("%s is set before the first copy", "from_change")
 		}
-		v.Change = r.uintText("change", 0, math.MaxUint64)
-	}
-	if r.has("from_change") {
-		v.FromChange = r.uintText("from_change", 1, JSONSequenceMax)
 	}
 	if r.has("list") {
 		v.List = readFanoutListEntry(r.object("list", r.fields["list"]))
@@ -304,23 +250,18 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 	if r.has("previous_list") {
 		v.PreviousList = readFanoutListEntry(r.object("previous_list", r.fields["previous_list"]))
 	}
-	if r.has("removal_seq") {
-		v.RemovalSeq = r.uintText("removal_seq", 1, JSONSequenceMax)
-	}
-	if v.Copy > 0 {
-		r.required("steps")
-	}
-	if r.has("steps") {
-		if !(v.Copy > 0) {
-			r.fail("%s is not held here", "steps")
-		}
-		v.Steps = r.uintTexts("steps", 255, 0, JSONSequenceMax)
+	v.Steps = fanoutSteps(r, "steps")
+	if v.Copy == 0 && len(v.Steps) != 0 {
+		r.fail("steps are set before the first copy")
 	}
 	if r.has("subagent_before_list") {
 		v.SubagentBeforeList = readFanoutSubagentBeforeList(r.object("subagent_before_list", r.fields["subagent_before_list"]))
 	}
 	if r.has("ready_owed") {
-		v.ReadyOwed = readFanoutListID(r.object("ready_owed", r.fields["ready_owed"]))
+		v.ReadyOwed = r.boolean("ready_owed")
+		if !v.ReadyOwed {
+			r.fail("%s must be true when present", "ready_owed")
+		}
 	}
 	return v
 }
@@ -328,29 +269,25 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 func writeFanoutRow(v *FanoutRow) []byte {
 	o := newMarkObject()
 	o.text("copy", strconv.FormatUint(v.Copy, 10))
-	if v.Gap {
-		o.boolean("gap", true)
-	}
-	if v.Copy > 0 || v.StoredAt != 0 {
+	if v.Copy > 0 {
 		o.text("stored_at", strconv.FormatInt(v.StoredAt, 10))
 	}
 	if v.Copy > 0 || v.MailboxID != "" {
 		o.text("mailbox_id", v.MailboxID)
 	}
-	if v.Copy > 0 || v.MessageID != "" {
-		o.text("message_id", v.MessageID)
+	if v.Copy > 0 {
+		o.text("log_id", v.LogID)
 	}
-	o.text("log_id", v.LogID)
-	if (v.Copy > 0 && !v.Gap) || v.LogSeq != 0 {
+	if v.Copy > 0 {
 		o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	}
-	if (v.Copy > 0 && !v.Gap) || v.LogTime != 0 {
-		o.text("log_time", strconv.FormatInt(v.LogTime, 10))
+	if v.Copy > 0 {
+		o.text("message_id", v.MessageID)
 	}
-	if v.Copy > 0 || v.Change != 0 {
+	if v.Copy > 0 {
 		o.text("change", strconv.FormatUint(v.Change, 10))
 	}
-	if v.FromChange != 0 {
+	if v.Copy > 0 {
 		o.text("from_change", strconv.FormatUint(v.FromChange, 10))
 	}
 	if v.List != nil {
@@ -359,122 +296,56 @@ func writeFanoutRow(v *FanoutRow) []byte {
 	if v.PreviousList != nil {
 		o.raw("previous_list", writeFanoutListEntry(v.PreviousList))
 	}
-	if v.RemovalSeq != 0 {
-		o.text("removal_seq", strconv.FormatUint(v.RemovalSeq, 10))
-	}
-	if v.Copy > 0 || len(v.Steps) != 0 {
-		o.raw("steps", writeUintTexts(v.Steps))
-	}
+	o.raw("steps", markList(v.Steps, func(n uint64) []byte { return appendJSONString(nil, strconv.FormatUint(n, 10)) }))
 	if v.SubagentBeforeList != nil {
 		o.raw("subagent_before_list", writeFanoutSubagentBeforeList(v.SubagentBeforeList))
 	}
-	if v.ReadyOwed != nil {
-		o.raw("ready_owed", writeFanoutListID(v.ReadyOwed))
+	if v.ReadyOwed {
+		o.boolean("ready_owed", v.ReadyOwed)
 	}
 	return o.bytes()
 }
 
-// DecodeFanoutRow reads a stored FanoutRow and refuses what its form does not hold.
+// DecodeFanoutRow reads the stored fan-out value.
 func DecodeFanoutRow(raw []byte) (FanoutRow, error) {
 	r := readRecord("FanoutRow", raw, FanoutRowMaxBytes)
-	r.refuseRepeatedMember(raw)
 	v := readFanoutRow(r)
 	return *v, r.failed()
 }
 
-// Encode writes v in the one text that DecodeFanoutRow reads back to it, and refuses what it refuses.
+// Encode encodes a fan-out value and refuses an invalid field.
 func (v FanoutRow) Encode() ([]byte, error) {
+	if v.Copy == 0 && (v.StoredAt != 0 || v.LogID != "" || v.LogSeq != 0 || v.MessageID != "" || v.Change != 0 || v.FromChange != 0 || len(v.Steps) != 0) {
+		return nil, fmt.Errorf("native: copy fields are set before the first copy")
+	}
 	return checked(writeFanoutRow(&v), DecodeFanoutRow)
 }
 
-// FanoutStop says why and since when a slice stands still.
-type FanoutStop struct {
-	// Why the slice stands still.
-	Cause string
-	// When it first stood still, in nanoseconds since 1970.
-	Since int64
-}
-
-func readFanoutStop(r *recordReader) *FanoutStop {
-	r.keys([]string{"cause", "since"})
-	v := new(FanoutStop)
-	v.Cause = r.word("cause", fanoutStopWords)
-	v.Since = r.timeText("since", 1)
-	return v
-}
-
-func writeFanoutStop(v *FanoutStop) []byte {
-	o := newMarkObject()
-	o.text("cause", v.Cause)
-	o.text("since", strconv.FormatInt(v.Since, 10))
-	return o.bytes()
-}
-
-// FanoutPlace is the value of place.<slice>: the slice's place in the log and in the mailboxes,
-// which one write stores.
+// FanoutPlace is a fan-out checkpoint value or one of its named parts.
 type FanoutPlace struct {
-	// The log identity of log_seq.
-	LogID string
-	// The log number up to which every recipient has its row or behind mark.
-	LogSeq uint64
-	// That message's server stored time, in nanoseconds since 1970.
-	LogAt int64
-	// The mailbox identity of mailbox_seq.
-	MailboxID string
-	// The mailbox number through which the rows' copy numbers are right.
-	MailboxSeq uint64
-	// The highest log number that a copy at or below mailbox_seq names.
-	NamedSeq uint64
-	// The log identity under which named_seq and named_at count.
-	NamedLogID string
-	// That message's server stored time, in nanoseconds since 1970.
-	NamedAt int64
-	// 0 unless this write found nothing left to read; then when it wrote, in nanoseconds since 1970. A
-	// place that moved on after an empty one holds 0.
-	EmptyAt int64
-	// Why the slice stands still, until the next write that moves its place.
-	Stopped *FanoutStop
+	LogID      string `json:"log_id"`
+	LogSeq     uint64 `json:"log_seq"`
+	LogAt      *int64 `json:"log_at,omitempty"`
+	MailboxID  string `json:"mailbox_id"`
+	MailboxSeq uint64 `json:"mailbox_seq"`
+	NamedSeq   uint64 `json:"named_seq"`
+	NamedAt    int64  `json:"named_at"`
+	EmptyAt    int64  `json:"empty_at"`
 }
 
 func readFanoutPlace(r *recordReader) *FanoutPlace {
-	r.keys([]string{"log_id", "log_seq", "mailbox_id", "mailbox_seq", "named_seq", "empty_at"}, "log_at", "named_log_id", "named_at", "stopped")
+	r.keys([]string{"log_id", "log_seq", "mailbox_id", "mailbox_seq", "named_seq", "named_at", "empty_at"}, "log_at")
 	v := new(FanoutPlace)
-	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
-	v.LogSeq = r.uintText("log_seq", 0, JSONSequenceMax)
-	if v.LogSeq > 0 {
-		r.required("log_at")
-	}
+	v.LogID = r.streamIdentity("log_id")
+	v.LogSeq = fanoutDecimal(r, "log_seq", false)
 	if r.has("log_at") {
-		if !(v.LogSeq > 0) {
-			r.fail("%s is not held here", "log_at")
-		}
-		v.LogAt = r.timeText("log_at", 1)
+		v.LogAt = new(int64(fanoutDecimal(r, "log_at", true)))
 	}
-	v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
-	v.MailboxSeq = r.uintText("mailbox_seq", 0, JSONSequenceMax)
-	v.NamedSeq = r.uintText("named_seq", 0, JSONSequenceMax)
-	if v.NamedSeq > 0 {
-		r.required("named_log_id")
-	}
-	if r.has("named_log_id") {
-		if !(v.NamedSeq > 0) {
-			r.fail("%s is not held here", "named_log_id")
-		}
-		v.NamedLogID = r.matching("named_log_id", ValidStoreIdentity, "a store identity")
-	}
-	if v.NamedSeq > 0 {
-		r.required("named_at")
-	}
-	if r.has("named_at") {
-		if !(v.NamedSeq > 0) {
-			r.fail("%s is not held here", "named_at")
-		}
-		v.NamedAt = r.timeText("named_at", 1)
-	}
-	v.EmptyAt = r.timeText("empty_at", 0)
-	if r.has("stopped") {
-		v.Stopped = readFanoutStop(r.object("stopped", r.fields["stopped"]))
-	}
+	v.MailboxID = r.streamIdentity("mailbox_id")
+	v.MailboxSeq = fanoutDecimal(r, "mailbox_seq", false)
+	v.NamedSeq = fanoutDecimal(r, "named_seq", false)
+	v.NamedAt = int64(fanoutDecimal(r, "named_at", true))
+	v.EmptyAt = int64(fanoutDecimal(r, "empty_at", true))
 	return v
 }
 
@@ -482,48 +353,39 @@ func writeFanoutPlace(v *FanoutPlace) []byte {
 	o := newMarkObject()
 	o.text("log_id", v.LogID)
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
-	if v.LogSeq > 0 || v.LogAt != 0 {
-		o.text("log_at", strconv.FormatInt(v.LogAt, 10))
+	if v.LogAt != nil {
+		o.text("log_at", strconv.FormatInt(*v.LogAt, 10))
 	}
 	o.text("mailbox_id", v.MailboxID)
 	o.text("mailbox_seq", strconv.FormatUint(v.MailboxSeq, 10))
 	o.text("named_seq", strconv.FormatUint(v.NamedSeq, 10))
-	if v.NamedSeq > 0 || v.NamedLogID != "" {
-		o.text("named_log_id", v.NamedLogID)
-	}
-	if v.NamedSeq > 0 || v.NamedAt != 0 {
-		o.text("named_at", strconv.FormatInt(v.NamedAt, 10))
-	}
+	o.text("named_at", strconv.FormatInt(v.NamedAt, 10))
 	o.text("empty_at", strconv.FormatInt(v.EmptyAt, 10))
-	if v.Stopped != nil {
-		o.raw("stopped", writeFanoutStop(v.Stopped))
-	}
 	return o.bytes()
 }
 
-// DecodeFanoutPlace reads a stored FanoutPlace and refuses what its form does not hold.
+// DecodeFanoutPlace reads the stored fan-out value.
 func DecodeFanoutPlace(raw []byte) (FanoutPlace, error) {
 	r := readRecord("FanoutPlace", raw, FanoutPlaceMaxBytes)
-	r.refuseRepeatedMember(raw)
 	v := readFanoutPlace(r)
 	return *v, r.failed()
 }
 
-// Encode writes v in the one text that DecodeFanoutPlace reads back to it, and refuses what it refuses.
+// Encode encodes a fan-out value and refuses an invalid field.
 func (v FanoutPlace) Encode() ([]byte, error) {
+
 	return checked(writeFanoutPlace(&v), DecodeFanoutPlace)
 }
 
-// FanoutOwner is the value of owner.<slice>: the process that owns the slice.
+// FanoutOwner is a fan-out checkpoint value or one of its named parts.
 type FanoutOwner struct {
-	// The owning process's id, fresh at each start.
-	Process string
+	Process string `json:"process"`
 }
 
 func readFanoutOwner(r *recordReader) *FanoutOwner {
 	r.keys([]string{"process"})
 	v := new(FanoutOwner)
-	v.Process = r.text("process", 256, true)
+	v.Process = r.text("process", FanoutProcessMaxBytes, true)
 	return v
 }
 
@@ -533,113 +395,36 @@ func writeFanoutOwner(v *FanoutOwner) []byte {
 	return o.bytes()
 }
 
-// DecodeFanoutOwner reads a stored FanoutOwner and refuses what its form does not hold.
+// DecodeFanoutOwner reads the stored fan-out value.
 func DecodeFanoutOwner(raw []byte) (FanoutOwner, error) {
 	r := readRecord("FanoutOwner", raw, FanoutOwnerMaxBytes)
-	r.refuseRepeatedMember(raw)
 	v := readFanoutOwner(r)
 	return *v, r.failed()
 }
 
-// Encode writes v in the one text that DecodeFanoutOwner reads back to it, and refuses what it refuses.
+// Encode encodes a fan-out value and refuses an invalid field.
 func (v FanoutOwner) Encode() ([]byte, error) {
+
 	return checked(writeFanoutOwner(&v), DecodeFanoutOwner)
 }
 
-// FanoutNameCount is the mail that waited for one of a new session's direct names at its first
-// list.
-type FanoutNameCount struct {
-	// How many messages to the name waited at the session's first list.
-	Count uint64
-	// The name's last log number then.
-	LastSeq uint64
-}
-
-func readFanoutNameCount(r *recordReader) *FanoutNameCount {
-	r.keys([]string{"count", "last_seq"})
-	v := new(FanoutNameCount)
-	v.Count = r.uintText("count", 0, JSONSequenceMax)
-	v.LastSeq = r.uintText("last_seq", 0, JSONSequenceMax)
-	return v
-}
-
-func writeFanoutNameCount(v *FanoutNameCount) []byte {
-	o := newMarkObject()
-	o.text("count", strconv.FormatUint(v.Count, 10))
-	o.text("last_seq", strconv.FormatUint(v.LastSeq, 10))
-	return o.bytes()
-}
-
-// FanoutNewSession is the mail that waited for a new session at its first list, which a takeover
-// counts by again.
-type FanoutNewSession struct {
-	// One count for each of the session's ordinary direct names.
-	Counts [5]FanoutNameCount
-	// The log's first number at the count.
-	LogFirst uint64
-}
-
-func readFanoutNewSession(r *recordReader) *FanoutNewSession {
-	r.keys([]string{"counts", "log_first"})
-	v := new(FanoutNewSession)
-	if items := r.array("counts"); len(items) != 5 {
-		r.fail("%s is not %d values", "counts", 5)
-	} else {
-		for i := range v.Counts {
-			v.Counts[i] = *readFanoutNameCount(r.object("counts", items[i]))
-		}
-	}
-	v.LogFirst = r.uintText("log_first", 1, JSONSequenceMax)
-	return v
-}
-
-func writeFanoutNewSession(v *FanoutNewSession) []byte {
-	o := newMarkObject()
-	o.raw("counts", markList(v.Counts[:], func(item FanoutNameCount) []byte { return writeFanoutNameCount(&item) }))
-	o.text("log_first", strconv.FormatUint(v.LogFirst, 10))
-	return o.bytes()
-}
-
-// FanoutBehind is the value of behind.<slice>.<session>: a session whose copies wait, with its own
-// place and the list in force there.
+// FanoutBehind is a fan-out checkpoint value or one of its named parts.
 type FanoutBehind struct {
-	// The log identity of log_seq.
-	LogID string
-	// The session's own place in the log.
-	LogSeq uint64
-	// The list entry in force at that place: one JSON object.
-	List json.RawMessage
-	// That list entry's own number in the log.
-	ListLogSeq uint64
-	// The log identity under which list_log_seq counts.
-	ListLogID string
-	// That list entry's Envoy-List-Write id.
-	ListWriteID string
-	// The position in the log from which that list entry counts.
-	ListCountFrom uint64
-	// The change by which the session came to its path.
-	Change uint64
-	// Why the session's copies wait.
-	Reason string
-	// For a new session: the mail that waited for it at its first list.
-	NewSession *FanoutNewSession
+	LogID  string          `json:"log_id"`
+	LogSeq uint64          `json:"log_seq"`
+	List   json.RawMessage `json:"list"`
+	Change uint64          `json:"change"`
+	Reason string          `json:"reason"`
 }
 
 func readFanoutBehind(r *recordReader) *FanoutBehind {
-	r.keys([]string{"log_id", "log_seq", "list", "list_log_seq", "list_log_id", "list_write_id", "list_count_from", "change", "reason"}, "new_session")
+	r.keys([]string{"log_id", "log_seq", "list", "change", "reason"})
 	v := new(FanoutBehind)
-	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
-	v.LogSeq = r.uintText("log_seq", 0, JSONSequenceMax)
-	v.List = r.listObject("list", 81920)
-	v.ListLogSeq = r.uintText("list_log_seq", 1, JSONSequenceMax)
-	v.ListLogID = r.matching("list_log_id", ValidStoreIdentity, "a store identity")
-	v.ListWriteID = r.matching("list_write_id", isRandomID, "a random id")
-	v.ListCountFrom = r.uintText("list_count_from", 1, JSONSequenceMax)
-	v.Change = r.uintText("change", 0, math.MaxUint64)
-	v.Reason = r.word("reason", fanoutBehindWords)
-	if r.has("new_session") {
-		v.NewSession = readFanoutNewSession(r.object("new_session", r.fields["new_session"]))
-	}
+	v.LogID = r.streamIdentity("log_id")
+	v.LogSeq = fanoutDecimal(r, "log_seq", false)
+	v.List = fanoutListText(r, "list")
+	v.Change = fanoutDecimal(r, "change", false)
+	v.Reason = r.matching("reason", func(s string) bool { return slices.Contains(fanoutBehindReasons, s) }, "a behind reason")
 	return v
 }
 
@@ -648,71 +433,41 @@ func writeFanoutBehind(v *FanoutBehind) []byte {
 	o.text("log_id", v.LogID)
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	o.raw("list", v.List)
-	o.text("list_log_seq", strconv.FormatUint(v.ListLogSeq, 10))
-	o.text("list_log_id", v.ListLogID)
-	o.text("list_write_id", v.ListWriteID)
-	o.text("list_count_from", strconv.FormatUint(v.ListCountFrom, 10))
 	o.text("change", strconv.FormatUint(v.Change, 10))
 	o.text("reason", v.Reason)
-	if v.NewSession != nil {
-		o.raw("new_session", writeFanoutNewSession(v.NewSession))
-	}
 	return o.bytes()
 }
 
-// DecodeFanoutBehind reads a stored FanoutBehind and refuses what its form does not hold.
+// DecodeFanoutBehind reads the stored fan-out value.
 func DecodeFanoutBehind(raw []byte) (FanoutBehind, error) {
 	r := readRecord("FanoutBehind", raw, FanoutBehindMaxBytes)
-	r.refuseRepeatedMember(raw)
 	v := readFanoutBehind(r)
 	return *v, r.failed()
 }
 
-// Encode writes v in the one text that DecodeFanoutBehind reads back to it, and refuses what it refuses.
+// Encode encodes a fan-out value and refuses an invalid field.
 func (v FanoutBehind) Encode() ([]byte, error) {
-	if err := checkListObject(v.List, 81920); err != nil {
-		return nil, fmt.Errorf("native: FanoutBehind: %s: %w", "list", err)
-	}
+
 	return checked(writeFanoutBehind(&v), DecodeFanoutBehind)
 }
 
-// FanoutSign is the value of sign.<slice>: a loss sign that the slice noted.
+// FanoutSign is a fan-out checkpoint value or one of its named parts.
 type FanoutSign struct {
-	// The identity of the store that shows the sign.
-	Store string
-	// The identity of FanoutBucket.
-	Bucket string
-	// The number that the sign names: a copy's or log message's number, or a list entry's own number
-	// in the log.
-	Seq uint64
-	// For a copy or log sign: the digest of the message noted at that number.
-	PublicationDigest string
-	// For a row-entry sign, which names no digest: the entry's Envoy-List-Write id.
-	WriteID string
-	// The server stored time of the noted message, or of the list entry as its row keeps it, in
-	// nanoseconds since 1970.
-	StoredAt int64
+	Store             string `json:"store"`
+	Bucket            string `json:"bucket"`
+	Seq               uint64 `json:"seq"`
+	PublicationDigest string `json:"publication_digest"`
+	StoredAt          int64  `json:"stored_at"`
 }
 
 func readFanoutSign(r *recordReader) *FanoutSign {
-	r.keys([]string{"store", "bucket", "seq", "stored_at"}, "publication_digest", "write_id")
+	r.keys([]string{"store", "bucket", "seq", "publication_digest", "stored_at"})
 	v := new(FanoutSign)
-	v.Store = r.matching("store", ValidStoreIdentity, "a store identity")
-	v.Bucket = r.matching("bucket", ValidStoreIdentity, "a store identity")
-	v.Seq = r.uintText("seq", 1, JSONSequenceMax)
-	if r.has("publication_digest") {
-		v.PublicationDigest = r.digest("publication_digest")
-	}
-	if v.PublicationDigest == "" {
-		r.required("write_id")
-	}
-	if r.has("write_id") {
-		if !(v.PublicationDigest == "") {
-			r.fail("%s is not held here", "write_id")
-		}
-		v.WriteID = r.matching("write_id", isRandomID, "a random id")
-	}
-	v.StoredAt = r.timeText("stored_at", 1)
+	v.Store = r.streamIdentity("store")
+	v.Bucket = r.streamIdentity("bucket")
+	v.Seq = fanoutDecimal(r, "seq", false)
+	v.PublicationDigest = r.matching("publication_digest", isDigestHex, "a digest")
+	v.StoredAt = int64(fanoutDecimal(r, "stored_at", true))
 	return v
 }
 
@@ -721,57 +476,38 @@ func writeFanoutSign(v *FanoutSign) []byte {
 	o.text("store", v.Store)
 	o.text("bucket", v.Bucket)
 	o.text("seq", strconv.FormatUint(v.Seq, 10))
-	if v.PublicationDigest != "" {
-		o.text("publication_digest", v.PublicationDigest)
-	}
-	if v.PublicationDigest == "" || v.WriteID != "" {
-		o.text("write_id", v.WriteID)
-	}
+	o.text("publication_digest", v.PublicationDigest)
 	o.text("stored_at", strconv.FormatInt(v.StoredAt, 10))
 	return o.bytes()
 }
 
-// DecodeFanoutSign reads a stored FanoutSign and refuses what its form does not hold.
+// DecodeFanoutSign reads the stored fan-out value.
 func DecodeFanoutSign(raw []byte) (FanoutSign, error) {
 	r := readRecord("FanoutSign", raw, FanoutSignMaxBytes)
-	r.refuseRepeatedMember(raw)
 	v := readFanoutSign(r)
 	return *v, r.failed()
 }
 
-// Encode writes v in the one text that DecodeFanoutSign reads back to it, and refuses what it refuses.
+// Encode encodes a fan-out value and refuses an invalid field.
 func (v FanoutSign) Encode() ([]byte, error) {
+
 	return checked(writeFanoutSign(&v), DecodeFanoutSign)
 }
 
-// FanoutLoss is the value of loss.<store>: the loss value of the log or of the mailboxes.
+// FanoutLoss is a fan-out checkpoint value or one of its named parts.
 type FanoutLoss struct {
-	// The store's loss value now.
-	Value string
-	// The loss value before it, empty at the first draw.
-	Before string
-	// The store's last number up to which nothing was lost under before, 0 at the first draw.
-	Through uint64
-	// The server stored time of the store's entry at through, or, where that entry no longer stands,
-	// of the nearest lower entry that does, in milliseconds since 1970. Where no entry stands at or
-	// below through, or through is 0, the earlier of 144 hours before the value is drawn and 72 hours
-	// before the oldest writing among fan-out's places, the server's time of each place's key; after a
-	// bucket rebuild no place stands, so the first time alone counts.
-	At uint64
-	// The store's envoy_stream_id.
-	StreamID string
+	Value    string `json:"value"`
+	Before   string `json:"before"`
+	Through  uint64 `json:"through"`
+	StreamID string `json:"stream_id"`
 }
 
 func readFanoutLoss(r *recordReader) *FanoutLoss {
-	r.keys([]string{"value", "before", "through", "at", "stream_id"})
+	r.keys([]string{"value", "before", "through", "stream_id"})
 	v := new(FanoutLoss)
 	v.Value = r.matching("value", isRandomID, "a random id")
-	v.Before = r.matching("before", isPriorID, "a random id or empty")
-	v.Through = r.uintText("through", 0, JSONSequenceMax)
-	if v.Before == "" && v.Through != 0 {
-		r.fail("%s is not 0 while %s is empty", "through", "before")
-	}
-	v.At = r.uintText("at", 1, JSONSequenceMax)
+	v.Before = r.matching("before", func(s string) bool { return s == "" || isRandomID(s) }, "a random id or empty")
+	v.Through = fanoutDecimal(r, "through", false)
 	v.StreamID = r.streamIdentity("stream_id")
 	return v
 }
@@ -781,20 +517,19 @@ func writeFanoutLoss(v *FanoutLoss) []byte {
 	o.text("value", v.Value)
 	o.text("before", v.Before)
 	o.text("through", strconv.FormatUint(v.Through, 10))
-	o.text("at", strconv.FormatUint(v.At, 10))
 	o.text("stream_id", v.StreamID)
 	return o.bytes()
 }
 
-// DecodeFanoutLoss reads a stored FanoutLoss and refuses what its form does not hold.
+// DecodeFanoutLoss reads the stored fan-out value.
 func DecodeFanoutLoss(raw []byte) (FanoutLoss, error) {
 	r := readRecord("FanoutLoss", raw, FanoutLossMaxBytes)
-	r.refuseRepeatedMember(raw)
 	v := readFanoutLoss(r)
 	return *v, r.failed()
 }
 
-// Encode writes v in the one text that DecodeFanoutLoss reads back to it, and refuses what it refuses.
+// Encode encodes a fan-out value and refuses an invalid field.
 func (v FanoutLoss) Encode() ([]byte, error) {
+
 	return checked(writeFanoutLoss(&v), DecodeFanoutLoss)
 }

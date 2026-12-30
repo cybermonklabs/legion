@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
@@ -65,8 +64,8 @@ func TestTokensOverlapAnswersAsSubjectsOverlap(t *testing.T) {
 func TestNoSubjectOfTheListenersDurableOrStreamReachesAList(t *testing.T) {
 	t.Parallel()
 	for _, subject := range slices.Concat(StreamSubjects(), StreamCarriedSubjects()) {
-		if subjectsOverlap(subject, native.SessionListPrefix+">") {
-			t.Errorf("%s reaches the lists under %s, which only the read service and fan-out read", subject, native.SessionListPrefix)
+		if subjectsOverlap(subject, ListTopicPrefix+">") {
+			t.Errorf("%s reaches the lists under %s, which only the read service and fan-out read", subject, ListTopicPrefix)
 		}
 	}
 }

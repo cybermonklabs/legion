@@ -16,7 +16,6 @@ go_library(
         "doc.go",
         "envelope_generated.go",
         "fanout_generated.go",
-        "forms.go",
         "frame.go",
         "frames_generated.go",
         "gap.go",
@@ -97,7 +96,6 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/digest.json",  # keep
         "//packages/contracts:fixtures/envoy-native/envelope.json",  # keep
         "//packages/contracts:fixtures/envoy-native/fanout.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/fanout-numbers.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/heartbeat.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep

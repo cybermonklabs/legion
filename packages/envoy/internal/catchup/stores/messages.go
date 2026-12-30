@@ -70,7 +70,7 @@ func (s *Store) ReadList(ctx context.Context, session string) (MessageReading, e
 	if !validSession(session) {
 		return MessageReading{}, fmt.Errorf("stores: %q is not a native session id", session)
 	}
-	return s.readNewest(ctx, bus.Stream, native.SessionListPrefix+session)
+	return s.readNewest(ctx, bus.Stream, bus.ListTopicPrefix+session)
 }
 
 func (s *Store) readNewest(ctx context.Context, stream, subject string) (MessageReading, error) {
@@ -122,7 +122,7 @@ func (s *Store) WriteList(ctx context.Context, publishTimeout time.Duration, ses
 	if after > info.State.LastSeq {
 		return ListWrite{}, bus.ErrStreamWentBack
 	}
-	subject := native.SessionListPrefix + session
+	subject := bus.ListTopicPrefix + session
 	if after == 0 {
 		found, err := bus.ReadSubject(ctx, s.api, bus.Stream, subject, "catchup")
 		if err != nil {

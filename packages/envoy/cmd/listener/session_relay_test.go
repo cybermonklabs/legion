@@ -773,9 +773,9 @@ func filterOnLists(t *testing.T, rig *sessionConsumerRig, sessionID string, list
 func TestARelayWithholdsAListThatWaitsForItsConfirmation(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+	addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
 	const sessionID = "ses_list_unconfirmed"
-	lists := []string{native.SessionListPrefix + sessionID, native.SessionListPrefix + "ses_list_unconfirmed_other"}
+	lists := []string{bus.ListTopicPrefix + sessionID, bus.ListTopicPrefix + "ses_list_unconfirmed_other"}
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	filterOnLists(t, rig.sessionConsumerRig, sessionID, lists...)
 	ctx := testwait.Context(t)
@@ -805,10 +805,10 @@ func TestARelayWithholdsAListThatWaitsForItsConfirmation(t *testing.T) {
 func TestARelayRestartLeavesOutAFollowOfAListThatAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigPatient(t)
-	addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+	addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
 	const sessionID = "ses_restart_list"
 	const followed = "notifications.dispatch.issue.RESTARTLIST.>"
-	lists := []string{native.SessionListPrefix + sessionID, native.SessionListPrefix + "ses_restart_list_other"}
+	lists := []string{bus.ListTopicPrefix + sessionID, bus.ListTopicPrefix + "ses_restart_list_other"}
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	before, beforeSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))

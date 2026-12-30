@@ -101,20 +101,18 @@ export const FRAME_REFUSAL_REASONS = [
 export type FrameRefusalReason = (typeof FRAME_REFUSAL_REASONS)[number];
 
 export const STREAM_ID_MAX_BYTES = 64;
-export const STORE_IDENTITY_MAX_BYTES = 97;
 export const PROJECT_KEY_MAX_BYTES = 10;
 export const JETSTREAM_HEADER_MAX_BYTES = 65535;
 export const JSON_SEQUENCE_MAX = 2 ** 53 - 1;
 
 export const STREAM_ID_PATTERN = new RegExp(`^[A-Za-z0-9._-]{1,${STREAM_ID_MAX_BYTES}}$`);
-export const STORE_IDENTITY_PATTERN = new RegExp(`^[A-Za-z0-9._-]{1,${STORE_IDENTITY_MAX_BYTES}}$`);
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
 const HEADER_NAME = /^[!-9;-~]+$/;
 const CANONICAL_TIME =
   /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{0,8}[1-9]))?Z$/;
 const DIGITS_U64 = SEQUENCE_MAX.toString().length;
 const NS_PER_SECOND = 1_000_000_000n;
-export const INT64_MAX = 2n ** 63n - 1n;
+const INT64_MAX = 2n ** 63n - 1n;
 
 export type NativeHeaders = readonly (readonly [name: string, value: string])[];
 
@@ -129,10 +127,6 @@ export type FrameResult<T> =
 
 export function isStreamId(value: string): boolean {
   return STREAM_ID_PATTERN.test(value);
-}
-
-export function isStoreIdentity(value: string): boolean {
-  return STORE_IDENTITY_PATTERN.test(value);
 }
 
 export function isGapContextHeader(value: string): boolean {
