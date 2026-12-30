@@ -1720,6 +1720,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
+	besideCtx, err := poolguard.ForConcurrentRead(ctx)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
 	bound, keywordBound := s.SearchBounds(ctx)
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
@@ -1756,13 +1760,26 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	parameters.noteShape(ctx, shape)
 	var words json.RawMessage
+	var beside *nearestBeside
+	var page *plannedRead
+	var wordsEnded, pagePlanned, pageStarted time.Duration
+	pagePlannedBy := "the first"
 	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
+		if beside, err = s.readNearestBeside(ctx, besideCtx, tx, parameters, embedding, identity, deadline); err != nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+		}
+		defer beside.end(ctx)
 		step := SearchTraceOf(ctx).startRead(searchStepWordsRead)
 		words, err = s.rankWordsAtACut(ctx, tx, parameters)
 		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), "")
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
+		wordsEnded = time.Since(beside.started)
+		if page, err = beside.planPage(ctx, tx, parameters, identity); err != nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+		}
+		pagePlanned = time.Since(beside.started)
 	}
 	if parameters.Versions == nil {
 		step := SearchTraceOf(ctx).startRead(searchStepBM25Read)
@@ -1790,9 +1807,6 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	} else {
 		SearchTraceOf(ctx).noteVectorSet(identity)
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
-		if words != nil {
-			arguments = append(arguments, words)
-		}
 	}
 	if parameters.Versions == nil {
 		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
@@ -1802,7 +1816,25 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		left = s.MeaningStatementBound
 	}
 	var rows pgx.Rows
-	if parameters.Versions != nil {
+	if meaning && beside != nil {
+		read := beside.take()
+		if read.err != nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(read.err, bound)
+		}
+		if page == nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			tx, page = read.tx, read.page
+			pagePlanned, pagePlannedBy = read.at.pagePlanned, "the second"
+		}
+		pageStarted = time.Since(beside.started)
+		defer func() {
+			slog.InfoContext(ctx, "dispatch search: two connections at a past time", "text", parameters.Text, "words_ended", wordsEnded.String(),
+				"documents_ended", read.at.documents.String(), "nearest_planned", read.at.planned.String(), "embedding_ended", read.at.embedding.String(),
+				"nearest_ended", read.at.nearest.String(), "page_planned", pagePlanned.String(), "page_planned_by", pagePlannedBy,
+				"page_started", pageStarted.String(), "page_ended", time.Since(beside.started).String())
+		}()
+		rows, err = page.runWithin(ctx, left, words, read.held)
+	} else if parameters.Versions != nil {
 		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
 	} else {
 		if waited || meaning && s.MeaningStatementBound > 0 {
@@ -1850,12 +1882,17 @@ func (s *Server) sendInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch)
 // parameters first would have PostgreSQL parse it twice.
 func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, statement string, arguments []any) (pgx.Rows, error) {
 	batch := &pgx.Batch{}
-	batch.Queue(store.StatementTimeoutSetting(bound))
+	settings := []string{store.StatementTimeoutSetting(bound), searchCustomPlans}
+	for _, setting := range settings {
+		batch.Queue(setting)
+	}
 	batch.Queue(statement, arguments...)
 	results := s.sendInOneTrip(ctx, tx, batch)
-	if _, err := results.Exec(); err != nil {
-		_ = results.Close()
-		return nil, err
+	for range settings {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return nil, err
+		}
 	}
 	rows, err := results.Query()
 	if err != nil {
