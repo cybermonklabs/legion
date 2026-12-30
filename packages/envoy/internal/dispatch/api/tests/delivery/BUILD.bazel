@@ -40,7 +40,6 @@ go_test(
         "delivery_live_issue_facts_test.go",
         "delivery_live_measures_test.go",
         "delivery_live_outbox_test.go",
-        "delivery_live_projection_test.go",
         "delivery_live_restricted_member_test.go",
         "delivery_measures_test.go",
         "delivery_narrow_test.go",

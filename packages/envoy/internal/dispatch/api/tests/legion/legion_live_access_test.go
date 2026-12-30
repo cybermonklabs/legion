@@ -170,7 +170,9 @@ func TestAnOpenLegionViewLosesAProjectWhenItsReaderDoes(t *testing.T) {
 						world.notices.Run(t)
 					}
 					view := openLegionViews(world)[what]
-					page, stays := world.open(t, accessTurning, view), world.open(t, "alice", view)
+					page := world.open(t, accessTurning, view)
+					world.settleOpened(t)
+					stays := world.open(t, "alice", view)
 					world.settleOpened(t)
 					page.drain(t)
 					stays.drain(t)

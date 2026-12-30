@@ -187,8 +187,6 @@ type deliveryPopulation struct {
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
-	readFor       model.Viewer
-	inputs        deliveryInputs
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -213,17 +211,7 @@ type deliveryWaitingRow struct {
 }
 
 func (s *Server) ReadDeliveryPopulation(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
-	ctx, tx, viewer, err := s.BeginItemRead(ctx)
-	if err != nil {
-		return deliveryPopulation{}, err
-	}
-	defer tx.Rollback(ctx)
-	pop, err := s.readDeliveryRows(ctx, tx, viewer, settings, from, to, query, withWaiting, true)
-	if err != nil {
-		return deliveryPopulation{}, err
-	}
-	err = pop.keepInputs(ctx, tx, viewer, deliveryInputNames{from: &from, to: &to, waitingIn: &settings.DeployRepo, runsIn: &settings.DeployRepo})
-	return pop, err
+	return s.readDeliveryRows(ctx, settings, from, to, query, withWaiting, true)
 }
 
 func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
