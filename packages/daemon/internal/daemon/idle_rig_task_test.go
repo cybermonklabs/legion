@@ -557,6 +557,7 @@ func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue stri
 	held.listedSeq = board.lastSeq(issue) + 1
 	revision := held.listedSeq
 	board.issues[issue] = held
+	board.unloggedLocked(issue, revision, "the idle rig's renewal")
 	board.mu.Unlock()
 	task, attempt := string(role), uuid.NewString()
 	take, err := st.ReserveTaskTake(ctx, issue, task, revision)
