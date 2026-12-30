@@ -195,12 +195,20 @@ function listAnswered(
     follows,
     saving: follows.news.some(({ id }) => id === saving?.id) ? saving : undefined,
   });
-  if (isLost) update(turn, { mailbox: outdateReads(turn.state.mailbox) });
+  if (isLost) owesRead(turn);
   fit(turn, "list");
   if (result.status === "stored" && attempt.list.signIn && !turn.state.ready) {
     update(turn, { ready: true });
     turn.acts.push({ kind: "ready" });
   }
+}
+
+/** A recovery begins: its read goes as soon as its sign-in is stored, and pauses begin anew after that. */
+function owesRead(turn: Turn): void {
+  update(turn, { mailbox: outdateReads(turn.state.mailbox) });
+  const { attempts, lanes } = turn.state;
+  if (!attempts.some(({ kind }) => kind === "mail") && !isClosed(lanes.mail, turn.now))
+    lane(turn, "mail", {});
 }
 
 function pageAnswered(
