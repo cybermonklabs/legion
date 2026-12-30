@@ -23,11 +23,11 @@ import (
 // fails this test rather than moves it along.
 const migrationNamesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
 
-// The read of a page of the notification stream's consumer names is in Listener's and Dispatch's
-// grants, and so in ListenerHost and WebhookListener, which are built on Listener, and in no other
+// The read of a page of the notification stream's consumer names is in Listener's, Dispatch's and
+// DispatchListener's grants, and so in ListenerHost and WebhookListener, which are built on Listener, and in no other
 // set: not Host, a session's set or Edge. On one server that holds each user to its grant as
 // natsgrant builds it, deny lists included (testnats.StartGranted), a user holding Listener,
-// ListenerHost, WebhookListener or Dispatch reads a page of the stream's names, which names the
+// ListenerHost, WebhookListener, Dispatch or DispatchListener reads a page of the stream's names, which names the
 // stream's consumer, with no permissions violation, and is refused the names of another stream, so
 // its read is the one stream's; a user holding Host, a session's set or Edge is refused the read of
 // the stream's names.
@@ -46,6 +46,7 @@ func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 		{name: "ListenerHost", grant: natsgrant.ListenerHost("example-host-b")},
 		{name: "WebhookListener", grant: natsgrant.WebhookListener("example-host-c")},
 		{name: "Dispatch", grant: natsgrant.Dispatch("example-dispatch")},
+		{name: "DispatchListener", grant: natsgrant.DispatchListener("example-dispatch-listener")},
 	}
 	refused := []user{
 		{name: "Host", grant: natsgrant.Host("example-host-d")},

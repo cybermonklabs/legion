@@ -460,7 +460,14 @@ func (p *privateProjects) holdOf(r *http.Request) *privateHold {
 	if !ok {
 		return nil
 	}
-	return &privateHold{named: caller.Projects, source: p}
+	return p.holdNaming(caller.Projects)
+}
+
+func (p *privateProjects) holdNaming(projects []string) *privateHold {
+	if p == nil {
+		return nil
+	}
+	return &privateHold{named: projects, source: p}
 }
 
 func (h *privateHold) refuses(project string) (bool, error) {
