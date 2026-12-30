@@ -3,12 +3,12 @@
 # must fail: TestTheVerifierRefuses/fanout-get-from-another-exporter
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1121,7 +1121,7 @@
+@@ -991,7 +991,7 @@
+ 				continue
  			}
- 			sameName := i.Alias == ""
  			switch {
--			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
-+			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName:
- 			case a.Name == natslayout.CatchupStoreAccount && sameName && i.From == holder && (i.Subject == jsAPI+"STREAM.MSG.GET."+fanoutStream || i.Subject == jsAPI+"STREAM.INFO."+fanoutStream):
- 			case a.Name == natslayout.ClientsAccount && i.Subject == readinessGet && sameName && i.From == holder && j.l.Step == natslayout.StepContainment:
+-			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && i.From == holder:
++			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet:
+ 			case a.Name == natslayout.CatchupStoreAccount && i.From == holder && (i.Subject == jsAPI+"STREAM.MSG.GET."+fanoutStream || i.Subject == jsAPI+"STREAM.INFO."+fanoutStream):
+ 			case a.Name == natslayout.ClientsAccount && i.Subject == readinessGet && i.From == holder && j.l.Step == natslayout.StepContainment:
  			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):

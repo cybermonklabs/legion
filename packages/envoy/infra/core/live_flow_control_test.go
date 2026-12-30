@@ -178,49 +178,30 @@ func requireTheExportersAnswer(t *testing.T, msg *natsgo.Msg) {
 
 var streamNotFound = natsserver.NewJSStreamNotFoundError().ErrCode
 
-func TestAJetStreamRequestIntoAStoreAccountGetsOneAnswerOnlyUnderAnAlias(t *testing.T) {
+func TestAJetStreamRequestIntoAStoreAccountGetsTwoAnswers(t *testing.T) {
 	t.Parallel()
-	asker := func(t *testing.T, alias string) *rigClient {
-		t.Helper()
-		h := newRigHub(t, natslayout.StepContainment)
-		l := h.layout(t, nil)
-		layoutServiceImport(t, &l, natslayout.JetStreamAccount, natslayout.StoreAccount, marksInfo, alias)
-		owner := flowOwner(natslayout.StoreAccount)
-		asks := &rigStatic{name: "fixture-info-requester", account: natslayout.JetStreamAccount,
-			grant: natsgrant.Permissions{Publish: []string{marksInfo, marksInfoAlias}, Subscribe: []string{"_INBOX.>"}}}
-		s := startRigServer(t, "layout-alias", "", withStatic(t, h.text(t, l), owner, asks))
-		createFlowConsumer(t, static(t, s.url, owner.name, owner.seed).Conn, strings.TrimPrefix(marksStream, "KV_"))
-		return static(t, s.url, asks.name, asks.seed)
-	}
-	t.Run("alias", func(t *testing.T) {
-		t.Parallel()
-		c := asker(t, marksInfoAlias)
-		got := answered(t, c.Conn, marksInfoAlias, nil)
-		require.Len(t, got, 1, "the request on the alias")
-		requireTheExportersAnswer(t, got[0])
-		got = answered(t, c.Conn, marksInfo, nil)
-		require.Len(t, got, 1, "the request under its own name")
-		a := readConsumerAnswer(t, got[0])
-		require.NotNil(t, a.Error, "Notifications answered its own request with STORE's info: %s", got[0].Data)
-		require.Equal(t, streamNotFound, a.Error.ErrCode, "%s", got[0].Data)
-	})
-	t.Run("same-name", func(t *testing.T) {
-		t.Parallel()
-		got := answered(t, asker(t, "").Conn, marksInfo, nil)
-		require.Len(t, got, 2, "the request that crosses under its own name")
-		var exporters, notFound int
-		for _, msg := range got {
-			if a := readConsumerAnswer(t, msg); a.Error != nil {
-				require.Equal(t, streamNotFound, a.Error.ErrCode, "%s", msg.Data)
-				notFound++
-				continue
-			}
-			requireTheExportersAnswer(t, msg)
-			exporters++
+	h := newRigHub(t, natslayout.StepContainment)
+	l := h.layout(t, nil)
+	layoutServiceImport(t, &l, natslayout.JetStreamAccount, natslayout.StoreAccount, marksInfo)
+	owner := flowOwner(natslayout.StoreAccount)
+	asks := &rigStatic{name: "fixture-info-requester", account: natslayout.JetStreamAccount,
+		grant: natsgrant.Permissions{Publish: []string{marksInfo}, Subscribe: []string{"_INBOX.>"}}}
+	s := startRigServer(t, "layout-two-answers", "", withStatic(t, h.text(t, l), owner, asks))
+	createFlowConsumer(t, static(t, s.url, owner.name, owner.seed).Conn, strings.TrimPrefix(marksStream, "KV_"))
+	got := answered(t, static(t, s.url, asks.name, asks.seed).Conn, marksInfo, nil)
+	require.Len(t, got, 2, "the answers to the request")
+	var exporters, notFound int
+	for _, msg := range got {
+		if a := readConsumerAnswer(t, msg); a.Error != nil {
+			require.Equal(t, streamNotFound, a.Error.ErrCode, "%s", msg.Data)
+			notFound++
+			continue
 		}
-		require.Equal(t, 1, exporters, "the exporter's answers")
-		require.Equal(t, 1, notFound, "Notifications' own stream-not-found answers")
-	})
+		requireTheExportersAnswer(t, msg)
+		exporters++
+	}
+	require.Equal(t, 1, exporters, "the exporter's answers")
+	require.Equal(t, 1, notFound, "Notifications' own stream-not-found answers")
 }
 
 const (

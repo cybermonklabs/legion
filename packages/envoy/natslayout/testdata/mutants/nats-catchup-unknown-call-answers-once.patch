@@ -6,12 +6,12 @@
 # must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/unknown-acknowledgement
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -61,7 +61,7 @@
+@@ -59,7 +59,7 @@
  		// With no subject after its stream, a direct get can be a batch, which answers more than once.
- 		return topology.ResponseSingleton, nil
+ 		return ResponseSingleton, nil
  	}
 -	return 0, fmt.Errorf("natslayout: catch-up's storage grant permits %s, and the layout does not know whether it answers once or more", call)
-+	return topology.ResponseSingleton, nil
++	return ResponseSingleton, nil
  }
  
  func capturingStream(captures map[string][]string, subject string) (string, error) {

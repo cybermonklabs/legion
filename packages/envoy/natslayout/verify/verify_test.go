@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const testMachine = "m1"
@@ -244,7 +243,7 @@ func wideGrant(denied ...string) natsgrant.Permissions {
 	return natsgrant.Permissions{Publish: []string{">"}, PublishDeny: append(required, denied...)}
 }
 
-func importService(t *testing.T, l *natslayout.Layout, to, from, subject, alias string) {
+func importService(t *testing.T, l *natslayout.Layout, to, from, subject string) {
 	t.Helper()
 	exporter := mustAccount(t, l, from)
 	if i := slices.IndexFunc(exporter.ServiceExports, func(e natslayout.ServiceExport) bool { return e.Subject == subject }); i >= 0 {
@@ -253,7 +252,7 @@ func importService(t *testing.T, l *natslayout.Layout, to, from, subject, alias 
 		exporter.ServiceExports = append(exporter.ServiceExports, natslayout.ServiceExport{Subject: subject, To: []string{to}})
 	}
 	importer := mustAccount(t, l, to)
-	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from, Alias: alias})
+	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from})
 }
 
 func importStream(t *testing.T, l *natslayout.Layout, to, from, subject string, local natslayout.Local) {
@@ -334,7 +333,6 @@ var (
 	firstHold            = natslayout.StepFirstHold
 	containment          = natslayout.StepContainment
 	storeInfo            = "$JS.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"
-	storeInfoAlias       = "$JS.marks.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"
 	storeReset           = "$JS.API.CONSUMER.RESET.KV_envoy_session_marks.marks-1"
 	mailboxCapture       = []string{"notifications.envoy.mailbox.>"}
 	readerPresenceReset  = "$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-0"
@@ -357,20 +355,15 @@ func verifierRows() []verifierRow {
 	intakeDeliveries := bus.IntakeDeliverySubjects + ".github.>"
 	intakeBodies := "$O." + bus.IntakeBodiesBucket + ".C.>"
 	intakeReceiver := natslayout.Occupant{Kind: natsgrant.KindIntakeReceiver, User: natscred.ServiceUser}
-	storeInfoUnder := func(alias string) func(*testing.T, *Input) {
-		return func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, storeInfo, alias)
-		}
-	}
 	rows := []verifierRow{
 		{"intake-crossing-into-clients-first-hold", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, intakeDeliveries, "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, intakeDeliveries)
 		}, RuleClassification, bus.IntakeDeliverySubjects + ".>", false},
 		{"intake-crossing-into-clients-containment", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, intakeBodies, "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, intakeBodies)
 		}, RuleClassification, "$O." + bus.IntakeBodiesBucket + ".>", false},
 		{"intake-crossing-into-fanout", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, intakeDeliveries, "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, intakeDeliveries)
 		}, RuleClassification, bus.IntakeDeliverySubjects + ".>", false},
 		{"intake-receiver-in-clients", containment, func(t *testing.T, in *Input) {
 			i := slices.IndexFunc(in.Layout.Placements, func(p natslayout.Placement) bool { return p.Occupant == intakeReceiver })
@@ -378,7 +371,7 @@ func verifierRows() []verifierRow {
 			in.Layout.Placements[i].Account = natslayout.ClientsAccount
 		}, RuleClassification, natsgrant.KindIntakeReceiver + "/" + natscred.ServiceUser, false},
 		{"intake-fence-crossed", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.IntakeAccount, natslayout.JetStreamAccount, bus.IntakeDeliverySubjects+".>", "")
+			importService(t, &in.Layout, natslayout.IntakeAccount, natslayout.JetStreamAccount, bus.IntakeDeliverySubjects+".>")
 		}, RuleClassification, bus.IntakeDeliveryFenceSubject, false},
 		{"intake-fence-row-dropped", containment, func(t *testing.T, in *Input) {
 			in.rows.families = slices.DeleteFunc(in.rows.families, func(f reviewed.Family) bool { return f.Pattern == bus.IntakeDeliveryFenceSubject })
@@ -399,52 +392,46 @@ func verifierRows() []verifierRow {
 			importStream(t, &in.Layout, natslayout.StoreAccount, natslayout.ClientsAccount, intakeDeliveries, natslayout.SameName())
 		}, RuleClassification, bus.IntakeDeliverySubjects + ".>", false},
 		{"fc-export-to-clients", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.>")
 		}, RuleFlowControlExport, "$JS.FC.>", false},
 		{"fc-export-first-form-row-to-clients", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.KV_example_store.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.KV_example_store.>")
 		}, RuleFlowControlExport, "$JS.FC.KV_example_store.>", false},
 		{"fc-export-second-form-row-to-clients", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.*.*.KV_example_store.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.*.*.KV_example_store.>")
 		}, RuleFlowControlExport, "$JS.FC.*.*.KV_example_store.>", false},
 		{"fc-export-under-first-form-to-clients", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.KV_example_store.zz.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.KV_example_store.zz.>")
 		}, RuleFlowControlExport, "$JS.FC.KV_example_store.zz.>", false},
 		{"fc-export-under-second-form-to-clients", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC._.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC._.>")
 		}, RuleFlowControlExport, "$JS.FC._.>", false},
 		{"fc-export-as-a-stream-to-clients", containment, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.KV_example_store.>", natslayout.SameName())
 		}, RuleFlowControlExport, "$JS.FC.KV_example_store.>", false},
-		{"fc-export-to-notifications", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.FC.KV_envoy_session_marks.>", "")
-		}, RuleFlowControlExport, "$JS.FC.KV_envoy_session_marks.>", false},
-		{"fc-export-without-a-create", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.KV_envoy_session_marks.>", "")
-		}, RuleFlowControlExport, "$JS.FC.KV_envoy_session_marks.>", false},
 		{"fc-export-with-one-consumers-create", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, readerPresenceCreate, "")
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, "$JS.FC.KV_envoy_presence.>", "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, readerPresenceCreate)
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, "$JS.FC.KV_envoy_presence.>")
 		}, RuleFlowControlExport, "$JS.FC.KV_envoy_presence.>", false},
 		{"fc-export-with-each-consumers-create", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, "$JS.API.CONSUMER.CREATE.KV_envoy_presence.>", "")
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, "$JS.FC.KV_envoy_presence.>", "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, "$JS.API.CONSUMER.CREATE.KV_envoy_presence.>")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, "$JS.FC.KV_envoy_presence.>")
 		}, RuleFlowControlExport, "", true},
 		{"fc-export-from-an-account-without-the-stream", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.CREATE.KV_envoy_presence.>", "")
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, "$JS.FC.KV_envoy_presence.>", "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.CREATE.KV_envoy_presence.>")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, "$JS.FC.KV_envoy_presence.>")
 		}, RuleFlowControlExport, "$JS.FC.KV_envoy_presence.>", false},
 		{"clients-imports-envoy-root", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.>")
 		}, RuleClosedCrossing, "notifications.envoy.>", false},
 		{"jetstream-imports-unlisted-family", firstHold, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.ClientsAccount, "notifications.envoy.authority.>", natslayout.SameName())
 		}, RuleClosedCrossing, "notifications.envoy.authority.>", false},
 		{"legion-root-imported", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.legion.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.legion.>")
 		}, RuleLegionLane, "notifications.legion.>", false},
 		{"kept-root-crossed", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.kept.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.kept.>")
 		}, RuleClosedCrossing, "notifications.envoy.kept.>", false},
 		{"legion-lane-dropped", firstHold, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, "notifications.legion.*.state")
@@ -468,38 +455,38 @@ func verifierRows() []verifierRow {
 			place(&in.Layout, roleNonWriter, natslayout.RoleAccount)
 		}, RuleClassification, "notifications.envoy.kept.daemon.>", false},
 		{"never-joins-from-other-account", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "notifications.envoy.authority.>", "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "notifications.envoy.authority.>")
 		}, RuleClassification, "notifications.envoy.authority.>", false},
 		{"visibility-from-clients-into-fanout", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "notifications.envoy.catchup.visibility", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "notifications.envoy.catchup.visibility")
 		}, RuleRouteExclusion, "notifications.envoy.catchup.visibility", false},
 		{"legacy-relay-from-clients-into-fanout", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "$KV.envoy_retirements.legacy-relay", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "$KV.envoy_retirements.legacy-relay")
 		}, RuleRouteExclusion, "$KV.envoy_retirements.legacy-relay", false},
 		{"hold-barrier-from-clients-into-fanout", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "notifications.envoy.hold.barrier", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "notifications.envoy.hold.barrier")
 		}, RuleRouteExclusion, "notifications.envoy.hold.barrier", false},
 		{"mailbox-barrier-from-clients-into-fanout", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "notifications.envoy.mailbox.hold.barrier", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "notifications.envoy.mailbox.hold.barrier")
 		}, RuleRouteExclusion, "notifications.envoy.mailbox.hold.barrier", false},
 		{"barrier-from-clients", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, bus.NotificationsHoldBarrier, "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, bus.NotificationsHoldBarrier)
 		}, RuleRouteExclusion, bus.NotificationsHoldBarrier, false},
 		{"fanout-publishes-mailbox-barrier", firstHold, func(t *testing.T, in *Input) {
 			grant := in.Grants[fanoutOccupant]
 			grant.Publish = append(slices.Clone(grant.Publish), bus.MailboxHoldBarrier)
 			in.Grants[fanoutOccupant] = grant
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, bus.MailboxHoldBarrier, "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, bus.MailboxHoldBarrier)
 		}, RuleRouteExclusion, bus.MailboxHoldBarrier, false},
 		{"role-publishes-mailbox-barrier", containment, func(t *testing.T, in *Input) {
 			grant := in.Grants[roleStorage]
 			grant.Publish = append(slices.Clone(grant.Publish), bus.MailboxHoldBarrier)
 			in.Grants[roleStorage] = grant
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, bus.MailboxHoldBarrier, "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, bus.MailboxHoldBarrier)
 		}, RuleRouteExclusion, bus.MailboxHoldBarrier, false},
 		{"role-mail-crossed-with-its-barrier", containment, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, natslayout.RoleAccount, "notifications.envoy.mailbox.role.*.*.*")
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, "notifications.envoy.mailbox.role.>", "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, "notifications.envoy.mailbox.role.>")
 		}, RuleClassification, bus.RoleMailboxHoldBarrier, false},
 		{"map-authority-pass", firstHold, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.ClientsAccount, "ordinary.x", natslayout.MapTo("notifications.envoy.authority.pass"))
@@ -540,7 +527,7 @@ func verifierRows() []verifierRow {
 		}, RuleProtectedStreamImport, "notifications.envoy.kept.*.p1", false},
 		{"extra-account-forbidden-import", firstHold, func(t *testing.T, in *Input) {
 			in.Layout.Accounts = append(in.Layout.Accounts, natslayout.Account{Name: "EXTRA", Why: "fixture"})
-			importService(t, &in.Layout, "EXTRA", natslayout.JetStreamAccount, "$JS.API.>", "")
+			importService(t, &in.Layout, "EXTRA", natslayout.JetStreamAccount, "$JS.API.>")
 		}, RuleFanoutCrossing, "$JS.API.>", false},
 		{"user-in-global", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natslayout.KindStatic, User: "alice"}, natslayout.SourceGlobal)
@@ -561,7 +548,7 @@ func verifierRows() []verifierRow {
 			place(&in.Layout, natslayout.Occupant{Kind: natslayout.KindStatic, User: "diag"}, natslayout.JetStreamAccount)
 		}, RuleStaticUserAccount, "static/diag", false},
 		{"agentinput-cut-from-clients", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.agentinput.cut", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.agentinput.cut")
 		}, RuleClassification, "notifications.envoy.agentinput.cut", false},
 		{"notifications-named-otherwise", containment, func(t *testing.T, in *Input) {
 			in.Layout.Accounts = append(in.Layout.Accounts, natslayout.Account{Name: "NOTIFICATIONS", Why: "fixture"})
@@ -575,7 +562,7 @@ func verifierRows() []verifierRow {
 		}, RuleJSAPIInfo, "$JS.API.INFO", false},
 		{"info-import-by-wildcard", firstHold, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, natslayout.ServingAccount, "$JS.API.INFO")
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.CatchupStoreAccount, "$JS.>", "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.CatchupStoreAccount, "$JS.>")
 		}, RuleJSAPIInfo, "$JS.API.INFO", false},
 		{"clickhouse-in-clients", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: "clickhouse"}, natslayout.ClientsAccount)
@@ -584,50 +571,47 @@ func verifierRows() []verifierRow {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindJSRead, User: "service"}, natslayout.JetStreamAccount)
 		}, RuleReaderAccount, "jsread/service", false},
 		{"reader-pattern-two-stores", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.LegacyAccount), natslayout.StoreAccount, "$JS.API.STREAM.INFO.*", "")
+			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.LegacyAccount), natslayout.StoreAccount, "$JS.API.STREAM.INFO.*")
 		}, RuleReaderAccount, "$JS.API.STREAM.INFO.*", false},
 		{"reader-foreign-store", containment, func(t *testing.T, in *Input) {
 			serviceImport(t, &in.Layout, natslayout.ReaderAccount(natslayout.LegacyAccount), "$JS.API.CONSUMER.INFO.*.*").From = natslayout.StoreAccount
 		}, RuleReaderAccount, "$JS.API.CONSUMER.INFO.*.*", false},
 		{"reader-stepdown-elsewhere", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.LegacyAccount), natslayout.LegacyAccount, natsgrant.StepDown().Publish[0], "")
+			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.LegacyAccount), natslayout.LegacyAccount, natsgrant.StepDown().Publish[0])
 		}, RuleReaderAccount, natsgrant.StepDown().Publish[0], false},
-		{"reader-import-mapped", containment, func(t *testing.T, in *Input) {
-			serviceImport(t, &in.Layout, natslayout.ReaderAccount(natslayout.JetStreamAccount), "$JS.API.STREAM.INFO.*").Alias = "notifications.envoy.kept.role.x"
-		}, RuleReaderAccount, "$JS.API.STREAM.INFO.*", false},
 		{"reader-import-outside-patterns", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.JetStreamAccount), natslayout.JetStreamAccount, "$JS.API.STREAM.MSG.GET.*", "")
+			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.JetStreamAccount), natslayout.JetStreamAccount, "$JS.API.STREAM.MSG.GET.*")
 		}, RuleReaderAccount, "$JS.API.STREAM.MSG.GET.*", false},
 		{"reader-purge-import", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.LegacyAccount), natslayout.LegacyAccount, "$JS.API.STREAM.PURGE.*", "")
+			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.LegacyAccount), natslayout.LegacyAccount, "$JS.API.STREAM.PURGE.*")
 		}, RuleReaderAccount, "$JS.API.STREAM.PURGE.*", false},
 		{"reader-stream-import", containment, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.ReaderAccount(natslayout.LegacyAccount), natslayout.LegacyAccount, "notifications.team.deliver", natslayout.SameName())
 		}, RuleReaderAccount, "notifications.team.deliver", false},
 		{"mailboxes-delete-into-serving", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, mailboxesDelete, "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, mailboxesDelete)
 		}, RuleDeleteImport, mailboxesDelete, false},
 		{"notifications-delete-elsewhere", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, notificationsDelete, "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, notificationsDelete)
 		}, RuleDeleteImport, notificationsDelete, false},
 		{"mailboxes-delete-into-role", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, mailboxesDelete, "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, mailboxesDelete)
 		}, RuleDeleteImport, mailboxesDelete, false},
 		{"role-mailboxes-purge-into-fanout", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.MailboxesAccount, roleMailboxesPurge, "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.MailboxesAccount, roleMailboxesPurge)
 		}, RuleDeleteImport, roleMailboxesPurge, false},
 		{"role-mailboxes-purge-by-wildcard", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.PURGE.*", "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.PURGE.*")
 		}, RuleDeleteImport, "$JS.API.STREAM.PURGE.*", false},
 		{"wake-crossing-as-stream-import", firstHold, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, natslayout.FanoutAccount, "notifications.legion.*.wake")
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.FanoutAccount, "notifications.legion.*.wake", natslayout.SameName())
 		}, RuleWakeCrossing, "notifications.legion.*.wake", false},
 		{"wake-crossing-onto-shared-wake", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, bus.LegionWakeTopic, "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, bus.LegionWakeTopic)
 		}, RuleWakeCrossing, bus.LegionWakeTopic, false},
 		{"wake-crossing-widened", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, "notifications.legion.>", "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, "notifications.legion.>")
 		}, RuleWakeCrossing, "notifications.legion.>", false},
 		{"kind-in-jetstream", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "service"}, natslayout.JetStreamAccount)
@@ -639,7 +623,7 @@ func verifierRows() []verifierRow {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindCatchupCensus, User: "hold-census"}, natslayout.SystemAccount)
 		}, RuleSystemAccount, "catchup-census/hold-census", false},
 		{"roleclaims-imports-api", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleClaimsAccount, natslayout.LegacyAccount, "$JS.API.>", "")
+			importService(t, &in.Layout, natslayout.RoleClaimsAccount, natslayout.LegacyAccount, "$JS.API.>")
 		}, RuleOperatorImport, "$JS.API.>", false},
 		{"uncovered-wildcard-capture", firstHold, func(t *testing.T, in *Input) {
 			in.Captures[bus.Stream] = append(in.Captures[bus.Stream], "notifications.envoy.zz.>")
@@ -718,155 +702,117 @@ func verifierRows() []verifierRow {
 			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "ses_a.ctx", natslayout.WithPrefix("envoy.live.session"))
 		}, RuleCatchupLiveExport, "envoy.live.session.ses_a.ctx", false},
 		{"fanout-leader-get-into-clients", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout")
 		}, RuleFanoutCrossing, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", false},
 		{"fanout-direct-get-elsewhere", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, fanoutStreamGet, "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, fanoutStreamGet)
 		}, RuleFanoutCrossing, fanoutStreamGet, false},
 		{"readiness-third-importer", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClickHouseAccount, natslayout.StoreAccount, readinessKeyGet, "")
+			importService(t, &in.Layout, natslayout.ClickHouseAccount, natslayout.StoreAccount, readinessKeyGet)
 		}, RuleFanoutCrossing, readinessKeyGet, false},
 		{"readiness-widened", containment, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, readinessKeyGet)
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, fanoutStreamGet+".>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, fanoutStreamGet+".>")
 		}, RuleFanoutCrossing, fanoutStreamGet + ".>", false},
 		{"readiness-widened-stream-level", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, fanoutStreamGet, "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, fanoutStreamGet)
 		}, RuleFanoutCrossing, fanoutStreamGet, false},
 		{"readiness-clients-first-hold", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, readinessKeyGet, "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, readinessKeyGet)
 		}, RuleFanoutCrossing, readinessKeyGet, false},
 		{"fanout-wildcard-into-role", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, "$JS.API.DIRECT.GET.*.$KV.envoy_fanout.>", "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, "$JS.API.DIRECT.GET.*.$KV.envoy_fanout.>")
 		}, RuleFanoutCrossing, "$JS.API.DIRECT.GET.*.$KV.envoy_fanout.>", false},
 		{"fanout-wildcard-into-clients", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.DIRECT.GET.*.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.DIRECT.GET.*.>")
 		}, RuleFanoutCrossing, "$JS.API.DIRECT.GET.*.>", false},
 		{"fanout-wildcard-verb-into-role", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, "$JS.API.DIRECT.*.*.$KV.envoy_fanout.>", "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, "$JS.API.DIRECT.*.*.$KV.envoy_fanout.>")
 		}, RuleFanoutCrossing, "$JS.API.DIRECT.*.*.$KV.envoy_fanout.>", false},
 		{"fanout-get-from-another-exporter", containment, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, natslayout.FanoutAccount, fanoutStreamGet)
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, fanoutStreamGet, "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, fanoutStreamGet)
 		}, RuleFanoutCrossing, fanoutStreamGet, false},
 		{"readiness-get-from-another-exporter", containment, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, readinessKeyGet)
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, readinessKeyGet, "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, readinessKeyGet)
 		}, RuleFanoutCrossing, readinessKeyGet, false},
 		{"readiness-into-role", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, readinessKeyGet, "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, readinessKeyGet)
 		}, RuleFanoutCrossing, readinessKeyGet, false},
 		{"wake-key-into-role", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, wakeKeyGet, "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, wakeKeyGet)
 		}, RuleFanoutCrossing, wakeKeyGet, false},
 		{"fanout-msg-get-into-role", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout")
 		}, RuleFanoutCrossing, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", false},
 		{"fanout-whole-api-from-holder", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, "$JS.>", "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, "$JS.>")
 		}, RuleFanoutCrossing, "$JS.>", false},
 		{"fanout-any-domain-api-from-holder", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "$JS.*.API.>", "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "$JS.*.API.>")
 		}, RuleFanoutCrossing, "$JS.*.API.>", false},
 		{"fanout-keys-by-wildcard", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, "$KV.>", "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, "$KV.>")
 		}, RuleFanoutCrossing, "$KV.>", false},
 		{"reader-reset-elsewhere", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.PresenceAccount, readerPresenceReset, "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.PresenceAccount, readerPresenceReset)
 		}, RuleReaderReset, readerPresenceReset, false},
 		{"reader-create-form", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, readerPresenceCreate, "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, readerPresenceCreate)
 		}, RuleReaderReset, readerPresenceCreate, false},
 		{"relay-at-the-first-hold", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.>")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.role.>", false},
 		{"relay-at-containment", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.>")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.role.>", false},
 		{"relay-of-part-of-an-import", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.p1.r1.c1", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.p1.r1.c1")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.role.p1.r1.c1", false},
 		{"relay-by-a-wider-export", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.>")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.>", false},
 		{"relay-of-a-jetstream-call", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "$JS.API.INFO", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "$JS.API.INFO")
 		}, RuleServiceRelay, "$JS.API.INFO", false},
-		{"relay-through-an-alias-at-the-first-hold", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, "notifications.envoy.mailbox.role.>", "relayed.role.>")
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "relayed.role.>", "")
-		}, RuleServiceRelay, "relayed.role.>", false},
-		{"relay-through-an-alias-at-containment", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, "notifications.envoy.mailbox.role.>", "relayed.role.>")
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "relayed.role.>", "")
-		}, RuleServiceRelay, "relayed.role.>", false},
-		{"closed-list-family-under-another-name", firstHold, func(t *testing.T, in *Input) {
-			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, "notifications.envoy.kept.role.>")
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.kept.role.>", "elsewhere.role.>")
-		}, RuleClosedListCrossed, "notifications.envoy.kept.role.>", false},
+		{"relay-of-flow-control-at-the-first-hold", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.RoleAccount, "$JS.FC.KV_envoy_role_leases.>")
+		}, RuleServiceRelay, "$JS.FC.KV_envoy_role_leases.>", false},
+		{"relay-of-flow-control-at-containment", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.RoleAccount, "$JS.FC.KV_envoy_role_leases.>")
+		}, RuleServiceRelay, "$JS.FC.KV_envoy_role_leases.>", false},
 		{"store-import-of-another-service", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "ordinary.read", "")
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "ordinary.read")
 		}, RuleJetStreamAccountImport, "ordinary.read", false},
 		{"store-import-by-wildcard", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.>", "")
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.>")
 		}, RuleJetStreamAccountImport, "$JS.>", false},
 		{"unrelated-api-between-store-and-notifications", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.STREAM.INFO.KV_envoy_session_marks", "$JS.marks.API.STREAM.INFO.KV_envoy_session_marks")
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.STREAM.INFO.KV_envoy_session_marks")
 		}, RuleOperatorImport, "$JS.API.STREAM.INFO.KV_envoy_session_marks", false},
 		{"double-delivery-declared", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.INFO.*", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.INFO.*")
 		}, RuleDoubleDelivery, "$JS.API.STREAM.INFO.*", false},
 		{"double-delivery-server-import", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.STREAM.INFO.KV_envoy_session_marks", "")
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.STREAM.INFO.KV_envoy_session_marks")
 		}, RuleDoubleDelivery, "$JS.API.STREAM.INFO.KV_envoy_session_marks", false},
 		{"double-delivery-flow-control-pair", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.FC.KV_envoy_session_marks.>", "")
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.FC.*.*.KV_envoy_session_marks.>", "")
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.FC.KV_envoy_session_marks.>")
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.FC.*.*.KV_envoy_session_marks.>")
 		}, RuleDoubleDelivery, "$JS.FC.*.*.KV_envoy_session_marks.>", false},
-		{"same-name-jsapi-into-js-account", containment, storeInfoUnder(""), RuleJSAPIAlias, storeInfo, false},
+		{"same-name-jsapi-into-js-account", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, storeInfo)
+		}, RuleDoubleDelivery, storeInfo, false},
 		{"same-name-reset-into-js-account", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, storeReset, "")
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, storeReset)
 		}, RuleDoubleDelivery, storeReset, false},
-		{"alias-under-jsapi", containment, storeInfoUnder("$JS.API.CONSUMER.INFO.KV_envoy_session_marks.marks-9"), RuleJSAPIAlias, storeInfo, false},
-		{"alias-reserved-token", containment, storeInfoUnder("$JS.ACK.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"), RuleJSAPIAlias, storeInfo, false},
-		{"alias-reserved-token-fc", containment, storeInfoUnder("$JS.FC.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"), RuleJSAPIAlias, storeInfo, false},
-		{"alias-reserved-token-snapshot", containment, storeInfoUnder("$JS.SNAPSHOT.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"), RuleJSAPIAlias, storeInfo, false},
-		{"alias-reserved-token-event", containment, storeInfoUnder("$JS.EVENT.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"), RuleJSAPIAlias, storeInfo, false},
-		{"alias-not-js-prefix", containment, storeInfoUnder("marks.CONSUMER.INFO.KV_envoy_session_marks.marks-1"), RuleJSAPIAlias, storeInfo, false},
-		{"alias-names-local-stream", containment, storeInfoUnder("$JS.marks.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.marks-1"), RuleJSAPIAlias, storeInfo, false},
-		{"alias-names-local-consumer", containment, func(t *testing.T, in *Input) {
-			storeInfoUnder(storeInfoAlias)(t, in)
-			in.AccountConsumers[natslayout.JetStreamAccount] = append(in.AccountConsumers[natslayout.JetStreamAccount], "marks-1")
-		}, RuleJSAPIAlias, storeInfo, false},
-		{"alias-covered", containment, func(t *testing.T, in *Input) {
-			storeInfoUnder(storeInfoAlias)(t, in)
-			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.marks.API.>", natslayout.SameName())
-		}, RuleJSAPIAlias, storeInfo, false},
-		{"alias-covered-by-service-import", containment, func(t *testing.T, in *Input) {
-			storeInfoUnder(storeInfoAlias)(t, in)
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.marks.API.CONSUMER.INFO.>", "")
-		}, RuleJSAPIAlias, storeInfo, false},
-		{"alias-protected", containment, storeInfoUnder("notifications.envoy.authority.cinfo"), RuleJSAPIAlias, storeInfo, false},
-		{"alias-in-protected-family", containment, func(t *testing.T, in *Input) {
-			storeInfoUnder(storeInfoAlias)(t, in)
-			in.rows.families = append(in.rows.families, reviewed.Family{Pattern: "$JS.marks.API.>"})
-		}, RuleJSAPIAlias, storeInfo, false},
-		{"alias-outside-protected-family", containment, storeInfoUnder(storeInfoAlias), RuleJSAPIAlias, "", true},
-		{"alias-maps-wide", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.INFO.KV_envoy_session_marks.*", storeInfoAlias)
-		}, RuleJSAPIAlias, "$JS.API.CONSUMER.INFO.KV_envoy_session_marks.*", false},
-		{"jsapi-alias-wildcard-import", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.LegacyAccount, natslayout.StoreAccount, "$JS.>", "")
-		}, RuleJSAPIAlias, "$JS.>", false},
-		{"jsapi-alias-empty-token", containment, storeInfoUnder("$JS..API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"), RuleJSAPIAlias, storeInfo, false},
-		{"jsapi-alias-space-token", containment, storeInfoUnder("$JS.envoy ctx.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"), RuleJSAPIAlias, storeInfo, false},
-		{"direct-get-and-next-same-name-alias-rule", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.DIRECT.GET.KV_envoy_session_marks.>", "")
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_marks.marks-1", "")
-		}, RuleJSAPIAlias, "", true},
+		{"wildcard-over-jsapi-into-js-account", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.LegacyAccount, natslayout.StoreAccount, "$JS.>")
+		}, RuleDoubleDelivery, "$JS.>", false},
 		{"direct-get-and-next-same-name-delivery-rule", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.DIRECT.GET.KV_envoy_session_marks.>", "")
-			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_marks.marks-1", "")
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.DIRECT.GET.KV_envoy_session_marks.>")
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_marks.marks-1")
 		}, RuleDoubleDelivery, "", true},
 		{"webhook-ci-creates-kept", containment, func(t *testing.T, in *Input) {
 			webhook := natslayout.Occupant{Kind: natsgrant.KindWebhookListener, User: "service"}
@@ -880,10 +826,6 @@ func verifierRows() []verifierRow {
 			grant.Publish = append(grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs")
 			in.CutWriters[listener] = grant
 		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
-		{"two-imports-one-under-a-placeholder", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, "plain.one.read", "")
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, "ordinary.*", "plain.$1.read")
-		}, RuleNamePlaceholder, "plain.$1.read", false},
 		{"static-users-written-into-another-callout-account", firstHold, func(_ *testing.T, in *Input) {
 			in.Layout.CalloutAccount = natslayout.FanoutAccount
 			in.Grants[wideStatic] = wideGrant(bus.CatchupSessionSubjects)
@@ -908,28 +850,25 @@ func verifierRows() []verifierRow {
 			in.Grants[plannedStatic] = natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs"}}
 		}, RuleStreamConfigCut, "", true},
 		{"bucket-update-imported", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", "")
-		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
-		{"bucket-update-imported-under-another-name", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", "elsewhere.update")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs")
 		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
 		{"any-stream-create-imported", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.CREATE.*", "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.CREATE.*")
 		}, RuleStreamConfigCut, "$JS.API.STREAM.CREATE.*", false},
 		{"ci-stream-create-imported", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS")
 		}, RuleStreamConfigCut, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS", false},
 		{"ci-stream-update-imported", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS")
 		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS", false},
 		{"ci-consumer-create-imported", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.>")
 		}, RuleStreamConfigCut, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.>", false},
 		{"ci-nameless-consumer-create-imported", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS")
 		}, RuleStreamConfigCut, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS", false},
 		{"ci-durable-create-imported", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_EVENTS.*", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_EVENTS.*")
 		}, RuleStreamConfigCut, "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_EVENTS.*", false},
 		{"creator-denied-a-capture-beside-its-stream", containment, func(_ *testing.T, in *Input) {
 			place(&in.Layout, legacyOccupant, natslayout.LegacyAccount)
@@ -944,7 +883,7 @@ func verifierRows() []verifierRow {
 			in.Grants[legacyOccupant] = natsgrant.Permissions{Publish: []string{"$JS.API.>", "$KV.envoy_interests.>"}, PublishDeny: []string{"$JS.API.CONSUMER.>"}}
 		}, RuleContainmentAccount, "", true},
 		{"wide-session-export-other-threshold", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "envoy.catchup.v1.>", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "envoy.catchup.v1.>")
 			serviceExport(t, &in.Layout, natslayout.ServingAccount, "envoy.catchup.v1.>").Response.Threshold = time.Second
 		}, RuleCatchupLiveExport, "envoy.catchup.v1.>", false},
 		{"session-export-longer-threshold", firstHold, func(t *testing.T, in *Input) {
@@ -965,29 +904,26 @@ func verifierRows() []verifierRow {
 			in.Grants[releasedOperator] = natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
 		}, RuleCaptureResidual, "notifications.envoy.kept.>", false},
 		{"booking-checkpoint-exact", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, checkpointKeyGet, "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, checkpointKeyGet)
 		}, RuleBookingImport, checkpointKeyGet, false},
 		{"booking-checkpoint-one-key", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, checkpointOneKeyGet, "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, checkpointOneKeyGet)
 		}, RuleBookingImport, checkpointOneKeyGet, false},
 		{"booking-checkpoint-wide", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, fanoutStreamGet+".>", "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, fanoutStreamGet+".>")
 		}, RuleBookingImport, fanoutStreamGet + ".>", false},
 		{"booking-stream-level-into-role", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, fanoutStreamGet, "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, fanoutStreamGet)
 		}, RuleBookingImport, fanoutStreamGet, false},
 		{"booking-delete-into-fanout", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, notificationsDelete, "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, notificationsDelete)
 		}, RuleBookingImport, notificationsDelete, false},
 		{"booking-delete-into-role", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, notificationsDelete, "")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, notificationsDelete)
 		}, RuleBookingImport, notificationsDelete, false},
 		{"booking-delete-wide", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.MSG.DELETE.*", "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.MSG.DELETE.*")
 		}, RuleBookingImport, "$JS.API.STREAM.MSG.DELETE.*", false},
-		{"booking-delete-remapped", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, notificationsDelete, "fanout.fixture.delete")
-		}, RuleBookingImport, notificationsDelete, false},
 		{"control-direct-get-in-dispatchs-grant", firstHold, func(t *testing.T, in *Input) {
 			grant, ok := in.Grants[dispatchOccupant]
 			require.True(t, ok, "the step's grants hold no %v", dispatchOccupant)
@@ -1002,38 +938,38 @@ func verifierRows() []verifierRow {
 			in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
 		}, RuleControlDirectGet, controlKeyGets, false},
 		{"control-direct-get-into-clients", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, controlKeyGets, "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, controlKeyGets)
 		}, RuleControlDirectGet, controlKeyGets, false},
 		{"control-direct-get-into-fanout", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, controlKeyGets, "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, controlKeyGets)
 		}, RuleControlDirectGet, controlKeyGets, false},
 		{"control-direct-get-into-catchup-store", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.CatchupStoreAccount, natslayout.StoreAccount, controlKeyGets, "")
+			importService(t, &in.Layout, natslayout.CatchupStoreAccount, natslayout.StoreAccount, controlKeyGets)
 		}, RuleControlDirectGet, controlKeyGets, false},
 		{"control-lane-row-dropped", containment, func(t *testing.T, in *Input) {
 			in.rows.families = slices.DeleteFunc(in.rows.families, func(f reviewed.Family) bool { return f.Pattern == "notifications.envoy.control.catchup.>" })
 		}, RuleFamilyCoverage, "notifications.envoy.control.>", false},
 		{"third-writer-under-catchup-lane", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, "notifications.envoy.control.catchup.zz", "")
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, "notifications.envoy.control.catchup.zz")
 		}, RuleClassification, "notifications.envoy.control.catchup.>", false},
 		{"third-writer-under-fanout-lane", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.control.fanout.zz", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.control.fanout.zz")
 		}, RuleClassification, "notifications.envoy.control.fanout.zz", false},
 		{"witness-route-excluded", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.catchup.witness", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.catchup.witness")
 		}, RuleRouteExclusion, "notifications.envoy.catchup.witness", false},
 		{"catchup-lane-route-excluded", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.control.catchup.zz", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.control.catchup.zz")
 		}, RuleRouteExclusion, "notifications.envoy.control.catchup.>", false},
 		{"fanout-lane-residual-operator-grant", containment, func(t *testing.T, in *Input) {
 			place(&in.Layout, releasedOperator, natslayout.StoreAccount)
 			in.Grants[releasedOperator] = operatorFanoutLane
 		}, RuleCaptureResidual, "notifications.envoy.control.fanout.zz", false},
 		{"fanout-lane-residual-crossing-first-hold", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.control.fanout.zz", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.control.fanout.zz")
 		}, RuleCaptureResidual, "notifications.envoy.control.fanout.zz", false},
 		{"fanout-lane-residual-crossing", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "notifications.envoy.control.fanout.zz", "")
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "notifications.envoy.control.fanout.zz")
 		}, RuleCaptureResidual, "notifications.envoy.control.fanout.zz", false},
 		{"fanout-lane-residual-held-operator-grant", containment, func(t *testing.T, in *Input) {
 			in.Grants[natslayout.Occupant{Kind: natsgrant.KindOperator, User: natslayout.OperatorUser(natslayout.StoreAccount)}] = operatorFanoutLane
@@ -1066,7 +1002,7 @@ func verifierRows() []verifierRow {
 			{"catchup-store", natslayout.CatchupStoreAccount},
 		} {
 			rows = append(rows, verifierRow{"control-direct-get-" + get.label + "-into-" + into.label, containment, func(t *testing.T, in *Input) {
-				importService(t, &in.Layout, into.account, natslayout.StoreAccount, get.subject, "")
+				importService(t, &in.Layout, into.account, natslayout.StoreAccount, get.subject)
 			}, RuleControlDirectGet, get.subject, false})
 		}
 	}
@@ -1091,8 +1027,8 @@ var rowReaches = map[string]struct{ creator, stream, capture string }{
 
 func catchupSessionRows() []verifierRow {
 	const oneSession = "envoy.catchup.v1.ses_a.session.>"
-	into := func(account, from, subject, alias string) func(*testing.T, *Input) {
-		return func(t *testing.T, in *Input) { importService(t, &in.Layout, account, from, subject, alias) }
+	into := func(account, from, subject string) func(*testing.T, *Input) {
+		return func(t *testing.T, in *Input) { importService(t, &in.Layout, account, from, subject) }
 	}
 	static := func(grant natsgrant.Permissions) func(*testing.T, *Input) {
 		return func(_ *testing.T, in *Input) { in.Grants[wideStatic] = grant }
@@ -1104,28 +1040,17 @@ func catchupSessionRows() []verifierRow {
 		suffix string
 	}{{firstHold, ""}, {containment, "-at-containment"}} {
 		for _, row := range []verifierRow{
-			{"import-elsewhere", at.step, into(fanout, serving, bus.CatchupSessionSubjects, ""), RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
+			{"import-elsewhere", at.step, into(fanout, serving, bus.CatchupSessionSubjects), RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
 			{"from-another-exporter", at.step, func(t *testing.T, in *Input) {
 				dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, bus.CatchupSessionSubjects)
-				importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, bus.CatchupSessionSubjects, "")
+				importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, bus.CatchupSessionSubjects)
 			}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
-			{"import-under-an-alias", at.step, into(fanout, serving, bus.CatchupSessionSubjects, "elsewhere.*.session.>"), RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
-			{"import-onto-the-local-name", at.step, into(fanout, serving, "elsewhere.*.session.>", bus.CatchupSessionSubjects), RuleCatchupSessionImport, "elsewhere.*.session.>", false},
 			{"stream-onto-the-local-name", at.step, func(t *testing.T, in *Input) {
 				importStream(t, &in.Layout, fanout, serving, "elsewhere.*.session.>", natslayout.MapTo(bus.CatchupSessionSubjects))
 			}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
-			{"into-clients-under-an-alias", at.step, into(natslayout.ClientsAccount, natslayout.CatchupStoreAccount, bus.CatchupSessionSubjects, "elsewhere.*.session.>"), RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
-			{"from-serving-under-another-name", at.step, func(t *testing.T, in *Input) {
-				dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, bus.CatchupSessionSubjects)
-				importService(t, &in.Layout, natslayout.ClientsAccount, serving, bus.CatchupSessionSubjects, "alternate.*.>")
-			}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
-			{"into-clients-onto-the-local-name", at.step, into(natslayout.ClientsAccount, natslayout.CatchupStoreAccount, "elsewhere.*.session.>", bus.CatchupSessionSubjects), RuleCatchupSessionImport, "elsewhere.*.session.>", false},
-			{"wider-import", at.step, into(fanout, serving, "envoy.catchup.v1.>", ""), RuleCatchupSessionImport, "envoy.catchup.v1.>", false},
-			{"import-of-one-session", at.step, into(fanout, serving, oneSession, ""), RuleCatchupSessionImport, oneSession, false},
-			{"import-under-a-numbered-placeholder", at.step, into(fanout, serving, "ordinary.*", "envoy.catchup.v1.ses_a.$1.read"), RuleNamePlaceholder, "envoy.catchup.v1.ses_a.$1.read", false},
-			{"import-under-a-function-placeholder", at.step, into(fanout, serving, "ordinary.*", "envoy.catchup.v1.ses_a.{{wildcard(1)}}.read"), RuleNamePlaceholder, "envoy.catchup.v1.ses_a.{{wildcard(1)}}.read", false},
-			{"import-under-an-unsupported-function", at.step, into(fanout, serving, "ordinary.*", "envoy.catchup.v1.ses_a.{{partition(3,1)}}.read"), RuleNamePlaceholder, "envoy.catchup.v1.ses_a.{{partition(3,1)}}.read", false},
-			{"import-of-a-placeholder", at.step, into(fanout, serving, "envoy.catchup.v1.*.$1.>", "elsewhere.*.*.>"), RuleNamePlaceholder, "envoy.catchup.v1.*.$1.>", false},
+			{"wider-import", at.step, into(fanout, serving, "envoy.catchup.v1.>"), RuleCatchupSessionImport, "envoy.catchup.v1.>", false},
+			{"import-of-one-session", at.step, into(fanout, serving, oneSession), RuleCatchupSessionImport, oneSession, false},
+			{"import-of-a-placeholder", at.step, into(fanout, serving, "envoy.catchup.v1.*.$1.>"), RuleNamePlaceholder, "envoy.catchup.v1.*.$1.>", false},
 			{"stream-under-a-placeholder-prefix", at.step, func(t *testing.T, in *Input) {
 				importStream(t, &in.Layout, fanout, serving, "ordinary.*", natslayout.WithPrefix("envoy.catchup.v1.ses_a.$1"))
 			}, RuleNamePlaceholder, "envoy.catchup.v1.ses_a.$1", false},
@@ -1198,7 +1123,7 @@ func TestNoAccountThatCreatesNoConsumerAnswersFlowControl(t *testing.T) {
 		for form, subject := range map[string]string{"first-form": "$JS.FC.KV_envoy_session_marks.>", "second-form": "$JS.FC.*.*.KV_envoy_session_marks.>"} {
 			t.Run(account+"/"+form, func(t *testing.T) {
 				in := fixtureInput(t, containment)
-				importService(t, &in.Layout, account, natslayout.StoreAccount, subject, "")
+				importService(t, &in.Layout, account, natslayout.StoreAccount, subject)
 				requireRefusal(t, Check(in), RuleFlowControlExport, subject)
 			})
 		}
@@ -1215,7 +1140,7 @@ func TestCatchupsRecordCapturesPassTheFamilyTable(t *testing.T) {
 	pair := []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"}
 	catchup := natslayout.Inputs{CatchupStreamSubjects: map[string][]string{bus.Stream: pair}}
 	for _, subject := range pair {
-		catchup.CatchupStorageCalls = append(catchup.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: subject, Target: bus.Stream, Response: topology.ResponseSingleton})
+		catchup.CatchupStorageCalls = append(catchup.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: subject, Target: bus.Stream, Response: natslayout.ResponseSingleton})
 	}
 	for _, step := range []natslayout.Step{firstHold, containment} {
 		t.Run(string(step), func(t *testing.T) {

@@ -2,7 +2,6 @@
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/catchup-session-import-elsewhere-at-containment
 # must fail: TestTheVerifierRefuses/catchup-session-from-another-exporter-at-containment
-# must fail: TestTheVerifierRefuses/catchup-session-import-under-an-alias-at-containment
 # must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-prefix-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go

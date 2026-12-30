@@ -1,16 +1,9 @@
 # nats-verify-name-placeholder-unchecked: the verifier judges a layout whose names hold a mapping placeholder, each name as written.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/catchup-session-import-under-a-numbered-placeholder
-# must fail: TestTheVerifierRefuses/catchup-session-import-under-a-numbered-placeholder-at-containment
-# must fail: TestTheVerifierRefuses/catchup-session-import-under-a-function-placeholder
-# must fail: TestTheVerifierRefuses/catchup-session-import-under-a-function-placeholder-at-containment
-# must fail: TestTheVerifierRefuses/catchup-session-import-under-an-unsupported-function
-# must fail: TestTheVerifierRefuses/catchup-session-import-under-an-unsupported-function-at-containment
 # must fail: TestTheVerifierRefuses/catchup-session-import-of-a-placeholder
 # must fail: TestTheVerifierRefuses/catchup-session-import-of-a-placeholder-at-containment
 # must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-placeholder-prefix
 # must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-placeholder-prefix-at-containment
-# must fail: TestTheVerifierRefuses/two-imports-one-under-a-placeholder
 # must fail: TestAPlaceholderInAnyNameOfALayoutIsRefused
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go

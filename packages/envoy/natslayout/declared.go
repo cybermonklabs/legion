@@ -32,9 +32,9 @@ const (
 )
 
 var (
-	streamedResponse = Response{Type: topology.ResponseStream}
-	singleResponse   = Response{Type: topology.ResponseSingleton}
-	readResponse     = Response{Type: topology.ResponseSingleton, Threshold: 2 * time.Minute}
+	streamedResponse = Response{Type: ResponseStream}
+	singleResponse   = Response{Type: ResponseSingleton}
+	readResponse     = Response{Type: ResponseSingleton, Threshold: 2 * time.Minute}
 )
 
 type perStackCrossing struct {
@@ -291,7 +291,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 	for _, bucket := range clientsKeyWrites() {
 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
 	}
-	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
+	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
 	b.stream(holder(native.MailboxStream), ClientsAccount, native.SessionLivePrefix+">")
 
 	roots := []string{strings.TrimSuffix(nats.InboxPrefix, "."), natsgrant.ReplyRoot}

@@ -1,0 +1,14 @@
+# nats-render-check-double-delivery-by-prefix: the render's check judges an account with JetStream by the prefix $JS.API. of its imports, so a $JS.> import from another account passes.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/server-import-by-wildcard
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -347,7 +347,7 @@
+ 		if !a.jetStream {
+ 			continue
+ 		}
+-		if meet, ok := natsgrant.SubjectsMeet(x.Subject, jsAPIPrefix+">"); ok && !slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(meet, d) }) {
++		if meet, ok := natsgrant.SubjectsMeet(x.Subject, jsAPIPrefix+">"); ok && strings.HasPrefix(x.Subject, jsAPIPrefix) && !slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(meet, d) }) {
+ 			c.fault(clauseServerImport, verify.RuleDoubleDelivery, a.name, x.Subject, "the server's own $JS.API.> import of a JetStream-enabled account also takes %s", meet)
+ 		}
+ 	}

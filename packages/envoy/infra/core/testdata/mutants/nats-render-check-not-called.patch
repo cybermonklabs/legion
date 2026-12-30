@@ -4,8 +4,6 @@
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/server-import-reset
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/first-hold/service-pair
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/first-hold/server-import-reset
-# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/same-name
-# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/alias-no-prefix
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/stream-into-family
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go

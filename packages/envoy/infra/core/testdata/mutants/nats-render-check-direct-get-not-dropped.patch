@@ -3,12 +3,12 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/direct-get-same-name
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -153,7 +153,7 @@
+@@ -148,7 +148,7 @@
  
  const jsAPIPrefix = "$JS.API."
  
 -var serverDropped = []string{jsAPIPrefix + "DIRECT.GET.>", jsAPIPrefix + "CONSUMER.MSG.NEXT.>"}
 +var serverDropped = []string{jsAPIPrefix + "CONSUMER.MSG.NEXT.>"}
  
- var reservedAliasTokens = []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
- 
+ const (
+ 	clauseServicePair    = "service-pair"

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/verify"
-	"github.com/sjawhar/envoy/topology"
 )
 
 var layoutSteps = []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment}
@@ -193,7 +192,6 @@ const (
 	stepEdgeMachine = "example-edge"
 	marksStream     = "KV_envoy_session_marks"
 	marksInfo       = "$JS.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"
-	marksInfoAlias  = "$JS.marks.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"
 	marksReset      = "$JS.API.CONSUMER.RESET.KV_envoy_session_marks.marks-1"
 	marksFlowFirst  = "$JS.FC.KV_envoy_session_marks.>"
 	marksFlowSecond = "$JS.FC.*.*.KV_envoy_session_marks.>"
@@ -208,7 +206,7 @@ func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	in := productionInputs(t, edgeMachines)
 	for _, family := range []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"} {
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{
-			Call: family, Target: bus.Stream, Response: topology.ResponseSingleton,
+			Call: family, Target: bus.Stream, Response: natslayout.ResponseSingleton,
 		})
 		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], family)
 	}
@@ -239,7 +237,7 @@ func layoutStreamImport(t *testing.T, l *natslayout.Layout, to, from, subject st
 	importer.StreamImports = append(importer.StreamImports, natslayout.StreamImport{Subject: subject, From: from, Local: local})
 }
 
-func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, alias string) {
+func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject string) {
 	t.Helper()
 	exporter := layoutAccount(t, l, from)
 	if i := slices.IndexFunc(exporter.ServiceExports, func(e natslayout.ServiceExport) bool { return e.Subject == subject }); i >= 0 {
@@ -248,7 +246,7 @@ func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, 
 		exporter.ServiceExports = append(exporter.ServiceExports, natslayout.ServiceExport{Subject: subject, To: []string{to}})
 	}
 	importer := layoutAccount(t, l, to)
-	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from, Alias: alias})
+	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from})
 }
 
 func deliveryInputsOf(l natslayout.Layout) core.DeliveryInputs {

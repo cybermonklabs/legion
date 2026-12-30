@@ -1,14 +1,10 @@
 # nats-render-check-name-placeholder-unchecked: the render's check takes a text whose names hold a mapping placeholder, and judges each as written.
 # package: ./infra/core/
-# must fail: TestTheRenderCheckRefusesEachDeliveryFault/service-alias-placeholder
-# must fail: TestTheRenderCheckRefusesEachDeliveryFault/service-alias-wildcard-function
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/service-import-placeholder
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/service-export-placeholder
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-prefix-placeholder
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-import-placeholder
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-export-account-hash
-# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/service-alias-placeholder
-# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/service-alias-wildcard-function
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/service-import-placeholder
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/service-export-placeholder
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/stream-prefix-placeholder

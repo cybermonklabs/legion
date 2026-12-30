@@ -1,0 +1,14 @@
+# nats-render-check-empty-service-mapping-passes: the render's check reads a service import with an empty to under its own name.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesAServiceImportUnderAnotherName/no-name
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -247,7 +247,7 @@
+ 			e, _ := plain(entry).(map[string]any)
+ 			if ref, ok := plain(e["service"]).(map[string]any); ok {
+ 				i := natslayout.ServiceImport{Subject: confString(ref, "subject"), From: confString(ref, "account")}
+-				if _, renamed := e["to"]; renamed {
++				if confString(e, "to") != "" {
+ 					a.renamed = append(a.renamed, i)
+ 				} else {
+ 					a.services = append(a.services, i)

@@ -1,0 +1,17 @@
+# nats-render-check-service-mapping-dropped: the render's check drops the to of a service import and reads the import under its own name.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesAServiceImportUnderAnotherName/ordinary-service
+# must fail: TestTheRenderCheckRefusesAServiceImportUnderAnotherName/direct-get-into-a-jetstream-account
+# must fail: TestTheRenderCheckRefusesAServiceImportUnderAnotherName/its-own-name
+# must fail: TestTheRenderCheckRefusesAServiceImportUnderAnotherName/no-name
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -247,7 +247,7 @@
+ 			e, _ := plain(entry).(map[string]any)
+ 			if ref, ok := plain(e["service"]).(map[string]any); ok {
+ 				i := natslayout.ServiceImport{Subject: confString(ref, "subject"), From: confString(ref, "account")}
+-				if _, renamed := e["to"]; renamed {
++				if _, renamed := e["to"]; renamed && false {
+ 					a.renamed = append(a.renamed, i)
+ 				} else {
+ 					a.services = append(a.services, i)

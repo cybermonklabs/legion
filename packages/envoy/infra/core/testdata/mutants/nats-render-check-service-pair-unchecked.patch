@@ -1,18 +1,17 @@
 # nats-render-check-service-pair-unchecked: the render's check counts the server's own $JS.API.> import alone, not two service imports of an account that one subject reaches.
 # package: ./infra/core/
-# must fail: TestNoMessageReachesTwoServiceImports/flow-control-pair
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/service-pair
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/first-hold/service-pair
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -351,12 +351,7 @@
+@@ -338,12 +338,7 @@
  }
  
  func (c *deliveryCheck) deliveries(a textAccount) {
 -	for k, x := range a.services {
 -		for _, y := range a.services[:k] {
--			if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) {
--				c.fault(clauseServicePair, verify.RuleDoubleDelivery, a.name, x.LocalSubject(), "a subject reaches both it and the service import %s", y.LocalSubject())
+-			if natsgrant.SubjectsOverlap(x.Subject, y.Subject) {
+-				c.fault(clauseServicePair, verify.RuleDoubleDelivery, a.name, x.Subject, "a subject reaches both it and the service import %s", y.Subject)
 -			}
 -		}
 +	for _, x := range a.services {

@@ -10,7 +10,6 @@ go_library(
         "fixed_infra-9512.go",
         "intake.go",
         "lacking_servers.go",
-        "response.go",
         "role_stores.go",
         "session_records.go",
         "topology.go",

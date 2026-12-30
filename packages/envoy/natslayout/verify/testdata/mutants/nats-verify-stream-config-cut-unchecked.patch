@@ -5,11 +5,11 @@
 # must fail: TestTheVerifierRefuses/listener-bucket-update-kept
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -46,7 +46,6 @@
+@@ -44,7 +44,6 @@
  	fiveTokenCreate,
  	deliveryPrefix,
  	jetStreamAccountImport,
 -	streamConfigCut,
  	doubleDelivery,
- 	jsapiAlias,
  	flowControlExport,
+ 	catchupSessionImport,

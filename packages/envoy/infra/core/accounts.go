@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 	"github.com/sjawhar/envoy/natslayout/verify"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const layoutInput = "accountLayout"
@@ -111,11 +110,7 @@ func (a Authorization) layoutText(l natslayout.Layout) string {
 			exports = append(exports, Object{{"stream", e.Subject}, {"accounts", e.To}})
 		}
 		for _, i := range account.ServiceImports {
-			imported := Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}}
-			if i.Alias != "" {
-				imported = append(imported, Field{"to", i.Alias})
-			}
-			imports = append(imports, imported)
+			imports = append(imports, Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}})
 		}
 		for _, i := range account.StreamImports {
 			imported := Object{{"stream", Object{{"account", i.From}, {"subject", i.Subject}}}}
@@ -138,7 +133,7 @@ func (a Authorization) layoutText(l natslayout.Layout) string {
 	return b.String()
 }
 
-var responseTypes = map[topology.ResponseType]string{topology.ResponseSingleton: "singleton", topology.ResponseStream: "stream"}
+var responseTypes = map[natslayout.ResponseType]string{natslayout.ResponseSingleton: "singleton", natslayout.ResponseStream: "stream"}
 
 func writeEntries(b *strings.Builder, key string, entries []Object) {
 	if len(entries) == 0 {
@@ -155,22 +150,10 @@ const jsAPIPrefix = "$JS.API."
 
 var serverDropped = []string{jsAPIPrefix + "DIRECT.GET.>", jsAPIPrefix + "CONSUMER.MSG.NEXT.>"}
 
-var reservedAliasTokens = []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
-
 const (
-	clauseServicePair  = "service-pair"
-	clauseServerImport = "server-import"
-
-	clauseSameName         = "same-name"
-	clauseAliasUnderAPI    = "alias-under-api"
-	clauseAliasPrefix      = "alias-prefix"
-	clauseReservedToken    = "reserved-token"
-	clauseSubjectLiteral   = "subject-literal"
-	clauseAliasLiteral     = "alias-literal"
-	clauseAliasUnderImport = "alias-under-import"
-	clauseAliasUnderStream = "alias-under-stream"
-	clauseAliasFamily      = "alias-family"
-	clauseAliasNames       = "alias-names"
+	clauseServicePair    = "service-pair"
+	clauseServerImport   = "server-import"
+	clauseServiceMapping = "service-mapping"
 
 	clauseStreamFamily  = "stream-family"
 	clauseImportMapping = "import-mapping"
@@ -190,27 +173,21 @@ func (f deliveryFault) Error() string {
 func (f deliveryFault) Unwrap() error { return f.Refusal }
 
 type checkInputs struct {
-	Step      natslayout.Step
-	Streams   map[string][]string
-	Consumers map[string][]string
-	Captures  map[string][]string
-	Families  []reviewed.Family
+	Step     natslayout.Step
+	Captures map[string][]string
+	Families []reviewed.Family
 }
 
 func deliveryInputs(in verify.Input) checkInputs {
 	c := checkInputs{
-		Step:      in.Layout.Step,
-		Streams:   map[string][]string{},
-		Consumers: map[string][]string{},
-		Captures:  map[string][]string{},
-		Families:  reviewed.Families(),
+		Step:     in.Layout.Step,
+		Captures: map[string][]string{},
+		Families: reviewed.Families(),
 	}
 	for _, a := range in.Layout.Accounts {
 		if a.JetStream == nil {
 			continue
 		}
-		c.Streams[a.Name] = a.JetStream.Streams
-		c.Consumers[a.Name] = in.AccountConsumers[a.Name]
 		for _, stream := range a.JetStream.Streams {
 			c.Captures[a.Name] = append(c.Captures[a.Name], in.Captures[stream]...)
 		}
@@ -238,8 +215,8 @@ func deliveryRefusal(text string, in checkInputs) error {
 		return errors.Join(c.faults...)
 	}
 	for _, a := range c.accounts {
+		c.serviceMappings(a)
 		c.deliveries(a)
-		c.aliases(a)
 		c.streamImports(a)
 	}
 	return errors.Join(c.faults...)
@@ -249,6 +226,7 @@ type textAccount struct {
 	name      string
 	jetStream bool
 	services  []natslayout.ServiceImport
+	renamed   []natslayout.ServiceImport
 	streams   []textStream
 }
 
@@ -267,9 +245,13 @@ func textAccounts(parsed map[string]any) []textAccount {
 		entries, _ := plain(fields["imports"]).([]any)
 		for _, entry := range entries {
 			e, _ := plain(entry).(map[string]any)
-			to := confString(e, "to")
 			if ref, ok := plain(e["service"]).(map[string]any); ok {
-				a.services = append(a.services, natslayout.ServiceImport{Subject: confString(ref, "subject"), From: confString(ref, "account"), Alias: to})
+				i := natslayout.ServiceImport{Subject: confString(ref, "subject"), From: confString(ref, "account")}
+				if _, renamed := e["to"]; renamed {
+					a.renamed = append(a.renamed, i)
+				} else {
+					a.services = append(a.services, i)
+				}
 				continue
 			}
 			ref, ok := plain(e["stream"]).(map[string]any)
@@ -277,9 +259,9 @@ func textAccounts(parsed map[string]any) []textAccount {
 				continue
 			}
 			local := natslayout.SameName()
-			switch prefix := confString(e, "prefix"); {
-			case to != "":
-				local = natslayout.MapTo(to)
+			switch mapping, prefix := confString(e, "to"), confString(e, "prefix"); {
+			case mapping != "":
+				local = natslayout.MapTo(mapping)
 			case prefix != "":
 				local = natslayout.WithPrefix(prefix)
 			}
@@ -334,9 +316,8 @@ func (c *deliveryCheck) placeholders(parsed map[string]any) {
 					walk(field, member)
 				}
 			case map[string]any:
-				_, mapped := v["stream"]
 				for _, key := range slices.Sorted(maps.Keys(v)) {
-					if !mapped || key != "to" {
+					if key != "to" {
 						walk(field+" "+key, v[key])
 					}
 				}
@@ -350,76 +331,24 @@ func (c *deliveryCheck) placeholders(parsed map[string]any) {
 	}
 }
 
+func (c *deliveryCheck) serviceMappings(a textAccount) {
+	for _, i := range a.renamed {
+		c.fault(clauseServiceMapping, verify.RuleImportMapping, a.name, i.Subject, "the service import from %s has a \"to\", and an account imports a service under its own name", i.From)
+	}
+}
+
 func (c *deliveryCheck) deliveries(a textAccount) {
 	for k, x := range a.services {
 		for _, y := range a.services[:k] {
-			if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) {
-				c.fault(clauseServicePair, verify.RuleDoubleDelivery, a.name, x.LocalSubject(), "a subject reaches both it and the service import %s", y.LocalSubject())
+			if natsgrant.SubjectsOverlap(x.Subject, y.Subject) {
+				c.fault(clauseServicePair, verify.RuleDoubleDelivery, a.name, x.Subject, "a subject reaches both it and the service import %s", y.Subject)
 			}
 		}
 		if !a.jetStream {
 			continue
 		}
-		if meet, ok := natsgrant.SubjectsMeet(x.LocalSubject(), jsAPIPrefix+">"); ok && !slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(meet, d) }) {
-			c.fault(clauseServerImport, verify.RuleDoubleDelivery, a.name, x.LocalSubject(), "the server's own $JS.API.> import of a JetStream-enabled account also takes %s", meet)
-		}
-	}
-}
-
-func (c *deliveryCheck) aliases(a textAccount) {
-	if !a.jetStream {
-		return
-	}
-	for k, i := range a.services {
-		if i.From == a.name || !strings.HasPrefix(i.Subject, jsAPIPrefix) || slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(i.Subject, d) }) {
-			continue
-		}
-		refuse := func(clause, format string, args ...any) {
-			c.fault(clause, verify.RuleJSAPIAlias, a.name, i.Subject, format, args...)
-		}
-		alias := i.Alias
-		tokens := strings.Split(alias, ".")
-		switch {
-		case alias == "":
-			refuse(clauseSameName, "a JetStream API request crosses into a JetStream-enabled account under its own name, which the account's own JetStream also answers")
-		case strings.HasPrefix(alias, jsAPIPrefix):
-			refuse(clauseAliasUnderAPI, "its alias %s lies under %s", alias, jsAPIPrefix)
-		case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":
-			refuse(clauseAliasPrefix, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
-		case slices.Contains(reservedAliasTokens, tokens[1]):
-			refuse(clauseReservedToken, "its alias token %s is a token JetStream writes under", tokens[1])
-		}
-		if !literal(i.Subject) {
-			refuse(clauseSubjectLiteral, "it maps onto more than one subject")
-		}
-		if alias == "" {
-			continue
-		}
-		if !literal(alias) {
-			refuse(clauseAliasLiteral, "its alias %s is no literal subject", alias)
-		}
-		for m, other := range a.services {
-			if m != k && server.SubjectMatchesFilter(alias, other.LocalSubject()) {
-				refuse(clauseAliasUnderImport, "its alias %s lies under the import %s", alias, other.LocalSubject())
-			}
-		}
-		for _, s := range a.streams {
-			if s.err == nil && server.SubjectMatchesFilter(alias, s.arrives) {
-				refuse(clauseAliasUnderStream, "its alias %s lies under the stream import %s", alias, s.arrives)
-			}
-		}
-		for _, f := range c.in.Families {
-			if server.SubjectMatchesFilter(alias, f.Pattern) {
-				refuse(clauseAliasFamily, "its alias %s lies in the protected family %s", alias, f.Pattern)
-			}
-		}
-		for _, name := range aliasNames(tokens) {
-			if slices.Contains(c.in.Streams[a.name], name) {
-				refuse(clauseAliasNames, "its alias names %s, a stream the account holds", name)
-			}
-			if slices.Contains(c.in.Consumers[a.name], name) {
-				refuse(clauseAliasNames, "its alias names %s, a consumer the account holds", name)
-			}
+		if meet, ok := natsgrant.SubjectsMeet(x.Subject, jsAPIPrefix+">"); ok && !slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(meet, d) }) {
+			c.fault(clauseServerImport, verify.RuleDoubleDelivery, a.name, x.Subject, "the server's own $JS.API.> import of a JetStream-enabled account also takes %s", meet)
 		}
 	}
 }
@@ -442,15 +371,4 @@ func (c *deliveryCheck) streamImports(a textAccount) {
 func reaches(pattern string, f reviewed.Family) bool {
 	meet, ok := natsgrant.SubjectsMeet(pattern, f.Pattern)
 	return ok && !slices.ContainsFunc(f.Except, func(e string) bool { return server.SubjectMatchesFilter(meet, e) })
-}
-
-func literal(subject string) bool {
-	return !slices.ContainsFunc(strings.Split(subject, "."), func(t string) bool { return t == "*" || t == ">" })
-}
-
-func aliasNames(tokens []string) []string {
-	if k := slices.Index(tokens, "API"); k >= 0 {
-		return tokens[k+1:]
-	}
-	return nil
 }

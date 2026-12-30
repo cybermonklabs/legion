@@ -5,12 +5,12 @@
 # must fail: TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -56,7 +56,7 @@
+@@ -54,7 +54,7 @@
  	case strings.HasPrefix(operation, "CONSUMER.MSG.NEXT."):
- 		return topology.ResponseStream, nil
+ 		return ResponseStream, nil
  	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."):
--		return topology.ResponseSingleton, nil
-+		return topology.ResponseStream, nil
+-		return ResponseSingleton, nil
++		return ResponseStream, nil
  	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:
  		// With no subject after its stream, a direct get can be a batch, which answers more than once.
- 		return topology.ResponseSingleton, nil
+ 		return ResponseSingleton, nil

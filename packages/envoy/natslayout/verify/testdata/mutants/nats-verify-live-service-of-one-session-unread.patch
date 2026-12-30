@@ -1,0 +1,15 @@
+# nats-verify-live-service-of-one-session-unread: the live crossing reads only a service import of every live name, so one of a single session's live name passes.
+# package: ./natslayout/verify/
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/first-hold/service-of-one-session-from-serving
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/containment/service-of-one-session-from-serving
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -899,7 +899,7 @@
+ 			}
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			if natsgrant.SubjectsOverlap(i.Subject, live) {
++			if subjectUnder(live, i.Subject) {
+ 				j.refuse(RuleCatchupLiveExport, a.Name, i.Subject, "the service import from %s reaches %s, which crosses only as a stream", i.From, live)
+ 			}
+ 		}

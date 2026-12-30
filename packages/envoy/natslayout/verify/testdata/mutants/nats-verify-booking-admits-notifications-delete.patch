@@ -3,7 +3,6 @@
 # must fail: TestTheVerifierRefuses/booking-delete-into-fanout
 # must fail: TestTheVerifierRefuses/booking-delete-into-role
 # must fail: TestTheVerifierRefuses/booking-delete-wide
-# must fail: TestTheVerifierRefuses/booking-delete-remapped
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -451,9 +451,6 @@

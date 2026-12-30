@@ -1,0 +1,14 @@
+# nats-verify-double-delivery-by-prefix: double-delivery judges an account with JetStream by the prefix $JS.API. of its imports, so a $JS.> import from another account passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/wildcard-over-jsapi-into-js-account
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -786,7 +786,7 @@
+ 			if a.JetStream == nil {
+ 				continue
+ 			}
+-			if m, ok := natsgrant.SubjectsMeet(x.Subject, jsAPI+">"); ok && !subjectUnder(m, jsAPI+"DIRECT.GET.>") && !subjectUnder(m, jsAPI+"CONSUMER.MSG.NEXT.>") {
++			if m, ok := natsgrant.SubjectsMeet(x.Subject, jsAPI+">"); ok && strings.HasPrefix(x.Subject, jsAPI) && !subjectUnder(m, jsAPI+"DIRECT.GET.>") && !subjectUnder(m, jsAPI+"CONSUMER.MSG.NEXT.>") {
+ 				j.refuse(RuleDoubleDelivery, a.Name, x.Subject, "the server's own $JS.API.> import of a store account also takes %s", m)
+ 			}
+ 		}

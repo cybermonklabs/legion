@@ -256,7 +256,7 @@ func TestEveryStoreAccountOfEveryStepHasItsOperatorUser(t *testing.T) {
 func accountsMissingINFO(l Layout) []string {
 	var missing []string
 	for _, a := range l.Accounts {
-		if a.JetStream != nil || !slices.ContainsFunc(a.ServiceImports, func(i ServiceImport) bool { return strings.HasPrefix(i.LocalSubject(), "$JS.API.") }) {
+		if a.JetStream != nil || !slices.ContainsFunc(a.ServiceImports, func(i ServiceImport) bool { return strings.HasPrefix(i.Subject, "$JS.API.") }) {
 			continue
 		}
 		from := "JETSTREAM"
@@ -264,7 +264,7 @@ func accountsMissingINFO(l Layout) []string {
 			from = store
 		}
 		if !slices.ContainsFunc(a.ServiceImports, func(i ServiceImport) bool {
-			return i.From == from && bus.SubjectContains(i.LocalSubject(), "$JS.API.INFO")
+			return i.From == from && bus.SubjectContains(i.Subject, "$JS.API.INFO")
 		}) {
 			missing = append(missing, a.Name)
 		}
@@ -531,14 +531,14 @@ func TestAThresholdNeedsAResponseType(t *testing.T) {
 					require.NotZero(t, e.Response.Type, "%s's export %s", a.Name, e.Subject)
 				}
 				if strings.HasPrefix(a.Name, "READER_") || slices.ContainsFunc(e.To, func(to string) bool { return strings.HasPrefix(to, "READER_") }) {
-					require.Equal(t, Response{Type: topology.ResponseSingleton, Threshold: 2 * time.Minute}, e.Response, "%s's export %s", a.Name, e.Subject)
+					require.Equal(t, Response{Type: ResponseSingleton, Threshold: 2 * time.Minute}, e.Response, "%s's export %s", a.Name, e.Subject)
 				}
 			}
 		}
 		serving := mustAccount(t, l, "SERVING")
 		i := slices.IndexFunc(serving.ServiceExports, func(e ServiceExport) bool { return e.Subject == "envoy.catchup.v1.*.session.>" })
 		require.GreaterOrEqual(t, i, 0, "%s: SERVING exports no session subjects", step)
-		require.Equal(t, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold}, serving.ServiceExports[i].Response)
+		require.Equal(t, Response{Type: ResponseSingleton, Threshold: CatchupSessionResponseThreshold}, serving.ServiceExports[i].Response)
 		require.Equal(t, []string{ClientsAccount}, serving.ServiceExports[i].To)
 
 		serving.ServiceExports[i].Response.Type = 0
@@ -895,7 +895,6 @@ func TestTheIntakeReceiverCrossesExactlyItsCalls(t *testing.T) {
 		require.Equal(t, IntakeAccount, l.Place(Occupant{Kind: natsgrant.KindIntakeReceiver, User: natscred.ServiceUser}), "%s places the intake receiver", step)
 		var got []string
 		for _, i := range intake.ServiceImports {
-			require.Empty(t, i.Alias, "%s: INTAKE imports %s under an alias", step, i.Subject)
 			if i.Subject == "$JS.API.INFO" {
 				require.Equal(t, JetStreamAccount, i.From, "%s: INTAKE imports $JS.API.INFO from %s", step, i.From)
 				continue
@@ -1087,7 +1086,7 @@ func TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant(t *testi
 	t.Parallel()
 	in, err := TopologyInputs(nil)
 	require.NoError(t, err)
-	single := topology.ResponseSingleton
+	single := ResponseSingleton
 	want := []CatchupStorageCall{
 		{Call: "$KV.envoy_presence.>", Target: "KV_envoy_presence", Response: single},
 		{Call: "$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service", Target: "KV_envoy_presence", Response: single},
@@ -1115,7 +1114,7 @@ func TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant(t *testi
 
 func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 	t.Parallel()
-	single, stream := topology.ResponseSingleton, topology.ResponseStream
+	single, stream := ResponseSingleton, ResponseStream
 	for _, row := range []struct {
 		name     string
 		call     CatchupStorageCall
@@ -1168,7 +1167,7 @@ func TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt(t *testing.T) {
 			t.Parallel()
 			in, err := catchupStorageInputs([]string{row.publish})
 			require.NoError(t, err)
-			require.Equal(t, []CatchupStorageCall{{Call: row.publish, Target: row.target, Response: topology.ResponseSingleton}}, in.CatchupStorageCalls)
+			require.Equal(t, []CatchupStorageCall{{Call: row.publish, Target: row.target, Response: ResponseSingleton}}, in.CatchupStorageCalls)
 			require.Equal(t, row.added, in.CatchupStreamSubjects)
 			for _, step := range declaredSteps {
 				store := mustAccount(t, declared(t, step, in), "CATCHUP_STORE")
@@ -1233,7 +1232,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 	t.Parallel()
 	in, err := TopologyInputs(nil)
 	require.NoError(t, err)
-	in.CatchupStorageCalls = append(in.CatchupStorageCalls, CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: topology.ResponseStream})
+	in.CatchupStorageCalls = append(in.CatchupStorageCalls, CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: ResponseStream})
 	info := ServiceImport{Subject: "$JS.API.INFO", From: "JETSTREAM"}
 	for _, step := range declaredSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -1260,7 +1259,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 				k := slices.IndexFunc(exporter.ServiceExports, func(e ServiceExport) bool { return e.Subject == c.Call })
 				require.GreaterOrEqual(t, k, 0, "%s exports no %s", holder, c.Call)
 				require.Contains(t, exporter.ServiceExports[k].To, "CATCHUP_STORE", "%s's export of %s", holder, c.Call)
-				require.Equal(t, c.Response == topology.ResponseStream, exporter.ServiceExports[k].Response.Type == topology.ResponseStream, "the response of %s's export of %s", holder, c.Call)
+				require.Equal(t, c.Response == ResponseStream, exporter.ServiceExports[k].Response.Type == ResponseStream, "the response of %s's export of %s", holder, c.Call)
 			}
 			require.ElementsMatch(t, want, store.ServiceImports)
 			require.Empty(t, store.StreamImports)
@@ -1311,7 +1310,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 
 func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T) {
 	t.Parallel()
-	single := topology.ResponseSingleton
+	single := ResponseSingleton
 	for _, row := range []struct {
 		name    string
 		call    CatchupStorageCall
@@ -1322,7 +1321,7 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		{"control-direct-get", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness", Target: "ENVOY_CONTROL", Response: single}, nil, []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness", "ENVOY_CONTROL"}},
 		{"control-stream-level-direct-get", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.ENVOY_CONTROL", Target: "ENVOY_CONTROL", Response: single}, nil, []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "ENVOY_CONTROL"}},
 		{"another-stores-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_presence", Target: "KV_envoy_transfers", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_presence", "KV_envoy_transfers"}},
-		{"retired-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup", Target: "envoy-catchup", Response: topology.ResponseStream}, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup", "envoy-catchup"}},
+		{"retired-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup", Target: "envoy-catchup", Response: ResponseStream}, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup", "envoy-catchup"}},
 		{"retired-requests", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.ENVOY_CATCHUP_REQUESTS", Target: "ENVOY_CATCHUP_REQUESTS", Response: single}, nil, []string{"$JS.API.STREAM.INFO.ENVOY_CATCHUP_REQUESTS", "ENVOY_CATCHUP_REQUESTS"}},
 		{"retired-budget", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_sender_budget", Target: "KV_envoy_sender_budget", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_sender_budget", "KV_envoy_sender_budget"}},
 		{"retired-positions", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_session_positions", Target: "KV_envoy_session_positions", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_session_positions", "KV_envoy_session_positions"}},
@@ -1459,7 +1458,7 @@ func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
 		"$KV.envoy_presence.>":                     {},
 		"$JS.API.STREAM.INFO.KV_envoy_presence":    {},
 		"$JS.API.STREAM.MSG.GET.KV_envoy_presence": {},
-		"$JS.API.DIRECT.GET.KV_envoy_presence":     {Type: topology.ResponseStream},
+		"$JS.API.DIRECT.GET.KV_envoy_presence":     {Type: ResponseStream},
 	}, crossed, "the services PRESENCE exports to CLIENTS; a consumer call among them could change a reader of fan-out's")
 }
 
@@ -1514,7 +1513,7 @@ func importsReaching(t *testing.T, l Layout, account, stream string, own ...stri
 	var streams []StreamImport
 	a := mustAccount(t, l, account)
 	for _, i := range a.ServiceImports {
-		if reaches(i.Subject, i.LocalSubject()) {
+		if reaches(i.Subject) {
 			services = append(services, i)
 		}
 	}

@@ -4,7 +4,7 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-dispatch
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -284,6 +284,9 @@
+@@ -289,6 +289,9 @@
  		b.stream(holder(topology.CICopiesStream), ClientsAccount, advisory)
  	}
  	for _, bucket := range clientsKeyWrites() {
@@ -13,4 +13,4 @@
 +		}
  		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
  	}
- 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
+ 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: ResponseSingleton, Threshold: CatchupSessionResponseThreshold})

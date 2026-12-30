@@ -1,0 +1,15 @@
+# nats-render-service-import-renamed: the render writes each JetStream API import under another name.
+# package: ./infra/core/
+# must fail: TestEveryRenderedServiceImportKeepsItsName/first-hold
+# must fail: TestEveryRenderedServiceImportKeepsItsName/containment
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -110,7 +110,7 @@
+ 			exports = append(exports, Object{{"stream", e.Subject}, {"accounts", e.To}})
+ 		}
+ 		for _, i := range account.ServiceImports {
+-			imports = append(imports, Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}})
++			imports = append(imports, Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}, {"to", strings.Replace(i.Subject, "$JS.API.", "$JS.marks.API.", 1)}})
+ 		}
+ 		for _, i := range account.StreamImports {
+ 			imported := Object{{"stream", Object{{"account", i.From}, {"subject", i.Subject}}}}

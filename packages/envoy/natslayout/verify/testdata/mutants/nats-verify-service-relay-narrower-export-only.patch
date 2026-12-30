@@ -3,12 +3,12 @@
 # must fail: TestTheVerifierRefuses/relay-by-a-wider-export
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -174,7 +174,7 @@
+@@ -169,7 +169,7 @@
  	for _, a := range j.l.Accounts {
  		for _, e := range a.ServiceExports {
  			for _, i := range a.ServiceImports {
--				if meet, ok := natsgrant.SubjectsMeet(e.Subject, i.LocalSubject()); ok && !subjectUnder(meet, jsFlow+">") {
-+				if meet, ok := natsgrant.SubjectsMeet(e.Subject, i.LocalSubject()); ok && !subjectUnder(meet, jsFlow+">") && subjectUnder(e.Subject, i.LocalSubject()) {
+-				if natsgrant.SubjectsOverlap(e.Subject, i.Subject) {
++				if subjectUnder(e.Subject, i.Subject) {
  					j.refuse(RuleServiceRelay, a.Name, e.Subject, "its export to %s also takes its own import of %s from %s, which the server would relay", strings.Join(e.To, ", "), i.Subject, i.From)
  				}
  			}

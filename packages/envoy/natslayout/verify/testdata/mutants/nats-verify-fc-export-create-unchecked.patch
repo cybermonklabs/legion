@@ -1,8 +1,8 @@
 # nats-verify-fc-export-create-unchecked: flow-control-export passes an export of a declared stream's flow control to an account that imports no create of the stream's consumers, or the create of one alone.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/fc-export-without-a-create
 # must fail: TestTheVerifierRefuses/fc-export-with-one-consumers-create
-# must fail: TestTheVerifierRefuses/fc-export-to-notifications
+# must fail: TestNoAccountThatCreatesNoConsumerAnswersFlowControl/CLIENTS/first-form
+# must fail: TestNoAccountThatCreatesNoConsumerAnswersFlowControl/JETSTREAM/first-form
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -877,7 +877,7 @@
