@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The load test's webhook sender can post a share of its deliveries twice at one moment, fill a
+  share of its bodies to a given size and write down each delivery id that got a 2xx, and
+  `loadgen intake-check` compares those ids with the ids that were handled.
+time: 2026-12-30T21:10:00Z
+custom:
+  Issue: INFRA-7159

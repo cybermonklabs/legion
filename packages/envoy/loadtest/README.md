@@ -477,6 +477,7 @@ At ten times, the same parts run in `tenfold` with `--github-fake`, `--github-fa
 The merges driver uses `-merges-per-day N` (open-loop Poisson arrivals), `-merge-heads seeded-heads.json`, `-merge-settings delivery-settings.json` and `-merge-views N` (`/ws/live` views), beside `-github-fake`.
 In *merges.json*, `attempts` include failed fake notifications; `merges` count successful notifications, `envelopes` planned messages, `written` complete transport frames with retries, and `acked` stream acknowledgements.
 Webhook `attempts` include failed dials; `deliveries`/event `sent` count complete writes, `acked` 2xx. Older records lacking `attempts` do not prove writes. `minutes` counts each delivery in the minute it was planned for, dropped ones among the planned (`loadgen webhooks -h`).
+With `-accepted FILE` the sender lists each 2xx answer, and `loadgen intake-check` fails if an id there is absent from a list of the handled ids. A delivery posted twice (`-twice-share`) is owed once either post got a 2xx.
 
 ## The limits the judge holds
 

@@ -200,7 +200,8 @@ func TestTheSendersMinutesSumToItsTotals(t *testing.T) {
 //nolint:paralleltest // it calls Signal(syscall.SIGTERM) on its own process.
 func TestTheWebhookCommandWritesItsRecordOnSIGTERM(t *testing.T) {
 	listener := holdFirstWebhook(t)
-	args, out := webhookCommandArgs(t, listener.url, "-duration", "1h")
+	accepted := filepath.Join(t.TempDir(), "accepted.jsonl")
+	args, out := webhookCommandArgs(t, listener.url, "-duration", "1h", "-accepted", accepted, "-twice-share", "0.5")
 	done := make(chan error, 1)
 	go func() { done <- runWebhooks(args) }()
 	listener.awaitFirst(t, done)
@@ -226,6 +227,13 @@ func TestTheWebhookCommandWritesItsRecordOnSIGTERM(t *testing.T) {
 	}
 	if sum := sumOfMinutes(rec.Minutes); rec.Attempts == 0 || rec.Answered["200"] != rec.Attempts || sum.Planned != rec.Attempts+rec.Dropped {
 		t.Errorf("the record holds %d attempts answered %v and plans %d, want the held request's answer among them", rec.Attempts, rec.Answered, sum.Planned)
+	}
+	posts := map[int]int{}
+	for _, line := range readAccepted(t, accepted) {
+		posts[line.Attempt]++
+	}
+	if posts[1] != rec.Acked || posts[2] != rec.Twice.Answers["200"] || len(posts) > 2 {
+		t.Errorf("-accepted holds %v lines by attempt, and the record %d first and %v second answers; want a line for each, the held request's among them", posts, rec.Acked, rec.Twice.Answers)
 	}
 	if rec.MaxInFlight != 4096 {
 		t.Errorf("without -max-in-flight the record's cap is %d, want 4096", rec.MaxInFlight)

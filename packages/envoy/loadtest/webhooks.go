@@ -51,6 +51,8 @@ type webhookDraw struct {
 	base          bool
 	at            time.Time
 	run           int64
+	twice         bool
+	large         int
 	seq           int64
 }
 
@@ -436,6 +438,9 @@ type webhooksRecord struct {
 	Hour          string              `json:"hour"`
 	RateMultiple  float64             `json:"rate_multiple"`
 	Share         float64             `json:"share,omitempty"`
+	Twice         *webhooksTwice      `json:"twice,omitempty"`
+	Large         *webhooksLarge      `json:"large,omitempty"`
+	Answers       *webhooksAnswers    `json:"answers,omitempty"`
 	Copies        int                 `json:"copies"`
 	Started       time.Time           `json:"started"`
 	PlannedUntil  time.Time           `json:"planned_until"`
@@ -535,10 +540,13 @@ func (r *webhooksRecord) add(d webhookDraw, answer string, sent time.Time) {
 			r.LastSent = &sent
 		}
 	}
-	if len(answer) == 3 && answer[0] == '2' {
+	if acknowledged(answer) {
 		s.Acked++
 		m.Acked++
 		r.Acked++
+		if r.Large != nil && d.large > 0 {
+			r.Large.Acked++
+		}
 	}
 }
 
@@ -560,6 +568,11 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, 
 	body, err := webhookBody(d)
 	if err != nil {
 		return "error", time.Time{}
+	}
+	if d.large > 0 {
+		if body, err = enlargeWebhook(body, d.large); err != nil {
+			return "error", time.Time{}
+		}
 	}
 	var wrote atomic.Int64
 	trace := &httptrace.ClientTrace{
@@ -622,6 +635,10 @@ type webhookRun struct {
 	inflight      int64
 	subscriptions *webhookSubscriptions
 	poster        webhookPoster
+	twiceShare    float64
+	largeShare    float64
+	largeBytes    int
+	accepted      *acceptedLog
 	sleep         func(context.Context, time.Time) bool
 }
 
@@ -673,6 +690,7 @@ func (s *webhookSubscriptions) place(r *rand.Rand, planned webhookPlanned, j int
 
 func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksRecord) {
 	r := rand.New(rand.NewPCG(w.seed, w.seed^0x9e3779b97f4a7c15))
+	marks := rand.New(rand.NewPCG(w.seed, w.seed^0xd1b54a32d192ed03))
 	arrivals := mergeArrivals(r, w.plan.total*86400, from, to)
 	rec.Started = from.UTC()
 	requests := context.WithoutCancel(ctx)
@@ -701,10 +719,20 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		if !due(at) {
 			return
 		}
+		draws := make([]webhookDraw, w.copies)
+		for k := range draws {
+			draws[k] = webhookDraw{event: planned.event, action: planned.action, head: w.replicas[k][j], base: base, at: at, run: w.run, seq: seq}
+			draws[k].twice = marks.Float64() < w.twiceShare
+			if marks.Float64() < w.largeShare {
+				draws[k].large = w.largeBytes
+			}
+			seq++
+		}
 		dropped := inflight.Load()+int64(w.copies) > w.inflight
 		rec.plan(at, w.copies, dropped)
+		rec.planMarks(draws)
 		if dropped {
-			seq += int64(w.copies)
+			w.accepted.without2xx(at, "dropped", w.copies)
 			continue
 		}
 		if rec.MergeState != nil && (subscribed || base) {
@@ -716,17 +744,30 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 			}
 			rec.mu.Unlock()
 		}
-		draws := make([]webhookDraw, w.copies)
-		for k := range draws {
-			draws[k] = webhookDraw{event: planned.event, action: planned.action, head: w.replicas[k][j], base: base, at: at, run: w.run, seq: seq}
-			seq++
-		}
 		inflight.Add(int64(len(draws)))
 		for _, d := range draws {
 			wg.Go(func() {
-				defer inflight.Add(-1)
+				began := time.Now()
+				var again string
+				var second sync.WaitGroup
+				if d.twice {
+					second.Go(func() {
+						poster := w.poster
+						poster.receipts, poster.bodies = nil, nil
+						var sent time.Time
+						again, sent = poster.post(requests, d)
+						rec.addTwice(again, sent)
+						w.accepted.answered(d, again, began, 2)
+					})
+				}
 				answer, sent := w.poster.post(requests, d)
 				rec.add(d, answer, sent)
+				w.accepted.answered(d, answer, began, 1)
+				inflight.Add(-1)
+				second.Wait()
+				if !acknowledged(answer) && !acknowledged(again) {
+					w.accepted.without2xx(d.at, answer, 1)
+				}
 			})
 		}
 	}
@@ -757,11 +798,15 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	seed := fs.Uint64("rng-seed", 1, "the seed of the arrivals and of each delivery's event and head, so one seed sends one schedule")
 	subscribedPath := fs.String("subscribed", "", "loadgen pr-subscribers' record: each pull_request delivery of an action that owes a merge-state read names a subscribed pull request at the record's share of the named day, and each push names the base main at the day's share of pushes to a base")
 	maxInFlight := fs.Int("max-in-flight", webhookMaxInFlight, "the most deliveries that wait for an answer at once, each on a connection of its own: one due above it is dropped, planned and not sent")
+	twiceShare := fs.Float64("twice-share", 0, "the share, from 0 to under 1, of the deliveries that are posted twice at the same moment, with one id and one body; the record counts the second posts under twice alone, and they take no place of -max-in-flight")
+	largeShare := fs.Float64("large-share", 0, "the share, from 0 to under 1, of the deliveries whose body is filled up to -large-bytes")
+	largeBytes := fs.Int("large-bytes", 0, "with -large-share, required: the bytes that each such body is filled up to")
+	acceptedPath := fs.String("accepted", "", "where one JSON line is written for each 2xx answer; with it the record also holds the answer times and, by second, the deliveries that got no 2xx on any post. A write that fails ends the sender with an error")
 	natsURL := fs.String("nats", "", "the copy's NATS, on which the deliveries waiting for Dispatch's intake are read at the start, each minute and after the last answer; without it the record says that nothing was read")
 	out := fs.String("out", "", "where the record is written (required)")
 	probePath := fs.String("phase-probe", "", "serve causal phase event snapshots on this Unix socket until all deliveries finish")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r> [-share <s>]] [-subscribed <pr-subscribers.json>] [-max-in-flight <n>] [-nats <url>] [-phase-probe <socket>] -out <file>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r> [-share <s>]] [-subscribed <pr-subscribers.json>] [-max-in-flight <n>] [-twice-share <s>] [-large-share <s> -large-bytes <n>] [-accepted <file>] [-nats <url>] [-phase-probe <socket>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the rate of each event and action")
 		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds. It plans")
 		_, _ = fmt.Fprintln(fs.Output(), "deliveries for -duration or until SIGTERM or SIGINT, waits for the answer of each request in flight, and writes")
@@ -769,6 +814,10 @@ func sendWebhooks(ctx context.Context, args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), `"bodies":{"mean_bytes","production_mean_bytes","production_mean_source","events":[{"event","sent","mean_bytes","production":{"median","mean"}}],"events_source"},`)
 		_, _ = fmt.Fprintln(fs.Output(), `"minutes":[{"minute","planned","sent","acked","dropped"}],"waiting":{"not_read","readings":[{"at","consumers":{<consumer>:{"not_delivered","unacknowledged","not_read"}}}]},`)
 		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"}}, the last with -subscribed.`)
+		_, _ = fmt.Fprintln(fs.Output(), `With -twice-share it adds "twice":{"share","planned","sent","answers"}, with -large-share "large":{"share","bytes","planned","acked"}, and with -accepted`)
+		_, _ = fmt.Fprintln(fs.Output(), `"answers":{"ms":{"n","p50","p90","p95","p99","max"},"without_2xx":[{"second","answers"}]}: the times of the first posts that got an answer, and the deliveries`)
+		_, _ = fmt.Fprintln(fs.Output(), "without a 2xx on any post, in the second they were planned for, by the first post's status, error or dropped. Neither share changes which deliveries a seed sends, or when.")
+		_, _ = fmt.Fprintln(fs.Output(), `Each line of -accepted is {"id","event","at","attempt","twice"}: attempt 2 is the second post, and twice marks a delivery that is posted twice.`)
 		_, _ = fmt.Fprintln(fs.Output(), "minutes runs from started, and counts a delivery in the minute it was planned for: planned counts every copy, and one dropped at max_in_flight is planned and not sent.")
 		_, _ = fmt.Fprintln(fs.Output(), "waiting gives, for each consumer of Dispatch's intake ("+strings.Join(webhookIntakeConsumers, ", ")+"), the messages not delivered to it yet and those it has not acknowledged, or why they were not read.")
 		_, _ = fmt.Fprintln(fs.Output(), "attempts includes failed dials and writes; deliveries and each event's sent count complete HTTP writes, including a lost reply; acked counts 2xx answers. answered preserves every status and transport error.")
@@ -805,6 +854,9 @@ func sendWebhooks(ctx context.Context, args []string) error {
 		return errors.New("-out is required: where the record is written")
 	}
 	if err := checkMixShare(*share); err != nil {
+		return err
+	}
+	if err := checkWebhookMarks(*twiceShare, *largeShare, *largeBytes); err != nil {
 		return err
 	}
 	if err := readCredentials(credentialFile{"-secret", "-secret-file", *secretFile, &secret}); err != nil {
@@ -902,16 +954,36 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	if *natsURL != "" {
 		endReadings = watchWebhookIntakes(func() webhooksWaitingReading { return readWebhookIntakes(*natsURL) })
 	}
+	var accepted *acceptedLog
+	if *acceptedPath != "" {
+		planning, endPlanning := context.WithCancel(ctx)
+		defer endPlanning()
+		if accepted, err = createAcceptedLog(*acceptedPath, endPlanning); err != nil {
+			return err
+		}
+		ctx = planning
+	}
 	bodies := &webhookBodyCounts{}
 	start := time.Now()
 	run := webhookRun{plan: plan, replicas: replicas, copies: sends, run: start.Unix(), seed: *seed, inflight: int64(*maxInFlight), subscriptions: subscriptions,
+		twiceShare: *twiceShare, largeShare: *largeShare, largeBytes: *largeBytes, accepted: accepted,
 		poster: webhookPoster{client: client, listener: *listener, secret: secret, receipts: receipts, bodies: bodies}, sleep: sleepUntil}
 	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, RateMultiple: *rateMultiple, Share: doc.recordedShare(*share),
 		Copies: sends, MaxInFlight: *maxInFlight, LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
+	if *twiceShare > 0 {
+		record.Twice = &webhooksTwice{Share: *twiceShare, Answers: map[string]int{}}
+	}
+	if *largeShare > 0 {
+		record.Large = &webhooksLarge{Share: *largeShare, Bytes: *largeBytes}
+	}
 	run.send(ctx, start, start.Add(*duration), record)
 	record.Ended = time.Now().UTC()
 	record.Waiting = endReadings()
 	record.Bodies = bodies.record()
+	var acceptedErr error
+	if accepted != nil {
+		record.Answers, acceptedErr = accepted.close()
+	}
 	if receipts != nil {
 		ledger := receipts.snapshot()
 		record.PhaseReceipts = &ledger
@@ -926,6 +998,9 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	}
 	if err := writeIndentedJSON(*out, record); err != nil {
 		return err
+	}
+	if acceptedErr != nil {
+		return acceptedErr
 	}
 	lg := newLogger("webhooks")
 	lg.Printf("wrote %s: %d attempts, %d complete delivery writes, %d acknowledged (%d copies each, rate multiple %g, share %g, hour %s), answered %v, %d dropped",
