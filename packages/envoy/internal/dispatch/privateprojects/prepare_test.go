@@ -300,6 +300,52 @@ func TestAPassThatRanOutOfTimeForItsWritesIsFollowedByTheNextAtOnce(t *testing.T
 	r.requireKeys(t, keys...)
 }
 
+func TestAPassThatRanOutOfTimeWaitsAsUsualOnlyWhereNATSRefusedEachKey(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		refused, good int
+		unanswered    bool
+		want          time.Duration
+	}{
+		{"each key refused", 12, 0, false, Interval},
+		{"one key refused before the good ones", 1, 11, false, MinGap},
+		{"the first key unanswered", 0, 1, true, MinGap},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newPublicRig(t)
+			for i := range row.refused + row.good {
+				key := fmt.Sprintf("K%c", 'A'+i)
+				r.create(t, key, owner)
+				if i < row.refused {
+					r.exec(t, fmt.Sprintf(`update projects set slack_channels = (
+						select array_agg('C' || lpad((100 * %d + n)::text, 20, '0')) from generate_series(1, 16) n) where key = '%s'`, i, key))
+				}
+				r.setVisibility(t, key, "private")
+			}
+			r.boundMessages(t, 300)
+			proxy := testnats.StartProxy(t, r.server)
+			r.server = proxy.URL()
+			r.bucket = r.connect(t, "slow-refusals")
+			if row.unanswered {
+				defer proxy.Withhold("$KV.envoy_private_projects.KA", "").Release()
+			} else {
+				proxy.SetLatency(300 * time.Millisecond)
+			}
+			writer := r.restarted(t)
+			timers := clocktest.New(time.Now())
+			writer.Clock = timers
+			start(t, writer)
+			next := timers.AwaitArmed(t, "the loop's wait after the first pass", 1)
+			require.Contains(t, r.logs.String(), "write KA in KV bucket", "control: the first key was not written")
+			require.Equal(t, row.refused > 0, strings.Contains(r.logs.String(), "message size exceeds maximum allowed"), "control: NATS refuses a key by its size")
+			require.Contains(t, r.logs.String(), "deadline exceeded", "control: the pass ran out of time")
+			stored, _ := r.keys(t)
+			require.Equal(t, row.good > 0 && !row.unanswered, len(stored) > 0, "control: the pass stored %v", stored)
+			require.Equal(t, row.want, next[0].Sub(timers.Now()), "the wait before the next pass")
+		})
+	}
+}
+
 func TestAPrivateProjectWhoseEntryIsLostReadsAsGoingPrivateUntilItsNewSwitchStands(t *testing.T) {
 	r := newPublicRig(t)
 	r.create(t, "AA", owner)
