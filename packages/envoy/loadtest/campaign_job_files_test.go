@@ -160,11 +160,12 @@ func TestCampaignDryRunFailsWhereARunLacksARestartsEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, shape, outcome string
 		fetched              func(t *testing.T, dir string)
-		fails, posts         []string
+		fails, posts, lacks  []string
 	}{
 		{name: "its Job ended after the measured step", shape: "alone-32", outcome: "ends-after-measured",
 			fails: []string{"missing verbs.json, shape.json, related-checks.json,", "prewarm-restart.json", "BackoffLimitExceeded"},
-			posts: []string{"missing verbs.json, shape.json, related-checks.json, round-trip-after.json, server-speed.json, network-limit.json, kept-lines.json, kept-lines.jsonl.gz, prewarm-restart.json"}},
+			posts: []string{"missing verbs.json, shape.json, related-checks.json, round-trip-after.json, server-speed.json, network-limit.json, kept-lines.json, kept-lines.jsonl.gz, prewarm-restart.json"},
+			lacks: []string{shapeRecordFile, afterHourFile, "prewarm-restart.json"}},
 		{name: "a restart step was skipped", shape: "ep-32-cache", outcome: "swap-first",
 			fetched: func(t *testing.T, dir string) {
 				if err := os.Remove(filepath.Join(dir, "prewarm-restart-2.json")); err != nil {
@@ -182,7 +183,8 @@ func TestCampaignDryRunFailsWhereARunLacksARestartsEvidence(t *testing.T) {
 				}
 			},
 			fails: []string{"prewarm-restart-2.json (" + skipped + ")"},
-			posts: []string{"missing round-trip-after.json, server-speed.json, network-limit.json, kept-lines.jsonl.gz; not applicable prewarm-restart-2.json (" + skipped + ")"}},
+			posts: []string{"missing round-trip-after.json, server-speed.json, network-limit.json, kept-lines.jsonl.gz; not applicable prewarm-restart-2.json (" + skipped + ")"},
+			lacks: []string{"prewarm-restart-2.json"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -198,6 +200,16 @@ func TestCampaignDryRunFailsWhereARunLacksARestartsEvidence(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Errorf("the dry run ended with %v, want it to fail naming %q; it printed:\n%s", err, want, &c.out)
 				}
+			}
+			reports := c.stateNow().Reports
+			decision := reportDecision(t, reports[len(reports)-1])
+			for _, want := range append(tc.lacks, "not complete", tc.shape) {
+				if !strings.Contains(decision, want) {
+					t.Errorf("the last report's decision is %q, want it to name %q", decision, want)
+				}
+			}
+			if strings.Contains(decision, "not run yet") {
+				t.Errorf("the last report's decision is %q, though every Job has ended", decision)
 			}
 			result, err := os.ReadFile(filepath.Join(c.state, campaignResultFile))
 			if err != nil {
