@@ -33,7 +33,6 @@ func (s *Service) askBeforeLock(ctx context.Context, artifactID string) error {
 }
 
 func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) (silent bool, err error) {
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	read, ahead := ledger.takeMembersAhead(artifactID)
 	if !ahead {
