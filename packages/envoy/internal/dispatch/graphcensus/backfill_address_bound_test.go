@@ -9,11 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 
 	if _, err := database.Pool.Exec(ctx,
 		`insert into projects (key, name, default_assignee) values ('CBF', 'CBF project', 'alice')`); err != nil {
@@ -79,6 +81,7 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 func TestTheCensusHoldsNoAuthorOfACommentPastTheBound(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedAgreeingStore(t, database)
 
 	if _, err := database.Pool.Exec(ctx,
