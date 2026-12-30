@@ -971,6 +971,7 @@ export const QUESTION_MAP_RULES: Record<
   "block.invalid": "none",
   "block.repaired": "none",
   "check.state_changed": "none",
+  "node.changed": "none",
   "child.added": "none",
   "child.removed": "none",
   "child.status": "none",
@@ -1223,6 +1224,10 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     targets.push({ queryKey: ["subscribers", id] });
   }
   return targets;
+}
+
+function conversationTree(key: string): RefreshTarget {
+  return { queryKey: ["conversation-tree", key] };
 }
 
 function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }>): boolean {
@@ -1626,6 +1631,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "workflow.wait.declared" ||
     event.type === "workflow.wait.acknowledged"
   ) {
+    return targets;
+  }
+  if (event.type === "node.changed") {
+    targets.push(conversationTree(key));
     return targets;
   }
   return event satisfies never;

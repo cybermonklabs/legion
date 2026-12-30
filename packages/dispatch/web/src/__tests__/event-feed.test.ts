@@ -99,6 +99,7 @@ const READS = {
   comments: { key: ["comments", "CORE-1"] },
   components: { key: ["components", "CORE"] },
   conversationMessages: { key: ["issue-messages", "CORE-1"] },
+  conversationTree: { key: ["conversation-tree", "CORE-1"] },
   decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
   docAskPanel: {
@@ -2315,6 +2316,25 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { check: "k1", checks: ["k1", "k2"], issue: "CORE-1", state: "no" },
     { actor: { id: "dispatch-check-states", kind: "system" }, notify: false }
   ),
+  "node.changed": event(
+    "node.changed",
+    {
+      nodes: [
+        {
+          act: "accepted",
+          address: "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10",
+          author: { id: "s1", kind: "session" },
+          kind: "requirement",
+          state_after: "settled",
+          state_before: "proposed",
+          text: "Writes keep their order.",
+          text_cut: false,
+          under: "dispatch://CORE-1/message/m-1",
+        },
+      ],
+    },
+    { actor: { id: "alice", kind: "user" } }
+  ),
   "child.added": event("child.added", { child_key: "CORE-2" }),
   "child.removed": event("child.removed", { child_key: "CORE-2" }),
   "child.status": event("child.status", { child_key: "CORE-2", from: "todo", to: "done" }),
@@ -2575,6 +2595,7 @@ const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
   "issue.eligibility_changed": ["detail", "labelledProjectList", "log", "projectList"],
   "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
+  "node.changed": ["conversationTree", "detail", "labelledProjectList", "log", "projectList"],
   "result.superseded": ["detail", "labelledProjectList", "log", "projectList", "results"],
   "workflow.report.accepted": ["detail", "labelledProjectList", "log", "projectList", "steps"],
   "workflow.task.changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
@@ -2582,6 +2603,13 @@ const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "workflow.wait.acknowledged": ["detail", "labelledProjectList", "log", "projectList"],
   "workflow.wait.declared": ["detail", "labelledProjectList", "log", "projectList"],
 };
+
+test("node.changed refreshes the issue's conversation tree and the issue read that says whether the tree holds a node", () => {
+  const refreshed = refreshedReads(eventsByType["node.changed"]);
+  expect(refreshed).toContain("conversationTree");
+  expect(refreshed).toContain("detail");
+  expect(refreshedReads(eventsByType["check.state_changed"])).not.toContain("conversationTree");
+});
 
 test.each(Object.entries(eventsByType).filter(([, incoming]) => incoming.issue_key !== null))(
   "%s refreshes its issue's detail, its log and its project list, no other issue's detail, and no read its whole refresh leaves out",
