@@ -63,7 +63,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 	answer := displaymodel.IssueTreeRead{
 		Issue: key, View: conversationView, Nodes: []displaymodel.IssueTreeNode{},
 		DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{},
-		AgentThreads: &page.AgentThreads, MayWrite: &mayWrite, MaySettle: &maySettle,
+		MayWrite: &mayWrite, MaySettle: &maySettle,
 	}
 	continuation := func(node displaymodel.IssueTreeNode) *string {
 		return (treeCursor{Issue: key, View: conversationView, Reader: query.reader, Placement: page.Placement,
