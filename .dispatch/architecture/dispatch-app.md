@@ -8,6 +8,7 @@ depends_on:
   dispatch-api: build
   dispatch-architecture: build
   dispatch-asks: build
+  dispatch-asks-rows: build
   dispatch-auth: build
   dispatch-checks: build
   dispatch-delivery: build
@@ -22,6 +23,7 @@ depends_on:
   dispatch-graph: build
   dispatch-hnsw-freeze: build
   dispatch-identity: build
+  dispatch-inbox: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
@@ -40,6 +42,7 @@ depends_on:
   dispatch-telemetry: build
   dispatch-text: build
   dispatch-textversions: build
+  dispatch-upkeep: build
   dispatch-usecases: build
   dispatch-versions: build
   dispatch-web: runtime
@@ -51,7 +54,6 @@ depends_on:
   weborigin: build
 paths:
   - packages/envoy/cmd/dispatch
-  - packages/envoy/cmd/dispatch-migrate
   - packages/envoy/cmd/dispatch-seed
   - packages/envoy/cmd/dispatch-write-counts-test
   - packages/envoy/cmd/merge-bot-check
@@ -60,7 +62,6 @@ paths:
   - packages/envoy/internal/dispatch/routes
   - packages/envoy/internal/dispatch/dashboard
   - packages/envoy/internal/dispatch/issuerecords
-  - packages/envoy/internal/dispatch/api/apitest
   - packages/envoy/internal/dispatch/apptest
   - packages/envoy/internal/dispatch/benchtime
   - packages/envoy/internal/dispatch/telemetry/telemetrytest
