@@ -466,7 +466,15 @@ var ExternalURLForTest = externalURL
 
 var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
-var FootnoteParseOfForTest = footnoteParseOf
+func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnoteParse {
+	parse, err := footnoteParseOf(markdown, artifactID, ranged)
+	if err != nil {
+		panic(err)
+	}
+	return parse
+}
+
+var NestedBlocksForTest = nestedBlocks
 
 type GoingActionV2ForTest = GoingActionV2
 
@@ -699,6 +707,8 @@ func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
 
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
 
+var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
+
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
@@ -905,6 +915,8 @@ type PastAnswerFieldsForTest struct {
 var PastWaitingOnStatementForTest = pastWaitingOnStatement
 
 var PersonCredentialForTest = personCredential
+
+const PersonMarksLockNamespaceForTest = personMarksLockNamespace
 
 type PersonNodeForTest = PersonNode
 

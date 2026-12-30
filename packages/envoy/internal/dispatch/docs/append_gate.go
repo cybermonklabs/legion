@@ -112,7 +112,11 @@ type appendGate struct {
 	read appendGateRead
 }
 
-func queueAppendGate(b *pgx.Batch, room string, ceiling *int64) *appendGate {
+type statementQueue interface {
+	Queue(sql string, args ...any) *pgx.QueuedQuery
+}
+
+func queueAppendGate(b statementQueue, room string, ceiling *int64) *appendGate {
 	gate := &appendGate{room: room}
 	b.Queue(appendGateStatement, room, ceiling).QueryRow(gate.scan)
 	return gate

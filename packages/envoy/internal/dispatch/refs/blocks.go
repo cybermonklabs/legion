@@ -1374,13 +1374,13 @@ type blockState struct {
 // stand, and an owner left with no block loses every window it had.
 //
 // One statement writes every window, sent with its locks before it and the delete of the owner's
-// queued windows after it, so a document of fifty windows costs one round trip, and the marker that
-// listed the owner is settled in that same round trip, an item's and a document's alike
-// (clearItemWindowsOwed, WriteDocumentWindows). The owner's slot (takeWindowSlot) goes before the
-// rows (lockWindows), the order that the embedder and the activation of search upkeep take them in.
-// These are the last statements of the transaction that sends them, and everything they write was
-// decided before the locks, so the transaction takes its transaction id here and holds it only to
-// the commit (WriteDocumentWindows, WriteItemWindows).
+// queued windows after it, once the first lock's lift has run (store.WriteBatch.Send), so a document
+// of fifty windows costs two round trips, and the marker that listed the owner is settled with the
+// write, an item's and a document's alike (clearItemWindowsOwed, WriteDocumentWindows). The owner's
+// slot (takeWindowSlot) goes before the rows (lockWindows), the order that the embedder and the
+// activation of search upkeep take them in. These are the last statements of the transaction that
+// sends them, and everything they write was decided before the locks, so the transaction takes its
+// transaction id here and holds it only to the commit (WriteDocumentWindows, WriteItemWindows).
 //
 // The windows go through jsonb_to_recordset in the
 // top-level select; the state query, the stamp of what it returns and the delete are common table
