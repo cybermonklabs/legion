@@ -113,6 +113,7 @@ func TestAnAdmissionHoldOnTheServiceTokenEndsOnlyOnceTheStoredEventsAreApplied(t
 			reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 				{Key: root, ResolvedRepo: repo, Title: "held", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 			}, int64(stored.Sequence), intake.DispatchConsumerPosition{})
+			drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
 			if !admission.Held() {
 				t.Fatal("Held() = false over a record behind Dispatch, want it held")
 			}
@@ -256,6 +257,7 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 				},
 				BeforeBoot: func(rig *idleWakeRig) {
 					rig.js = admin
+					rig.agents.natsURL = rig.natsURL
 					bridge = bridgeWakes(t, rig.natsURL, admin)
 				},
 			}, idleRigSeed{name: messaged, roles: implementer}, idleRigSeed{name: commented, roles: implementer})
@@ -264,7 +266,6 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 			rig.agents.setPlan(byComment.key, string(byComment.role), idleRigPlan{TakeTurn: true, Topics: []string{topic}})
 			rig.launchIssues(rig.issues...)
 			rig.awaitReleased(byMessage, byComment)
-			rig.markPrompts()
 
 			fresh := idleRigIssue{name: "fresh", key: rig.cfg.Project + "-" + strconv.Itoa(len(rig.issues)+1), role: claim.RoleArchitect, roles: []claim.Role{claim.RoleArchitect}}
 			fresh.tree = fresh.key
