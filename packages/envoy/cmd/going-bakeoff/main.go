@@ -1,6 +1,7 @@
 // Command going-bakeoff measures the command bar's decision model on the decision cases of R13
-// (going/bakeoff/cases.json): for each case, the right action and the right line on top (R2) on at
-// least 95% of the answers, and 95% of the answers in under 500 ms. It reads each case through the
+// (going/bakeoff/cases.json): for each case, the right kind of write (none, new issues, or a
+// change, from the case's action) and the right line on top (R2) on at least 95% of the answers,
+// 95% of the answers in under 500 ms, and no case unanswered. It reads each case through the
 // server's own function, api.ReadFirstLine with the case's page as the bar sends it, and names the
 // line with question.FirstLine, one case at a time, so each time is one case's own. An answer the
 // server would give with decided false, because no decision came back in its 500 ms, counts as
@@ -14,7 +15,8 @@
 //
 // --out keeps every answer as JSON. --score calls no model: it scores the answers a run kept against
 // the cases of --cases, which is how a change of the labels is shown to move the score. The command
-// exits 0 when both floors are met, 1 when one is missed or the run fails, and 2 on a usage error.
+// exits 0 when both floors are met with every case answered, in each repeat on its own as well, 1
+// when they are not or the run fails, and 2 on a usage error.
 package main
 
 import (
@@ -154,11 +156,15 @@ func printReport(w io.Writer, run savedRun, r bakeoff.Report) {
 		return fmt.Sprintf("%d of %d (%.1f%%)", n, r.Answers, 100*r.Share(n))
 	}
 	fmt.Fprintf(w, "going-bakeoff: %s at %s, %d cases asked %d times\n", run.Model, run.Endpoint, r.Cases, run.Repeats)
-	fmt.Fprintf(w, "right action: %s\n", share(r.RightWrites))
+	fmt.Fprintf(w, "right kind of write: %s\n", share(r.RightWrites))
 	fmt.Fprintf(w, "right line on top: %s\n", share(r.RightLine))
-	fmt.Fprintf(w, "right action and line: %s, floor %.0f%%\n", share(r.Right), 100*bakeoff.RightFloor)
+	fmt.Fprintf(w, "right kind of write and line: %s, floor %.0f%%\n", share(r.Right), 100*bakeoff.RightFloor)
 	fmt.Fprintf(w, "in under 500 ms: %s, floor %.0f%%; p50 %.0f ms, p95 %.0f ms\n", share(r.InTime), 100*bakeoff.InTimeFloor, r.P50, r.P95)
-	fmt.Fprintf(w, "unanswered: %d\n", r.Unanswered)
+	fmt.Fprintf(w, "unanswered: %d, floor 0\n", r.Unanswered)
+	for _, each := range r.Repeats {
+		fmt.Fprintf(w, "repeat %d: right %d of %d, in under 500 ms %d, unanswered %d, p95 %.0f ms, meets %t\n",
+			each.Repeat, each.Right, each.Answers, each.InTime, each.Unanswered, each.P95, each.Meets())
+	}
 	for _, m := range r.Misses {
 		got := m.GotWrites + "/" + m.GotLine
 		if m.Error != "" {

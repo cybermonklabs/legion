@@ -1,6 +1,6 @@
 // Package bakeoff holds the decision cases of R13 and scores a decision model's answers to them:
-// the right action and the right line on top (R2) for at least 95% of the cases, and 95% of the
-// answers in under 500 ms.
+// the right kind of write (none, new issues, or a change) and the right line on top (R2) for at
+// least 95% of the cases, and 95% of the answers in under 500 ms, with every case answered.
 package bakeoff
 
 import (
@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -113,16 +114,18 @@ type Miss struct {
 }
 
 type Report struct {
-	Cases       int     `json:"cases"`
-	Answers     int     `json:"answers"`
-	RightWrites int     `json:"right_writes"`
-	RightLine   int     `json:"right_line"`
-	Right       int     `json:"right"`
-	InTime      int     `json:"in_time"`
-	Unanswered  int     `json:"unanswered"`
-	P50         float64 `json:"p50_ms"`
-	P95         float64 `json:"p95_ms"`
-	Misses      []Miss  `json:"misses,omitempty"`
+	Repeat      int      `json:"repeat,omitempty"`
+	Cases       int      `json:"cases"`
+	Answers     int      `json:"answers"`
+	RightWrites int      `json:"right_writes"`
+	RightLine   int      `json:"right_line"`
+	Right       int      `json:"right"`
+	InTime      int      `json:"in_time"`
+	Unanswered  int      `json:"unanswered"`
+	P50         float64  `json:"p50_ms"`
+	P95         float64  `json:"p95_ms"`
+	Misses      []Miss   `json:"misses,omitempty"`
+	Repeats     []Report `json:"repeats,omitempty"`
 }
 
 // Share is the part of the answers that n counts.
@@ -133,10 +136,19 @@ func (r Report) Share(n int) float64 {
 	return float64(n) / float64(r.Answers)
 }
 
-// Meets reports whether the answers meet both floors of R13: the right action and line on top for
-// at least 95% of them, and at least 95% of them in under 500 ms.
+// Meets reports whether the answers meet both floors of R13: the right kind of write and line on
+// top for at least 95% of them, and at least 95% of them in under 500 ms. Every answer must be
+// there, and where the cases were asked more than once, every repeat must meet the floors alone.
 func (r Report) Meets() bool {
-	return r.Answers > 0 && r.Share(r.Right) >= RightFloor && r.Share(r.InTime) >= InTimeFloor
+	if r.Answers == 0 || r.Unanswered > 0 || r.Share(r.Right) < RightFloor || r.Share(r.InTime) < InTimeFloor {
+		return false
+	}
+	for _, each := range r.Repeats {
+		if !each.Meets() {
+			return false
+		}
+	}
+	return true
 }
 
 // Load reads cases.json from fsys (Parse).
@@ -175,7 +187,8 @@ func Parse(data []byte) ([]Case, error) {
 }
 
 // Score puts every answer to its case. Each case must have the same number of answers, each with
-// the case's words, so a run of other cases, or one that left a case out, is refused.
+// the case's words, so a run of other cases, or one that left a case out, is refused. Answers of
+// more than one repeat are also scored repeat by repeat, in Repeats.
 func Score(cases []Case, answers []Answer) (Report, error) {
 	if len(cases) == 0 {
 		return Report{}, errors.New("bakeoff: no cases to score")
@@ -219,6 +232,20 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 	}
 	slices.Sort(times)
 	report.P50, report.P95 = percentile(times, 50), percentile(times, 95)
+	byRepeat := map[int][]Answer{}
+	for _, a := range answers {
+		byRepeat[a.Repeat] = append(byRepeat[a.Repeat], a)
+	}
+	if len(byRepeat) > 1 {
+		for _, n := range slices.Sorted(maps.Keys(byRepeat)) {
+			each, err := Score(cases, byRepeat[n])
+			if err != nil {
+				return Report{}, fmt.Errorf("bakeoff: repeat %d: %w", n, err)
+			}
+			each.Repeat, each.Misses = n, nil
+			report.Repeats = append(report.Repeats, each)
+		}
+	}
 	return report, nil
 }
 

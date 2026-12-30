@@ -147,7 +147,7 @@ func TestTheSameAnswersAgainstTenChangedLabelsReadUnderTheFloor(t *testing.T) {
 	}
 	calls := model.calls.Load()
 	code, out := runBakeoff(t, "--score", saved, "--cases", changedPath)
-	if code != 1 || !strings.Contains(out, "right action and line: 120 of 130 (92.3%)") {
+	if code != 1 || !strings.Contains(out, "right kind of write and line: 120 of 130 (92.3%)") {
 		t.Fatalf("scored against ten changed labels: exit %d, want 1 and 120 of 130 right:\n%s", code, out)
 	}
 	if model.calls.Load() != calls {
@@ -180,8 +180,8 @@ func TestASlowModelMissesTheTimeFloor(t *testing.T) {
 	}
 	model := newStandIn(t, 520*time.Millisecond, asLabelled)
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--cases", few)
-	if code != 1 || !strings.Contains(out, "in under 500 ms: 0 of 3") {
-		t.Fatalf("a model slower than 500 ms: exit %d, want 1 with none in time:\n%s", code, out)
+	if code != 1 || !strings.Contains(out, "in under 500 ms: 0 of 3") || !strings.Contains(out, "unanswered: 3, floor 0") {
+		t.Fatalf("a model slower than 500 ms: exit %d, want 1 with none in time and all three cut off at the server's 500 ms:\n%s", code, out)
 	}
 }
 
