@@ -1138,10 +1138,20 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 		return err
 	}
 	defer connection.Release()
+	return fillLeftNoSession(key, template, closed, connection, func(what string, holds func() bool) error {
+		return testwait.InHelper("storetest", what, holds)
+	})
+}
+
+// fillLeftNoSession is noSessionLeftOpen's check, read through connection and waiting through wait:
+// testwait in a test binary, a bound of its own in BuildSnapshotFilled. It waits until no session
+// on template is one of closed, then fails on any client session still there, which is one the
+// Fill of Filled key left open.
+func fillLeftNoSession(key, template string, closed []int32, connection sessionReader, wait func(what string, holds func() bool) error) error {
 	var sessions []templateSession
 	var readErr error
 	what := fmt.Sprintf("Postgres to end the backends of the %d connections that the pools of Filled %q closed, or its Fill took out of them and closed, as its Fill returned, on its template %s", len(closed), key, template)
-	if err := testwait.InHelper("storetest", what, func() bool {
+	if err := wait(what, func() bool {
 		sessions, readErr = templateSessions(context.Background(), connection, template)
 		return readErr != nil || !slices.ContainsFunc(sessions, func(session templateSession) bool {
 			return slices.Contains(closed, session.pid)
@@ -1232,9 +1242,15 @@ type templateSession struct {
 	application, state, query string
 }
 
+// sessionReader is a connection templateSessions reads through: an admin connection of a test
+// binary (*pgxpool.Conn), or the snapshot action's own (*pgx.Conn).
+type sessionReader interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // templateSessions reads the client sessions connected to template, oldest first, each query cut
 // to leftOpenQueryShown characters.
-func templateSessions(ctx context.Context, connection *pgxpool.Conn, template string) ([]templateSession, error) {
+func templateSessions(ctx context.Context, connection sessionReader, template string) ([]templateSession, error) {
 	rows, err := connection.Query(ctx, `
 		select pid, coalesce(application_name, ''), coalesce(state, ''),
 			left(coalesce(query, ''), $2) || case when length(query) > $2 then '…' else '' end
