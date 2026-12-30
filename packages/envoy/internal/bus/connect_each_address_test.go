@@ -263,6 +263,22 @@ func TestAConnectAfterOneThatIsDownLeavesEachTryToTheBackground(t *testing.T) {
 	}
 }
 
+func TestATryThatTheStartsLimitRefusesIsOneOfTheSkipped(t *testing.T) {
+	t.Parallel()
+	startClock := clocktest.New(time.Now())
+	tries := &StartTries{Clock: startClock}
+	require.False(t, tries.over())
+	startClock.Advance(firstRoundBound)
+	var waits atomic.Int64
+	conn, err := Dial("service", []string{startAccepting(t)}, noEnvironment, WithConnectInBackground(), tries.After(new(Client)),
+		WithCredential(nats.UserInfo("service", "service"), nil), WithLogger(slog.New(slog.DiscardHandler)),
+		WithRedialWait(func(int, time.Duration) time.Duration { waits.Add(1); return 0 }))
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	testwait.Eventually(t, "the connection", conn.IsConnected)
+	require.EqualValues(t, 1, waits.Load(), "the waits of the background before the connection, where its first round tries the server")
+}
+
 // Each address before the last one holds its try for the whole connect timeout, on a test clock.
 func TestAConnectInTheBackgroundHoldsItsCallerForThreeSilentAddressesAtMost(t *testing.T) {
 	t.Parallel()
