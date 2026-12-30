@@ -7,6 +7,7 @@ import {
   isClosed,
   named,
   opened,
+  overtaken,
   type Pace,
   reconnect,
   refusedAgain,
@@ -131,6 +132,18 @@ test("rule 12: a call that nothing asks for has no silence before its wait ends,
   const again = { since: 20_000, missingSince: 20_000, tries: 0, until: 20_000 };
   expect(wanted(silent, 20_000)).toEqual({ ...silent, wait: again });
   expect(wanted(resting, 20_000)).toBe(resting);
+});
+
+test("rule 7: the pause of an overtaken list goes on while the service refuses the list and nothing asks for it, and its silence begins with the next wish", () => {
+  const pause = overtaken(blocked({}), 3, 0, none);
+  const resting = idle(pause, 1_000);
+  expect(resting).toMatchObject({ hold: "blocked", wait: { since: 10_000, until: 10_000 } });
+  expect(idle(resting, 2_000)).toBe(resting);
+  expect(regular(resting, 2_000).wait?.until).toBe(10_000);
+  const again = wanted(resting, 2_000);
+  expect(again.wait).toEqual({ since: 2_000, missingSince: 2_000, tries: 0, until: 10_000 });
+  expect(wanted(again, 3_000)).toBe(again);
+  expect(idle(resting, 10_000)).toEqual({ hold: "blocked" });
 });
 
 test("rule 12: a wait that a new connection or the regular beat cuts short takes the start of its silence along", () => {

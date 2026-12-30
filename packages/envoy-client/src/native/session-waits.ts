@@ -126,13 +126,17 @@ export function unmoved({ wait }: Pace, after: Pace, now: number): Pace {
   return { ...after, wait: { ...again, since: wait.since } };
 }
 
-/** While nothing asks for the call: a running wait goes on, and a silence can begin only where it ends. */
+/**
+ * While nothing asks for the call: a running wait goes on, and a silence can begin only where it ends. Of a lane that the
+ * service refuses, only the pause of a list that was overtaken goes on.
+ */
 export function idle(before: Pace, now: number): Pace {
   const { wait, ...rest } = before;
   if (wait === undefined) return before;
-  if (rest.hold === "blocked") return rest;
-  if (isDue(wait, now)) return {};
-  const { until } = wait;
+  const { call, until } = wait;
+  if (rest.hold === "blocked") {
+    if (call !== undefined || until <= Math.max(now, rest.closedUntil ?? now)) return rest;
+  } else if (isDue(wait, now)) return {};
   return wait.since === until
     ? before
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
@@ -140,9 +144,12 @@ export function idle(before: Pace, now: number): Pace {
 
 /** Something asks again for a call that the service refuses: its silence begins now. */
 export function wanted(before: Pace, now: number): Pace {
-  return before.hold !== "blocked" || before.wait !== undefined
-    ? before
-    : { ...before, wait: { since: now, missingSince: now, tries: 0, until: now } };
+  const { hold, wait } = before;
+  if (hold !== "blocked" || (wait !== undefined && wait.since <= now)) return before;
+  return {
+    ...before,
+    wait: { since: now, missingSince: now, tries: 0, until: wait?.until ?? now },
+  };
 }
 
 /** The service has closed the lane for a time. */
