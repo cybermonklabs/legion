@@ -14,13 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-const taggedAnswerCacheControl = "private, no-cache"
-
 func tagAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &taggingWriter{ResponseWriter: w}
 		handler(answer, r)
-		answer.finish(r.Header.Values("If-None-Match"))
+		var ifNoneMatch []string
+		if callerAllowsNotModified(r) {
+			ifNoneMatch = r.Header.Values("If-None-Match")
+		}
+		answer.finish(ifNoneMatch)
 	}
 }
 
@@ -61,7 +63,7 @@ func (w *taggingWriter) decide(status int) bool {
 
 func revalidateEachUse(header http.Header) {
 	if header.Get("Cache-Control") == "" {
-		header.Set("Cache-Control", taggedAnswerCacheControl)
+		header.Set("Cache-Control", core.TaggedAnswerCacheControl)
 	}
 }
 
