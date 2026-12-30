@@ -1266,8 +1266,8 @@ type Config struct {
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
 	// the key of the connections' labels. It signs in as BROKER_DATABASE_URL does, and its tables stand in the one
 	// schema that its search_path names, or in public. Unset, they stand in the broker's own database.
-	// The broker starts also while this database is away. Until the broker has read it once, the hub
-	// admits the operator alone. The rows of one database do not follow to the other when the setting
+	// While this database is away, a broker that starts waits as long as another one serves at its address,
+	// and else goes on after a minute. Until it has read the database once, the hub admits the operator alone. The rows of one database do not follow to the other when the setting
 	// changes.
 	//
 	// The last four are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
