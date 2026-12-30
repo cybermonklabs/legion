@@ -431,6 +431,7 @@ func (s *server) background() Background {
 		QueueUndelivered:          s.queueUndelivered,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
+		AskAtCommit:               s.askAtLinkCommit,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
 		RunChangePlanner: func(ctx context.Context) {
@@ -510,7 +511,8 @@ type Background struct {
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
 	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
 	// refuses (NameCredential) records nothing.
-	TimeAuth func(http.HandlerFunc) http.HandlerFunc
+	TimeAuth    func(http.HandlerFunc) http.HandlerFunc
+	AskAtCommit func(ctx context.Context, w http.ResponseWriter, justResolved *http.Request) context.Context
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on

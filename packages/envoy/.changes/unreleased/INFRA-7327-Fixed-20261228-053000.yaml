@@ -16,7 +16,7 @@ body: |-
   That attempt can still start, up to five seconds after it was asked for.
   An answer's stream also checks its sources before each saved frame, so a withdrawal during one frame stops the later text.
   The RUM forward and the completion of a GitHub account link judge their person after the request's body.
-  The completion judges its person again before it records the link.
+  The completion judges its person again before it records the link, and once more just before the link is stored if the last answer is more than four seconds old.
   When it refuses the link there, GitHub revokes the token it gave, also where the link's own time is up.
   `DELETE /api/v1/projects/{key}/legion/daemon`, and its `/api/v2` route, no longer delete the setting when they read the request's body and the read fails.
   A person's request that states the length of its body still deletes, because Dispatch does not read that body.

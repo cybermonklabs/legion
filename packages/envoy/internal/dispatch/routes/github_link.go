@@ -326,13 +326,18 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
 		return
 	}
-	if err := connections.CompleteLink(work, claim, user, tokens, client); err != nil {
+	if err := connections.CompleteLink(r.askAtCommit(work, w, req), claim, user, tokens, client); err != nil {
 		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
 			slog.Error("dispatch: a GitHub account link's outcome is unknown", "email", email, "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "GitHub may have been linked. Open Settings to see whether it is connected.", codeGitHubLinkOutcomeUnknown)
 			return
 		}
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
+		var refused *core.WriteCredentialRefusal
+		if errors.As(err, &refused) {
+			identity.WriteError(w, refused.Err)
+			return
+		}
 		if errors.Is(err, store.ErrGitHubLinkEnded) {
 			writeCodeError(w, http.StatusConflict, "the GitHub link was ended while it completed; start again in Settings", codeGitHubLinkEnded)
 			return

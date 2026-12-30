@@ -51,21 +51,30 @@ func (s *server) withWriteCredentialCheck(next http.HandlerFunc) http.HandlerFun
 			}
 			return held.Committed, nil
 		})
-		ctx = store.WithBeforeWriteCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			held.Mu.Lock()
-			admitted := held.Ended || held.Stored || s.Clock().Now().Sub(held.Resolved) <= s.commitCredentialAge(r)
-			held.Mu.Unlock()
-			if admitted {
-				return nil
-			}
-			if err := s.CredentialStandsOn(ctx, tx, r); err != nil {
-				return refuseWrite(r.Context(), held, err)
-			}
-			s.CredentialResolved(r)
-			return nil
-		})
-		next(w, r.WithContext(ctx))
+		next(w, r.WithContext(s.askAtCommit(ctx, held, r)))
 	}
+}
+
+func (s *server) askAtCommit(ctx context.Context, held *core.WriteCredential, r *http.Request) context.Context {
+	return store.WithBeforeWriteCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		held.Mu.Lock()
+		admitted := held.Ended || held.Stored || s.Clock().Now().Sub(held.Resolved) <= s.commitCredentialAge(r)
+		held.Mu.Unlock()
+		if admitted {
+			return nil
+		}
+		if err := s.CredentialStandsOn(ctx, tx, r); err != nil {
+			return refuseWrite(r.Context(), held, err)
+		}
+		s.CredentialResolved(r)
+		return nil
+	})
+}
+
+func (s *server) askAtLinkCommit(ctx context.Context, w http.ResponseWriter, r *http.Request) context.Context {
+	held := &core.WriteCredential{Header: w.Header(), Resolved: s.Clock().Now()}
+	ctx = store.WithBeforeWrite(ctx, func(context.Context) (func(), error) { return held.Committed, nil })
+	return s.askAtCommit(ctx, held, r)
 }
 
 func refuseWrite(ctx context.Context, held *core.WriteCredential, refusal error) error {
