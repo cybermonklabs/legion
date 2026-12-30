@@ -1,9 +1,10 @@
 import { envelopeText } from "../envelope-text";
-import { SessionService } from "../session-mail/service";
 import { SESSION } from "../session-judge/context";
+import { SessionService } from "../session-mail/service";
+import type { Moment } from "../session-mail/types";
+import { observesLists } from "./list-stores";
 import { HeldClock, hex } from "./wire";
 import type { World } from "./world";
-import { observesLists } from "./list-stores";
 
 export const RESTORES = [
   "the mailboxes",
@@ -129,6 +130,15 @@ export function restores(world: World, what: Restore): void {
   }
   observesLists(world);
   world.judge.restored(world.store, world.service.place(SESSION).seq);
+}
+
+/** @internal The mailboxes from before a restore are in force again, whole and under their own id. */
+export function standsAgain(world: World, { mailboxes }: Pick<Moment, "mailboxes">): void {
+  world.service.restore({ mailboxes }, { mailboxes: mailboxes.id }, mailboxes.last);
+  world.store = mailboxes.id;
+  world.last = mailboxes.last;
+  world.judge.restored(world.store, world.service.place(SESSION).seq);
+  observesLists(world);
 }
 
 /** @internal A message can be copied only by the list in fan-out's own row. */

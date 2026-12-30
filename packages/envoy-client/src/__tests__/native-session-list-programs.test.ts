@@ -1,11 +1,15 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   ack,
+  answerTo,
+  beat,
   gap,
   giveGap,
   known,
   list,
   page,
+  Rig,
+  reconnect,
   STORED,
   saveAll,
   serve,
@@ -13,6 +17,7 @@ import {
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
+import { listOnceSaved } from "../native/session-news";
 
 const aList = { ...list, list_seq: 90211n, topics: ["T"] };
 const old = { ...list, list_seq: 90180n, topics: [] };
@@ -79,6 +84,7 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
 });
 
 test("LO13.3: a saved-only request retries the acknowledgement on changed's returned base", () => {
+  const taken_off = new Map([["closed", ["T"]]]);
   const rig = withOptions({ changes: [], isNew: false }).start().answer("mail", page());
   ack(rig);
   saveAll(rig);
@@ -86,14 +92,18 @@ test("LO13.3: a saved-only request retries the acknowledgement on changed's retu
     .event({
       kind: "heartbeat",
       fence: heartbeatFence(rig.state),
-      mail: { ...known(), taken_off: new Map([["closed", ["T"]]]) },
+      mail: { ...known(), taken_off },
     })
     .run();
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
     request: { start: false, add: [], saved: ["T"] },
   });
-  rig.answer("list", { status: "changed", context_id: "c", list: { ...list, list_seq: 20n } });
+  rig.answer("list", {
+    status: "changed",
+    context_id: "c",
+    list: { ...list, list_seq: 20n, taken_off },
+  });
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
     request: {
@@ -135,7 +145,10 @@ test("LO15.1: a null-base start receiving no_list uses one durable host whole ca
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
   rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 3n, topics: ["T"] } });
   saveAll(rig);
-  expect(rig.state.follows.savedList).toEqual({ at: { logId: "l2", listSeq: 3n }, topics: ["T"] });
+  expect(rig.state.follows.savedList).toMatchObject({
+    at: { logId: "l2", listSeq: 3n },
+    topics: ["T"],
+  });
   expect(rig.state.follows.changes.size).toBe(0);
 });
 
@@ -171,8 +184,179 @@ test("FO3.1: simultaneous follows reconcile to both stored topics in both host r
     [hostA, a],
     [hostB, b],
   ] as const) {
-    expect(rig.state.follows.list?.topics).toEqual(["T", "U"]);
+    expect(listOnceSaved(rig.state.follows)?.topics).toEqual(["T", "U"]);
     expect(host.options.savedList?.topics).toEqual(["T", "U"]);
     expect(host.options.changes).toEqual([]);
   }
+});
+
+describe("rule 7: another program stores a list before each try of ours", () => {
+  let seq = 1n;
+  const newer = (off: readonly string[] = []) => {
+    seq += 1n;
+    const taken_off = new Map(off.length > 0 ? [["private_project", off]] : []);
+    return { status: "changed", context_id: "c", list: { ...list, list_seq: seq, taken_off } };
+  };
+  const changed = (rig: Rig, off?: readonly string[]) => {
+    rig.answer("list", newer(off));
+    saveAll(rig);
+    return rig.calls("list").length;
+  };
+  const follows = (rig: Rig, topic: string) =>
+    rig.event({ kind: "changes", changes: [{ id: topic, topic, kind: "follow" }] }).run();
+  const waits = (rig: Rig, ms: number) => {
+    const sent = rig.calls("list").length;
+    const from = rig.now;
+    expect(rig.advance(from + ms - 1).calls("list")).toHaveLength(sent);
+    expect(rig.advance(from + ms).calls("list")).toHaveLength(sent + 1);
+  };
+
+  function followed() {
+    const rig = new Rig().start().answer("mail", page());
+    ack(rig);
+    saveAll(rig);
+    return follows(rig, "T");
+  }
+
+  test("the first retry goes at once, the next ones with growing pauses, until the list is stored", () => {
+    const rig = followed();
+    expect(changed(rig)).toBe(3);
+    for (const ms of [5_000, 10_000, 20_000, 30_000, 30_000]) {
+      changed(rig);
+      waits(rig, ms);
+    }
+    follows(rig, "U");
+    const stored = { ...list, list_seq: seq + 1n, topics: ["T"] };
+    rig.answer("list", { ...STORED, list: stored, added: ["T"] });
+    saveAll(rig);
+    const sent = rig.calls("list").length;
+    expect(changed(rig)).toBe(sent + 1);
+  });
+
+  test("a sign-in is spaced out as well, and a new connection lets it go at once, one time", () => {
+    const rig = new Rig().event({ kind: "up" }).run();
+    expect(changed(rig)).toBe(2);
+    changed(rig);
+    waits(rig, 5_000);
+    changed(rig);
+    const sent = rig.calls("list").length;
+    expect(reconnect(rig).calls("list")).toHaveLength(sent + 1);
+    changed(rig);
+    waits(rig, 20_000);
+  });
+
+  test("a retry that has no answer goes again after five seconds", () => {
+    const rig = followed();
+    for (const ms of [0, 5_000, 10_000]) {
+      changed(rig);
+      rig.advance(rig.now + ms);
+    }
+    waits(rig, 5_000);
+  });
+
+  test("lists that are only taken over leave no pause for a wish that comes later", () => {
+    const rig = new Rig().start().answer("mail", page());
+    ack(rig);
+    saveAll(rig);
+    for (let n = 0; n < 4; n++) {
+      const mail = { ...known(), list_seq: seq + 1n };
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+      expect(changed(rig)).toBe(n + 2);
+    }
+    const sent = follows(rig, "T").calls("list").length;
+    expect(sent).toBe(6);
+    expect(changed(rig)).toBe(sent + 1);
+  });
+
+  const closes = (rig: Rig) =>
+    answerTo(rig, rig.last("list"), {
+      refusal: { code: "unavailable", retry_after_ms: 60_000 },
+    });
+  const hears = (rig: Rig, off: readonly string[]) =>
+    beat(rig, { ...known(), list_seq: seq, taken_off: new Map([["private_project", off]]) });
+
+  function overtaken() {
+    const rig = followed();
+    seq += 1n;
+    const stored = { ...list, list_seq: seq, topics: ["T"] };
+    rig.answer("list", { ...STORED, list: stored, added: ["T"] });
+    saveAll(rig);
+    saveAll(hears(rig, ["T"]));
+    expect(rig.last("list").request).toMatchObject({ request: { saved: ["T"] } });
+    for (const ms of [0, 5_000, 10_000]) {
+      changed(rig, ["T"]);
+      rig.advance(rig.now + ms);
+    }
+    return rig;
+  }
+
+  test("a list that has nothing left to send leaves no pause to the next one", () => {
+    const rig = overtaken();
+    changed(rig, ["T"]);
+    const sent = rig.calls("list").length;
+    rig.advance(rig.now + 2_000);
+    expect(hears(rig, []).calls("list")).toHaveLength(sent);
+    rig.advance(rig.now + 1_000);
+    expect(follows(rig, "D").calls("list")).toHaveLength(sent + 1);
+  });
+
+  test("a follow that waits until its topic's removal is saved is still left to send, so the next list keeps its pause", () => {
+    const rig = followed();
+    changed(rig);
+    const sent = rig.calls("list").length;
+    rig.answer("list", newer(["T"]));
+    expect(rig.state.saving).toBeDefined();
+    saveAll(rig);
+    expect(rig.calls("list")).toHaveLength(sent);
+    waits(rig, 5_000);
+    expect(rig.last("list").request).toMatchObject({ request: { add: ["T"] } });
+  });
+
+  test("so is a word about a move that waits until the removal of its topic is saved", () => {
+    const rig = new Rig().start().answer("mail", page());
+    ack(rig);
+    saveAll(rig);
+    follows(rig, "A");
+    seq += 1n;
+    const both = { ...list, list_seq: seq, topics: ["A", "T"] };
+    rig.answer("list", { ...STORED, list: both, added: ["T"] });
+    saveAll(rig);
+    expect(rig.last("list").request).toMatchObject({ request: { saved: ["T"] } });
+    changed(rig);
+    const sent = rig.calls("list").length;
+    rig.answer("list", newer(["T"]));
+    saveAll(rig);
+    expect(rig.calls("list")).toHaveLength(sent);
+    waits(rig, 5_000);
+  });
+
+  test("the pause of a try without an answer stays, though nothing is left to send", () => {
+    const rig = overtaken();
+    const sent = rig.calls("list").length;
+    expect(hears(rig, []).calls("list")).toHaveLength(sent);
+    expect(follows(rig, "D").calls("list")).toHaveLength(sent);
+    waits(rig, 5_000);
+  });
+
+  test("a wait that the service has named stays, though nothing is left to send", () => {
+    const rig = overtaken();
+    closes(rig);
+    const sent = rig.calls("list").length;
+    hears(rig, []);
+    expect(follows(rig, "D").calls("list")).toHaveLength(sent);
+    waits(rig, 60_000);
+  });
+
+  test("a wait that the service has named outlives the pause of an overtaken try, also on a new connection", () => {
+    const rig = followed();
+    changed(rig);
+    const older = rig.last("list");
+    rig.advance(rig.now + 5_000);
+    closes(rig);
+    answerTo(rig, older, { result: newer() });
+    saveAll(rig);
+    const sent = rig.calls("list").length;
+    expect(reconnect(rig).calls("list")).toHaveLength(sent);
+    waits(rig, 60_000);
+  });
 });

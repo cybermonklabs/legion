@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   asks,
   EMPTY_HOST,
+  forgetsList,
   type Host,
   saves,
   wholeList,
@@ -42,20 +43,45 @@ test("without a saved list only a marked waiting follow proves that a topic come
   expect(newsFaults(marked, takenOn, saves(marked, takenOn))).toEqual([]);
 });
 
-test("the whole list marks a topic that was followed, and a waiting change hands on what it has", () => {
+test("the whole list marks a topic that was followed, and gives a waiting follow as it stands", () => {
   const first = wholeList(saved);
   expect(first.words).toEqual([{ id: "c1", topic: "T", kind: "follow", wasFollowed: true }]);
-  expect(wholeList(first.host).words).toEqual([
-    { id: "c2", topic: "T", kind: "follow", wasFollowed: true },
-  ]);
+  expect(wholeList(first.host)).toEqual({ host: first.host, words: first.words });
   const unmarked: Host = {
     ...saved,
     words: 1,
     changes: [{ id: "c1", topic: "T", kind: "follow" }],
   };
-  expect(wholeList(unmarked).words).toEqual([{ id: "c2", topic: "T", kind: "follow" }]);
+  expect(wholeList(unmarked).words).toEqual([{ id: "c1", topic: "T", kind: "follow" }]);
   const ended: Host = { ...saved, words: 1, changes: [{ id: "c1", topic: "T", kind: "unfollow" }] };
-  expect(wholeList(ended).words).toEqual([{ id: "c2", topic: "T", kind: "follow" }]);
+  expect(wholeList(ended).words).toEqual([]);
+});
+
+test("the save of a removal ends each marked follow, and a new follow and an end stay", () => {
+  const off = {
+    ...takenOn,
+    list: undefined,
+    takenOn: [],
+    takenOff: [{ topic: "T", reason: "gone" }],
+  };
+  const marked = asks(saved, "T", "follow");
+  expect(marked.change.wasFollowed).toBe(true);
+  const after = saves(marked.host, off);
+  expect([after.changes, after.topics, [...after.wish], after.at]).toEqual([[], [], [], at]);
+  const ended = asks(saved, "T").host;
+  expect(saves(ended, off).changes).toEqual(ended.changes);
+  const anew = asks(ended, "T").host;
+  expect(saves(anew, off).changes).toEqual(anew.changes);
+  expect([...saves(anew, off).wish]).toEqual(["T"]);
+});
+
+test("the save that says that the follows are gone empties the list and keeps its number", () => {
+  const gone: SessionNews = { ...takenOn, list: undefined, takenOn: [], followsGone: true };
+  const host = asks(forgetsList(saved), "U").host;
+  const after = saves(host, gone);
+  expect([after.topics, after.at, [...after.wish]]).toEqual([[], at, ["U"]]);
+  expect(after.changes).toEqual(host.changes);
+  expect(saves(EMPTY_HOST, gone).at).toBeUndefined();
 });
 
 test("a follow of the agent has the mark only for a topic of the saved list with nothing waiting", () => {
@@ -72,14 +98,14 @@ test("a follow of the agent has the mark only for a topic of the saved list with
 });
 
 test("the save that tells a topic as taken on takes the mark off every waiting follow of it", () => {
-  const twice = wholeList(wholeList(saved).host).host;
+  const twice = asks(asks(saved, "T", "follow").host, "T", "follow").host;
   const other: Host = {
     ...twice,
     changes: [...twice.changes, { id: "c9", topic: "U", kind: "follow", wasFollowed: true }],
   };
   expect(saves(other, takenOn).changes).toEqual([
-    { id: "c2", topic: "T", kind: "follow" },
     { id: "c1", topic: "T", kind: "follow" },
+    { id: "c2", topic: "T", kind: "follow" },
     { id: "c9", topic: "U", kind: "follow", wasFollowed: true },
   ]);
   const failed = { ...takenOn, takenOn: [] };
@@ -92,7 +118,8 @@ test("adopting the first observed list keeps its topics beside pending host wish
     wish: new Set(["T"]),
     changes: [{ id: "t", topic: "T", kind: "follow" }],
   };
-  const news = { ...adopted, list: { ...adopted.list!, topics: ["U"] } };
+  if (adopted.list === undefined) throw new Error("the news has no list");
+  const news = { ...adopted, list: { ...adopted.list, topics: ["U"] } };
   expect([...saves(host, news).wish].sort()).toEqual(["T", "U"]);
 });
 

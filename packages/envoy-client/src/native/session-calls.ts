@@ -1,7 +1,25 @@
-import { endSent, isSignInOwed, nextList, retryList, startList } from "./follows";
-import { handled, isSafe, place, readWanted, reread, standingPlace } from "./mailbox";
-import { forget, hostIsDone } from "./row";
-import { free, hasWaiting } from "./session-delivery";
+import {
+  endSent,
+  isListHeldBack,
+  isListWanted,
+  isSignInOwed,
+  retryList,
+  startList,
+} from "./follows";
+import {
+  handled,
+  isPlaceNew,
+  isReadHeard,
+  isSafe,
+  place,
+  readSent,
+  readWanted,
+  reread,
+  sendPlace,
+  standingPlace,
+} from "./mailbox";
+import { hostIsDone } from "./row";
+import { forgetMail, free, hasWaiting } from "./session-delivery";
 import { paced } from "./session-refusals";
 import {
   lane,
@@ -13,7 +31,7 @@ import {
   update,
   waiting,
 } from "./session-state";
-import { canGo, idle, type Pace, sent } from "./session-waits";
+import { canGo, idle, opened, type Pace, sent } from "./session-waits";
 
 const END_AGAIN_MS = 250;
 
@@ -25,33 +43,23 @@ function can(turn: Turn, pace: Pace): boolean {
 
 export function callList(turn: Turn): void {
   const end = turn.state.end;
-  if (
-    end !== undefined &&
-    (end.sent || turn.now >= end.sendAt || !isSignInOwed(turn.state.follows) || !owed(turn.state))
-  )
+  if (end !== undefined && (end.forever || !isSignInOwed(turn.state.follows) || !owed(turn.state)))
     return;
   if (!can(turn, turn.state.lanes.list)) return;
-  const follows =
-    turn.state.follows.open === undefined ? turn.state.follows : retryList(turn.state.follows);
+  const follows = retryList(turn.state.follows);
   const next = startList(follows, turn.now);
   if (next === undefined) {
     for (const word of follows.changes.values()) later(turn, word.until);
     return;
   }
-  const { call, version, signIn, debts, topics, changes, ...request } = next.call;
+  const { call, version, savedNews, signIn, debts, changes, notices, ...request } = next.call;
   update(turn, { follows: next.state });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
   waiting(turn, "list", number);
 }
 
 export function callRead(turn: Turn): void {
-  if (isSignInOwed(turn.state.follows) || turn.state.follows.firstList === undefined) return;
-  if (
-    turn.state.end !== undefined &&
-    (turn.now >= turn.state.end.sendAt ||
-      turn.state.mailbox.reading !== "none" ||
-      !owed(turn.state))
-  )
+  if (turn.state.end !== undefined && (turn.state.mailbox.reading !== "none" || !owed(turn.state)))
     return;
   if (!can(turn, turn.state.lanes.mail)) return;
   const demand = readWanted(turn.state.mailbox, {
@@ -59,20 +67,16 @@ export function callRead(turn: Turn): void {
     isFree: free(turn.state),
     hasWaiting: hasWaiting(turn.state),
     listDue: isSignInOwed(turn.state.follows),
-    until: turn.state.hostPause,
+    until: turn.state.mailbox.otherStores === undefined ? turn.state.hostPause : undefined,
     gaps: turn.state.gapDemand !== undefined,
   });
   if (demand === undefined) {
     later(turn, turn.state.hostPause);
-    if (typeof turn.state.mailbox.rest === "object") later(turn, turn.state.mailbox.rest.until);
+    later(turn, turn.state.mailbox.wait?.until);
     return;
   }
-  const { version, otherStore, ...request } = demand;
-  update(turn, {
-    attempts: turn.state.attempts.filter(
-      (attempt) => attempt.kind !== "mail" || attempt.read.version === demand.version
-    ),
-  });
+  const { moment, isFirst, ...request } = demand;
+  update(turn, { mailbox: readSent(turn.state.mailbox, demand, turn.now) });
   const call = send(turn, { verb: "mail", request }, { kind: "mail", read: demand });
   waiting(turn, "mail", call);
   const reason =
@@ -80,9 +84,11 @@ export function callRead(turn: Turn): void {
       ? "from-place"
       : turn.state.gapDemand !== undefined
         ? "gaps"
-        : turn.state.mailbox.rest !== "none"
-          ? "page"
-          : "reach";
+        : turn.state.mailbox.isReadOwed
+          ? "recovery"
+          : turn.state.mailbox.hasMore
+            ? "page"
+            : "reach";
   update(turn, {
     counters: {
       ...turn.state.counters,
@@ -96,11 +102,8 @@ export function callRead(turn: Turn): void {
 
 function receiptOf(state: Session) {
   const spot = place(state.mailbox);
-  const host = handled(state.mailbox);
-  const newest =
-    host === null
-      ? null
-      : newestHandled(state.handledAnswered, host, state.follows.base?.log_id ?? "");
+  const host = handled(state.mailbox, state.follows.base?.log_id);
+  const newest = newestHandled(state.handledAnswered, host, state.follows.base?.log_id ?? "");
   const fresh = newest !== state.handledAnswered ? newest : null;
   if (spot === undefined && fresh === null && state.mailbox.savedGaps.length === 0)
     return undefined;
@@ -108,28 +111,27 @@ function receiptOf(state: Session) {
 }
 
 function hasReceipt(state: Session): boolean {
-  return state.mailbox.reading === "none"
-    ? [...state.mailbox.identities.values()].some(({ completed }) => completed !== undefined) ||
-        state.mailbox.savedGaps.length > 0
-    : receiptOf(state) !== undefined;
+  const { answered, identities, reading, savedGaps, store } = state.mailbox;
+  if (reading !== "none") return receiptOf(state) !== undefined;
+  if (savedGaps.length > 0) return true;
+  return [...identities.values()].some(
+    ({ completed, numbers }) =>
+      completed !== undefined &&
+      [...numbers].some(([name, seq]) => name !== store || seq > (answered?.seq ?? -1n))
+  );
 }
 
 function owed(state: Session): boolean {
-  return (
-    state.refusals.pending.size > 0 ||
-    state.attempts.some(({ kind }) => kind === "receipt") ||
-    hasReceipt(state)
-  );
+  return state.refusals.pending.size > 0 || hasReceipt(state);
 }
 
 export function restLanes(turn: Turn): void {
   const { follows, mailbox, gapDemand, lanes } = turn.state;
   const wants = {
-    list: nextList(retryList(follows), Infinity) !== undefined,
+    list: isListWanted(follows),
     mail:
-      isSignInOwed(follows) ||
       readWanted(mailbox, { now: Infinity, isFree: true, gaps: gapDemand !== undefined }) !==
-        undefined,
+      undefined,
     receipt: hasReceipt(turn.state),
   };
   for (const kind of ["list", "mail", "receipt"] as const) {
@@ -138,32 +140,41 @@ export function restLanes(turn: Turn): void {
     if (pace !== lanes[kind]) lane(turn, kind, pace);
     later(turn, pace.wait?.until);
   }
+  if (!wants.list && !isListHeldBack(follows) && turn.state.changedTries > 0) {
+    if (!turn.state.attempts.some(({ kind }) => kind === "list"))
+      lane(turn, "list", opened(turn.state.lanes.list, turn.now));
+    update(turn, { changedTries: 0 });
+  }
+  update(turn, {
+    attempts: turn.state.attempts.filter(
+      (attempt) => attempt.kind !== "mail" || isReadHeard(mailbox, attempt.read, turn.now)
+    ),
+  });
 }
 
 export function callReceipt(turn: Turn): void {
-  if (
-    turn.state.mailbox.reading === "none" ||
-    isSignInOwed(turn.state.follows) ||
-    turn.state.mailbox.store === undefined ||
-    turn.state.end?.sent ||
-    !can(turn, turn.state.lanes.receipt)
-  )
-    return;
+  if (turn.state.mailbox.reading === "none" || turn.state.mailbox.store === undefined) return;
   const receipt = receiptOf(turn.state);
   if (receipt === undefined) return;
+  if (turn.state.lanes.receipt.isRepair && isPlaceNew(turn.state.mailbox))
+    lane(turn, "receipt", {});
+  const isNews = receipt.handled !== null || receipt.gaps.length > 0;
+  if (!(turn.state.lanes.receipt.isRepair && isNews) && !can(turn, turn.state.lanes.receipt))
+    return;
   const row = turn.state.row.entries.flatMap(({ item }) =>
     "mail" in item ? [{ store: item.store, spot: item.mail }] : []
   );
   if (!isSafe(turn.state.mailbox, row, turn.state.refusals.pending, receipt.spot)) {
     const pace = sent(turn.state.lanes.receipt, 0, turn.now, turn.random);
     lane(turn, "receipt", pace);
-    update(turn, {
-      mailbox: reread(turn.state.mailbox),
-      row: forget(turn.state.row, (item) => "mail" in item),
-      hostPause: pace.wait?.until,
-    });
     turn.acts.push({ kind: "line", what: "unsafe-receipt", since: turn.now });
     later(turn, pace.wait?.until);
+    if (turn.state.mailbox.reading === "again") return;
+    update(turn, {
+      mailbox: reread(turn.state.mailbox),
+      row: forgetMail(turn.state.row),
+      hostPause: pace.wait?.until,
+    });
     return;
   }
   const request = {
@@ -174,17 +185,13 @@ export function callReceipt(turn: Turn): void {
     gaps: receipt.gaps,
     given_again: [],
   };
+  update(turn, { mailbox: sendPlace(turn.state.mailbox, receipt.spot) });
   const call = send(turn, { verb: "receipt", request }, { kind: "receipt", request });
   waiting(turn, "receipt", call);
 }
 
 export function callRefusals(turn: Turn): void {
-  if (
-    turn.state.mailbox.reading === "none" ||
-    isSignInOwed(turn.state.follows) ||
-    turn.state.end?.sent
-  )
-    return;
+  if (turn.state.mailbox.reading === "none") return;
   const refusals = paced(turn.state.refusals, (value, messageId) => {
     if (!can(turn, value)) return value;
     const call = send(
@@ -209,22 +216,26 @@ export function callRefusals(turn: Turn): void {
 
 export function callEnds(turn: Turn): void {
   let end = turn.state.end;
-  if (end === undefined || turn.now >= end.last) return;
+  if (end === undefined) return;
   if (!end.sent) {
-    if (turn.state.up && turn.now >= end.sendAt) {
-      callReceipt(turn);
+    if (turn.now >= end.sendAt) {
       callRefusals(turn);
+      callReceipt(turn);
     }
-    if (turn.now < end.sendAt && (!hostIsDone(turn.state.row) || owed(turn.state))) {
+    const isSigningIn =
+      end.forever &&
+      turn.state.attempts.some((attempt) => attempt.kind === "list" && attempt.list.start);
+    const canSend =
+      turn.state.mailbox.reading !== "none" || !end.forever || !isSignInOwed(turn.state.follows);
+    if (
+      turn.now < end.sendAt &&
+      (isSigningIn || !hostIsDone(turn.state.row) || (canSend && owed(turn.state)))
+    ) {
       later(turn, end.sendAt);
       return;
     }
-    end = {
-      ...end,
-      sent: true,
-      listId: turn.state.follows.base?.list_id,
-      answered: !end.forever || turn.state.follows.base?.list_id === undefined,
-    };
+    const listId = turn.state.follows.newestList?.id;
+    end = { ...end, sent: true, listId, answered: !end.forever || listId === undefined };
     update(turn, {
       end,
       follows: endSent(turn.state.follows),
@@ -233,7 +244,6 @@ export function callEnds(turn: Turn): void {
     turn.acts.push({ kind: "end-presence" });
   }
   if (
-    !end.forever ||
     end.answered ||
     end.listId === undefined ||
     !turn.state.up ||

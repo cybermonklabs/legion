@@ -42,17 +42,40 @@ export class SessionRecord {
       .find((act) => act.kind === "save");
     if (act?.kind !== "save" || act.id !== rig.state.saving?.id) throw new Error("no save is open");
     const { news } = act;
-    const { answered, changes: made = [], list, listWasAsked, listAskIsOver, takenOn } = news;
+    const {
+      answered,
+      changes: made = [],
+      followsGone,
+      list,
+      listWasAsked,
+      listAskIsOver,
+      takenOn,
+      takenOff,
+    } = news;
+    const isRemoved = (topic: string): boolean =>
+      takenOff.some((off) => off.topic === topic && off.reason !== "changed_elsewhere");
+    const savedList = list ?? this.options.savedList;
     this.options = {
       ...this.options,
       changes: [...made, ...this.options.changes]
-        .filter(({ id }) => !answered.includes(id))
+        .filter(
+          ({ id, topic, kind, wasFollowed }) =>
+            !answered.includes(id) && !(kind === "follow" && wasFollowed && isRemoved(topic))
+        )
         .map(({ wasFollowed, ...change }) =>
           wasFollowed && !takenOn.some(({ topic }) => topic === change.topic)
             ? { ...change, wasFollowed }
             : change
         ),
-      ...(list === undefined ? {} : { savedList: list, isNew: false }),
+      ...(list === undefined ? {} : { isNew: false }),
+      ...(savedList === undefined
+        ? {}
+        : {
+            savedList: {
+              at: savedList.at,
+              topics: savedList.topics.filter((topic) => !followsGone && !isRemoved(topic)),
+            },
+          }),
       ...(listWasAsked ? { listWasAsked } : {}),
       ...(listAskIsOver ? { listWasAsked: false } : {}),
     };

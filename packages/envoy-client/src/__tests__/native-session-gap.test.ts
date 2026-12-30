@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   ack,
+  beat,
   copy,
   currentReceipt,
   gap,
@@ -234,21 +235,23 @@ test("GP4: a receipt for a later message never confirms a gap the host has not s
 });
 
 for (const isLater of [false, true]) {
-  test(`GP1: a confirmed gap in the page of a read asked for ${isLater ? "later is new" : "before is not given again"}`, () => {
+  test(`GP1: a confirmed gap in the page of a read asked for ${isLater ? "later" : "before"} is not given again, and one more receipt names it`, () => {
     const rig = idle();
     const mail = { ...known(), gaps: true };
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
     const first = rig.last("mail").call;
     rig.advance(rig.now + 5_000);
     const second = rig.last("mail").call;
-    const answer = (call: number) => {
-      const result = page([], 0n, { gaps: [gap()] });
+    const answer = (call: number, gaps = [gap()]) => {
+      const result = page([], 0n, { gaps });
       rig.event({ kind: "answer", call, answer: { request_id: `${call}`, result } }).run();
     };
     answer(first);
     giveGap(rig, "handled");
+    if (isLater) answer(second, []);
     ack(rig);
     const given = rig.given().length;
+    const receipts = rig.calls("receipt").length;
     if (isLater) {
       rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
       rig.advance(rig.now + 60_000);
@@ -256,7 +259,9 @@ for (const isLater of [false, true]) {
     const asked = rig.last("mail").call;
     expect(asked > second).toBe(isLater);
     answer(asked);
-    expect(rig.given().slice(given)).toHaveLength(isLater ? 1 : 0);
+    expect(rig.given()).toHaveLength(given);
+    expect(rig.calls("receipt")).toHaveLength(receipts + 1);
+    expect(currentReceipt(rig).gaps).toEqual([gap()]);
   });
 }
 
@@ -318,4 +323,31 @@ test("GP6: a future gap kind is shown unchanged ahead of the page's messages", (
   ]);
   giveGap(rig, "handled");
   expect(currentReceipt(rig).gaps).toEqual([value]);
+});
+
+test("rule 9: a gap that was put off comes again after its five seconds, though a new connection has dropped the copy before it", () => {
+  const rig = new Rig().start().answer("mail", page([copy(3)], 3n));
+  beat(rig, { ...known(3n), gaps: true }).answer("mail", page([], 3n, { gaps: [gap()] }));
+  rig.word("m3", "not-now");
+  giveGap(rig, "not-now");
+  reconnect(rig).answer("mail", page([], 2n, { gaps: [gap()], more: true }));
+  const gaps = () => rig.given().filter(({ item }) => item.kind === "gap").length;
+  expect(rig.last("mail").request).toMatchObject({ request: { reach: 3n } });
+  rig.advance(4_999);
+  expect(gaps()).toBe(1);
+  rig.advance(5_000);
+  expect(gaps()).toBe(2);
+});
+
+test("rule 9: so it does where the copies around it are put off and have to be read again", () => {
+  const rig = new Rig().start().answer("mail", page([copy(5)]));
+  reconnect(rig).answer("mail", page([copy(3), copy(5)], 5n, { gaps: [gap()] }));
+  rig.word("m3", "not-now");
+  giveGap(rig, "not-now");
+  rig.word("m5", "not-now");
+  const gaps = () => rig.given().filter(({ item }) => item.kind === "gap").length;
+  expect(gaps()).toBe(1);
+  rig.advance(5_000);
+  expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+  expect(gaps()).toBe(2);
 });
