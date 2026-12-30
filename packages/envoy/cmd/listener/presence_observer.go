@@ -22,7 +22,7 @@ const presenceReadLimit = 256
 
 type presenceReads interface {
 	StreamPresence(ctx context.Context) (bus.StreamPresence, error)
-	ReadSequencePresence(ctx context.Context, binding bus.SequenceBinding, targets []bus.SequenceTarget) []bus.SequenceResult
+	ReadSequencePresence(ctx context.Context, stream string, binding bus.SequenceBinding, targets []bus.SequenceTarget) []bus.SequenceResult
 }
 
 type streamPresenceReads struct {
@@ -34,8 +34,8 @@ func (r streamPresenceReads) StreamPresence(ctx context.Context) (bus.StreamPres
 	return r.consumers.StreamPresence(ctx)
 }
 
-func (r streamPresenceReads) ReadSequencePresence(ctx context.Context, binding bus.SequenceBinding, targets []bus.SequenceTarget) []bus.SequenceResult {
-	return r.client.ReadSequencePresence(ctx, binding, targets)
+func (r streamPresenceReads) ReadSequencePresence(ctx context.Context, stream string, binding bus.SequenceBinding, targets []bus.SequenceTarget) []bus.SequenceResult {
+	return r.client.ReadSequencePresence(ctx, stream, binding, targets)
 }
 
 type presenceObserver struct {
@@ -115,7 +115,7 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 		o.relays.outcomes().presenceBacklog(0)
 		return
 	}
-	results := o.reads.ReadSequencePresence(ctx, bus.SequenceBinding{StreamID: state.StreamID}, o.nextReads(queue))
+	results := o.reads.ReadSequencePresence(ctx, bus.Stream, bus.SequenceBinding{StreamID: state.StreamID}, o.nextReads(queue))
 	o.readsEnded(results, queue[len(queue)-1])
 	waiting := len(queue)
 	var unresolved *bus.SequenceResult

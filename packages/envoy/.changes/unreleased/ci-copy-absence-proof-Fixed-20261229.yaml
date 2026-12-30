@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The session listener keeps a CI-copy reference for retry when an exact read answers
+  not-found without leader-authoritative proof that the copy was removed.
+  Session-serving Listener, ListenerHost and Edge grants now include only the copy stream's exact
+  INFO request beside their existing GET, so an expired copy can settle on the same leader and epoch proof.
+  Deploy the updated auth service or rendered static grants before those listeners reconnect;
+  issued callout grants update on renewal or reconnect, not by rewriting existing claims.
+  An end read of the notification stream no longer takes stream info of another stream or
+  another API, or the newest message of another subject, as proof of where a subject ends.
+time: 2026-12-29T00:00:00Z
