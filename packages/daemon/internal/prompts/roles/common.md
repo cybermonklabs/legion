@@ -16,6 +16,18 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Estimates.** Say what remains and how to tell it is done. Give a time estimate only if the person asks or the plan needs a task's `size`. Use a whole number of minutes from 1 to 10,000 with no unit in `size`.
 
+- **Restarting CI.**
+  Never close and reopen a pull request, or flip it to draft and back, to start its CI again.
+  A pod role reruns a failure the code did not cause as the pod instructions say.
+  Any role, the controller included, restarts another red run only when all of these hold.
+  The run is still at its first attempt.
+  It tested an older base that lacks a fix now on the target branch.
+  The failed check passes at a commit that merges the same head into the target branch's tip, pushed to a branch other than the pull request's (in Legion, for a test target, `"$LEGION_REMOTE_TEST" --ref <that commit> --bazel <label>`).
+  The repository's guide says that a rerun of all jobs of that run tests the head on the current base, and none of the guide's exceptions holds for the run.
+  In Legion, that means the run's first attempt ran a workflow that does so, the head merges into the target branch's tip without a conflict, and that merge leaves `.github/workflows/ci.yaml` as the first attempt ran it.
+  Then start one rerun of all jobs (`gh run rerun <run-id>`).
+  In every other case, wait for the pull request's next push.
+
 - **CI instructions for subagents.**
   Include these instructions in every subagent brief:
   > If your assignment needs CI status, read the assigned head's checks once.

@@ -46,7 +46,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.AskInput) error {
 	if err != nil {
 		return err
 	}
-	_, err = k.JudgeNewAsk(r.Context(), k.Deps.Store.Pool, caller, r, input, true)
+	_, err = k.JudgeNewAsk(r.Context(), k.Database(), caller, r, input, true)
 	return err
 }
 
