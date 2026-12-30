@@ -106,13 +106,18 @@ func TestNoIdentityWithoutTheKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			tc.apply(r)
 			checkGolden(t, name, manifestOf(t, r, tc.spec))
+			lattice := tc.sandbox.Lattice.selects(tc.spec.Repository.String())
 			for _, v := range podOf(t, r, tc.spec).Volumes {
 				if v.Projected == nil || v.Name == workloadIdentityTokenVolume {
 					continue
 				}
 				for _, s := range v.Projected.Sources {
-					if s.ServiceAccountToken != nil && (r.agentSecrets == nil || s.ServiceAccountToken.Audience != r.agentSecrets.Audience) {
-						t.Errorf("volume %s projects a token for %q with the key unset", v.Name, s.ServiceAccountToken.Audience)
+					token := s.ServiceAccountToken
+					if token == nil || v.Name == latticeTokenVolume && lattice && token.Audience == "lattice" {
+						continue
+					}
+					if r.agentSecrets == nil || token.Audience != r.agentSecrets.Audience {
+						t.Errorf("volume %s projects a token for %q with the key unset", v.Name, token.Audience)
 					}
 				}
 			}

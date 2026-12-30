@@ -17,13 +17,22 @@ func gitCacheRepository(base string, repo ghrepo.Repository) string {
 	return strings.TrimSuffix(base, "/") + "/" + repo.String()
 }
 
-func (r *Runtime) gitCacheCA(ctx context.Context) ([]byte, error) {
+type clientCA struct {
+	name, configMap, secretKey string
+}
+
+var (
+	gitCacheWorkspaceCA = clientCA{name: "git cache", configMap: gitCacheClientConfigMap, secretKey: gitCacheCASecretKey}
+	latticeWorkspaceCA  = clientCA{name: "Lattice", configMap: latticeClientConfigMap, secretKey: latticeCASecretKey}
+)
+
+func (r *Runtime) readClientCA(ctx context.Context, certificate clientCA) ([]byte, error) {
 	refuse := func(err error) ([]byte, error) {
-		return nil, fmt.Errorf("the git cache's CA, %s of ConfigMap %s in namespace %s: %w", gitCacheCAKey, gitCacheClientConfigMap, r.namespace, err)
+		return nil, fmt.Errorf("the %s's CA, %s of ConfigMap %s in namespace %s: %w", certificate.name, gitCacheCAKey, certificate.configMap, r.namespace, err)
 	}
 	reading, cancel := call(ctx)
 	defer cancel()
-	configMap, err := r.kube.CoreV1().ConfigMaps(r.namespace).Get(reading, gitCacheClientConfigMap, metav1.GetOptions{})
+	configMap, err := r.kube.CoreV1().ConfigMaps(r.namespace).Get(reading, certificate.configMap, metav1.GetOptions{})
 	if err != nil {
 		return refuse(err)
 	}

@@ -220,9 +220,25 @@ func manifestCases(t *testing.T) map[string]manifestCase {
 		"root-enrolled":          {spec: rootSpec(t), agentSecrets: rootEnrolled()},
 		"root-microvm":           {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}},
 		"root-microvm-kept":      {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}},
+		"root-lattice":           {spec: rootSpec(t), sandbox: SandboxConfig{Lattice: latticeFor(rootSpec(t).Repository)}},
 		"root-microvm-virtual":   {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM(), Virtual: testVirtual()}},
 		"root-exchange-identity": {spec: rootSpec(t), agentSecrets: exchangeEnrolled()},
 	}
+}
+
+func latticeFor(repo ghrepo.Repository) *Lattice {
+	return &Lattice{Server: "https://lattice.example:8443", Repositories: []string{strings.ToUpper(repo.String())}}
+}
+
+func TestLatticeRepositorySelectionRendersCheckoutForOtherRepositories(t *testing.T) {
+	t.Parallel()
+	root := rootSpec(t)
+	lattice := manifestOf(t, sandboxRuntime(t, SandboxConfig{Lattice: latticeFor(root.Repository)}), root)
+	if !bytes.Contains(goldenEncoding(t, lattice), []byte(`"legion.dev/workspace": "lattice"`)) {
+		t.Error("a repository matching the selector in another case was rendered without the lattice workspace label")
+	}
+	r := sandboxRuntime(t, SandboxConfig{Lattice: latticeFor(ghrepo.MustParse("example/other"))})
+	checkGolden(t, "root", manifestOf(t, r, root))
 }
 
 const goldenControllerAccount = "legion-controller"
@@ -1496,6 +1512,12 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 					told[name] = true
 				}
 			}
+			lattice := rootSpec(t)
+			lattice.Env, lattice.Secrets = nil, nil
+			r.sandboxConfig.Lattice = latticeFor(lattice.Repository)
+			for name := range envOf(workerOf(t, r, lattice)) {
+				told[name] = true
+			}
 			var unset []string
 			if opts.DispatchURL == "" {
 				unset = []string{"DISPATCH_URL"}
@@ -2123,6 +2145,12 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				// which no issue's own pod does.
 				guest := r.guestManifest(warmRepo, poolSandboxName(r.project, warmRepo, 0)).Spec.PodTemplate.Spec
 				carry(guest, containerNamed(t, guest, issuePod{}.container()))
+				lattice := rootSpec(t)
+				lattice.Env, lattice.Secrets = nil, nil
+				r.sandboxConfig.Virtual = nil
+				r.sandboxConfig.Lattice = latticeFor(lattice.Repository)
+				pod := podOf(t, r, lattice)
+				carry(pod, containerNamed(t, pod, issuePod{}.container()))
 			}
 			for _, role := range claim.Roles {
 				for _, prefix := range claim.SlotVolumePrefixes {
@@ -2452,7 +2480,11 @@ func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					r.agentSecrets, r.pod.ControllerServiceAccount = tc.agentSecrets, tc.controllerAccount
 					tc.applyGatewayClass(r)
-					checkGolden(t, name, manifestOf(t, r, tc.spec))
+					golden := name
+					if name == "root-lattice" {
+						golden = "root"
+					}
+					checkGolden(t, golden, manifestOf(t, r, tc.spec))
 					template := r.podTemplate(launchOf(t, r, tc.spec))
 					if got := renderedSandbox(t, template); got != SandboxGVisor {
 						t.Fatalf("the pod runs in %s, want gVisor", got)

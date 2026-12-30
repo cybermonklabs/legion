@@ -9,6 +9,46 @@ import (
 
 const microVMProjectBlock = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm}\n"
 
+func TestTheLoaderRefusesAnInvalidLatticeSelection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, lattice, virtual, key, why string
+	}{
+		{"repository without server", "{repositories: [acme/widgets]}", "", "server", "required"},
+		{"repository with empty server", "{server: '', repositories: [acme/widgets]}", "", "server", "required"},
+		{"server with a path", "{server: 'https://lattice.example/mirror', repositories: [acme/widgets]}", "", "server", "https://"},
+		{"server with an invalid port", "{server: 'https://lattice.example:65536'}", "", "server", "https://"},
+		{"server with a query", "{server: 'https://lattice.example?x=1'}", "", "server", "https://"},
+		{"server over HTTP", "{server: 'http://lattice.example'}", "", "server", "https://"},
+		{"duplicate repository", "{server: 'https://lattice.example', repositories: [acme/widgets, Acme/Widgets]}", "", "repositories", "once"},
+		{"invalid repository", "{server: 'https://lattice.example', repositories: [acme/widgets/extra]}", "", "repositories", `"owner/name"`},
+		{"selected virtual issue", "{server: 'https://lattice.example', repositories: [acme/widgets]}",
+			"{issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example'}", "repositories", "runtime.kubernetes.sandbox.virtual"},
+		{"selected virtual repository", "{server: 'https://lattice.example', repositories: [acme/widgets]}",
+			"{repositories: [acme/gadgets], git_cache: 'https://git-cache.example'}", "repositories", "runtime.kubernetes.sandbox.virtual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := microVMProjectBlock + "      lattice: " + tc.lattice + "\n"
+			if tc.virtual != "" {
+				block += "      virtual: " + tc.virtual + "\n"
+			}
+			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+block), noEnv)
+			key := "runtime.kubernetes.sandbox.lattice." + tc.key
+			if err == nil || !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), tc.why) {
+				t.Fatalf("LoadForValidation = %v, want a refusal naming %s and saying %q", err, key, tc.why)
+			}
+		})
+	}
+}
+
+func TestTheLoaderAcceptsLatticeWhenVirtualSelectsNothing(t *testing.T) {
+	t.Parallel()
+	const settings = "      lattice: {server: 'https://lattice.example:8443', repositories: [Acme/Widgets]}\n      virtual: {}\n"
+	if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+settings), noEnv); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestVirtualRefusedOutsideMicroVM(t *testing.T) {
 	const notInMicroVM = "runtime.kubernetes.sandbox.virtual.issues names LEGSMOKE-9, whose pod runs in gVisor:" +
 		" a virtual workspace runs only in a microVM (runtime.kubernetes.sandbox.type microvm, or canary_issues naming the issue on a gVisor project)"

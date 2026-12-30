@@ -187,6 +187,7 @@ const (
 const (
 	labelWorkspace   = "legion.dev/workspace"
 	workspaceVirtual = "virtual"
+	workspaceLattice = "lattice"
 )
 
 const (
@@ -206,6 +207,16 @@ const (
 	gitCacheClientConfigMap = "git-cache-client"
 	gitCacheCAKey           = "ca.crt"
 	gitCacheCASecretKey     = "LEGION_GIT_CACHE_CA"
+)
+
+const (
+	latticeClientConfigMap = "lattice-client"
+	latticeCASecretKey     = "LEGION_LATTICE_CA"
+	latticeCAVolume        = "lattice-ca"
+	latticeCADir           = "/etc/lattice"
+	latticeTokenVolume     = "lattice-token"
+	latticeTokenDir        = "/var/run/secrets/lattice"
+	latticeServerVariable  = "LEGION_LATTICE_SERVER"
 )
 
 const volumeResetAnnotation = "legion.dev/volume-reset"

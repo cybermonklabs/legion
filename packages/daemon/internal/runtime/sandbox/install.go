@@ -92,6 +92,9 @@ func (o Options) IssueDisks() IssueDisks {
 
 func (d IssueDisks) templates(project string, sandbox *unstructured.Unstructured) []volumeClaimTemplate {
 	mode, _, _ := unstructured.NestedString(sandbox.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
+	if mode == workspaceLattice {
+		return nil
+	}
 	return d.templatesFor(project, sandbox.GetLabels()[labelIssue], mode == workspaceVirtual, storedOwnsScopedVolume(sandbox))
 }
 
