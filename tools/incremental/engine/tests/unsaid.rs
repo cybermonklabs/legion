@@ -4,14 +4,16 @@
 mod common;
 
 use common::*;
+use incremental::aside::tell_by;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Complete, Ended, Question, Ran, Seen, Unit};
+use incremental::message::{Answer, Asked, Complete, Ended, Given, Question, Ran, Seen, Unit, Used};
 use incremental::place::Below;
 use incremental::world::World;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -685,5 +687,239 @@ fn two_units_that_read_what_the_other_makes_start_twice_at_most() {
         let times = ["a", "b"].map(|name| ran.iter().filter(|one| *one == name).count());
         assert!(times.iter().all(|times| *times <= 2) && times != [0, 0], "turn {turn}: {ran:?} {ends:?}");
         assert!(ends.values().all(End::is_good), "turn {turn}: {ends:?}");
+    }
+}
+
+/// How `reader` can rest on what `low` makes, by what it asks. An answer of the plug-in is its own, or rests on another one of its.
+/// `in part` is a unit that sees the output and says which name of it it used.
+const RESTS: [&str; 9] = [
+    "the output",
+    "the file",
+    "a link to it",
+    "its tree",
+    "an answer",
+    "an answer on an answer",
+    "an answer on a list",
+    "the ends",
+    "in part",
+];
+
+fn of_low(how: &str) -> Question {
+    match how {
+        "the output" | "in part" => Question::Output("low".into(), "text".into()),
+        "the file" => file("made/low"),
+        "a link to it" => file("link"),
+        "its tree" => Question::Tree("made".into()),
+        "an answer" => own("of", "low"),
+        "an answer on an answer" => own("over", "low"),
+        "an answer on a list" => own("in list", "low"),
+        "the ends" => own("ends", "low"),
+        _ => unreachable!("{how}"),
+    }
+}
+
+/// The second round makes `low` anew, by a run or out of the store. Whatever answer of the first round rests on what it made then
+/// is another one, for a unit that was kept there and for one that ran there. Each reader is decided before `writer` changes what
+/// `low` read, and nobody says so.
+#[test]
+fn whatever_rests_on_what_a_unit_made_is_asked_again_once_the_second_round_made_that_anew() {
+    for (how, reads_itself) in RESTS.into_iter().flat_map(|how| [(how, false), (how, true)]) {
+        let scratch = Scratch::new();
+        ["data/file", "writer.src"].iter().for_each(|name| scratch.write(name, "one"));
+        scratch.write("reader.src", "0");
+        std::os::unix::fs::symlink("made/low", scratch.path("link")).unwrap();
+        fs::create_dir_all(scratch.path("made")).unwrap();
+        later();
+        let list = |name: &str, of| (name.to_owned(), vec![Seen::Asked(of)]);
+        let views = [list("low", of_low("in part")), list("over low", Question::View("low".into()))].into();
+        let sees = (how == "in part").then(|| vec![Seen::Asked(Question::View("low".into()))]);
+        let reader = Unit { sees, ..needs("reader", &["low"]) };
+        let units = vec![Unit { views, ..unit("low") }, reader, needs("writer", &["reader"])];
+        let low = || fs::read_to_string(scratch.path("made/low")).unwrap_or_default();
+        let answer = |_: Option<&str>, asked: &Question| -> Given {
+            match asked {
+                Question::Own(kind, _) if kind == "of" => layer(&low(), &[file("made/low")]),
+                Question::Own(kind, _) if kind == "over" => layer(&low(), &[own("of", "low")]),
+                Question::Own(kind, _) if kind == "in list" => layer(&low(), &[Question::View("over low".into())]),
+                Question::Own(kind, _) if kind == "ends" => layer(&low(), &[Question::Made(())]),
+                _ => yes(asked),
+            }
+        };
+        let run = |name: &str| match name {
+            "low" => {
+                let read = scratch.read("data/file");
+                let ran = asks(&scratch, name, &file("data/file"));
+                scratch.write("made/low", &read);
+                with_path(ran, "text", "made/low")
+            }
+            "reader" => {
+                scratch.write("out/reader", &format!("{} of {}", low(), scratch.read("reader.src")));
+                let mut ran = done(name, vec![Asked::Alone(file("reader.src"))]);
+                if how == "in part" {
+                    ran.used = Some(Used { keys: vec![(vec![1], vec![7])], list: false });
+                } else if how.starts_with("an answer") || how == "the ends" {
+                    ran.asked.push(got(of_low(how), &low()));
+                } else {
+                    ran.asked.push(Asked::Alone(of_low(how)));
+                }
+                with_path(ran, "text", "out/reader")
+            }
+            _ => {
+                let source = scratch.read("writer.src");
+                let text = source.split(' ').next().unwrap();
+                if scratch.read("data/file") != text {
+                    scratch.write("aside", text);
+                    fs::rename(scratch.path("aside"), scratch.path("data/file")).unwrap();
+                }
+                asks(&scratch, name, &file("writer.src"))
+            }
+        };
+        let mut plugin = Closures::new(units, answer, run);
+        plugin.differs = Box::new(|_| Some(vec![(vec![1], vec![7])]));
+        looks_back(&scratch, &mut plugin);
+        looks_back(&scratch, &mut plugin);
+        // the third one is what `low` made before
+        for (turn, text) in ["two", "three", "two"].into_iter().enumerate() {
+            // another source each time, so that `writer` runs
+            scratch.write("writer.src", &format!("{text} {turn}"));
+            if reads_itself {
+                scratch.write("reader.src", &(turn + 1).to_string());
+            }
+            later();
+            let ends = looks_back(&scratch, &mut plugin);
+            let what = format!("{how}, it has an edit itself: {reads_itself}, turn {turn}: {ends:?}");
+            assert_eq!(scratch.read("made/low"), text, "{what}");
+            assert_eq!(scratch.read("out/reader"), format!("{text} of {}", scratch.read("reader.src")), "{what}");
+            let ends = looks_back(&scratch, &mut plugin);
+            assert!(ends.values().all(|end| *end == KEPT), "{what}, and then {ends:?}");
+        }
+    }
+}
+
+/// `itself` ran in the first round and left something else than what it had read there: its own output, or a file of which it says
+/// that it wrote it and that is the output of `late` too. A second start would meet that alone, so there is none in the second
+/// round, which starts `kept`. A directory that it made is not all that is in it: what `late` makes there is what `late` makes.
+#[test]
+fn what_a_unit_left_itself_does_not_start_it_again() {
+    let asks_of: [(&str, Question, bool); 6] = [
+        ("its output", file("out/itself"), true),
+        ("an answer on its file", own("on file", "out/itself"), true),
+        ("an answer on its output", own("on output", "itself"), true),
+        ("what both write", file("both/late"), true),
+        ("an answer on what both write", own("on file", "both/late"), true),
+        ("what another one makes in its directory", file("both/late"), false),
+    ];
+    for (what, question, writes) in asks_of {
+        let scratch = Scratch::new();
+        ["data/file", "each.src", "both/late"].iter().for_each(|name| scratch.write(name, "0"));
+        let read = |path: &str| fs::read_to_string(scratch.path(path)).unwrap_or_default();
+        let answer = |_: Option<&str>, asked: &Question| -> Given {
+            match asked {
+                Question::Own(kind, path) if kind == "on file" => layer(&read(path), &[file(path)]),
+                Question::Own(kind, unit) if kind == "on output" => {
+                    layer(&read("out/itself"), &[Question::Output(unit.clone(), "text".into())])
+                }
+                _ => yes(asked),
+            }
+        };
+        let ran = RefCell::new(Vec::new());
+        let runs = |name: &str| {
+            ran.borrow_mut().push(name.to_owned());
+            let turn = scratch.read("each.src");
+            match name {
+                "kept" => asks(&scratch, name, &file("data/file")),
+                "itself" => {
+                    let was = match &question {
+                        Question::Own(_, of) if of == "both/late" => Answer::Found(read("both/late")),
+                        Question::Own(..) => Answer::Found(read("out/itself")),
+                        _ => World::new(scratch.path("")).answer(&question).unwrap(),
+                    };
+                    let mut ran = asks(&scratch, name, &file("each.src"));
+                    ran.asked.push(Asked::Got(question.clone(), was));
+                    scratch.write("out/itself", &format!("{turn} of itself"));
+                    let path = if writes { "both/late" } else { "both" };
+                    if path == "both/late" {
+                        scratch.write(path, &format!("{turn} of itself"));
+                    }
+                    ran.touched.push(Below { place: String::new(), path: path.into() });
+                    ran
+                }
+                "late" => {
+                    scratch.write("both/late", &format!("{turn} of late"));
+                    with_path(done(name, vec![Asked::Alone(file("each.src"))]), "text", "both/late")
+                }
+                _ => {
+                    later();
+                    scratch.write("aside", &turn);
+                    fs::rename(scratch.path("aside"), scratch.path("data/file")).unwrap();
+                    asks(&scratch, name, &file("each.src"))
+                }
+            }
+        };
+        let units = vec![unit("kept"), unit("itself"), needs("late", &["itself"]), needs("writer", &["kept", "late"])];
+        let mut plugin = Closures::new(units, answer, runs);
+        looks_back(&scratch, &mut plugin);
+        for turn in 1..4 {
+            scratch.write("each.src", &turn.to_string());
+            later();
+            ran.take();
+            let (rounds, ends) = rounds(&scratch, &mut plugin);
+            let ran = ran.take();
+            let times = ["kept", "itself"].map(|name| ran.iter().filter(|one| *one == name).count());
+            assert_eq!((rounds, times), (1, [1, if writes { 1 } else { 2 }]), "{what}, turn {turn}: {ran:?} {ends:?}");
+        }
+    }
+}
+
+/// What the engine said of units in this program.
+static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// `asks` ran in the first round, and the plug-in answers its question another way after that. No path is named in it, no time says
+/// it, and it rests on no output, so `asks` does not start again in that run. The run says so, and the next one starts it. Where the
+/// answer stays, nobody says anything.
+#[test]
+fn an_answer_that_is_another_one_after_a_unit_ran_is_said() {
+    tell_by(|text| SAID.lock().unwrap().push(text.to_owned()));
+    let scratch = Scratch::new();
+    ["data/file", "each.src"].iter().for_each(|name| scratch.write(name, "0"));
+    let (may, starts) = (Cell::new("yes"), Cell::new(0));
+    let next = Cell::new("yes");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) => Given::Answer(Answer::Found(may.get().to_owned())),
+        _ => yes(asked),
+    };
+    let runs = |name: &str| match name {
+        "kept" => asks(&scratch, name, &file("data/file")),
+        "asks the plug-in" => {
+            starts.set(starts.get() + 1);
+            let mut ran = asks(&scratch, name, &file("each.src"));
+            ran.asked.push(got(own("may write", "it"), may.get()));
+            ran
+        }
+        _ => {
+            later();
+            scratch.write("aside", &scratch.read("each.src"));
+            fs::rename(scratch.path("aside"), scratch.path("data/file")).unwrap();
+            may.set(next.get());
+            asks(&scratch, name, &file("each.src"))
+        }
+    };
+    let units = vec![unit("kept"), unit("asks the plug-in"), needs("writer", &["kept", "asks the plug-in"])];
+    let mut plugin = Closures::new(units, answer, runs);
+    looks_back(&scratch, &mut plugin);
+    for (turn, then) in ["yes", "no", "no", "yes"].into_iter().enumerate() {
+        let was = may.get();
+        next.set(then);
+        scratch.write("each.src", &(turn + 1).to_string());
+        later();
+        let before = starts.get();
+        let (rounds, ends) = rounds(&scratch, &mut plugin);
+        assert_eq!((rounds, starts.get()), (1, before + 1), "turn {turn}: {ends:?}");
+        let said = std::mem::take(&mut *SAID.lock().unwrap());
+        let of_it: Vec<_> = said.iter().filter(|line| line.starts_with("asks the plug-in: ")).collect();
+        let is_one = of_it.len() == 1 && of_it[0].contains(r#"{"own":["may write","it"]} changed after it had run"#);
+        assert!(if was == then { of_it.is_empty() } else { is_one }, "turn {turn}: {said:?}");
+        looks_back(&scratch, &mut plugin);
+        assert_eq!(starts.get(), before + 1 + i32::from(was != then), "turn {turn}");
     }
 }
