@@ -335,6 +335,38 @@ def test_a_place_for_modules_that_is_a_link_into_the_project_counts(root: pathli
     assert "'code/part.txt'" in in_a_process(root, program)
 
 
+def test_nobody_finds_out_who_looks_at_what_does_not_count(root: pathlib.Path) -> None:
+    """Notes on a program begin before anybody knows its project, so they are on the whole disk. For
+    each import Python looks in many places, and to find out who asks takes longer than that. So the
+    host says first what can count."""
+    (root / "data").mkdir()
+    (root / "data/words.txt").write_text("")
+    (root / "mine.py").write_text(
+        "import wave, colorsys\nopen('data/words.txt').close()\nopen('mine.py').close()\n"
+    )
+    program = """
+        import os, sys, incremental_watch as watch
+        from incremental_watch import _load
+        sys.path.insert(0, os.getcwd())
+        traced, real = [], _load._Load._asked_by
+        _load._Load._asked_by = lambda self: traced.append(1) or real(self)
+        below = os.getcwd()[1:] + "/"
+        for counts in (lambda kind, path: kind == "dir" or "/data/" in path, None):
+            traced.clear(), sys.modules.pop("mine", None)
+            watch.load_begins("/", until=__file__, counts=counts)
+            import mine
+            os.listdir("data")
+            watch.load_is_over()
+            found = [(kind, path) for one in watch.questions()[0] for kind, path in one.items()]
+            print(len(traced) > 5, [one for one in found if one[1] == below + "mine.py"])
+            print([path[len(below):] for _, path in found if path.startswith(below + "data/")])
+    """
+    lines = in_a_process(root, program).splitlines()
+    assert lines[0] == "False []"
+    assert lines[1] == lines[3] == "['data/words.txt']"
+    assert lines[2].startswith("True [('file', ")
+
+
 def test_what_the_host_asks_for_itself_in_a_load_is_not_told(root: pathlib.Path) -> None:
     """Nor what a library asks that the host calls. What the host reads for the project's own code
     counts, and what a library asks that the project calls."""
