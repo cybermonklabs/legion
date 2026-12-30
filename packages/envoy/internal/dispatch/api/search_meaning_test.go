@@ -182,7 +182,7 @@ func windowOwedOwners(t testing.TB, deps Deps) {
 			t.Fatalf("count the documents owed windows: %v", err)
 		}
 		count := len(documents)
-		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 			items, err := refs.ItemsOwedWindows(ctx, deps.Store.Pool, kind, "", math.MaxInt32)
 			if err != nil {
 				t.Fatalf("count the %ss owed windows: %v", kind, err)

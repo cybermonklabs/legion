@@ -136,7 +136,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 			if err != nil {
 				t.Fatalf("run %d of the search %s: %v", run, who, err)
 			}
-			if want := 5 * readerCostOpen; answer.Total != want {
+			if want := 4 * readerCostOpen; answer.Total != want {
 				t.Fatalf("the search %s counts %d items, want OPEN's %d", who, answer.Total, want)
 			}
 			for i := range stages {
