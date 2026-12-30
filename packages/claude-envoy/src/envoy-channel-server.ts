@@ -4269,6 +4269,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
           env: process.env,
           log: phaseLog,
         })
+  const agentTold =
+    inbox === undefined
+      ? {}
+      : {
+          tellAgent: async (content: string) => {
+            await inbox.notification({ content })
+          },
+        }
   const toolDefinitions = [
     ...channelToolDefinitions(),
     ...(daemon === undefined ? [] : [legionToolDefinition(), phaseHookToolDefinition()]),
@@ -4286,6 +4294,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         dispatch: claimDispatch,
+        ...agentTold,
       }
       const answer = await answerLegionTool(
         legionRuntime,
@@ -4627,6 +4636,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
               session: sessionID,
               dispatch: () => claimDispatch(sessionID),
               signal,
+              ...agentTold,
               warn: logLegionLine,
             })
           }

@@ -840,6 +840,60 @@ test("in a window of 1024 to 1279 px, Blocked on you shows You and its count, an
   }
 });
 
+test.each([1024, 1279])(
+  "beside the column at %i px Blocked on you draws its short words at one size, and More ticks Done",
+  async (width) => {
+    const user = userEvent.setup();
+    const restoreViewport = setInboxViewport({ width });
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+    const listed = Promise.withResolvers<{ pending: CredentialPendingRow[] }>();
+    mocks.getCredentialPending.mockReturnValue(listed.promise);
+    const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+      dispatch_sign_in: false,
+      machine_code_page: false,
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threadsAnswer([]));
+    const { unmount } = renderInbox();
+    const hidden = (control: HTMLElement) =>
+      control.querySelector<HTMLElement>("[aria-hidden='true']");
+    const doneItem = () => screen.getByRole("menuitemcheckbox", { name: "Done" });
+    try {
+      const waiting = await screen.findByRole("button", { name: "Blocked on you" });
+      expect(waiting.textContent).toBe("You");
+      expect(hidden(waiting)).toHaveClass("text-xs", "tabular-nums");
+
+      listed.resolve({ pending: [secretRequest()] });
+      const counted = await screen.findByRole("button", {
+        name: /^Blocked on you: 2 items, oldest /,
+      });
+      expect(counted.textContent).toBe("You 2");
+      expect(hidden(counted)).toHaveClass("text-xs", "tabular-nums");
+
+      const [more] = screen
+        .getAllByRole("button", { name: "More" })
+        .filter((button) => button.getAttribute("data-control") === "more-menu");
+      if (more === undefined) throw new Error("the bar drew no More");
+      await user.click(more);
+      expect(doneItem()).toHaveAttribute("aria-checked", "false");
+      expect(hidden(doneItem())).toHaveTextContent("✓");
+      expect(hidden(doneItem())).toHaveClass("invisible");
+
+      await user.click(doneItem());
+      await waitFor(() => expect(doneItem()).toHaveAttribute("aria-checked", "true"));
+      expect(hidden(doneItem())).toHaveTextContent("✓");
+      expect(hidden(doneItem())).not.toHaveClass("invisible");
+    } finally {
+      unmount();
+      listMyReplies.mockRestore();
+      listMyAnswers.mockRestore();
+      getCredentialCapabilities.mockRestore();
+      getInbox.mockRestore();
+      restoreViewport();
+    }
+  }
+);
+
 test("Blocked on you draws no number after the credential list's first read failed", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
   mocks.getCredentialPending.mockRejectedValue(
@@ -2854,7 +2908,9 @@ test("the assignee control reads people on opening and refreshes on reopening, n
     await act(async () => {
       queryClient.setQueryData(
         ["inbox"],
-        rows.map((row) => (row.id === "ask-mine" ? { ...row, question: "Which approach now?" } : row))
+        rows.map((row) =>
+          row.id === "ask-mine" ? { ...row, question: "Which approach now?" } : row
+        )
       );
     });
     await screen.findAllByText("Which approach now?");
@@ -3502,9 +3558,7 @@ test("Done's Project list, with the answers read refused while the dismissed rea
     new ApiError(403, { code: "TEST_REFUSED" })
   );
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) =>
-    input?.state === "dismissed"
-      ? new Promise<never>(() => {})
-      : Promise.resolve(threadsAnswer([]))
+    input?.state === "dismissed" ? new Promise<never>(() => {}) : Promise.resolve(threadsAnswer([]))
   );
   const { queryClient, unmount } = renderInbox("/?show=done");
   try {
@@ -3554,9 +3608,7 @@ test("Done's Project list says more rows are still to read beside the projects i
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
     if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
     return Promise.resolve({
-      ...threadsAnswer([
-        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z", project: "CORE" }),
-      ]),
+      ...threadsAnswer([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z", project: "CORE" })]),
       next_cursor: "next",
     });
   });
@@ -7886,35 +7938,42 @@ test("a burst selects its landing before the pane and address change", async () 
 test.each([
   { from: "ask-a", key: "j", next: "ask-b" },
   { from: "ask-b", key: "k", next: "ask-a" },
-])("0 selects Other after $key while the next split pane is still pending", async ({ from, key, next }) => {
-  const restoreWidth = setInboxViewport({ width: 1024 });
-  const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
-  const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
-    inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
-  ];
-  const mocks = [spyOn(api, "getInbox").mockResolvedValue(rows), mockAskReads(rows), mockIssueReads()];
-  const { posted, restore: restoreScheduler } = stubScheduler();
-  const { unmount } = renderInbox(`/?group=none&item=${from}`);
-  try {
-    const pane = within(await screen.findByTestId("inbox-pane"));
-    await pane.findByTestId(`ask-${from}`);
-    act(() => fireEvent.keyDown(document.body, { key }));
-    expect(selectedIds()).toEqual([next]);
-    expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
-    expect(posted.at(-1)?.signal.aborted).toBe(false);
+])(
+  "0 selects Other after $key while the next split pane is still pending",
+  async ({ from, key, next }) => {
+    const restoreWidth = setInboxViewport({ width: 1024 });
+    const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
+      inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
+    ];
+    const mocks = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+    ];
+    const { posted, restore: restoreScheduler } = stubScheduler();
+    const { unmount } = renderInbox(`/?group=none&item=${from}`);
+    try {
+      const pane = within(await screen.findByTestId("inbox-pane"));
+      await pane.findByTestId(`ask-${from}`);
+      act(() => fireEvent.keyDown(document.body, { key }));
+      expect(selectedIds()).toEqual([next]);
+      expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
+      expect(posted.at(-1)?.signal.aborted).toBe(false);
 
-    act(() => fireEvent.keyDown(document.body, { key: "0" }));
-    const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
-    expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
-    expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
-  } finally {
-    unmount();
-    restoreScheduler();
-    restoreWidth();
-    for (const mock of mocks) mock.mockRestore();
+      act(() => fireEvent.keyDown(document.body, { key: "0" }));
+      const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
+      expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
+      expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
+    } finally {
+      unmount();
+      restoreScheduler();
+      restoreWidth();
+      for (const mock of mocks) mock.mockRestore();
+    }
   }
-});
+);
 
 test("pointer Dismiss writes the displayed thread while the next pane has not committed", async () => {
   const narrow = widenToReadingPane();

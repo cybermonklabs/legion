@@ -152,7 +152,8 @@ func v1CodeMismatches(codes []apicode.Code, listed, exceptions map[string]string
 func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 	t.Parallel()
 	listed, exceptions := readV1Codes(t, "../../testdata")
-	for _, mismatch := range v1CodeMismatches(apicode.All(), listed, exceptions) {
+	codes := slices.Concat(apicode.All(), apicode.HookCodes())
+	for _, mismatch := range v1CodeMismatches(codes, listed, exceptions) {
 		t.Error(mismatch)
 	}
 	for _, code := range []apicode.Code{apicode.NoRoute, apicode.PositionInvalid, apicode.AskNotFound} {
@@ -168,7 +169,7 @@ func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 				short[pair] = file
 			}
 		}
-		mismatches := v1CodeMismatches(apicode.All(), short, exceptions)
+		mismatches := v1CodeMismatches(codes, short, exceptions)
 		lost := fmt.Sprintf("renders %q under /api/v1", v1Pair(apicode.IssueNotFound))
 		if len(mismatches) != 2 || !slices.ContainsFunc(mismatches, func(m string) bool { return strings.Contains(m, lost) }) ||
 			!slices.Contains(mismatches, `v1-codes.txt lists "NOT_A_CODE 499", which no constant renders under /api/v1`) {
@@ -221,7 +222,7 @@ func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 
 	t.Run("a pair file no constant renders fails it", func(t *testing.T) {
 		listed, exceptions := readV1Codes(t, scratchRecord(t, "", map[string]string{"v1-codes/not_a_code-499.txt": "NOT_A_CODE 499\n"}))
-		mismatches := v1CodeMismatches(apicode.All(), listed, exceptions)
+		mismatches := v1CodeMismatches(codes, listed, exceptions)
 		if want := `v1-codes/not_a_code-499.txt lists "NOT_A_CODE 499", which no constant renders under /api/v1`; !slices.Equal(mismatches, []string{want}) {
 			t.Fatalf("the record beside v1-codes/not_a_code-499.txt: mismatches %q, want %q", mismatches, want)
 		}
@@ -231,7 +232,7 @@ func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 		listed, exceptions := readV1Codes(t, scratchRecord(t, "", map[string]string{
 			"v1-code-exceptions/" + issueNotFoundFile: issueNotFound + "\na scratch exception\n",
 		}))
-		mismatches := v1CodeMismatches(apicode.All(), listed, exceptions)
+		mismatches := v1CodeMismatches(codes, listed, exceptions)
 		if len(mismatches) != 1 || !strings.Contains(mismatches[0], fmt.Sprintf("%q", issueNotFound)) || !strings.Contains(mismatches[0], "v1-codes.txt lists") {
 			t.Fatalf("the record beside an exception file of %s: mismatches %q, want one naming the pair and the record", issueNotFound, mismatches)
 		}
@@ -243,12 +244,12 @@ func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 			{"v1-code-exceptions/" + issueNotFoundFile: issueNotFound + "\na scratch exception\n"},
 		} {
 			listed, exceptions := readV1Codes(t, scratchRecord(t, issueNotFound, held))
-			if mismatches := v1CodeMismatches(apicode.All(), listed, exceptions); len(mismatches) != 0 {
+			if mismatches := v1CodeMismatches(codes, listed, exceptions); len(mismatches) != 0 {
 				t.Errorf("the record without %s, beside %v: mismatches %q, want none", issueNotFound, slices.Sorted(maps.Keys(held)), mismatches)
 			}
 		}
 		listed, exceptions := readV1Codes(t, scratchRecord(t, issueNotFound, map[string]string{}))
-		mismatches := v1CodeMismatches(apicode.All(), listed, exceptions)
+		mismatches := v1CodeMismatches(codes, listed, exceptions)
 		if lost := fmt.Sprintf("renders %q under /api/v1", issueNotFound); len(mismatches) != 1 || !strings.Contains(mismatches[0], lost) {
 			t.Fatalf("the record without %s and no file of it: mismatches %q, want one naming it", issueNotFound, mismatches)
 		}
