@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, Now, drive, status};
-use incremental::message::{Answer, Asked, Given, Question, Ran, Seen, Side, Unit, Used};
+use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Ran, Seen, Side, Unit, Used};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -346,4 +346,178 @@ fn a_unit_is_decided_again_where_its_answer_came_to_rest_on_the_output_of_a_late
         assert!(was_kept, "it was kept while `slow` ran, or this shows nothing: {ends:?}");
         assert_eq!(scratch.read("out/use"), "other", "beside {others:?}: {ends:?}");
     }
+}
+
+/// How the plug-in answers a question of its own.
+#[derive(Clone, Copy, Debug)]
+enum Says {
+    /// With all on which the answer rests.
+    Grounds,
+    /// With the answer alone.
+    Alone,
+}
+
+fn says(how: Says, text: &str, rests_on: &[Question]) -> Given {
+    match how {
+        Says::Grounds => layer(text, rests_on),
+        Says::Alone => found(text),
+    }
+}
+
+/// How often this unit was started.
+fn starts(plugin: &Closures, one: &str) -> usize {
+    plugin.started.borrow().iter().flatten().filter(|unit| unit.unit == one).count()
+}
+
+/// `lists` takes each table in `data`, and `writes`, which nothing orders after it, writes something there in the same run:
+/// a text, or a table. The run of `lists` says itself which tables it took, so nobody asked the plug-in before `writes` ended.
+/// Where that is another answer by then, `lists` runs again in that run, and no other run has to. Where it is the same one it
+/// does not run again, whatever `writes` put there.
+#[test]
+fn a_unit_that_ran_is_decided_again_where_the_answer_of_its_run_is_another_one_by_the_end() {
+    for how in [Says::Grounds, Says::Alone] {
+        for (kind, runs) in [("txt", [1, 0, 0, 0]), ("csv", [2, 0, 1, 0])] {
+            let scratch = Scratch::new();
+            let tables = || {
+                let all = names(&scratch.path("data"));
+                all.into_iter().filter(|name| name.ends_with(".csv")).collect::<Vec<_>>().join(" ")
+            };
+            let taken = || own("tables", "data");
+            let run = |name: &str| match name {
+                "lists" => {
+                    scratch.write("lists.txt", &tables());
+                    with_path(done(name, vec![got(taken(), &tables())]), "text", "lists.txt")
+                }
+                "writes" => {
+                    let to = format!("data/{}.{kind}", scratch.read("in"));
+                    scratch.write(&to, "1");
+                    with_path(done(name, vec![Asked::Alone(file("in"))]), "text", &to)
+                }
+                _ => done(name, Vec::new()),
+            };
+            let answer = |_: Option<&str>, asked: &Question| match asked {
+                Question::Own(..) => says(how, &tables(), &[Question::Dir("data".to_owned())]),
+                _ => yes(asked),
+            };
+            let units = vec![unit("first"), unit("lists"), needs("writes", &["first"])];
+            let mut plugin = Closures::new(units, answer, run);
+            scratch.write("data/old.csv", "1");
+            scratch.write("in", "new");
+            let mut count = [0; 4];
+            for (turn, ran) in count.iter_mut().enumerate() {
+                if turn == 2 {
+                    scratch.write("in", "newer");
+                }
+                plugin.started.borrow_mut().clear();
+                let ends = scratch.drive(&mut plugin);
+                *ran = starts(&plugin, "lists");
+                assert!(ends.values().all(End::is_good), "{ends:?}");
+                assert_eq!(scratch.read("lists.txt"), tables(), "{how:?}, a {kind}, run {turn}: {ends:?}");
+            }
+            assert_eq!(count, runs, "{how:?}, a {kind}");
+        }
+    }
+}
+
+/// `takes` finds no `made.txt`, writes one and says that it left it so. `writes`, which nothing orders after it, writes
+/// another one in the same run. Then `takes` runs once more and takes the file that is there.
+#[test]
+fn a_unit_that_left_a_file_which_a_later_one_changed_is_decided_again_in_that_run() {
+    for how in [Says::Grounds, Says::Alone] {
+        let scratch = Scratch::new();
+        let left = || own("left", "made.txt mine");
+        let run = |name: &str| match name {
+            "takes" => {
+                let asked = if scratch.path("made.txt").exists() {
+                    Asked::Alone(file("made.txt"))
+                } else {
+                    scratch.write("made.txt", "mine");
+                    got(left(), "as it was left")
+                };
+                scratch.write("takes.txt", &made(&scratch));
+                with_path(done(name, vec![asked]), "text", "takes.txt")
+            }
+            "writes" => {
+                scratch.write("made.txt", "theirs");
+                with_path(done(name, Vec::new()), "text", "made.txt")
+            }
+            _ => done(name, Vec::new()),
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) if made(&scratch) == "mine" => says(how, "as it was left", &[file("made.txt")]),
+            Question::Own(..) => says(how, "another one", &[file("made.txt")]),
+            _ => yes(asked),
+        };
+        let units = vec![unit("first"), unit("takes"), needs("writes", &["first"])];
+        let mut plugin = Closures::new(units, answer, run);
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("takes.txt"), "theirs", "{how:?}: {ends:?}");
+        assert_eq!(starts(&plugin, "takes"), 2, "{how:?}: {ends:?}");
+        assert_eq!(starts(&plugin, "writes"), 1, "{how:?}: {ends:?}");
+        runs_nothing(&scratch, &mut plugin);
+    }
+}
+
+/// `asks` says of its run what the plug-in said to it, and `writes` ends after it. Where the plug-in can't say that any more,
+/// nobody knows whether it is so: `asks` runs again, once. Where the run did not know it either, the next run runs it, and
+/// that is enough.
+#[test]
+fn a_unit_whose_answer_nobody_knows_at_the_end_runs_once_more_unless_its_run_did_not_know_it() {
+    for (then, runs) in [(Answer::Found("x".to_owned()), 2), (Answer::Unknown, 1)] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            sleep(Duration::from_millis(if name == "writes" { 60 } else { 0 }));
+            done(name, if name == "asks" { vec![Asked::Got(own("k", "v"), then.clone())] } else { Vec::new() })
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) => Given::Answer(Answer::Unknown),
+            _ => yes(asked),
+        };
+        let mut plugin = Closures::new(vec![unit("first"), unit("asks"), needs("writes", &["first"])], answer, run);
+        for turn in 0..2 {
+            plugin.started.borrow_mut().clear();
+            let ends = scratch.drive(&mut plugin);
+            assert!(ends.values().all(End::is_good), "{ends:?}");
+            assert_eq!(starts(&plugin, "asks"), if turn == 0 { runs } else { 1 }, "{then:?}, run {turn}: {ends:?}");
+        }
+    }
+}
+
+/// `looks` asks as somebody who sees `made.txt`, which `writes` makes in the same run, and its run says itself what it was
+/// told. `other` asks the same as somebody who sees the same all the time, so the engine has the answer for all: that it
+/// depends on who asks. That is no answer for `looks`. What its asker is told is another one by the end, so it runs again in
+/// that run, and no other run has to.
+#[test]
+fn a_unit_whose_asker_is_told_something_else_by_the_end_is_decided_again_in_that_run() {
+    let scratch = Scratch::new();
+    let question = own("sees", "it");
+    let run = |name: &str| match name {
+        "looks" => {
+            scratch.write("looks.txt", &made(&scratch));
+            with_path(done(name, vec![got(question.clone(), &made(&scratch))]), "text", "looks.txt")
+        }
+        "other" => done(name, vec![got(question.clone(), "the same")]),
+        "writes" => {
+            scratch.write("made.txt", "new");
+            with_path(done(name, Vec::new()), "text", "made.txt")
+        }
+        _ => done(name, Vec::new()),
+    };
+    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
+        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
+        (Question::Own(..), None) => {
+            let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![file("rules.txt")]);
+            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
+        }
+        (Question::Own(..), Some("L")) => found(&made(&scratch)),
+        (Question::Own(..), Some(_)) => found("the same"),
+        _ => yes(asked),
+    };
+    let other = Unit { standpoint: Some(own("view", "O")), ..asker("other", "O") };
+    let units = vec![unit("first"), asker("looks", "L"), other, needs("writes", &["first"])];
+    let mut plugin = Closures::new(units, answer, run);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("looks.txt"), "new", "{ends:?}");
+    assert_eq!((starts(&plugin, "looks"), starts(&plugin, "other")), (2, 1), "{ends:?}");
+    runs_nothing(&scratch, &mut plugin);
 }
