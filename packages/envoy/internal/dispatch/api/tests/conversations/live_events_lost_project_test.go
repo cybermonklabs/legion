@@ -131,7 +131,7 @@ func newLostProjectRigOn(t *testing.T, database *store.Store, noticeLost bool, o
 	t.Helper()
 	apitest.SeedPeople(t, database, "alice", bob, carol)
 	fake := clocktest.New(time.Now())
-	options.Store, options.Clock = database, fake
+	options.Store, options.SocketAccessClock = database, fake
 	options.LiveSocketPingClock, options.LiveSocketClock = clocktest.Held(), clocktest.Held()
 	notices := apitest.NewNoticeHub(database)
 	if !noticeLost {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -14,7 +15,8 @@ func (s *server) startSocketAccessRefresh() {
 }
 
 func (s *server) keepSocketAccessFresh() {
-	ticks := clock.NewTicker(s.Clock(), socketAccessRefreshInterval, false)
+	checks := cmp.Or[clock.Clock](s.Deps.SocketAccessClock, clock.Real())
+	ticks := clock.NewTicker(checks, socketAccessRefreshInterval, false)
 	defer ticks.Stop()
 	for {
 		select {
@@ -22,17 +24,17 @@ func (s *server) keepSocketAccessFresh() {
 			return
 		case <-ticks.C():
 			ticks.Took()
-			s.refreshSocketAccess()
+			s.refreshSocketAccess(checks)
 			ticks.Next()
 		}
 	}
 }
 
-func (s *server) refreshSocketAccess() {
+func (s *server) refreshSocketAccess(checks clock.Clock) {
 	if s.UpgradedLiveSockets.Load() == 0 {
 		return
 	}
-	bounded, cancel := s.Clock().WithTimeout(s.Lifetime, socketAccessRefreshInterval)
+	bounded, cancel := checks.WithTimeout(s.Lifetime, socketAccessRefreshInterval)
 	defer cancel()
 	restricts, err := access.Restricts(bounded, s.Deps.Store.Pool)
 	if err != nil {

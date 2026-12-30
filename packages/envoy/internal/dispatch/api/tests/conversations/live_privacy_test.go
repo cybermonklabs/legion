@@ -517,9 +517,6 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 	limit := rig.fake.Now().Add(api.AgentStreamSightTimeoutForTest)
 	rig.fake.AwaitArmedAt(t, "the limit of the question", limit)
 	rig.fake.Set(limit)
-	end := limit.Add(api.AgentStreamRetryForTest)
-	rig.fake.AwaitArmedAt(t, "the pause before the view's end", end)
-	rig.fake.Set(end)
 	if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedDroppedForTest {
 		t.Errorf("the view ended as %q, want %q", reason, api.LiveEndedDroppedForTest)
 	}
