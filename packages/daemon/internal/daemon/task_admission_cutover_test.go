@@ -90,14 +90,7 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 			default:
 			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"issue": issue, "project": r.cfg.Project, "revision": 2, "repository": liveRepo,
-			"open": true, "status": "todo", "labeled": true,
-			"admission": map[string]any{"eligible": true, "blocked_by": []string{}},
-		}); err != nil {
-			t.Errorf("write workflow snapshot for %s: %v", issue, err)
-		}
+		writeBoardAdmissionSnapshot(t, r, w, issue)
 		return true
 	})
 	r.boot()
@@ -142,19 +135,7 @@ func checkAdmissionPastLegacyGate(t *testing.T, withRetainedListing bool) {
 		default:
 			return false
 		}
-		r.board.mu.Lock()
-		status, revision := r.board.issues[key].status, max(2, r.board.lastSeq(key))
-		r.board.mu.Unlock()
-		if status == "" {
-			status = "todo"
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
-			Issue: key, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo),
-			Open: true, Status: status, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
-		}); err != nil {
-			t.Errorf("write workflow snapshot for %s: %v", key, err)
-		}
+		writeBoardAdmissionSnapshot(t, r, w, key)
 		return true
 	})
 	r.boot()
@@ -230,6 +211,27 @@ func taskAdmissionSlot(ctx context.Context, t *testing.T, r *busRig, issue strin
 		t.Errorf("read the admission slot for %s: %v", issue, err)
 	}
 	return slotted
+}
+
+// writeBoardAdmissionSnapshot answers the workflow of an open, labelled and eligible key at the status and revision
+// the board holds for it. Dispatch answers the issue's own status and last_seq (workflowstore readTaskWorkflowFacts),
+// and a grant's checked move to in_progress (check_admission) advances both before its slot commits. A key the
+// board does not hold yet reads as todo at revision 2, the revision of the update each test publishes.
+func writeBoardAdmissionSnapshot(t *testing.T, r *busRig, w http.ResponseWriter, key string) {
+	t.Helper()
+	r.board.mu.Lock()
+	status, revision := r.board.issues[key].status, max(2, r.board.lastSeq(key))
+	r.board.mu.Unlock()
+	if status == "" {
+		status = "todo"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
+		Issue: key, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo),
+		Open: true, Status: status, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+	}); err != nil {
+		t.Errorf("write workflow snapshot for %s: %v", key, err)
+	}
 }
 
 func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T) {
