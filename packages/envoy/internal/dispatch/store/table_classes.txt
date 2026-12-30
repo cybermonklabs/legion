@@ -21,6 +21,7 @@
 access_group_members none issues
 access_groups none issues
 agent_read_tokens none issues
+agent_sessions owned content
 agent_tokens server issues
 answer_agreements project content
 applied_deliveries server repositories
