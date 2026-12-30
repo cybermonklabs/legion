@@ -375,6 +375,68 @@ function note(page: Page): Locator {
   return page.locator("[data-issue-threads-pane-note]");
 }
 
+// SLOW(>=2s): another page of the same reader moves the issue page to the outline and back.
+test("another tab's switch of the issue page to the outline and back remounts the Threads tab at its open thread and leaves the focus out of its Reply", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  await createComment(
+    issue.key,
+    { body: "Its own clock, one per mirror.", reply_to: mine.id },
+    asSession()
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key, mine.id));
+    const reply = pane(page).getByRole("textbox", { name: "Reply" });
+    await expect(reply).toBeVisible();
+    await expect(reply).not.toBeFocused();
+    await page.locator("#issue-threads-panel").evaluate((element) => {
+      element.setAttribute("data-before-the-swap", "");
+    });
+    await page.evaluate(() => {
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element)) return;
+        if (event.target.closest("textarea, [contenteditable]") === null) return;
+        const html = document.documentElement;
+        html.dataset.focusedText = `${html.dataset.focusedText ?? ""}${event.target.getAttribute("aria-label") ?? event.target.tagName};`;
+      });
+    });
+
+    const other = await alice.newPage();
+    await other.goto(`/issues/${issue.key}/spec`);
+    for (const choice of ["outline", "tabs"]) {
+      await other.evaluate((value) => {
+        window.localStorage.setItem("dispatch.issue.page:alice", value);
+      }, choice);
+      if (choice === "outline") {
+        await expect(page.locator("#issue-threads-panel")).toHaveCount(0);
+      }
+    }
+    await expect(reply).toBeVisible();
+    await expect(
+      page.locator("#issue-threads-panel[data-before-the-swap]"),
+      "the Threads tab was not mounted again"
+    ).toHaveCount(0);
+    await nextFrames(page);
+    await expect(reply).not.toBeFocused();
+    expect(
+      await page.evaluate(() => document.activeElement?.closest("textarea, [contenteditable]")),
+      "the focus is in a text box"
+    ).toBeNull();
+    expect(
+      await page.evaluate(() => document.documentElement.dataset.focusedText ?? ""),
+      "the focus went into a text box after the swap"
+    ).toBe("");
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds two issues and opens six addresses, each a page load.
 test("a thread's address opens only a thread of its issue: a reply's address opens its thread in its place, another issue's thread says where it is, an unknown one says it is not here, and a failed read says so", async ({
   browser,
@@ -449,6 +511,198 @@ test("a thread's address opens only a thread of its issue: a reply's address ope
   }
 });
 
+// SLOW(>=2s): it seeds 100 threads, two pages of the list.
+test("after End lands on rows that were never drawn, a thread that arrives at the top leaves the rows on the screen in place", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const ids: string[] = [];
+  for (let index = 1; index <= 100; index += 1) {
+    const written = await createComment(issue.key, {
+      body: `Mirror ${index} caught up after the restart.`,
+    });
+    ids.push(written.id);
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+    await list(page).getByRole("button", { name: "Show more threads" }).click();
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(100);
+    await list(page).focus();
+    await page.keyboard.press("End");
+    await nextFrames(page);
+    const lastRow = ids[1] ?? "";
+    const lastTop = await rowTop(page, lastRow);
+    await createComment(issue.key, { body: "A new thread after the jump." });
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(101);
+    await nextFrames(page);
+    expect(await rowTop(page, lastRow), "the row on the screen stays in place").toBe(lastTop);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function seedMirrors(
+  count: number
+): Promise<{ readonly key: string; readonly newest: string[] }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const ids: string[] = [];
+  for (let index = 1; index <= count; index += 1) {
+    const written = await createComment(issue.key, {
+      body: `Mirror ${index} caught up after the restart.`,
+    });
+    ids.push(written.id);
+  }
+  return { key: issue.key, newest: ids.reverse() };
+}
+
+function nth(ids: readonly string[], index: number): string {
+  const id = ids[index];
+  if (id === undefined) throw new Error(`no thread at ${index}`);
+  return id;
+}
+
+declare global {
+  interface Window {
+    __threadsFocusedRows?: { readonly held: boolean; readonly row: string }[];
+  }
+}
+
+// SLOW(>=2s): it seeds 50 threads and opens the tab three times at two widths.
+test("every Threads row stays in the accessibility tree while it is held, a row opened by its address is drawn, and a row that holds the focus is drawn and keeps it far from the screen and after a phone's Back from a row opened by its address", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(50);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 600, width: 1440 });
+    await page.goto(threadsAt(key));
+    const rows = list(page).locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(50);
+    await expect
+      .poll(
+        () => list(page).locator("[data-inbox-row-held]").count(),
+        "rows held far from the screen"
+      )
+      .toBeGreaterThan(0);
+    await expect(
+      list(page).getByRole("listitem").and(rows),
+      "the rows in the accessibility tree"
+    ).toHaveCount(50);
+
+    const title = row(page, nth(newest, 1)).locator("a[href]").first();
+    await title.focus();
+    await page.keyboard.press("End");
+    await expect(row(page, nth(newest, 2)), "a row beside it, far from the screen").toHaveAttribute(
+      "data-inbox-row-held",
+      ""
+    );
+    await expect(row(page, nth(newest, 1))).not.toHaveAttribute("data-inbox-row-held");
+    await expect(title, "the focus stays on the row's title").toBeFocused();
+
+    const far = nth(newest, 40);
+    await page.goto(threadsAt(key, far));
+    await expect(
+      pane(page).getByText("Mirror 10 caught up after the restart.").first()
+    ).toBeVisible();
+    const current = list(page).locator('[aria-current="true"]');
+    await expect(current).toHaveAttribute("data-inbox-row", rowKey(far));
+    await expect(current, "the opened row is drawn").not.toHaveAttribute("data-inbox-row-held");
+    await expect(list(page).getByRole("listitem").and(current)).toHaveCount(1);
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    const opened = nth(newest, 45);
+    await page.goto(threadsAt(key, opened));
+    await expect(
+      pane(page).getByText("Mirror 5 caught up after the restart.").first()
+    ).toBeVisible();
+    await page.evaluate(() => {
+      const seen: { held: boolean; row: string }[] = [];
+      window.__threadsFocusedRows = seen;
+      const frame = () => {
+        const focused = document.activeElement?.closest("[data-inbox-row]");
+        if (focused) {
+          seen.push({
+            held: focused.hasAttribute("data-inbox-row-held"),
+            row: focused.getAttribute("data-inbox-row") ?? "",
+          });
+        }
+        if (seen.length < 5) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+    await expectAt(page, threadsAt(key));
+    await expect(row(page, opened), "the row takes the focus back").toBeFocused();
+    await expect.poll(() => page.evaluate(() => window.__threadsFocusedRows?.length ?? 0)).toBe(5);
+    expect(
+      await page.evaluate(() => window.__threadsFocusedRows?.filter((frame) => frame.held)),
+      "frames whose focused row is held"
+    ).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function rowsMoveAfterJump(page: Page, share: number): Promise<number> {
+  return page.evaluate(async (part) => {
+    const scroller = document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+    if (scroller === null) return Number.NaN;
+    scroller.scrollTop = part * (scroller.scrollHeight - scroller.clientHeight);
+    let named: HTMLElement | undefined;
+    let first = 0;
+    let most = 0;
+    for (let frame = 0; frame < 30; frame += 1) {
+      await new Promise((drawn) => requestAnimationFrame(drawn));
+      if (named === undefined) {
+        const top = scroller.getBoundingClientRect().top;
+        named = [...scroller.querySelectorAll<HTMLElement>("[data-inbox-row]")].find(
+          (each) => each.getBoundingClientRect().top >= top
+        );
+        first = named?.getBoundingClientRect().top ?? Number.NaN;
+        continue;
+      }
+      most = Math.max(most, Math.abs(named.getBoundingClientRect().top - first));
+    }
+    return Math.round(most);
+  }, share);
+}
+
+// SLOW(>=2s): it seeds 50 threads.
+test("with the browser's scroll anchoring off, a jump to the end or the middle of the Threads list onto rows never drawn leaves the rows on the screen in place", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(50);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+    await page.addStyleTag({
+      content:
+        "[data-issue-threads-scroller], [data-issue-threads-scroller] * { overflow-anchor: none !important; }",
+    });
+    expect(await rowsMoveAfterJump(page, 1), "after the jump to the end").toBe(0);
+
+    await page.goto(threadsAt(key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+    await page.addStyleTag({
+      content:
+        "[data-issue-threads-scroller], [data-issue-threads-scroller] * { overflow-anchor: none !important; }",
+    });
+    expect(await rowsMoveAfterJump(page, 0.45), "after the jump to the middle").toBe(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds 52 threads, more than one page of the list.
 test("on a phone Back returns to the list's place and to the row that was opened, or to the list when that row is not drawn, and a failed Show more says so beside the button", async ({
   browser,
@@ -471,6 +725,7 @@ test("on a phone Back returns to the list's place and to the row that was opened
     const more = list(page).getByRole("button", { name: "Show more threads" });
     await expect(more).toBeVisible();
     await more.scrollIntoViewIfNeeded();
+    await nextFrames(page);
     const lastRow = ids[2] ?? "";
     const lastTop = await rowTop(page, lastRow);
     const nextPage = (url: URL) =>
@@ -1092,63 +1347,60 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
   }
 });
 
-// SLOW(>=2s): another page of the same reader moves the issue page to the outline and back.
-test("another tab's switch of the issue page to the outline and back remounts the Threads tab at its open thread and leaves the focus out of its Reply", async ({
+// SLOW(>=2s): it seeds a comment, a message and an ask, and reads the tab at three widths.
+test("a failed read of one kind of thread leaves the other threads in the list, with one line and one Retry, at each width", async ({
   browser,
-}) => {
+}, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
-  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
-  await createComment(
+  const comment = await createComment(issue.key, {
+    body: "Mirror 1 caught up after the restart.",
+  });
+  const message = await createMessage(
     issue.key,
-    { body: "Its own clock, one per mirror.", reply_to: mine.id },
+    { body: "The ledger copy for the restart test is rebuilt and matches the live digest." },
+    asSession()
+  );
+  const ask = await createAsk(
+    issue.key,
+    { question: "Ship the atomic checkpoint writer today, after the nightly build?" },
     asSession()
   );
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto(threadsAt(issue.key, mine.id));
-    const reply = pane(page).getByRole("textbox", { name: "Reply" });
-    await expect(reply).toBeVisible();
-    await expect(reply).not.toBeFocused();
-    await page.locator("#issue-threads-panel").evaluate((element) => {
-      element.setAttribute("data-before-the-swap", "");
-    });
-    await page.evaluate(() => {
-      document.addEventListener("focusin", (event) => {
-        if (!(event.target instanceof Element)) return;
-        if (event.target.closest("textarea, [contenteditable]") === null) return;
-        const html = document.documentElement;
-        html.dataset.focusedText = `${html.dataset.focusedText ?? ""}${event.target.getAttribute("aria-label") ?? event.target.tagName};`;
-      });
-    });
-
-    const other = await alice.newPage();
-    await other.goto(`/issues/${issue.key}/spec`);
-    for (const choice of ["outline", "tabs"]) {
-      await other.evaluate((value) => {
-        window.localStorage.setItem("dispatch.issue.page:alice", value);
-      }, choice);
-      if (choice === "outline") {
-        await expect(page.locator("#issue-threads-panel")).toHaveCount(0);
-      }
+    const comments = (url: URL) =>
+      url.pathname === `/api/v1/issues/${issue.key}/comments` && !url.searchParams.has("before");
+    await page.route(comments, (route) =>
+      route.fulfill({ json: { error: "unavailable" }, status: 503 })
+    );
+    for (const [width, height] of [
+      [1440, 900],
+      [800, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key));
+      const kept = page.locator("#issue-threads-panel");
+      await expect(kept.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
+      await expect(kept.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(1);
+      await expect(
+        page.getByText("Couldn't load this issue's threads."),
+        "the whole list does not fail"
+      ).toHaveCount(0);
+      await expect(row(page, message.id)).toBeVisible();
+      await expect(row(page, ask.id, { ask: ask.id })).toBeVisible();
+      await expect(row(page, comment.id)).toHaveCount(0);
+      await picture(page, testInfo, `threads-part-failed-${width}.png`);
     }
-    await expect(reply).toBeVisible();
-    await expect(
-      page.locator("#issue-threads-panel[data-before-the-swap]"),
-      "the Threads tab was not mounted again"
-    ).toHaveCount(0);
-    await nextFrames(page);
-    await expect(reply).not.toBeFocused();
-    expect(
-      await page.evaluate(() => document.activeElement?.closest("textarea, [contenteditable]")),
-      "the focus is in a text box"
-    ).toBeNull();
-    expect(
-      await page.evaluate(() => document.documentElement.dataset.focusedText ?? ""),
-      "the focus went into a text box after the swap"
-    ).toBe("");
+
+    await page.unroute(comments);
+    await page
+      .locator("#issue-threads-panel")
+      .getByRole("button", { exact: true, name: "Retry" })
+      .click();
+    await expect(row(page, comment.id)).toBeVisible();
+    await expect(page.getByText("Couldn't load some of this issue's threads.")).toHaveCount(0);
   } finally {
     await alice.close();
   }
