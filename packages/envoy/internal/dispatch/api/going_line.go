@@ -152,7 +152,7 @@ func (c lineChoices) Decide(ctx context.Context, state json.RawMessage, question
 }
 
 func operationSays(operation goingapi.Operation) string {
-	said := operation.Description
+	said := saysParenthetical.ReplaceAllString(operation.Description, "")
 	if end := saysClauseEnd.FindStringIndex(said); end != nil {
 		said = said[:end[0]]
 	}
