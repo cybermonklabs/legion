@@ -127,13 +127,15 @@ func (c *child) exited() bool {
 }
 
 func (m *manager) signalTree(active *child, sig syscall.Signal) error {
-	if active.process == nil {
+	switch {
+	case active.process == nil:
 		return nil
+	case m.namespaced:
+		return signalRoleTree(active, sig)
+	case m.cfg.ReapOrphans:
+		return m.guard.signalBelow(sig)
 	}
-	if !m.namespaced {
-		return m.signalling()(active.pid, sig)
-	}
-	return signalRoleTree(active, sig)
+	return m.signalling()(active.pid, sig)
 }
 
 func (m *manager) stopTree(active *child) error {
@@ -160,8 +162,11 @@ func (m *manager) stopTree(active *child) error {
 }
 
 func (m *manager) unstoppedOfTree(active *child) ([]int, error) {
-	if m.namespaced {
+	switch {
+	case m.namespaced:
 		return unstoppedRoleTree(active)
+	case m.cfg.ReapOrphans:
+		return m.guard.unstoppedBelow()
 	}
 	if m.signal != nil {
 		return nil, nil

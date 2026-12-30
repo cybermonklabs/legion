@@ -43,6 +43,10 @@ func adoptOrphans() error { return errAdoptionNeedsLinux }
 
 func (g *pidGuard) endBelow(func() error) error { return errAdoptionNeedsLinux }
 
+func (g *pidGuard) signalBelow(syscall.Signal) error { return errAdoptionNeedsLinux }
+
+func (g *pidGuard) unstoppedBelow() ([]int, error) { return nil, errAdoptionNeedsLinux }
+
 func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux }
 
 func containEveryRoleCover(RoleCover, string, bool) error { return errRoleNamespacesNeedLinux }

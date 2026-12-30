@@ -183,11 +183,44 @@ func (g *pidGuard) below() ([]descendant, error) {
 
 // killListed kills the process that was listed if it is still below this one, and no other one that
 // has got its number since.
-func killListed(process descendant) error {
-	return signalThroughPidfd(process.pid, syscall.SIGKILL, "signal", func() (bool, error) {
+func killListed(process descendant) error { return signalListed(process, syscall.SIGKILL) }
+
+func signalListed(process descendant, sig syscall.Signal) error {
+	return signalThroughPidfd(process.pid, sig, "signal", func() (bool, error) {
 		_, _, _, start, ok, err := readStat("/proc", process.pid)
 		return ok && start == process.start && descends(process.pid, os.Getpid(), process.depth), err
 	})
+}
+
+func (g *pidGuard) signalBelow(sig syscall.Signal) error {
+	left, err := g.below()
+	for _, process := range left {
+		if process.live {
+			err = errors.Join(err, signalListed(process, sig))
+		}
+	}
+	return err
+}
+
+func (g *pidGuard) unstoppedBelow() ([]int, error) {
+	left, err := g.below()
+	if err != nil {
+		return nil, err
+	}
+	var running []int
+	for _, process := range left {
+		if !process.live {
+			continue
+		}
+		state, _, _, _, ok, err := readStat("/proc", process.pid)
+		if err != nil {
+			return nil, err
+		}
+		if ok && !stoppedState(state) && !exitedState(state) {
+			running = append(running, process.pid)
+		}
+	}
+	return running, nil
 }
 
 // endBelow kills what below lists, and returns nil once two looks in a row found nothing. Before each
