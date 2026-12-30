@@ -248,7 +248,6 @@
 ["TestTheLiveSocketTakesNoSubscribeOnceItsCredentialIsRefused"]	300
 ["TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone"]	300
 ["TestTheMarksRoutesNameHowManyThreadsTheyDismissed"]	300
-["TestTheMountedServerHoldsAHiddenViewerOnEveryRow"]	300
 ["TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch"]	300
 ["TestTheRateRefusalCarriesTheWaitInItsHeader"]	300
 ["TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey"]	300
