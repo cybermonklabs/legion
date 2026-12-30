@@ -34,6 +34,8 @@ type analysed struct {
 	// settings are those of the go command that builds it, and compiler is what compiles the C in it, or nil.
 	settings map[string]string
 	compiler *compiler
+	// begun is the build that began before this analysis, or nil (plain.go).
+	begun *begun
 }
 
 // tick is more than the step in which a file's time moves on.
@@ -113,12 +115,9 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 		return a, nil
 	}
 	a.stamps = stamps(ctx, root, a.rests)
-	for _, s := range a.stamps {
-		// Somebody can have changed this file after the analysis read it.
-		if !s.changed.Before(began.Add(-tick)) {
-			a.stamps = nil
-			break
-		}
+	// Somebody can have changed a file after the analysis read it.
+	if !a.isOlderThan(began) {
+		a.stamps = nil
 	}
 	if refused != nil {
 		// A full disk or a module that could not be fetched is behind no file here.
@@ -176,6 +175,16 @@ func (a *analysed) holds(ctx context.Context, root string) bool {
 		}
 	}
 	return len(now) == len(a.stamps)
+}
+
+// isOlderThan says whether nothing that the analysis looked at has changed from this time until the analysis ended.
+func (a *analysed) isOlderThan(at time.Time) bool {
+	for _, s := range a.stamps {
+		if !s.changed.Before(at.Add(-tick)) {
+			return false
+		}
+	}
+	return a.stamps != nil
 }
 
 // same says whether a new analysis finds what a found. It is for the time between an analysis and the end of a

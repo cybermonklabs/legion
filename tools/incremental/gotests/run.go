@@ -97,8 +97,10 @@ type runner struct {
 	programs string
 	limits   limits
 	holdsC   bool
-	to       io.Writer
-	unitOf   func(test string) string
+	// plain says that the binary is the one of go test, which writes no marks.
+	plain  bool
+	to     io.Writer
+	unitOf func(test string) string
 }
 
 // start runs these tests in one process, and calls hear with how many tests of the package may run beside each other as soon as the
@@ -131,7 +133,10 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 	command = slices.Concat([]string{self, "marked", string(p.home)}, units, []string{"--"}, command)
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Dir, cmd.SysProcAttr = r.dir, endWithUs()
-	cmd.Env = append(os.Environ(), hookVariables+"RAW="+p.home.marks(), hookVariables+"WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)
+	cmd.Env = append(os.Environ(), "TMPDIR="+p.home.temp(), "PWD="+r.dir)
+	if !r.plain {
+		cmd.Env = append(cmd.Env, hookVariables+"RAW="+p.home.marks(), hookVariables+"WHOLE=1")
+	}
 	if r.programs != "" {
 		cmd.Env = append(cmd.Env, "PATH="+strings.TrimSuffix(r.programs+string(filepath.ListSeparator)+os.Getenv("PATH"), string(filepath.ListSeparator)))
 	}
@@ -193,7 +198,11 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 	if err != nil {
 		return p, fmt.Errorf("%s started no test: %w", command[0], err)
 	}
-	p.blind = p.read(p.home.marks(), string(number)+".jsonl")
+	if r.plain {
+		p.blind = notRecorded
+	} else {
+		p.blind = p.read(p.home.marks(), string(number)+".jsonl")
+	}
 	return p, nil
 }
 
@@ -308,8 +317,7 @@ func (p *process) read(raw, main string) string {
 // ends says how each asked test ended, in the engine's words. Where the process died, the test that ended
 // it is failed, and one that it kept from its end is not run. Nothing says which of several tests running
 // at once ended the process, unless one of them is reported as failed, so then each of them is failed.
-// A test that skips itself is done, as it is for go test. Where nobody watched it, nobody knows why it did, so its record is
-// not complete and it is asked each time.
+// A test that skips itself is done, as it is for go test.
 func (p *process) ends() map[string]ran {
 	died := 0
 	culprit := false
@@ -456,8 +464,8 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		r.Asked = append(r.Asked, place(looked[test])...)
 		r.Asked = append(r.Asked, of(stands.readers(slices.Concat(t.Own, t.Left)))...)
 		switch {
-		case r.Word == "skip" && !watched:
-			r.Complete = "it skipped itself"
+		case !watched:
+			r.Complete = notRecorded
 		case p.blind != "":
 			r.Complete = p.blind
 		case !marked && len(p.asked) > 1:

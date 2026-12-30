@@ -76,6 +76,12 @@ type plugin struct {
 	// filled is over once a build has ended, so that the build cache holds what the packages have in common.
 	filled sync.Once
 
+	// unrecorded says that nobody records this run. Then early holds a place for each binary that is built before a test asks for it,
+	// and begun are all of these (plain.go).
+	unrecorded bool
+	early      chan struct{}
+	begun      []*begun
+
 	mu sync.Mutex
 	// last is the newest analysis of each test binary, for as long as it holds, and looking is held while one of them is made.
 	last    map[string]*analysed
@@ -149,7 +155,10 @@ func run() error {
 	if p.packages < 1 {
 		return errors.New("-p takes a number from 1 on")
 	}
+	_, recorded := os.LookupEnv(markVariable)
+	p.unrecorded = !recorded
 	p.building = make(chan struct{}, min(p.packages, mostBuilders()))
+	p.early = make(chan struct{}, cap(p.building))
 	for range cap(p.building) - builders {
 		p.building <- struct{}{}
 	}
@@ -178,6 +187,7 @@ func run() error {
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	defer p.leaveBuilt()
+	defer p.leaveBegun()
 	defer running.Wait()
 	defer stop()
 	runs := 0
@@ -281,10 +291,15 @@ func (p *plugin) binary(ctx context.Context, name string) (*analysed, error) {
 	if b != nil && b.holds(ctx, p.root) {
 		return b, nil
 	}
+	var early *begun
+	if p.unrecorded {
+		early = p.begin(ctx, name, analysis.PathOf(name))
+	}
 	b, err := analyse(ctx, p.root, name, p.keep, p.flags)
 	if err != nil {
 		return nil, err
 	}
+	b.begun = early
 	p.mu.Lock()
 	p.last[name] = b
 	p.mu.Unlock()
@@ -318,15 +333,16 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	// Not before builtOf, or the binary of this package could go and be built again, and not after the build, which needs the room.
 	p.leaveTaken(taken)
 	if !at.holds(b) {
-		p.building <- struct{}{}
-		err := at.build(ctx, b, p.rewriter, p.root, p.flags)
-		<-p.building
-		p.filled.Do(func() {
-			for range cap(p.building) - builders {
-				<-p.building
+		if err := at.build(b, func(work string) (binary string, err error) {
+			if p.unrecorded {
+				return p.plain(ctx, b, work)
 			}
-		})
-		if err != nil {
+			err = p.inPlace(func() (err error) {
+				binary, err = build(ctx, b, p.rewriter, p.root, work, p.flags)
+				return err
+			})
+			return binary, err
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -448,7 +464,7 @@ func (o *built) holds(b *analysed) bool {
 	return err == nil && os.SameFile(o.made, now) && now.Size() == o.made.Size() && now.ModTime().Equal(o.made.ModTime())
 }
 
-func (o *built) build(ctx context.Context, b *analysed, rewriter, root string, f flags) error {
+func (o *built) build(b *analysed, build func(work string) (binary string, err error)) error {
 	o.of = nil
 	if err := takeAway(string(o.at)); err != nil {
 		return err
@@ -456,7 +472,7 @@ func (o *built) build(ctx context.Context, b *analysed, rewriter, root string, f
 	if err := os.Mkdir(string(o.at), 0o755); err != nil {
 		return err
 	}
-	binary, err := build(ctx, b, rewriter, root, string(o.at), f)
+	binary, err := build(string(o.at))
 	if err != nil {
 		return err
 	}
@@ -481,11 +497,10 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind 
 	if err != nil {
 		return err
 	}
-	r := &runner{binary: binary, dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
-	// Nothing of a run that nobody records is kept. So there the tests of a package share a process, as under go test, and what they
-	// make once for all of them is made once.
-	_, recorded := os.LookupEnv(markVariable)
-	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together || !recorded), p.turnOf(b.Name), func(i int, one process) error {
+	r := &runner{binary: binary, dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), plain: p.unrecorded && p.ready == nil, to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
+	// Where nobody records, the tests of a package share a process, as under go test, and what they make once for all of them is made
+	// once.
+	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together || p.unrecorded), p.turnOf(b.Name), func(i int, one process) error {
 		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
 		if one.started() {
 			one.caches = cachesOf(b.settings, func(command string) bool { return p.proofs.looks(ctx, command, b.settings["GOROOT"], p.keep) })

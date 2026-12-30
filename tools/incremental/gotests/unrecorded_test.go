@@ -1,16 +1,13 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
 
-// ends gives how each test ended and its name, from what the engine says of it: "kept example.com/project TestOne: ...".
-func ends(lines []string) (all []string) {
+// endsOf gives how each test ended and its name, from what the engine says of it: "kept example.com/project TestOne: ...".
+func endsOf(lines []string) (all []string) {
 	for _, line := range lines {
 		words := strings.Fields(line)
 		if len(words) < 3 {
@@ -27,7 +24,6 @@ func ends(lines []string) (all []string) {
 // for all of them is made once. The records of single tests, which a recorded run made, hold in such a run all the same.
 func TestWhatNobodyRecordsRunsInOneProcessForEachPackage(t *testing.T) {
 	engine, store := program(t), t.TempDir()
-	numbers := filepath.Join(t.TempDir(), "numbers")
 	h := only(t, map[string]string{"p.go": "package project\n\nfunc One() int { return 1 }\n\nfunc Two() int { return 2 }\n", "p_test.go": `package project
 
 import (
@@ -37,13 +33,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	to, err := os.OpenFile(` + strconv.Quote(numbers) + `, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err == nil {
-		_, err = fmt.Fprintln(to, os.Getpid())
-	}
-	if err != nil {
-		panic(err)
-	}
+	fmt.Println("this is process", os.Getpid())
 	os.Exit(m.Run())
 }
 
@@ -61,20 +51,13 @@ func TestTwo(t *testing.T) {
 `})
 	run := func(what string, blind bool, processes int, want ...string) {
 		t.Helper()
-		if err := os.Remove(numbers); err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
 		h.blind = blind
-		lines, _ := h.lines(engine, store)
-		if got := ends(lines); !slices.Equal(got, want) {
+		lines, said, _ := h.try("run", engine, store)
+		if got := endsOf(lines); !slices.Equal(got, want) {
 			t.Errorf("%s: the engine says %q, want %q", what, got, want)
 		}
-		started, err := os.ReadFile(numbers)
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		if n := len(strings.Fields(string(started))); n != processes {
-			t.Errorf("%s: the tests ran in %d processes, want %d", what, n, processes)
+		if n := strings.Count(said, "this is process "); n != processes {
+			t.Errorf("%s: the tests ran in %d processes, want %d\n%s", what, n, processes, said)
 		}
 	}
 	run("nobody records it", true, 1, "ran TestOne", "ran TestTwo")
@@ -133,7 +116,7 @@ func TestBNeeds(t *testing.T) {
 		} {
 			h.blind = one.blind
 			lines, said, _ := h.try("run", engine, store)
-			if got := ends(lines); !slices.Equal(got, one.want) {
+			if got := endsOf(lines); !slices.Equal(got, one.want) {
 				t.Errorf("%s, %s: the engine says %q, want %q\n%s", what, one.what, got, one.want, said)
 			}
 		}

@@ -103,10 +103,16 @@ What it found stays in the directory of `-keep`, by the content of the go comman
 A test can also ask the go command what its cache holds, as `go build -v` tells it.
 Such a test is kept when only that changes.
 
+## A run that nobody records
+
+Without `--watch` the engine records nothing, so nothing of such a run is ever kept.
+A test that has a good record from an earlier recorded run is still kept.
+The others run as `go test` runs them: from the binary that `go test` builds, and those of one package together in one process.
+So a test can pass there because of what another one left in the process, and fail once it is recorded, where it has a process of its own. The recorded result counts.
+
 ## A test that skips itself
 
 It is kept as long as nothing changes that it used until it skipped, and the engine then says `skip` beside it.
-Where the engine did not watch the test (without `--watch`), nobody knows why it skipped, so it runs each time.
 
 ## A test that uses its own binary
 
@@ -119,7 +125,7 @@ A test that only starts its binary again runs in another checkout as well, becau
 
 ## How a test is started
 
-A test process gets the arguments, the variables, the directory, the open files, the signals and the limits that `go test` gives it, but for these:
+In a recorded run, a test process gets the arguments, the variables, the directory, the open files, the signals and the limits that `go test` gives it, but for these:
 
 | What | Under this plug-in | Why |
 | --- | --- | --- |

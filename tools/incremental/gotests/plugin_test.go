@@ -101,7 +101,8 @@ type numbered struct {
 func (h *host) start() *talk {
 	cmd := exec.Command(os.Args[0], h.args...)
 	cmd.Dir = h.root
-	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN=1")
+	// As the engine does where it records what a test uses. Nobody looks at the marks here.
+	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN=1", markVariable+"="+filepath.Join(h.t.TempDir(), "marks"))
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		h.t.Fatal(err)
@@ -524,11 +525,11 @@ func TestTestsThatDoNotChangeEachOtherAreKeptWithWhatTheyShare(t *testing.T) {
 	h := newHost(t)
 	h.args = append(h.args, "-together")
 	h.settle()
-	if ran := h.settle(); len(ran) != 1 || ran["TestSkips"] == "" {
-		t.Errorf("with no edit %v ran, want TestSkips alone", ran)
+	if ran := h.settle(); len(ran) != 0 {
+		t.Errorf("with no edit %v ran", ran)
 	}
 	h.edit("store/store.go", `return "one"`, `return "o" + "ne"`)
-	if ran := slices.Sorted(maps.Keys(h.settle())); !slices.Equal(ran, []string{"TestServerFirst", "TestServerSecond", "TestSkips"}) {
+	if ran := slices.Sorted(maps.Keys(h.settle())); !slices.Equal(ran, []string{"TestServerFirst", "TestServerSecond"}) {
 		t.Errorf("after an edit to what starts the server that one test starts and two use, %v ran", ran)
 	}
 }
@@ -558,7 +559,7 @@ func TestATestThatEndsItsProcessLeavesTheOthersAsTheyAre(t *testing.T) {
 			t.Errorf("%s is %s, want %s", test, ended, want)
 		}
 	}
-	if ran := slices.Sorted(maps.Keys(h.settle())); !slices.Equal(ran, []string{"TestPanics", "TestSkips"}) {
+	if ran := slices.Sorted(maps.Keys(h.settle())); !slices.Equal(ran, []string{"TestPanics"}) {
 		t.Errorf("with no edit %v ran", ran)
 	}
 }

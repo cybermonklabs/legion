@@ -81,25 +81,33 @@ func build(ctx context.Context, b *analysed, rewriter, root, work string, f flag
 	if err := os.WriteFile(overlay, data, 0o644); err != nil {
 		return "", err
 	}
-	// In a directory the go command gives the binary the name that it has under go test.
-	in := filepath.Join(work, "binary")
-	if err := os.Mkdir(in, 0o755); err != nil {
-		return "", err
-	}
-	args := append([]string{"test", "-c", "-vet=off", "-o", in, "-overlay", overlay}, f.args()...)
 	env, err := b.compiler.apart(b.settings)
 	if err != nil {
 		return "", err
 	}
-	if _, err := commandWith(ctx, env, root, "go", append(args, b.Path)...); err != nil {
+	binary, err := compile(ctx, root, b.Path, filepath.Join(work, "binary"), env, append([]string{"-overlay", overlay}, f.args()...)...)
+	if err != nil {
 		return "", fmt.Errorf("the recorded test binary of %s does not build: %w", b.Path, err)
+	}
+	return binary, nil
+}
+
+// compile builds the test binary of a package into in, which it makes: in a directory the go command gives the binary the name that it
+// has under go test.
+func compile(ctx context.Context, root, path, in string, env []string, args ...string) (string, error) {
+	if err := os.Mkdir(in, 0o755); err != nil {
+		return "", err
+	}
+	args = slices.Concat([]string{"test", "-c", "-vet=off", "-o", in}, args, []string{path})
+	if _, err := commandWith(ctx, env, root, "go", args...); err != nil {
+		return "", err
 	}
 	made, err := os.ReadDir(in)
 	if err != nil {
 		return "", err
 	}
 	if len(made) != 1 {
-		return "", fmt.Errorf("the go command made %d files for %s", len(made), b.Path)
+		return "", fmt.Errorf("the go command made %d files for %s", len(made), path)
 	}
 	return filepath.Join(in, made[0].Name()), nil
 }

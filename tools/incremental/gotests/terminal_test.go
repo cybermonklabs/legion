@@ -153,7 +153,7 @@ func TestOther(t *testing.T) {}
 		} {
 			h.terminal, h.quiet, h.forced = one.at != none, one.at == noErrors, one.forced
 			lines, said, _ := h.try("run", engine, store)
-			got := ends(lines)
+			got := endsOf(lines)
 			t.Logf("%s, step %d, %s: %q", at, i+1, one.at, got)
 			if !slices.Contains(got, "failed "+one.fails) || !slices.Contains(got, "ran "+one.passes) && !slices.Contains(got, "kept "+one.passes) {
 				t.Errorf("step %d, %s: the engine says %q, and there %s fails and %s passes\n%s", i+1, one.at, got, one.fails, one.passes, said)
