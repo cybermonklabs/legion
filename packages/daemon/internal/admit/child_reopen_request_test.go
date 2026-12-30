@@ -24,8 +24,10 @@ import (
 // parent and in the parent's tree, with one architect start, and records the request the move makes,
 // carried by that generation, so the passes of the child's earlier work cannot close it again (R22:
 // "Verified close needs ... no open defect or request." "Authorized reopen starts only the requested
-// work."). A child a person closed by hand stands at no verified close: its todo takes today's path
-// and records no request.
+// work."). A person's move of the done child to in_progress requests no next change, and a todo the
+// person sends after it, before the child closes again, starts that change with its request, as a
+// todo alone does. A child a person closed by hand stands at no verified close: its todo takes
+// today's path and records no request.
 func TestATodoOnAVerifiedClosedChildStartsOneChangeInItsParentsTreeWithItsRequest(t *testing.T) {
 	t.Parallel()
 	const root, child, artifact = "LEGION-1", "LEGION-2", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
@@ -35,16 +37,20 @@ func TestATodoOnAVerifiedClosedChildStartsOneChangeInItsParentsTreeWithItsReques
 		text   string
 	}
 	for _, tc := range []struct {
-		name     string
-		verified bool
-		move     func(*intake.DispatchIssue)
-		want     []asked
+		name            string
+		verified        bool
+		inProgressFirst bool
+		move            func(*intake.DispatchIssue)
+		want            []asked
 	}{
 		{name: "a person's todo", verified: true, move: func(fact *intake.DispatchIssue) { fact.PersonActor = "alice" },
 			want: []asked{{role: record.RequesterPerson, person: "alice", text: "person alice set LEGION-2 to todo (issue.updated, Dispatch sequence 3)"}}},
 		{name: "the controller's todo", verified: true, move: func(fact *intake.DispatchIssue) {
 			fact.ActorSession, fact.Requester = "ses-controller", claim.RoleController
 		}, want: []asked{{role: claim.RoleController, text: "controller through session ses-controller set LEGION-2 to todo (issue.updated, Dispatch sequence 3)"}}},
+		{name: "a person's in_progress, then a todo before the close", verified: true, inProgressFirst: true,
+			move: func(fact *intake.DispatchIssue) { fact.PersonActor = "alice" },
+			want: []asked{{role: record.RequesterPerson, person: "alice", text: "person alice set LEGION-2 to todo (issue.updated, Dispatch sequence 4)"}}},
 		{name: "a person's todo after a close by hand", move: func(fact *intake.DispatchIssue) { fact.PersonActor = "alice" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,11 +90,28 @@ func TestATodoOnAVerifiedClosedChildStartsOneChangeInItsParentsTreeWithItsReques
 				t.Fatalf("premise: %s stands at %s, closed on checks at %v; want done, at its verified close %t", child, got.Status, got.ClosedOnChecksAt, tc.verified)
 			}
 
-			todo := intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
+			seq := int64(3)
+			if tc.inProgressFirst {
+				apply(t, pool, admission, "child-in-progress", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: seq,
+					Type: "issue.updated", Status: "in_progress", StatusChanged: true, Title: "child", Parent: root, Rank: "B", PersonActor: "alice"}, engine)
+				var open []record.Defect
+				inTx(t, pool, func(tx pgx.Tx) {
+					var err error
+					if open, err = record.NewStore().OpenDefects(context.Background(), tx, child); err != nil {
+						t.Fatalf("read the open defects of %s: %v", child, err)
+					}
+				})
+				if got := issue(t, pool, child); got.Generation != 1 || len(open) != 0 {
+					t.Fatalf("after a person's in_progress %s stands at generation %d with the open defects %+v; want generation 1 and no request",
+						child, got.Generation, open)
+				}
+				seq++
+			}
+			todo := intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
 				StatusChanged: true, Title: "child", Parent: root, Rank: "B"}
 			tc.move(&todo)
 			apply(t, pool, admission, "child-todo", todo, engine)
-			tickWithChildAdmissions(t, pool, admission, "current-child-admission", childAdmissionFixture{child, root, 3})
+			tickWithChildAdmissions(t, pool, admission, "current-child-admission", childAdmissionFixture{child, root, seq})
 
 			reopened := issue(t, pool, child)
 			architectStarts := 0
@@ -100,6 +123,10 @@ func TestATodoOnAVerifiedClosedChildStartsOneChangeInItsParentsTreeWithItsReques
 			if reopened.Tree != root || reopened.Parent == nil || *reopened.Parent != root || reopened.Generation != 2 || architectStarts != 1 {
 				t.Fatalf("after the todo %s stands in tree %s under %v at generation %d with %d architect starts; want generation 2 under %s in its tree, started once",
 					child, reopened.Tree, reopened.Parent, reopened.Generation, architectStarts, root)
+			}
+			if reopened.ReadmittedGeneration != 2 || reopened.ReadmittedSeq != seq {
+				t.Fatalf("after the todo %s was re-admitted at generation %d on Dispatch sequence %d; want generation 2 on the todo at %d",
+					child, reopened.ReadmittedGeneration, reopened.ReadmittedSeq, seq)
 			}
 			var got []asked
 			inTx(t, pool, func(tx pgx.Tx) {
