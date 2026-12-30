@@ -476,10 +476,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if !needsHandoffCheck {
 			return nil
 		}
-		if err := s.grants.AirlockHandoffLive(ctx, map[string]string{connection.GrantID: connection.EnrollmentID, info.grant.GrantID: info.grant.EnrollmentID}, checkRecipient); err != nil {
-			return err
-		}
-		return legacyEnded()
+		return s.grants.AirlockHandoffLive(ctx, map[string]string{connection.GrantID: connection.EnrollmentID, info.grant.GrantID: info.grant.EnrollmentID}, checkRecipient)
 	}
 	handoffRefused := false
 	verifyWith := func(check func(context.Context) error) func() error {
