@@ -26,10 +26,10 @@ var serverOnlyRelations = []string{
 	"merge_window_passes", "pull_request_texts",
 }
 
-// relationshipPolicyTables are the tables of references and deliveries that take a policy here. The others of
-// relationshipRelations are views, or tables that a request still uses for the server's own work.
+// relationshipPolicyTables are the tables of references, deliveries, issue lists and workflow runs that take a policy here.
+// The others of relationshipRelations are views, or tables that a request still uses for the server's own work.
 func relationshipPolicyTables(classes RowSecurityList) []string {
-	tables := slices.DeleteFunc(slices.Clone(relationshipRelations), func(name string) bool {
+	tables := slices.DeleteFunc(slices.Concat(relationshipRelations, issueListTables, issueCopies), func(name string) bool {
 		return classes[name].View || classes[name].Class == RowSecurityServer
 	})
 	return append(tables, serverOnlyRelations...)
