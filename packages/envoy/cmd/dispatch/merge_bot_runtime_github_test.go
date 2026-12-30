@@ -118,8 +118,11 @@ func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion stri
 	return false
 }
 
-func (h *mergeBotRuntime) bazelArtifact(evidence string) []byte {
-	bep := runtimeZipEntry{"bep.json", []byte(evidence)}
+func (h *mergeBotRuntime) bazelArtifact(run runtimeRun, events string) []byte {
+	bep := runtimeZipEntry{"bep.json", fmt.Appendf(nil, `{"id":{"started":{}},"started":{"command":"test"}}
+{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":%q}}}
+{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=%s"]}}
+%s`, run.SHA, h.base, events)}
 	if h.scenario.BazelOOM == "" {
 		return runtimeZipEntries(bep)
 	}
@@ -148,12 +151,11 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 			}
 		}
 		if completion != "" {
-			evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
-{"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
+			events := fmt.Sprintf(`{"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
 {"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":%[2]s}
 %[3]s{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
 `, runtimeBEPFailedLabel, completion, testEvents)
-			return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
+			return run.ID * 100, "bazel-bep", h.bazelArtifact(run, events)
 		}
 		label := runtimeBEPFailedLabel
 		if h.scenario.Failure == "unrelated" {
@@ -163,11 +165,10 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		if h.scenario.Failure == "test-killed" {
 			execution = fmt.Sprintf("{\"id\":{\"testResult\":{\"label\":%q}},\"testResult\":{\"status\":\"FAILED\",\"executionInfo\":{\"exitCode\":137}}}\n", label)
 		}
-		evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
-%s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
+		events := fmt.Sprintf(`%s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
 `, execution, label)
-		return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
+		return run.ID * 100, "bazel-bep", h.bazelArtifact(run, events)
 	}
 	if run.Push == 1 && h.scenario.Failure != "" && h.scenario.Failure != "missing" {
 		inputs := []string{"pkg/BUILD.bazel", "pkg/one.go"}
