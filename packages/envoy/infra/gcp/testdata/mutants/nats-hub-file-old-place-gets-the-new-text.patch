@@ -1,6 +1,7 @@
 # nats-hub-file-old-place-gets-the-new-text: the deploy that brings the accounts writes the new file into the old place too, and the servers that still read it there reload it.
 # package: ./infra/gcp/
 # must fail: TestHubFileLeavesTheSharedConfigMapAsItIs
+# must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
 --- a/packages/envoy/infra/gcp/clusteredhub_file.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_file.go
 @@ -110,7 +110,7 @@

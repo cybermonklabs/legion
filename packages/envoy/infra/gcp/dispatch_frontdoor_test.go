@@ -61,9 +61,6 @@ func runFrontDoorScript(t *testing.T, script string, env ...string) (stdout, std
 	return out.String(), errOut.String(), err
 }
 
-// WriteFrontDoorCert is writeFrontDoorCert for the tests of the package gcp_test.
-var WriteFrontDoorCert = writeFrontDoorCert
-
 func writeFrontDoorCert(t *testing.T, dir, base, name string, notAfter time.Time) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

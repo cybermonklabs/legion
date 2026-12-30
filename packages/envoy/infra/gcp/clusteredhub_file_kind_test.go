@@ -4,8 +4,8 @@ package gcp_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ const (
 	kindListener  = "nats.internal.example"
 	kindTLSSecret = "nats-websocket-tls"
 	kindRoll      = 6 * time.Minute
+	kindAttempt   = 20 * time.Second
 	kubeletSync   = 100 * time.Second
 )
 
@@ -270,19 +272,24 @@ func (h *kindHub) compared(t *testing.T, name string) {
 
 func kindCertificate(t *testing.T) (map[string][]byte, *tls.Config) {
 	t.Helper()
-	dir := t.TempDir()
-	certificate := gcp.WriteFrontDoorCert(t, dir, "tls", kindListener, time.Now().Add(24*time.Hour))
-	key, err := os.ReadFile(filepath.Join(dir, "tls.key"))
-	require.NoError(t, err)
-	roots := x509.NewCertPool()
-	require.True(t, roots.AppendCertsFromPEM([]byte(certificate)))
-	return map[string][]byte{"tls.crt": []byte(certificate), "tls.key": key}, &tls.Config{RootCAs: roots, ServerName: kindListener, MinVersion: tls.VersionTLS12}
+	dir, only := gcp.WebsocketTLS(t)
+	files := map[string][]byte{}
+	for _, name := range []string{"tls.crt", "tls.key"} {
+		text, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		files[name] = text
+	}
+	return files, only
 }
 
 func (h *kindHub) presents(t *testing.T, i int, only *tls.Config) error {
 	t.Helper()
-	forward := exec.CommandContext(t.Context(), "kubectl", "--kubeconfig", h.kubeconfig, "--namespace", kindNamespace,
+	ctx, cancel := context.WithTimeout(t.Context(), kindAttempt)
+	defer cancel()
+	forward := exec.CommandContext(ctx, "kubectl", "--kubeconfig", h.kubeconfig, "--namespace", kindNamespace,
 		"port-forward", "--address", "127.0.0.1", fmt.Sprintf("pod/%s-%d", kindHubName, i), ":8080")
+	var said bytes.Buffer
+	forward.Stderr = &said
 	output, err := forward.StdoutPipe()
 	if err != nil {
 		return err
@@ -290,17 +297,19 @@ func (h *kindHub) presents(t *testing.T, i int, only *tls.Config) error {
 	if err := forward.Start(); err != nil {
 		return err
 	}
-	defer func() {
-		_ = forward.Process.Kill()
+	ended := sync.OnceValue(func() string {
+		cancel()
 		_ = forward.Wait()
-	}()
+		return said.String()
+	})
+	defer ended()
 	var port int
 	if _, err := fmt.Fscanf(output, "Forwarding from 127.0.0.1:%d", &port); err != nil {
-		return fmt.Errorf("kubectl port-forward: %w", err)
+		return fmt.Errorf("kubectl port-forward: %w: %s", err, ended())
 	}
-	conn, err := tls.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port), only)
+	conn, err := (&tls.Dialer{Config: only}).DialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: kubectl port-forward: %s", err, ended())
 	}
 	return conn.Close()
 }

@@ -2165,6 +2165,8 @@ So `dropSharedAuthConf` is refused, in the preview too:
 For this the component reads `<name>-config` in each preview and each update while the setting is on.
 While `auth.conf` is still there, it reads the StatefulSet and `envoy-deny-proofs` too.
 So the account that runs the preview needs `get` on `<name>-config` for as long as the setting is on, and on the other two until the text is gone.
+A preview that does not know the `kubeconfig` yet reads none of them, and then only the update refuses for what they show.
+While the setting is on, `kubeconfig` has to hold the text of the file: Pulumi's Kubernetes provider also takes a path, and this read does not.
 Change the file in another deploy: otherwise the account also needs `get` on the ConfigMap of the file before, whose name nobody knows in advance.
 
 Once the text is gone, no later deploy asks for the key, so leave the setting on.
