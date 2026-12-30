@@ -2008,7 +2008,10 @@ func seedV34Tree(t *testing.T, pool *store.Pool, cfg config.Config, key string) 
 		key, cfg.Project, issue.Status, issue.LastDispatchSeq, startedAgainRepo); err != nil {
 		t.Fatalf("seed the v34 issue %s: %v", key, err)
 	}
-	holdSlot(t, pool, key)
+	if _, err := pool.Exec(t.Context(), `insert into slots (issue, index, admitted_at)
+		values ($1, 0, $2)`, key, time.Now().UTC()); err != nil {
+		t.Fatalf("seed the v34 slot for %s: %v", key, err)
+	}
 	openTree(t, pool, cfg.Project, key)
 }
 
