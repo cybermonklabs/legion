@@ -1106,7 +1106,7 @@ func TestGitHubNoticeGapsEndTheLiveFeed(t *testing.T) {
 			case "the linked-head lookup fails":
 				sql = "with spellings as materialized"
 			case "the CI verdict lookup fails":
-				sql = "from ci_check_runs where lower(repo) = lower($1) and head_sha = $2"
+				sql = "from ci_check_runs where lower(repo) = lower(asked.repo) and head_sha = asked.sha"
 			}
 			probe := &failedGitHubNoticeLookup{sql: sql}
 			options := testserver.TestServerOptions{Relay: true, Clock: clocktest.Held()}
