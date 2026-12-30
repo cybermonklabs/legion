@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -72,15 +73,14 @@ func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, 
 	}
 	var current int64
 	var op string
-	var backed, serving, afterMigration, copyFirst bool
+	var backed, serving, afterMigration bool
 	err = tx.QueryRow(ctx, `select c.generation, c.op,
 		c.backfill_completed_at is not null and exists (
 			select from ci_event_positions p where p.durable = $1 and p.worker = 0 and p.stream_epoch = c.stream_epoch
 		), c.serving,
-		exists (select from ci_lane_receipt_first f where c.generation > f.generation and c.published_at > f.migrated_at + interval '5 minutes'),
-		exists (select from ci_lane_copy_first s where s.published_at >= c.recorded_at - interval '5 minutes')
+		exists (select from ci_lane_receipt_first f where c.generation > f.generation and c.published_at > f.migrated_at + interval '5 minutes')
 		from ci_lane_controls c order by c.generation desc limit 1`,
-		cievidence.NotificationsDurable).Scan(&current, &op, &backed, &serving, &afterMigration, &copyFirst)
+		cievidence.NotificationsDurable).Scan(&current, &op, &backed, &serving, &afterMigration)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
@@ -93,9 +93,6 @@ func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, 
 		case !afterMigration:
 			return fmt.Errorf("%w: activation %d was not published more than 5 minutes after the migration to the release that stores each receipt before its copy, "+
 				"so no lane gap under it clears: suspend the lane and activate it again", ErrServingRefused, generation)
-		case copyFirst:
-			return fmt.Errorf("%w: a listener that stores copies before their receipts wrote under activation %d, so no lane gap under it clears: "+
-				"suspend the lane and activate it again more than 5 minutes after every such listener has gone", ErrServingRefused, generation)
 		}
 		ledger, err := receiptLedgerRefusal(ctx, tx, receipts)
 		if err != nil {
@@ -103,6 +100,24 @@ func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, 
 		}
 		if ledger != "" {
 			return fmt.Errorf("%w: the receipt ledger cannot prove a lane gap's receipt coverage: %s", ErrServingRefused, ledger)
+		}
+		// The receipt intake can commit a copy-first marker while serve reads coverage.
+		// Lock the table because an activation with no marker has no row to lock.
+		if _, err := tx.Exec(ctx, `lock table ci_lane_copy_first in share mode nowait`); err != nil {
+			if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+				return fmt.Errorf("%w: UNKNOWN: the copy-first receipt record is busy. Retry after the current operation finishes", ErrServingRefused)
+			}
+			return fmt.Errorf("UNKNOWN: lock the copy-first receipt record: %w", err)
+		}
+		var copyFirst bool
+		if err := tx.QueryRow(ctx, `select exists (select from ci_lane_copy_first s
+			join ci_lane_controls c on c.generation = $1 where s.published_at >= c.recorded_at - interval '5 minutes')`,
+			generation).Scan(&copyFirst); err != nil {
+			return fmt.Errorf("UNKNOWN: read the copy-first receipt record: %w", err)
+		}
+		if copyFirst {
+			return fmt.Errorf("%w: a listener that stores copies before their receipts wrote under activation %d, so no lane gap under it clears: "+
+				"suspend the lane and activate it again more than 5 minutes after every such listener has gone", ErrServingRefused, generation)
 		}
 	}
 	if serving != event {

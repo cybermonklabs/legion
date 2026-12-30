@@ -205,8 +205,8 @@ When the copies are to carry every delivery again:
    `serve` exits 2 and leaves the current mode in place for any refusal below.
    It exits 1 if it cannot reach the database or NATS.
 
-   - Another lane control operation holds the lock.
-     Retry after it finishes.
+   - Another operation holds the lane control lock or is updating the record of receipts stored after their copies.
+     Retry after the operation finishes.
 
    - Generation `<N>` is not the latest activation, or it has no completed full backfill.
      Read `ci-lane status` and run the full backfill for the latest activation.
