@@ -1,3 +1,4 @@
+load("@rules_itest//:itest.bzl", "named_port")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":preview.bzl", "activity_preview_targets")
@@ -28,12 +29,17 @@ _WARMING_TESTS = [
     "web/src/warming.test.ts",
 ]
 
-# The store tests read a real ClickHouse server, which the ClickHouse service starts for their
-# own lane. Without its URL they fail under Bazel and on GitHub Actions rather than skip
-# (server/surfaces/experiment/clickhouse.fixture.ts).
-_CLICKHOUSE_TESTS = glob(
+_REQUIRED_CLICKHOUSE_TESTS = [
+    "server/surfaces/experiment/grades.clickhouse.test.ts",
+    "server/surfaces/experiment/merge-facts.clickhouse.test.ts",
+    "server/surfaces/experiment/message-presence.clickhouse.test.ts",
+    "server/surfaces/experiment/storage.clickhouse.test.ts",
+]
+
+_CLICKHOUSE_TESTS = _REQUIRED_CLICKHOUSE_TESTS + glob(
     ["**/*.clickhouse.test.ts"],
     allow_empty = True,
+    exclude = _REQUIRED_CLICKHOUSE_TESTS,
 )
 
 _TEST_PATTERNS = [
@@ -177,7 +183,7 @@ bun_test(
     srcs = _CLICKHOUSE_TESTS,
     data = _TEST_DATA,
     env = {
-        "ACTIVITY_TEST_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server.http}/",
+        "ACTIVITY_TEST_CLICKHOUSE_URL": "http://127.0.0.1:" + named_port("//bazel/clickhouse:server", "http") + "/",
     },
     services = ["clickhouse"],
     tags = ["resources:memory:1500"],
