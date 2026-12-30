@@ -26,6 +26,7 @@ import {
   writes,
 } from "./plan-bar-fixture";
 import { changePlan, changeRun } from "./plan-fixture";
+import type { ChangeRun } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -230,6 +231,38 @@ test("a kept line names the request alone while its run can still move on, and i
   } finally {
     bar.restore();
   }
+});
+
+async function keptLeadAfter(shape: Partial<ChangeRun>): Promise<string | undefined> {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.reopen();
+    await flush();
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), ...shape });
+    bar.reopen({ forgetReads: true });
+    await flush();
+    return keptLine()?.textContent ?? undefined;
+  } finally {
+    bar.restore();
+    resetKeptRun();
+  }
+}
+
+test("a kept line says Failed for a run that failed, and Stopped for one that stopped", async () => {
+  expect(
+    await keptLeadAfter({ state: "failed", stop_reason: "AGENT_KILLED: the agent process ended" })
+  ).toBe(`Failed: “${ASKED}”Open`);
+  expect(
+    await keptLeadAfter({ state: "stopped", stop_reason: "TIME_BUDGET: the run used its time" })
+  ).toBe(`Stopped: “${ASKED}”Open`);
+});
+
+test("a kept line says Answered for a question Dispatch answered, and A question for you for a question Dispatch asks", async () => {
+  expect(await keptLeadAfter({ line: "ask", state: "done" })).toBe(`Answered: “${ASKED}”Open`);
+  expect(await keptLeadAfter({ line: "do", state: "done" })).toBe(
+    `A question for you: “${ASKED}”Open`
+  );
 });
 
 test("the box names only what this server can do", async () => {

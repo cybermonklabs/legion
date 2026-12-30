@@ -1216,6 +1216,8 @@ function keptLead(run: ChangeRun | undefined): string | undefined {
   if (run === undefined) return undefined;
   const { ended, phase } = phaseOf(run);
   if (!ended) return undefined;
+  if (phase === "failure" && run.state === "failed") return "Failed";
+  if (phase === "question" && run.line === "ask") return "Answered";
   if (phase !== "result") return KEPT_LEADS[phase];
   return run.plan === undefined ? "Done" : resultWords(run.plan);
 }
