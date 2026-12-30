@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
-import { ShellNavigationButton, ShellSearchButton } from "../shell/shell-navigation";
+import { ShellNavigationButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { PageButton } from "./PageButton";
@@ -25,13 +25,12 @@ export function IssueIdentityRow({
 }): ReactNode {
   const details = useMarginDrawer();
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2 gap-y-3 md:gap-y-1 [&>[data-details]]:ml-auto">
+    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
       <PaletteScope name="page">
         <ShellNavigationButton variant="secondary-small" />
-        <ShellSearchButton variant="secondary-small" />
       </PaletteScope>
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-3 text-xs font-medium md:gap-y-1 ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
       >
         <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
           {project}
@@ -65,6 +64,7 @@ export function IssueIdentityRow({
         />
       </div>
       <IssueActionsMenu actions={actions} />
+      <span className="flex-1" />
       {details === undefined ? null : (
         <PageButton
           aria-expanded={details.open}

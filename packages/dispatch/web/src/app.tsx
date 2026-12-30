@@ -113,7 +113,6 @@ import {
   type ShellNavigation,
   ShellNavigationContext,
   type ShellSearch,
-  ShellSearchContext,
 } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -541,27 +540,23 @@ function ShellProviders({
   drawer,
   navigation,
   openHelp,
-  search,
 }: {
   agentWorkspace: AgentWorkspace["navigation"];
   children: ReactNode;
   drawer: MarginDrawer | undefined;
   navigation: ShellNavigation | undefined;
   openHelp: () => void;
-  search: ShellSearch | undefined;
 }): ReactNode {
   return (
     <MarginProvider>
       <ReferenceNamesProvider>
         <MarginSlotProvider drawer={drawer} drawsSlot={drawer !== undefined}>
           <ShellNavigationContext.Provider value={navigation}>
-            <ShellSearchContext.Provider value={search}>
-              <ShortcutHelpOpener.Provider value={openHelp}>
-                <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
-                  {children}
-                </AgentWorkspaceNavigation.Provider>
-              </ShortcutHelpOpener.Provider>
-            </ShellSearchContext.Provider>
+            <ShortcutHelpOpener.Provider value={openHelp}>
+              <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
+                {children}
+              </AgentWorkspaceNavigation.Provider>
+            </ShortcutHelpOpener.Provider>
           </ShellNavigationContext.Provider>
         </MarginSlotProvider>
       </ReferenceNamesProvider>
@@ -981,7 +976,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       drawer={detailsDrawer}
       navigation={shellNavigation}
       openHelp={openHelp}
-      search={shellNavigation === undefined ? undefined : shellSearch}
     >
       <div
         className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}
