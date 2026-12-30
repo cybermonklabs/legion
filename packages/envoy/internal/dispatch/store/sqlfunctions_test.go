@@ -140,6 +140,8 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, on
 	return differences
 }
 
+var errDefinitionWrites = errors.New("the definition writes")
+
 func definitionClass(definition string, list map[string]Class) (Class, error) {
 	class := Read
 	err := eventidtest.Walk(definition, eventidtest.Visitor{
@@ -152,21 +154,26 @@ func definitionClass(definition string, list map[string]Class) (Class, error) {
 					return fmt.Errorf("a call with no name: %s", body)
 				}
 				class = max(class, sqlclass.Call(eventidtest.RawStringValue(names[len(names)-1]), func(name string) Class { return list[name] }))
+				if class == Write {
+					return errDefinitionWrites
+				}
 			case "LockingClause", "LockStmt":
 				class = max(class, Lock)
 			case "CreateFunctionStmt", "ReturnStmt", "SelectStmt", "VariableSetStmt", "VariableShowStmt":
 			default:
 				if strings.HasSuffix(kind, "Stmt") {
-					class = Write
+					return errDefinitionWrites
 				}
 			}
 			return nil
 		},
 		DynamicSQL: func(eventidtest.DynamicEvent) error {
-			class = Write
-			return nil
+			return errDefinitionWrites
 		},
 	})
+	if errors.Is(err, errDefinitionWrites) {
+		return Write, nil
+	}
 	return class, err
 }
 
