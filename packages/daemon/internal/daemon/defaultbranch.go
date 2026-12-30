@@ -75,7 +75,7 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 		d.mu.Unlock()
 		return kept.repository, nil
 	}
-	if waiting := d.pending[key]; waiting != nil {
+	if waiting := d.pending[key]; waiting != nil && waiting.order > d.read[key].order {
 		d.mu.Unlock()
 		select {
 		case <-waiting.done:
@@ -147,30 +147,31 @@ func (d *defaultBranches) end(waiting *pendingDefaultBranch, repository ghbranch
 	delete(d.inFlight, waiting)
 	kept := d.read[waiting.key]
 	if err == nil && !waiting.invalidated && !waiting.invalidatedIDs[repository.ID] && kept.order < waiting.order {
-		d.remember(waiting.key, repository, waiting.started, kept.holdUntil, waiting.order)
+		d.remember(waiting, repository, kept.holdUntil)
 	}
 }
 
 // remember runs with d.mu held.
-func (d *defaultBranches) remember(key string, repository ghbranch.Repository, started, holdUntil time.Time, order uint64) {
+func (d *defaultBranches) remember(waiting *pendingDefaultBranch, repository ghbranch.Repository, holdUntil time.Time) {
 	now := d.now()
-	event := d.events[defaultBranchEventKey{name: key}]
+	event := d.events[defaultBranchEventKey{name: waiting.key}]
 	for _, alias := range []defaultBranchEventKey{{name: strings.ToLower(repository.Name.String())}, {id: repository.ID}} {
 		if candidate := d.events[alias]; candidate.until.After(event.until) {
 			event = candidate
 		}
 	}
-	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil, order: order}
-	if event.needsRecheck(started, repository.DefaultBranch) {
+	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil, order: waiting.order}
+	if event.needsRecheck(waiting.started, repository.DefaultBranch) {
 		kept.recheckAt = now.Add(min(d.ttl, repositoryCacheRecheckWait))
 	}
-	d.read[key] = kept
+	d.read[waiting.key] = kept
 }
 
 func (d *defaultBranches) hold(repo ghrepo.Repository, answer ghbranch.Repository, until time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.read[strings.ToLower(repo.String())] = defaultBranchRead{repository: answer, holdUntil: until}
+	key := strings.ToLower(repo.String())
+	d.read[key] = defaultBranchRead{repository: answer, holdUntil: until, order: d.read[key].order}
 }
 
 func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64) {
