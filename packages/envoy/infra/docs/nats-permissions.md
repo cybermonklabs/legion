@@ -1139,14 +1139,18 @@ It publishes on no other inbox of a caller, because Dispatch's outbox takes a me
 It asks the server with `$SYS.REQ.USER.INFO` when its own login ends.
 It holds no JetStream request and no notification topic.
 
-Three other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
+Four other grants of `natsgrant` let a caller send, hold a role or hand a send over, and no static user that Envoy itself makes holds any of them.
 A deployment can write the rules of a static user itself.
 One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
-The three grants:
+The four grants:
 
 - `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, and of the same subject under each of the six calls of a role's holder; and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`, and of its own live subject, `envoy.live.session.<session>.<context id>`, on which the role service says that mail waits.
   A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets none of these, and neither does a session about which the broker's answer names no authority.
   Where the answer names one that the auth service cannot read, the session connects without them too, and the auth service logs a WARN with the session and the reason, at most one line a minute with the count.
+
+- `natsgrant.NativeSession` is the whole grant of a session on the new path, and the auth service answers no session with it yet.
+  It holds what `natsgrant.RoleSession` holds; the publish of the session's own heartbeat to the read service, `envoy.catchup.v1.heartbeat.session.<session>.<context id>`, and the subscribe of the answers, `_INBOX_envoy.session.<session>.<context id>.catchup.>`; and what `natsgrant.Session` holds for Dispatch's live view.
+  It leaves out `notifications.envoy.deliver.<session>`, which belongs to the old path, every other `notifications.` subject and JetStream's API.
 
 - `natsgrant.RoleDispatch` adds to a `dispatch` entry the publish of `envoy.roles.v1.send.dispatch.<machine id>`, and the subscribe of its role replies, `_INBOX_envoy.dispatch.<machine id>.roles.>`.
   A machine id that is not one subject token, such as `a.b`, adds neither, so that Dispatch cannot send to a role.

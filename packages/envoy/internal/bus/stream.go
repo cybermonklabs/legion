@@ -624,9 +624,10 @@ func SessionReplySubject(inbox, sessionID string) string {
 // must: an id of * admits every session's replies, and since the entry ends in >, the entry of an
 // id also admits the replies of every id that extends it by a dot (a's entry admits a.b's, and
 // a.b's admits a.b.c's), so no session id may hold a dot. An id such as a* is one plain token and
-// admits nothing extra. The one builder of a session grant checks it first: natsgrant.Session
-// calls natsgrant.SessionToken before it calls SessionReplies, and the NATS auth service refuses
-// such an id as bad_session_id (natscallout's decideSession).
+// admits nothing extra. Both builders of a session's grant check it first: natsgrant.Session calls
+// natsgrant.SessionToken before it calls SessionReplies, and natsgrant.NativeSession has
+// natsgrant.RoleSession refuse it. The NATS auth service refuses such an id as bad_session_id
+// (natscallout's decideSession).
 func SessionReplies(sessionID string) string {
 	return nats.InboxPrefix + "*." + sessionID + ".>"
 }

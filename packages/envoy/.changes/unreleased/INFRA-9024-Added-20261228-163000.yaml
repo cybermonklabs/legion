@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `natsgrant.NativeSession` is the NATS grant of a session on the new path: the role calls and their
+  answers, the session's own heartbeat to the read service, and the live view in Dispatch. It holds
+  nothing of the old path. No sign-in uses it yet, so no session's rights change.
+time: 2026-12-28T16:30:00Z
+custom:
+  Issue: INFRA-9024

@@ -1,0 +1,1195 @@
+package nativeclient_test
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+const readingOrigin = "envoy.roles.v1.send.session." + otherSession + ".c1"
+
+func TestTheHostGetsAMessageAsItIsStored(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const text = "\n {\"payload_summary\" : \"caf\\u00e9 \\/ \\u003cb>\", \"later\":{ \"b\":1.0,\"a\":[ ]},\"trace_id\":\"t\",\"dedupe_key\":\"d\"," +
+			"\"topic\":\"notifications.role.reviewer\", \"source_event_id\":\"s\",\"source\":\"agent\",\"issued_at\":1798387190,\"event_id\":\"e\"}\t"
+		want := nativeclient.Copy{
+			StoredAt: time.UnixMilli(1798387190123), Repeat: true, Digest: strings.Repeat("d", 64), OriginSubject: readingOrigin,
+			OriginProject: reviewer.Project, Body: text,
+		}
+		envelope, err := listenerwire.DecodeEnvelope([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.Envelope = envelope
+		r := newRig(t, reviewer)
+		want.ID = r.svc.storeCopy(reviewer, text, readingOrigin, false)
+		r.svc.with(func() {
+			stored := &r.svc.mail[reviewer][0].copy
+			stored.FirstAt, stored.PublicationDigest = uint64(want.StoredAt.UnixMilli()), want.Digest
+		})
+		r.start(t)
+		after(2 * time.Second)
+		items := r.host.of(reviewer)
+		if len(items) != 1 {
+			t.Fatalf("the host got %d items, want 1", len(items))
+		}
+		if got := *items[0].Item.Copy; !reflect.DeepEqual(got, want) {
+			t.Errorf("the host got\n%+v, want\n%+v", got, want)
+		}
+	})
+}
+
+func readingTexts(from, to int) (all []string) {
+	for i := from; i <= to; i++ {
+		all = append(all, fmt.Sprintf("%04d", i))
+	}
+	return all
+}
+
+func readingUnread(t testing.TB, r *rig, role nativeclient.Role, want int) {
+	t.Helper()
+	if got := r.svc.unread(role); got != want {
+		t.Errorf("%d messages are unread, want %d", got, want)
+	}
+}
+
+func readingEnds(r *rig, verb string, role nativeclient.Role) (copies []string) {
+	for _, q := range r.svc.sent(verb, role) {
+		copies = append(copies, q.Copy)
+	}
+	return copies
+}
+
+func readingLast(r *rig, role nativeclient.Role) request {
+	return r.svc.last(native.RoleCallVerbCatchup, role)
+}
+
+type numberedHost struct {
+	*host
+	intakeDelay time.Duration
+	answerDelay time.Duration
+
+	mu           sync.Mutex
+	queue        []*given
+	numbersDue   int
+	cameMeantime []*given
+	lastNumber   uint64
+	stuckAt      string
+	failsAt      string
+	shown        []string
+}
+
+func newNumberedHost(r *rig) *numberedHost {
+	h := &numberedHost{host: r.host}
+	r.host.answers = h.take
+	r.config.Host = h
+	return h
+}
+
+func (h *numberedHost) take(g *given) *nativeclient.Answer {
+	time.Sleep(h.intakeDelay)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case h.numbersDue > 0:
+		h.cameMeantime = append(h.cameMeantime, g)
+	case g.Item.PutOffs < h.lastNumber:
+		h.takeBackLocked(g)
+	default:
+		h.queue = append(h.queue, g)
+	}
+	return nil
+}
+
+func (h *numberedHost) Tell(w nativeclient.Word) {
+	h.host.Tell(w)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if w.Kind == nativeclient.WordLost && len(h.queue) > 0 {
+		off := h.queue
+		h.queue = nil
+		h.takeBackLocked(off...)
+	}
+}
+
+func (h *numberedHost) afterAnswerDelay(do func()) {
+	if h.answerDelay == 0 {
+		do()
+		return
+	}
+	time.AfterFunc(h.answerDelay, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		do()
+	})
+}
+
+func (h *numberedHost) takeBackLocked(off ...*given) {
+	h.numbersDue++
+	h.afterAnswerDelay(func() {
+		var number uint64
+		for _, g := range slices.Backward(off) {
+			number = h.answer(g, nativeclient.NotNow)
+		}
+		h.afterAnswerDelay(func() {
+			h.lastNumber = max(h.lastNumber, number)
+			h.numbersDue--
+			if late := h.cameMeantime; len(late) > 0 {
+				h.cameMeantime = nil
+				h.takeBackLocked(late...)
+			}
+		})
+	})
+}
+
+func (h *numberedHost) putOff(text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	at := slices.IndexFunc(h.queue, func(g *given) bool { return g.Text == text })
+	if at < 0 {
+		h.t.Errorf("the host has nothing that says %q to put off", text)
+		return
+	}
+	off := slices.Clone(h.queue[at:])
+	h.queue = h.queue[:at]
+	h.takeBackLocked(off...)
+}
+
+func (h *numberedHost) step() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for len(h.queue) > 0 && h.queue[0].Text != h.stuckAt {
+		if h.queue[0].Text == h.failsAt {
+			off := h.queue
+			h.queue, h.failsAt = nil, ""
+			h.takeBackLocked(off...)
+			return
+		}
+		h.shown = append(h.shown, h.queue[0].Text)
+		h.answer(h.queue[0], nativeclient.Handled)
+		h.queue = h.queue[1:]
+	}
+}
+
+func (h *numberedHost) wants(t testing.TB, shown ...string) {
+	t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Equal(h.shown, shown) {
+		t.Errorf("the agent saw %q, want %q", h.shown, shown)
+	}
+}
+
+func (h *numberedHost) numbers(from int) (numbers []uint64) {
+	all := h.of(reviewer)
+	for _, g := range all[min(from, len(all)):] {
+		numbers = append(numbers, g.Item.PutOffs)
+	}
+	return numbers
+}
+
+func TestCase_R1(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		for _, text := range readingTexts(1, 250) {
+			r.svc.store(reviewer, text)
+		}
+		r.start(t)
+		after(10 * time.Second)
+		wantTexts(t, r, reviewer, readingTexts(1, 250)...)
+		readingUnread(t, r, reviewer, 0)
+	})
+}
+
+func TestCase_R2(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.start(t)
+		after(2 * time.Second)
+		r.svc.store(reviewer, "one")
+		after(2 * time.Second)
+		r.svc.storeCopy(reviewer, body("two"), readingOrigin, false)
+		after(time.Minute)
+		wantTexts(t, r, reviewer, "one")
+
+		r.svc.push(reviewer)
+		after(time.Second)
+		wantTexts(t, r, reviewer, "one", "two")
+		if last := readingLast(r, reviewer); last.After != 0 {
+			t.Errorf("the push a minute later brought a read after %d, want one from the start", last.After)
+		}
+	})
+}
+
+func TestCase_R3(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.config.Rights = rights("narrow")
+		r.svc.pageLooksAt = 2
+		for _, text := range []string{"hidden", "hidden too", "seen"} {
+			r.svc.store(reviewer, text)
+		}
+		r.svc.mail[reviewer][0].hidden, r.svc.mail[reviewer][1].hidden = true, true
+		r.start(t)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, "seen")
+		reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)
+		if len(reads) != 2 || reads[0].After != 0 || reads[1].After != 2 {
+			t.Errorf("the reads were %+v, want one after 0 and one after 2", reads)
+		}
+	})
+}
+
+func TestCase_R4(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.pageLooksAt = 2
+		for _, text := range []string{"one", "two", "three"} {
+			r.svc.store(reviewer, text)
+		}
+		r.svc.treat = func(q request, n int) *treatment {
+			next := map[int]uint64{2: q.After, 3: q.After - 1, 4: q.After}
+			if q.Verb != native.RoleCallVerbCatchup || next[n] == 0 {
+				return nil
+			}
+			return &treatment{answer: catchupAnswer(native.RoleCatchupAnswer{Result: native.RoleCatchupResultPage, Next: next[n], More: true})}
+		}
+		r.start(t)
+		after(time.Minute)
+		wantTexts(t, r, reviewer, "one", "two", "three")
+		reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)
+		if len(reads) != 5 {
+			t.Fatalf("%d reads went out, want 5: %+v", len(reads), reads)
+		}
+		for i, least := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second} {
+			before, again := reads[i+1], reads[i+2]
+			if waited := again.At.Sub(before.At); waited < least || waited > least+least/4 {
+				t.Errorf("the read went again %s after a page that goes no further, want %s to %s", waited, least, least+least/4)
+			}
+			if again.After != 2 {
+				t.Errorf("the read went again after %d, want after 2", again.After)
+			}
+		}
+	})
+}
+
+func TestCase_R5(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		r.svc.store(reviewer, "open")
+		r.svc.store(reviewer, "unconfirmed")
+		lost := true
+		r.svc.treat = func(q request, _ int) *treatment {
+			return &treatment{loseRequest: q.Verb == native.RoleCallVerbReceipt && lost}
+		}
+		r.start(t)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, "open", "unconfirmed")
+		r.host.answer(r.host.nth(reviewer, 2), nativeclient.Handled)
+
+		after(70 * time.Second)
+		reads := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer))
+		r.svc.push(reviewer)
+		after(time.Second)
+		if last := readingLast(r, reviewer); last.After != 0 || len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)) != reads+1 {
+			t.Errorf("the push brought no read from the start: %+v", last)
+		}
+		readingUnread(t, r, reviewer, 2)
+		wantTexts(t, r, reviewer, "open", "unconfirmed")
+
+		r.svc.with(func() { lost = false })
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled)
+		after(5 * time.Minute)
+		readingUnread(t, r, reviewer, 0)
+		wantTexts(t, r, reviewer, "open", "unconfirmed")
+	})
+}
+
+func TestCase_R6(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		record := map[string]bool{"one": true}
+		var shown []string
+		r.host.answers = func(g *given) *nativeclient.Answer {
+			if !record[g.Text] {
+				record[g.Text] = true
+				shown = append(shown, g.Text)
+			}
+			return &nativeclient.Handled
+		}
+		one := r.svc.store(reviewer, "one")
+		two := r.svc.store(reviewer, "two")
+		r.start(t)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, "one", "two")
+		if !r.host.nth(reviewer, 1).Item.Copy.Repeat {
+			t.Error("the message that the host knows came with no mark of a repeat")
+		}
+		if want := []string{"two"}; !slices.Equal(shown, want) {
+			t.Errorf("the agent saw %q, want %q", shown, want)
+		}
+		if got, want := readingEnds(r, native.RoleCallVerbReceipt, reviewer), []string{one, two}; !slices.Equal(got, want) {
+			t.Errorf("the receipts were for %q, want %q", got, want)
+		}
+		readingUnread(t, r, reviewer, 0)
+	})
+}
+
+func TestCase_R7(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.store(reviewer, "older")
+		r.start(t)
+		after(2 * time.Second)
+		r.svc.store(reviewer, "newer")
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, "older", "newer")
+		if !r.host.nth(reviewer, 1).Item.Copy.Repeat {
+			t.Error("the copy that is older than the claim has no mark of a repeat")
+		}
+		if r.host.nth(reviewer, 2).Item.Copy.Repeat {
+			t.Error("the copy that is newer than the claim has the mark of a repeat")
+		}
+	})
+}
+
+func readingGaps(r *rig, role nativeclient.Role) (all []time.Time) {
+	for _, g := range r.host.of(role) {
+		if g.Item.Copy == nil {
+			all = append(all, g.Item.Gap)
+		}
+	}
+	return all
+}
+
+func readingWantsGaps(t testing.TB, r *rig, role nativeclient.Role, want ...time.Time) {
+	t.Helper()
+	if got := readingGaps(r, role); !slices.EqualFunc(got, want, time.Time.Equal) {
+		t.Errorf("the host heard of the gaps %v, want %v", got, want)
+	}
+}
+
+func TestCase_R8(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name    string
+		answers func(*given) *nativeclient.Answer
+	}{
+		{"the host has saved the gap", handles},
+		{"the host has not answered the gap", nil},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = run.answers
+				first, second := time.Now().Add(-time.Hour), time.Now().Add(-time.Minute)
+				r.svc.gaps[reviewer] = first
+				r.start(t)
+				after(2 * time.Second)
+				readingWantsGaps(t, r, reviewer, first)
+
+				r.svc.push(reviewer)
+				after(2 * time.Second)
+				readingWantsGaps(t, r, reviewer, first)
+
+				r.svc.with(func() { r.svc.gaps[reviewer] = second })
+				r.svc.push(reviewer)
+				after(2 * time.Second)
+				readingWantsGaps(t, r, reviewer, first, second)
+				if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != 3 {
+					t.Errorf("%d pages came, want 3", n)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_R9(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		one := r.svc.store(reviewer, "one")
+		r.svc.storeCopy(reviewer, strings.Replace(body("newer"), "{", `{"format":2,`, 1), readingOrigin, true)
+		three := r.svc.store(reviewer, "three")
+		r.start(t)
+		after(2 * time.Second)
+
+		check := func() {
+			t.Helper()
+			wantTexts(t, r, reviewer, "one", "three")
+			readingUnread(t, r, reviewer, 1)
+			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordNewerFormat)
+			if got, want := readingEnds(r, native.RoleCallVerbReceipt, reviewer), []string{one, three}; !slices.Equal(got, want) {
+				t.Errorf("the receipts were for %q, want %q", got, want)
+			}
+			if got := readingEnds(r, native.RoleCallVerbRefuse, reviewer); len(got) != 0 {
+				t.Errorf("the library refused %q", got)
+			}
+			if n := r.Status()[0].NewerFormat; n != 1 {
+				t.Errorf("the status counts %d messages in a newer format, want 1", n)
+			}
+		}
+		check()
+
+		after(70 * time.Second)
+		r.svc.push(reviewer)
+		after(2 * time.Second)
+		if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != 2 || readingLast(r, reviewer).After != 0 {
+			t.Errorf("there was no second read from the start: %d reads, the last after %d", n, readingLast(r, reviewer).After)
+		}
+		check()
+	})
+}
+
+func TestCase_R10(t *testing.T) {
+	t.Parallel()
+	for name, broken := range map[string]string{
+		"no JSON":           `{"format":1,"event_id":`,
+		"a field too few":   `{"format":1,"event_id":"e"}`,
+		"no format, broken": `{"event_id":"e"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				refused := r.svc.storeCopy(reviewer, broken, readingOrigin, true)
+				next := r.svc.store(reviewer, "next")
+				r.start(t)
+				after(2 * time.Second)
+				wantTexts(t, r, reviewer, "next")
+				if got, want := readingEnds(r, native.RoleCallVerbRefuse, reviewer), []string{refused}; !slices.Equal(got, want) {
+					t.Errorf("the refusals were for %q, want %q", got, want)
+				}
+				for _, q := range r.svc.sent(native.RoleCallVerbRefuse, reviewer) {
+					if want := (native.DeadLetterReason{Kind: "malformed_envelope"}); q.refuse.Reason != want {
+						t.Errorf("the refusal's reason was %+v, want %+v", q.refuse.Reason, want)
+					}
+				}
+				if got, want := readingEnds(r, native.RoleCallVerbReceipt, reviewer), []string{next}; !slices.Equal(got, want) {
+					t.Errorf("the receipts were for %q, want %q", got, want)
+				}
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}
+
+func TestCase_R11(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		input, err := native.AgentInputSubject("acme", mySession, native.AgentInputInstruction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const dispatch = "envoy.roles.v1.send.dispatch.dispatch"
+		refused := r.svc.storeCopy(reviewer, body("input"), input, true)
+		mention := r.svc.storeCopy(reviewer, strings.Replace(body("mention"), `"source":"agent"`, `"source":"dispatch"`, 1), dispatch, true)
+		r.start(t)
+		after(2 * time.Second)
+
+		wantTexts(t, r, reviewer, "mention")
+		if got := r.host.of(reviewer); len(got) == 1 {
+			if c := got[0].Item.Copy; c.ID != mention || c.OriginSubject != dispatch || c.Envelope.Source != "dispatch" {
+				t.Errorf("Dispatch's message came as %+v", c)
+			}
+		}
+		refusals := r.svc.sent(native.RoleCallVerbRefuse, reviewer)
+		if len(refusals) != 1 || refusals[0].Copy != refused {
+			t.Fatalf("the refusals were %+v, want one, for %s", refusals, refused)
+		}
+		want := native.DeadLetterReason{Kind: "agent_input_refused", Case: "role_mailbox"}
+		if got := refusals[0].refuse.Reason; got != want {
+			t.Errorf("the refusal's reason was %+v, want %+v", got, want)
+		}
+		if got, want := readingEnds(r, native.RoleCallVerbReceipt, reviewer), []string{mention}; !slices.Equal(got, want) {
+			t.Errorf("the receipts were for %q, want %q", got, want)
+		}
+		readingUnread(t, r, reviewer, 0)
+	})
+}
+
+func TestCase_R12(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer, tester)
+		r.host.answers = func(g *given) *nativeclient.Answer {
+			if g.Item.Role == tester {
+				return &nativeclient.Handled
+			}
+			return nil
+		}
+		one := r.svc.store(reviewer, "one")
+		r.svc.store(reviewer, "two")
+		r.svc.store(reviewer, "three")
+		r.start(t)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, "one", "two", "three")
+
+		r.host.answer(r.host.nth(reviewer, 3), nativeclient.NotNow)
+		r.host.answer(r.host.nth(reviewer, 2), nativeclient.NotNow)
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled)
+		answered := time.Now()
+		hostAnswers(r, handles)
+		after(time.Second)
+		r.svc.store(reviewer, "four")
+		r.svc.store(tester, "other")
+		after(time.Second)
+		if got, want := readingEnds(r, native.RoleCallVerbReceipt, reviewer), []string{one}; !slices.Equal(got, want) {
+			t.Errorf("the receipts were for %q, want %q", got, want)
+		}
+		wantTexts(t, r, tester, "other")
+		readingUnread(t, r, tester, 0)
+
+		after(answered.Add(5*time.Second - time.Millisecond).Sub(time.Now()))
+		wantTexts(t, r, reviewer, "one", "two", "three")
+		after(time.Second)
+		wantTexts(t, r, reviewer, "one", "two", "three", "two", "three", "four")
+		readingUnread(t, r, reviewer, 0)
+	})
+}
+
+func TestCase_R12_TheThirdIsPutOffLater(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		for _, text := range []string{"one", "two", "three"} {
+			r.svc.store(reviewer, text)
+		}
+		r.start(t)
+		after(2 * time.Second)
+		open := r.host.open(reviewer)
+		if len(open) != 3 {
+			t.Fatalf("%d messages are open, want 3", len(open))
+		}
+
+		second := time.Now()
+		r.host.answer(open[1], nativeclient.NotNow)
+		hostAnswers(r, handles)
+		r.svc.store(reviewer, "four")
+		after(7 * time.Second)
+		if again := r.host.of(reviewer)[3:]; len(again) != 0 {
+			t.Fatalf("%q came %v after the second was put off, while the third was open", again[0].Text, again[0].At.Sub(second))
+		}
+		third := time.Now()
+		r.host.answer(open[2], nativeclient.NotNow)
+		after(6 * time.Second)
+		for _, g := range r.host.of(reviewer)[3:] {
+			if waited := g.At.Sub(third); waited < 5*time.Second || waited > 5*time.Second+2*lag {
+				t.Errorf("%q came %v after the third was put off, want %v", g.Text, waited, 5*time.Second)
+			}
+		}
+		wantTexts(t, r, reviewer, "one", "two", "three", "two", "three", "four")
+		readingUnread(t, r, reviewer, 1)
+	})
+}
+
+func TestCase_R13(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		for _, text := range readingTexts(1, 1000) {
+			r.svc.store(reviewer, text)
+		}
+		over := time.Now().Add(time.Hour)
+		var handled []string
+		r.host.answers = func(g *given) *nativeclient.Answer {
+			if time.Now().Before(over) {
+				return &nativeclient.NotNow
+			}
+			handled = append(handled, g.Text)
+			return &nativeclient.Handled
+		}
+		r.start(t)
+		r.svc.pushEachMinute(t.Context(), reviewer)
+		after(over.Sub(time.Now()) - time.Millisecond)
+		if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != 1 {
+			t.Errorf("%d pages were read while the host put off the first, want 1", n)
+		}
+
+		after(time.Minute)
+		if want := readingTexts(1, 1000); !slices.Equal(handled, want) {
+			t.Errorf("the host took %d messages, want 1000 in stored order: %q", len(handled), handled)
+		}
+		readingUnread(t, r, reviewer, 0)
+		given := r.host.of(reviewer)
+		for _, q := range r.svc.sent(native.RoleCallVerbCatchup, reviewer) {
+			got := map[string]bool{}
+			for _, g := range given {
+				if !g.At.After(q.At) {
+					got[g.Text] = true
+				}
+			}
+			if uint64(len(got)) < q.After {
+				t.Errorf("a page after %d was read when the host had been given %d messages", q.After, len(got))
+			}
+		}
+	})
+}
+
+func TestCase_R14(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbCatchup && n == 1 {
+				return &treatment{delay: 2 * time.Second, answer: catchupAnswer(native.RoleCatchupAnswer{Result: native.RoleCatchupResultPage})}
+			}
+			return nil
+		}
+		r.start(t)
+		after(time.Second)
+		r.svc.store(reviewer, "one")
+		after(time.Second)
+		wantTexts(t, r, reviewer)
+		if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != 1 {
+			t.Fatalf("%d reads were open when the push came, want 1", n)
+		}
+
+		after(time.Second)
+		wantTexts(t, r, reviewer, "one")
+		after(30 * time.Second)
+		if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != 2 {
+			t.Errorf("%d reads went out, want one more than the first", n)
+		}
+	})
+}
+
+func TestCase_R15(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		one := r.svc.store(reviewer, "one")
+		two := r.svc.store(reviewer, "two")
+		three := r.svc.store(reviewer, "three")
+		r.start(t)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, "one", "two", "three")
+
+		r.host.answer(r.host.nth(reviewer, 2), nativeclient.Never("the agent takes no such order"))
+		after(time.Second)
+		refusals := r.svc.sent(native.RoleCallVerbRefuse, reviewer)
+		if len(refusals) != 1 || refusals[0].Copy != two || refusals[0].refuse.Reason.Kind != "the agent takes no such order" {
+			t.Errorf("the refusals were %+v, want one of %s with the host's reason", refusals, two)
+		}
+		if got := readingEnds(r, native.RoleCallVerbReceipt, reviewer); len(got) != 0 {
+			t.Errorf("a receipt went out for %q before the host had answered", got)
+		}
+
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled)
+		after(time.Second)
+		if got, want := readingEnds(r, native.RoleCallVerbReceipt, reviewer), []string{one}; !slices.Equal(got, want) {
+			t.Errorf("the receipts were for %q, want %q", got, want)
+		}
+		r.host.answer(r.host.nth(reviewer, 3), nativeclient.Handled)
+		after(time.Minute)
+		if got, want := readingEnds(r, native.RoleCallVerbReceipt, reviewer), []string{one, three}; !slices.Equal(got, want) {
+			t.Errorf("the receipts were for %q, want %q", got, want)
+		}
+		wantTexts(t, r, reviewer, "one", "two", "three")
+		readingUnread(t, r, reviewer, 0)
+	})
+}
+
+func TestCase_R16(t *testing.T) {
+	t.Parallel()
+	t.Run("three wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, reviewer)
+			h := newNumberedHost(r)
+			for _, text := range []string{"one", "two", "three"} {
+				r.svc.store(reviewer, text)
+			}
+			r.start(t)
+			after(2 * time.Second)
+			wantTexts(t, r, reviewer, "one", "two", "three")
+			if n := len(r.host.open(reviewer)); n != 3 {
+				t.Errorf("%d messages are open, want 3 before the first answer", n)
+			}
+
+			h.putOff("one")
+			after(6 * time.Second)
+			wantTexts(t, r, reviewer, "one", "two", "three", "one", "two", "three")
+			h.step()
+			h.wants(t, "one", "two", "three")
+			after(time.Second)
+			readingUnread(t, r, reviewer, 0)
+		})
+	})
+	t.Run("20 wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, reviewer)
+			r.host.answers = nil
+			for _, text := range readingTexts(1, 20) {
+				r.svc.store(reviewer, text)
+			}
+			r.start(t)
+			after(2 * time.Second)
+			wantTexts(t, r, reviewer, readingTexts(1, 16)...)
+			for last := 17; last <= 20; last++ {
+				r.host.answer(r.host.nth(reviewer, last-16), nativeclient.Handled)
+				synctest.Wait()
+				wantTexts(t, r, reviewer, readingTexts(1, last)...)
+				if n := len(r.host.open(reviewer)); n != 16 {
+					t.Errorf("%d messages are open, want 16", n)
+				}
+			}
+			for _, g := range r.host.open(reviewer) {
+				r.host.answer(g, nativeclient.Handled)
+			}
+			after(time.Second)
+			wantTexts(t, r, reviewer, readingTexts(1, 20)...)
+			readingUnread(t, r, reviewer, 0)
+		})
+	})
+}
+
+func TestCase_R17(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T, way time.Duration) (*rig, *numberedHost) {
+		r := newRig(t, reviewer)
+		h := newNumberedHost(r)
+		h.answerDelay, h.stuckAt = way, "one"
+		for _, text := range []string{"one", "two", "three"} {
+			r.svc.store(reviewer, text)
+		}
+		r.start(t)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, "one", "two", "three")
+		h.putOff("three")
+		return r, h
+	}
+	ends := func(t *testing.T, r *rig, h *numberedHost) {
+		t.Helper()
+		h.step()
+		h.wants(t)
+		h.stuckAt = ""
+		h.step()
+		h.wants(t, "one", "two", "three")
+		after(time.Second)
+		readingUnread(t, r, reviewer, 0)
+	}
+
+	t.Run("the first never ends", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, h := setup(t, 0)
+			after(5*time.Second - time.Millisecond)
+			wantTexts(t, r, reviewer, "one", "two", "three")
+			after(time.Second)
+			wantTexts(t, r, reviewer, "one", "two", "three", "three")
+			if n := len(r.host.open(reviewer)); n != 3 {
+				t.Errorf("%d messages are open, want the third beside the first two", n)
+			}
+			ends(t, r, h)
+		})
+	})
+	t.Run("the first is put off while the third is open again", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, h := setup(t, 0)
+			after(6 * time.Second)
+			wantTexts(t, r, reviewer, "one", "two", "three", "three")
+			h.putOff("one")
+			h.step()
+			h.wants(t)
+			after(6 * time.Second)
+			wantTexts(t, r, reviewer, "one", "two", "three", "three", "one", "two", "three")
+			if got, want := h.numbers(3), []uint64{1, 4, 4, 4}; !slices.Equal(got, want) {
+				t.Errorf("the calls after the first \"not now\" carry %d, want %d", got, want)
+			}
+			ends(t, r, h)
+		})
+	})
+	t.Run("the first is put off just before the third starts again", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, h := setup(t, 100*time.Millisecond)
+			after(5050 * time.Millisecond)
+			wantTexts(t, r, reviewer, "one", "two", "three")
+			h.putOff("one")
+			after(75 * time.Millisecond)
+			wantTexts(t, r, reviewer, "one", "two", "three", "three")
+			h.stuckAt = ""
+			h.step()
+			h.wants(t)
+			after(100 * time.Millisecond)
+			h.step()
+			h.wants(t)
+			h.stuckAt = "one"
+
+			after(6 * time.Second)
+			wantTexts(t, r, reviewer, "one", "two", "three", "three", "one", "two", "three")
+			if got, want := h.numbers(3), []uint64{1, 4, 4, 4}; !slices.Equal(got, want) {
+				t.Errorf("the calls after the first \"not now\" carry %d, want %d", got, want)
+			}
+			ends(t, r, h)
+		})
+	})
+}
+
+func readingRestart(t testing.TB, r *rig) {
+	t.Helper()
+	r.Session.Close()
+	receiptFree(r, reviewer)
+	r.start(t)
+}
+
+func TestCase_R18(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		record := map[string]string{}
+		r.host.answers = func(g *given) *nativeclient.Answer {
+			if record[g.Text] == "" {
+				record[g.Text] = "no such order"
+			}
+			never := nativeclient.Never(record[g.Text])
+			return &never
+		}
+		refused := r.svc.store(reviewer, "one")
+		ended := false
+		r.svc.treat = func(q request, _ int) *treatment {
+			return &treatment{loseRequest: q.Verb == native.RoleCallVerbRefuse && !ended}
+		}
+		r.start(t)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, "one")
+		readingUnread(t, r, reviewer, 1)
+		before := len(r.svc.sent(native.RoleCallVerbRefuse, reviewer))
+
+		r.svc.with(func() { ended = true })
+		readingRestart(t, r)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, "one", "one")
+		refusals := r.svc.sent(native.RoleCallVerbRefuse, reviewer)[before:]
+		if len(refusals) != 1 || refusals[0].Copy != refused || refusals[0].refuse.Reason.Kind != "no such order" {
+			t.Errorf("the refusals after the start were %+v, want one of %s with the host's reason", refusals, refused)
+		}
+		if got := readingEnds(r, native.RoleCallVerbReceipt, reviewer); len(got) != 0 {
+			t.Errorf("a receipt went out for %q", got)
+		}
+		readingUnread(t, r, reviewer, 0)
+	})
+}
+
+func TestCase_R19(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		h := newNumberedHost(r)
+		h.intakeDelay, h.stuckAt = 10*time.Millisecond, "0002"
+		for _, text := range readingTexts(1, 17) {
+			r.svc.store(reviewer, text)
+		}
+		r.start(t)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, readingTexts(1, 16)...)
+
+		h.step()
+		synctest.Wait()
+		wantTexts(t, r, reviewer, readingTexts(1, 17)...)
+		h.putOff("0002")
+		if h.lastNumber != 15 {
+			t.Errorf("the host was given back %d, want 15", h.lastNumber)
+		}
+		if got := h.numbers(16); !slices.Equal(got, []uint64{0}) {
+			t.Errorf("the 17th carries %d, want 0", got)
+		}
+		after(time.Second)
+		h.stuckAt = ""
+		h.step()
+		h.wants(t, "0001")
+		if n := len(r.host.open(reviewer)); n != 0 {
+			t.Errorf("%d messages are open, want none: the host puts off the 17th too", n)
+		}
+
+		after(5 * time.Second)
+		wantTexts(t, r, reviewer, append(readingTexts(1, 17), readingTexts(2, 17)...)...)
+		if got := h.numbers(17); !slices.Equal(got, slices.Repeat([]uint64{16}, 16)) {
+			t.Errorf("the calls after the pause carry %d, want 16 each", got)
+		}
+		h.step()
+		h.wants(t, readingTexts(1, 17)...)
+		after(time.Second)
+		readingUnread(t, r, reviewer, 0)
+	})
+}
+
+func TestCase_R20(t *testing.T) {
+	t.Parallel()
+	for name, off := range map[string]func(*numberedHost){
+		"the host puts it off": func(h *numberedHost) { h.putOff("two") },
+		"the host fails at it": func(h *numberedHost) {
+			h.failsAt = "two"
+			h.step()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				h := newNumberedHost(r)
+				h.answerDelay = 100 * time.Millisecond
+				r.svc.store(reviewer, "one")
+				r.svc.store(reviewer, "two")
+				r.start(t)
+				after(2 * time.Second)
+				wantTexts(t, r, reviewer, "one", "two")
+
+				r.svc.store(reviewer, "three")
+				after(75 * time.Millisecond)
+				off(h)
+				after(85 * time.Millisecond)
+				wantTexts(t, r, reviewer, "one", "two", "three")
+				h.step()
+				h.wants(t, "one")
+				after(50 * time.Millisecond)
+				h.step()
+				h.wants(t, "one")
+
+				after(6 * time.Second)
+				wantTexts(t, r, reviewer, "one", "two", "three", "two", "three")
+				if got, want := h.numbers(2), []uint64{0, 2, 2}; !slices.Equal(got, want) {
+					t.Errorf("the third and the calls after it carry %d, want %d", got, want)
+				}
+				h.step()
+				h.wants(t, "one", "two", "three")
+				after(time.Second)
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}
+
+func TestCase_H1(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer, tester)
+		r.host.answers = func(g *given) *nativeclient.Answer {
+			if g.Item.Role == tester {
+				return &nativeclient.Handled
+			}
+			return nil
+		}
+		r.svc.pushEachMinute(t.Context(), reviewer, tester)
+		r.svc.store(reviewer, "0001")
+		r.start(t)
+		after(30 * time.Second)
+		for _, text := range readingTexts(2, 16) {
+			r.svc.store(reviewer, text)
+		}
+		after(time.Second)
+		wantTexts(t, r, reviewer, readingTexts(1, 16)...)
+		oldest := r.host.nth(reviewer, 1).At
+
+		after(oldest.Add(2*time.Minute - time.Millisecond).Sub(time.Now()))
+		if lines := logOf(t, r, reviewer); len(lines) != 0 {
+			t.Errorf("the library logged %+v before the call was open for two minutes", lines)
+		}
+		after(time.Second)
+		r.svc.store(tester, "other")
+		r.svc.store(reviewer, "0017")
+		after(10 * time.Minute)
+		lines := logOf(t, r, reviewer)
+		if len(lines) != 1 {
+			t.Fatalf("the library logged %+v, want one line", lines)
+		}
+		if l := lines[0]; l.Level != "INFO" || !strings.Contains(l.WaitsFor, "host") || !l.Since.Equal(oldest) {
+			t.Errorf("the line is %+v, want an ordinary one that names the host since %s", l, oldest)
+		}
+		wantTexts(t, r, tester, "other")
+		readingUnread(t, r, tester, 0)
+		wantTexts(t, r, reviewer, readingTexts(1, 16)...)
+		if n := len(r.host.open(reviewer)); n != 16 {
+			t.Errorf("%d messages are open, want 16", n)
+		}
+	})
+}
+
+func TestCase_H2(t *testing.T) {
+	t.Parallel()
+	for name, fails := range map[string]bool{"the host says not now": false, "the call fails": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				over := time.Now().Add(time.Hour)
+				if fails {
+					r.host.fails = func(*given) error {
+						if time.Now().Before(over) {
+							return errors.New("the agent's program does not answer")
+						}
+						return nil
+					}
+				} else {
+					r.host.answers = func(*given) *nativeclient.Answer {
+						if time.Now().Before(over) {
+							return &nativeclient.NotNow
+						}
+						return &nativeclient.Handled
+					}
+				}
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				r.svc.pushEachMinute(t.Context(), reviewer)
+				after(over.Sub(time.Now()) - time.Millisecond)
+				if got := readingEnds(r, native.RoleCallVerbReceipt, reviewer); len(got) != 0 {
+					t.Errorf("a receipt went out for %q, which the host has not taken", got)
+				}
+				tries, first := r.host.of(reviewer), r.host.nth(reviewer, 1).At
+				for i, g := range tries[1:] {
+					if waited := g.At.Sub(tries[i].At); waited != 5*time.Second {
+						t.Fatalf("the message came again after %s, want 5s", waited)
+					}
+				}
+				if len(tries) != 720 {
+					t.Errorf("the message came %d times in the hour, want 720", len(tries))
+				}
+				lines := logOf(t, r, reviewer)
+				if len(lines) != 1 {
+					t.Fatalf("the library logged %+v in the hour, want one line", lines)
+				}
+				if l := lines[0]; !strings.Contains(l.WaitsFor, "host") || !l.Since.Equal(first) || l.Time.Sub(l.Since) != 2*time.Minute {
+					t.Errorf("the line is %+v, want one after two minutes that names the host since %s", l, first)
+				}
+
+				after(10 * time.Second)
+				lines = logOf(t, r, reviewer)
+				if len(lines) != 2 || lines[1].WaitsFor != "" || lines[1].Time.Before(over) {
+					t.Errorf("the library logged %+v, want one line more once the role moves", lines)
+				}
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}
+
+func TestCase_G1(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		for _, text := range readingTexts(1, 16) {
+			r.svc.store(reviewer, text)
+		}
+		r.start(t)
+		after(2 * time.Second)
+		gap := time.Now()
+		r.svc.with(func() { r.svc.gaps[reviewer] = gap })
+		r.svc.push(reviewer)
+		after(2 * time.Second)
+		wantTexts(t, r, reviewer, readingTexts(1, 16)...)
+
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled)
+		synctest.Wait()
+		readingWantsGaps(t, r, reviewer, gap)
+		last := func() *given { all := r.host.of(reviewer); return all[len(all)-1] }
+		r.host.answer(last(), nativeclient.NotNow)
+		after(6 * time.Second)
+		readingWantsGaps(t, r, reviewer, gap, gap)
+
+		r.host.answer(last(), nativeclient.NotNow)
+		after(time.Second)
+		r.svc.lose(nil)
+		after(10 * time.Second)
+		readingWantsGaps(t, r, reviewer, gap, gap, gap)
+
+		r.host.answer(last(), nativeclient.Handled)
+		r.svc.pushEachMinute(t.Context(), reviewer)
+		after(3 * time.Minute)
+		r.svc.lose(nil)
+		after(3 * time.Minute)
+		readingWantsGaps(t, r, reviewer, gap, gap, gap)
+		if got, want := len(r.host.of(reviewer)), 16+3; got != want {
+			t.Errorf("the host got %d items, want the 16 messages once each and the gap three times", got)
+		}
+	})
+}
+
+func TestCase_G2(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		older, newer := time.Now().Add(-time.Hour), time.Now().Add(-time.Minute)
+		r.svc.gaps[reviewer] = older
+		r.start(t)
+		after(2 * time.Second)
+		readingWantsGaps(t, r, reviewer, older)
+
+		r.svc.with(func() { r.svc.gaps[reviewer] = newer })
+		r.svc.push(reviewer)
+		after(100 * time.Millisecond)
+		if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != 2 {
+			t.Fatalf("%d reads went out, want the second to be open", n)
+		}
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.NotNow)
+		hostAnswers(r, handles)
+
+		after(time.Minute)
+		readingWantsGaps(t, r, reviewer, older, older, newer)
+	})
+}
+
+func TestCase_G3(t *testing.T) {
+	t.Parallel()
+	expire := func(r *rig) (at time.Time) {
+		at = time.Now()
+		r.svc.with(func() { r.svc.mail[reviewer], r.svc.gaps[reviewer] = nil, at })
+		return at
+	}
+	t.Run("connected", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, reviewer)
+			r.svc.pushEachMinute(t.Context(), reviewer)
+			r.start(t)
+			after(2 * time.Second)
+			r.svc.storeCopy(reviewer, body("unread"), readingOrigin, false)
+			after(10 * time.Second)
+			gap := expire(r)
+			after(2 * time.Minute)
+			wantTexts(t, r, reviewer, "gap")
+			readingWantsGaps(t, r, reviewer, gap)
+		})
+	})
+	t.Run("cut off for ten minutes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, reviewer)
+			r.start(t)
+			after(2 * time.Second)
+			r.svc.storeCopy(reviewer, body("unread"), readingOrigin, false)
+			after(time.Second)
+			before := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer))
+			r.svc.lose(errors.New("no route"))
+			after(time.Second)
+			gap := expire(r)
+			after(10 * time.Minute)
+			wantTexts(t, r, reviewer)
+
+			r.svc.with(func() { r.svc.refuse = nil })
+			after(time.Minute)
+			wantTexts(t, r, reviewer, "gap")
+			readingWantsGaps(t, r, reviewer, gap)
+			reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)[before:]
+			if len(reads) != 1 || reads[0].After != 0 {
+				t.Errorf("the reads of the new connection were %+v, want one from the start", reads)
+			}
+		})
+	})
+}

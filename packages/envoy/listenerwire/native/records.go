@@ -198,7 +198,7 @@ func parseCanonicalTime(text string) (time.Time, error) {
 func encodeRecord(v any, texts ...string) ([]byte, error) {
 	for _, text := range texts {
 		if !utf8.ValidString(text) {
-			return nil, fmt.Errorf("native: a record field is not UTF-8: %q", text)
+			return nil, fmt.Errorf("native: a record field of %d bytes is not UTF-8", len(text))
 		}
 	}
 	var buf bytes.Buffer

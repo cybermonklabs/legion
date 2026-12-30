@@ -120,6 +120,7 @@ The daemon composes a worker row's message from the row alone, so every try publ
 An absent format means 1; a JSON integer spelling such as `1.0` or `1e0` also means 1.
 An invalid format or supported body throws a malformed-body error.
 A higher format throws `UnsupportedEnvelopeFormatError`, whose `format` tells the caller which reader it needs.
+A new word of `source` or `urgency` is a new format: a message that carries it has the higher `format`, and every reader takes that format one release before anything writes it.
 Supported delivered envelopes still ignore unknown keys, including keys nested in `sender`.
 The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generated into `listenerwire`.
 `listenerwire.Envelope` takes `format` only by that exact key, leaves case variants as unknown fields, and still encodes the lowercase field when it is set.
