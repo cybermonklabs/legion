@@ -254,7 +254,7 @@ The three share one module, which pins their dependency versions, and one image;
   It then preloads a cold document and returns a release function that the caller holds through the edit's commit, so one process loads at most one uncommitted edit of that document at a time.
   The API releases the turn immediately after `CommitReading` succeeds, before its settlement scheduling, event publication, decision-block checks or response writes; errors release it on return.
   Conditional edits count toward the shared queue of 32; unconditional edits wait without a counted place and cannot be refused as busy.
-  A failed or panicking question or preload releases the turn before returning; an acquisition failure keeps the document service's unavailable classification, while cancellation keeps its cause.
+  A failed or panicking question or preload releases the turn before returning; its failure answers that the document service is unavailable and logs the cause, while a cancellation or a time limit keeps its own.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
   Under the owner's lock the joined write asks the other processes to store again before it takes its copy, so its guard, its quotes, its deletes and the comparison with a reviewed document all read their text; before the commit it asks for what they still hold, and refuses the edit whose text a page has deleted since.
   Once a process has not answered within 0.5 s, an edit whose answer reports `lost_ops` (`docs.WithReportedLoss`) asks nothing more under that lock, neither for its loss check nor for a rebuild past the decode cap, and the loss is judged after the commit.

@@ -792,7 +792,7 @@ func (tr *roomQuestionFaultTracer) TraceQueryStart(ctx context.Context, conn *pg
 
 func (*roomQuestionFaultTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestAFailedRoomQuestionKeepsItsClassificationAndReleasesTheTurn(t *testing.T) {
+func TestAFailedRoomQuestionAnswersUnavailableAndReleasesTheTurn(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
 		for _, statement := range []bool{false, true} {
@@ -809,7 +809,8 @@ func TestAFailedRoomQuestionKeepsItsClassificationAndReleasesTheTurn(t *testing.
 					return roomQuestionFaultConn{Conn: inner}
 				})}
 				testcleanup.Add(t, database.Pool.Close)
-				server := newEditServer(t, database, nil)
+				logged, logger := apitest.ServerLog()
+				server := newEditServer(t, database, nil, func(options *testserver.TestServerOptions) { options.DocumentLogger = logger })
 				document := server.upload(t, "unavailable.md", "# Unavailable\n\nThe first place.\n")
 				block := server.blockWith(t, document, "The first place.")
 				var guard []model.EditBlockPrecondition
@@ -826,12 +827,16 @@ func TestAFailedRoomQuestionKeepsItsClassificationAndReleasesTheTurn(t *testing.
 				request.Header.Set("Authorization", "Bearer agent-token")
 				response := httptest.NewRecorder()
 				server.handler.ServeHTTP(response, request)
-				wantStatus, wantCode := http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE"
-				if statement {
-					wantStatus, wantCode = http.StatusInternalServerError, "INTERNAL"
+				if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"DOC_SERVICE_UNAVAILABLE"`) {
+					t.Fatalf("the failed room question returned status=%d body=%s, want 503 DOC_SERVICE_UNAVAILABLE", response.Code, response.Body.String())
 				}
-				if response.Code != wantStatus || !strings.Contains(response.Body.String(), `"`+wantCode+`"`) {
-					t.Fatalf("the failed room question returned status=%d body=%s, want %d %s", response.Code, response.Body.String(), wantStatus, wantCode)
+				cause := "error=unclassified\n"
+				if statement {
+					cause = "error=postgres sqlstate=42883\n"
+				}
+				line := fmt.Sprintf("level=WARN msg=%q room=%s %s", "dispatch: the question to the other servers before a document edit's lock failed", document.id, cause)
+				if count := strings.Count(logged.String(), line); count != 1 {
+					t.Fatalf("the failed room question logged %q %d times, want once in:\n%s", line, count, logged.String())
 				}
 				if fault.acquires != 1 {
 					t.Fatalf("the failed room question acquired %d times, want one attempt", fault.acquires)
