@@ -51,6 +51,13 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_client": struct(
+        label = "//bazel/postgres:server_dispatch_client",
+        env = {
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_client",
+        },
+        data = [],
+    ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
         env = {
