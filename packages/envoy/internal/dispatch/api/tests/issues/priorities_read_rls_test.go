@@ -378,7 +378,7 @@ func TestThePrioritiesFaultsAreCutOnceHiddenIssuesAreOut(t *testing.T) {
 				Items  []displaymodel.IssueSummary `json:"items"`
 				Total  int                         `json:"total"`
 			}](t, get(t, rig.Handler, path, login))
-			return apitest.SummaryKeys(append(answer.Issues, answer.Items...)), answer.Total
+			return summaryKeys(append(answer.Issues, answer.Items...)), answer.Total
 		}
 		for _, path := range []string{"/api/v1/issues?limit=50&advances=" + priority, "/api/v2/issues?limit=50&sort=rank&advances=" + priority} {
 			for login, keys := range map[string][]string{apitest.UnlistedPerson: parked, apitest.BrokerTestPerson: allParked} {

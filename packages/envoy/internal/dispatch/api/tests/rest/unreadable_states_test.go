@@ -205,7 +205,7 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 		resolvers = append(resolvers, second)
 	}
 	for _, resolver := range resolvers {
-		project, private, err := resolver(ctx, rig.Database.Pool, core.StepPathForTest{"id": built.row})
+		project, private, _, err := resolver(ctx, rig.Database.Pool, core.StepPathForTest{"id": built.row})
 		if err != nil {
 			return built, fmt.Errorf("read the project of the row %s: %w", built.row, err)
 		}

@@ -19,7 +19,7 @@ import (
 const limitedPriorityMember = "limited-priority@example.com"
 
 type priorityPrivacyRig struct {
-	rig                          *privateProjectRig
+	rig                          *testserver.PrivateProjectRig
 	priority                     string
 	hidden, visible, visiblePeer string
 }

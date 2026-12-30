@@ -1,7 +1,5 @@
 package access
 
-import "fmt"
-
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
 }
@@ -9,7 +7,8 @@ func IssueProjectClause(keyExpr, viewerParam string) string {
 // IssueKeyHiddenClause is true of an issue key the viewer may not read: a key an issue holds, by
 // that issue's project (IssueProjectClause), and a key no issue holds, by the project its prefix
 // names, so that a key of a project the viewer may not read is hidden whether or not an issue
-// holds it and a reader cannot tell a hidden issue from a missing one.
+// holds it and a reader cannot tell a hidden issue from a missing one. It stands only in an owner's
+// read: the request role sees no row of a hidden project, so there it hides no key.
 func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
 	return clause("IssueKeyHiddenClause", `(case when exists (select 1 from issues held_issue where held_issue.key = `+keyExpr+`)
 		then not `+IssueProjectClause(keyExpr, viewerParam)+`
@@ -17,17 +16,9 @@ func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
 			where named.key = substring(`+keyExpr+` from '^(.*)-[^-]*$') and not `+ProjectClause("named.key", viewerParam)+`) end)`)
 }
 
-func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
-	project := `coalesce(` + issueProjectSQL(issueExpr) + `,
-		(select item_document.project_key from artifacts item_document where item_document.id = ` + artifactExpr + `))`
-	session := `(select item_file.session_id from artifacts item_file where item_file.id = ` + artifactExpr + `)`
-	return clause("ItemOwnerClause", OwnedRowClause(project, session, viewerParam))
-}
-
-func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
-	file := `(case when (` + sessionExpr + `) is not null then array['session:' || (` + sessionExpr + `)] end)::text[]`
+func OwnedRowClause(projectExpr, partiesExpr, viewerParam string) string {
 	return clause("OwnedRowClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
-		else `+PartyClause(file, viewerParam)+` end)`)
+		else coalesce(`+PartyClause(partiesExpr, viewerParam)+`, false) end)`)
 }
 
 func ConversationFilePostClause(projectExpr, sessionExpr, viewerParam string) string {
@@ -35,28 +26,25 @@ func ConversationFilePostClause(projectExpr, sessionExpr, viewerParam string) st
 		else `+ProjectClause(projectExpr, viewerParam)+` end)`)
 }
 
-func DocumentClause(alias, viewerParam string) string {
-	return clause("DocumentClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+
-		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
+// StoredProjectClause passes a comment or an ask by the project its row stores. A row whose keys the key fill has not
+// written yet stores none, and passes an open viewer alone.
+func StoredProjectClause(projectExpr, viewerParam string) string {
+	return clause("StoredProjectClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
+		else (`+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+`) end)`)
 }
 
-// ItemClause passes a comment or an ask, the row alias names, as ItemOwnerClause passes its owner,
-// with no read of the issue it belongs to. The two can differ only over an issue_key or an
-// artifact_id that no row holds, which the foreign keys on both columns exclude.
-func ItemClause(alias, viewerParam string) string {
-	return clause("ItemClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
-		else exists (select 1 from artifacts owner_document where owner_document.id = `+alias+`.artifact_id
-			and `+DocumentClause("owner_document", viewerParam)+` offset 0) end)`)
+func DocumentClause(alias, viewerParam string) string {
+	return clause("DocumentClause", OwnedRowClause(alias+`.subject_project`, alias+`.parties`, viewerParam))
 }
 
 func MessagePartiesSQL(idExpr string) string {
-	return `(select message_node.parties from graph_nodes message_node
-		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
+	return `(select clause_message_parties.parties from messages clause_message_parties
+		where clause_message_parties.id = (` + idExpr + `)::uuid)::text[]`
 }
 
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
-		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+		else `+OwnedRowClause(alias+`.project_key`, MessagePartiesSQL(alias+`.id`), viewerParam)+` end)`)
 }
 
 // ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees
@@ -77,18 +65,11 @@ func StoreNodeClause(projectExpr, partiesExpr, viewerParam string) string {
 		else true end)`)
 }
 
-func BroadcastClause(idExpr, viewerParam string) string {
-	return clause("BroadcastClause", fmt.Sprintf(`exists (
-		select 1 from broadcasts clause_broadcast
-		where clause_broadcast.id = (%[1]s)
-			and (%[2]s or (clause_broadcast.author->>'kind' = 'user' and clause_broadcast.author->>'id' = %[3]s))
-			and not exists (
-				select 1 from messages clause_broadcast_copy
-				where clause_broadcast_copy.broadcast_id = clause_broadcast.id
-					and not %[4]s
-				offset 0)
-		offset 0)`, idExpr, ViewerFlag(viewerParam, "open"), ViewerPerson(viewerParam),
-		SessionClause("substr(clause_broadcast_copy.target, 9)", viewerParam)))
+// EventIssueClause passes the events row alias on no issue, and one whose own issue the viewer sees. The policy of events
+// also shows a child's event that a hidden parent logged to a reader of the child. A read that shows the event conceals
+// the parent (api's projectChildEventParent); one that tells no more than its id, its time or a count asks this clause.
+func EventIssueClause(alias, viewerParam string) string {
+	return clause("EventIssueClause", `(`+alias+`.issue_key is null or `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`)`)
 }
 
 func issueProjectSQL(keyExpr string) string {

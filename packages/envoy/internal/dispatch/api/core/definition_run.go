@@ -20,6 +20,6 @@ func DefinitionVisible(alias, viewer string) string {
 		definitionDocumentLive(reviewer.AskDocumentIDSQL+"::uuid") + `)
 		else exists (
 			select 1 from artifacts a where a.id = ` + alias + `.artifact_id and ` +
-		access.ItemOwnerClause("a.issue_key", "a.id", viewer) + ` and ` +
+		access.DocumentClause("a", viewer) + ` and ` +
 		definitionDocumentLive("a.id") + `) end)`
 }

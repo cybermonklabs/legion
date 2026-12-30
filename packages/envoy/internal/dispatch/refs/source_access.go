@@ -151,7 +151,7 @@ func itemAccess(kind ItemKind, alias string, viewer func() string) string {
 	if kind == ItemMessage {
 		return ` and ` + access.MessageClause(alias, viewer())
 	}
-	return ` and ` + access.ItemClause(alias, viewer())
+	return ` and ` + access.StoredProjectClause(alias+`.project_key`, viewer())
 }
 
 func documentAccess(alias string, viewer func() string) string {

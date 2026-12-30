@@ -153,7 +153,7 @@ var (
 		refs.VisibleKind("ask", "k.id::text", "$2")
 	goingAnswerCommentQuery = `select c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', '') from comments c
 		where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
-		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.ItemClause("c", "$3")
+		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.StoredProjectClause("c.project_key", "$3")
 	goingAnswerMessageQuery = `select m.body from messages m where m.id = ` + store.CastableUUID("$1::text") +
 		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3") +
 		` and ` + access.MessageClause("m", "$4")

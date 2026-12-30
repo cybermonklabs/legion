@@ -341,7 +341,7 @@ type IssueRefResolvedForTest = issueRefResolved
 
 type IssueRoleHolderForTest = issueRoleHolder
 
-type IssueRoleHolderRecordForTest = issueRoleHolderRecord
+type IssueRoleHolderRecordForTest = core.IssueRoleHolderRecord
 
 type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
 

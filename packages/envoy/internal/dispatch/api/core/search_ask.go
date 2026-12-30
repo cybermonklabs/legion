@@ -217,7 +217,7 @@ func attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttre
 var searchPostMarksQuery = `
 		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c
 		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)
-		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$3") + `
+		  and ` + access.StoredProjectClause("c.project_key", "$3") + `
 		union all
 		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by from messages m
 		where m.id = any($2::uuid[]) and (m.edited_at is not null or m.deleted_at is not null)
@@ -225,7 +225,7 @@ var searchPostMarksQuery = `
 
 var searchHitAuthorsQuery = `
 		select 'comment', c.id::text, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c
-		where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4") + `
+		where c.id = any($1::uuid[]) and ` + access.StoredProjectClause("c.project_key", "$4") + `
 		union all
 		select 'message', m.id::text, m.author, ` + refs.ScopeColumn("message", "m.id", "$3") + ` from messages m
 		where m.id = any($2::uuid[]) and ` + access.IssueProjectClause("m.issue_key", "$4")

@@ -293,7 +293,7 @@ func (run *issueStateRun) plan(
 		return nil, nil, err
 	}
 	if run.writer.CallerProject != "" {
-		project, private, err := core.IssueProject(ctx, tx, run.key)
+		project, private, _, err := core.IssueProject(ctx, tx, run.key)
 		if err != nil {
 			return nil, nil, err
 		}

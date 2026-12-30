@@ -16,6 +16,7 @@ go_test(
         "agent_token_mint_test.go",
         "agent_tokens_p0_test.go",
         "agent_tokens_test.go",
+        "agents_of_an_outsider_test.go",
         "as_of_equality_test.go",
         "attestations_hooks_test.go",
         "auth_series_test.go",

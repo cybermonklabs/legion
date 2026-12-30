@@ -261,11 +261,13 @@ select named.place
               when 'document' then exists (select from artifacts a
                 where a.id = ` + store.CastableUUID("named.id") + ` and ` + access.DocumentClause("a", "$6") + ` offset 0)
               when 'comment' then exists (select from comments c
-                where c.id = ` + store.CastableUUID("named.id") + ` and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$6") + `
+                where c.id = ` + store.CastableUUID("named.id") + ` and ` + access.StoredProjectClause("c.project_key", "$6") + `
                   and ` + refs.StatusCommentBodySQL("c.body", "c.author", "$6") + ` = c.body offset 0)
               when 'ask' then exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID) + ` k
                 where k.id = ` + store.CastableUUID("named.id") + `
-                  and ` + access.ItemOwnerClause("k.issue_key", "coalesce(k.artifact_id, k.block_artifact_id)", "$6") + ` offset 0)
+                  and case when k.issue_key is not null then ` + access.IssueProjectClause("k.issue_key", "$6") + `
+                    else exists (select from artifacts owner_document where owner_document.id = coalesce(k.artifact_id, k.block_artifact_id)
+                      and ` + access.DocumentClause("owner_document", "$6") + ` offset 0) end offset 0)
               when 'message' then exists (select from messages m
                 where m.id = ` + store.CastableUUID("named.id") + ` and ` + access.MessageClause("m", "$6") + ` offset 0)
               else false end
