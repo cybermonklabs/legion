@@ -835,8 +835,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// stops this post, as it stops the next one; and no check of a restriction this read no
 			// longer holds.
 			post = ""
-			if secret.Limited || secret.ChannelsOnly {
-				checked := slackChecks(r, info.host, *secret)
+			// MUTANT: the private project's limit the call started with is checked.
+			checks := *secret
+			checks.Limited = started.Limited
+			if checks.Limited || checks.ChannelsOnly {
+				checked := slackChecks(r, info.host, checks)
 				if checked.why != "" {
 					refuse(http.StatusForbidden, checked.code, checked.why)
 					return
