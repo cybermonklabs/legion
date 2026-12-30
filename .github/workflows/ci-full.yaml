@@ -11,6 +11,11 @@ jobs:
   larger:
     name: Larger package tests
     if: github.event.pull_request.draft == false
+    # The called ci job reads this run's artifacts to check earlier attempts, and a called job gets no
+    # permission that its caller lacks.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger

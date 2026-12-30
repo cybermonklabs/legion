@@ -98,6 +98,10 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
+    # Only the check of earlier attempts reads this run's artifacts.
+    permissions:
+      contents: read
+      actions: read
     env:
       LEGION_PLAN_RESULT: ${{ needs.prepare-packages.result }}
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
@@ -1147,6 +1151,30 @@ jobs:
           elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
+
+      - name: Check earlier attempts of this run for failed tests
+        # All attempts of a run test one tree, so a test that failed in an earlier attempt and passes now is
+        # flaky, and a re-run must not turn ci green. A new run on the same head, after a close and reopen,
+        # can test another base, so this step does not compare runs.
+        if: >-
+          always() && steps.package-check.outcome != 'failure' && github.job == 'ci'
+          && github.event_name == 'pull_request' && github.run_attempt != '1'
+        timeout-minutes: 10
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+          # The base's script judges, so a change cannot edit the script that judges it.
+          script=$(git ls-tree "$LEGION_BASE_SHA" -- .github/scripts/ci-rerun-failures.py)
+          if [[ -z "$script" ]]; then
+            echo '::notice::The comparison base has no .github/scripts/ci-rerun-failures.py, so this step reads no earlier attempt.'
+            exit 0
+          fi
+          git show "$LEGION_BASE_SHA:.github/scripts/ci-rerun-failures.py" > "$RUNNER_TEMP/ci-rerun-failures.py"
+          python3 -I "$RUNNER_TEMP/ci-rerun-failures.py" --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" --artifact "bazel-bep${LEGION_REPORT_SUFFIX:-}" --api-url "$GITHUB_API_URL" \
+            --current "$RUNNER_TEMP/bazel-bep" --current "$RUNNER_TEMP/package-results"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.package-check.outcome != 'failure'
