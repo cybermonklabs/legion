@@ -400,6 +400,8 @@ struct All {
     listed: HashSet<PathBuf>,
     /// Where a look or an answer was another one than the one before, with the time right before the last that was as that one.
     other: Vec<(PathBuf, SystemTime)>,
+    /// The same for a directory of which only the entries were others. That counts where it is `listed`.
+    entries: Vec<(PathBuf, SystemTime)>,
 }
 
 impl All {
@@ -420,10 +422,12 @@ impl All {
 
     fn look(&mut self, path: Vec<u8>, follow: bool, look: Look) {
         match self.there[usize::from(follow)].entry(path) {
-            hash_map::Entry::Occupied(mut last) if is_same(&last.get().0, &look.0, false) => last.get_mut().2 = look.2,
+            hash_map::Entry::Occupied(mut last) if is_same(&last.get().0, &look.0, true) => last.get_mut().2 = look.2,
             hash_map::Entry::Occupied(mut last) => {
-                let (_, _, then) = last.insert(look);
-                self.other.push((Path::new(OsStr::from_bytes(last.key())).to_owned(), then));
+                // A directory with another entry is another one only where its times are to say that none came or went.
+                let others = if is_same(&last.get().0, &look.0, false) { &mut self.entries } else { &mut self.other };
+                let path = Path::new(OsStr::from_bytes(last.key())).to_owned();
+                others.push((path, last.insert(look).2));
             }
             hash_map::Entry::Vacant(none) => drop(none.insert(look)),
         }
@@ -898,7 +902,8 @@ impl World {
             let unknown = |_| vec![("a path".into(), SystemTime::now())];
             parts.into_iter().flat_map(|part| part.join().unwrap_or_else(unknown)).collect()
         });
-        let mut others = others.into_iter().chain(std::mem::take(&mut all.other));
+        let entries = std::mem::take(&mut all.entries).into_iter().filter(|(path, _)| listed.contains(path));
+        let mut others = others.into_iter().chain(entries).chain(std::mem::take(&mut all.other));
         let another = others.find(|(path, then)| !is_known(path, *then)).map(|(path, _)| path);
         // What a directory holds is no part of a look at it. An answer from before an output in it was foreseen to be put back
         // is another one now, although nothing changed: that costs time, and nothing is overlooked.
@@ -2526,6 +2531,39 @@ mod tests {
                         look();
                     }
                     assert!(world.found_another(false, |_, then| ended > then).is_some(), "{what}");
+                }
+            }
+        }
+        // The times of a directory said what it holds, and an entry came between two looks. Only one that came after what is
+        // known counts, and none does where the directory is only on the way.
+        for is_kept in [true, false] {
+            for (question, is_listed) in [(Question::Dir("times".to_owned()), true), (file("times/one"), false)] {
+                for is_known in [true, false] {
+                    let dir = root.join("times");
+                    let _ = fs::remove_dir_all(&dir);
+                    fs::create_dir_all(&dir).unwrap();
+                    fs::write(dir.join("one"), "1").unwrap();
+                    std::thread::sleep(2 * TICK);
+                    let world = World::new(&root);
+                    world.keep_all();
+                    let look = || {
+                        if is_kept {
+                            world.share_looks();
+                            world.begin_looks(Moment::now(SystemTime::now()));
+                        }
+                        let now = Moment::now(SystemTime::now());
+                        assert_eq!(world.since(&question, now, true), Since::Same, "{question:?}");
+                        world.moved();
+                    };
+                    let before = SystemTime::now();
+                    look();
+                    fs::write(dir.join("two"), "2").unwrap();
+                    let ended = if is_known { SystemTime::now() } else { before };
+                    std::thread::sleep(2 * TICK);
+                    look();
+                    let what = format!("{question:?}, known: {is_known}, looks kept: {is_kept}");
+                    let expected = (is_listed && !is_known).then_some(dir);
+                    assert_eq!(world.found_another(false, |_, then| ended > then), expected, "{what}");
                 }
             }
         }
