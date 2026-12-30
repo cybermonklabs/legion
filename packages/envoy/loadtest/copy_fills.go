@@ -97,14 +97,11 @@ func runCopyFills(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	db, err := store.Open(ctx, dsn)
+	db, err := openCopyFills(ctx, target)
 	if err != nil {
 		return err
 	}
 	defer db.Pool.Close()
-	if _, err := target.guard(ctx, pgCopyProbe{pool: db.Pool}); err != nil {
-		return err
-	}
 	if beforeMultiply {
 		return checkCopySearchBefore(ctx, db.Pool, os.Stdout)
 	}
@@ -115,6 +112,22 @@ func runCopyFills(args []string) error {
 		return err
 	}
 	return runCopySearchFill(ctx, db, copyID, out)
+}
+
+func openCopyFills(ctx context.Context, target copyTarget) (*store.Store, error) {
+	db, err := store.Open(ctx, dsnWithSetting(target.targetDSN(), copySessionSetting))
+	if err != nil {
+		return nil, err
+	}
+	_, err = target.guard(ctx, pgCopyProbe{pool: db.Pool})
+	if err == nil {
+		err = requireEveryRow(ctx, db.Pool)
+	}
+	if err != nil {
+		db.Pool.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 func runCopySearchFill(ctx context.Context, db *store.Store, copyID, out string) error {
