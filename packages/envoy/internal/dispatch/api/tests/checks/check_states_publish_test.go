@@ -1193,8 +1193,8 @@ func wantQuiet(t *testing.T, what string, got []apitest.CheckStatesEvent, want .
 
 func wireQuiet(t *testing.T, event apitest.CheckStatesEvent) bool {
 	t.Helper()
-	var stored map[string]any
-	if err := json.Unmarshal(event.Raw, &stored); err != nil {
+	stored, err := model.DecodeEventPayload(model.CheckStateChangedEventType, event.Raw)
+	if err != nil {
 		t.Fatalf("decode %s: %v", event.Raw, err)
 	}
 	return events.Quiet(model.Event{Type: model.CheckStateChangedEventType, Actor: event.Actor, Payload: stored})

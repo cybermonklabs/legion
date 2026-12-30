@@ -9,7 +9,6 @@ import (
 	apiMoveHttp "net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -86,9 +85,4 @@ var ServerReadGoingRequestForTest = func(apiMoveServer *server, arg0 context.Con
 var ServerReadGoingStreamAtForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string, arg2 int, arg3 *time.Time) ([]apiMoveCore.GoingEvent, apigoing.GoingRunState, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingStreamAt(arg0, arg1, arg2, arg3)
 }
-
-var ServerRecordGoingSourcesForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string, arg2 []going.Hit, arg3 map[string]going.Body, arg4 []string) error {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).RecordGoingSources(arg0, arg1, arg2, arg3, arg4)
-}
-
 var V2DecoderArmOfForTest = (*v2Decoder).armOf

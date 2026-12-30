@@ -1,7 +1,6 @@
 package documents
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -14,29 +13,25 @@ import (
 
 func (s *Server) DocumentSocketStillResolves(r *http.Request) error {
 	reader, decided := r.Context().Value(DocumentSocketReaderKey{}).(DocumentSocketReader)
-	if _, presented := ciphertoken.Presented(r); presented {
+	switch _, presented := ciphertoken.Presented(r); {
+	case presented:
 		if err := s.BrokerTokenCheck(r); err != nil {
 			return err
 		}
-		if !decided {
-			return errSocketNotAdmitted
-		}
-		return nil
-	} else if !core.PresentsAuthorization(r) {
+	case !core.PresentsAuthorization(r):
 		_, err := s.SignInLogin(r)
 		return err
-	} else {
-		check := r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, nil))
-		resolved, err := s.PageCallerOf(check)
+	default:
+		resolved, err := s.PageCallerOf(core.WithoutResolvedCaller(r))
 		if err != nil {
 			return err
 		}
-		if !decided {
-			return errSocketNotAdmitted
-		}
-		if admissionOf(resolved) != reader.admitted {
+		if decided && admissionOf(resolved) != reader.admitted {
 			return errSocketCredentialChanged
 		}
+	}
+	if !decided {
+		return errSocketNotAdmitted
 	}
 	return nil
 }

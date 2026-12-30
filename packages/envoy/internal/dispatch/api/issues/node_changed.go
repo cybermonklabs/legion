@@ -191,10 +191,8 @@ func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 		return nil, nil
 	}
 	cutNodeTexts(nodes)
-	event, err := s.AppendEvent(ctx, tx, model.Event{
-		IssueKey: &issue, Type: model.NodeChangedEventType, Actor: writer,
-		Payload: model.NodeChangedEventPayload{Nodes: nodes, ByPerson: graphstore.MaySettleConversationNode(writer)},
-	})
+	event, err := s.AppendEvent(ctx, tx, model.NodeChanged.New(model.Event{IssueKey: &issue}, writer,
+		model.NodeChangedEventPayload{Nodes: nodes, ByPerson: graphstore.MaySettleConversationNode(writer)}))
 	if err != nil {
 		return nil, fmt.Errorf("append the node.changed of %s: %w", issue, err)
 	}

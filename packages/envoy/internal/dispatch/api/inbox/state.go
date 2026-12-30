@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type userState map[string]core.UserIssueState
+type userState map[string]model.UserIssueState
 
 func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
@@ -38,7 +38,7 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 	state := userState{}
 	for rows.Next() {
 		var key string
-		var value core.UserIssueState
+		var value model.UserIssueState
 		var dismissed []byte
 		if err := rows.Scan(&key, &value.Pinned, &value.LastReadSeq, &dismissed, &value.Seq); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -66,9 +66,9 @@ type userIssueStateInput struct {
 }
 
 type userStateStaleError struct {
-	Code  string              `json:"code"`
-	Error string              `json:"error"`
-	State core.UserIssueState `json:"state"`
+	Code  string               `json:"code"`
+	Error string               `json:"error"`
+	State model.UserIssueState `json:"state"`
 }
 
 func (s *Server) putUserState(w http.ResponseWriter, r *http.Request) {
@@ -114,40 +114,40 @@ func lastReadSeqRefusal(seq *int) error {
 }
 
 type userStateStale struct {
-	state core.UserIssueState
+	state model.UserIssueState
 }
 
 func (stale *userStateStale) Error() string { return "user state was updated by another write" }
 
-func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (core.UserIssueState, error) {
+func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return core.UserIssueState{}, err
+		return model.UserIssueState{}, err
 	}
 	defer tx.Rollback(ctx)
 	value, event, err := s.writeUserIssueStateIn(ctx, tx, actor, key, input)
 	if err != nil {
-		return core.UserIssueState{}, err
+		return model.UserIssueState{}, err
 	}
 	if event, err = s.AppendEvent(ctx, tx, event); err != nil {
-		return core.UserIssueState{}, err
+		return model.UserIssueState{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return core.UserIssueState{}, err
+		return model.UserIssueState{}, err
 	}
 	s.Publish(ctx, event)
 	return value, nil
 }
 
-func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (core.UserIssueState, model.Event, error) {
+func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
 	var project string
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return core.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
+			return model.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
 		}
-		return core.UserIssueState{}, model.Event{}, err
+		return model.UserIssueState{}, model.Event{}, err
 	}
-	value := core.UserIssueState{Dismissed: []string{}}
+	value := model.UserIssueState{Dismissed: []string{}}
 	var encodedDismissed []byte
 	err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(project), `
 		select pinned, last_read_seq, dismissed, seq
@@ -156,14 +156,14 @@ func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
-		return core.UserIssueState{}, model.Event{}, err
+		return model.UserIssueState{}, model.Event{}, err
 	default:
 		if err := json.Unmarshal(encodedDismissed, &value.Dismissed); err != nil {
-			return core.UserIssueState{}, model.Event{}, err
+			return model.UserIssueState{}, model.Event{}, err
 		}
 	}
 	if input.Seq != nil && *input.Seq <= value.Seq {
-		return core.UserIssueState{}, model.Event{}, &userStateStale{state: value}
+		return model.UserIssueState{}, model.Event{}, &userStateStale{state: value}
 	}
 	previous := value
 	if input.Pinned != nil {
@@ -180,7 +180,7 @@ func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	}
 	encodedDismissed, err = core.EncodeJSON(value.Dismissed)
 	if err != nil {
-		return core.UserIssueState{}, model.Event{}, err
+		return model.UserIssueState{}, model.Event{}, err
 	}
 	changed := []string{}
 	if previous.Pinned != value.Pinned {
@@ -199,7 +199,7 @@ func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 			pinned = excluded.pinned, last_read_seq = excluded.last_read_seq,
 			dismissed = excluded.dismissed, seq = excluded.seq
 	`, actor.ID, key, value.Pinned, value.LastReadSeq, encodedDismissed, value.Seq); err != nil {
-		return core.UserIssueState{}, model.Event{}, err
+		return model.UserIssueState{}, model.Event{}, err
 	}
 	return value, model.UserStateUpdated.New(
 		model.Event{ProjectKey: &project}, actor, model.UserStateEventPayload{Login: actor.ID, State: &value, Changed: changed},

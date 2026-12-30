@@ -33,12 +33,12 @@ var goingToolRoutes = map[string][]goingToolRoute{
 	"dispatch_issue_update": {
 		{
 			Route: apiissues.RoutePostV1IssuesKeyStatusChange,
-			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionIncludeChildren, WhenValue: goingtools.GuardTrue,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionIncludeChildren, WhenValue: goingtools.GuardTrue{},
 			Relations: []string{"child_of"},
 		},
 		{
 			Route: apiissues.RoutePostV1IssuesKeyStatusChange,
-			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionUnlinkChildren, WhenValue: goingtools.GuardTrue,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionUnlinkChildren, WhenValue: goingtools.GuardTrue{},
 			Relations: []string{"child_of"},
 		},
 		{
@@ -51,7 +51,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 	"dispatch_claim": {
 		{
 			Route: apiissues.RouteDeleteV1IssuesKeyClaim,
-			Path:  map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: goingtools.GuardTrue,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: goingtools.GuardTrue{},
 		},
 		{
 			Route: apiissues.RoutePostV1IssuesKeyClaim,

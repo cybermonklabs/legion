@@ -152,11 +152,15 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	c.target, c.recorded, c.renewed = target, recorded, renewed
 
+	event, err := mentionFrameEvent(created, comment)
+	if err != nil {
+		return resolvedDelivery{}, nil, err
+	}
 	frame, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: mentionFrameEvent(created, comment),
+		Event: event,
 		Delivery: map[string]any{
 			"attempt":    renewed.attempt,
 			"mode":       target.Delivery,

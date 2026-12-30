@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -75,7 +76,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if changed {
-		event, err := s.Deps.Events.Append(ctx, tx, core.IssueOwner(issue).Event(report.TaskChangedEvent, writer.Actor, report.TaskChanged{Task: proof.Task}))
+		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event("", writer.Actor, nil), writer.Actor, report.TaskChanged{Task: proof.Task}))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

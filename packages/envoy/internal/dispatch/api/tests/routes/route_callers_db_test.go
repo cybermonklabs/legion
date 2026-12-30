@@ -5,6 +5,7 @@ package routes_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -36,6 +38,37 @@ const (
 	passRuleTable = "pass (d): each route's rule admits and refuses each caller as callerRuleTable states"
 	passNamed     = "pass (e): each answer, a refusal by the router included, names the caller its request resolved"
 )
+
+const passObserved = "pass (e): a request that resolves a credential or runs an access gate is observed once, under the credential it presents, and no other is observed"
+
+func init() {
+	callerRuleChecks.observed = callerObserved
+	callerRuleChecks.passes = append(callerRuleChecks.passes, passObserved)
+}
+
+func callerObserved(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, send func() callerReply) callerReply {
+	t.Helper()
+	before := testserver.AuthCounts(t, w.registry)
+	reply := send()
+	want := w.observedAs(mount, kind)
+	if moved := testserver.AuthMoved(before, testserver.AuthCounts(t, w.registry)); !maps.Equal(moved, want) {
+		run.Fail(passObserved, "%s sent as %s was observed %v, want %v", mount.Name(), kind.id, moved, want)
+	} else {
+		run.Count(passObserved, fmt.Sprintf("observed %v", want))
+	}
+	return reply
+}
+
+func (w *callerWorld) observedAs(mount callerMount, kind capturedCaller) map[core.AuthCredentialForTest]int64 {
+	credential := kind.credential
+	if !mount.socket && mount.route.Caller.Kind == core.CallerNoneForTest && !slices.Contains([]core.AuthCredentialForTest{core.AuthPersonalTokenForTest, core.AuthBrokerTokenForTest, core.AuthServiceTokenForTest}, credential) {
+		return map[core.AuthCredentialForTest]int64{}
+	}
+	if _, behindProxy := w.deps.Identity.(identity.IAPIdentity); credential == core.AuthIAPForTest && !behindProxy {
+		credential = core.AuthNoneForTest
+	}
+	return map[core.AuthCredentialForTest]int64{credential: 1}
+}
 
 func (mount callerMount) CodeName(code apicode.Code) string {
 	name, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(mount.route), code)

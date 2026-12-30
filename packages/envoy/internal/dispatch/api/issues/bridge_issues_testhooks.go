@@ -43,6 +43,8 @@ var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 
 var IssueChildrenStatementForTest = issueChildrenStatement
 
+type IssueCollaboratorsForTest = issueCollaborators
+
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 
 const IssueFactAdvanceForTest = issueFactAdvance
@@ -306,8 +308,6 @@ func StatusChangeRunMovedForTest(v *StatusChangeRun) []core.StatusChangeMove { r
 var StatusChangeRunNamedCommentForTest = (*StatusChangeRun).NamedComment
 
 func StatusChangeRunResumedForTest(v *StatusChangeRun) *core.StatusChangeRecovery { return v.Resumed }
-
-const TestEventArtifactRemovedForTest = testEventArtifactRemoved
 
 var TreeCursorEncodeForTest = TreeCursor.Encode
 

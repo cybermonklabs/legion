@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -132,8 +133,8 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 		annotation.Actor, annotation.LegacyBranchesAttested).Scan(&annotation.CreatedAt); err != nil {
 		return displaymodel.CheckResultSupersession{}, fmt.Errorf("record a check result supersession: %w", err)
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(current.CheckIssueKey).Event("result.superseded", annotation.Actor, map[string]string{
-		"result_id": current.ID, "supersedes": annotation.Supersedes, "check_block_id": current.CheckBlockID, "commit_sha": current.CommitSHA,
+	event, err := s.AppendEvent(ctx, tx, model.ResultSuperseded.New(core.IssueOwner(current.CheckIssueKey).Event("", annotation.Actor, nil), annotation.Actor, model.CheckResultSupersededEventPayload{
+		ResultID: current.ID, Supersedes: annotation.Supersedes, CheckBlockID: current.CheckBlockID, CommitSHA: current.CommitSHA,
 	}))
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err

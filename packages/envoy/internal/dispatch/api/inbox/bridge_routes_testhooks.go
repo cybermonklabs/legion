@@ -10,3 +10,5 @@ type InboxScopeFiltersForTest = inboxScopeFilters
 type MarkStaleV2ForTest = markStaleV2
 
 var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
+
+type UserStateForTest = userState

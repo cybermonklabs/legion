@@ -91,8 +91,8 @@ func miscTourSteps() []TourStep {
 				answer.Session = "ses-unsub-tour-" + uuid.NewString()[:8]
 				tour.BrokerSays(token, answer)
 				user := model.Actor{Kind: "user", ID: "alice"}
-				SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
-					"session_id": answer.Session, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
+				SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+					SessionID: answer.Session, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
 				}, time.Time{})
 				return TourRequest{
 					Path: map[string]string{"session_id": answer.Session},
@@ -111,8 +111,8 @@ func miscTourSteps() []TourStep {
 				answer.Session = "ses-unsub-report-" + uuid.NewString()[:8]
 				tour.BrokerSays(token, answer)
 				user := model.Actor{Kind: "user", ID: "alice"}
-				req := SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
-					"session_id": answer.Session, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
+				req := SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+					SessionID: answer.Session, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
 				}, time.Time{})
 				return TourRequest{
 					Path: map[string]string{"session_id": answer.Session, "event_id": events.EnvelopeEventID(req.ID)},

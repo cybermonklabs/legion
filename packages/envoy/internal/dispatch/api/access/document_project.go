@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -21,6 +22,7 @@ func (s *Server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 	if len(documents) == 0 {
 		return nil, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.Deps.Store.Pool.Query(ctx, documentProjectsByID, documents)
 	if err != nil {

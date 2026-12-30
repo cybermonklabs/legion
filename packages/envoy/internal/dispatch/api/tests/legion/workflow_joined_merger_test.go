@@ -1156,9 +1156,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				if err != nil || recordedHead.RepositoryID != repositoryID || recordedHead.PullRequestID != pullID {
 					t.Fatalf("protected finalization lost the original pull identity %d/%d: head=%+v err=%v", repositoryID, pullID, recordedHead, err)
 				}
-				var final delivery.PullRequestFinalizedEventPayload
+				var final model.PullRequestFinalizedEventPayload
 				var finalizedAt, storedMergeAt time.Time
-				wantFinal := delivery.PullRequestFinalizedEventPayload{
+				wantFinal := model.PullRequestFinalizedEventPayload{
 					Repository: repo, Number: joinPull, Head: joinHead, Merge: merge, State: "merged", Base: "main", Protected: true,
 				}
 				if err := pool.QueryRow(ctx, `

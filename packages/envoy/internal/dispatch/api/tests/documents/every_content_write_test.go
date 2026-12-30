@@ -212,7 +212,7 @@ func (f *contentWriteFixture) Send(route contentWriteRoute, caller staleContentC
 	return response
 }
 
-func (f *contentWriteFixture) text(document string) string {
+func (f *contentWriteFixture) Text(document string) string {
 	f.t.Helper()
 	if err := f.deps.Docs.Evict(context.Background(), document); err != nil {
 		f.t.Fatalf("evict %s's room: %v", document, err)
@@ -237,7 +237,7 @@ func (f *contentWriteFixture) requireStored(what string, route contentWriteRoute
 	if after := apitest.ReadPageWriteState(f.t, f.database, route.document); after == before {
 		f.t.Fatalf("%s: %s left the document's history at %+v, want the write stored", what, route.name, after)
 	}
-	if text := f.text(route.document); !strings.Contains(text, words) {
+	if text := f.Text(route.document); !strings.Contains(text, words) {
 		f.t.Fatalf("%s: after %s the document reads %q, want %q in it", what, route.name, text, words)
 	}
 }
@@ -248,7 +248,7 @@ func (f *contentWriteFixture) requireRefused(what string, route contentWriteRout
 		f.t.Fatalf("%s: %s from %s answered %d and left the document's history at %+v, want %+v as it stood: nothing of the write is in doc_updates",
 			what, route.name, caller.name, response.Code, after, before)
 	}
-	if text := f.text(route.document); strings.Contains(text, words) {
+	if text := f.Text(route.document); strings.Contains(text, words) {
 		f.t.Fatalf("%s: a room loaded from Postgres after %s from %s reads %q, holding the write", what, route.name, caller.name, text)
 	}
 	if version := f.newestVersion(route.document); strings.Contains(version, words) {
@@ -379,7 +379,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 		if after := apitest.ReadPageWriteState(t, f.database, f.spec); after == before {
 			t.Fatalf("the accept from %s left the spec's history at %+v, want it stored", caller.name, after)
 		}
-		if text := f.text(f.spec); !strings.Contains(text, clauses[index]+" accepted") {
+		if text := f.Text(f.spec); !strings.Contains(text, clauses[index]+" accepted") {
 			t.Fatalf("after the accept from %s the spec reads %q, want the accepted text", caller.name, text)
 		}
 	}
@@ -426,7 +426,7 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 				t.Fatalf("%s from %s answered %d and left the document's history at %+v, want %+v as it stood: nothing of the write is in doc_updates",
 					route.name, caller.name, response.Code, after, before)
 			}
-			if text := f.text(route.document); strings.Contains(text, words) {
+			if text := f.Text(route.document); strings.Contains(text, words) {
 				t.Fatalf("a room loaded from Postgres after %s from %s reads %q, holding the write", route.name, caller.name, text)
 			}
 			if version := f.newestVersion(route.document); strings.Contains(version, words) {

@@ -254,10 +254,8 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: model.Event{
-			Type: "message.created", Actor: ReviewerActor,
-			Payload: MessageReplyThread{}.Payload(message, model.ReferenceChanges{}),
-		},
+		Event: MessageEvent(message, model.MessageCreated, ReviewerActor,
+			MessageReplyThread{}.Payload(message, model.ReferenceChanges{})),
 		Delivery: map[string]any{"attempt": 1, "mode": frame.mode},
 	})
 	if err != nil {

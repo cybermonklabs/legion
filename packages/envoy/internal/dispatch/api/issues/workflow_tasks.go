@@ -777,8 +777,8 @@ func (s *Server) historicalTaskReport(write *runReportWrite, launch workflowstor
 			return report.Receipt{}, err
 		}
 	}
-	event, err := s.AppendEvent(ctx, write.tx, core.IssueOwner(write.Issue).Event(
-		report.TaskChangedEvent, author, report.TaskChanged{Task: task.attempt.Task}))
+	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
+		core.IssueOwner(write.Issue).Event("", author, nil), author, report.TaskChanged{Task: task.attempt.Task}))
 	if err != nil {
 		return report.Receipt{}, err
 	}

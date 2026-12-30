@@ -320,7 +320,7 @@ func (s *Server) WriteBroadcast(
 		var event model.Event
 		var attempt model.MessageDelivery
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			if err := s.Deps.Events.QueueAppend(b, core.MessageEvent(message, "message.created", actor, payload), func(written model.Event) {
+			if err := s.Deps.Events.QueueAppend(b, core.MessageEvent(message, model.MessageCreated, actor, payload), func(written model.Event) {
 				event = written
 			}); err != nil {
 				return err

@@ -661,13 +661,6 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	event := func(where owner, kind, actor string, payload any, at time.Time) error {
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		return w.writeEvent(ctx, where, kind, actor, string(encoded), at)
-	}
 	for _, issue := range w.seed.Issues {
 		where := owner{issue: &issue.Key}
 		status := issue.Status
@@ -680,7 +673,7 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 			i.Claim, i.UpdatedAt = nil, i.CreatedAt
 		})
 		if err == nil {
-			err = event(where, "issue.created", creator, created, issue.CreatedAt)
+			err = writeDeclaredEvent(ctx, w, where, model.IssueCreated, creator, created, issue.CreatedAt)
 		}
 		if err != nil {
 			return fmt.Errorf("the create event of issue %s: %w", issue.Key, err)
@@ -699,7 +692,7 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 				i.UpdatedAt = claim.At
 			})
 			if err == nil {
-				err = event(where, "issue.claimed", holder, claimed, claim.At)
+				err = writeDeclaredEvent(ctx, w, where, model.IssueClaimed, holder, claimed, claim.At)
 			}
 			if err != nil {
 				return fmt.Errorf("the claim event of issue %s: %w", issue.Key, err)
@@ -713,7 +706,7 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 			}
 			closed, err := issues.SeedIssueUpdatedPayload(ctx, w.tx, issue.Key, open, func(i *model.Issue) { i.UpdatedAt = closedAt })
 			if err == nil {
-				err = event(where, "issue.closed", closer, closed, closedAt)
+				err = writeDeclaredEvent(ctx, w, where, model.IssueClosed, closer, closed, closedAt)
 			}
 			if err != nil {
 				return fmt.Errorf("the close event of issue %s: %w", issue.Key, err)
@@ -728,13 +721,23 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 		}
 		created, err := apiMoveDocuments.SeedArtifactCreatedPayload(ctx, w.tx, id, model.ReferenceChanges{})
 		if err == nil {
-			err = event(where, "artifact.created", creator, created, artifact.CreatedAt)
+			err = writeDeclaredEvent(ctx, w, where, model.ArtifactCreated, creator, created, artifact.CreatedAt)
 		}
 		if err != nil {
 			return fmt.Errorf("the create event of %s/%s: %w", artifact.Owner, artifact.Slug, err)
 		}
 	}
 	return nil
+}
+
+func writeDeclaredEvent[T any](
+	ctx context.Context, w *seedWriter, where owner, kind model.EventPayload[T], actor string, payload T, at time.Time,
+) error {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return w.writeEvent(ctx, where, kind.Type(), actor, string(encoded), at)
 }
 
 func (w *seedWriter) orderEvents(ctx context.Context) error {

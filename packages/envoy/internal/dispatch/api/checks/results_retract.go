@@ -103,8 +103,8 @@ func (s *Server) retractCheckResultAs(
 		return model.CheckResultRetraction{}, true
 	}
 
-	event, err := s.AppendEvent(r.Context(), tx, core.IssueOwner(result.CheckIssueKey).Event(
-		"result.retracted", actor, model.CheckResultRetractedEventPayload{
+	event, err := s.AppendEvent(r.Context(), tx, model.ResultRetracted.New(
+		core.IssueOwner(result.CheckIssueKey).Event("", actor, nil), actor, model.CheckResultRetractedEventPayload{
 			ResultID: resultID, Issue: result.IssueKey, CheckIssue: result.CheckIssueKey,
 			CheckBlockID: result.CheckBlockID, CommitSHA: result.CommitSHA, Reason: reason,
 		}))

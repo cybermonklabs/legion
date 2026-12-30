@@ -73,7 +73,11 @@ func (s *Server) DeleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionBound := !human && core.CredentialProvesSession(caller)
-	legacyBody := legacyDaemonDeleteBody(r, caller, human)
+	legacyBody, err := legacyDaemonDeleteBody(r, caller, human)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var input core.ActorInput
 	if !human && !sessionBound && !s.DecodeOptionalJSON(w, r, &input) {
 		return
@@ -105,30 +109,29 @@ func (s *Server) DeleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func legacyDaemonDeleteBody(r *http.Request, caller model.Actor, human bool) bool {
+func legacyDaemonDeleteBody(r *http.Request, caller model.Actor, human bool) (bool, error) {
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
-		return false
+		return false, nil
 	}
+	if human && r.ContentLength > 0 {
+		return true, nil
+	}
+	if !human && !core.CredentialProvesSession(caller) {
+		return false, nil
+	}
+	reads := core.MaxJSONRequestBytes + 1
 	if human {
-		if r.ContentLength > 0 {
-			return true
-		}
-		var first [1]byte
-		n, err := io.ReadFull(r.Body, first[:])
-		return n > 0 || (err != nil && !errors.Is(err, io.EOF))
+		reads = 1
 	}
-	if !core.CredentialProvesSession(caller) {
-		return false
+	body, err := io.ReadAll(io.LimitReader(r.Body, reads))
+	if err != nil {
+		return false, core.Errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, core.MaxJSONRequestBytes+1))
-	if err != nil || len(body) > int(core.MaxJSONRequestBytes) {
-		return true
-	}
-	if len(body) == 0 {
-		return false
+	if human || len(body) == 0 || len(body) > int(core.MaxJSONRequestBytes) {
+		return len(body) > 0, nil
 	}
 	var supplied core.ActorInput
-	return json.Unmarshal(body, &supplied) != nil || supplied.Actor == nil || !supplied.Actor.SameAs(caller)
+	return json.Unmarshal(body, &supplied) != nil || supplied.Actor == nil || !supplied.Actor.SameAs(caller), nil
 }
 
 func (s *Server) legionProject(w http.ResponseWriter, r *http.Request) (string, bool) {

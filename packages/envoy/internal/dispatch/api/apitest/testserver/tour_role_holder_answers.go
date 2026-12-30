@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func SameRoleHolderSetAnswer(left, right core.IssueRoleHolderSetForTest) bool {
@@ -16,7 +17,7 @@ func SameRoleHolderSetAnswer(left, right core.IssueRoleHolderSetForTest) bool {
 }
 
 func SameRoleHolderAnswer(left, right issues.IssueRoleHoldersForTest) bool {
-	return left.Issue == right.Issue && slices.EqualFunc(left.Holders, right.Holders, func(a, b issues.IssueRoleHolderRecordForTest) bool {
+	return left.Issue == right.Issue && slices.EqualFunc(left.Holders, right.Holders, func(a, b model.IssueRoleHolderRecord) bool {
 		return a.Role == b.Role && a.Session == b.Session && a.RecordedAt.Equal(b.RecordedAt)
 	})
 }

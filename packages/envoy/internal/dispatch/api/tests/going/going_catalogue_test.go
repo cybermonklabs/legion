@@ -95,8 +95,8 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 	}
 	for _, action := range catalogue.Actions() {
 		t.Run(action.Action, func(t *testing.T) {
-			var example map[string]any
-			if err := json.Unmarshal(action.Example, &example); err != nil {
+			example, err := goingtools.DecodeArguments(action.Example)
+			if err != nil {
 				t.Fatalf("decode the example call: %v", err)
 			}
 			if refusal := core.CheckGoingArgumentsForTest(action.Request, example); refusal != "" {
@@ -128,7 +128,7 @@ func goingCatalogueAt(t *testing.T, version core.ApiVersionForTest) core.GoingCa
 
 func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 	t.Parallel()
-	catalogue := goingCatalogueAt(t, core.ApiV1ForTest)
+	catalogue := goingCatalogueAt(t, core.ApiV2ForTest)
 	const ask, comment, session = "01234567-0000-4000-8000-000000000001", "01234567-0000-4000-8000-000000000002", "sess-7"
 	for _, call := range []struct {
 		name, action string
@@ -137,25 +137,22 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 		body         map[string]any
 	}{
 		{"an issue create", "dispatch_issue", map[string]any{"project": "INFRA", "title": "A new issue"},
-			http.MethodPost, "/api/v1/issues", map[string]any{"project": "INFRA", "title": "A new issue"}},
-		{"a claim", "dispatch_claim", map[string]any{"issue": "INFRA-1042"}, http.MethodPost, "/api/v1/issues/INFRA-1042/claim", map[string]any{}},
-		{"a release", "dispatch_claim", map[string]any{"issue": "INFRA-1042", "release": true}, http.MethodDelete, "/api/v1/issues/INFRA-1042/claim", nil},
+			http.MethodPost, "/api/v2/issues", map[string]any{"project": "INFRA", "title": "A new issue"}},
+		{"a claim", "dispatch_claim", map[string]any{"issue": "INFRA-1042"}, http.MethodPut, "/api/v2/issues/INFRA-1042/claim", map[string]any{}},
+		{"a release", "dispatch_claim", map[string]any{"issue": "INFRA-1042", "release": true},
+			http.MethodDelete, "/api/v2/issues/INFRA-1042/claim", map[string]any{}},
 		{"a status change with include_children", "dispatch_issue_update",
 			map[string]any{"issue": "INFRA-1042", "status": "in_progress", core.OptionIncludeChildrenForTest: true},
-			http.MethodPost, "/api/v1/issues/INFRA-1042/status-change", nil},
+			http.MethodPatch, "/api/v2/issues/INFRA-1042", map[string]any{"status": "in_progress", core.OptionIncludeChildrenForTest: true}},
 		{"a status change with unlink_children", "dispatch_issue_update",
 			map[string]any{"issue": "INFRA-1042", "status": "in_progress", core.OptionUnlinkChildrenForTest: true},
-			http.MethodPost, "/api/v1/issues/INFRA-1042/status-change", nil},
+			http.MethodPatch, "/api/v2/issues/INFRA-1042", map[string]any{"status": "in_progress", core.OptionUnlinkChildrenForTest: true}},
 		{"a status change with no option", "dispatch_issue_update", map[string]any{"issue": "INFRA-1042", "status": "in_progress"},
-			http.MethodPatch, "/api/v1/issues/INFRA-1042", map[string]any{"status": "in_progress"}},
+			http.MethodPatch, "/api/v2/issues/INFRA-1042", map[string]any{"status": "in_progress"}},
 		{"a board move", "dispatch_issue_update", map[string]any{"issue": "INFRA-1042", "before": "INFRA-7", "after": "INFRA-3"},
-			http.MethodPatch, "/api/v1/issues/INFRA-1042", map[string]any{"rank": map[string]any{"before": "INFRA-7", "after": "INFRA-3"}}},
-		{"a follow of an ask", "dispatch_follow", map[string]any{"ask": ask}, http.MethodPut, "/api/v1/asks/" + ask + "/followers/" + session, map[string]any{}},
-		{"an unfollow of an ask", "dispatch_unfollow", map[string]any{"ask": ask}, http.MethodDelete, "/api/v1/asks/" + ask + "/followers/" + session, map[string]any{}},
-		{"a follow of a comment", "dispatch_follow", map[string]any{"comment": comment},
-			http.MethodPut, "/api/v1/comments/" + comment + "/followers/" + session, map[string]any{}},
-		{"an unfollow of a comment", "dispatch_unfollow", map[string]any{"comment": comment},
-			http.MethodDelete, "/api/v1/comments/" + comment + "/followers/" + session, map[string]any{}},
+			http.MethodPatch, "/api/v2/issues/INFRA-1042", map[string]any{"rank": map[string]any{"before": "INFRA-7", "after": "INFRA-3"}}},
+		{"a follow of an ask", "dispatch_follow", map[string]any{"ask": ask}, http.MethodPut, "/api/v2/asks/" + ask + "/followers/" + session, map[string]any{}},
+		{"an unfollow of an ask", "dispatch_unfollow", map[string]any{"ask": ask}, http.MethodDelete, "/api/v2/asks/" + ask + "/followers/" + session, map[string]any{}},
 	} {
 		t.Run(call.name, func(t *testing.T) {
 			sent, err := testserver.GoingCallOf(catalogue, call.action, call.arguments, session)
@@ -165,7 +162,7 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 			if sent.Route.Method != call.method || sent.Path != call.path {
 				t.Fatalf("the call is %s %s, want %s %s", sent.Route.Method, sent.Path, call.method, call.path)
 			}
-			if call.body != nil && !reflect.DeepEqual(sent.Body, call.body) {
+			if !reflect.DeepEqual(sent.Body, call.body) {
 				t.Fatalf("the call sends %v, want %v", sent.Body, call.body)
 			}
 		})
@@ -177,6 +174,10 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 		reason       string
 	}{
 		{"a follow by no session", "dispatch_follow", map[string]any{"ask": ask}, "", "the calling session"},
+		{"a follow of a comment", "dispatch_follow", map[string]any{"comment": comment}, session,
+			"PUT /api/v2/asks/{id}/followers/{session_id} needs ask, the calling session"},
+		{"an unfollow of a comment", "dispatch_unfollow", map[string]any{"comment": comment}, session,
+			"DELETE /api/v2/asks/{id}/followers/{session_id} needs ask, the calling session"},
 		{"a follow of an ask and a comment", "dispatch_follow", map[string]any{"ask": ask, "comment": comment}, session, "exactly one of ask and comment"},
 		{"a follow of neither", "dispatch_follow", map[string]any{}, session, "exactly one of ask and comment"},
 		{"an unfollow of an ask and a comment", "dispatch_unfollow", map[string]any{"ask": ask, "comment": comment}, session, "exactly one of ask and comment"},
@@ -189,12 +190,11 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 			}
 		})
 	}
-	v2 := goingCatalogueAt(t, core.ApiV2ForTest)
 	for action, wanted := range map[string]string{
 		"dispatch_claim":       "DELETE /api/v2/issues/{key}/claim needs issue with release true",
 		"dispatch_resolve_ask": "PUT /api/v2/asks/{id}/state needs ask with kind resolved; PUT /api/v2/asks/{id}/state needs ask with kind retracted",
 	} {
-		entry, _ := v2.Lookup(action)
+		entry, _ := catalogue.Lookup(action)
 		if reason := core.GoingNoRouteReason(entry); !strings.Contains(reason, wanted) {
 			t.Errorf("the reason of %s is %q, want it to name the value that picks each row, %q", action, reason, wanted)
 		}
@@ -211,10 +211,10 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	if !held {
 		t.Fatal("the catalogue holds no dispatch_result")
 	}
-	if route, _, chosen := core.ChooseGoingRouteForTest(entry, map[string]any{
+	if route, _, chosen := core.ChooseGoingRouteForTest(entry, apitest.GoingArguments(t, map[string]any{
 		"project": "ACME", "check": "p-1", "verdict": "pass",
 		"commit": "1111111111111111111111111111111111111111",
-	}, ""); chosen {
+	}), ""); chosen {
 		t.Fatalf("the project form takes %s %s, want no row", route.Method, route.Pattern)
 	}
 	reason := core.GoingNoRouteReason(entry)
@@ -276,7 +276,7 @@ func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
 	}
 }
 
-func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
+func TestAGoingCallSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	t.Parallel()
 	catalogue := goingCatalogueAt(t, core.ApiV1ForTest)
 	edit := func(precondition map[string]any, count any) map[string]any {
@@ -294,7 +294,7 @@ func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a call naming the count in the body: %v", err)
 	}
-	if count := sent.Body["delete_count"]; count != 2 {
+	if count := sent.Body["delete_count"]; count != float64(2) {
 		t.Errorf("the write's delete_count is %v, want 2", count)
 	}
 	for _, args := range []map[string]any{
@@ -386,8 +386,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 		resolve := actions["dispatch_resolve_ask"].Routes
 		if len(resolve) != 2 || resolve[0].Method != http.MethodPut || resolve[0].Pattern != "/api/v2/asks/{id}/state" ||
 			resolve[1].Method != http.MethodPut || resolve[1].Pattern != "/api/v2/asks/{id}/state" ||
-			!reflect.DeepEqual(resolve[0].Body, map[string]any{"state": "resolved"}) ||
-			!reflect.DeepEqual(resolve[1].Body, map[string]any{"state": "retracted"}) {
+			!reflect.DeepEqual(resolve[0].Body, map[string]json.RawMessage{"state": json.RawMessage(`"resolved"`)}) ||
+			!reflect.DeepEqual(resolve[1].Body, map[string]json.RawMessage{"state": json.RawMessage(`"retracted"`)}) {
 			t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
 		}
 	})

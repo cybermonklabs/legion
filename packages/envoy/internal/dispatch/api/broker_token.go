@@ -36,3 +36,21 @@ func (s *server) trackBrokerSocketKept(handler http.HandlerFunc) http.HandlerFun
 		handler(w, r)
 	}
 }
+
+func (s *server) callerResolvesAgain(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return s.CallerStillResolves(r)
+	}
+	defer core.AuthTimeOf(r.Context()).Span()()
+	caller, _, err := s.Deps.BrokerTokens.LiveKeptUntil(r.Context(), r)
+	if err != nil {
+		return s.VerifyRefusal(r.Context(), err)
+	}
+	if err := core.CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, caller); err != nil {
+		return err
+	}
+	if _, _, err := s.Deps.BrokerTokens.LiveKeptUntil(r.Context(), r); err != nil {
+		return s.VerifyRefusal(r.Context(), err)
+	}
+	return nil
+}

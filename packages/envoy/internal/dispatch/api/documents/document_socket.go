@@ -27,12 +27,7 @@ type DocumentSocketReader struct {
 	caller     docs.SocketCaller
 	credential socketProjectCredential
 	admitted   admittedCredential
-	HandOff    *RoomHandOff `json:"-" dispatch:"private"`
-}
-
-type RoomHandOff struct {
-	Done chan struct{} `json:"-" dispatch:"private"`
-	At   time.Time     `json:"-" dispatch:"private"`
+	HandOff    chan time.Time `json:"-" dispatch:"private"`
 }
 
 func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
@@ -42,11 +37,11 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 	}
 	credential := socketProjectCredential(argument)
 	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canWriteRoom), DocumentSocketReaderKey{}, DocumentSocketReader{
-		Actor: actor, caller: caller, credential: credential, admitted: admissionOf(core.PageCaller{Caller: actor}), HandOff: &RoomHandOff{Done: make(chan struct{})},
+		Actor: actor, caller: caller, credential: credential, admitted: admissionOf(core.PageCaller{Caller: actor}), HandOff: make(chan time.Time, 1),
 	}), nil
 }
 
-func RoomReadsFrom(r *http.Request) *RoomHandOff {
+func RoomReadsFrom(r *http.Request) <-chan time.Time {
 	if reader, decided := r.Context().Value(DocumentSocketReaderKey{}).(DocumentSocketReader); decided {
 		return reader.HandOff
 	}
@@ -103,13 +98,6 @@ func (s *Server) DocumentSocketStillReadsRoom(r *http.Request) error {
 		return core.Errorf(apicode.ArtifactNotFound, "the admitted credential no longer reads the project of document %s", room)
 	}
 	return nil
-}
-
-func ObserveUpgradeAuth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		core.AuthTimeOf(r.Context()).Observe()
-		next(w, r.WithContext(context.WithValue(r.Context(), core.AuthTimeKey{}, (*core.AuthTime)(nil))))
-	}
 }
 
 func NameDocumentSocketProcess(process string, next http.HandlerFunc) http.HandlerFunc {

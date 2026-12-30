@@ -106,7 +106,9 @@ func (s *Server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	stop := core.AuthTimeOf(ctx).Span()
 	generation, found, err := peoplestore.NewPgSessionStore(pool).CurrentSessionGeneration(ctx, actor.ID)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

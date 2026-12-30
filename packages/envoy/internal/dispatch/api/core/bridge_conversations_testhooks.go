@@ -235,8 +235,6 @@ type SubscriberForTest = Subscriber
 
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
 
-type SubscriptionRemovedPayloadForTest = SubscriptionRemovedPayload
-
 type SystemFrameFieldsForTest struct {
 	ID, Body, Writer, Key, Mode string
 }

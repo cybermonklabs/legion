@@ -122,8 +122,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := (&platform.Server{Server: s.Server}).RetiredBuild(r.Context(), build)
-	if ended := SocketCheckEndOf(r); ended != nil {
-		s.WriteAuthenticationError(w, r, SocketCheckRefusal(ended))
+	if s.RefusedBySocketCheck(w, r) {
 		return
 	}
 	if err != nil {

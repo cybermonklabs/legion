@@ -27,11 +27,12 @@ func (s *Server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	r = core.ObserveAndClearAuthTime(r)
 	options := draftstream.Options{Poll: draftstream.Poll, Bound: s.DefineBound(), Clock: s.Clock()}
 	statement := `
 		select draft, ` + core.PendingDefinition + `, (` + core.PendingDefinition + ` and ` + core.StoppedRun("d", options.Bound) + `)
 		from definitions d where id = $1 and person = $2 and ` + core.DefinitionVisible("d", "$3")
-	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
+	draftstream.Serve(w, r, options, s.WhileCallerStands(r, func(ctx context.Context) (json.RawMessage, bool, error) {
 		var draft json.RawMessage
 		var pending, stopped bool
 		viewer, err := s.ViewerOf(ctx, caller)
@@ -47,5 +48,5 @@ func (s *Server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 			return nil, false, s.ResumeDefinition(ctx, id, person.ID)
 		}
 		return draft, false, nil
-	})
+	}))
 }

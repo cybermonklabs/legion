@@ -65,6 +65,7 @@ func (s *Server) CheckDefinitionAccess(ctx context.Context, id, person string, c
 	if err != nil {
 		return err
 	}
+	defer AuthTimeOf(ctx).Span()()
 	var visible bool
 	if err := s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 `+visibleDefinitionByID+`)`,
 		id, person, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
