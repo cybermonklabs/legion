@@ -95,7 +95,7 @@ func copyEmptyOf(table string) []string {
 }
 
 // copyKeyTriggers holds for a trigger t that only fills columns of copyEmptyColumns.
-const copyKeyTriggers = `(t.tgname like 'zz\_row\_security\_%' or t.tgname = 'session_titles_writer_source')`
+const copyKeyTriggers = `(t.tgname like 'zz\_row\_security\_%')`
 
 // copyKeyTriggersSQL lists the key triggers. One that runs before the write fills columns of its own table.
 const copyKeyTriggersSQL = `select c.relname::text as table_name, t.tgname::text as name, t.tgenabled::text as enabled, t.tgtype & 2 <> 0 as fills
