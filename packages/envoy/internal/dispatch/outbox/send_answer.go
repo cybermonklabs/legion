@@ -53,6 +53,7 @@ const (
 	sendRefused
 	// sendEnded: the role service gave the copy up, and would give its stand-in up too.
 	sendEnded
+	sendPastLimit
 	sendReleased
 	sendFailed
 )
@@ -68,6 +69,8 @@ func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...
 		return sendVerdict{outcome: sendReached}
 	case errors.Is(err, bus.ErrWindowDeadline), lostToContextEnd(ctx, err):
 		return sendVerdict{outcome: sendReleased}
+	case errors.Is(err, errPastRoleLimit):
+		return sendVerdict{outcome: sendPastLimit}
 	case errors.Is(err, errKeepHeldBack):
 		return sendVerdict{outcome: sendReleased, delay: retry.BaseDelay}
 	case errors.Is(err, errNoRunningController):
