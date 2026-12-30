@@ -209,6 +209,14 @@ export interface AgentStreamMessage {
   readonly model?: string;
   readonly images?: readonly AgentStreamImage[];
   readonly imagesOmitted?: number;
+  readonly eventKind?: AgentStreamEventKind;
+}
+
+export const AGENT_STREAM_EVENT_KINDS = ["notice", "compaction"] as const;
+export type AgentStreamEventKind = (typeof AGENT_STREAM_EVENT_KINDS)[number];
+
+export function readAgentStreamEventKind(value: unknown): AgentStreamEventKind | undefined {
+  return AGENT_STREAM_EVENT_KINDS.find((kind) => kind === value);
 }
 
 export interface AgentStreamImage {

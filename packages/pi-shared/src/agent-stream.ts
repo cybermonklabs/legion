@@ -37,7 +37,11 @@ import {
   type TranscriptSources,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
-import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
+import {
+  type AgentStreamBackgroundJob,
+  type AgentStreamEventKind,
+  readAgentStreamEventKind,
+} from "@legion/contracts/agent-stream";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
@@ -104,6 +108,7 @@ export interface AgentStreamEvent {
   readonly origin: string;
   readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
   readonly content?: unknown;
+  readonly eventKind?: AgentStreamEventKind;
 }
 
 export interface AgentStreamPosition {
@@ -132,6 +137,7 @@ interface HostMessage {
   readonly id?: unknown;
   readonly origin?: unknown;
   readonly readBackgroundJobs?: AgentStreamEvent["readBackgroundJobs"];
+  readonly eventKind?: unknown;
   readonly delivered?: unknown;
 }
 
@@ -396,6 +402,7 @@ function detachedEvent(host: HostMessage): HostMessage {
     timestamp: host.timestamp,
     readBackgroundJobs: host.readBackgroundJobs,
     content: kept,
+    ...(host.eventKind !== undefined && { eventKind: host.eventKind }),
   };
   describeImages(detachedHost, content);
   return detachedHost;
@@ -729,6 +736,8 @@ function frameFor(
   if (message.role === "custom" || message.role === "event" || delivered !== undefined) {
     if (entry.key.length > AGENT_STREAM_LIMITS.historyBytes) return undefined;
     const parts: EventTextPart[] = [];
+    const eventKind =
+      message.role === "event" ? readAgentStreamEventKind(message.host.eventKind) : undefined;
     const frame = {
       kind: "message",
       message: {
@@ -741,6 +750,7 @@ function frameFor(
         parts,
         role: "user",
         ...(delivered === undefined ? {} : { sender: delivered.message.sender }),
+        ...(eventKind === undefined ? {} : { eventKind }),
         streaming: false,
       },
       seq: entry.seq,
