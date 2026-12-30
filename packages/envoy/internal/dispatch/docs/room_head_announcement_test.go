@@ -190,10 +190,6 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement")
 }
 
-// One transaction a caller joined can append to several documents - an accept writes a document
-// and the issue's own - and owes each of them one room state row write and one announcement at
-// its commit, whatever it appended: the row holds the last version it appended to that document,
-// at the generation the row held, since an append replaces no history (Ledger.announceAppends).
 func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
 	t.Parallel()
 	service, firstID := newTestService(t)
@@ -255,7 +251,7 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, report.Head, 1, "", "the rebuild")
+	requireAnnouncement(t, heard, artifactID, report.Head, 1, service.ProcessID(), "the rebuild")
 }
 
 func paragraphUpdate() []byte {

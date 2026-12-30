@@ -3,7 +3,7 @@ import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
 import { issueArtifactsQuery } from "../../api/queries";
 import {
   issueReferenceCountsQuery,
@@ -585,7 +585,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   if (artifacts.isPending) {
     return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
   }
-  if (artifacts.isError) {
+  if (artifacts.data === undefined) {
     return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
   }
 
@@ -626,6 +626,13 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       ) : references.data === undefined ? null : (
         <References issueKey={issueKey} references={references.data} />
       )}
+      {artifacts.isError ? (
+        <QueryError
+          message={ARTIFACTS_NOT_LOADED}
+          onRetry={() => void artifacts.refetch()}
+          retrying={artifacts.isFetching}
+        />
+      ) : null}
       <ArtifactDropZone upload={upload}>
         {visibleArtifacts.length === 0 ? (
           <p

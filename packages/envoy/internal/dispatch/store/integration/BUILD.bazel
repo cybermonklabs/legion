@@ -16,7 +16,6 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/model",

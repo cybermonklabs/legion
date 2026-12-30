@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	postgresCancelRequestCode = 80877102
+	PostgresCancelRequestCode = 80877102
 	postgresProtocolMajor3    = 3
 )
 
@@ -30,6 +30,7 @@ const (
 	passPostgresAnswers uint32 = iota
 	dropPostgresCommitAnswer
 	dropPostgresStatementAnswers
+	dropPostgresAnswersAfterClose
 )
 
 type PostgresProxy struct {
@@ -41,6 +42,8 @@ type PostgresProxy struct {
 	statementArmed         atomic.Uint32
 	statementText          []byte
 	statementAnswerDropped chan struct{}
+	closeArmed             atomic.Uint32
+	closeAnswerDropped     chan struct{}
 	mu                     sync.Mutex
 	open                   []net.Conn
 	served                 sync.WaitGroup
@@ -53,7 +56,9 @@ func NewPostgresProxy(t *testing.T, deps core.Deps) *PostgresProxy {
 	if err != nil {
 		t.Fatalf("listen for the proxy to Postgres: %v", err)
 	}
-	proxy := &PostgresProxy{listener: listener, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{})}
+	proxy := &PostgresProxy{
+		listener: listener, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{}), closeAnswerDropped: make(chan struct{}),
+	}
 	proxy.network, proxy.address = pgconn.NetworkAddress(config.Host, config.Port)
 	proxy.served.Go(proxy.accept)
 	testcleanup.Add(t, func() {
@@ -86,6 +91,10 @@ func (p *PostgresProxy) DropAnswersFromStatementOf(pid uint32, text string) {
 
 func (p *PostgresProxy) StatementAnswerDropped() <-chan struct{} { return p.statementAnswerDropped }
 
+func (p *PostgresProxy) DropAnswersAfterCloseOf(pid uint32) { p.closeArmed.Store(pid) }
+
+func (p *PostgresProxy) CloseAnswerDropped() <-chan struct{} { return p.closeAnswerDropped }
+
 func (p *PostgresProxy) accept() {
 	for {
 		client, err := p.listener.Accept()
@@ -111,7 +120,7 @@ func (p *PostgresProxy) serve(client net.Conn) {
 		return
 	}
 	code := binary.BigEndian.Uint32(startup[4:8])
-	if code == postgresCancelRequestCode || code>>16 != postgresProtocolMajor3 {
+	if code == PostgresCancelRequestCode || code>>16 != postgresProtocolMajor3 {
 		return
 	}
 	upstream, err := net.Dial(p.network, p.address)
@@ -149,6 +158,10 @@ func (p *PostgresProxy) serve(client net.Conn) {
 			bytes.Contains(message[5:], p.statementText) && p.statementArmed.CompareAndSwap(backend, 0) {
 			dropping.Store(dropPostgresStatementAnswers)
 			close(p.statementAnswerDropped)
+		}
+		if message[0] == 'C' && backend != 0 && p.closeArmed.CompareAndSwap(backend, 0) {
+			dropping.Store(dropPostgresAnswersAfterClose)
+			close(p.closeAnswerDropped)
 		}
 		if _, err := upstream.Write(message); err != nil {
 			return

@@ -29,7 +29,7 @@ func TestTheDocumentDeleteFlagHookIsMountedOnlyUnderTestHooks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		deps := core.Deps{TestHooksEnabled: hooks, AgentTokens: tokens, Identity: identity.HeaderIdentity{},
+		deps := core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, AgentTokens: tokens, Identity: identity.HeaderIdentity{},
 			DocumentsDeps: core.DocumentsDeps{DocumentDeleteFile: path}}
 		mux := http.NewServeMux()
 		lifetime, stop := context.WithCancel(t.Context())

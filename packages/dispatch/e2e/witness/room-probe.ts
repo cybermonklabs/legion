@@ -240,7 +240,7 @@ async function probeIn(
   const socketPath = `/ws/doc/${encodeURIComponent(artifactId)}?${query}`;
   const token = frameOf(artifactId, MessageType.Auth, (encoder) => {
     writeVarUint(encoder, 0);
-    writeVarString(encoder, query.get("schema_version") ?? String(manifest.version));
+    writeVarString(encoder, query.get("schema_version") ?? "");
   });
   const stepOne = frameOf(artifactId, MessageType.Sync, (encoder) => {
     writeVarUint(encoder, 0);

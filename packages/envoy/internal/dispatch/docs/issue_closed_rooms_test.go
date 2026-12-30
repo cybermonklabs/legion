@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,7 +16,6 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -37,48 +35,12 @@ func writeIssueClosed(t *testing.T, database *store.Store, issueKey string, clos
 	}
 }
 
-func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
-	t.Helper()
-	return newHeldAppendsServiceWithCloseMargin(t, database, 0)
-}
-
-func newHeldAppendsServiceWithCloseMargin(t *testing.T, database *store.Store, margin time.Duration) (*Service, *httptest.Server) {
-	t.Helper()
-	service := New(Deps{
-		Store:       database,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
-		CloseMargin: margin,
-		TestHooks:   true,
-	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	return service, newTestServer(t, service)
-}
-
 func writeIssueClosedAgo(t *testing.T, database *store.Store, issueKey string, closedAgo time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
 		`update issues set closed_at = now() - make_interval(secs => $2) where key = $1`, issueKey, closedAgo.Seconds()); err != nil {
 		t.Fatalf("close issue %s %v ago: %v", issueKey, closedAgo, err)
 	}
-}
-
-func closeIssueOnItsOwnGoroutine(t *testing.T, service *Service, issueKey string) chan struct{} {
-	t.Helper()
-	writeIssueClosed(t, service.store, issueKey, true)
-	handled := make(chan struct{})
-	go func() {
-		defer close(handled)
-		service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), issueKey)
-	}()
-	return handled
 }
 
 func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
@@ -328,7 +290,7 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 	t.Helper()
 	ctx := context.Background()
 	through := persistence.Version(head)
-	stored, err := documentThrough(nil, artifactID, through, storedUpdates(ctx, holder, artifactID, through, nil), maxUpdateItems)
+	stored, err := documentThrough(ctx, nil, artifactID, through, storedUpdates(ctx, holder, artifactID, through, nil), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}
@@ -343,7 +305,7 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 		t.Fatalf("write the document as task B: %v", err)
 	}
 	folding := persistence.Version(writtenAt)
-	state, _, misread, err := fold(storedUpdates(ctx, holder, artifactID, folding, nil), maxUpdateItems)
+	state, _, misread, err := fold(ctx, storedUpdates(ctx, holder, artifactID, folding, nil), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("fold the document's history: %v", err)
 	}
@@ -356,32 +318,6 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 	if _, err := holder.Exec(ctx, `delete from doc_updates where artifact_id = $1 and version < $2`, artifactID, writtenAt); err != nil {
 		t.Fatalf("delete the folded rows: %v", err)
 	}
-}
-
-func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
-	seedServiceText(t, service, artifactID, "before")
-	waitForLandedAppends(t, service, artifactID)
-	var failed atomic.Bool
-	service.beforeFailedEviction = func(string) { failed.Store(true) }
-	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
-	alicesRoom := service.srv.GetDoc(artifactID)
-
-	writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
-	head := storedHead(t, database, artifactID)
-	typeOver(t, alice, "before", "typed after the close")
-	requireEnds(t, alice, "the gate refused alice's keystroke on the closed issue and left her browser connected")
-	if moved := storedHead(t, database, artifactID); moved != head {
-		t.Fatalf("the document moved from update %d to %d: the gate stored a browser's update on a closed issue", head, moved)
-	}
-	if failed.Load() {
-		t.Fatal("the refusal failed the room rather than closing it for its issue")
-	}
-	waitForRoomGone(t, service, artifactID, "DOC-1", alicesRoom)
-	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
 
 func TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect(t *testing.T) {

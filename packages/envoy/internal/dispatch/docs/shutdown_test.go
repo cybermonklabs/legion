@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -176,6 +179,290 @@ func TestShutdownSettlesTheDocumentAColdWriteLeftOwing(t *testing.T) {
 	}
 	if owed, err := settlementPending(context.Background(), database.Pool, artifactID); err != nil || owed {
 		t.Fatalf("the document still owes its settlement (%v) after the shutdown that ran it", err)
+	}
+}
+
+func TestARoomThatShutdownKeepsHasNoSettlementToAwait(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+	service := newShutdownTestService(t, database, appends)
+	testcleanup.Add(t, appends.let)
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	appends.armed.Store(true)
+	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	testwait.Receive(t, "the append to reach its hold", appends.entered)
+
+	state := service.room(artifactID)
+	ctx := testwait.Context(t)
+	drainToGiveUp(t, service)
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(ctx) }()
+	testwait.UntilBeforeAnswer(t, "Shutdown to wait for the held append", "Shutdown", shutdown, func() (int, bool) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.appendWaiters, service.shuttingDown(artifactID) && state.appendWaiters > 0
+	})
+
+	unlock := holdDocumentLock(t, database, artifactID)
+	testwait.Returns(t, "the wait for a settlement that does not run, while another transaction holds the document's lock", func() {
+		service.awaitSettlement(ctx, artifactID)
+	})
+	unlock()
+	appends.let()
+	if err := testwait.Receive(t, "Shutdown to return after draining the held append", shutdown); err != nil {
+		t.Fatalf("shutdown with an append in flight: %v", err)
+	}
+}
+
+func TestShutdownGivesUpOwnershipBeforeAnotherProcessTakesIt(t *testing.T) {
+	t.Parallel()
+	for _, leaveOwed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(leaveOwed), func(t *testing.T) {
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "before")
+			service := newShutdownTestServiceWithDeps(t, Deps{Store: database, ShutdownLeavesOwedSettlements: leaveOwed})
+			seedServiceText(t, service, artifactID, "before")
+			settleCurrentGeneration(t, service, artifactID)
+			takeQueryOwner(t, service, artifactID)
+			ctx := testwait.Context(t)
+			before, err := roomowner.Read(ctx, database.Pool, artifactID)
+			if err != nil || before.Owner != service.processID {
+				t.Fatalf("ownership before shutdown = %+v (%v), want this process", before, err)
+			}
+			if err := service.Shutdown(ctx); err != nil {
+				t.Fatalf("shutdown while still owning the document: %v", err)
+			}
+			after, err := roomowner.Read(ctx, database.Pool, artifactID)
+			if err != nil || after.Owner != "" || after.Fence != before.Fence {
+				t.Fatalf("ownership after shutdown = %+v (%v), want no owner at fence %d", after, err, before.Fence)
+			}
+		})
+	}
+}
+
+func lockedOwnedDocument(t *testing.T) (*Service, *logtest.Recorder, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	logs := &logtest.Recorder{}
+	service := newShutdownTestServiceOn(t, database, nil, nil, slog.New(logs))
+	takeQueryOwner(t, service, artifactID)
+	tx, err := database.Pool.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(testwait.Context(t), `update doc_room_state set head = head + 1 where artifact_id = $1`, artifactID); err != nil {
+		t.Fatal(err)
+	}
+	return service, logs, artifactID
+}
+
+func requireReleaseReported(t *testing.T, logs *logtest.Recorder, artifactID string, want error) {
+	t.Helper()
+	reported := false
+	for _, record := range logs.Records() {
+		record.Attrs(func(attr slog.Attr) bool {
+			cause, ok := attr.Value.Any().(error)
+			reported = reported || ok && errors.Is(cause, want) && strings.Contains(cause.Error(), artifactID)
+			return true
+		})
+	}
+	if !reported {
+		t.Fatalf("shutdown did not report the document whose ownership release ended with %v", want)
+	}
+}
+
+func TestShutdownReportsOwnershipLeftWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	service, logs, artifactID := lockedOwnedDocument(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	cancel()
+	if err := service.Shutdown(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("shutdown with an ended context = %v, want context.Canceled", err)
+	}
+	requireReleaseReported(t, logs, artifactID, context.Canceled)
+	if !service.roomOwners.Owns(artifactID) {
+		t.Fatal("shutdown forgot the document it could not release")
+	}
+}
+
+type endingContext struct {
+	context.Context
+	end time.Time
+}
+
+func (c endingContext) Deadline() (time.Time, bool) { return c.end, true }
+
+func TestShutdownKeepsTimeForItsBusFlushWhileADocumentStaysLocked(t *testing.T) {
+	t.Parallel()
+	service, logs, artifactID := lockedOwnedDocument(t)
+	ctx := endingContext{Context: testwait.Context(t), end: time.Now().Add(shutdownFlushReserve)}
+	if err := service.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown with only its flush's time left = %v, want context.DeadlineExceeded", err)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("the release of a locked document ran until the caller's context ended (%v), which leaves the bus flush no time", err)
+	}
+	requireReleaseReported(t, logs, artifactID, context.DeadlineExceeded)
+}
+
+func TestShutdownGivesUpOwnershipAfterASettlementUsesUpItsTime(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	settling := createIssueDocument(t, database, 1, "before")
+	owned := createIssueDocument(t, database, 2, "owned")
+	fake := clocktest.New(time.Now())
+	service := newShutdownTestServiceOn(t, database, nil, fake, nil)
+	seedServiceText(t, service, settling, "before")
+	settleCurrentGeneration(t, service, settling)
+	takeQueryOwner(t, service, owned)
+	editLiveTree(t, service, settling, replaceRun("before", "after"))
+	waitForSettlementOwed(t, service, settling)
+	waitForLandedAppends(t, service, settling)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	enter := sync.OnceFunc(func() { close(entered) })
+	testcleanup.Add(t, sync.OnceFunc(func() { close(release) }))
+	service.afterSettleReconcile = func(room string) {
+		if room == settling {
+			enter()
+			<-release
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Hour)
+	testcleanup.Add(t, cancel)
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(ctx) }()
+	testwait.Receive(t, "the settlement to reach its hold", entered)
+	fake.AwaitArmedAt(t, "Shutdown's drain budget", fake.Now().Add(ShutdownDrainBudget))
+	fake.Advance(time.Hour)
+	if err := testwait.Receive(t, "Shutdown to leave the held settlement in time to give up its documents", shutdown); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown past a settlement that never ends = %v, want context.DeadlineExceeded", err)
+	}
+	standing, err := roomowner.Read(testwait.Context(t), database.Pool, owned)
+	if err != nil || standing.Owner != "" {
+		t.Fatalf("ownership of the unlocked document after shutdown = %+v (%v), want no owner", standing, err)
+	}
+}
+
+func TestShutdownGivesUpOwnershipWhileAnAwarenessSendIsHeld(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	service := newShutdownTestService(t, database, nil)
+	takeQueryOwner(t, service, artifactID)
+	entered, release := make(chan struct{}), make(chan struct{})
+	enter := sync.OnceFunc(func() { close(entered) })
+	testcleanup.Add(t, sync.OnceFunc(func() { close(release) }))
+	service.beforeAwarenessResolve = func(string, map[uint64]awarenessEntry) {
+		enter()
+		<-release
+	}
+	service.awarenessRelay.record(artifactID, nil, awarenessRemovalOf(t, aliceClient, 3))
+	testwait.Receive(t, "the awareness send to reach its hold", entered)
+
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	testcleanup.Add(t, cancel)
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(ctx) }()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "Shutdown to give up the unlocked document while the awareness send is held", func() (roomowner.Standing, bool) {
+		standing, err := roomowner.Read(reading, database.Pool, artifactID)
+		if err != nil {
+			t.Fatalf("read who owns the document: %v", err)
+		}
+		return standing, standing.Owner == ""
+	})
+	cancel()
+	if err := testwait.Receive(t, "Shutdown to return while the awareness send is still held", shutdown); err != nil {
+		t.Fatalf("shutdown with an awareness send held: %v", err)
+	}
+}
+
+func TestARebuildThatOutlivesShutdownTakesNoDocument(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	service := newShutdownTestService(t, database, nil)
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	ctx := testwait.Context(t)
+	if err := service.roomOwners.Release(ctx, database.Pool, artifactID); err != nil {
+		t.Fatalf("give up the document before the rebuild judges it: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the rebuild: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	before, err := roomowner.Read(ctx, tx, artifactID)
+	if err != nil || before.Owner != "" {
+		t.Fatalf("ownership before the rebuild judges it = %+v (%v), want no owner", before, err)
+	}
+	claim := judged(t, service.persistence.pgVersioned(), tx, artifactID)
+
+	if err := service.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown with a rebuild under way: %v", err)
+	}
+	stored, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		t.Fatalf("read the history that the rebuild replaces: %v", err)
+	}
+	if _, err := service.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, rebuiltSeed(t, "after"), claim); !errors.Is(err, ErrDocumentLive) {
+		t.Fatalf("the rebuild after shutdown = %v, want %v", err, ErrDocumentLive)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the refused rebuild: %v", err)
+	}
+	after, err := roomowner.Read(ctx, database.Pool, artifactID)
+	if err != nil || after != before {
+		t.Fatalf("ownership after the refused rebuild = %+v (%v), want it as before, %+v", after, err, before)
+	}
+}
+
+type shutdownHeldBus struct {
+	roombus.Transport
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *shutdownHeldBus) Publish(string, []byte) error {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return nil
+}
+
+func TestShutdownBoundsItsBusFlush(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	transport := &shutdownHeldBus{Transport: roombus.None(), entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(transport.release) })
+	defer release()
+	service := newShutdownTestServiceWithDeps(t, Deps{Store: database, Rooms: transport})
+	service.roomBus.PublishSignal(roombus.Signal{Room: "aaaaaaaa-0000-4000-8000-000000000001", Change: roombus.ChangeHead})
+	testwait.Receive(t, "the room bus send to block", transport.entered)
+	finished := make(chan struct{})
+	var shutdownErr error
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer close(finished)
+		shutdownErr = service.Shutdown(ctx)
+	}()
+	defer func() {
+		cancel()
+		release()
+		testwait.Receive(t, "shutdown to finish before cleanup", finished)
+	}()
+	testwait.Receive(t, "shutdown to give up on a frozen room bus after its flush budget", finished)
+	if shutdownErr != nil {
+		t.Errorf("shutdown with a frozen room bus: %v", shutdownErr)
 	}
 }
 

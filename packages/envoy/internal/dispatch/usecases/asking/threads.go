@@ -2,6 +2,7 @@ package asking
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -41,6 +42,8 @@ type Showing struct {
 	// its trees where Trees is set.
 	AskAt, ThreadAt func(index int) string
 	Trees           bool
+	// Refused is what Snapshot gives its read.
+	Refused error
 }
 
 // Shown are the asks of a case.
@@ -124,9 +127,9 @@ func (t *Threads) GiveReach(ctx context.Context, reach *displaymodel.AskReach) {
 	}
 }
 
-// EndedTransaction says that the look-up of the routes failed and ended the read's transaction with
+// endedTransaction says that the look-up of the routes failed and ended the read's transaction with
 // it. All else was read by then, so the read stands although the transaction cannot commit.
-func (t *Threads) EndedTransaction() bool {
+func (t *Threads) endedTransaction() bool {
 	return t != nil && t.routes != nil && t.routes.Failed()
 }
 
@@ -153,14 +156,50 @@ func (r *Replies) Of(id string) []model.Comment {
 	return r.All[span[0]:span[1]:span[1]]
 }
 
+// RoutesRefused is a look-up of the routes that PostgreSQL does not prepare. None of its round trip
+// ran then, and a transaction that it was sent in has ended.
+type RoutesRefused struct{ Err error }
+
+func (e *RoutesRefused) Error() string { return e.Err.Error() }
+
+func (e *RoutesRefused) Unwrap() error { return e.Err }
+
+func againWithoutRefusedRoutes(read func(refused error) error) error {
+	err := read(nil)
+	if _, refused := errors.AsType[*RoutesRefused](err); refused {
+		return read(err)
+	}
+	return err
+}
+
+// Snapshot runs read, which shows asks in tx, over one snapshot of the database. Where PostgreSQL
+// does not prepare the look-up of the routes, read runs again over a new snapshot with that refusal,
+// so that all it answers is of one time.
+func (a *Asks) Snapshot(ctx context.Context, read func(tx store.Tx, refused error) (Shown, error)) (Shown, error) {
+	var shown Shown
+	err := againWithoutRefusedRoutes(func(refused error) error {
+		return a.Reads.Snapshot(ctx, func(tx store.Tx) error {
+			var err error
+			shown, err = read(tx, refused)
+			return err
+		})
+	})
+	if shown.Threads.endedTransaction() {
+		err = nil
+	}
+	return shown, err
+}
+
 // Completing says how the replies to asks are completed.
 type Completing struct {
 	Who model.Actor
 	// OfOne says that the replies are those to one ask. Then nothing is read where there is none. A
 	// list reads all the same, so that what it sends does not follow from what it holds.
 	OfOne bool
-	// Routed asks for the Routes of the asks' issues.
-	Routed bool
+	// Routed asks for the Routes of the asks' issues. Where Refused is the RoutesRefused of an earlier
+	// try, they are not looked up again, and have failed.
+	Routed  bool
+	Refused error
 	// At is the JSON pointer of each reply, by its number in Replies.All, for a read at a past time.
 	At    func(index int) string
 	Trees bool
@@ -185,8 +224,15 @@ func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, who model.Actor
 			completing.Routed = completing.Routed || history.Route != nil
 		}
 	}
-	threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
-	return err
+	complete := func(refused error) error {
+		completing.Refused = refused
+		threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
+		return err
+	}
+	if tx != nil {
+		return complete(show.Refused)
+	}
+	return againWithoutRefusedRoutes(complete)
 }
 
 // PositionOf is docs.PositionOf for the anchor of an ask.

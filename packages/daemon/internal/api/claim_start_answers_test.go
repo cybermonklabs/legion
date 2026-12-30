@@ -618,10 +618,7 @@ func retryEndsAfterItsAnswer(t *testing.T, h *harness, ended error, level slog.L
 	})
 	operatorLaunching(t, recorder, before)
 	hung.release()
-	lines := testwait.Until(t, "the line of the end of the start the route answered under way", func() ([]string, bool) {
-		lines := h.serverLog.lines("api: a start answered while it ran ended in an error")
-		return lines, len(lines) > 0
-	})
+	lines := h.serverLog.waitLines(t, testwait.Context(t), "api: a start answered while it ran ended in an error")
 	if len(lines) != 1 || !strings.Contains(lines[0], "level="+level.String()+" ") || !strings.Contains(lines[0], "claim="+string(token)) {
 		t.Fatalf("the start's end was logged as %q, want one line at %s naming %s", lines, level, token)
 	}

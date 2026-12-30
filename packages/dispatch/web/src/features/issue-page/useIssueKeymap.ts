@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
@@ -66,7 +66,7 @@ function toggled(key: string, view: Preset, active: Preset): string {
 }
 
 export const CHORDS: readonly {
-  keys: string;
+  keys: KeyBinding["keys"];
   label: string;
   path: (key: string, active: Preset) => string;
   part?: keyof typeof PARTS;
@@ -99,7 +99,7 @@ export const CHORDS: readonly {
     tab: "verification",
   },
   {
-    keys: "t p",
+    keys: ["t p", "t e"],
     label: `Turn the ${PRESET_NAMES.plan} filter on or off`,
     part: "tree",
     path: (key, active) => toggled(key, "plan", active),
