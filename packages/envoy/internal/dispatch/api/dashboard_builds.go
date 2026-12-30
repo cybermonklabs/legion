@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
@@ -31,7 +31,7 @@ func (s *server) getDashboardBuilds(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, dashboardBuilds{Serving: s.Deps.DashboardEntry, Live: entries})
+	routing.WriteJSON(w, http.StatusOK, dashboardBuilds{Serving: s.Deps.DashboardEntry, Live: entries})
 }
 
 func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {

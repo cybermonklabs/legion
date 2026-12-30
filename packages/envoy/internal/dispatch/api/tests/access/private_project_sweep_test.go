@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -78,7 +79,7 @@ func sweepHeld(pattern string, ids []string) []string {
 func projectWriteRoutes() []string {
 	var routes []string
 	for _, route := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
-		if route.WriteClass == core.ScopeProjectForTest {
+		if route.WriteClass == routing.ScopeProject {
 			routes = append(routes, route.Method+" "+route.Pattern)
 		}
 	}

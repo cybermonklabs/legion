@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestRunReportReplaysFinalProviderRefusalAfterLostReply(t *testing.T) {
@@ -30,7 +31,7 @@ func TestRunReportReplaysFinalProviderRefusalAfterLostReply(t *testing.T) {
 	first := loseReportAnswer(t, f.Handler, f.Request(t, key), func() {})
 	apitest.RequireRefused(t, first, http.StatusConflict, "RUN_REPORT_CONFLICT")
 	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-		!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "GitHub answers that the pull request does not exist") {
+		!strings.Contains(apitest.DecodeBody[routing.ErrorBody](t, first).Error, "GitHub answers that the pull request does not exist") {
 		t.Fatalf("first answer to the missing pull was %d %s with headers %v", first.Code, first.Body, first.Header())
 	}
 	f.checkProviderReads(t, "first submission", http.StatusNotFound)
@@ -60,7 +61,7 @@ func TestRunReportRetriesProviderOutageUnderSameKey(t *testing.T) {
 	first := f.Serve(f.Request(t, key))
 	apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-		!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "GitHub did not answer with both IDs") {
+		!strings.Contains(apitest.DecodeBody[routing.ErrorBody](t, first).Error, "GitHub did not answer with both IDs") {
 		t.Fatalf("first answer during the GitHub outage was %d %s with headers %v", first.Code, first.Body, first.Header())
 	}
 	f.checkProviderReads(t, "submission during outage", http.StatusServiceUnavailable)
@@ -132,10 +133,10 @@ func (f *reportProviderReplayFixture) answerPull(status int) {
 		f.reads = append(f.reads, status)
 		f.providerMu.Unlock()
 		if status != http.StatusOK {
-			core.WriteJSON(w, status, map[string]string{"message": http.StatusText(status)})
+			routing.WriteJSON(w, status, map[string]string{"message": http.StatusText(status)})
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]any{
+		routing.WriteJSON(w, http.StatusOK, map[string]any{
 			"id": pull.PullID, "number": pull.Number, "state": "open",
 			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": pull.RepositoryID, "full_name": pull.Repository}},
 			"head": map[string]any{"ref": "legion/work", "sha": f.facts.Commit},

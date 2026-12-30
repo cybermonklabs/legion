@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -37,7 +38,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Run("fourth-route", func(t *testing.T) {
 		getIssues := testserver.IntrospectionRoute(t, table, "GET /api/v2/issues")
 		postIssues := testserver.IntrospectionRoute(t, table, "POST /api/v2/issues")
-		deletion := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: core.OnlyV2ForTest})[0]
+		deletion := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: routing.OnlyV2})[0]
 		bothVersions := core.ApiRouteRouteRowForTest(&read)
 		bothVersions.Versions = 0
 		bothVersions.Pattern = strings.TrimPrefix(bothVersions.Pattern, "/api/v2")
@@ -273,8 +274,8 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 
 func futureIntrospectionRead() core.ApiRouteForTest {
 	return api.MountRowForTest(core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
-		Resource: "invocations", Kind: core.KindItemForTest, Key: "{id}", Read: core.ReadNoHistoryForTest, CallerIntrospection: true,
+		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Resource: "invocations", Kind: routing.KindItem, Key: "{id}", Read: core.ReadNoHistoryForTest, CallerIntrospection: true,
 	})[0]
 }
 

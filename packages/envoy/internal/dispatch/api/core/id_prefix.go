@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -26,7 +27,7 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 		}
 	})
 	code, status := RefusalPair(r, apicode.IDAmbiguous)
-	WriteJSON(w, status, ambiguousIDError{
+	routing.WriteJSON(w, status, ambiguousIDError{
 		Candidates: candidates,
 		Code:       code,
 		Error:      ambiguous.Error(),

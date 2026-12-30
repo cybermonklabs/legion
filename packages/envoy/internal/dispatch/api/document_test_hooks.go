@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const pauseParkedWait = 10 * time.Second
@@ -43,7 +44,7 @@ func (s *server) listResidentRooms(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, residentRooms{Rooms: hooks.ResidentRooms()})
+	routing.WriteJSON(w, http.StatusOK, residentRooms{Rooms: hooks.ResidentRooms()})
 }
 
 func (s *server) getLiveAskAttributes(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +57,7 @@ func (s *server) getLiveAskAttributes(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, liveAskAttributes{Blocks: blocks})
+	routing.WriteJSON(w, http.StatusOK, liveAskAttributes{Blocks: blocks})
 }
 
 func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +70,7 @@ func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, counters)
+	routing.WriteJSON(w, http.StatusOK, counters)
 }
 
 type holdVerdicts struct {
@@ -86,7 +87,7 @@ func (s *server) getHoldVerdicts(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, holdVerdicts{Verdicts: verdicts})
+	routing.WriteJSON(w, http.StatusOK, holdVerdicts{Verdicts: verdicts})
 }
 
 func (s *server) getSchemaRechecks(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +100,7 @@ func (s *server) getSchemaRechecks(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, counts)
+	routing.WriteJSON(w, http.StatusOK, counts)
 }
 
 func (s *server) getYjsState(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +113,7 @@ func (s *server) getYjsState(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 type holdPersistenceInput struct {
@@ -172,9 +173,9 @@ func awaitPauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request
 	err := await(hooks, ctx, r.PathValue("id"), P(r.PathValue("point")))
 	switch {
 	case err == nil:
-		core.WriteJSON(w, http.StatusOK, state(true))
+		routing.WriteJSON(w, http.StatusOK, state(true))
 	case errors.Is(err, context.DeadlineExceeded):
-		core.WriteJSON(w, http.StatusOK, state(false))
+		routing.WriteJSON(w, http.StatusOK, state(false))
 	default:
 		core.WriteDocumentTestHookError(w, r, err)
 	}
@@ -190,7 +191,7 @@ func releasePauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Reque
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state(parked))
+	routing.WriteJSON(w, http.StatusOK, state(parked))
 }
 
 func liveWritePauseBody(parked bool) any { return liveWritePauseState{Parked: parked} }
@@ -217,7 +218,7 @@ func (s *server) readTaskProgressWorker(w http.ResponseWriter, r *http.Request) 
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *server) pauseTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +231,7 @@ func (s *server) pauseTaskProgressWorker(w http.ResponseWriter, r *http.Request)
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *server) resumeTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
@@ -243,5 +244,5 @@ func (s *server) resumeTaskProgressWorker(w http.ResponseWriter, r *http.Request
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }

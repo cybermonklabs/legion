@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -192,7 +193,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
 				accesslog.NoteCreateSteps(r.Context(), nearCopyStep, relatedRefused)
 				code, status := RefusalPair(r, apicode.PossibleDuplicate)
-				WriteJSON(w, status, IssueDuplicateError{
+				routing.WriteJSON(w, status, IssueDuplicateError{
 					Candidates: outcome.Refuse,
 					Code:       code,
 					Error:      PossibleDuplicateText(outcome.Refuse[0]),
@@ -609,7 +610,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.Publish(r.Context(), *outageComment)
 	}
 	if outage != nil {
-		WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
+		routing.WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
 	}
 	if !recordInTx {
@@ -645,7 +646,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &issue)
-	WriteJSON(w, http.StatusCreated, displaymodel.WithSuggestions(issue, advice, suggestions))
+	routing.WriteJSON(w, http.StatusCreated, displaymodel.WithSuggestions(issue, advice, suggestions))
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
@@ -904,7 +905,7 @@ func (s *Server) respondWithExistingExternalIssue(
 		record:  true,
 	}, RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &existing)
-	WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, suggestions))
+	routing.WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, suggestions))
 }
 
 func IsUniqueViolation(err error) bool {

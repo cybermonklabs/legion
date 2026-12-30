@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -51,7 +52,7 @@ func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }
 
 type newIssueSettingsInput struct {
@@ -77,7 +78,7 @@ func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.NewIssueOverride.Store(&set)
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }
 
 type putNewIssueSettingsInput struct {
@@ -157,7 +158,7 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }
 
 func (s *server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) {

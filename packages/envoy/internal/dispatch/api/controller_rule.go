@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -60,7 +61,7 @@ func (s *server) controllerAdmissionFor(ctx context.Context, q core.Queryer, rou
 }
 
 func (s *server) gateControllerRule(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if callerRuleAlternative(route.Caller) != core.ControllerRuleForAPI {
+	if callerRuleAlternative(route.Caller) != routing.ControllerRule {
 		return handler
 	}
 	mounted := route
@@ -127,11 +128,11 @@ func recheckAdmittedController(admitted controllerAdmission) store.BeforeCommit 
 
 func controllerRuleFaults(routes []core.ApiRoute) []string {
 	var faults []string
-	placed := func(route core.ApiRoute, scopes core.RouteScopeSet) string {
+	placed := func(route core.ApiRoute, scopes routing.Scopes) string {
 		switch {
 		case route.Method == http.MethodGet:
 			return "names the controller rule on a GET, which writes nothing"
-		case route.Scope != core.ScopeProjectForAPI:
+		case route.Scope != routing.ScopeProject:
 			return "names the controller rule on a write not classed as a project's, whose project the rule cannot read"
 		case !slices.Equal(scopes, core.SettingsScope):
 			return "names the controller rule beside scopes that are not exactly settings, the one scope it stands in for"
@@ -140,13 +141,13 @@ func controllerRuleFaults(routes []core.ApiRoute) []string {
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if callerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
+		if callerRuleAlternative(route.Caller) == routing.ControllerRule {
 			if fault := placed(route, callerRuleScopes(route.Caller)); fault != "" {
 				faults = append(faults, name+": "+fault)
 			}
 		}
 		for _, rule := range route.Authorities {
-			if rule.Alternative != core.ControllerRuleForAPI {
+			if rule.Alternative != routing.ControllerRule {
 				continue
 			}
 			if fault := placed(route, rule.Scopes); fault != "" {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
@@ -69,7 +70,7 @@ func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 	}
 }
 
-func shortIDs(entry core.IdRoute, path core.PathValues) (id, blockID string) {
+func shortIDs(entry routing.IDRoute, path core.PathValues) (id, blockID string) {
 	if entry.Kind != "" {
 		if value := path.PathValue("id"); mentions.IsIDPrefix(value) {
 			id = value
@@ -86,7 +87,7 @@ func shortIDs(entry core.IdRoute, path core.PathValues) (id, blockID string) {
 func (s *server) resolveShortIDs(
 	ctx context.Context,
 	q core.Queryer,
-	entry core.IdRoute,
+	entry routing.IDRoute,
 	path core.PathValues,
 	set func(name, value string),
 	id, blockID string,
@@ -117,7 +118,7 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q core.Queryer, caller
 	if route.IDs == nil {
 		return true, nil
 	}
-	names := core.PatternWildcards(route.Pattern)
+	names := routing.PatternWildcards(route.Pattern)
 	resolved := make(core.StepPath, len(names))
 	for _, name := range names {
 		resolved[name] = step.Path.PathValue(name)
@@ -180,7 +181,7 @@ func (s *server) resolvePathValue(
 	return nil, nil
 }
 
-func itemNotFound(entry core.IdRoute, prefix string) prefixNotFound {
+func itemNotFound(entry routing.IDRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
 	}

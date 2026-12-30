@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type issueRefResolved struct {
@@ -16,5 +16,5 @@ func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, issueRefResolved{Key: key})
+	routing.WriteJSON(w, http.StatusOK, issueRefResolved{Key: key})
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,5 +64,5 @@ func (s *Server) OutageEnd(w http.ResponseWriter, r *http.Request, project strin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: true})
+	routing.WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: true})
 }

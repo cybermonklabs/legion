@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -97,7 +98,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.Publish(r.Context(), core.AppendedEvents(published...)...)
-	core.WriteJSON(w, http.StatusOK, report)
+	routing.WriteJSON(w, http.StatusOK, report)
 }
 
 func (s *server) injectArtifactSchemaFailure(w http.ResponseWriter, r *http.Request) {

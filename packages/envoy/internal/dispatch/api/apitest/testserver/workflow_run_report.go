@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type stepReportRead struct {
@@ -28,7 +29,7 @@ func SignedRunReport(t *testing.T, caller *BrokerCaller, token, path string, bod
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
-	request.Header.Set("Prefer", core.RecipientPreference)
+	request.Header.Set("Prefer", routing.RecipientPreference)
 	return request
 }
 

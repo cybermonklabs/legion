@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func noteActingAgent(r *http.Request, actor model.Actor) {
@@ -107,5 +108,5 @@ func (s *Server) GetCredentialCapabilities(w http.ResponseWriter, r *http.Reques
 		served := s.Deps.AgentSecrets.Capabilities(r.Context())
 		capabilities.MachineCodePage, capabilities.DispatchSignIn = served.DeviceGrant, served.DispatchSignIn
 	}
-	WriteJSON(w, http.StatusOK, capabilities)
+	routing.WriteJSON(w, http.StatusOK, capabilities)
 }

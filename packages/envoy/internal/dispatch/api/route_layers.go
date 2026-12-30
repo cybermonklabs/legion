@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -27,7 +28,7 @@ type layerJudgement struct {
 }
 
 func routeUsesControllerRule(route core.ApiRoute) bool {
-	return routeWrites(route) && callerRuleAlternative(route.Caller) == core.ControllerRuleForAPI
+	return routeWrites(route) && callerRuleAlternative(route.Caller) == routing.ControllerRule
 }
 
 func (*server) judgesNothing(context.Context, core.Queryer, core.RuleCaller, *core.RuleStep, []byte) (layerJudgement, error) {
@@ -58,7 +59,7 @@ func (s *server) judgeLimitedToken(_ context.Context, _ core.Queryer, caller cor
 }
 
 func (*server) judgeCallerScopes(_ context.Context, _ core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
-	if step.Route.Sight == core.SightProjectSettingsForAPI {
+	if step.Route.Sight == routing.SightProjectSettings {
 		if err := core.FullMemberRefusal(projectSettingsRefusal, caller.Viewer); err != nil {
 			return layerJudgement{refusal: err}, nil
 		}
@@ -70,11 +71,11 @@ func (s *server) judgeCallerRule(_ context.Context, _ core.Queryer, caller core.
 	rule := step.Route.Caller
 	var refusal error
 	switch rule.Kind {
-	case core.CallerSignedInForAPI, core.CallerPersonForAPI, core.CallerFollowerForAPI:
+	case routing.CallerSignedIn, routing.CallerPerson, routing.CallerFollower:
 		return layerJudgement{}, nil
-	case core.CallerBearerForAPI:
+	case routing.CallerBearer:
 		refusal = core.BearerRefusal(rule)
-	case core.CallerIssueCreatorForAPI:
+	case routing.CallerIssueCreator:
 		refusal = core.IssueCreateScopeRefusal(core.IssueCreateNeitherScopeText)
 	default:
 		return layerJudgement{}, fmt.Errorf("the capability check judges no caller rule %s, which %s %s states", callerKindName(rule.Kind), step.Route.Method, step.Route.Pattern)
@@ -87,11 +88,11 @@ func (s *server) judgeCallerRule(_ context.Context, _ core.Queryer, caller core.
 
 func (*server) judgeCallerRuleLate(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
 	rule := step.Route.Caller
-	if rule.Kind != core.CallerFollowerForAPI || core.ActsForAnySession(caller.Actor, caller.Human) {
+	if rule.Kind != routing.CallerFollower || core.ActsForAnySession(caller.Actor, caller.Human) {
 		return layerJudgement{}, nil
 	}
 	named, _ := step.Decoded.Body.(core.ActorInput)
-	if rule.WritesAnotherSession(caller.Actor, step.Path, func() (model.Actor, error) { return core.SessionActorOf(ctx, q, caller.Actor, named.Actor) }) {
+	if core.WritesAnotherSession(rule, caller.Actor, step.Path, func() (model.Actor, error) { return core.SessionActorOf(ctx, q, caller.Actor, named.Actor) }) {
 		return layerJudgement{refusal: core.Errorf(core.CallerRuleRefusalCode(rule), "%s", core.CallerKindFactsOf(rule.Kind).Message)}, nil
 	}
 	return layerJudgement{}, nil
@@ -139,7 +140,7 @@ func (s *server) judgeDelegatedWrite(ctx context.Context, q core.Queryer, caller
 		return layerJudgement{}, nil
 	}
 	switch route.Body.Kind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 	default:
 		return layerJudgement{}, nil
 	}
@@ -164,7 +165,7 @@ func (*server) judgeV2Body(_ context.Context, _ core.Queryer, _ core.RuleCaller,
 	}
 	step.Decoded = &core.V2Request{}
 	switch step.Route.Body.Kind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 		decoded, err := mustV2Decoder(*step.Route).decodeBody(step.Path, body)
 		if err != nil {
 			return layerJudgement{inputRefusal: err}, nil
@@ -201,7 +202,7 @@ func (s *server) judgeV2Authorities(ctx context.Context, q core.Queryer, caller 
 	if err != nil {
 		return layerJudgement{}, err
 	}
-	for _, name := range core.PatternWildcards(step.Route.Pattern) {
+	for _, name := range routing.PatternWildcards(step.Route.Pattern) {
 		request.SetPathValue(name, step.Path.PathValue(name))
 	}
 	_, err = s.authorityRefusal(ctx, q, caller.Actor, caller.Session, step.Route, request, step.Decoded)
@@ -222,7 +223,7 @@ func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q core.Queryer, 
 	if !step.Route.ApproveApprovalAsks || caller.Credential == nil || !caller.Credential.ApproveOnly {
 		return layerJudgement{}, nil
 	}
-	found, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathAskForAPI, step.Path, caller.Viewer)
+	found, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathAsk, step.Path, caller.Viewer)
 	if err != nil || !found || !sees {
 		return layerJudgement{unreadable: true}, err
 	}
@@ -234,7 +235,7 @@ func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q core.Queryer, 
 }
 
 func (*server) judgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {
-	if step.Route.Body.Kind != core.BodyUploadForAPI {
+	if step.Route.Body.Kind != routing.BodyUpload {
 		return layerJudgement{}, nil
 	}
 	if step.File {

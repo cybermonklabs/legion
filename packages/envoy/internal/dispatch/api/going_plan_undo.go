@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Request) bool {
@@ -186,7 +187,7 @@ func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, undone)
+		routing.WriteJSON(w, http.StatusOK, undone)
 	}
 }
 

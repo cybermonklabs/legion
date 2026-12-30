@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -141,7 +142,7 @@ func (walk *ownerlessWalk) indexOf(t *testing.T, name string) int {
 }
 
 func (walk *ownerlessWalk) person(route core.ApiRouteForTest) testserver.TourCaller {
-	if route.Caller.Kind == core.CallerBearerForTest {
+	if route.Caller.Kind == routing.CallerBearer {
 		return testserver.TourBearer(walk.tour.PersonToken)
 	}
 	return testserver.TourPerson("alice")
@@ -192,7 +193,7 @@ func (walk *ownerlessWalk) readEach(t *testing.T) {
 				request.As = reader.as
 				read := step.name + " of " + control.name + " under " + reader.under
 				requireControlRead(t, read, tour.Send(t, step.route, request, ""), word)
-				if step.route.Read.AsOf == core.AsOfAnswersForTest {
+				if step.route.Read.AsOf == routing.AsOfAnswers {
 					request.Query = apitest.WithQueryValue(request.Query, "as_of", walk.asOf)
 					requireControlRead(t, read+" as of "+walk.asOf, tour.Send(t, step.route, request, ""), word)
 				}
@@ -242,14 +243,14 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 			sends = append(sends, refusedSend{under: "a broker-issued token the broker answers inactive", as: walk.inactive, query: query,
 				status: http.StatusUnauthorized, asAbsent: true})
 		}
-		if step.route.Caller.Kind == core.CallerBearerForTest {
+		if step.route.Caller.Kind == routing.CallerBearer {
 			status, code := answerOn(step.route, apicode.ReplyForbidden)
 			sends = append(sends, refusedSend{
 				under: "a browser's sign-in with no bearer, the X-Dispatch-User the test server takes for a browser's person",
 				as:    testserver.TourPerson("alice"), query: query, status: status, code: code, asAbsent: true, keyless: true,
 			})
 		}
-		if step.route.Read.AsOf == core.AsOfAnswersForTest {
+		if step.route.Read.AsOf == routing.AsOfAnswers {
 			at := apitest.WithQueryValue(query, "as_of", walk.asOf)
 			sends = append(sends,
 				refusedSend{under: "a person's credential, as of " + walk.asOf, as: person, query: at, status: forbidden, code: "THREAD_FORBIDDEN"},
@@ -468,7 +469,7 @@ func (walk *ownerlessWalk) holdWrites(t *testing.T) {
 			request.Body, request.As, under = map[string]any{}, testserver.TourBearer(walk.tour.PersonToken), "a person's token and an empty object"
 		}
 		callers := map[string]testserver.TourCaller{under: request.As}
-		if step.route.Caller.Kind == core.CallerFollowerForTest {
+		if step.route.Caller.Kind == routing.CallerFollower {
 			callers["the followed session's own token and an empty object"] = walk.agent
 		}
 		keys := []string{""}
@@ -661,7 +662,7 @@ func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 		}
 		for _, id := range []string{walk.post, walk.reply} {
 			path := map[string]string{}
-			for _, name := range core.PatternWildcards(route.Pattern) {
+			for _, name := range routing.PatternWildcards(route.Pattern) {
 				switch name {
 				case "id":
 					path[name] = id

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // BodyTypes is the types that route's body can have, one for each arm of a union.
@@ -39,8 +40,8 @@ func MadeUpWrites(t *testing.T, declared map[string]any) (send func(name, body s
 	var rows []core.RouteRowForTest
 	for name, body := range declared {
 		write := testserver.MadeUpRow()
-		write.Versions, write.Method, write.Pattern, write.Kind = core.OnlyV2ForTest, http.MethodPatch, "/widget-"+name+"/{id}", core.KindItemForTest
-		write.Scope, write.Body = core.ScopeSessionForTest, core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: body}
+		write.Versions, write.Method, write.Pattern, write.Kind = routing.OnlyV2, http.MethodPatch, "/widget-"+name+"/{id}", routing.KindItem
+		write.Scope, write.Body = routing.ScopeSession, routing.RequestBody{Kind: routing.BodyJSON, Type: body}
 		rows = append(rows, write)
 	}
 	handler := testserver.MountMadeUpRows(rig.Served, new(atomic.Int32), rows...)

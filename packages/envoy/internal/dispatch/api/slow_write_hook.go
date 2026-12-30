@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type slowWriteInput struct {
@@ -60,7 +61,7 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 		s.SlowWrites.Store(route, &slowWriteArm{delay: time.Duration(input.DelayMS) * time.Millisecond, refuseNotice: input.RefuseNotice, released: released})
 	}
 	s.SlowWritesArming.Unlock()
-	core.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
+	routing.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
 }
 
 func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {

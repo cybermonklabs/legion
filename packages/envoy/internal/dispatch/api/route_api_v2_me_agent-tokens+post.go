@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/me/agent-tokens", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:             core.SightOwnForAPI,
+		Method: http.MethodPost, Pattern: "/me/agent-tokens", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
+		Sight:             routing.SightOwn,
 		CreatesCredential: true,
 		Description: "Mint a personal agent token: scopes is the set the new token holds, defaulting " +
 			"to the caller's own scopes except p0, settings and issue-create; a browser's default remains person and approve. " +
@@ -28,10 +29,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answer: a repeat under the key is 409 KEY_COMMITTED and mints no second token. Needs the person and " +
 			"approve scopes.",
 		Handler:  (&server{Server: s}).createAgentTokenV2,
-		Resource: "agent-tokens", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:              core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createAgentTokenInput{}},
+		Resource: "agent-tokens", Kind: routing.KindCollection, Key: "{id}",
+		Body:              routing.RequestBody{Kind: routing.BodyJSON, Type: createAgentTokenInput{}},
 		Shape:             core.RouteShape{Status: http.StatusCreated, Response: core.CreateAgentTokenResponse{}},
-		Scope:             core.ScopeSessionForAPI,
+		Scope:             routing.ScopeSession,
 		AnswerHoldsSecret: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, tokenScopesInvalidRefusal, tokenProjectsRefusal, tokenProjectsMissing,

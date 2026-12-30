@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -251,7 +252,7 @@ func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 	if opened == nil {
 		opened = []string{}
 	}
-	core.WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
+	routing.WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
 }
 
 func latestIssueEventActor(ctx context.Context, tx pgx.Tx, query, issueKey string) (model.Actor, bool, error) {

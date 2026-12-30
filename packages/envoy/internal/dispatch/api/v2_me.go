@@ -89,10 +89,10 @@ const markWriteText = "issue: each field replaces the stored " +
 	"secrets-broker token proved last for another person, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
-func v2TokenIDs() *core.IdRoute { return &core.IdRoute{Reason: "a personal agent token id"} }
+func v2TokenIDs() *routing.IDRoute { return &routing.IDRoute{Reason: "a personal agent token id"} }
 
-func v2MarkIDs() *core.IdRoute {
-	return &core.IdRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
+func v2MarkIDs() *routing.IDRoute {
+	return &routing.IDRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
 }
 
 type meV2 struct {
@@ -142,7 +142,7 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me.SignInRequired = required
-	core.WriteJSON(w, http.StatusOK, me)
+	routing.WriteJSON(w, http.StatusOK, me)
 }
 
 type agentTokensV2Query struct {
@@ -159,7 +159,7 @@ func (s *server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(tokens, core.V2Query[agentTokensV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(tokens, core.V2Query[agentTokensV2Query](r).PageQuery))
 }
 
 func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -366,7 +366,7 @@ func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(marks, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(marks, query.PageQuery))
 }
 
 func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
@@ -383,7 +383,7 @@ func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mark)
+	routing.WriteJSON(w, http.StatusOK, mark)
 }
 
 func (s *server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
@@ -400,7 +400,7 @@ func (s *server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mark)
+	routing.WriteJSON(w, http.StatusOK, mark)
 }
 
 func (s *server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
@@ -441,7 +441,7 @@ func (s *server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
+	routing.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
 }
 
 type markWrite struct {
@@ -515,7 +515,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	var stale *markStale
 	if errors.As(err, &stale) {
 		code, status := core.RefusalPair(r, apicode.StateStale)
-		core.WriteJSON(w, status, markStaleV2{Code: code, Error: stale.Error(), State: stale.mark})
+		routing.WriteJSON(w, status, markStaleV2{Code: code, Error: stale.Error(), State: stale.mark})
 		return 0, false
 	}
 	if err != nil {
