@@ -25,9 +25,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const rulesWebhookSecretEvent = "results-rules-webhook-secret"
@@ -48,7 +49,7 @@ var rulesDeliveriesEvent atomic.Int64
 type rulesListenerEvent struct {
 	process       *cmdtest.Process
 	port          int
-	ci            *bus.Client
+	ci            *envoybustest.Client
 	ciStream      string
 	receiptReader cievents.StoreReader
 }
@@ -62,13 +63,13 @@ func startRulesListenerOnEvent(t *testing.T, pool *store.Pool, natsURL, binary, 
 	if binary == "" {
 		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
 	}
-	ci, err := bus.Connect([]string{natsURL}, bus.WithName("results-rules-ci-barrier-"+machineID))
+	ci, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithName("results-rules-ci-barrier-"+machineID))
 	if err != nil {
 		t.Fatalf("connect the CI barrier's client: %v", err)
 	}
 	t.Cleanup(ci.Close)
-	testwait.Until(t, "the CI consumer "+bus.DispatchCIDurable+" on "+stream, func() (string, bool) {
-		_, err := ci.JS().ConsumerInfo(stream, bus.DispatchCIDurable)
+	testwait.Until(t, "the CI consumer "+envoybustest.DispatchCIDurable+" on "+stream, func() (string, bool) {
+		_, err := ci.JS().ConsumerInfo(stream, envoybustest.DispatchCIDurable)
 		return fmt.Sprint(err), err == nil
 	})
 	held := cmdtest.HoldPort(t)
@@ -150,7 +151,7 @@ func (l *rulesListenerEvent) sendGitHubWebhook(t *testing.T, event string, paylo
 
 func (l *rulesListenerEvent) awaitCIApplied(t testing.TB) {
 	t.Helper()
-	testnats.AwaitConsumed(t, l.ci.JS(), l.ciStream, bus.DispatchCIDurable, "Dispatch's CI intake to apply every CI copy the stream holds")
+	testnats.AwaitConsumed(t, l.ci.JS(), l.ciStream, envoybustest.DispatchCIDurable, "Dispatch's CI intake to apply every CI copy the stream holds")
 	l.awaitCIReceiptCoverage(t)
 }
 
@@ -198,13 +199,13 @@ func (p rulesCIWaitProbe) failure(l *rulesListenerEvent) (text string) {
 func TestResultsRulesFixtureWaitsForTheReceiptConsumer(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
 	js := client.JS()
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatal(err)
 	}
 	pool := storetest.Open(t).Pool
@@ -560,19 +561,19 @@ func (s *rulesServerEvent) serveHead(t *testing.T, repo, head string, number int
 func (s *rulesServerEvent) ciSettled(t *testing.T, issue string, number int, head string) {
 	t.Helper()
 	records := ciStateBucket(t, s.natsURL)
-	key := cistore.Key(rulesOwnerEvent, rulesNameEvent, strconv.Itoa(number), head)
+	key := cirecord.Key(rulesOwnerEvent, rulesNameEvent, strconv.Itoa(number), head)
 	testwait.Until(t, fmt.Sprintf("the listener to publish its settlement of #%d at %s", number, head), func() (string, bool) {
 		entry, err := records.Get(key)
 		if err != nil {
 			return fmt.Sprintf("read %s: %v", key, err), false
 		}
-		var state cistore.State
+		var state cirecord.State
 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
 			return fmt.Sprintf("decode %s: %v", key, err), false
 		}
 		return fmt.Sprintf("settled_emitted %t, emitted_count %d", state.SettledEmitted, state.EmittedCount), state.SettledEmitted
 	})
-	testnats.AwaitConsumed(t, s.publisher.JS(), bus.Stream, bus.DispatchDeliveryDurable, "Dispatch's delivery intake to take every envelope")
+	testnats.AwaitConsumed(t, s.publisher.JS(), testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, "Dispatch's delivery intake to take every envelope")
 	s.listener.awaitCIApplied(t)
 	s.awaitMarksTaken(t, issue)
 }
