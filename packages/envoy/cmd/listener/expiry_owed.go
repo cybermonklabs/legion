@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -40,8 +40,8 @@ func (m *sessionRelays) expiryNeverTold(stored bus.StoredMessage, frame copyrule
 	if contracts.GitHubCICopyReferenceStreamSubject(canonical) == "" {
 		return false
 	}
-	var envelope contracts.Envelope
-	if json.Unmarshal(frame.Data(), &envelope) != nil || envelope.Topic != frame.Subject() {
+	envelope, err := roleframe.DecodeEnvelope(frame.Data())
+	if err != nil || envelope.Topic != frame.Subject() {
 		return false
 	}
 	envelope.Topic = canonical
