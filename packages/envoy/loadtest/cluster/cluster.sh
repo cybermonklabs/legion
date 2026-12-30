@@ -1664,10 +1664,12 @@
 #       the check, and sends its process group SIGKILL once more than S have passed with it running;
 #       it appends LIMIT|... to outcome/signal, and recall.json keeps its numbers in limit. The
 #       check answers with a P|kind|case|form|queries|mean|lowest|below_floor line for each form it
-#       had read to the end, below_floor 1 or 0. recall.json's outcome is then miss where one is 1,
-#       its reason naming each such form, also where that form's control had not run, else
-#       incomplete_at_limit, which is no pass. Without --dry-run either needs M and E lines of the
-#       run the check was given, and incomplete_at_limit also exit 5, one E line and no unparsed
+#       had read to the end, below_floor 1 or 0, or empty where a complete run would call the form
+#       invalid; mean and lowest are both empty where every answer was marked. recall.json's outcome
+#       is then miss where one is 1, its reason naming each such form, also where that form's control
+#       had not run, else incomplete_at_limit, which is no pass; the reason also names each form with
+#       an empty below_floor, which decides nothing. Without --dry-run either needs M and E lines of
+#       the run the check was given, and incomplete_at_limit also exit 5, one E line and no unparsed
 #       line; else the outcome is no_result, as what the check had read to the end is not known.
 #       The writer passes the pod's own SIGTERM to that process; the pod's grace period is 90 s.
 #       --check-sessions B, required for a prepared writer: the check connects with the

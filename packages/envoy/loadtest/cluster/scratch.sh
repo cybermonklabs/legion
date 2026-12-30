@@ -312,16 +312,17 @@ recall_outcome() {
   jq -Rn --argjson x "$2" --arg args "$3" --arg env "$4" --arg dry "$5" --arg ready_max "$6" --arg version "${7:-}" '
     def num: if test("^-?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$") then tonumber elif . == "" then null else . end;
     def lines: rtrimstr("\n") | if . == "" then [] else split("\n") end;
-    def named($names): . as $f | [range($names | length) | {($names[.]): (if $names[.] | IN("kind", "case", "form", "control", "verdict") then $f[.] else $f[.] | num end)}] | add;
+    def named($names): . as $f | [range($names | length) | {($names[.]): (if $names[.] | IN("kind", "case", "form", "control", "verdict") then $f[.] | select(. != "") // null else $f[.] | num end)}] | add;
     def error_line: test("ERROR:|FATAL:|^psql: error:");
     def line:
       . as $l | (split("|") | .[1:]) as $f
       | if startswith("M|") then
           if (($f | length) == 6 or (($f | length) == 8 and $f[6] == "version")) and $f[0] == "head" and $f[2] == "main" and $f[4] == "multiple" then {m: ({head: $f[1], main: $f[3], multiple: ($f[5] | num)} + (if ($f | length) == 8 then {version:$f[7]} else {} end))} else {unparsed: $l} end
         elif startswith("K|") then
-          if (($f | length) == 24 or ($f | length) == 28) then {readings: ($f | named(["kind", "case", "form", "l", "d", "ef_search", "crossover", "slices_walked", "slices_exact",
+          if ($f | length | IN(24, 28, 30)) then {readings: ($f | named(["kind", "case", "form", "l", "d", "ef_search", "crossover", "slices_walked", "slices_exact",
             "walked_without_graph", "graphs_not_as_specified", "slices_reading_graph", "default_rows", "queries", "queries_walked", "mean", "lowest",
-            "control", "ctl_l", "ctl_d", "ctl_ef_search", "ctl_mean", "ctl_lowest", "verdict"]))} else {unparsed: $l} end
+            "control", "ctl_l", "ctl_d", "ctl_ef_search", "ctl_mean", "ctl_lowest", "verdict", "t", "cap", "t_class", "reason",
+            "mean_walked", "queries_marked"][:($f | length)]))} else {unparsed: $l} end
         elif startswith("D|") then
           if ($f | length) == 11 then {controls: ($f | named(["kind", "case", "form", "control", "l", "d", "ef_search", "queries", "mean", "lowest", "floor"]))} else {unparsed: $l} end
         elif startswith("V|") then
@@ -333,9 +334,10 @@ recall_outcome() {
         # A hand-run check names no version, and its own P| lines have another form.
         elif startswith("P|") and $version != "" then
           if ($f | length) == 7 and ($f[:3] | all(. != "")) and ($f[3] | test("^[0-9]+$"))
-            and ($f[4:6] | all(test("^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$"))) and ($f[6] | IN("0", "1")) then
-            {read_form: {kind: $f[0], case: $f[1], form: $f[2], queries: ($f[3] | tonumber), mean: ($f[4] | tonumber), lowest: ($f[5] | tonumber),
-              below_floor: ($f[6] == "1")}}
+            and (if $f[4:6] == ["", ""] then $f[6] | IN("0", "")
+              else ($f[4:6] | all(test("^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$"))) and ($f[6] | IN("0", "1", "")) end) then
+            {read_form: {kind: $f[0], case: $f[1], form: $f[2], queries: ($f[3] | tonumber), mean: ($f[4] | num), lowest: ($f[5] | num),
+              below_floor: {"0": false, "1": true}[$f[6]]}}
           else {unparsed: $l} end
         elif startswith("REFUSED|") then
           if ($f | length) == 2 and $f[0] == "input" and $f[1] != "" then empty else {unparsed: $l} end
@@ -349,6 +351,7 @@ recall_outcome() {
           else {unparsed: $l} end
         elif error_line then {errors: $l}
         else empty end;
+    def read_form_text: "\(.kind) \(.case) \(.form) (" + (if .mean == null then "every answer marked" else "mean \(.mean), lowest \(.lowest) of \(.queries) queries" end) + ")";
     # A reading whose depths are not those the args passed for its kind (ask_part reads ask_).
     def differs($d): . as $r | ((.kind // "") | split("_")[0]) as $k
       | if .form == "every" then ($d[$k + "_l"]) as $l | ($d[$k + "_d"]) as $dd | ($l != null and $l != $r.l) or ($dd != null and $dd != $r.d)
@@ -371,6 +374,7 @@ recall_outcome() {
     | ([$lines[] | .m // empty] | last) as $m | [$lines[] | .readings // empty] as $readings | ([$lines[] | .limit // empty] | first) as $limit
     | [$lines[] | .wrapper // empty] as $ends | [$lines[] | .unparsed // empty] as $unparsed
     | [$lines[] | .read_form // empty] as $read_forms | [$read_forms[] | select(.below_floor)] as $below
+    | [$read_forms[] | select(.below_floor == null)] as $undecided
     | ({head: ($e.CB_RECALL_HEAD_SHA // $e.HEAD_SHA), main: ($e.CB_RECALL_MAIN_SHA // $e.MAIN_SHA), multiple: (($e.CB_RECALL_COPY_MULTIPLE // $e.COPY_MULTIPLE) | if . == null then null else num end)} | with_entries(select(.value != null))) as $want
     | (if ($want | length) == 0 then null
        elif $m == null then "no M line names the head, main and multiple the check ran with"
@@ -394,7 +398,8 @@ recall_outcome() {
          + (if $limit.stopped then "it stopped \($limit.stop_elapsed) s later"
             else "it had not stopped \($limit.stop_elapsed) s later, past its \($limit.stop_seconds) s bound, and was sent SIGKILL" end)
          + ", \($limit.elapsed) s from its start, with \($limit.units) completed units"
-         + (if ($below | length) > 0 then "; read to the end below its floor: " + ([$below[] | "\(.kind) \(.case) \(.form) (mean \(.mean), lowest \(.lowest) of \(.queries) queries)"] | join(", ")) else "" end)
+         + (if ($below | length) > 0 then "; read to the end below its floor: " + ([$below[] | read_form_text] | join(", ")) else "" end)
+         + (if ($undecided | length) > 0 then "; read to the end and undecided, since a complete run would call it invalid: " + ([$undecided[] | read_form_text] | join(", ")) else "" end)
          + (if $limit_off != null then "; no result: \($limit_off)" else "" end)
        elif $unready != null then "not ready after \($ready_max)"
        elif $x == null then "the Job was cut at its deadline"

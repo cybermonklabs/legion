@@ -169,7 +169,7 @@ func (f *fakeCampaignCluster) CollectRecall(_ context.Context, claim, dst string
 	}
 	executable, identity := testPreparedRecallExecutable(v, env["CB_RECALL_HEAD_SHA"], env["CB_RECALL_MAIN_SHA"], argAfter(args, "--check-stage"))
 	maps.Copy(files, executable)
-	rec := fakeRecallRecord(j.outcome, args)
+	rec := f.recallRecord(j)
 	if j.outcome != "recall-graphs-stop" {
 		files["output/evidence.jsonl"] = recallRetentionEvidence(f.t, identity, "")
 	}
@@ -303,6 +303,16 @@ type fakeCampaignCluster struct {
 	loseResume       bool
 	deleteFails      int
 	cloneTakes       time.Duration
+	readCheck        func(rec map[string]any, args []string)
+}
+
+// recallRecord gives the record of a check's Job as readCheck left it, so that a test can put the harness's own reader in the place of the simulated one.
+func (f *fakeCampaignCluster) recallRecord(j *fakeCampaignJob) map[string]any {
+	rec := fakeRecallRecord(j.outcome, j.args)
+	if f.readCheck != nil {
+		f.readCheck(rec, j.args)
+	}
+	return rec
 }
 
 func (f *fakeCampaignCluster) loses(j *campaignJob, before bool) bool {
@@ -661,7 +671,7 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		if j.outcome == "recall-absent" {
 			return nil
 		}
-		rec := fakeRecallRecord(j.outcome, a)
+		rec := f.recallRecord(j)
 		rec["instance"], rec["started_at"], rec["ended_at"], rec["took_s"] = argAfter(a, "--instance"), j.createdAt, f.clock.now(), f.clock.now().Sub(j.createdAt).Seconds()
 		write(campaignRecallFile, rec)
 		return nil

@@ -138,6 +138,11 @@ EOF
     mkdir -p "$RECALL_FAKE_ROOT"
     printf 'M|head|%s|main|%s|multiple|1|version|%s\nV|pass\nE|wall_seconds|7|exit|0|version|%s\n' "$head" "$main" "$version" "$version" >"$RECALL_FAKE_ROOT/protocol"
     case $scenario in
+      success)
+        printf 'M|head|%s|main|%s|multiple|1|version|%s\n%s\nV|pass\nE|wall_seconds|7|exit|0|version|%s\n' "$head" "$main" "$version" \
+          'K|document|author_t|one|1700|1700|1000|5000|12|3|0|0|12|0|18|17|0.9950|0.9600|halving_2|850|850|850|0.9600|0.8800|pass|9617|6488|at_or_below_t||0.9931|2' \
+          "$version" >"$RECALL_FAKE_ROOT/protocol"
+        ;;
       nonzero) export RECALL_FAKE_EXIT=3 ;;
       no-exit) export RECALL_FAKE_NO_EXIT=yes ;;
       logs-failed) export RECALL_FAKE_LOG_FAIL=yes ;;
@@ -159,7 +164,7 @@ EOF
         export RECALL_FAKE_EXIT=5
         limit_args=(--check-limit 4h --check-stop 60s)
         {
-          printf 'M|head|%s|main|%s|multiple|1|version|%s\nU|issue|case_1|every|1.0|0.5|0.0\nU|issue|case_2|every|1.0|0.5|0.0\nP|issue|none|every|40|0.9950|0.9700|0\n' "$head" "$main" "$version"
+          printf 'M|head|%s|main|%s|multiple|1|version|%s\nU|issue|case_1|every|1.0|0.5|0.0\nU|issue|case_2|every|1.0|0.5|0.0\nP|issue|none|every|40|0.9950|0.9700|0\nP|document|author_t|one|0|||\n' "$head" "$main" "$version"
           [ "$scenario" = limit ] || printf 'P|ask|project|one|40|0.9612|0.8800|1\n'
           printf 'E|wall_seconds|14412|exit|5|version|%s\nLIMIT|seconds|14400|elapsed|14412|stop_seconds|60|stop_elapsed|12|stopped|1|units|2\n' "$version"
         } >"$RECALL_FAKE_ROOT/protocol"
@@ -221,10 +226,16 @@ EOF
     cmp -s "$got/recall.log" "$RECALL_FAKE_ROOT/protocol" || fail "prepared $scenario dropped collected public protocol lines"
     if [ "$scenario" = success ] || [ "$scenario" = annotation-failed ] || [ "$scenario" = large-protocol ]; then
       jq -e '.outcome == "pass" and .verdict == "pass" and .exit_status == 0 and .took_s == 7 and .terminal.job_uid == "writer-uid" and .terminal.pod_uid == "pod-uid"' "$got/recall.json" >/dev/null || fail "prepared $scenario lost actual terminal identity or protocol"
+      [ "$scenario" != success ] ||
+        jq -e '.unparsed == [] and (.readings | length) == 1 and (.readings[0] | .mean == 0.995 and .t == 9617 and .cap == 6488 and .t_class == "at_or_below_t"
+          and .reason == null and .mean_walked == 0.9931 and .queries_marked == 2)' "$got/recall.json" >/dev/null ||
+        fail "prepared recall did not record the marked answers of the check's reading: $(jq -c '{unparsed, readings}' "$got/recall.json")"
     elif [[ $scenario == limit* ]]; then
       jq -e --arg outcome "$([ "$scenario" = limit ] && echo incomplete_at_limit || echo miss)" --argjson below "$([ "$scenario" = limit ] && echo '[]' || echo '[{"kind":"ask","case":"project","form":"one","queries":40,"mean":0.9612,"lowest":0.88,"below_floor":true}]')" '
         .outcome == $outcome and .verdict == null and .exit_status == 5 and .job_condition == "Failed" and .unparsed == []
-        and .read_forms == [{kind: "issue", case: "none", form: "every", queries: 40, mean: 0.995, lowest: 0.97, below_floor: false}] + $below
+        and .read_forms == [{kind: "issue", case: "none", form: "every", queries: 40, mean: 0.995, lowest: 0.97, below_floor: false},
+          {kind: "document", case: "author_t", form: "one", queries: 0, mean: null, lowest: null, below_floor: null}] + $below
+        and (.reason | contains("undecided") and contains("document author_t one (every answer marked)"))
         and .limit == {seconds: 14400, elapsed: 14412, stop_seconds: 60, stop_elapsed: 12, stopped: true, units: 2}' "$got/recall.json" >/dev/null ||
         fail "prepared recall did not record the $scenario check stopped at its limit from the collected limit record and forms: $(jq -c '{outcome, reason, limit, read_forms, unparsed}' "$got/recall.json")"
     else
