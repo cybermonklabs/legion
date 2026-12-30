@@ -701,6 +701,7 @@ func (r *readingRig) takes(t *testing.T, sequence uint64) {
 	t.Helper()
 	r.hearsFrame(t, r.standIn.receive(t, 1)[0])
 	awaitAcked(t, r.consumers, r.sessionID, sequence)
+	r.awaitAnswerJudged(t)
 	for {
 		select {
 		case frame := <-r.standIn.frames:
