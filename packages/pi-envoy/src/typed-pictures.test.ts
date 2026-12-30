@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { PICTURES_SHOWN_MAX_BYTES } from "@legion/envoy-client/dispatch-pictures";
 import type { ImageContent } from "@legion/pi-shared/pi-types";
 import { TypedPictures } from "./typed-pictures";
 
@@ -151,5 +152,23 @@ describe("a typed turn's pictures", () => {
     } finally {
       pictures.dropOtherSessions("s2");
     }
+  });
+
+  test("name why they were refused: a closed input or a full queue", () => {
+    const pictures = new TypedPictures();
+    const closed = new AbortController();
+    closed.abort();
+    const turn = { addresses: ["a1"], body: "Look", images: [png("one")], sessionID: "s1" };
+    expect(pictures.admit("m-1", { ...turn, closed: closed.signal })).toBe("closed");
+    const big = png("A".repeat(17 * 1024 * 1024));
+    expect(pictures.admit("m-2", { ...turn, images: [big] })).toBe("full");
+    expect(pictures.admit("m-3", turn)).toBe("admitted");
+  });
+
+  test("admit one turn that holds the most picture data one read returns", () => {
+    const pictures = new TypedPictures();
+    const data = png("A".repeat(Math.ceil(PICTURES_SHOWN_MAX_BYTES / 3) * 4));
+    const turn = { addresses: ["a1"], body: "Look", images: [data], sessionID: "s1" };
+    expect(pictures.admit("m-1", turn)).toBe("admitted");
   });
 });

@@ -2813,19 +2813,26 @@ function installPersonTurns(
         : content.filter((block): block is ImageContent => block.type === "image");
     const noted = vars.sessionID;
     let pictureRefusal: string | undefined;
-    if (
-      images.length > 0 &&
-      !typedPictures.admit(turn.messageId, {
-        addresses: pictureAddresses,
-        body: turn.body,
-        closed:
-          input === undefined
-            ? owner.closing.signal
-            : AbortSignal.any([owner.closing.signal, input.cancellation.signal]),
-        images,
-        sessionID: noted,
-      })
-    ) {
+    const admission =
+      images.length === 0
+        ? "admitted"
+        : typedPictures.admit(turn.messageId, {
+            addresses: pictureAddresses,
+            body: turn.body,
+            closed:
+              input === undefined
+                ? owner.closing.signal
+                : AbortSignal.any([owner.closing.signal, input.cancellation.signal]),
+            images,
+            sessionID: noted,
+          });
+    if (admission === "closed") {
+      if (input?.cancellation.signal.aborted) return;
+      if (input === undefined) unwritten.releaseTurn(turn.messageId);
+      else input.claim.release();
+      return;
+    }
+    if (admission === "full") {
       pictureRefusal =
         "Oh My Pi refused it because its picture queue was full. Send it again after the earlier inputs finish.";
       logger.warn("envoy: the typed turn's pictures exceed the pending picture budget", {

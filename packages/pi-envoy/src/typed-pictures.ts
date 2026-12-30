@@ -22,15 +22,18 @@ interface Admission {
   readonly addresses: readonly string[];
 }
 
+export type PictureAdmission = "admitted" | "closed" | "full";
+
 export class TypedPictures {
   readonly #admissions = new Map<string, Admission>();
   #pendingBytes = 0;
 
-  admit(messageId: string, turn: TypedPictureTurn): boolean {
+  admit(messageId: string, turn: TypedPictureTurn): PictureAdmission {
     this.withdraw(messageId);
     const { addresses, body, images, sessionID, closed } = turn;
     const bytes = images.reduce((sum, image) => sum + image.data.length, Buffer.byteLength(body));
-    if (closed?.aborted || this.#pendingBytes + bytes > PENDING_PICTURE_BYTES) return false;
+    if (closed?.aborted) return "closed";
+    if (this.#pendingBytes + bytes > PENDING_PICTURE_BYTES) return "full";
 
     const withdraw = () => this.withdraw(messageId);
     const untrack = () => closed?.removeEventListener("abort", withdraw);
@@ -41,7 +44,7 @@ export class TypedPictures {
       sessionID,
       pending: { body, images, bytes, untrack },
     });
-    return true;
+    return "admitted";
   }
 
   handOver(text: string): readonly ImageContent[] | undefined {
