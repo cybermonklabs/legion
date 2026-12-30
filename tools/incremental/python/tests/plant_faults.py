@@ -268,7 +268,7 @@ FAULTS = {
     ),
     "a listing counts as an import's once one import listed the directory": (
         "    if (out == 1) return;\n",
-        "    if (out == 1) return (void)seen_before(hash_of(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)), \"\", 0));\n",
+        "    if (out == 1) return (void)seen_before(hash_of(hash_of(1469598103934665603u ^ (unsigned char)'D', path, strlen(path)), \"\", 0));\n",
         "counts_beside_an_import or started_python",
     ),
     "a rename leaves its old name there": (
