@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -396,4 +398,76 @@ func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T
 	if view, hidden, calls, elapsed := run(0, 1<<30); hidden || view != "github_deliveries_public" {
 		t.Errorf("a repository that never leaves: hidden=%t view=%q calls=%d elapsed=%s, want not hidden at github_deliveries_public", hidden, view, calls, elapsed)
 	}
+}
+
+// A worker that starts while a replica is silent waits for it in the migrations' first statement,
+// and tries again without end. Control: a worker that keeps the projects only once the migrations
+// end shows legion_reader the rows of a repository a private project names here.
+func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testing.T) {
+	options := telemetrytest.EnvOptions()
+	options.Replicas = 2
+	eventStore := telemetrytest.Start(t, options)
+	eventStore.MigrateSchema(t)
+	eventStore.GrantReaders(t)
+	ctx, database := t.Context(), openEventStorePostgres(t)
+	private := uniqueProjectKey(t, "PV")
+	added := "acme/added-" + strings.ToLower(uniqueProjectKey(t, ""))
+	change := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	change("seed a person", `insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`)
+	change("seed a project", `insert into projects (key, name, default_assignee, owner) values ($1, 'Private', 'olga@example.com', 'olga@example.com')`, private)
+	change("make it private", `update projects set visibility = 'private' where key = $1`, private)
+
+	startWorker := func() (wake chan struct{}, stop func()) {
+		running, cancel := context.WithCancel(ctx)
+		wake = make(chan struct{}, 1)
+		var worker sync.WaitGroup
+		worker.Go(func() {
+			runEventStore(running, telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}, database, wake)
+		})
+		return wake, func() { cancel(); worker.Wait() }
+	}
+	_, stop := startWorker()
+	testwait.Until(t, "the first worker to store its snapshot of "+private, func() (string, bool) {
+		held := eventStore.Query(t, telemetrytest.Admin, "SELECT count() FROM events.project_visibility WHERE is_snapshot = 1 AND project_key = '"+private+"'")
+		return held, held != "0"
+	})
+	stop()
+
+	rows := strings.Join(repositoryEnvelopeRows(t, added), "\n") + "\n"
+	if err := eventStore.Client(telemetrytest.Admin).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+rows); err != nil {
+		t.Fatalf("insert the GitHub and CI rows: %v", err)
+	}
+	seen := func(view string) string {
+		t.Helper()
+		return repositoriesSeen(t, eventStore, telemetrytest.Reader, view+" WHERE repository = '"+added+"'")
+	}
+	views := make([]string, 0, len(repositoryLanes))
+	for _, lane := range repositoryLanes {
+		if got := seen(lane.view); got != "['"+added+"']" {
+			t.Fatalf("before %s names %s, legion_reader reads rows of %s in events.%s, want of %s", private, added, got, lane.view, added)
+		}
+		views = append(views, lane.view)
+	}
+
+	eventStore.StopServer(t, eventStore.Servers()[1])
+	wake, stop := startWorker()
+	defer stop()
+	change("name the repository", `update projects set default_repo = $2 where key = $1`, private, added)
+	wake <- struct{}{}
+	namedAt, got := time.Now(), ""
+	poll := func(check func() bool) {
+		testwait.Until(t, "each lane's view to leave out "+added+" or the bound to pass", func() (string, bool) { return got, check() })
+	}
+	if view, hidden := hiddenBy(namedAt.Add(repositoryNamedAfterBootHiddenWithin), time.Now, poll, views, func(view string) bool {
+		got = seen(view)
+		return got == "[]"
+	}); !hidden {
+		t.Fatalf("%s after the private project %s named %s with a replica silent, legion_reader still reads rows of %s in events.%s", repositoryNamedAfterBootHiddenWithin, private, added, got, view)
+	}
+	t.Logf("%s after the private project %s named %s with a replica silent, legion_reader reads no row of it", time.Since(namedAt).Round(100*time.Millisecond), private, added)
 }
