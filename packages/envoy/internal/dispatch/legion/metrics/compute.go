@@ -695,7 +695,7 @@ func tablePhase(phase string) string {
 }
 
 // quantile is the q-th quantile of samples in ascending order, "linear interpolation between the
-// closest ranks", and zero for none: the delivery measures' own rule (measures.Quantile), rounded
+// closest ranks", and zero for none: the delivery measures' own rule (SortedSamples.Quantile), rounded
 // as every number of a fold is.
 func quantile(sorted measures.SortedSamples, q float64) float64 {
 	if sorted.Len() == 0 {

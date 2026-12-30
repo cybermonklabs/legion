@@ -85,7 +85,7 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 			(*between)()
 		}
 	}
-	tuningFor(t).recordWatchAttached.Store(&hook)
+	setRecordWatchAttached(t, tuningFor(t), &hook)
 	return r
 }
 

@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 

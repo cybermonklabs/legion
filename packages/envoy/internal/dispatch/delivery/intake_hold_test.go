@@ -382,17 +382,13 @@ func (h *holdTries) on(intake *Intake) {
 		h.noteHold(intake.hold)
 		report(holdTryEvent{delivering: intakeDelivers(intake)})
 	})
-	own, before := &intake.heldDurable, intake.tuning.retrying.Load()
-	retrying := func(d *heldDurable, wait time.Duration) {
-		if before != nil {
-			(*before)(d, wait)
-		}
+	own := &intake.heldDurable
+	hearRetries(intake.tuning, func(d *heldDurable, wait time.Duration) {
 		if d == own {
 			h.noteHold(d.hold)
 			report(holdTryEvent{retryWait: wait, retryFrom: h.clock.Now(), armedBefore: h.clock.Armed()})
 		}
-	}
-	intake.tuning.retrying.Store(&retrying)
+	})
 }
 
 func (h *holdTries) noteHold(hold *duty.Hold) {
@@ -431,16 +427,12 @@ func (h *holdTries) awaitRenewalParked(t *testing.T, what string) {
 }
 
 func onOwnTries(intake *Intake, tried func()) {
-	own, before := &intake.heldDurable, intake.tuning.attempted.Load()
-	hook := func(d *heldDurable) {
-		if before != nil {
-			(*before)(d)
-		}
+	own := &intake.heldDurable
+	hearAttempts(intake.tuning, func(d *heldDurable) {
 		if d == own {
 			tried()
 		}
-	}
-	intake.tuning.attempted.Store(&hook)
+	})
 }
 
 func firstTryEnded(intake *Intake) <-chan struct{} {

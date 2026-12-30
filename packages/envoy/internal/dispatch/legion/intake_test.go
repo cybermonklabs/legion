@@ -534,7 +534,11 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		intake.firstRetry, intake.lastRetry = r.firstRetry, r.lastRetry
 	}
 	if r.stopBudget != 0 {
-		intake.durable.SetStopBudget(r.stopBudget)
+		durable, tagged := any(intake.durable).(interface{ SetStopBudget(time.Duration) })
+		if !tagged {
+			r.t.Fatal("this test sets the intake's stop budget: run it with -tags testhooks")
+		}
+		durable.SetStopBudget(r.stopBudget)
 	}
 	if set != nil {
 		set(intake)

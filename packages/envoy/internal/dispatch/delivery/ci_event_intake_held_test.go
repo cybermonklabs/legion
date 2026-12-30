@@ -71,7 +71,7 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 					}
 					return nil
 				}
-				r.tuning.beforeCommit.Store(&failOnce)
+				setBeforeCommit(t, r.tuning, &failOnce)
 			}
 			heldSeq := r.publishDelivery(ciTestKind, "held-1", `{}`)
 			var last uint64

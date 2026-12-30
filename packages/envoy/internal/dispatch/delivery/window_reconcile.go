@@ -43,6 +43,8 @@ const windowReplayHorizon = 72 * time.Hour
 // WindowReconcile is the merge window's reconcile pass over the repositories of
 // DISPATCH_MERGE_WINDOW_REPOS.
 type WindowReconcile struct {
+	windowHooks
+
 	pool                *store.Pool
 	github              *githubapp.Client
 	ci                  cievents.Reader
@@ -54,9 +56,6 @@ type WindowReconcile struct {
 	attributor          *Attributor
 	broker              *events.Broker
 	clock               clock.Clock
-	waiting             func(at time.Time, ok bool)
-	waitingReadiness    func()
-	fileChoosing        func()
 	rulesMu             sync.Mutex
 	rulesCache          map[string]windowRulesRead
 	approvalCheck       mergewindow.ApprovalCheck
@@ -129,11 +128,6 @@ func (r *WindowReconcile) WithApprovalCheck(check mergewindow.ApprovalCheck) *Wi
 // for its head, draft flag, mergeable answer or stack.
 func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile {
 	r.every = slices.Clone(repos)
-	return r
-}
-
-func (r *WindowReconcile) WithClock(c clock.Clock) *WindowReconcile {
-	r.clock = c
 	return r
 }
 
@@ -314,10 +308,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		return due
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:    wake,
-		MinGap:  gap,
-		Clock:   r.clock,
-		Waiting: r.waiting,
+		Wake:   wake,
+		MinGap: gap,
+		Clock:  r.clock,
+		Hooks:  r.passLoopHooks(),
 		Pass: func(ctx context.Context) time.Time {
 			if now := r.clock.Now(); !now.Before(due) {
 				owed = due

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -34,6 +35,12 @@ import (
 const brokerBotRepo = "cybermonklabs/legion"
 
 const brokerGitHubHost = "api.github.test"
+
+type censusGrants struct{}
+
+func (censusGrants) Grant(_ context.Context, profile string) (brokertokens.Grant, error) {
+	return brokertokens.Grant{Profile: profile, Placeholder: "census-placeholder-" + profile}, nil
+}
 
 func brokerBoot(rig *ciphertest.AccountSessionRig, mode string) bootConfig {
 	return bootConfig{

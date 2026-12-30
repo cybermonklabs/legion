@@ -112,9 +112,7 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 	var unchosen []string
 	chosen := make([]string, 0, len(repos))
 	for _, full := range repos {
-		if r.fileChoosing != nil {
-			r.fileChoosing()
-		}
+		r.runBeforeFileChoice()
 		repo, heads, waiting, err := r.passFileHeads(choose, full)
 		if err != nil {
 			if choose.Err() == nil {

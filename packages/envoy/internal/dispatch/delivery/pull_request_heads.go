@@ -1479,9 +1479,6 @@ var answerArrays = [...]answerArray{
 
 var headStates = [...]string{"open", "closed", "merged"}
 
-// PullRequestHeadStates returns the states a head row may store.
-func PullRequestHeadStates() []string { return slices.Clone(headStates[:]) }
-
 func headStateCode(state string) int32 {
 	return int32(slices.Index(headStates[:], state) + 1)
 }

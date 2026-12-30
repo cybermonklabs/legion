@@ -27,7 +27,7 @@ import (
 
 func failingCommits(r *ciRig) {
 	outage := func() error { return errors.New("the injected outage") }
-	r.tuning.beforeCommit.Store(&outage)
+	setBeforeCommit(r.t, r.tuning, &outage)
 }
 
 func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
@@ -95,7 +95,7 @@ func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
 		}
 		return nil
 	}
-	r.tuning.beforeCreate.Store(&refuse)
+	setBeforeCreate(t, r.tuning, &refuse)
 	r.startWith(r.registry, holder)
 	testwait.Until(t, "three refused creates", func() (int32, bool) { n := tries.Load(); return n, n >= 3 })
 	atCreate.Range(func(try, got any) bool {

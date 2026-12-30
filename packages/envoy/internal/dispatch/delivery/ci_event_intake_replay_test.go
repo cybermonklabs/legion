@@ -258,7 +258,7 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 	r.rowsTable()
 	epoch := r.streamEpoch()
 	failPublish := func() error { return errors.New("the injected publish failure") }
-	r.tuning.beforePublish.Store(&failPublish)
+	setBeforePublish(t, r.tuning, &failPublish)
 	r.parkedAt(epoch, 7)
 	r.start()
 	failed := testwait.Until(t, "the failed publish to leave the row parked", func() (ciParked, bool) {
@@ -268,7 +268,7 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 	if failed.reason != cievents.ParkedNoHandler || !strings.Contains(failed.errText, "the injected publish failure") {
 		t.Fatalf("after a failed publish the row is %+v, want it parked no_handler with the failure", failed)
 	}
-	r.tuning.beforePublish.Store(nil)
+	setBeforePublish(t, r.tuning, nil)
 	r.tuning.offset.Add(int64(time.Minute))
 	r.publishDelivery(ciTestKind, "delivery-wake", `{}`)
 	testwait.Until(t, "the replay message to be applied and acknowledged", func() (int64, bool) {

@@ -83,21 +83,6 @@ func (f natsWindowFeed) Consumer(ctx context.Context) (WindowConsumer, error) {
 	return WindowConsumer{Bound: bound, AckFloor: floor, Pending: pending, AckPending: ackPending}, nil
 }
 
-type caughtUpWindowFeed struct{}
-
-func (caughtUpWindowFeed) Stream(context.Context) (WindowStream, error) {
-	return WindowStream{ID: "caught-up", LastSeq: 1, MaxAge: 72 * time.Hour}, nil
-}
-
-func (caughtUpWindowFeed) Consumer(context.Context) (WindowConsumer, error) {
-	return WindowConsumer{Bound: true, AckFloor: 1}, nil
-}
-
-// CaughtUpWindowEventFeed is a WindowEventFeed for a window whose events are all applied, for a
-// test harness that delivers each event itself (mergewindowtest.Harness) and reconciles as
-// production does, through Repair. No production caller builds it.
-func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
-
 // WithEventFeed has the repair pass read the stream at its start and the delivery durable when
 // it records a repository. A bounded repair can advance read_at only if the durable counts as
 // caught up (caughtUp). With no feed, every pass reads each repository whole, as Pass does.
@@ -127,7 +112,10 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 // reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
 // it reads each repository whole.
 func (r *WindowReconcile) Repair(ctx context.Context) error {
-	return r.sweep(ctx, r.events == nil)
+	if r.events == nil {
+		return r.Pass(ctx)
+	}
+	return r.sweep(ctx, false)
 }
 
 const windowGapKeep = 7 * 24 * time.Hour

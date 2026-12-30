@@ -1063,12 +1063,12 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	}
 	fake.direct[7] = fresh
 	idle := make(chan struct{}, 1)
-	r.waitingReadiness = func() {
+	setWaitingReadiness(t, r, func() {
 		select {
 		case idle <- struct{}{}:
 		default:
 		}
-	}
+	})
 	hub := &pglisten.Hub{Owner: "readiness-held-census-test", Dial: r.pool.Listener}
 	notifications := hub.Wake(MergeWindowRefreshChannel)
 	hubDone := make(chan struct{})
