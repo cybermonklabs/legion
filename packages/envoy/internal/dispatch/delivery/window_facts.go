@@ -551,8 +551,10 @@ func windowPushMovesBase(p map[string]string) (string, bool) {
 	return branch, isBranch && branch != "" && moved
 }
 
+// windowPushMoveUncertain reports whether a push that moves the base is a move the window cannot
+// judge: its event names no force flag, and it neither creates nor deletes the branch.
 func windowPushMoveUncertain(p map[string]string) bool {
-	return p[contracts.GithubPushForcedField] == ""
+	return p[contracts.GithubPushForcedField] == "" && !commitid.Zero(p["before"]) && !commitid.Zero(p["after"])
 }
 
 func windowBaseLockKey(repo string) string {
@@ -570,12 +572,15 @@ func markWindowBaseForcePush(ctx context.Context, db windowDB, repo, branch stri
 	var wrote bool
 	err := appliedOnce(ctx, db, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
-		with marked as (
-			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain)
-			values ($1, $2, coalesce($3::timestamptz, '-infinity'), clock_timestamp(), $4)
+		with clock as (select clock_timestamp() as marked_at), marked as (
+			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain, rewritten_at)
+			select $1, $2, coalesce($3::timestamptz, '-infinity'), marked_at, $4, case when not $4 then marked_at end from clock
 			on conflict (repo, base_ref) do update
 			set pushed_at = greatest(kept.pushed_at, excluded.pushed_at),
-				invalidated_at = greatest(kept.invalidated_at, clock_timestamp()), uncertain = excluded.uncertain
+				invalidated_at = greatest(kept.invalidated_at, excluded.invalidated_at), uncertain = excluded.uncertain,
+				rewritten_at = case when not excluded.uncertain then greatest(kept.invalidated_at, excluded.invalidated_at)
+					when kept.uncertain or kept.invalidated_at <= kept.bootstrap_at then kept.rewritten_at
+					else kept.invalidated_at end
 			where $3::timestamptz is null or excluded.pushed_at >= kept.pushed_at
 			returning repo, base_ref
 		)

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The merge window reads a base branch's file lists again through its regular file step after a rewrite that GitHub proves, and after a force push whose event was parked, instead of waiting for the catch-up allowance of 360 GitHub requests an hour. Only a move that names no force flag still waits for that allowance.
+  The merge window reads a base branch's file lists again through its regular file step after a rewrite that GitHub proves, and after a force push, branch creation or branch deletion whose event was parked, instead of waiting for the catch-up allowance of 360 GitHub requests an hour. A move whose push names no force flag no longer sends the lists that an earlier confirmed rewrite dropped back to that allowance.
 time: 2026-12-30T19:11:04Z
 custom:
   Issue: INFRA-10216
