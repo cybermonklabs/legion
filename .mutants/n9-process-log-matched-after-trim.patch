@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 393d233e87f0..be2fb2ebb509 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -460,7 +460,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
+ 		case strings.Contains(line, replayClone):
+ 			test.clone = true
+ 		case strings.HasPrefix(line, replayMarker), strings.HasPrefix(line, replayAccepted), strings.HasPrefix(line, "testdb: migrated template "),
+-			replayProcessLog.MatchString(event.Output):
++			replayProcessLog.MatchString(line):
+ 			// The test runner can attribute fixture progress and the shared process log to any
+ 			// active test. The process log starts its line; a test's own output is indented, so a
+ 			// failure message that continues with a timestamp stays part of the failure.

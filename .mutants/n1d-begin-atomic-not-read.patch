@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..cd6faca02eb2 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -341,7 +341,7 @@ func (reader *sqlReader) sqlFunction(definition, at string) {
+ 			reader.unknown("a SQL function the check cannot parse", at)
+ 			continue
+ 		}
+-		reader.statement(create.ProtoReflect(), at)
++		// atomic body skipped
+ 		for _, option := range create.GetOptions() {
+ 			if option.GetDefElem().GetDefname() != "as" {
+ 				continue

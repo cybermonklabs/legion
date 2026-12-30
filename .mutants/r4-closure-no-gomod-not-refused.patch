@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..8779cfd11cc8 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -104,7 +104,7 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
+ 			root, module = dir, found[1]
+ 		}
+ 	}
+-	if module == "" {
++	if module == "" && false {
+ 		return shippedCode{}, errors.New("found no go.mod that names a module in the previous daemon's source, so the check cannot tell which packages it ships")
+ 	}
+ 	within := func(name string) bool { return root == "." || strings.HasPrefix(name, root+"/") }

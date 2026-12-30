@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 0b1d40acd889..9f65929191be 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -331,7 +331,7 @@ func readPreviousRelease(ctx context.Context, tx pg.Tx, catalog replayCatalog) (
+ 			continue
+ 		}
+ 		for _, statement := range parsed.GetStmts() {
+-			reader.statement(statement.GetStmt().ProtoReflect(), r.at)
++			_ = statement
+ 		}
+ 	}
+ 	release.functions, release.rules, release.shipped = len(functions), len(rules), catalog.Shipped

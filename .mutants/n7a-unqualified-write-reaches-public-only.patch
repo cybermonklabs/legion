@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 923015fe910f..630ac97537bb 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -154,7 +154,7 @@ func (write previousWrite) reaches(target relation) bool {
+ 	if write.Unknown != "" {
+ 		return false
+ 	}
+-	if write.Unqualified {
++	if false && write.Unqualified {
+ 		return write.Table == target.table
+ 	}
+ 	return write.relation() == target

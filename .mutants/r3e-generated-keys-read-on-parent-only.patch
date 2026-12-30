@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..7d82ec6f9bd3 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -486,7 +486,7 @@ func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, re
+ 			if len(table.Keys) == 0 {
+ 				continue
+ 			}
+-			generated, err := previousGeneratedKeys(ctx, tx, table.oid, name, table.Keys)
++			generated, err := previousGeneratedKeys(ctx, tx, parent.oid, name, table.Keys)
+ 			if err != nil {
+ 				return "", fk.refusal(fmt.Sprintf("could not read the generated columns of %s in the previous release: %v", name, err))
+ 			}

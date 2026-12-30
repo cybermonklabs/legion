@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..dd54746e54bb 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -126,7 +126,7 @@ func judgeForeignKey(fk foreignKeyCheck, child newTableFacts, parent parentFacts
+ 	if len(parent.Columns) == 0 {
+ 		return "", fk.refusal(fmt.Sprintf("cannot name the columns of %s it references in the previous release", target))
+ 	}
+-	problems = append(problems, parent.Blockers...)
++	_ = parent.Blockers
+ 	var kept []string
+ 	for _, trigger := range parent.Triggers {
+ 		if trigger.Change != "" {

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/plpgsql.go b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+index 25f7f9e8fc3b..ca5b08e1ddb2 100644
+--- a/packages/daemon/cmd/migration-rollback-check/plpgsql.go
++++ b/packages/daemon/cmd/migration-rollback-check/plpgsql.go
+@@ -231,7 +231,7 @@ func keyChange(definition string, keys []string) (string, error) {
+ 		case "PLpgSQL_stmt_return":
+ 			query, _ := asMap(asMap(inner["expr"])["PLpgSQL_expr"])["query"].(string)
+ 			if query = strings.TrimSpace(query); query != "" && !slices.Contains([]string{"new", "old", "null"}, strings.ToLower(query)) {
+-				change(fmt.Sprintf("which returns %s, not NEW, OLD or NULL", query))
++				_ = query
+ 			}
+ 		}
+ 	})

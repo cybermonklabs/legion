@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..4d7a44f01b1d 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -263,7 +263,7 @@ func migrationOf(root, name string) migrationFile {
+ 		if !found || err != nil || version <= 0 {
+ 			return migrationFile{}
+ 		}
+-		return migrationFile{Database: migrations.database, Version: version}
++		return migrationFile{}
+ 	}
+ 	return migrationFile{}
+ }

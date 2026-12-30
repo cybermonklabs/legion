@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 2fe3e34a0bca..d229b597696c 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -98,7 +98,7 @@ func previousSQL(sources map[string]string, visit func(statement *pgquery.Node,
+ 			})
+ 		}
+ 	}
+-	if parsedStatements == 0 {
++	if false {
+ 		return fmt.Errorf("found no SQL in the previous daemon's Go source")
+ 	}
+ 	return nil

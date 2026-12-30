@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 2fe3e34a0bca..1be52b4a97a0 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -39,7 +39,6 @@ func sqlStatements(text string) []*pgquery.Node {
+ 	for _, piece := range pieces {
+ 		parsed, err := pgquery.Parse(piece)
+ 		if err != nil {
+-			statements = append(statements, nil)
+ 			continue
+ 		}
+ 		sql = true

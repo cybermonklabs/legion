@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..34a17cecbce2 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -323,7 +323,6 @@ func checkCompanionNames(ctx context.Context, out io.Writer, pool *pg.Pool, cata
+ 		add(newTable{trigger.Schema, trigger.Table, trigger.Migration})
+ 	}
+ 	for _, fk := range catalog.ForeignKeys {
+-		add(newTable{fk.Schema, fk.Table, fk.Migration})
+ 		add(newTable{fk.ParentSchema, fk.ParentTable, fk.Migration})
+ 	}
+ 	if len(tables) == 0 {

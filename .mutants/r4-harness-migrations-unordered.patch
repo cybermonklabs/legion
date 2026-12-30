@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..e5ac3f07c58c 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -504,7 +504,7 @@ func buildHarnessDatabase(ctx context.Context, serverDSN string, embedded []embe
+ 	}
+ 	defer pool.Close()
+ 	ordered := slices.Clone(embedded)
+-	slices.SortFunc(ordered, func(a, b embeddedMigration) int { return cmp.Compare(a.Version, b.Version) })
++	_ = cmp.Compare[int64]
+ 	for _, migration := range ordered {
+ 		err := pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+ 			if _, err := tx.Exec(ctx, pg.Write(migration.SQL)); err != nil {

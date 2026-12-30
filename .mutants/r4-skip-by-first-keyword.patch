@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 2fe3e34a0bca..f7bce16ac767 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -84,7 +84,7 @@ func previousSQL(sources map[string]string, visit func(statement *pgquery.Node,
+ 					return true
+ 				}
+ 				sql := staticString(expr, &info)
+-				if sql == "" || seen[sql] {
++				if sql == "" || seen[sql] || strings.HasPrefix(strings.ToLower(strings.TrimSpace(sql)), "set") {
+ 					return true
+ 				}
+ 				seen[sql] = true

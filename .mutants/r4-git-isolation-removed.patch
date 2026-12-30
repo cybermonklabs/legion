@@ -1,0 +1,18 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/rollback_test.go b/packages/daemon/cmd/migration-rollback-check/rollback_test.go
+index 1a0583267d2c..6bf403348d3a 100644
+--- a/packages/daemon/cmd/migration-rollback-check/rollback_test.go
++++ b/packages/daemon/cmd/migration-rollback-check/rollback_test.go
+@@ -655,12 +655,10 @@ func TestPreviousUseReadsStatementsInsideExplainPrepareAndDo(t *testing.T) {
+ // it the working directory. Git reads no user or system configuration, so no user hook runs.
+ func gitRepository(t *testing.T, commits ...map[string]string) {
+ 	t.Helper()
+-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+ 	dir := t.TempDir()
+ 	run := func(args ...string) {
+ 		t.Helper()
+-		cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=test", "-c", "user.email=test@example.com",
++		cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com",
+ 			"-c", "commit.gpgsign=false"}, args...)...)
+ 		cmd.Dir = dir
+ 		if output, err := cmd.CombinedOutput(); err != nil {

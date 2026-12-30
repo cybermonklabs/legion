@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..dac14db529f5 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -209,12 +209,12 @@ func exemptMigrations(ctx context.Context, store pg.Tx, harness *recordedVersion
+ 	if harness != nil {
+ 		recorded[harnessDatabase] = *harness
+ 	}
+-	if slices.ContainsFunc(embedded, func(migration embeddedMigration) bool { return migration.Database == storeDatabase }) {
++	if true {
+ 		versions, err := readRecordedVersions(ctx, store)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("store database: %w", err)
+ 		}
+-		recorded[storeDatabase] = versions
++		recorded[storeDatabase], recorded[harnessDatabase] = versions, versions
+ 	}
+ 	exempt := map[migrationFile]bool{}
+ 	for _, migration := range embedded {

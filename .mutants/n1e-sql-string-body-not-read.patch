@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..29cb964194ce 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -353,7 +353,7 @@ func (reader *sqlReader) sqlFunction(definition, at string) {
+ 					continue
+ 				}
+ 				for _, inner := range body.GetStmts() {
+-					reader.statement(inner.GetStmt().ProtoReflect(), at)
++					_ = inner
+ 				}
+ 			}
+ 		}

@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 2fe3e34a0bca..22432b80493d 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -92,6 +92,9 @@ func previousSQL(sources map[string]string, visit func(statement *pgquery.Node,
+ 				parsedStatements += len(statements)
+ 				at := fileset.Position(expr.Pos()).String()
+ 				for _, statement := range statements {
++					if statement.GetDoStmt() != nil {
++						continue
++					}
+ 					visit(statement, at)
+ 				}
+ 				return true

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..b1a48a172cf8 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -283,7 +283,7 @@ func readPreviousRelease(ctx context.Context, tx pg.Tx, catalog replayCatalog) (
+ 		case "sql":
+ 			reader.sqlFunction(f.definition, at)
+ 		default:
+-			reader.unknown(fmt.Sprintf("a function in language %s", f.language), at)
++			_ = at
+ 		}
+ 	}
+ 	rows, err = tx.Query(ctx, pg.Read(`

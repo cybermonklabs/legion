@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/main.go b/packages/daemon/cmd/migration-rollback-check/main.go
+index a97b2216bf6d..9e5eda7f1f32 100644
+--- a/packages/daemon/cmd/migration-rollback-check/main.go
++++ b/packages/daemon/cmd/migration-rollback-check/main.go
+@@ -140,7 +140,7 @@ func catalogOf(loaded []migration) replayCatalog {
+ 		}
+ 		for _, trigger := range part.triggers {
+ 			trigger.Migration = part.path
+-			catalog.Triggers = append(catalog.Triggers, trigger)
++			_ = trigger
+ 		}
+ 		for _, fk := range part.foreignKeys {
+ 			fk.Migration = part.path

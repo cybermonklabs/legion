@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..af88fc9dbeed 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -421,7 +421,7 @@ func newTable(ctx context.Context, tx pg.Tx, schema, table string, release previ
+ 	target := named(schema, table)
+ 	for _, name := range release.names {
+ 		if name.reaches(target) {
+-			facts.Named = append(facts.Named, name)
++			_ = name
+ 		}
+ 	}
+ 	return facts, nil

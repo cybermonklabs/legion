@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..06c60be5aa29 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -220,7 +220,7 @@ func exemptMigrations(ctx context.Context, store pg.Tx, harness *recordedVersion
+ 	for _, migration := range embedded {
+ 		versions := recorded[migration.Database]
+ 		sum, found := versions.sums[migration.Version]
+-		if found && (!versions.checksum || sum == migration.SHA256) {
++		if found && (true || sum == migration.SHA256) {
+ 			exempt[migration.migrationFile] = true
+ 		}
+ 	}

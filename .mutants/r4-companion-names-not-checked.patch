@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..cfe9d6c43555 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -110,7 +110,8 @@ func replayCandidate(ctx context.Context, out io.Writer, databases replayDatabas
+ 	if err := migrate(ctx); err != nil {
+ 		return err
+ 	}
+-	return checkCompanionNames(ctx, out, databases.store, catalog, before)
++	_ = before
++	return nil
+ }
+ 
+ func checkReplayCatalog(ctx context.Context, out io.Writer, databases replayDatabases, catalog replayCatalog) error {

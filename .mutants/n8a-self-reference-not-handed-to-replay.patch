@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/sql.go b/packages/daemon/cmd/migration-rollback-check/sql.go
+index 371b8ecfce92..f6a098f377ef 100644
+--- a/packages/daemon/cmd/migration-rollback-check/sql.go
++++ b/packages/daemon/cmd/migration-rollback-check/sql.go
+@@ -325,7 +325,9 @@ func classifyCreatedTable(create *pgquery.CreateStmt) (migration, error) {
+ 		for _, name := range constraint.GetPkAttrs() {
+ 			fk.ParentColumns = append(fk.ParentColumns, name.GetString_().GetSval())
+ 		}
+-		result.foreignKeys = append(result.foreignKeys, fk)
++		if fk.Table != fk.ParentTable {
++			result.foreignKeys = append(result.foreignKeys, fk)
++		}
+ 	})
+ 	return result, nil
+ }

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 923015fe910f..68b2f280da88 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -124,7 +124,7 @@ func (name previousName) String() string {
+ // reaches says whether the name can mean target: a qualified name means its own table, and an
+ // unqualified one a table of its name in any schema.
+ func (name previousName) reaches(target relation) bool {
+-	return name.Table == target.table && (name.Schema == "" || name.Schema == target.schema)
++	return name.Table == target.table && name.Schema == target.schema
+ }
+ 
+ // sqlUse is what the previous release's SQL writes and which tables it names.

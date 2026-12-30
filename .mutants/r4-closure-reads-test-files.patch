@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..36d7c6e89092 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -112,7 +112,7 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
+ 	byDir := map[string][]*goPackage{}
+ 	fileset := token.NewFileSet()
+ 	for _, name := range slices.Sorted(maps.Keys(sources)) {
+-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || !within(name) {
++		if !strings.HasSuffix(name, ".go") || !within(name) {
+ 			continue
+ 		}
+ 		file, err := parser.ParseFile(fileset, name, sources[name], parser.ImportsOnly)

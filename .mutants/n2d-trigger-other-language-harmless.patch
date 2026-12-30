@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..0e8bbef8f0ea 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -629,7 +629,7 @@ func previousBeforeTriggers(ctx context.Context, tx pg.Tx, oid int64, keys []str
+ 			if strings.ContainsRune("aeiou", rune(language[0])) {
+ 				article = "an"
+ 			}
+-			trigger.Change = fmt.Sprintf("%s %s function", article, language)
++			_ = article
+ 		default:
+ 			change, err := keyChange(definition, keys)
+ 			if err != nil {

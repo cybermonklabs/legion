@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..e3c07e537dc3 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -170,7 +170,7 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
+ 			}
+ 		}
+ 	}
+-	if summary.Unknown != "" {
++	if true {
+ 		for _, pkg := range packages {
+ 			reached[pkg] = true
+ 		}

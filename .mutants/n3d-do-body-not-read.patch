@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 2fe3e34a0bca..0508b720f0c6 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -311,7 +311,7 @@ func (reader *sqlReader) doBlock(block *pgquery.DoStmt, at string) {
+ 	for strings.Contains(body, tag) {
+ 		tag = "$rollback_check" + strconv.Itoa(len(tag)) + "$"
+ 	}
+-	reader.plpgsql("do "+tag+body+tag, at)
++	_ = tag
+ }
+ 
+ // previousUse lists each distinct write in the Go SQL of the given previous release's source, at its

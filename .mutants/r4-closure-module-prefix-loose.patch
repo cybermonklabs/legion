@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..247f03c5b4b5 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -155,7 +155,7 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
+ 		queue = queue[1:]
+ 		for _, imported := range pkg.imports {
+ 			rest, inModule := strings.CutPrefix(imported, module)
+-			if !inModule || rest != "" && !strings.HasPrefix(rest, "/") {
++			if !inModule {
+ 				continue
+ 			}
+ 			found := byDir[path.Join(root, strings.TrimPrefix(rest, "/"))]

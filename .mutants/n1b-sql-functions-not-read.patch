@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..12f2a6d130bf 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -281,7 +281,7 @@ func readPreviousRelease(ctx context.Context, tx pg.Tx, catalog replayCatalog) (
+ 		case "plpgsql":
+ 			reader.plpgsql(f.definition, at)
+ 		case "sql":
+-			reader.sqlFunction(f.definition, at)
++			_ = at
+ 		default:
+ 			reader.unknown(fmt.Sprintf("a function in language %s", f.language), at)
+ 		}
