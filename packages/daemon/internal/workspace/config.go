@@ -44,13 +44,14 @@ const CheckoutTimeout = time.Hour
 const ProvisionBound = FetchBudget + CloneTimeout + CheckoutTimeout
 
 type Command struct {
-	Argv        []string
-	Env         []string
-	Dir         string
-	Stdin       string
-	Timeout     time.Duration
-	stdoutLimit int64
-	Clone       string
+	Argv                   []string
+	Env                    []string
+	Dir                    string
+	Stdin                  string
+	Timeout                time.Duration
+	stdoutLimit            int64
+	Clone                  string
+	migrateFreshRepoConfig bool
 }
 
 var exitedHook atomic.Pointer[func(Command, *os.ProcessState)]
@@ -143,6 +144,7 @@ type Workspace struct {
 	Repo          ghrepo.Repository
 	DefaultBranch string
 	TaskCopy      bool
+	Lattice       bool
 }
 
 var pinnedGitConfig = slices.Concat([][2]string{{"core.hooksPath", "/dev/null"}}, noAutoMaintenance)
@@ -244,8 +246,10 @@ func (r execRunner) child(ctx context.Context, command Command) (*exec.Cmd, func
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := disarmLegacyConfig(guarded.jjDir, guarded.repo); err != nil {
-			return nil, nil, err
+		if !command.migrateFreshRepoConfig {
+			if err := disarmLegacyConfig(guarded.jjDir, guarded.repo); err != nil {
+				return nil, nil, err
+			}
 		}
 		git, ok := r.tools["git"]
 		if !ok {
@@ -342,6 +346,10 @@ func GuardJJ(dir string) error {
 	located, err := layoutWorkspace(dir)
 	if err != nil {
 		return fmt.Errorf("refusing to run jj in %s: %w", dir, err)
+	}
+	located, err = withLatticeLayout(located)
+	if err != nil {
+		return err
 	}
 	guarded, err := guardWorkspace(located.Dir, located.Clone, true)
 	if err != nil {

@@ -404,6 +404,9 @@ func layoutWorkspace(dir string) (Workspace, error) {
 
 func located(workspace Workspace) bool {
 	want, err := locationOf(workspace.Dir)
+	if err == nil && workspace.Lattice {
+		want, err = withLatticeLayout(want)
+	}
 	return err == nil && want.Clone == workspace.Clone
 }
 
@@ -441,6 +444,9 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 	}
 	if strings.EqualFold(name, filepath.Base(issue.Dir)) {
 		return issue, nil
+	}
+	if issue.Lattice {
+		return Workspace{Dir: filepath.Join(filepath.Dir(issue.Dir), strings.ToLower(name)), Clone: issue.Dir, Bookmark: branch, Repo: issue.Repo, TaskCopy: true, Lattice: true}, nil
 	}
 	located, err := Location(stateDirOf(issue.Clone), issue.Repo, name)
 	if err != nil {
@@ -501,7 +507,14 @@ func RestoreTaskCopies(ctx context.Context, run Runner, request Request, issue W
 	if err != nil {
 		return OutsideVolume(err)
 	}
-	if issue.Dir != onDisk.Dir {
+	issue, err = withLatticeLayout(issue)
+	if err != nil {
+		return err
+	}
+	if issue.Lattice {
+		onDisk = issue
+	}
+	if issue.Lattice || issue.Dir != onDisk.Dir {
 		credential, openErr := request.Source.open(issue.Repo, issue.Bookmark, issue.DefaultBranch)
 		if openErr != nil {
 			return OutsideVolume(openErr)
@@ -543,6 +556,10 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	if err != nil {
 		return Workspace{}, err
 	}
+	issue, err = withLatticeLayout(issue)
+	if err != nil {
+		return Workspace{}, err
+	}
 	return provisionTask(ctx, checkout, run, issue, branch, log, false)
 }
 
@@ -559,6 +576,9 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 	}
 	if _, err := guardWorkspace(task.Dir, task.Clone, false); err != nil {
 		return Workspace{}, err
+	}
+	if task.Lattice {
+		return provisionLatticeTask(ctx, checkout, run, issue, task, log, restore)
 	}
 	if cloned, err := pathExists(filepath.Join(task.Clone, ".jj")); err != nil {
 		return Workspace{}, err

@@ -40,6 +40,7 @@ go_test(
         "agentsecrets_test.go",
         "config_test.go",
         "drain_test.go",
+        "lattice_unpushed_test.go",
         "outbox_test.go",
         "reap_linux_test.go",
         "redial_test.go",

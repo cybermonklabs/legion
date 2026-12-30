@@ -111,16 +111,31 @@ type workspaceReadAnswer struct {
 }
 
 func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, launch workspaceReadLauncher, cover RoleCover, dir, issue string, budget time.Duration, mergedHeads []string) (string, bool, []string, error) {
-	attr, err := roleNamespaceAttr(microVM)
-	if err != nil {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read's own namespace: %w", err)
-	}
 	if launch == nil {
 		launch = workspaceReadLaunch
 	}
 	argv, extra, err := launch(cover, microVM, dir, issue, budget, mergedHeads)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process: %w", err)
+	}
+	stdout, said, err := containedWorkspaceCommand(ctx, guard, microVM, "the workspace read", argv, extra, budget)
+	if err != nil {
+		return "", false, nil, err
+	}
+	var answer workspaceReadAnswer
+	if err := json.Unmarshal(stdout, &answer); err != nil {
+		return "", false, nil, fmt.Errorf("launcher: the workspace read's answer cannot be read: %w: %s", err, said)
+	}
+	if answer.Error != "" {
+		return "", false, nil, errors.New(answer.Error)
+	}
+	return answer.Head, answer.Changed, answer.Work, nil
+}
+
+func containedWorkspaceCommand(ctx context.Context, guard *pidGuard, microVM bool, what string, argv, extra []string, budget time.Duration) ([]byte, string, error) {
+	attr, err := roleNamespaceAttr(microVM)
+	if err != nil {
+		return nil, "", fmt.Errorf("launcher: %s's own namespace: %w", what, err)
 	}
 	bounded, cancel := context.WithTimeout(ctx, budget+workspaceReadSetup)
 	defer cancel()
@@ -131,18 +146,18 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	stdout, stderr := newAnswerBuffer(workspaceReadAnswerBytes), newAnswerBuffer(workspaceReadAnswerBytes)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if _, err := guard.start(cmd); err != nil {
-		return "", false, nil, fmt.Errorf("launcher: start the workspace read in a namespace of its own: %w", err)
+		return nil, "", fmt.Errorf("launcher: start %s in a namespace of its own: %w", what, err)
 	}
 	var user *os.File
 	if microVM {
 		if user, err = holdRoleNamespace(cmd.Process.Pid); err != nil {
-			refusal := fmt.Errorf("launcher: hold the workspace read's user namespace, which the launcher ends the read's processes by: %w", err)
+			refusal := fmt.Errorf("launcher: hold %s's user namespace, which the launcher ends its processes by: %w", what, err)
 			if ended := endUnheldRoleInit(cmd.Process.Pid); ended != nil {
-				refusal = fmt.Errorf("%w; end the read and the processes it started: %w", refusal, ended)
+				refusal = fmt.Errorf("%w; end the process and the processes it started: %w", refusal, ended)
 			}
 			_ = cmd.Wait()
 			guard.done(cmd.Process.Pid)
-			return "", false, nil, refusal
+			return nil, "", refusal
 		}
 		defer func() { _ = user.Close() }()
 	}
@@ -150,24 +165,17 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	guard.done(cmd.Process.Pid)
 	if user != nil {
 		if err := sweepUserNamespace(user); err != nil {
-			return "", false, nil, fmt.Errorf("launcher: end the processes the workspace read left: %w", err)
+			return nil, "", fmt.Errorf("launcher: end the processes %s left: %w", what, err)
 		}
 	}
 	said := strings.TrimSpace(redact.Read(stderr.buf.String(), true))
 	if waited != nil {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process ended: %w: %s", waited, said)
+		return nil, said, fmt.Errorf("launcher: %s's own process ended: %w: %s", what, waited, said)
 	}
 	if stdout.over() {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read answered %d bytes, more than the %d an answer holds", stdout.written, workspaceReadAnswerBytes)
+		return nil, said, fmt.Errorf("launcher: %s answered %d bytes, more than the %d an answer holds", what, stdout.written, workspaceReadAnswerBytes)
 	}
-	var answer workspaceReadAnswer
-	if err := json.Unmarshal(stdout.buf.Bytes(), &answer); err != nil {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read's answer cannot be read: %w: %s", err, said)
-	}
-	if answer.Error != "" {
-		return "", false, nil, errors.New(answer.Error)
-	}
-	return answer.Head, answer.Changed, answer.Work, nil
+	return stdout.buf.Bytes(), said, nil
 }
 
 type answerBuffer struct {

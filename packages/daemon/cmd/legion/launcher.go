@@ -105,7 +105,26 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr), newLatticeMaintenanceCommand(stdout, stderr))
+	return cmd
+}
+
+func newLatticeMaintenanceCommand(stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{
+		Use: launcher.LatticeMaintenanceSubcommand, Hidden: true, Args: clicmd.NoArguments,
+	}
+	flags := cmd.Flags()
+	cover := launcher.RoleCoverFlags(flags)
+	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	dir := flags.String("workspace", "", "the issue or task workspace")
+	operation := flags.String("operation", "", "save or fetch")
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
+		if err := launcher.LatticeMaintenance(ctx, cover(), *microVM, *dir, *operation, stdout); err != nil {
+			fmt.Fprintln(stderr, redact.Read(err.Error(), true))
+			return 1
+		}
+		return 0
+	})
 	return cmd
 }
 

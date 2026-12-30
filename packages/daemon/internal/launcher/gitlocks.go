@@ -68,6 +68,11 @@ type gitLockSweep struct {
 
 func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{} {
 	cfg := managers[0].cfg
+	if os.Getenv(workspace.LatticeServerEnv) != "" {
+		done := make(chan struct{})
+		close(done)
+		return done
+	}
 	if !cfg.firstProcess() {
 		managers[0].log.linef("launcher: git lock sweep: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may hold a lock",
 			os.Getpid())

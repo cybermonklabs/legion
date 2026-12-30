@@ -91,7 +91,7 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 	if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
 		return fmt.Errorf("create workspace parent: %w", err)
 	}
-	if virtual == nil {
+	if virtual == nil && !workspace.Lattice {
 		if err := removeGitWorktree(cloneDir, workspace.Dir); err != nil {
 			return err
 		}
@@ -99,6 +99,9 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 
 	add := []string{
 		"jj", "workspace", "add", workspace.Dir, "--name", workspaceName, "--revision", byCommitID(revision), "--sparse-patterns", "empty", "-R", cloneDir,
+	}
+	if workspace.Lattice {
+		add = append(add, "--no-colocate")
 	}
 	var env []string
 	if virtual != nil {

@@ -23,11 +23,15 @@ const (
 
 const sideHeadCandidates = `heads((visible() ~ ::(working_copies() | bookmarks() | remote_bookmarks() | tags())) ~ (empty() & description(exact:"")))`
 
-func workRevsetWith(sideHeads []string) string {
-	if len(sideHeads) == 0 {
+func (r jjRead) workRevsetWith(sideHeads []string) string {
+	if len(sideHeads) == 0 && !r.lattice {
 		return WorkRevset
 	}
-	return workRevsetPrefix + workRevsetRoots + ` | ` + commitIDs(sideHeads) + workRevsetFilter
+	roots := workRevsetRoots
+	if len(sideHeads) > 0 {
+		roots += " | " + commitIDs(sideHeads)
+	}
+	return workRevsetPrefix + roots + `) ~ ::(` + r.heldRevset() + `)) ~ (empty() & description(exact:""))`
 }
 
 func commitIDs(ids []string) string {
@@ -44,6 +48,14 @@ type jjRead struct {
 	dir     string
 	tempDir string
 	global  []string
+	lattice bool
+}
+
+func (r jjRead) heldRevset() string {
+	if r.lattice {
+		return originRevset + ` | remote_bookmarks(remote=exact:"lattice")`
+	}
+	return originRevset
 }
 
 func (r jjRead) command(args ...string) []string {
@@ -101,7 +113,7 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 		}
 	}
 	var initialImport string
-	if slices.ContainsFunc(candidates, func(id string) bool { return madeBy[id] == "" }) {
+	if !r.lattice && slices.ContainsFunc(candidates, func(id string) bool { return madeBy[id] == "" }) {
 		imports, err := r.run(r.command("op", "log", "-R", r.dir, "--ignore-working-copy", "--no-graph", "-T", initialGitImportTemplate)...)
 		if err != nil {
 			return nil, fmt.Errorf("read the initial Git import: %w", err)
@@ -132,7 +144,7 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	if len(ops) > 0 {
 		terms := make([]string, len(ops))
 		for i, op := range ops {
-			terms[i] = "((" + commitIDs(byOp[op]) + ") & ::at_operation(" + op + ", " + originRevset + "))"
+			terms[i] = "((" + commitIDs(byOp[op]) + ") & ::at_operation(" + op + ", " + r.heldRevset() + "))"
 		}
 		held, err := r.withRevset("log", strings.Join(terms, " | "), `commit_id ++ "\n"`)
 		if err != nil {
@@ -180,10 +192,23 @@ func leftBehindRevset(mergedHead string) string {
 }
 
 func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	r := jjRead{run: run, jj: jj, dir: dir, tempDir: tempDir, global: global}
+	ws, err := withLatticeLayout(Workspace{Dir: dir})
+	if err != nil {
+		return "", false, nil, err
+	}
+	r := jjRead{run: run, jj: jj, dir: dir, tempDir: tempDir, global: global, lattice: ws.Lattice}
+	if ws.Lattice {
+		mergedHeads, err = r.nativeMergedHeads(mergedHeads)
+		if err != nil {
+			return "", false, nil, err
+		}
+	}
 	head, changed, listed, work, err := readOrdinaryWork(r, "", mergedHeads)
 	if err != nil || len(work) == 0 {
 		return head, changed, work, err
+	}
+	if ws.Lattice {
+		return r.gitWorkIDs(head, changed, work)
 	}
 	located, err := layoutWorkspace(dir)
 	if err != nil {
@@ -209,7 +234,18 @@ func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string,
 }
 
 func ReadReleaseWork(run func(args ...string) (string, error), jj, dir, attribution string, mergedHeads []string) (changed bool, count int, err error) {
-	_, changed, _, work, err := readOrdinaryWork(jjRead{run: run, jj: jj, dir: dir}, attribution, mergedHeads)
+	ws, err := withLatticeLayout(Workspace{Dir: dir})
+	if err != nil {
+		return false, 0, err
+	}
+	r := jjRead{run: run, jj: jj, dir: dir, lattice: ws.Lattice}
+	if ws.Lattice {
+		mergedHeads, err = r.nativeMergedHeads(mergedHeads)
+		if err != nil {
+			return false, 0, err
+		}
+	}
+	_, changed, _, work, err := readOrdinaryWork(r, attribution, mergedHeads)
 	return changed, len(work), err
 }
 
@@ -219,11 +255,11 @@ func readOrdinaryWork(r jjRead, attribution string, mergedHeads []string) (strin
 		if err != nil {
 			return "", err
 		}
-		ordinary := workRevsetWith(sideHeads)
+		ordinary := r.workRevsetWith(sideHeads)
 		if attribution == "" {
 			return ordinary, nil
 		}
-		return "(" + ordinary + ") | ((" + attribution + `) ~ ::(` + originRevset + `) ~ root() ~ (empty() & description(exact:"")))`, nil
+		return "(" + ordinary + ") | ((" + attribution + `) ~ ::(` + r.heldRevset() + `) ~ root() ~ (empty() & description(exact:"")))`, nil
 	}, mergedHeads)
 }
 
@@ -305,7 +341,7 @@ func readWork(r jjRead, revset func() (string, error), mergedHeads []string) (he
 	}
 	changed = empty == "false"
 	if changed {
-		held := "::(" + originRevset + ")"
+		held := "::(" + r.heldRevset() + ")"
 		if len(mergedHeads) > 0 {
 			held += " | " + mergedAncestry(mergedHeads)
 		}

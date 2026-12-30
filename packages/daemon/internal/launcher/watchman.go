@@ -382,7 +382,11 @@ func primeWatchman(ctx context.Context, ended <-chan struct{}, crawled chan<- st
 		return workspace.RunCommand(bounded, nestedReadStarter, bound, time.Now(), env, "/", stdin, argv)
 	}
 	began := time.Now()
-	out, err := client(watchmanCrawlBound, nil, "watch-project", cfg.Workspace)
+	watch := "watch-project"
+	if os.Getenv(workspace.LatticeServerEnv) != "" {
+		watch = "watch"
+	}
+	out, err := client(watchmanCrawlBound, nil, watch, cfg.Workspace)
 	var watched struct {
 		watchmanReply
 		Watch        string `json:"watch"`
@@ -397,7 +401,7 @@ func primeWatchman(ctx context.Context, ended <-chan struct{}, crawled chan<- st
 	if err != nil {
 		return failed("the watch of "+cfg.Workspace, err)
 	}
-	cfg.say("watchman: watching %s; watch-project, which waits for watchman's first crawl, took %s", cfg.Workspace, time.Since(began).Round(time.Millisecond))
+	cfg.say("watchman: watching %s; %s, which waits for watchman's first crawl, took %s", cfg.Workspace, watch, time.Since(began).Round(time.Millisecond))
 	began = time.Now()
 	options := map[string]any{
 		"expression": []string{"false"}, "fields": []string{"name"}, "empty_on_fresh_instance": true,

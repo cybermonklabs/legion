@@ -149,6 +149,13 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string, format r
 	if err != nil {
 		return nil, err
 	}
+	workspace, err = withLatticeLayout(workspace)
+	if err != nil {
+		return nil, err
+	}
+	if workspace.Lattice {
+		return openLatticeReviewStore(ctx, run, workspace, format)
+	}
 	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
 		return nil, err
 	}
@@ -169,6 +176,30 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string, format r
 	}
 	if err := store.holdCloneFormat(ctx, gitDir); err != nil {
 		store.close()
+		return nil, err
+	}
+	store.objects, store.repo = objects, workspace.Repo
+	return store, nil
+}
+
+func openLatticeReviewStore(ctx context.Context, run Runner, workspace Workspace, format reviewFormat) (*reviewObjectStore, error) {
+	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, true); err != nil {
+		return nil, err
+	}
+	cache := filepath.Join(reviewStagingRoot, ".legion-lattice-review-"+workspace.Repo.Owner()+"."+workspace.Repo.Name()+"."+format.name)
+	objects := filepath.Join(cache, "objects")
+	for _, dir := range []string{cache, objects} {
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, dir, dir)
+		if err != nil {
+			return nil, err
+		}
+		_ = unix.Close(fd)
+	}
+	store, err := newReviewStore(ctx, run, reviewStagingRoot, format)
+	if err != nil {
 		return nil, err
 	}
 	store.objects, store.repo = objects, workspace.Repo

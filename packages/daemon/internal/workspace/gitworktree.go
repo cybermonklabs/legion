@@ -165,6 +165,14 @@ func WorkspaceOf(dir string) (Workspace, error) {
 	if err != nil {
 		return Workspace{}, err
 	}
+	workspace, err = withLatticeLayout(workspace)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if workspace.Lattice {
+		_, err := guardWorkspace(workspace.Dir, workspace.Clone, true)
+		return workspace, err
+	}
 	dir = workspace.Dir
 	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
 		return Workspace{}, err

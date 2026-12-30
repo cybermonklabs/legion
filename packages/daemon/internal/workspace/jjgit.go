@@ -63,7 +63,7 @@ func runCommandOn(ctx context.Context, start procgroup.Starter, graceNow func() 
 		}
 		return "", errors.New(message)
 	}
-	exited := Result{ExitCode: cmd.ProcessState.ExitCode(), Stderr: stderr.String()}
+	exited := Result{ExitCode: cmd.ProcessState.ExitCode(), Stdout: stdout.String(), Stderr: stderr.String()}
 	return "", &commandExit{exited, fmt.Sprintf("Command failed (exit %d): %s\n%s", exited.ExitCode, command, report)}
 }
 

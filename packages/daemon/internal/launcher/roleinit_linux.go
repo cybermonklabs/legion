@@ -1074,6 +1074,30 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 }
 
 func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home string, release func(), err error) {
+	var configID string
+	var repoConfig []byte
+	if os.Getenv(workspace.LatticeServerEnv) != "" {
+		ws, err := workspace.WorkspaceOf(dir)
+		if err != nil {
+			return "", nil, err
+		}
+		if !ws.Lattice {
+			return "", nil, fmt.Errorf("the workspace %s has no Lattice repository", dir)
+		}
+		id, err := rolefile.Read(filepath.Join(ws.Clone, ".jj", "repo", "config-id"), 256)
+		if err != nil {
+			return "", nil, fmt.Errorf("read the Lattice repository configuration id: %w", err)
+		}
+		configID = strings.TrimSpace(string(id))
+		if !filepath.IsLocal(configID) || configID == "." || filepath.Base(configID) != configID {
+			return "", nil, fmt.Errorf("invalid Lattice repository configuration id %q", configID)
+		}
+		config := filepath.Join(cover.HomeMounts, ConfigHomeDir, "jj", "repos", configID, "config.toml")
+		repoConfig, err = rolefile.Read(config, workspaceReadAnswerBytes)
+		if err != nil {
+			return "", nil, fmt.Errorf("read the provisioned Lattice repository configuration: %w", err)
+		}
+	}
 	reviews, _ := workspace.ReviewRootOf(dir)
 	if err := containEveryRoleCover(cover, reviews, microVM); err != nil {
 		return "", nil, err
@@ -1086,10 +1110,22 @@ func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home strin
 		_ = os.Remove(home)
 		return "", nil, fmt.Errorf("give the read's home a filesystem of its own: %w", err)
 	}
-	return home, func() {
+	cleanup := func() {
 		_ = unix.Unmount(home, unix.MNT_DETACH)
 		_ = os.Remove(home)
-	}, nil
+	}
+	if configID != "" {
+		configDir := filepath.Join(home, ".config", "jj", "repos", configID)
+		if err := os.MkdirAll(configDir, 0o700); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "config.toml"), repoConfig, 0o600); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+	}
+	return home, cleanup, nil
 }
 
 const workspaceReadHome = "size=64m,mode=0700"

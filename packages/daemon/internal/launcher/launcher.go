@@ -212,6 +212,7 @@ func Run(ctx context.Context, cfg Config) error {
 	for _, m := range managers {
 		m.watchmanSock = sock
 	}
+	lattice := serveLattice(ctx, cfg, os.Getenv(workspace.LatticeServerEnv), latticeProcess{cfg: cfg, guard: pids}, managers[0].log.linef)
 	var testPG <-chan struct{}
 	if cfg.TestPostgres {
 		testPG = serveTestPG(ctx, cfg, managers[0].log, pids)
@@ -238,6 +239,7 @@ func Run(ctx context.Context, cfg Config) error {
 	<-homeLayers
 	<-locks
 	<-watching
+	<-lattice
 	return ctx.Err()
 }
 
