@@ -679,3 +679,31 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_empty_removal",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'of an empty topic ends in one report'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "empty-removal"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_empty_frame",
+    size = "small",
+    srcs = ["src/__tests__/consumer-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/__tests__/consumer-delivery.test.ts", "-t", "'a frame that fits no record ends at once'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "empty-frame"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

@@ -3,6 +3,9 @@ export const FOLLOW_SAVE_WAIT_MS = 3_000;
 export const FOLLOW_NOT_SAVED =
   "Not saved yet: this change counts now, and a restart before the session's records answer can undo it.";
 
+const STOPPED_BEFORE_ITS_TURN =
+  "the call was stopped while it waited for an earlier change of the same topics, so it changed nothing";
+
 export class FollowSaves {
   readonly #signal: AbortSignal | undefined;
   #leftMs = FOLLOW_SAVE_WAIT_MS;
@@ -14,6 +17,24 @@ export class FollowSaves {
 
   get isLate(): boolean {
     return this.#isLate;
+  }
+
+  recordsAreShut(): void {
+    this.#isLate = true;
+  }
+
+  async untilTurn(earlier: Promise<unknown>): Promise<void> {
+    const stopped = Promise.withResolvers<never>();
+    const stop = (): void => stopped.reject(new Error(STOPPED_BEFORE_ITS_TURN));
+    this.#signal?.addEventListener("abort", stop, { once: true });
+    if (this.#signal?.aborted) stop();
+    if (process.env["LEGION_CONTROL"] === "c2") stopped.promise.catch(() => undefined);
+    try {
+      if (process.env["LEGION_CONTROL"] === "c2") await earlier;
+      else await Promise.race([earlier, stopped.promise]);
+    } finally {
+      this.#signal?.removeEventListener("abort", stop);
+    }
   }
 
   async settle(save: Promise<void> | undefined): Promise<void> {
