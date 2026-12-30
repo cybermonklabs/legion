@@ -15,9 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type fakeStreamPublisher struct {
@@ -83,8 +84,9 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 		{name: "already missing", connection: "ready", want: streamMissing},
 		{name: "late connection with no stream", connection: "late", want: streamMissing},
 		{name: "no connection before the bound", connection: "never", want: streamUnknown, level: slog.LevelInfo, message: "NATS did not answer at start"},
-		{name: "denied", connection: "ready", readErr: bus.ErrPublishDenied, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
+		{name: "denied", connection: "ready", readErr: envoybustest.ErrPublishDenied, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 		{name: "timed out", connection: "ready", readErr: context.DeadlineExceeded, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
+		{name: "late connection with a silent read", connection: "late", readErr: context.DeadlineExceeded, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 		{name: "JetStream disabled", connection: "ready", readErr: natsgo.ErrJetStreamNotEnabled, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,7 +113,7 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 				answer <- startCheck{state, notFound}
 			}()
 			if tc.connection != "ready" {
-				clk.AwaitArmedAt(t, "the connect check", start.Add(5*time.Second))
+				clk.AwaitArmedAt(t, "the start check", start.Add(5*time.Second))
 				if tc.connection == "late" {
 					clk.Advance(4 * time.Second)
 					publisher.changeConnection(true)
@@ -121,8 +123,8 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 			}
 			if tc.readErr == context.DeadlineExceeded {
 				testwait.Receive(t, "the start's stream read", reads)
-				clk.AwaitArmedAt(t, "the stream read's bound", start.Add(5*time.Second))
-				clk.Advance(5 * time.Second)
+				clk.AwaitArmedAt(t, "the stream read's end", start.Add(5*time.Second))
+				clk.Set(start.Add(5 * time.Second))
 			}
 			got := testwait.Receive(t, "the start check's decision", answer)
 			if got.state != tc.want {
@@ -160,9 +162,9 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		{name: "present to missing with the variable", initial: streamPresent, want: streamMissing, operatorMade: true, logged: errors.New("ENVOY_NOTIFICATIONS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"), level: slog.LevelError, message: "the NATS stream is missing"},
 		{name: "still missing", initial: streamMissing, want: streamMissing},
 		{name: "missing to present", initial: streamMissing, want: streamPresent, found: true, level: slog.LevelInfo, message: "the NATS stream is back"},
-		{name: "present to unknown", initial: streamPresent, want: streamUnknown, err: bus.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
-		{name: "missing to unknown", initial: streamMissing, want: streamUnknown, err: bus.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
-		{name: "still unknown", initial: streamUnknown, want: streamUnknown, err: bus.ErrPublishDenied},
+		{name: "present to unknown", initial: streamPresent, want: streamUnknown, err: envoybustest.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
+		{name: "missing to unknown", initial: streamMissing, want: streamUnknown, err: envoybustest.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
+		{name: "still unknown", initial: streamUnknown, want: streamUnknown, err: envoybustest.ErrPublishDenied},
 		{name: "replaced connection", initial: streamMissing, want: streamMissing, found: true, stale: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -174,7 +176,7 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 				return tc.found, tc.err
 			}
 			clk := clocktest.New(time.Now())
-			presence := newStreamPresence(tc.initial, bus.MissingStore(bus.Stream, tc.operatorMade, false, natsgo.ErrStreamNotFound))
+			presence := newStreamPresence(tc.initial, envoybustest.MissingStore(testnatsstream.NotificationsStream, tc.operatorMade, false, natsgo.ErrStreamNotFound))
 			if tc.initial == streamMissing {
 				presence.line.Due(clk.Now(), streamFollowEvery)
 			}
@@ -237,7 +239,7 @@ func TestDispatchNamesAMissingStreamAgainEachMinute(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		publisher := newFakeStreamPublisher(true)
 		publisher.read = func(context.Context) (bool, error) { return false, nil }
-		presence := newStreamPresence(streamPresent, bus.MissingStore(bus.Stream, true, false, natsgo.ErrStreamNotFound))
+		presence := newStreamPresence(streamPresent, envoybustest.MissingStore(testnatsstream.NotificationsStream, true, false, natsgo.ErrStreamNotFound))
 		log := &logtest.Recorder{}
 		start := time.Now()
 		ctx, stop := context.WithTimeout(t.Context(), 2*time.Minute+time.Second)
@@ -278,8 +280,8 @@ func wantStreamLog(t *testing.T, log *logtest.Recorder, level slog.Level, messag
 		}
 		return true
 	})
-	if (level != slog.LevelInfo || message == "the NATS stream is back") && stream != bus.Stream {
-		t.Errorf("log stream = %q, want %q", stream, bus.Stream)
+	if (level != slog.LevelInfo || message == "the NATS stream is back") && stream != testnatsstream.NotificationsStream {
+		t.Errorf("log stream = %q, want %q", stream, testnatsstream.NotificationsStream)
 	}
 	if fmt.Sprint(err) != fmt.Sprint(cause) {
 		t.Errorf("log error = %v, want %v", err, cause)

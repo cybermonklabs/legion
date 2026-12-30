@@ -40,6 +40,7 @@ type Admission struct {
 	project           string
 	log               *slog.Logger
 	now               func() time.Time
+	stalledTreeNotice time.Duration
 	rank              rankReads
 	experiments       []config.Experiment
 	taskReader        func(string)
@@ -54,7 +55,7 @@ type Admission struct {
 	pending                        map[string]heldSummary
 	retainedListings               map[string]heldSummary
 	stamps                         uint64
-	target                         int64
+	barrier                        intake.RecoveryBarrier
 	holds                          uint64
 	catchingUp                     map[string]struct{}
 	catchUpReleases, catchUpPassed uint64
@@ -72,8 +73,6 @@ type Admission struct {
 
 	waitsLogged map[string][]string
 	waitsPass   uint64
-
-	openCapabilities func() []string
 
 	unclassifiedLogged map[string]uint64
 
@@ -94,12 +93,12 @@ type operation struct {
 	rankNeedsTaskRead bool
 }
 
-func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
-	a.lingerWake = wake
+func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
+	a.stalledTreeNotice = bound
 }
 
-func (a *Admission) ReportCapabilities(open func() []string) {
-	a.openCapabilities = open
+func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
+	a.lingerWake = wake
 }
 
 func (a *Admission) UseTaskReader(read func(string)) {
@@ -303,8 +302,9 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
-		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
+	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now, barrier: intake.NoBarrier(),
+		stalledTreeNotice: config.DefaultStalledTreeNotice,
+		pending:           make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
 		waitsLogged: make(map[string][]string), answeredReadAfter: afterFunc}
 }
 
@@ -390,7 +390,7 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 		return err
 	}
 	if tick {
-		if err := a.tickWake(ctx, tx, final); err != nil {
+		if err := a.logTickSlots(ctx, tx, final); err != nil {
 			return err
 		}
 	}
@@ -426,7 +426,7 @@ func afterCommit(ctx context.Context, fn func()) {
 	}
 }
 
-func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
+func (a *Admission) logTickSlots(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	read, err := a.tickRead(ctx, tx, final)
 	if err != nil {
 		return err
@@ -438,9 +438,7 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
-		Blocked: read.blocked, Slots: read.slots}, a.project, a.now())
-	return err
+	return nil
 }
 
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
@@ -753,9 +751,6 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	if err != nil || pending {
 		return false, err
 	}
-	if notice.Kind == record.TickNotice && a.openCapabilities != nil {
-		notice.OpenCapabilities = a.openCapabilities()
-	}
 	if err := a.enqueue(ctx, tx, issue, notice, dueAt); err != nil {
 		return false, err
 	}
@@ -907,15 +902,15 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 	return phaseWorker{issue: issue, root: issue, role: claim.RoleArchitect, token: token}, true
 }
 
-func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition) ([]string, error) {
+func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) ([]string, error) {
 	return a.reconcile(ctx, tx, summaries, target, position, true)
 }
 
-func (a *Admission) Recover(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition) ([]string, error) {
+func (a *Admission) Recover(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) ([]string, error) {
 	return a.reconcile(ctx, tx, summaries, target, position, false)
 }
 
-func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition, boot bool) ([]string, error) {
+func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition, boot bool) ([]string, error) {
 	op := &operation{Admission: a}
 	name := "admit.Recover"
 	if boot {
@@ -945,13 +940,30 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	live := record.LiveRoots(issues, facts)
 
+	var withoutAdmission map[string]int64
+	if !boot {
+		withoutAdmission, err = a.recoveryListingSequences(ctx, tx, summaries)
+		if err != nil {
+			return nil, err
+		}
+	}
 	caughtUp := position.Reached(target)
 	deferred := make(map[string]intake.DispatchIssue)
 	var refused []string
 	for _, summary := range parentsFirst(summaries) {
-		outcome, err := a.applySummary(ctx, tx, summary, live, !caughtUp)
-		if err != nil {
-			return nil, err
+		var outcome summaryOutcome
+		if applied, found := withoutAdmission[summary.Key]; found && !summaryNeedsApply(summary) {
+			switch {
+			case a.summaryOutdated(summary, applied):
+				outcome = summaryStale
+			case !caughtUp && summary.Seq > 0:
+				outcome = summaryHeld
+			}
+		} else {
+			outcome, err = a.applySummary(ctx, tx, summary, live, !caughtUp)
+			if err != nil {
+				return nil, err
+			}
 		}
 		switch outcome {
 		case summaryHeld:
@@ -978,6 +990,68 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	op.endFact(ctx)
 	return refused, nil
+}
+
+// summaryNeedsApply answers whether applyListed would do anything for a listed summary that the
+// record holds no issue row for. Recovery reads the applied sequence of every other summary in one
+// query and decides it there, with no read of its own.
+func summaryNeedsApply(summary intake.DispatchIssue) bool {
+	return summaryCanAdmit(summary) || summaryCancelsUnderParent(summary)
+}
+
+func summaryCanAdmit(summary intake.DispatchIssue) bool {
+	return summary.Status == "todo" && (summary.HandedOver || summary.Parent != "") ||
+		summary.LabelledTriageRoot() && summary.LabelSetByPerson() || summary.LinksKnown
+}
+
+// summaryCancelsUnderParent names a closed child whose close cancelled it. applyListed passes it to
+// the workflow engine even with no issue row of its own, and the engine wakes a parent whose last
+// open child has closed, so recovery keeps it on the apply path.
+func summaryCancelsUnderParent(summary intake.DispatchIssue) bool {
+	return summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0 && summary.Parent != ""
+}
+
+func (a *Admission) recoveryListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
+	return a.listingSequencesWithoutAdmission(ctx, tx, summaries, "recovery")
+}
+
+// heldListingSequences reads what the release of the held summaries would otherwise read one key at
+// a time. A consumer that falls far behind can hold every unrecorded closed summary of a listing,
+// and the release runs inside the transaction that holds the project's event-processing lock: at
+// 350,000 held summaries the per-key reads of applySummary are 700,000 queries under that lock.
+// These two queries take their place, and only a summary that can admit or wake a parent still
+// goes through applySummary.
+func (a *operation) heldListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
+	return a.listingSequencesWithoutAdmission(ctx, tx, summaries, "the release of the held summaries")
+}
+
+// listingSequencesWithoutAdmission answers, for each listed summary that admits nothing and wakes
+// nobody, how far the daemon has applied that issue's facts, and leaves out every summary the
+// record holds an issue row for. Those rows are what applySummary would read key by key; a summary
+// this map names needs no read of its own, since applyListed does nothing for it beyond the
+// comparison with that sequence. It reads issues by key alone, as applySummary's own read does.
+func (a *Admission) listingSequencesWithoutAdmission(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, what string) (map[string]int64, error) {
+	var inactive []string
+	for _, summary := range summaries {
+		if !summaryNeedsApply(summary) {
+			inactive = append(inactive, summary.Key)
+		}
+	}
+	if len(inactive) == 0 {
+		return nil, nil
+	}
+	stored, err := a.store.IssuesByKey(ctx, tx, inactive)
+	if err != nil {
+		return nil, fmt.Errorf("read %s's recorded issues: %w", what, err)
+	}
+	applied, err := a.store.DispatchIssuesApplied(ctx, tx, inactive)
+	if err != nil {
+		return nil, fmt.Errorf("read %s's applied Dispatch sequences: %w", what, err)
+	}
+	for _, issue := range stored {
+		delete(applied, issue.Key)
+	}
+	return applied, nil
 }
 
 func parentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
@@ -1172,7 +1246,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
-		if summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0 && summary.Parent != "" {
+		if summaryCancelsUnderParent(summary) {
 			_, err := a.engine.Apply(ctx, tx, summary)
 			return err
 		}
@@ -1350,12 +1424,16 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 	if err != nil {
 		return false, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", summary.Key, err)
 	}
+	return a.summaryOutdated(summary, applied), nil
+}
+
+func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64) bool {
 	if !record.Outdated(record.ReadSeq, applied, summary.Seq) {
-		return false, nil
+		return false
 	}
 	a.log.Debug("admission: the listing is older than an issue fact of the issue the daemon applied; it records nothing",
 		"issue", summary.Key, "listed", summary.Seq, "applied", applied)
-	return true, nil
+	return true
 }
 
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
@@ -2461,6 +2539,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
 		return 0, released, err
 	}
+	if err := a.tellStalledTrees(ctx, tx, judgement, gate); err != nil {
+		return 0, released, err
+	}
 	if !facts.RankCurrent {
 		if err := a.needRank(ctx, tx, judgement); err != nil {
 			return 0, released, err
@@ -3152,23 +3233,25 @@ func (a *Admission) HoldsIssue(key string) bool {
 	return held
 }
 
-func (a *Admission) Target() int64 {
+// HoldBarrier snapshots the hold version and what the held work waits for.
+func (a *Admission) HoldBarrier() (uint64, intake.RecoveryBarrier) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.target
+	return a.holds, a.barrier
 }
 
-func (a *Admission) Holds() uint64 {
+// Retarget makes all held work wait for next, a barrier read after its listings. It does nothing
+// where the held work has changed since HoldBarrier answered version and barrier. Of a position read
+// before it, only the ack floor can still release the work, where next is of the same source.
+func (a *Admission) Retarget(version uint64, barrier, next intake.RecoveryBarrier) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.holds
-}
-
-// HoldTarget snapshots the hold version and its required stream position.
-func (a *Admission) HoldTarget() (uint64, int64) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.holds, a.target
+	if len(a.pending) == 0 || a.holds != version || a.barrier != barrier {
+		return false
+	}
+	a.holds++
+	a.barrier = next
+	return true
 }
 
 type heldSummary struct {
@@ -3176,17 +3259,15 @@ type heldSummary struct {
 	stamp   uint64
 }
 
-func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, target int64) {
+func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, target intake.RecoveryBarrier) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.barrier = a.barrier.Join(target)
 	for key, summary := range deferred {
 		a.stamps++
 		a.pending[key] = heldSummary{summary: summary, stamp: a.stamps}
 	}
 	a.holds++
-	if target > a.target {
-		a.target = target
-	}
 }
 
 func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
@@ -3226,9 +3307,17 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			held = append(held, hold.summary)
 		}
 		slices.SortFunc(held, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
+		withoutAdmission, err := a.heldListingSequences(ctx, tx, held)
+		if err != nil {
+			return nil, err
+		}
 		for _, summary := range parentsFirst(held) {
-			outcome, err := a.applySummary(ctx, tx, summary, live, false)
-			if err != nil {
+			var outcome summaryOutcome
+			if applied, found := withoutAdmission[summary.Key]; found {
+				if a.summaryOutdated(summary, applied) {
+					outcome = summaryStale
+				}
+			} else if outcome, err = a.applySummary(ctx, tx, summary, live, false); err != nil {
 				return nil, err
 			}
 			if outcome == summaryStale {
@@ -3264,7 +3353,7 @@ func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[str
 	if position.HoldVersion != a.holds {
 		position.CoveredThrough, position.Idle = 0, false
 	}
-	if len(a.pending) == 0 || !position.Reached(a.target) {
+	if len(a.pending) == 0 || !position.Reached(a.barrier) {
 		return nil
 	}
 	return maps.Clone(a.pending)
@@ -3273,11 +3362,21 @@ func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[str
 func (a *Admission) clearReleased(releasing map[string]heldSummary) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	changed := false
 	for key, applied := range releasing {
-		if a.pending[key].stamp == applied.stamp {
+		switch hold, held := a.pending[key]; {
+		case held && hold.stamp == applied.stamp:
 			delete(a.pending, key)
 			a.stamps++
+		case held:
+			changed = true
 		}
+	}
+	if changed {
+		a.holds++
+	}
+	if len(a.pending) == 0 {
+		a.barrier = intake.NoBarrier()
 	}
 }
 

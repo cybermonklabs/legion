@@ -81,6 +81,7 @@ func newHiddenTargetRig(t *testing.T) *hiddenTargetRig {
 	}
 	requireStatus(t, rig.subscribe(t, rig.personToken(hiddenStopped, "PRIV"), hiddenStopped), http.StatusOK, "the registration of the session that stops")
 	stopSession(t, rig.mux, hiddenStopped, "")
+	awaitConsumerDeletes(t, rig.deps.consumers, "the reads of a session's record are counted")
 	registerScoped(t, rig.deps.known, "named:PRIV:fleet@example.com", []string{"PRIV"}, hiddenStoppedAgent, hiddenShownAgent)
 	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, shownHiddenAgent)
 	registerScoped(t, rig.deps.known, "named:PRIV:fleet@example.com", []string{"PRIV"}, hiddenUndecoded)
@@ -645,8 +646,8 @@ func TestARoleNamesNoHolderThatMovedIntoPrivInARemadeBucket(t *testing.T) {
 
 // TestACallerWhomNoRuleHoldsReadsARemadeBucketAsItStands: the revisions of a bucket that is made again start
 // at 1, and until the listener has seen that, its own copy keeps a deletion of a higher one. A session that
-// registers again is shown to a service credential, and to a token that names each private project. For a
-// caller whom the rule may hide sessions from, the copy decides until then.
+// registers again is shown to Dispatch, and to a token that names each private project. For a caller whom
+// the rule may hide sessions from, the copy decides until then.
 func TestACallerWhomNoRuleHoldsReadsARemadeBucketAsItStands(t *testing.T) {
 	t.Parallel()
 	const back = "ses_back_in_a_remade_bucket"
@@ -681,8 +682,9 @@ func TestACallerWhomNoRuleHoldsReadsARemadeBucketAsItStands(t *testing.T) {
 	}
 	for _, include := range []string{"", "?include=unresponsive,stopped"} {
 		path := "/v1/registry/" + back + include
-		requireStatus(t, rig.callShared(t, http.MethodGet, path, ""), http.StatusOK, path+" by a service credential")
+		requireStatus(t, rig.callDispatch(t, http.MethodGet, path, ""), http.StatusOK, path+" by Dispatch")
 		requireStatus(t, rig.call(t, http.MethodGet, rig.personToken(privIntruder, "INFRA", "PRIV"), path, ""), http.StatusOK, path+" by a token naming PRIV")
 		requireStatus(t, rig.call(t, http.MethodGet, rig.namedToken(privIntruder, "INFRA"), path, ""), http.StatusNotFound, path+" by a token that does not name PRIV")
+		requireStatus(t, rig.callShared(t, http.MethodGet, path, ""), http.StatusNotFound, path+" by the shared key")
 	}
 }

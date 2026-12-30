@@ -59,7 +59,7 @@ type command struct {
 var commands = []command{
 	{"result-grant", "agent-secrets result-grant -- COMMAND [ARGS...]", "Prove a GitHub workflow run and run COMMAND with a results-only proxy placeholder.\nThe broker alone holds the access token and signing key; the command receives neither."},
 	{"github-session", "agent-secrets github-session --runtime-dir DIR --profile NAME --target OWNER/REPO --ready-fd FD",
-		"Serve the read-only GitHub CLI pilot over a private Unix socket until stdin closes.\nWrite ready to FD after the socket, configuration and grant are usable."},
+		"Serve the read-only GitHub CLI pilot over a private Unix socket until stdin closes.\nWrite ready to FD once the socket and configuration are usable and the grant is live. GitHub is first\nasked for the token at the first call, which is refused for a repository the App does not reach."},
 	{"keygen", "agent-secrets keygen --out <dir>",
 		"Write a new signing key to <dir>/key.pem and print its thumbprint. A box's launcher runs it\ninside the box before enrolling it."},
 	{"enroll", "agent-secrets enroll --helper --runtime-id <id> --thumbprint <tp> [--session-id <id>] [--projects <keys>] | --pod [--service <name>] [--pod-token-file <file>] [--out <dir>] [--projects <keys>]",
@@ -89,7 +89,7 @@ var commands = []command{
 	{"--version", "agent-secrets --version",
 		"Print the release this binary was built as."},
 	{"renew", "agent-secrets renew [--pod-token-file FILE | --sign-in]",
-		"Keep an agent box's or pod's enrollment lease alive, renewing it until interrupted. A pod\nnames its projected service-account token's file, read again before each renewal, so each\nrenewal sends the token of that moment, which the broker checks names the pod the enrollment\nwas made for. POD_TOKEN_REQUIRED, ENROLLMENT_NOT_LIVE, or an older broker's PROOF_INVALID\nsaying \"not live\" exits 76, naming the enrollment, HTTP status and broker code; every other\nrefusal retries. With --sign-in, renew the enrollment of the person signed in on this machine\nwhile it is in use, and stop once nothing needs it, trading the person's identity again before\nthe sign-in's credential expires: the commands that sign as the sign-in start this renewer\nthemselves, one for each sign-in, writing to renewer.log in its renewal directory beside the\nsign-in's record. It exits 76 on a refusal for good as above, and 1 once for 30 minutes, or two\nleases where that is longer, no renewal got through or no answer of the broker said whether\nanything needs the enrollment."},
+		"Keep an agent box's or pod's enrollment lease alive, renewing it until interrupted. A pod\nnames its projected service-account token's file, read again before each renewal, so each\nrenewal sends the token of that moment, which the broker checks names the pod the enrollment\nwas made for. POD_TOKEN_REQUIRED, ENROLLMENT_NOT_LIVE, or an older broker's PROOF_INVALID\nsaying \"not live\" exits 76, naming the enrollment, HTTP status and broker code; every other\nrefusal retries. With --sign-in, renew the enrollment of the person signed in on this machine\nwhile it is in use, and stop once nothing needs it, trading the person's identity again before\nthe sign-in's credential expires. Commands that sign as the sign-in start one renewer for each\nlogin and broker. Its log is at <hash>.renewal/<scope>/renewer.log beside the sign-in's record.\nIt exits 76 on a permanent refusal as above, and 1 once for 30 minutes, or two leases where\nthat is longer, no renewal got through or no answer of the broker said whether anything\nneeds the enrollment."},
 	{"request", "agent-secrets request NAME... [--reason TEXT] [--ttl DURATION] [--json]",
 		"Request secrets and print the request's id, state and source, the broker's own detail when\nit denied them, and who approves it and where while it waits; exit 75 while it waits for\napproval and 77 when it is denied. A name a person must approve needs\n--reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours\notherwise (until this session ends when every secret is tagged\ndefault-grant=session)."},
 	{"status", "agent-secrets status <request_id> [--json]",
@@ -209,8 +209,8 @@ func runWithSessionAncestors(args []string, stdout, stderr io.Writer, ancestorOw
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
 		return exitUsageError
 	}
-	if cipherclient.ProxiedLocalhost(brokerBaseURL().Raw()) {
-		fmt.Fprintf(stderr, "agent-secrets: %s %v\n", brokerURLVar, cipherclient.ErrProxiedLocalhost)
+	if err := brokerBaseURL().RefuseProxiedLocalhost(brokerURLVar); err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
 		return exitUsageError
 	}
 	switch args[0] {
@@ -557,27 +557,47 @@ func sessionFailed(stderr io.Writer, prefix string, err error) int {
 	return 1
 }
 
-func signInSigner(record cipherclient.SignInRecord, key *ecdsa.PrivateKey, keep func(person string)) (*fileSigner, error) {
-	register := func(ctx context.Context, _ string) (*ecdsa.PrivateKey, string, error) {
-		record.EnrollmentID = ""
-		fresh, err := registerSignInSession(ctx, record, key)
+func signInSigner(base cipheraddr.Address, store cipherclient.SignInStore, record cipherclient.SignInRecord, key *ecdsa.PrivateKey, keep func(keptSignIn), bound bool) (*fileSigner, error) {
+	renewal := renewalFor(store, record, base)
+	signer := &fileSigner{key: key, renewal: &renewal}
+	if bound {
+		signer.verify = func() error {
+			current, err := store.Choose(os.Getenv(cipherclient.PersonVar))
+			if err != nil {
+				return err
+			}
+			if current.Binding().Revision != record.Binding().Revision {
+				return errSignInSelectionChanged
+			}
+			return nil
+		}
+	}
+	if err := signer.checkSelection(); err != nil {
+		return nil, err
+	}
+	signer.register = func(ctx context.Context, _ string) (*ecdsa.PrivateKey, string, error) {
+		if err := signer.checkSelection(); err != nil {
+			return nil, "", err
+		}
+		fresh, err := registerSignInSession(ctx, base, store, record, key, bound)
 		if err != nil {
 			return nil, "", err
 		}
 		record = fresh
 		if keep != nil {
-			keep(record.Person)
+			keep(renewal)
 		}
 		return key, fresh.EnrollmentID, nil
 	}
 	if record.EnrollmentID == "" {
-		if _, _, err := register(context.Background(), ""); err != nil {
+		if _, _, err := signer.register(context.Background(), ""); err != nil {
 			return nil, err
 		}
 	} else if keep != nil {
-		keep(record.Person)
+		keep(renewal)
 	}
-	return &fileSigner{key: key, enrollmentID: record.EnrollmentID, register: register, person: record.Person}, nil
+	signer.enrollmentID = record.EnrollmentID
+	return signer, nil
 }
 
 func sessionContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID string, signer Signer, err error) {
@@ -598,6 +618,50 @@ func chainSessionContext(stderr io.Writer, passOver bool) (base cipheraddr.Addre
 		return cipheraddr.Address{}, "", nil, err
 	}
 	return base, enrollmentID, signer, nil
+}
+
+func execSessionContext(stderr io.Writer, binding string) (cipheraddr.Address, Signer, error) {
+	if binding == "" {
+		base, _, signer, err := sessionContext(stderr)
+		return base, signer, err
+	}
+	base := brokerBaseURL()
+	broker, source, ok := strings.Cut(binding, ":")
+	kind, revision, _ := strings.Cut(source, ":")
+	actual, err := brokerBinding(base)
+	if !ok || err != nil || actual != broker {
+		return cipheraddr.Address{}, nil, errors.New("the selected broker changed before the broker request")
+	}
+	if revision == "" {
+		return cipheraddr.Address{}, nil, &settingError{errors.New("invalid identity binding")}
+	}
+	dir := keyDir()
+	if kind == "key-dir" {
+		wait, err := enrollWait()
+		if err != nil {
+			return cipheraddr.Address{}, nil, &settingError{err}
+		}
+		awaitEnrollment(stderr, dir, wait)
+	}
+	if err := migrateKeyDirMachineSession(dir); err != nil {
+		return cipheraddr.Address{}, nil, err
+	}
+	for _, source := range signerChain(base, dir, true, stderr, revision) {
+		if source.name == kind {
+			_, signer, err := source.build(context.Background())
+			if err == nil && kind == "key-dir" {
+				actual, err := fileSignerRevision(dir, signer)
+				if err != nil {
+					return cipheraddr.Address{}, nil, err
+				}
+				if revision != actual {
+					return cipheraddr.Address{}, nil, errors.New("the selected key directory changed before the broker request")
+				}
+			}
+			return base, signer, err
+		}
+	}
+	return cipheraddr.Address{}, nil, &settingError{errors.New("invalid identity source in the binding")}
 }
 
 func writeVerbatim(w io.Writer, raw []byte) {
@@ -815,6 +879,16 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	result, raw, err := c.CreateRequest(ctx, signer, names, *reason, ttl, requestSessionID(), nil)
 	if err != nil {
 		refuse(stderr, "agent-secrets request", c.source(ctx), err)
+		return 1
+	}
+	switch result.State {
+	case "granted", "pending", "denied":
+	default:
+		fmt.Fprintln(stderr, "agent-secrets request: the broker returned an unexpected request state")
+		return 1
+	}
+	if result.RequestID == "" {
+		fmt.Fprintln(stderr, "agent-secrets request: the broker returned a reply without a request ID")
 		return 1
 	}
 	if err := grantedLifetime(ctx, c, signer, result, ttl); err != nil {
@@ -1043,11 +1117,12 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 
-	flagArgs, words := splitArgs(before, map[string]bool{"reason": true, "wait": true, "ttl": true, "target": true})
+	flagArgs, words := splitArgs(before, map[string]bool{"reason": true, "wait": true, "ttl": true, "target": true, "identity-binding": true})
 	flags := newFlagSet("", stderr)
 	reason := flags.String("reason", "", "why these secrets are needed; necessary where a person approves")
 	wait := flags.Duration("wait", 30*time.Minute, "how long to wait for a pending request")
 	ttlFlagValue := flags.Duration("ttl", 0, ttlFlag)
+	binding := flags.String("identity-binding", "", "require the broker, source, and any sign-in selected by identity --source --binding")
 	var targets []string
 	flags.Func("target", "narrow the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY (repeatable, all of one account)", func(target string) error {
 		targets = append(targets, target)
@@ -1055,6 +1130,9 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	})
 	if err := flags.Parse(flagArgs); err != nil {
 		return exitUsage(err)
+	}
+	if flagGiven(flags, "identity-binding") && *binding == "" {
+		return exitUsage(errors.New("--identity-binding requires a value"))
 	}
 	ttl, err := ttlSeconds(flags, *ttlFlagValue)
 	if err != nil {
@@ -1082,7 +1160,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	base, _, signer, err := sessionContext(stderr)
+	base, signer, err := execSessionContext(stderr, *binding)
 	if err != nil {
 		return sessionFailed(stderr, "agent-secrets", err)
 	}
@@ -1105,7 +1183,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
 		return exitUsageError
 	}
-	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, *wait, src, stderr)
+	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, *wait, *binding != "", src, stderr)
 	switch end {
 	case askRefused:
 		return 1
@@ -1143,6 +1221,11 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		refuse(stderr, "agent-secrets", src(), err)
 		return 1
 	}
+	if file, ok := signer.(*fileSigner); ok {
+		if err := file.checkSelection(); err != nil {
+			return sessionFailed(stderr, "agent-secrets", err)
+		}
+	}
 	if len(locations) > 0 && !slices.Equal(values.Locations, locations) {
 		fmt.Fprintf(stderr, "agent-secrets: %s released %s without its --target, as a broker from before --target does; nothing was run: the broker is too old for --target\n", src(), names[0])
 		return exitUsageError
@@ -1167,6 +1250,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 	reportLeftOut(stderr, values.GitHubLeftOut)
+	reportValueExpiry(stderr, values.ValueExpiresAt)
 
 	var files airlockFiles
 	if values.Airlock != nil {
@@ -1187,6 +1271,16 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
+	switch signer := signer.(type) {
+	case *fileSigner:
+		if err := signer.checkSelection(); err != nil {
+			return sessionFailed(stderr, "agent-secrets", err)
+		}
+	case *helperSigner:
+		if err := signer.checkSelection(); err != nil {
+			return sessionFailed(stderr, "agent-secrets", err)
+		}
+	}
 	if err := syscall.Exec(path, command, childEnv); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)
 		return 1
@@ -1284,6 +1378,12 @@ func reportLeftOut(stderr io.Writer, leftOut map[string]map[string][]string) {
 			fmt.Fprintf(stderr, "agent-secrets: the profile %s left out %s for %s, since the installation there does not hold them\n",
 				redact.OneLine(name), redact.OneLine(strings.Join(leftOut[name][account], ", ")), redact.OneLine(account))
 		}
+	}
+}
+
+func reportValueExpiry(stderr io.Writer, expiresAt map[string]time.Time) {
+	for _, name := range slices.Sorted(maps.Keys(expiresAt)) {
+		fmt.Fprintf(stderr, "agent-secrets: the value of %s expires at %s\n", redact.OneLine(name), expiresAt[name].UTC().Format(time.RFC3339))
 	}
 }
 

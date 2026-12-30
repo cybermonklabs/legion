@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  The airlock proxy now holds a stored value, one with no expiry of its own such as a person's
+  `gh` or GitLab token, for ten minutes from the read that took it, and then reads the grant
+  again, which runs the release checks again. Before, it held such a value until a reread of the
+  secret, a policy change or the grant's end, so a grant that only the release checks came to
+  refuse, as when its person left a Google group the secret's `requesters` tag names, went on
+  carrying the value while its connection still read as live. Now the first call ten minutes
+  after the read of such a grant is refused, a call the proxy carries is ended at its watcher's
+  next check (one 13-second watch interval and one read later), and the pod drops the value. A read that
+  fails leaves the grant holding no values, so the next request reads it again.
+
+  An AWS call the proxy signs that carries no payload-hash header, and a Limited Slack post, are
+  read in whole before anything of them leaves, so the proxy now reads the grant's values again
+  once such a body has come. It refuses the call if the grant has ended or the release checks
+  refuse it by then, and refuses a post whose channel the project's owner took off the list
+  meanwhile. Before, a command could hold the body open past the refusal and still have the call
+  signed with the key, or the post sent with the token, that the call started with. An AWS call
+  that carries its payload hash or `UNSIGNED-PAYLOAD`, as an S3 upload does, streams through as
+  before, held to its grant by the call's watcher.
+
+  A minted value whose answer carries no expiry is held ten minutes too, and a minted capability's
+  value is still held to its grant's end. Since a read covers the whole grant, a grant that holds
+  a stored value beside minted ones mints those again every ten minutes while it is used, and
+  each read writes a `grant.used` row and a `broker: released a grant` line.
+time: 2026-12-17T00:33:05Z
+custom:
+    Issue: stored-value-recheck

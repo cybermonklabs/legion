@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -408,7 +409,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	var finished *finishedWith
 	if errors.As(err, &finished) {
-		if err := r.finish(ctx, row, finished.follow...); err != nil {
+		if err := r.finish(ctx, row, &finished.successor); err != nil {
 			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -446,7 +447,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass {
 		return
 	}
-	if err := r.finish(ctx, row); err != nil {
+	if err := r.finish(ctx, row, nil); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 	}
 }
@@ -474,7 +475,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 		return false
 	}
 	kept := storetext.FarSideError(cause.Error())
-	if err := r.finish(ctx, row); err != nil {
+	if err := r.finish(ctx, row, nil); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err, "cause", kept)
 		return true
 	}
@@ -483,7 +484,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 	return true
 }
 
-func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...record.OutboxRow) error {
+func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *record.OutboxRow) error {
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -504,8 +505,8 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...rec
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		for _, next := range follow {
-			if err := r.records.Enqueue(ctx, tx, next); err != nil {
+		if successor != nil {
+			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, *successor); err != nil {
 				return err
 			}
 		}
@@ -1246,10 +1247,14 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 		return err
 	}
 	if statusMoved(payload, issue) {
-		return nil
+		return r.finishWithReason(row, payload)
 	}
-	if over, err := r.overAcceptance(ctx, row, payload, issue); err != nil || over {
+	over, err := r.overAcceptance(ctx, row, payload, issue)
+	if err != nil {
 		return err
+	}
+	if over {
+		return r.finishWithReason(row, payload)
 	}
 	var refused error
 	if payload.Reason != "" {
@@ -1281,11 +1286,11 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 const closedOutcome = "closed"
 
 type finishedWith struct {
-	follow []record.OutboxRow
+	successor record.OutboxRow
 }
 
 func (f *finishedWith) Error() string {
-	return fmt.Sprintf("the row's run is done, and its finish queues %d rows", len(f.follow))
+	return fmt.Sprintf("the row's run is done, and its finish queues a %s row under its id", f.successor.Kind)
 }
 
 func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
@@ -1308,6 +1313,11 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 			r.log.Info("outbox close request found the issue closed in Dispatch and asked nothing; the daemon takes the close from its event",
 				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "closed_by_this_row", closed)
 			return r.closeTaken(row, payload, closed)
+		}
+		if payload.OnlyLooks() {
+			r.log.Info("outbox dropped close request found the issue open in Dispatch and asked nothing; its reason is not posted",
+				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status)
+			return nil
 		}
 		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
 		answer, err := r.requestClose(ctx, row.Issue, request)
@@ -1345,17 +1355,31 @@ func (r *outbox) closedByRow(ctx context.Context, row record.OutboxRow) (bool, e
 }
 
 func (r *outbox) closeTaken(row record.OutboxRow, payload record.StatusWrite, closed bool) error {
-	if !closed || payload.Reason == "" {
+	if !closed {
+		return nil
+	}
+	return r.finishWithReason(row, payload)
+}
+
+func (r *outbox) finishWithReason(row record.OutboxRow, payload record.StatusWrite) error {
+	if payload.Reason == "" {
 		return nil
 	}
 	reason, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: payload.Reason}, r.now().UTC())
 	if err != nil {
-		return fmt.Errorf("outbox row %d: queue the reason of its close: %w", row.ID, err)
+		return fmt.Errorf("outbox row %d: queue its reason: %w", row.ID, err)
 	}
-	return &finishedWith{follow: []record.OutboxRow{reason}}
+	reason.CreatedAt = row.CreatedAt
+	return &finishedWith{successor: reason}
 }
 
 func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func()) {
+	if payload.OnlyLooks() {
+		return nil, func() {
+			r.log.Warn("outbox dropped close request could not read whether it had closed the issue; its reason is not posted",
+				"row", row.ID, "issue", row.Issue, "reason", refusedPreview(payload.Reason), "error", storetext.FarSideError(cause.Error()))
+		}
+	}
 	told := fmt.Sprintf("Dispatch did not close %s, and the daemon will not ask again: %s. The issue stays open; "+
 		"once what blocks the close is gone, close_root asks Dispatch again.", row.Issue, storetext.FarSideError(cause.Error()))
 	if payload.Reason != "" {
@@ -2133,7 +2157,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
 			if payload.CatchUp.Kept != nil {
 				_, told := payload.Published(row.ID)
-				if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
+				if err := r.handOverUntold(ctx, tree.root.Key, row.ID, told); err != nil {
 					return err
 				}
 			}
@@ -2753,46 +2777,8 @@ const stateMessageBound = 900_000
 
 const stateAtLayout = "2006-01-02T15:04:05.000000Z07:00"
 
-type stateMessage struct {
-	Project  string            `json:"project"`
-	Run      string            `json:"run"`
-	StateID  string            `json:"stateId"`
-	FirstSeq int64             `json:"firstSeq"`
-	Seq      int64             `json:"seq"`
-	At       string            `json:"at"`
-	More     bool              `json:"more,omitempty"`
-	Events   []json.RawMessage `json:"events"`
-}
-
-type stateEvent struct {
-	Seq           int64                     `json:"seq"`
-	Kind          string                    `json:"kind"`
-	Issue         string                    `json:"issue,omitempty"`
-	Changes       []record.StateFieldChange `json:"changes,omitempty"`
-	Admission     json.RawMessage           `json:"admission,omitempty"`
-	Settings      json.RawMessage           `json:"settings,omitempty"`
-	SchemaVersion *int64                    `json:"schemaVersion,omitempty"`
-}
-
-func (e stateEvent) MarshalJSON() ([]byte, error) {
-	type wire stateEvent
-	if e.Kind != "change" {
-		return json.Marshal(wire(e))
-	}
-	changes := e.Changes
-	if changes == nil {
-		changes = []record.StateFieldChange{}
-	}
-	return json.Marshal(struct {
-		Seq     int64                     `json:"seq"`
-		Kind    string                    `json:"kind"`
-		Issue   string                    `json:"issue"`
-		Changes []record.StateFieldChange `json:"changes"`
-	}{Seq: e.Seq, Kind: e.Kind, Issue: e.Issue, Changes: changes})
-}
-
 func stateEventOf(row record.OutboxRow, payload record.OutboxPayload) (json.RawMessage, string, string, error) {
-	var event stateEvent
+	var event stateevent.Event
 	var project, run string
 	switch value := payload.(type) {
 	case record.StateChange:
@@ -2800,14 +2786,14 @@ func stateEventOf(row record.OutboxRow, payload record.OutboxPayload) (json.RawM
 		if err != nil {
 			return nil, "", "", fmt.Errorf("outbox row %d: %w", row.ID, err)
 		}
-		event = stateEvent{Kind: "change", Issue: value.Issue, Changes: changes}
+		event = stateevent.Event{Kind: "change", Issue: value.Issue, Changes: changes}
 		project, run = value.Project, value.Run
 	case record.StateAdmission:
-		event = stateEvent{Kind: "admission", Admission: value.Admission}
+		event = stateevent.Event{Kind: "admission", Admission: value.Admission}
 		project, run = value.Project, value.Run
 	case record.StateBoot:
 		version := value.SchemaVersion
-		event = stateEvent{Kind: "boot", Settings: value.Settings, SchemaVersion: &version}
+		event = stateevent.Event{Kind: "boot", Settings: value.Settings, SchemaVersion: &version}
 		project, run = value.Project, value.Run
 	default:
 		return nil, "", "", fmt.Errorf("outbox row %d is a %T, which is no state event", row.ID, payload)
@@ -2847,7 +2833,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 	if err != nil {
 		return err
 	}
-	message := stateMessage{Project: project, Run: run, StateID: published.StateID, FirstSeq: head.StateSeq, Seq: head.StateSeq,
+	message := stateevent.Message{Project: project, Run: run, StateID: published.StateID, FirstSeq: head.StateSeq, Seq: head.StateSeq,
 		At: head.StateAt.UTC().Format(stateAtLayout), Events: []json.RawMessage{first}}
 	frame := message
 	frame.Events, frame.More = nil, true
@@ -3357,7 +3343,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		var task *supervise.RequestDeliver
-		if carriesTask {
+		byCommand := machine.TakesTasksByCommand()
+		if carriesTask && !byCommand {
 			kept, err := keptJSON(payload.Kept)
 			if err != nil {
 				return err
@@ -3432,10 +3419,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				if err := machine.Handle(ctx, startRetry(token, payload, work, row.ID)); err != nil {
 					brought = fmt.Errorf("retry claim %s: %w", token, err)
 				}
-			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
+			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload),
+				CallerRetriesAdmission: payload.RuleResume}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateLaunching:
+			if payload.RuleResume && payload.Readmission == nil {
+				brought = machine.SpawnAdmissionWait()
+				break
+			}
 			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 				break
 			}
@@ -3534,13 +3526,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
 		}
+		if byCommand && carriesTask {
+			r.logger().Warn("outbox start words were not sent because the task comes from Dispatch",
+				"claim", token, "row", row.ID, "kind", row.Kind)
+		}
 		return nil
 	case "end_session", "step_stop":
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held, stoppable := claimToStop(machine)
-		if !stoppable {
+		if !stoppable && held.State != supervise.StateQueued {
 			return nil
 		}
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {

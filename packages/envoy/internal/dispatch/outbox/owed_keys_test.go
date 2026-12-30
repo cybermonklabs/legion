@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
 )
@@ -36,7 +37,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
 	noProjectForm, projectForm := dispatchForm(t, contracts.NoProject, "s1"), dispatchForm(t, "TT", "s1")
-	roleKey, rolePlanned := contracts.RoleTopicPrefix+"reviewer", roleTopicOf("reviewer")
+	roleKey, rolePlanned := contracts.RoleTopicPrefix+"reviewer", subjectnamestest.RoleTopic("reviewer")
 	type owedRow struct {
 		name    string
 		event   batchEvent
@@ -152,7 +153,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		},
 	}
 	for _, role := range []string{"reviewer", "legion-test-x-planner"} {
-		old, project := contracts.RoleTopicPrefix+role, roleTopicOf(role)
+		old, project := contracts.RoleTopicPrefix+role, contracts.RoleSubject(contracts.RoleProject(role), role)
 		for _, build := range []struct{ planned, recorded string }{{project, old}, {old, project}} {
 			refused := recordedSet{}
 			refused.add(build.recorded)
@@ -336,7 +337,7 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"}},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.dispatch.issue.T-1.message.created"}
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker}

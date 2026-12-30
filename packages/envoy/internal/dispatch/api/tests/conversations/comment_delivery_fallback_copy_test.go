@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -164,7 +165,7 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 		t.Fatalf("the mention whose send never answered = %#v, want its one attempt failed", settled)
 	}
 	published := apitest.EventDeliveries(t, database, "comment.created", created.ID)
-	if len(published) != 1 || !slices.Contains(published[0].Destinations, contracts.RoleSubject(contracts.NoProject, "planner")) {
+	if len(published) != 1 || !slices.Contains(published[0].Destinations, subjectnamestest.RoleTopic("planner")) {
 		t.Fatalf("comment.created deliveries = %#v, want the one event's, the planner route among them", published)
 	}
 	before := apitest.CommentCreatedRow(t, database, created.ID)

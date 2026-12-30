@@ -1,7 +1,19 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { useState } from "react";
-import { Menu, MenuItem, MenuPopup, MenuTrigger, Tab, TabList, TabPanel, Tabs } from "./index";
+import {
+  Combobox,
+  ComboboxClear,
+  ComboboxInput,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
+} from "./index";
 import { type RestoreFocus, usePopupFinalFocus } from "./layers";
 
 test("by default a tab list moves the focus with an arrow key and selects a tab only when it is pressed", async () => {
@@ -24,6 +36,23 @@ test("by default a tab list moves the focus with an arrow key and selects a tab 
   expect(notes.getAttribute("aria-selected")).toBe("false");
   fireEvent.click(notes);
   expect(notes.getAttribute("aria-selected")).toBe("true");
+});
+
+test("the button that empties a combobox is a Tab stop unless the page says otherwise", () => {
+  render(
+    <>
+      <Combobox defaultValue="Ada" items={["Ada"]}>
+        <ComboboxInput aria-label="Owner" />
+        <ComboboxClear>Clear</ComboboxClear>
+      </Combobox>
+      <Combobox defaultValue="Ada" items={["Ada"]}>
+        <ComboboxInput aria-label="Reviewer" />
+        <ComboboxClear tabIndex={-1}>Clear</ComboboxClear>
+      </Combobox>
+    </>
+  );
+  const clears = screen.getAllByRole("button", { name: "Clear" });
+  expect(clears.map((clear) => clear.tabIndex)).toEqual([0, -1]);
 });
 
 function HeldMenu() {

@@ -141,7 +141,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	caller, checkWrite, signIn := s.resolveSocketCaller(r)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
-		w = WithUpgradeHeader(w, ProcessHeader, s.hostname)
+		w = WithUpgradeHeader(w, r, ProcessHeader, s.hostname)
 	}
 	room := socketRoom(r)
 	if signIn != nil {
@@ -229,7 +229,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.afterSocketIssueRead(room)
 	}
 	switches := s.schemaSwitches.Load()
-	withdraw, documentSince, err := s.admitDocument(ctx, room)
+	withdraw, liveSince, err := s.admitDocument(ctx, room)
 	if errors.Is(err, ErrDocNewerContent) {
 		s.refuseNewerContent(w, r, room, err)
 		return
@@ -243,7 +243,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer withdraw()
-	connection.admission.documentSince = documentSince
+	connection.admission.liveSince = liveSince
 	ctx = context.WithValue(ctx, connectionContextKey{}, connection)
 	if s.afterSocketAdmitted != nil {
 		s.afterSocketAdmitted(room)
@@ -256,13 +256,15 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.refuseRetired(w, r, room) {
 		return
 	}
+	connection.page = &pageAwareness{relay: s.awarenessRelay, room: room}
 	writer := &awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end,
-		sockets: &s.metered.sockets, received: &connection.received}
+		sockets: &s.metered.sockets, received: &connection.received, page: connection.page}
 	defer func() {
 		if writer.hijacked {
 			s.metered.sockets.Add(-1)
 		}
 	}()
+	defer connection.page.leave()
 	s.srv.ServeHTTP(writer, r.WithContext(ctx))
 }
 
@@ -305,11 +307,14 @@ func (s *Service) ProcessName() string {
 	return s.hostname
 }
 
-// WithUpgradeHeader is w with the header field name: value written into the 101 of a socket that a
-// handler behind it upgrades. An upgrade writes its 101 to the connection it takes over, with the
-// header it is handed and not w's header map (ygo hands none), so a field the answer names on
-// that map reaches a socket's 101 only through such a writer. Every other answer is w's own.
-func WithUpgradeHeader(w http.ResponseWriter, name, value string) http.ResponseWriter {
+// WithUpgradeHeader is w with the header field name: value written into the 101 of the socket r
+// upgrades, and w itself for any other request. An upgrade writes its 101 to the connection it
+// takes over, with the header it is handed and not w's header map (ygo hands none), so a field the
+// answer names on that map reaches a socket's 101 only through such a writer.
+func WithUpgradeHeader(w http.ResponseWriter, r *http.Request, name, value string) http.ResponseWriter {
+	if !gws.IsWebSocketUpgrade(r) {
+		return w
+	}
 	return &upgradeHeaderWriter{ResponseWriter: w, line: []byte(name + ": " + value + "\r\n")}
 }
 
@@ -323,7 +328,7 @@ func (w *upgradeHeaderWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &upgradeHeaderConn{Conn: conn, line: w.line}, buffered, nil
+	return UpgradeLineConn(conn, w.line), buffered, nil
 }
 
 func (w *upgradeHeaderWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -359,13 +364,40 @@ func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
 	return written, err
 }
 
-func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
-	verdict, err := s.residentVerdict(ctx, room)
+// UpgradeLineConn is conn with line, one header line ending in "\r\n", added after the status line
+// of the websocket upgrade's answer, which is the first write made on it. It is for a writer whose
+// Hijack hands the connection to an upgrader that reads no header of the writer's
+// (upgradeHeaderWriter here, and the caller header's in internal/dispatch/api).
+func UpgradeLineConn(conn net.Conn, line []byte) net.Conn {
+	return &upgradeHeaderConn{Conn: conn, line: line}
+}
+
+type admittedDocument struct {
+	rendered  admissionRendering
+	loaded    *guardedLoadResult
+	liveSince int
+}
+
+func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), liveSince int, err error) {
+	admitted, err := underOneSchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (admittedDocument, error) {
+		return s.admitUnder(ctx, room, schema)
+	})
 	if err != nil {
 		return nil, 0, err
 	}
+	if admitted.loaded == nil {
+		return func() {}, admitted.liveSince, nil
+	}
+	return s.offerPreload(room, admitted.loaded, admitted.rendered), admitted.liveSince, nil
+}
+
+func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Schema) (admittedDocument, error) {
+	verdict, err := s.residentVerdict(ctx, room)
+	if err != nil {
+		return admittedDocument{}, err
+	}
 	if verdict == verdictOutsideSchema {
-		return nil, 0, ErrDocOutsideSchema
+		return admittedDocument{}, ErrDocOutsideSchema
 	}
 	tree, loaded, err := s.loadTree(ctx, room)
 	rendered := admissionRendering{tree: tree}
@@ -374,22 +406,21 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 			s.admissionRendered(room)
 		}
 		var renderErr error
-		rendered.rendering, renderErr = layoutRenderingOf(tree)
+		rendered.rendering, renderErr = layoutRenderingOf(schema, tree)
 		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
 			err = renderErr
 		}
 	}
+	if moved := schemaMovedFrom(schema); moved != nil {
+		return admittedDocument{}, moved
+	}
 	if err != nil {
-		return nil, 0, err
+		return admittedDocument{}, err
 	}
-	documentSince = pmdoc.DocumentSince(tree)
-	if loaded == nil {
-		return func() {}, documentSince, nil
-	}
-	if len(loaded.guarded) > 0 {
+	if loaded != nil && len(loaded.guarded) > 0 {
 		rendered = admissionRendering{}
 	}
-	return s.offerPreload(room, loaded, rendered), documentSince, nil
+	return admittedDocument{rendered: rendered, loaded: loaded, liveSince: pmdoc.LiveDocumentSince(tree)}, nil
 }
 
 func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered admissionRendering) (withdraw func()) {
@@ -452,7 +483,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	state.recordIssueLocked(connection.issue)
 	open := !state.closed
 	admission := connection.admission
-	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.documentSince)
+	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.liveSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
@@ -465,19 +496,22 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	if s.srv.GetDoc(room) != nil {
 		s.awarenessRelay.query(room)
 	}
-	return websocket.ConnectionConfig{ReadOnly: true, AwarenessWhileReadOnly: sharesPresenceReadOnly(connection)}, true
+	config := websocket.ConnectionConfig{ReadOnly: true, AwarenessWhileReadOnly: sharesPresenceReadOnly(connection)}
+	connection.page.admits(config)
+	return config, true
 }
 
 func sharesPresenceReadOnly(connection *connectionState) bool {
 	return connection != nil && connection.caller.Actor.Kind != "user"
 }
 
-func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
+func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (config websocket.ConnectionConfig, err error) {
 	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
 	admission := socketAdmissionOf(ctx)
 	if admission == nil {
 		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}
+	defer func() { connection.page.admits(config) }()
 	s.pauseBeforeToken(ctx, room)
 	deletes, err := readLiveDeletes(ctx, s.queryFrom(ctx), room)
 	s.pauseAfterTokenRead(ctx, room)

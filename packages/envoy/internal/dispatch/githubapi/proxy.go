@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -38,7 +39,7 @@ const (
 	SourceGitHub = "github"
 )
 
-var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>[0-9A-Fa-f]{7,64})/check-runs|(?<runs>actions/runs))$`)
+var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>` + commitid.AbbreviatedPattern(7) + `)/check-runs|(?<runs>actions/runs))$`)
 
 var (
 	referenceGroup = readable.SubexpIndex("reference")
@@ -48,7 +49,7 @@ var (
 
 var pageQuery = regexp.MustCompile(`^(per_page|page)=[0-9]+$`)
 
-var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$|^(per_page|page)=[0-9]+$`)
+var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=` + commitid.EitherCasePattern() + `$|^(per_page|page)=[0-9]+$`)
 
 const workflowRunsCommit = "head_sha"
 
@@ -197,6 +198,10 @@ func (u *undecodable) Unwrap() error { return u.err }
 
 // ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
 // holds none), else from GitHub as the App's installation.
+//
+// Requests for one path share one read of GitHub, by a flight of its own and not by singleflight: an
+// answer that outdates other paths also marks the reads of them that still run as stale, and
+// singleflight shows neither the keys that run nor a call's state.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
 	proxyREST(w, r, client, facts, proxyResponses)
 }
