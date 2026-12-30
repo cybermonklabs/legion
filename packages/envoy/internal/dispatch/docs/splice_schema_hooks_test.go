@@ -45,7 +45,7 @@ func TestASpliceDeclinesAfterASchemaInstall(t *testing.T) {
 		callout string
 		renders int
 	}{
-		{"another schema", reversed, asReversed, 1},
+		{"another schema", reversed, asReversed, 2},
 		{"an equal schema", served, asServed, 0},
 	} {
 		for _, opened := range []bool{true, false} {
@@ -55,6 +55,9 @@ func TestASpliceDeclinesAfterASchemaInstall(t *testing.T) {
 			}
 			t.Run(fmt.Sprintf("%s installed %s", install.name, when), func(t *testing.T) {
 				pmdoctest.UseBlockSchema(t, served)
+				if err := pmdoc.Install(served); err != nil {
+					t.Fatal(err)
+				}
 				service, artifactID := newTestService(t)
 				service.settle = time.Hour
 				holdRoomsResident(t, service)
@@ -72,7 +75,9 @@ func TestASpliceDeclinesAfterASchemaInstall(t *testing.T) {
 							return fmt.Errorf("the operation before the install: %w", err)
 						}
 					}
-					pmdoctest.UseBlockSchema(t, install.schema)
+					if err := pmdoc.Install(install.schema); err != nil {
+						return err
+					}
 					before := len(renders())
 					if err := applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "First", With: "Changed"})(ctx); err != nil {
 						return fmt.Errorf("the operation after the install: %w", err)

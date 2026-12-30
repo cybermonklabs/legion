@@ -11,7 +11,6 @@ type Layout struct {
 	ends        []uint32
 	flags       []blockFlags
 	spanCells   int
-	schema      Schema
 	incremental bool
 }
 
@@ -37,12 +36,10 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 }
 
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
-	schema := ServedSchema()
 	r, err := renderDocument(doc, maxSpanCells, validate, true)
 	if err != nil {
 		return "", nil, nil, err
 	}
-	r.layout.schema = schema
 	return r.b.String(), r.blockOffsets, r.layout, nil
 }
 
@@ -209,8 +206,8 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 // tree of the rendered document gives nil, and each changed table is then rendered whole.
 //
 // ok is false where the caller must render the document whole. This is so where a changed block can
-// change how another one is written, where read or was fails, and where the process serves another
-// block schema than the one that l was made under, even if runs keep every block.
+// change how another one is written, and where read or was fails. A kept block stays as the block
+// schema of the rendering wrote it, so a caller that wants the served one's text compares the two.
 func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
 	if l == nil {
 		return "", nil, nil, false
@@ -221,9 +218,6 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		if spliced, err = l.splice(markdown, offsets, runs, read, was); err != nil || spliced == nil {
 			return "", nil, nil, false
 		}
-	}
-	if l.schema != ServedSchema() {
-		return "", nil, nil, false
 	}
 	return spliced.markdown, spliced.offsets, spliced.layout, true
 }
@@ -281,7 +275,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		return nil, nil
 	}
 	next := newLayout(blocks)
-	next.spanCells, next.schema = l.spanCells, l.schema
+	next.spanCells = l.spanCells
 	s := &splicer{
 		l:        l,
 		markdown: markdown,

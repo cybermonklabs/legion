@@ -2133,7 +2133,7 @@ func splicedRendering(previous func() (*pmdoc.RenderedDocument, error), after *p
 	}
 	runs := before.RunsTo(after)
 	markdown, offsets, layout, spliced := before.Layout.Splice(before.Markdown, before.Offsets, runs, blocksOf(after), blocksOf(before.Tree))
-	return renderedTree{tree: after, markdown: markdown, offsets: offsets, layout: layout, runs: runs}, spliced
+	return renderedTree{tree: after, markdown: markdown, offsets: offsets, layout: layout, runs: runs}, spliced && before.Schema == pmdoc.ServedSchema()
 }
 
 func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, working stillWorking) (EditOutcome, error) {
