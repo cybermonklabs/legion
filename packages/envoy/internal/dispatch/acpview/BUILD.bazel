@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 # The memory test runs without race in a target of its own.
 # gazelle:exclude memory_test.go
 
