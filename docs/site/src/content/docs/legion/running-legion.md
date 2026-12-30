@@ -721,8 +721,8 @@ What each part is for:
       production_check: tester
   ```
 
-  With `tester`, the first read of the issue's checks after its merge hands the tester the check's
-  first look in its session, a fresh one where the task had no tester step. An open production
+  With `tester`, the check is ready when the merge is delivered, and the tester gets it in its
+  session, a fresh one where the task had no tester step. An open production
   check or retro can keep its session and pod after close. With `off`, no production check opens.
   The loader refuses any other value and names the key and value it read. The check's record carries
   the role it opened with, so changing the key leaves an open check with that role, and a check

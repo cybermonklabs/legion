@@ -153,8 +153,8 @@ business.
    checks, and the coordinator writes no status for the wait.
 7. After the merge, the role `projects.<KEY>.production_check` names — the tester, by default —
    drives the change in production and records what it observed, as results of the issue's checks
-   and on the pull request. The first read of the issue's checks after the merge starts the first
-   look; after that the agent names its own next look on each `pending` report, and nothing a
+   and on the pull request. The check is ready when the merge is delivered. The role reports
+   `pass` or `fail`, and sends no verdict while production does not carry the merge. Nothing a
    deployment publishes wakes it. A project that sets `off` opens no check.
 8. When each check of its Verification document passes, with its production check, the coordinator
    asks Dispatch to close the issue. Dispatch closes it once its pull requests have merged, its

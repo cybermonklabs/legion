@@ -152,7 +152,7 @@ The checking session stays reachable between looks, including after the issue cl
 Role-topic messages, direct Envoy messages and human comments or answers routed by Dispatch reach that session.
 Its pod stays while it waits.
 Such a message changes no look, next-look time, bound or verdict.
-On its last look a requirement still unobserved is `pending`, which closes the check as not run and leaves the issue open; after that, each result recorded for a check without a pass brings it back once more.
+On its last look a requirement still unobserved is `pending`, which closes the check as not run and leaves the issue open; after that, a recorded result brings it back once more only where it is recorded while verification is paused.
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
