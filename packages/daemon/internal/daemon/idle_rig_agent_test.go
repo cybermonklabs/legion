@@ -247,18 +247,34 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	generation := filepath.Join(shimwire.GenerationDir(request.Generation), "LEGION_BOOT_TOKEN")
 	a.mu.Lock()
 	dir := a.private[idleRigKey(request.Pod, request.Role)]
-	a.mu.Unlock()
-	if dir == "" {
-		http.Error(w, "no launcher private directory for "+idleRigKey(request.Pod, request.Role), http.StatusNotFound)
-		return
+	var tasks []string
+	for key, slotDir := range a.private {
+		pod, slot, _ := strings.Cut(key, "/")
+		if pod == request.Pod && strings.HasPrefix(slot, "task-") {
+			tasks = append(tasks, slotDir)
+		}
 	}
-	path := filepath.Join(dir, shimwire.GenerationDir(request.Generation), "LEGION_BOOT_TOKEN")
-	token, err := os.ReadFile(path)
+	a.mu.Unlock()
+	var token []byte
+	err := errors.New("no launcher private directory")
+	if dir != "" {
+		token, err = os.ReadFile(filepath.Join(dir, generation))
+	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
+		var found []string
+		for _, slotDir := range tasks {
+			if held, readErr := os.ReadFile(filepath.Join(slotDir, generation)); readErr == nil {
+				token, found = held, append(found, slotDir)
+			}
+		}
+		if len(found) != 1 {
+			http.Error(w, fmt.Sprintf("no launcher private directory of %s holds %s: %v; task slots holding it: %v",
+				idleRigKey(request.Pod, request.Role), generation, err, found), http.StatusNotFound)
+			return
+		}
 	}
 	writeIdleRigJSON(w, map[string]string{"token": strings.TrimSpace(string(token))})
 }

@@ -455,21 +455,6 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 			},
 		})
 	}
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	for _, r := range p.rigs() {
-		go func() {
-			mirrored := map[string]string{}
-			for {
-				admittedParkMirror(r.agents, mirrored)
-				select {
-				case <-stop:
-					return
-				case <-time.After(50 * time.Millisecond):
-				}
-			}
-		}()
-	}
 	for _, tree := range p.trees {
 		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
 			"project": p.cfg.Project, "title": "Admitted root " + tree.name, "labels": []string{"legion"},
@@ -1502,32 +1487,6 @@ func (p *admittedParkRig) taken(t *testing.T, key string, seq int64) {
 		read := readIssue(t, p.rigOf(key).pool, key)
 		return read != nil && int64(read.LastDispatchSeq) >= seq
 	})
-}
-
-func admittedParkMirror(agents *idleRigAgents, mirrored map[string]string) {
-	agents.mu.Lock()
-	defer agents.mu.Unlock()
-	newest := map[string]string{}
-	for key, dir := range agents.private {
-		pod, role, ok := strings.Cut(key, "/")
-		if !ok || !strings.HasPrefix(role, "task-") {
-			continue
-		}
-		if held, seen := newest[pod]; !seen || admittedParkDirNumber(dir) > admittedParkDirNumber(held) {
-			newest[pod] = dir
-		}
-	}
-	for pod, dir := range newest {
-		planner := idleRigKey(pod, string(claim.RolePlanner))
-		if held, ok := agents.private[planner]; !ok || mirrored[planner] == held {
-			agents.private[planner], mirrored[planner] = dir, dir
-		}
-	}
-}
-
-func admittedParkDirNumber(dir string) int {
-	number, _ := strconv.Atoi(filepath.Base(dir))
-	return number
 }
 
 func (p *admittedParkRig) roles(key string) []string {
