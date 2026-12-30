@@ -301,6 +301,10 @@ export type HostRead<T> =
 export type HostWrite =
   | { readonly kind: "committed"; readonly receipt: DurableReceipt }
   | Unavailable;
+export interface RefusedWrite {
+  readonly kind: "refused";
+}
+export type MayWrite = (view: RecordView) => boolean;
 export type FoundRow =
   | {
       readonly kind: "found";
@@ -316,6 +320,11 @@ export interface HostRecordReader {
 export interface ConfirmedHostRecords extends HostRecordReader {
   readonly capability: "confirmed";
   append(binding: Binding, records: readonly HostRecord[]): Promise<HostWrite>;
+  appendIf(
+    binding: Binding,
+    records: readonly HostRecord[],
+    may: MayWrite
+  ): Promise<HostWrite | RefusedWrite>;
   confirmRow(binding: Binding, row: RowReference): Promise<HostRead<DurableEffect>>;
 }
 export interface UnconfirmedHostRecords extends HostRecordReader {
@@ -324,6 +333,11 @@ export interface UnconfirmedHostRecords extends HostRecordReader {
     binding: Binding,
     records: readonly HostRecord[]
   ): Promise<{ readonly kind: "written" } | Unavailable>;
+  appendIf(
+    binding: Binding,
+    records: readonly HostRecord[],
+    may: MayWrite
+  ): Promise<{ readonly kind: "written" } | RefusedWrite | Unavailable>;
 }
 export type HostRecords = ConfirmedHostRecords | UnconfirmedHostRecords;
 export interface DeliveryWork<Outcome = ConfirmedOutcome> {

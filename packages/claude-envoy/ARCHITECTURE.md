@@ -61,6 +61,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The completion record is confirmed separately before the relay receives `done`.
 
 - No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
+  Two terminals that resume one conversation after a kill share its record file, and look for an earlier start and save their own under one lock of it, so one of them runs a saved command.
   Between the record of a started command and that check, the server also marks the command `started` in the turns file, the one entry by which a release without these records sees that it was started, so a return to it does not show the command as a card.
   A command runs on when its session is left, so all deliveries of one process share the commands that it runs: one that comes again waits for its own result, and only a command that no process runs any more is answered as not known.
   A message that a dead process or silent records kept from Claude Code for a minute after its take is late, by the host's saved time of the take.

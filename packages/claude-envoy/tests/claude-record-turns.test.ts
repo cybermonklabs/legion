@@ -466,16 +466,10 @@ test("a command that a Stop meets at its reservation save has not run and is nam
   const release = Promise.withResolvers<void>()
   const records = {
     ...f.records,
-    async append(address: typeof binding, batch: Parameters<typeof f.records.append>[1]) {
-      const saved = await f.records.append(address, batch)
-      if (
-        batch.some(
-          (record) => record.kind === "command-state" && record.payload.state === "started",
-        )
-      ) {
-        reserving.resolve()
-        await release.promise
-      }
+    async appendIf(...start: Parameters<typeof f.records.appendIf>) {
+      const saved = await f.records.appendIf(...start)
+      reserving.resolve()
+      await release.promise
       return saved
     },
   }
@@ -1393,6 +1387,11 @@ async function takenOnClock(
   const refused = Promise.withResolvers<void>()
   const store = { isSilent: false, refused: refused.promise }
   let refusedCommandSave = false
+  const savesCommand = (state: "queued" | "started"): void => {
+    if (refusedCommandSave || options.silentFrom !== state) return
+    refusedCommandSave = true
+    store.isSilent = true
+  }
   const answers = async <Answer>(call: () => Promise<Answer>) => {
     if (!store.isSilent) return await call()
     return { kind: "unavailable", reason: "the store is down" } as const
@@ -1402,17 +1401,12 @@ async function takenOnClock(
     records: {
       ...f.records,
       async append(address, batch) {
-        if (
-          !refusedCommandSave &&
-          batch.some(
-            (record) =>
-              record.kind === "command-state" && record.payload.state === options.silentFrom,
-          )
-        ) {
-          refusedCommandSave = true
-          store.isSilent = true
-        }
+        if (batch.some(({ kind }) => kind === "command-state")) savesCommand("queued")
         return await answers(() => f.records.append(address, batch))
+      },
+      async appendIf(...start) {
+        savesCommand("started")
+        return await answers(() => f.records.appendIf(...start))
       },
       prepareCard: (...card) => answers(() => f.records.prepareCard(...card)),
       findHeldRow: (...held) => answers(() => f.records.findHeldRow(...held)),

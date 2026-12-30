@@ -232,6 +232,7 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     findChangedRow: unless(reads, records.findChangedRow),
     findNamedRow: unless(reads, records.findNamedRow),
     append: unless(saves, records.append),
+    appendIf: unless(saves, records.appendIf),
     recordPersonAttempt: unless(saves, records.recordPersonAttempt),
     refusePersonAttempt: unless(saves, records.refusePersonAttempt),
     recordPersonAttribution: unless(saves, records.recordPersonAttribution),

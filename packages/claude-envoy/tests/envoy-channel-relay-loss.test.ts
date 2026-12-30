@@ -579,6 +579,7 @@ class SavingStore {
       findRepeat: absent,
       confirmRow: absent,
       prepareCard: async (_identity, content) => ({ kind: "found", value: content }),
+      appendIf: async () => ({ kind: "refused" }),
       append: async (_binding, batch) => {
         if (!this.answers) {
           this.refusals += 1

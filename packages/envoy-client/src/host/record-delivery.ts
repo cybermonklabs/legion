@@ -10,7 +10,9 @@ import type {
   DeliveryWork,
   HostRecord,
   HostRecords,
+  HostWrite,
   ImportedOutcome,
+  MayWrite,
   RowReference,
   Unavailable,
   UnconfirmedHostRecords,
@@ -292,18 +294,25 @@ export function createDeliveryCoordinator(
             ? { kind: "absent" as const }
             : result;
         });
+      const receipted = (result: HostWrite): HostWrite =>
+        result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
+          ? { kind: "unavailable", reason: "The append returned no matching durable receipt" }
+          : result;
       const append = async (record: HostRecord) => {
-        await ask<{ readonly kind: "committed" | "written" }>(async () => {
-          if (records.capability !== "confirmed") return records.append(binding, [record]);
-          const result = await records.append(binding, [record]);
-          return result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
-            ? {
-                kind: "unavailable",
-                reason: "Completion append returned no matching durable receipt",
-              }
-            : result;
-        });
+        await ask<{ readonly kind: "committed" | "written" }>(async () =>
+          records.capability === "confirmed"
+            ? receipted(await records.append(binding, [record]))
+            : await records.append(binding, [record])
+        );
       };
+      const appendIf = (record: HostRecord, may: MayWrite) =>
+        ask<{ readonly kind: "committed" | "written" | "refused" }>(async () => {
+          if (records.capability !== "confirmed") {
+            return await records.appendIf(binding, [record], may);
+          }
+          const result = await records.appendIf(binding, [record], may);
+          return result.kind === "refused" ? result : receipted(result);
+        });
       let hasBegun = false;
       let beginning: Promise<void> | undefined;
       const persist = async (outcome: Outcome): Promise<Outcome> => {
@@ -339,19 +348,20 @@ export function createDeliveryCoordinator(
       const begin: BeginCommand = (text) => {
         if (beginning !== undefined) return beginning;
         beginning = starting.then(async () => {
-          const answer = await ask(() => records.read(binding));
-          const view = answer.kind === "found" ? answer.value : undefined;
-          if (wasTakenBack(view, takenBack.values(), identity)) throw new StartRefusedError(true);
-          if (view !== undefined && hasStarted(view, identity)) throw new StartRefusedError(false);
-          await append(
-            hostRecord(
-              binding,
-              "command-state",
-              { identity, command: text, state: "started" },
-              now(),
-              recordId()
-            )
+          const start = hostRecord(
+            binding,
+            "command-state",
+            { identity, command: text, state: "started" },
+            now(),
+            recordId()
           );
+          let isTakenBack = false;
+          const saved = await appendIf(start, (view) => {
+            if (view.records.some(({ record }) => record?.id === start.id)) return true;
+            isTakenBack = wasTakenBack(view, takenBack.values(), identity);
+            return !isTakenBack && !hasStarted(view, identity);
+          });
+          if (saved.kind === "refused") throw new StartRefusedError(isTakenBack);
           if (wasTakenBack(undefined, takenBack.values(), identity))
             throw new StartRefusedError(true);
           open.delete(work);

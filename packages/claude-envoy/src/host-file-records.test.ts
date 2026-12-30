@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { appendFile, readFile, rm, unlink, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import type { HostRecord } from "@legion/envoy-client/host/records"
+import type { HostRecord, RecordView } from "@legion/envoy-client/host/records"
 import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
@@ -45,6 +45,26 @@ test("new absence differs from initialized missing corrupt and unreadable record
   await writeFile(file, "not JSON\n")
   expect((await store(file).read(binding)).kind).toBe("unavailable")
   expect((await store(join(file, "not-a-file")).read(binding)).kind).toBe("unavailable")
+})
+
+test("of two processes that each save a record only where nobody has, one saves it", async () => {
+  const file = join(temp(), "records.jsonl")
+  const processes = [store(file), store(file)]
+  for (const each of processes) {
+    expect((await each.append(binding, [record("before")])).kind).toBe("committed")
+  }
+  const starts = ({ records }: RecordView) =>
+    records.flatMap(({ record: saved }) => (saved?.id.startsWith("start") ? [saved.id] : []))
+  const answers = await Promise.all(
+    processes.map((each, at) =>
+      each.appendIf(binding, [record(`start-${at}`)], (view) => starts(view).length === 0),
+    ),
+  )
+  expect(answers.map(({ kind }) => kind).toSorted()).toEqual(["committed", "refused"])
+  const saved = await store(file).read(binding)
+  expect(saved.kind === "found" && starts(saved.value)).toEqual([
+    `start-${answers.findIndex(({ kind }) => kind === "committed")}`,
+  ])
 })
 
 test("a store that has read its record starts no second one where both files are gone, and makes no directory again", async () => {

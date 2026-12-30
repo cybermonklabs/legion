@@ -358,6 +358,7 @@ export function createClaudeRecordRuntime(
     capability: store.capability,
     read: (address) => during(calls, store.read(address)),
     append: (address, batch) => during(calls, store.append(address, batch)),
+    appendIf: (address, batch, may) => during(calls, store.appendIf(address, batch, may)),
     findRow: (address, identity) => during(calls, store.findRow(address, identity)),
     findRepeat: (address, identity, at) => during(calls, store.findRepeat(address, identity, at)),
     confirmRow: (address, row) => during(calls, store.confirmRow(address, row)),
