@@ -45,7 +45,7 @@ func mpTakeoverHolder(t *testing.T, within time.Duration, first, second *mpPod) 
 // end" and deliver nothing until that connection goes (3 min 42 s against a real nats-server
 // 2.10.29), while the server spends a delivery of each message on that connection every ack wait.
 func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
-	// Not parallel: every message published after the SIGTERM must reach its session within
+	// Not parallel: every message published after the SIGTERM must reach its session in time.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -76,7 +76,7 @@ func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
 }
 
 func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
-	// Not parallel: the stop must land inside the new holder's settle hold of one 6 s ack wait and
+	// Not parallel: the stop must land inside the new holder's settle hold of one 6 s ack wait.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -129,7 +129,7 @@ func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
 }
 
 func TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder(t *testing.T) {
-	// Not parallel: every message must reach its session within mpGracefulBound (10 s) of its
+	// Not parallel: every message must reach its session within mpGracefulBound (10 s).
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -352,7 +352,7 @@ func mpTo(messages []mpMessage, sessions ...string) []mpMessage {
 }
 
 func TestTwoPodsSIGKILLWithARetryOutstandingHandsOverInOrderWithin15s(t *testing.T) {
-	// Not parallel: every healthy message published after the kill must reach its session within
+	// Not parallel: every healthy message published after the kill must reach its session in time.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)

@@ -126,10 +126,10 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the texts of the page", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			reader := core.BuiltDisplayTreesForTest(true)
+			reader := texttrees.Built(true)
 			core.AttachEventTreesForTest(events, reader)
-			if len(core.DisplayTreeReaderTextsForTest(reader)) != len(keys) {
-				b.Fatalf("the page registered %d texts, want %d", len(core.DisplayTreeReaderTextsForTest(reader)), len(keys))
+			if len(reader.Texts) != len(keys) {
+				b.Fatalf("the page registered %d texts, want %d", len(reader.Texts), len(keys))
 			}
 		}
 	})
@@ -166,17 +166,17 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		}
 		for b.Loop() {
 			copy(shaped, events)
-			reader := core.BuiltDisplayTreesForTest(true)
+			reader := texttrees.Built(true)
 			core.AttachEventTreesForTest(shaped, reader)
-			core.DisplayTreeReaderResolveForTest(reader)
+			reader.Resolve()
 		}
 	})
 
 	withTrees := make([]model.Event, len(events))
 	copy(withTrees, events)
-	shaping := core.BuiltDisplayTreesForTest(true)
+	shaping := texttrees.Built(true)
 	core.AttachEventTreesForTest(withTrees, shaping)
-	core.DisplayTreeReaderResolveForTest(shaping)
+	shaping.Resolve()
 	plain, err := core.EncodeListAnswerForTest(events)
 	if err != nil {
 		b.Fatalf("encode the feed without trees: %v", err)

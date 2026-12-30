@@ -11,6 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +21,7 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, offset, err := core.ParseMyAnswersPage(r)
+	limit, offset, err := ownhistory.Page(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -28,7 +31,7 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range response.Rows {
 		response.Rows[index].Shape(reader)
 	}
@@ -37,18 +40,18 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (core.MyReviewsRead, error) {
-	filters, err := parseHistoryFilters(r)
+	filters, err := ownhistory.Parse(r)
 	if err != nil {
 		return core.MyReviewsRead{}, err
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	where := filters.where(&args, historyColumns{
-		project: "ar.project_key", issue: "ar.issue_key",
-		actRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", tokenName: "review.actor->'act'->>'token_name'",
-		at: "review.created_at",
-	})
+	where := filters.Where(&args, ownhistory.Columns{
+		Project: "ar.project_key", Issue: "ar.issue_key",
+		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
+		At: "review.created_at",
+	}, refs.IssuesUnder)
 	ownDocument := ""
-	if len(filters.projects) != 0 || filters.root != "" {
+	if filters.ByPlace() {
 		ownDocument = "join artifacts ar on ar.id = review.artifact_id"
 	}
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
@@ -73,7 +76,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, review.created_at,
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+historyRoot("ar.issue_key")+`, (select count(*) from mine)
+        `+refs.TopIssueOf("ar.issue_key")+`, (select count(*) from mine)
  from mine
  join artifact_reviews review on review.id = mine.id
  join artifacts ar on ar.id = review.artifact_id

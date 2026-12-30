@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func replacedMyReviews(t *testing.T, served *api.ServerForTest, login, query string) core.MyReviewsRead {
@@ -25,26 +27,26 @@ func replacedMyReviews(t *testing.T, served *api.ServerForTest, login, query str
 	if !ok {
 		t.Fatalf("%s is no acting person", login)
 	}
-	limit, offset, err := core.ParseMyAnswersPage(r)
+	limit, offset, err := ownhistory.Page(r)
 	if err != nil {
 		t.Fatalf("%s: read the page: %v", query, err)
 	}
-	filters, err := api.ParseHistoryFiltersForTest(r)
+	filters, err := ownhistory.Parse(r)
 	if err != nil {
 		t.Fatalf("%s: read the filters: %v", query, err)
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	where := api.MyAnswersHistoryWhereForTest(filters, &args, api.HistoryColumnsForTest{
+	where := filters.Where(&args, ownhistory.Columns{
 		Project: "ar.project_key", Issue: "ar.issue_key",
 		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
 		At: "coalesce(e.created_at, review.created_at)",
-	})
+	}, refs.IssuesUnder)
 	rows, err := served.Deps.Store.Pool.Query(r.Context(), `
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+api.HistoryRootForTest("ar.issue_key")+`, count(*) over ()
+        `+refs.TopIssueOf("ar.issue_key")+`, count(*) over ()
  from artifact_reviews review
  join artifacts ar on ar.id = review.artifact_id
  left join issues child on child.key = ar.issue_key
