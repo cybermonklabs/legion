@@ -24,6 +24,8 @@ _WARMING_TESTS = [
     "web/src/warming.test.ts",
 ]
 
+_SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
+
 _TEST_PATTERNS = [
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -79,7 +81,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -154,6 +156,22 @@ bun_test(
     size = "small",
     srcs = _WARMING_TESTS,
     data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_source_names",
+    size = "small",
+    srcs = _SOURCE_NAMES_TESTS,
+    bun_args = ["./" + path for path in _SOURCE_NAMES_TESTS],
+    data = glob(
+        [
+            "**/*.ts",
+            "**/*.tsx",
+        ],
+        exclude = ["web/dist/**"] + _SOURCE_NAMES_TESTS,
+    ) + ["tsconfig.json"],
+    install = False,
+    script = None,
 )
 
 [
