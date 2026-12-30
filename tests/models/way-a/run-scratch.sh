@@ -220,7 +220,7 @@ export -f nearloss_one
 lossnear() { local v prof st s; mkdir -p "$work/nl"
   for v in off minute no-minute old-lead no-numbers; do lead_copy $v true; mkdir -p "$work/nl/$v"; cp "$d/lead-$v-true.qnt" "$work/nl/$v/way_a.qnt"; cp $d/way_a_loss_near.qnt "$work/nl/$v/"; done
   "$q" typecheck "$work/nl/off/way_a_loss_near.qnt" || return 1
-  for v in off minute no-minute old-lead no-numbers; do for s in 0x91 0x5e1707 0xc0ffee; do for st in listLoss:step cutCases:step cutCases:stepTaken; do echo "$v:$st:$s"; done; done; done |
+  for v in off minute no-minute old-lead no-numbers; do for s in 0x91 0x5e1707 0xc0ffee; do for st in listLoss:step listLoss:stepSoon cutCases:step cutCases:stepTaken; do echo "$v:$st:$s"; done; done; done |
     xargs -d '\n' -P "${P:-7}" -I{} bash -c 'nearloss_one "$1"' _ {} | sort | tee "$work/lossnear.out"
   cat "$work"/nl/*.0x91.brief 2>/dev/null | head -1500; ! grep -qE 'exit=([2-9]|[0-9]{2,})' "$work/lossnear.out"; }
 # The lost message on the form of the shared part's author, in both modes, with the states of one run.
