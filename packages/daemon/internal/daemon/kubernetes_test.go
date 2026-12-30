@@ -97,6 +97,28 @@ func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.
 	}
 }
 
+func TestSandboxOptionsPropagateCodegraphBasesBuckets(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
+	k := config.Kubernetes{
+		IssueVolume: "20Gi", Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
+	}
+	const pair = "us-west1=west-example,us-central1=central-example"
+	for _, value := range []string{pair, ""} {
+		cfg.CodegraphBasesBuckets = value
+		opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, present := opts.Pod.Env["CODEGRAPH_BASES_BUCKETS"]; got != value || present != (value != "") {
+			t.Errorf("sandbox environment CODEGRAPH_BASES_BUCKETS = %q (present %v), want %q", got, present, value)
+		}
+		if _, present := k.Pod.Env["CODEGRAPH_BASES_BUCKETS"]; present {
+			t.Error("sandbox options mutated the input environment")
+		}
+	}
+}
+
 func TestSandboxOptionsReadProjectRulesRetirementOptIn(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")

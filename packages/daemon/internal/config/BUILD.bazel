@@ -82,6 +82,7 @@ go_test(
         "backends_test.go",
         "childenv_test.go",
         "claimbound_test.go",
+        "codegraph_test.go",
         "config_test.go",
         "consumer_names_test.go",
         "controller_launch_test.go",
@@ -182,7 +183,6 @@ go_test(
     }),
 )
 
-# The tls_cert_file and tls_key_file keys run in a small part, since PR ci runs no medium test.
 go_test_part(
     name = "config_tls_test",
     size = "small",

@@ -394,6 +394,50 @@ func (v *issueVolume) withRemote(t *testing.T, defaultBranch string) *issueVolum
 	return v
 }
 
+func TestWorkspaceInitPreparesCodegraphSourcesWithBothVariables(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, missing string
+	}{
+		{name: "configured"},
+		{name: "missing shared config", missing: "CODEGRAPH_SHARED_CONFIG"},
+		{name: "missing bucket pair", missing: "CODEGRAPH_BASES_BUCKETS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newIssueVolume(t).withRemote(t, "main")
+			v.provisionEnv()
+			v.env["CODEGRAPH_SHARED_CONFIG"] = filepath.Join(v.root, "shared.json")
+			v.env["CODEGRAPH_BASES_BUCKETS"] = "us-west1=west-example,us-central1=central-example"
+			if tc.missing != "" {
+				v.env[tc.missing] = ""
+			}
+			logPath := filepath.Join(v.root, "sources.log")
+			v.env["WINIT_CODEGRAPH_LOG"] = logPath
+			if err := execfile.Write(filepath.Join(v.bin, "codegraph-bases"), []byte(`#!/bin/sh
+set -eu
+printf '%s\n' "$*" "$PWD" "$CODEGRAPH_SHARED_CONFIG" "$CODEGRAPH_BASES_BUCKETS" >> "$WINIT_CODEGRAPH_LOG"
+`), 0700); err != nil {
+				t.Fatal(err)
+			}
+			code, stdout, stderr := v.run(v.args("DEMO-208"))
+			if code != 0 {
+				t.Fatalf("workspace-init exited %d: %s\n%s", code, stdout, stderr)
+			}
+			body, err := os.ReadFile(logPath)
+			if tc.missing != "" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("started a CodeGraph command without %s: %q, %v", tc.missing, body, err)
+				}
+				return
+			}
+			want := "sources\n" + v.workspace("DEMO-208") + "\n" + v.root + "/shared.json\nus-west1=west-example,us-central1=central-example\n"
+			if err != nil || string(body) != want {
+				t.Fatalf("CodeGraph source setup = %q, %v; want %q", body, err, want)
+			}
+		})
+	}
+}
+
 func (v *issueVolume) clone() string {
 	return filepath.Join(v.root, "repos", "github.com", "acme", "widgets")
 }

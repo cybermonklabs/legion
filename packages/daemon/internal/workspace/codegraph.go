@@ -68,42 +68,50 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 }
 
 func WarmCodegraphIndexForRole(ctx context.Context, start procgroup.Starter, dir string, launched time.Time) {
-	warmCodegraphIndexForRole(ctx, start, dir, launched, false)
+	warmCodegraphIndexForRole(ctx, clock.Real(), start, dir, launched, false)
 }
 
 // WarmCodegraphIndexForMicroVMRole starts the owner in the role's native checkout view.
 func WarmCodegraphIndexForMicroVMRole(ctx context.Context, start procgroup.Starter, dir string, launched time.Time) {
-	warmCodegraphIndexForRole(ctx, start, dir, launched, true)
+	warmCodegraphIndexForRole(ctx, clock.Real(), start, dir, launched, true)
 }
 
-func warmCodegraphIndexForRole(ctx context.Context, start procgroup.Starter, dir string, launched time.Time, native bool) {
+func warmCodegraphIndexForRole(ctx context.Context, c clock.Clock, start procgroup.Starter, dir string, launched time.Time, native bool) {
 	baseTool, store, err := codegraphBases()
 	if err != nil {
-		WarmCodegraphIndex(ctx, start, dir, launched)
+		warmCodegraphIndexOn(ctx, c, start, true, dir, launched, "")
 		return
 	}
 	var supervised sync.WaitGroup
 	supervised.Go(func() {
-		collectCodegraphBasesOn(ctx, clock.Real(), start, baseTool, store, dir)
+		collectCodegraphBasesOn(ctx, c, start, baseTool, store, dir)
 	})
 	supervised.Go(func() {
-		runCodegraphRetirementOwner(ctx, start, baseTool, store, dir, native)
+		runCodegraphRetirementOwnerOn(ctx, c, start, baseTool, store, dir, native, unix.Fstatfs)
 	})
-	warmCodegraphIndexWithRetirementOwner(ctx, clock.Real(), start, true, dir, launched, "", true)
+	warmCodegraphIndexWithRetirementOwner(ctx, c, start, true, dir, launched, "", true)
 	supervised.Wait()
 }
 
-func runCodegraphRetirementOwner(ctx context.Context, start procgroup.Starter, tool, store, dir string, native bool) {
+const codegraphOwnerRetryInterval = time.Second
+
+func runCodegraphRetirementOwnerOn(ctx context.Context, c clock.Clock, start procgroup.Starter, tool, store, dir string, native bool, statfs func(int, *unix.Statfs_t) error) {
 	view := filepath.Base(codegraphCollectionLock(store, dir))
 	args := []string{"retirement-owner", "--store", store, "--view", view}
 	var root *os.File
-	if native {
+	checkoutID := sha256.Sum256([]byte(dir))
+	for native && ctx.Err() == nil {
 		var err error
-		root, err = openCodegraphRetirementCheckout(dir)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[legion] CodeGraph cannot qualify native retirement in %s: %v\n", dir, err)
+		root, err = openCodegraphRetirementCheckout(dir, statfs)
+		if err == nil {
+			break
+		}
+		fmt.Fprintf(os.Stderr, "[legion] CodeGraph cannot bind native retirement for checkout %x: %v\n", checkoutID, err)
+		if c.Sleep(ctx, codegraphOwnerRetryInterval) != nil {
 			return
 		}
+	}
+	if root != nil {
 		defer root.Close()
 		args = append(args, "--native-checkout", dir, "--native-root-fd", "3")
 	}
@@ -117,17 +125,17 @@ func runCodegraphRetirementOwner(ctx context.Context, start procgroup.Starter, t
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		procgroup.Configure(cmd)
 		if err := procgroup.Run(cmd, start); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(os.Stderr, "[legion] CodeGraph retirement owner in %s: %v\n", dir, err)
+			fmt.Fprintf(os.Stderr, "[legion] CodeGraph retirement owner for checkout %x: %v\n", checkoutID, err)
 		}
-		if clock.Real().Sleep(ctx, time.Second) != nil {
+		if c.Sleep(ctx, codegraphOwnerRetryInterval) != nil {
 			return
 		}
 	}
 }
 
-func openCodegraphRetirementCheckout(dir string) (*os.File, error) {
+func openCodegraphRetirementCheckout(dir string, statfs func(int, *unix.Statfs_t) error) (*os.File, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
-		return nil, fmt.Errorf("checkout path %q is not a clean absolute path", dir)
+		return nil, errors.New("checkout path is not a clean absolute path")
 	}
 	fd, err := unix.Openat2(unix.AT_FDCWD, dir, &unix.OpenHow{
 		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
@@ -137,13 +145,13 @@ func openCodegraphRetirementCheckout(dir string) (*os.File, error) {
 		return nil, err
 	}
 	var filesystem unix.Statfs_t
-	if err := unix.Fstatfs(fd, &filesystem); err != nil {
+	if err := statfs(fd, &filesystem); err != nil {
 		unix.Close(fd)
 		return nil, err
 	}
-	if filesystem.Type != unix.EXT4_SUPER_MAGIC {
+	if filesystem.Type == unix.V9FS_MAGIC {
 		unix.Close(fd)
-		return nil, fmt.Errorf("checkout filesystem %#x is not qualified for native retirement", filesystem.Type)
+		return nil, nil
 	}
 	return os.NewFile(uintptr(fd), dir), nil
 }
@@ -177,8 +185,6 @@ func collectCodegraphBasesOn(ctx context.Context, c clock.Clock, start procgroup
 }
 
 func codegraphCollectionLock(store, checkout string) string {
-	// Roles can see different paths on the same store. The role and checkout
-	// stay stable when the launcher replaces the role's mount namespace.
 	key := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%s", os.Getenv("LEGION_ISSUE"), os.Getenv("LEGION_ROLE"), checkout))
 	return filepath.Join(store, fmt.Sprintf("legion-collection-%x.lock", key))
 }
@@ -223,7 +229,6 @@ func collectCodegraphBasesOnce(ctx context.Context, c clock.Clock, start procgro
 			return retry, err
 		}
 	}
-	// Use start-to-start cadence so a slow pass does not add a second interval.
 	return started.Add(codegraphCollectionInterval), nil
 }
 

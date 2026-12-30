@@ -82,6 +82,7 @@ go_test(
         "childenv_test.go",
         "clone_fork_test.go",
         "codegraph_build_test.go",
+        "codegraph_retirement_test.go",
         "codegraph_test.go",
         "created_test.go",
         "credential_scrub_test.go",
@@ -144,8 +145,12 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
+        "//packages/envoy/cmd/codegraph-bases",  # keep
     ],
     embed = [":workspace"],
+    env = {
+        "LEGION_TEST_CODEGRAPH_BASES": "$(rlocationpath //packages/envoy/cmd/codegraph-bases)",
+    },  # keep
     shards = 4,  # keep
     tags = [
         "cpu:4",
