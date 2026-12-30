@@ -19,7 +19,6 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
 import { modKey, openIssue } from "./keyboard-palette";
 import { searchPath } from "./search";
@@ -511,7 +510,12 @@ inboxTest(
 
     await snooze.click();
     await expect(dialog).toHaveCount(0);
-    await expect(listTrigger(bar, "Snooze selected asks")).toBeFocused();
+    await expect(
+      page
+        .getByRole("listbox", { name: "Snooze selected asks options" })
+        .getByRole("option", { name: "Tomorrow" })
+    ).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Search snooze times" })).toBeFocused();
     await expect(bar).toContainText("1 selected");
   }
 );
