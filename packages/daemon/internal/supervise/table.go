@@ -231,6 +231,19 @@ type RequestSpawn struct {
 	Unfinished             bool
 	UnfinishedGeneration   *uint64
 	Place                  *wakepace.Place
+	ReleaseStart           *ReleaseStart
+}
+
+// ReleaseStart identifies the stopped process and outbox row of a release restart.
+type ReleaseStart struct {
+	Generation uint64
+	Row        int64
+}
+
+func (r ReleaseStart) Holds(c Claim) bool {
+	return c.State == StateQueued && c.treeRoot() &&
+		(r.Generation == 0 || c.ProjectReleased() && c.Generation == r.Generation && c.Session != "") &&
+		r.Row > c.StoppedStartRow && r.Row >= c.LastStartRow
 }
 
 type RequestRegister struct {
@@ -2020,6 +2033,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		m.claim.SessionRun.WorkerImage = image
 	}
 	m.claim.Session, m.claim.SessionFile = r.Session, r.SessionFile
+	m.claim.ProjectReleaseStopped = false
 	m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, m.claim.SessionRun.Profile, runtime.LegacyRoleProfile)
 	m.registeredPods.add(locatorPod(m.claim.Locator))
 	m.claim.AgentResumeGeneration = 0
