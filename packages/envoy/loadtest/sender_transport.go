@@ -131,6 +131,8 @@ type publicationConn struct {
 	wsData    bool
 }
 
+func (c *publicationConn) SetWriteDeadline(time.Time) error { return nil }
+
 func (c *publicationConn) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
 	at := time.Now()

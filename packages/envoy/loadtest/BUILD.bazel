@@ -3513,6 +3513,8 @@ _CLUSTER_PARTS_OF_ONE_LONG_RUN = [
 
 # keep
 _CLUSTER_PARTS_OF_MINUTES = [
+    "prepare-fill-paused",
+    "shape-image-restarts",
     "ci-lane-backfill-run",
     "daemons",
     "derive",

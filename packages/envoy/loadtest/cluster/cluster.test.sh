@@ -4220,10 +4220,29 @@ reset_fake() {
   echo '1600000 100000' >"$fake/cpu.max"
 }
 
+cat >"$tmp/cluster-trace.sh" <<EOF
+source "$cluster"
+exec {BASH_XTRACEFD}>>"\$FAKE_DIR/xtrace"
+PS4='+ \$EPOCHREALTIME \$BASHPID \${BASH_SOURCE##*/}:\$LINENO:\${FUNCNAME[0]:-} '
+set -x
+main "\$@"
+EOF
 run_cluster() {
+  local from=$EPOCHREALTIME calls=0
+  : >"$fake/xtrace"
+  [ ! -f "$fake/kubectl-calls.log" ] || calls=$(wc -l <"$fake/kubectl-calls.log")
   set +e
-  bash "$cluster" "$@" >"$tmp/out" 2>&1
+  bash "$tmp/cluster-trace.sh" "$@" >"$tmp/out" 2>&1
   RC=$?
+  printf 'DIAG run %s exit %s wall %s s, %s kubectl calls, part at %s s\n' "$1" "$RC" "$(awk -v a="$from" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }')" \
+    "$(($(wc -l <"$fake/kubectl-calls.log") - calls))" "$SECONDS"
+  printf 'DIAG naps %s\n' "$(awk '{ $1 = ""; n[$0]++ } END { for (k in n) printf "[%s x%d] ", k, n[k] }' "$fake/naps.log")"
+  printf 'DIAG faked naps %s\n' "$(sort "$fake/sleep.log" | uniq -c | tr -s ' \n' ' ')"
+  grep -aE '^\++ [0-9]+\.[0-9]+ [0-9]+ ' "$fake/xtrace" | awk '
+    main == "" { main = $3 }
+    $3 == main { if (at != "") { gap[loc] += $2 - at; hits[loc]++ } at = $2; loc = $4; for (i = 5; i <= 8 && i <= NF; i++) loc = loc " " $i }
+    END { for (k in gap) printf "DIAG main %7.2f s x%-4d %s\n", gap[k], hits[k], substr(k, 1, 150) }' | sort -k3,3nr | awk 'NR <= 45'
+  grep -aE '^\++ [0-9]+\.[0-9]+ [0-9]+ [^ ]+ (sleep|wait) ' "$fake/xtrace" | awk '{ print $4, $5, $6, $7 }' | sort | uniq -c | sort -rn | awk 'NR <= 15 { print "DIAG waits", $0 }'
   set -e
 }
 
@@ -11229,6 +11248,7 @@ pass "prepare's seed-finishes take --graph-build-timeout's default, 20h; a refus
 }
 
 part_prepare_fill_paused() {
+printf 'DIAG part starts at %s s\n' "$SECONDS"
 
 prepare_stop_setup "$tmp/root-prepare-paused"
 FAKE_FILL_STATE=paused FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
@@ -11248,6 +11268,9 @@ FAKE_FILL_STATE=paused FAKE_FILL_RESUME_FAIL=1 FAKE_MIGRATE=carries run_cluster 
 
 
 pass "prepare resumes a migrated dump's paused fill and refuses a failed resume before any server"
+printf 'DIAG part ends at %s s\n' "$SECONDS"
+times
+fail "the time record"
 }
 
 part_prepare_search_build_timeout() {
@@ -12158,6 +12181,7 @@ pass "a second restart step takes the id restart-2 and its settings (restart:NAM
 }
 
 part_shape_image_restarts() {
+printf 'DIAG part starts at %s s\n' "$SECONDS"
   local line
 shape_setup
 reset_fake
@@ -12183,6 +12207,9 @@ FAKE_GRAPH_UNMEASURED=shape run_cluster shape "${up_args[@]}" --dispatch-commit 
   fail "an image copy without residency started a measured replay"
 grep -qF '"gave_up": "unmeasured"' "$fake/runner/work/steps/shape/graphs-warm.json" ||
   fail "the unmeasured graph record was lost"
+printf 'DIAG part ends at %s s\n' "$SECONDS"
+times
+fail "the time record"
 }
 
 part_shape_prewarm_stop() {
