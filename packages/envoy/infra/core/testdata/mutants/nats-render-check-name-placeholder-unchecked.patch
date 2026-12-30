@@ -16,12 +16,12 @@
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/stream-export-account-hash
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -280,7 +280,7 @@
- 		return err
+@@ -279,7 +279,7 @@
+ 		}
  	}
  	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: users, context: in.holder(contextStream), notifications: in.holder(bus.Stream)}
 -	if c.placeholders(parsed); len(c.faults) > 0 {
 +	if len(c.faults) > 0 {
  		return errors.Join(c.faults...)
  	}
- 	for _, a := range c.accounts {
+ 	c.stores()

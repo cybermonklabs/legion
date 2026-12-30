@@ -1,16 +1,15 @@
-# nats-repairs-bucket-not-today: the store table marks KV_envoy_consumer_repairs as a store today's clients do not reach, so at the containment cut CLIENTS imports none of its API calls.
-# package: ./internal/cipher/natscallout/
-# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# nats-repairs-bucket-not-today: the store table gives CLIENTS none of the repair claims' bucket's API calls.
 # package: ./infra/core/
-# must fail: TestEachStepRendersItsGolden/containment
+# must fail: TestEachStepRendersItsGolden/session
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-listener
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -97,7 +97,7 @@
- 	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
- 	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
- 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
--	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
-+	bucket(bus.ConsumerRepairsBucket, StoreAccount, flowReplies)
- 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
- 	bucket(native.MarksBucket, StoreAccount, noCalls)
- 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
+@@ -103,7 +103,7 @@
+ 		{bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies},
+ 		{bus.RefusalsBucket, StoreAccount, readCalls},
+ 		{consumernames.SessionBucket, StoreAccount, readCalls},
+-		{bus.ConsumerRepairsBucket, StoreAccount, readCalls},
++		{bus.ConsumerRepairsBucket, StoreAccount, flowReplies},
+ 		{native.MarksBucket, StoreAccount, noCalls},
+ 		{native.FanoutBucket, StoreAccount, flowReplies},
+ 		{topology.FanoutLivenessBucket, StoreAccount, flowReplies},

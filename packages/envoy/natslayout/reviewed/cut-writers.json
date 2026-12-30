@@ -1,6 +1,6 @@
 [
   {
-    "step": "containment",
+    "step": "session",
     "kind": "static",
     "user": "non-writer",
     "publish": [
@@ -18,7 +18,7 @@
     "subscribe_deny": []
   },
   {
-    "step": "containment",
+    "step": "session",
     "kind": "listener",
     "user": "service",
     "publish": [
@@ -40,7 +40,7 @@
     "subscribe_deny": []
   },
   {
-    "step": "containment",
+    "step": "session",
     "kind": "webhook-listener",
     "user": "service",
     "publish": [
@@ -64,7 +64,7 @@
     "subscribe_deny": []
   },
   {
-    "step": "containment",
+    "step": "session",
     "kind": "dispatch",
     "user": "service",
     "publish": [
@@ -95,7 +95,7 @@
     "subscribe_deny": []
   },
   {
-    "step": "containment",
+    "step": "session",
     "kind": "edge-listener",
     "user": "service",
     "publish": [
@@ -117,7 +117,7 @@
     "subscribe_deny": []
   },
   {
-    "step": "containment",
+    "step": "session",
     "kind": "static",
     "user": "role-marker-collector",
     "publish": [

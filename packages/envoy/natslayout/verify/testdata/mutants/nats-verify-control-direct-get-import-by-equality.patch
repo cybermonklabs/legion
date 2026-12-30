@@ -1,4 +1,4 @@
-# nats-verify-control-direct-get-import-by-equality: control-direct-get judges an import by string equality with the control store's two direct-get subjects, not by the server's matcher, so a containment import of a key under the store or of a covering wildcard into CLIENTS, the fan-out account or the catch-up storage account passes.
+# nats-verify-control-direct-get-import-by-equality: control-direct-get judges an import by string equality with the control store's two direct-get subjects, not by the server's matcher, so an import of a key under the store or of a covering wildcard into CLIENTS, the fan-out account or the catch-up storage account passes.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/control-direct-get-key-into-clients
 # must fail: TestTheVerifierRefuses/control-direct-get-key-into-fanout

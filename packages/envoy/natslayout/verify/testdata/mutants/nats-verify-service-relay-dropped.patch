@@ -1,14 +1,14 @@
 # nats-verify-service-relay-dropped: the verifier runs no service-relay rule, so an account hands on a service that it imports.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/relay-at-containment
 # must fail: TestTheVerifierRefuses/relay-of-part-of-an-import
-# must fail: TestTheVerifierRefuses/relay-through-an-alias-at-containment
+# must fail: TestTheVerifierRefuses/relay-through-role
+# must fail: TestTheVerifierRefuses/relay-through-an-alias
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -25,7 +25,6 @@
- 	storeOccupant,
- 	storePlaced,
- 	exportDestination,
+@@ -31,7 +31,6 @@
+ 	serviceAlias,
+ 	streamCrossing,
+ 	rightWithoutCrossing,
 -	serviceRelay,
  	operatorImport,
  	closedCrossing,

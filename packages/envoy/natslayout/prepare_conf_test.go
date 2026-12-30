@@ -30,8 +30,8 @@ var (
 		"authorization-callout-private-before-timeout.golden",
 		"authorization-callout-private.golden",
 		"authorization-callout.golden",
-		"authorization-containment.golden",
 		"authorization-no-callout-before-timeout.golden",
+		"authorization-session.golden",
 	}
 )
 

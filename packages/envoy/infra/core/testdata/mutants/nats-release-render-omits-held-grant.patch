@@ -3,9 +3,9 @@
 # must fail: TestTheReleaseRenderRestoresEveryHeldGrant
 --- a/packages/envoy/infra/core/nats_auth.go
 +++ b/packages/envoy/infra/core/nats_auth.go
-@@ -438,7 +438,7 @@
+@@ -456,7 +456,7 @@
  
- func (a Authorization) writeUsers(b *strings.Builder, indent string) {
+ func (a Authorization) writeUsers(b *strings.Builder) {
  	for _, u := range a.Users {
 -		if u.NKey == "" {
 +		if u.NKey == "" || !a.Held && u.Kind == KindDaemon {

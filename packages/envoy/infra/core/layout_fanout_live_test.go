@@ -29,7 +29,13 @@ type stepRig struct {
 
 func startStepRig(t *testing.T, step natslayout.Step, in *natslayout.Inputs, phase string, added ...*rigStatic) *stepRig {
 	t.Helper()
+	return startPlacedRig(t, step, everyKind(step), in, phase, added...)
+}
+
+func startPlacedRig(t *testing.T, step natslayout.Step, changed []string, in *natslayout.Inputs, phase string, added ...*rigStatic) *stepRig {
+	t.Helper()
 	h := newRigHub(t, step)
+	h.changed = changed
 	l := h.layout(t, in)
 	s := startRigServer(t, "layout-"+string(step), "", withStatic(t, h.text(t, l), added...))
 	return &stepRig{hub: h, l: l, s: s, callout: h.startCallout(t, []string{s.url}, phase)}
@@ -297,14 +303,14 @@ func TestAFanoutAccountClientReadsItsBuckets(t *testing.T) {
 	buckets := []string{kvStream(native.PresenceBucket), kvStream(native.PositionsBucket)}
 	run := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
 		t.Helper()
-		h := newRigHub(t, natslayout.StepContainment)
+		h := newRigHub(t, natslayout.StepSession)
 		l := h.layout(t, nil)
 		if mutate != nil {
 			mutate(&l)
 		}
 		sides, added := storeSides(t, l, buckets...)
 		reader := &rigStatic{name: "fixture-fanout-reader", account: natslayout.FanoutAccount, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}}
-		s := startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, l), append(added, reader)...))
+		s := startRigServer(t, "layout-session", "", withStatic(t, h.text(t, l), append(added, reader)...))
 		h.startCallout(t, []string{s.url}, "")
 		for _, b := range buckets {
 			createIn(t, static(t, s.url, sides[b].name, sides[b].seed).Conn, b, "$KV."+strings.TrimPrefix(b, "KV_")+".>")
@@ -347,12 +353,12 @@ func TestAFanoutAccountClientReadsItsBuckets(t *testing.T) {
 // get and the store side's same get reads (other-stream).
 func TestTheFanoutLivenessGetCrossesAlone(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	l := h.layout(t, nil)
 	liveness, presence := kvStream(topology.FanoutLivenessBucket), kvStream(native.PresenceBucket)
 	sides, added := storeSides(t, l, liveness, presence)
 	reader := &rigStatic{name: "fixture-fanout-liveness", account: natslayout.FanoutAccount, grant: natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.MSG.GET.>"}, Subscribe: []string{"_INBOX.>"}}}
-	s := startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, l), append(added, reader)...))
+	s := startRigServer(t, "layout-session", "", withStatic(t, h.text(t, l), append(added, reader)...))
 	h.startCallout(t, []string{s.url}, "")
 	side := static(t, s.url, sides[liveness].name, sides[liveness].seed)
 	kv, err := rigJetStream(t, side.Conn).CreateKeyValue(rigContext(t), jetstream.KeyValueConfig{Bucket: topology.FanoutLivenessBucket, Storage: jetstream.MemoryStorage})
@@ -405,7 +411,7 @@ var fixtureReaders = []natslayout.Reader{
 // (fanout-create).
 func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	in := productionInputs(t, nil)
 	in.FanoutReaders = fixtureReaders
 	l := h.layout(t, &in)
@@ -413,7 +419,7 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 	any := natsgrant.Permissions{Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}
 	fanout := &rigStatic{name: "fixture-fanout-resets", account: natslayout.FanoutAccount, grant: any}
 	clients := &rigStatic{name: "fixture-role-resets", account: natslayout.RoleAccount, grant: any}
-	s := startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, l), append(added, fanout, clients)...))
+	s := startRigServer(t, "layout-session", "", withStatic(t, h.text(t, l), append(added, fanout, clients)...))
 	h.startCallout(t, []string{s.url}, "")
 	holders := map[string]*rigClient{}
 	readers := map[string]jetstream.Consumer{}
@@ -471,23 +477,23 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 
 // The deletes and the wakes cross only into their accounts: in the mailbox
 // stream's account a store-side connection stores three messages, one for each delete; the fan-out
-// and the role accounts each delete their own, which goes, and a readiness-probe client in SERVING
+// and the role accounts each delete their own, which goes, and a readiness-probe client in SESSION
 // draws the server's no-responders status on the delete of the third, which stays
-// (serving/mailboxes-delete). The wake crossings store a wake published from CLIENTS and from
+// (session/mailboxes-delete). The wake crossings store a wake published from CLIENTS and from
 // FANOUT. Each row stands alone, as the mutant runner runs it.
 func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	l := h.layout(t, nil)
 	sides, added := storeSides(t, l, native.MailboxStream, bus.Stream)
 	probes := map[string]*rigStatic{}
-	for _, account := range []string{natslayout.FanoutAccount, natslayout.RoleAccount, natslayout.ServingAccount} {
+	for _, account := range []string{natslayout.FanoutAccount, natslayout.RoleAccount, natslayout.SessionAccount} {
 		probes[account] = fixture(reviewed.IdentityReadinessProbe, account)
 		added = append(added, probes[account])
 	}
 	waker := fixture(reviewed.IdentityFanout, natslayout.FanoutAccount)
 	added = append(added, waker)
-	s := startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, l), added...))
+	s := startRigServer(t, "layout-session", "", withStatic(t, h.text(t, l), added...))
 	h.startCallout(t, []string{s.url}, "")
 	side := static(t, s.url, sides[native.MailboxStream].name, sides[native.MailboxStream].seed)
 	mailboxes := createIn(t, side.Conn, native.MailboxStream, mailboxTestFamily)
@@ -501,14 +507,14 @@ func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 			requireMsgDeleted(t, connectStatic(t, s.url, probes[account]).Conn, mailboxes, seqs[i])
 		})
 	}
-	t.Run("serving/mailboxes-delete", func(t *testing.T) {
-		requireNoRespondersTo(t, connectStatic(t, s.url, probes[natslayout.ServingAccount]).Conn, mailboxDelete, []byte(`{"seq":`+strconv.FormatUint(seqs[2], 10)+`}`))
+	t.Run("session/mailboxes-delete", func(t *testing.T) {
+		requireNoStoreAnswers(t, connectStatic(t, s.url, probes[natslayout.SessionAccount]).Conn, []byte(`{"seq":`+strconv.FormatUint(seqs[2], 10)+`}`), mailboxDelete)
 		_, err := mailboxes.GetMsg(rigContext(t), seqs[2])
 		require.NoError(t, err, "the third message is gone")
 	})
 	wake := "notifications.legion.p1.wake"
 	t.Run("wake/clients", func(t *testing.T) {
-		storeOn(t, static(t, s.url, rigListener, h.seeds[rigListener]).Conn, wake, "from clients")
+		storeOn(t, mustService(t, s.url, natsgrant.KindListener).Conn, wake, "from clients")
 	})
 	t.Run("wake/fanout", func(t *testing.T) {
 		storeOn(t, connectStatic(t, s.url, waker).Conn, wake, "from fanout")

@@ -1,6 +1,6 @@
-# nats-mark-store-peer-evacuate-imported: at the containment cut CLIENTS imports the peer evacuation of any consumer of STORE, the session marks' among them.
+# nats-mark-store-peer-evacuate-imported: at the step session CLIENTS imports the peer evacuation of any consumer of STORE, the session marks' among them.
 # package: ./natslayout/
-# must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment
+# must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -252,6 +252,7 @@
