@@ -2,7 +2,6 @@ package bus_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -23,22 +22,12 @@ import (
 )
 
 func exactSessionCredential() bus.SessionCredential {
-	projects, ownProjects := []string{"Raw", "SCOPE"}, []string{"Own"}
 	return bus.SessionCredential{
 		Person: "alice", Projects: []string{"SCOPE"}, Broker: true, HeldTo: "SCOPE",
-		SessionUse: &oauthwire.NumberedUse{
-			Number: 7, Kind: oauthwire.UseRecord, Session: "receiving", Principal: new("original-principal"),
-			TokenUse: oauthwire.TokenUse{
-				Person: new("Alice"), Service: new("service"), HeldFor: new("Original Holder"),
-				ProjectScope: new("person"), Projects: &projects, FirstTokenAt: new(time.Unix(1, 2).UTC()),
-			},
-			Principals: []string{"first", "second"}, UseNumber: new(int64(3)), CoveredBy: []int64{4, 5},
-			Own: &oauthwire.OwnSessionUse{
-				Number: 6, Kind: oauthwire.OwnUseRecord, Session: "own-session", SessionSHA256: new("original-hash"),
-				Person: new("own-person"), Projects: &ownProjects, Unresolved: true,
-				TranscriptSources: json.RawMessage(`["source"]`), Registration: new("registration"),
-				RegisteredAt: new(int64(8)), TranscriptSourcesAt: new(int64(9)),
-			},
+		SessionUse: &oauthwire.SessionUse{
+			Session: "receiving", Principal: new("original-principal"),
+			Person: new("Alice"), Service: new("service"), HeldFor: new("Original Holder"),
+			ProjectScope: new("person"), Projects: &[]string{"Raw", "SCOPE"},
 		},
 	}
 }
@@ -54,8 +43,6 @@ func TestSessionCredentialClonesAndComparesEveryExactFact(t *testing.T) {
 		{"broker", func(c *bus.SessionCredential) { c.Broker = false }},
 		{"held to", func(c *bus.SessionCredential) { c.HeldTo = "OTHER" }},
 		{"absent use", func(c *bus.SessionCredential) { c.SessionUse = nil }},
-		{"number", func(c *bus.SessionCredential) { c.SessionUse.Number++ }},
-		{"kind", func(c *bus.SessionCredential) { c.SessionUse.Kind = oauthwire.BeforeRecords }},
 		{"session", func(c *bus.SessionCredential) { c.SessionUse.Session = "other" }},
 		{"principal", func(c *bus.SessionCredential) { *c.SessionUse.Principal = "other" }},
 		{"raw person", func(c *bus.SessionCredential) { *c.SessionUse.Person = "alice" }},
@@ -63,22 +50,6 @@ func TestSessionCredentialClonesAndComparesEveryExactFact(t *testing.T) {
 		{"held for", func(c *bus.SessionCredential) { *c.SessionUse.HeldFor = "Other Holder" }},
 		{"project scope", func(c *bus.SessionCredential) { *c.SessionUse.ProjectScope = "named" }},
 		{"raw projects", func(c *bus.SessionCredential) { (*c.SessionUse.Projects)[0] = "OTHER" }},
-		{"first token", func(c *bus.SessionCredential) { *c.SessionUse.FirstTokenAt = time.Unix(2, 3).UTC() }},
-		{"principals", func(c *bus.SessionCredential) { c.SessionUse.Principals[0] = "other" }},
-		{"use number", func(c *bus.SessionCredential) { *c.SessionUse.UseNumber++ }},
-		{"covered by", func(c *bus.SessionCredential) { c.SessionUse.CoveredBy[0]++ }},
-		{"absent own", func(c *bus.SessionCredential) { c.SessionUse.Own = nil }},
-		{"own number", func(c *bus.SessionCredential) { c.SessionUse.Own.Number++ }},
-		{"own kind", func(c *bus.SessionCredential) { c.SessionUse.Own.Kind = oauthwire.OwnRestoreClosed }},
-		{"own session", func(c *bus.SessionCredential) { c.SessionUse.Own.Session = "other" }},
-		{"own hash", func(c *bus.SessionCredential) { *c.SessionUse.Own.SessionSHA256 = "other" }},
-		{"own person", func(c *bus.SessionCredential) { *c.SessionUse.Own.Person = "other" }},
-		{"own projects", func(c *bus.SessionCredential) { (*c.SessionUse.Own.Projects)[0] = "OTHER" }},
-		{"own unresolved", func(c *bus.SessionCredential) { c.SessionUse.Own.Unresolved = false }},
-		{"own sources", func(c *bus.SessionCredential) { c.SessionUse.Own.TranscriptSources[2] = 'S' }},
-		{"own registration", func(c *bus.SessionCredential) { *c.SessionUse.Own.Registration = "other" }},
-		{"own registered at", func(c *bus.SessionCredential) { *c.SessionUse.Own.RegisteredAt++ }},
-		{"own sources at", func(c *bus.SessionCredential) { *c.SessionUse.Own.TranscriptSourcesAt++ }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			original, want := exactSessionCredential(), exactSessionCredential()
@@ -107,17 +78,12 @@ func TestSessionCredentialPreservesNullableEvidence(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name        string
-		left, right *oauthwire.NumberedUse
+		left, right *oauthwire.SessionUse
 	}{
-		{"absent use", nil, &oauthwire.NumberedUse{}},
-		{"absent holder", &oauthwire.NumberedUse{}, &oauthwire.NumberedUse{TokenUse: oauthwire.TokenUse{HeldFor: new("")}}},
-		{"absent projects", &oauthwire.NumberedUse{}, &oauthwire.NumberedUse{TokenUse: oauthwire.TokenUse{Projects: new([]string(nil))}}},
-		{"null and empty projects", &oauthwire.NumberedUse{TokenUse: oauthwire.TokenUse{Projects: new([]string(nil))}}, &oauthwire.NumberedUse{TokenUse: oauthwire.TokenUse{Projects: new([]string{})}}},
-		{"null and empty principals", &oauthwire.NumberedUse{}, &oauthwire.NumberedUse{Principals: []string{}}},
-		{"null and empty coverage", &oauthwire.NumberedUse{}, &oauthwire.NumberedUse{CoveredBy: []int64{}}},
-		{"absent own projects", &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{}}, &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{Projects: new([]string(nil))}}},
-		{"null and empty own projects", &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{Projects: new([]string(nil))}}, &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{Projects: new([]string{})}}},
-		{"null and empty sources", &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{}}, &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{TranscriptSources: json.RawMessage{}}}},
+		{"absent use", nil, &oauthwire.SessionUse{}},
+		{"absent holder", &oauthwire.SessionUse{}, &oauthwire.SessionUse{HeldFor: new("")}},
+		{"absent projects", &oauthwire.SessionUse{}, &oauthwire.SessionUse{Projects: new([]string(nil))}},
+		{"null and empty projects", &oauthwire.SessionUse{Projects: new([]string(nil))}, &oauthwire.SessionUse{Projects: new([]string{})}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			left, right := bus.SessionCredential{SessionUse: row.left}, bus.SessionCredential{SessionUse: row.right}

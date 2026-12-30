@@ -103,6 +103,17 @@ func workCursor(t *testing.T, database *Store) string {
 	return evidenceSQL(t, database, `select coalesce((select after_key ->> 'id' from session_use_work where source_table = 'messages'), '')`)
 }
 
+func finishWorkBeforeMessages(t *testing.T, database *Store, work sessionUseWork) {
+	t.Helper()
+	for range workStepsAtMost {
+		stepWork(t, database.Pool, work)
+		if next := evidenceSQL(t, database, `select coalesce(min(source_table), '') from session_use_work where done_at is null`); next == "messages" {
+			return
+		}
+	}
+	t.Fatalf("the work on %s does not reach the messages in %d steps", work.project, workStepsAtMost)
+}
+
 func requireEveryTableMarkedDone(t *testing.T, database *Store) {
 	t.Helper()
 	if marked := evidenceSQL(t, database, `select bool_and(done_at is not null)::text from session_use_work`); marked != "true" {
@@ -139,6 +150,7 @@ func TestSessionUseWorkResumesAfterItsRecordedEntry(t *testing.T) {
 	}
 	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "PA"))
 	work := openedWork("PA")
+	finishWorkBeforeMessages(t, database, work)
 	work.rows = 2
 	for range workStepsAtMost {
 		if workCursor(t, database) != "" {
@@ -304,6 +316,7 @@ func TestACrashedStepLeavesNeitherEntryNorCursor(t *testing.T) {
 	storeWorkMessage(t, database, 1, workLateSession)
 	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "PA"))
 	work := openedWork("PA")
+	finishWorkBeforeMessages(t, database, work)
 	work.rows = 1
 	errCrash := errors.New("the process ends before its commit")
 	crashed := false

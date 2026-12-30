@@ -80,10 +80,10 @@ type sessionUseState struct {
 	settled bool
 	marked  bool
 	own     int64
-	proven  *oauthwire.NumberedUse
+	proven  *oauthwire.SessionUse
 }
 
-func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, named bool, proven *oauthwire.NumberedUse) error {
+func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, named bool, proven *oauthwire.SessionUse) error {
 	if s.deps.Store == nil || use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.sessionRecords.recorded(use, proven) {
 		return nil
 	}
@@ -104,7 +104,7 @@ func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, nam
 		if s.deps.SessionUses != nil {
 			key, _ := json.Marshal(struct {
 				Use    store.SessionUse
-				Proven *oauthwire.NumberedUse
+				Proven *oauthwire.SessionUse
 			}{use, proven})
 			s.deps.SessionUses.rememberUnrecorded(string(key), use.Session, func(ctx context.Context) error {
 				state, err := s.writeSessionUseBriefly(store.WithSystemWork(ctx), use, named, proven)
@@ -223,7 +223,7 @@ func (s *server) knownPublic(ctx context.Context, q store.Queryer) bool {
 	return on != nil && !*on
 }
 
-func (s *server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse, named bool, proven *oauthwire.NumberedUse) (sessionUseState, error) {
+func (s *server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse, named bool, proven *oauthwire.SessionUse) (sessionUseState, error) {
 	ctx, cancel := s.clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: sessionUseBegin})
@@ -233,11 +233,11 @@ func (s *server) writeSessionUseBriefly(ctx context.Context, use store.SessionUs
 	return s.writeSessionUse(ctx, tx, use, named, proven)
 }
 
-func (s *server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse, named bool, proven *oauthwire.NumberedUse) (sessionUseState, error) {
+func (s *server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse, named bool, proven *oauthwire.SessionUse) (sessionUseState, error) {
 	defer tx.Rollback(ctx)
 	state := sessionUseState{proven: proven}
 	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
-		if !named && proven != nil && (proven.Kind != oauthwire.UseRecord || proven.Session != use.Session) {
+		if !named && proven != nil && proven.Session != use.Session {
 			return errors.New("the broker credential has no exact original session-use evidence")
 		}
 		var err error
@@ -312,7 +312,7 @@ func writeSessionTie(ctx context.Context, pool *store.Pool, options pgx.TxOption
 	return tx.Commit(ctx)
 }
 
-func (records *sessionRecords) recorded(use store.SessionUse, proven *oauthwire.NumberedUse) bool {
+func (records *sessionRecords) recorded(use store.SessionUse, proven *oauthwire.SessionUse) bool {
 	records.mu.Lock()
 	defer records.mu.Unlock()
 	element, held := records.items[use.Session]

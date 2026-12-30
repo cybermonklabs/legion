@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -35,9 +36,6 @@ func evidenceBatch(t *testing.T, database *Store, batch oauthwire.NumberedUses) 
 	}
 	if batch.OwnUses == nil {
 		batch.OwnUses = []oauthwire.OwnSessionUse{}
-	}
-	if batch.MissingOwn == nil {
-		batch.MissingOwn = []int64{}
 	}
 	if batch.HeldOwn == nil {
 		batch.HeldOwn = []int64{}
@@ -143,6 +141,111 @@ func TestBrokerResetLeavesTheSubmittedBatchUntouched(t *testing.T) {
 	}
 	if got := evidenceSQL(t, database, `select count(*)::text from agent_sessions where id='not-stored'`); got != "0" {
 		t.Fatal(got)
+	}
+}
+
+func usedNumbers(uses []oauthwire.NumberedUse) []int64 {
+	numbers := make([]int64, len(uses))
+	for index, use := range uses {
+		numbers[index] = use.Number
+	}
+	return numbers
+}
+
+func TestBrokerGetsBackEachRecordThatItsMessageLacks(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	held := map[int64]oauthwire.NumberedUse{}
+	stored := []oauthwire.NumberedUse{}
+	for _, number := range []int64{10, 20, 30, 40, 50} {
+		held[number] = evidenceUse(number, fmt.Sprintf("restored-%d", number), "")
+		stored = append(stored, held[number])
+	}
+	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: stored, BrokerNewest: 50})
+	for _, message := range []struct {
+		name      string
+		after     int64
+		carried   []oauthwire.NumberedUse
+		newest    int64
+		returned  []int64
+		confirmed int64
+		complete  bool
+	}{
+		{name: "every record", returned: []int64{10, 20, 30, 40, 50}, complete: true},
+		{name: "below, between and above", carried: []oauthwire.NumberedUse{held[20], held[40]}, newest: 40, returned: []int64{10, 30, 50}, confirmed: 40, complete: true},
+		{name: "after a confirmed number", after: 20, carried: []oauthwire.NumberedUse{held[40]}, newest: 40, returned: []int64{30, 50}, confirmed: 40, complete: true},
+		{name: "a page before the last", carried: []oauthwire.NumberedUse{held[20]}, newest: 40, returned: []int64{10, 50}, confirmed: 20},
+	} {
+		t.Run(message.name, func(t *testing.T) {
+			answer := evidenceBatch(t, database, oauthwire.NumberedUses{After: message.after, Uses: message.carried, BrokerNewest: message.newest})
+			if !slices.Equal(usedNumbers(answer.BrokerUses), message.returned) || answer.Confirmed != message.confirmed || answer.Reset || answer.BrokerComplete != message.complete {
+				t.Fatalf("answer = %+v, want the records %v, confirmed %d and complete %t", answer, message.returned, message.confirmed, message.complete)
+			}
+			for _, use := range answer.BrokerUses {
+				if !reflect.DeepEqual(use, held[use.Number]) {
+					t.Errorf("record %d came back as %+v, want %+v", use.Number, use, held[use.Number])
+				}
+			}
+		})
+	}
+}
+
+func TestBrokerThatLostMoreThanOneAnswerHoldsGetsEverythingBack(t *testing.T) {
+	t.Parallel()
+	for _, lost := range []struct {
+		name    string
+		records int
+		heldFor string
+	}{
+		{"more records", 2*oauthwire.MaxNumberedUses + 1, ""},
+		{"more bytes", 5, strings.Repeat("x", oauthwire.MaxUseBytes/4)},
+	} {
+		t.Run(lost.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			stored := make([]oauthwire.NumberedUse, lost.records+1)
+			for index := range stored {
+				stored[index] = evidenceUse(int64(index+1), "restored", "")
+				if index < lost.records {
+					stored[index].HeldFor = &lost.heldFor
+				}
+			}
+			newest := int64(len(stored))
+			for page := range slices.Chunk(stored, oauthwire.MaxNumberedUses) {
+				evidenceBatch(t, database, oauthwire.NumberedUses{After: page[0].Number - 1, Uses: page, BrokerNewest: newest})
+			}
+			broker, after, resets, complete := []oauthwire.NumberedUse{stored[lost.records]}, int64(0), 0, false
+			for range 10 {
+				page := slices.DeleteFunc(slices.Clone(broker), func(use oauthwire.NumberedUse) bool { return use.Number <= after })
+				page = page[:min(len(page), oauthwire.MaxNumberedUses)]
+				answer := evidenceBatch(t, database, oauthwire.NumberedUses{After: after, Uses: page, BrokerNewest: newest})
+				if answer.Reset {
+					resets++
+					if answer.Confirmed != after || answer.BrokerComplete {
+						t.Fatalf("a message after %d was reset to %d and complete %t, want %d and false", after, answer.Confirmed, answer.BrokerComplete, after)
+					}
+				}
+				size := 0
+				for _, use := range answer.BrokerUses {
+					body, err := json.Marshal(use)
+					if err != nil {
+						t.Fatal(err)
+					}
+					size += len(body)
+				}
+				if len(answer.BrokerUses) > oauthwire.MaxNumberedUses || size > oauthwire.MaxUseBytes {
+					t.Fatalf("one answer returned %d records of %d bytes", len(answer.BrokerUses), size)
+				}
+				broker, after = append(broker, answer.BrokerUses...), answer.Confirmed
+				slices.SortFunc(broker, func(left, right oauthwire.NumberedUse) int { return int(left.Number - right.Number) })
+				if complete = answer.BrokerComplete; complete {
+					break
+				}
+			}
+			if !complete || resets == 0 || !reflect.DeepEqual(broker, stored) {
+				t.Fatalf("complete %t after %d resets, and the broker holds %v, want every one of %d records", complete, resets, usedNumbers(broker), len(stored))
+			}
+		})
 	}
 }
 
@@ -369,16 +472,16 @@ func TestSessionOriginPersistsUnknownAndProjectFloorMeaning(t *testing.T) {
 	if again := origin("none-origin", "registration-b", 2000, `{"kind":"none"}`); again != none {
 		t.Fatalf("repeat allocated %d after %d", again, none)
 	}
-	if state := evidenceState(t, database); state.OwnAny != none || state.OwnProject != 0 || unknown >= none {
+	if state := evidenceState(t, database); state.OwnAny != none || unknown >= none {
 		t.Fatalf("none floor = %+v", state)
 	}
 	named := origin("fork-origin", "registration-c", 3000, `{"kind":"sessions","sessions":["private-parent"]}`)
-	if state := evidenceState(t, database); state.OwnAny != named || state.OwnProject != named {
+	if state := evidenceState(t, database); state.OwnAny != named {
 		t.Fatalf("fork floor = %+v", state)
 	}
-	page, err := ReadOwnSessionUses(t.Context(), database.Pool, none)
-	if err != nil || len(page) != 1 || page[0].Registration == nil || *page[0].Registration != "registration-c" || page[0].RegisteredAt == nil || *page[0].RegisteredAt != 3000 {
-		t.Fatalf("origin replay = %+v (%v)", page, err)
+	page := evidenceBatch(t, database, oauthwire.NumberedUses{OwnNewest: none}).OwnUses
+	if len(page) != 1 || page[0].Registration == nil || *page[0].Registration != "registration-c" || page[0].RegisteredAt == nil || *page[0].RegisteredAt != 3000 {
+		t.Fatalf("origin replay = %+v", page)
 	}
 	origin("fork-origin", "older-registration", 2000, `{"kind":"none"}`)
 	if got := evidenceSQL(t, database, `select transcript_registration from session_use_sessions where session_id='fork-origin'`); got != "registration-c" {
@@ -551,7 +654,7 @@ func TestRestoreClosureKeepsCumulativeProtectionAndNoLine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := BeginSessionUseRestore(t.Context(), tx, oauthwire.SessionUseRestore{ID: id, Sessions: sessions, Projects: projects, All: true}, false); err != nil {
+		if err := BeginSessionUseRestore(t.Context(), tx, oauthwire.SessionUseRestore{Restore: id, ID: id, Sessions: sessions, Projects: projects, All: true}, false); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
@@ -610,24 +713,13 @@ func TestOutstandingOwnRowsRequireExactAcknowledgment(t *testing.T) {
 	}
 }
 
-func TestExactMissingOwnReplayBelowPeerHead(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	first := recordEvidenceOwn(t, database, personalEvidence("first-exact"))
-	second := recordEvidenceOwn(t, database, personalEvidence("last-exact"))
-	answer := evidenceBatch(t, database, oauthwire.NumberedUses{OwnNewest: second, MissingOwn: []int64{first, second + 1}})
-	if len(answer.OwnUses) != 1 || answer.OwnUses[0].Number != first || !slices.Equal(answer.NotHeldOwn, []int64{second + 1}) {
-		t.Fatalf("exact response=%+v", answer)
-	}
-}
-
 func TestOutstandingCapacityRefusesNewButNotIdenticalOwnUse(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	own := personalEvidence("existing-capacity")
 	number := recordEvidenceOwn(t, database, own)
-	changeRow(t, database, `insert into session_use_own_records(number,session_id,session_sha256,use,identity_sha256,names_project,broker_required)
-		select $1::bigint+n,'capacity-'||n,$2,jsonb_build_object('number',$1::bigint+n),'capacity-'||n,false,true from generate_series(1,9999) n`, number, evidenceSessionSHA256("capacity"))
+	changeRow(t, database, `insert into session_use_own_records(number,session_id,session_sha256,use,identity_sha256,broker_required)
+		select $1::bigint+n,'capacity-'||n,$2,jsonb_build_object('number',$1::bigint+n),'capacity-'||n,true from generate_series(1,9999) n`, number, evidenceSessionSHA256("capacity"))
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -848,7 +940,7 @@ func TestReplicatedHashClosureSurvivesAnotherDispatchRestore(t *testing.T) {
 	wrapper := evidenceRow(10, oauthwire.DispatchOwnRecord, "")
 	wrapper.Own = &own
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{wrapper}, BrokerNewest: 10})
-	changeRow(t, database, `delete from session_use_closures; delete from session_use_own_records; delete from session_use_broker_records; update session_use_state set broker=0,own_any=0,own_project=0`)
+	changeRow(t, database, `delete from session_use_closures; delete from session_use_own_records; delete from session_use_broker_records; update session_use_state set broker=0,own_any=0`)
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{wrapper}, BrokerNewest: 10})
 	got, err := ReadSessionUseSession(t.Context(), database.Pool, "twice-restored", true)
 	if err != nil || !got.Closed || !slices.Equal(got.Projects, []string{"PA"}) {
@@ -981,7 +1073,7 @@ func TestOperatorRestoreCommitsBoundedStepsAndWaitsForExactRetention(t *testing.
 	for index := range 251 {
 		recordEvidenceOwn(t, database, personalEvidence(fmt.Sprintf("restore-page-%03d", index)))
 	}
-	restore := oauthwire.SessionUseRestore{ID: "paged-restore", All: true, Projects: []string{"PA"}}
+	restore := oauthwire.SessionUseRestore{Restore: "paged-restore", ID: "paged-restore", All: true, Projects: []string{"PA"}}
 	beginEvidenceRestore(t, database, restore, true)
 	first := stepEvidenceRestore(t, database, restore.ID)
 	if len(first.Sessions) != 250 || first.Done {
@@ -993,10 +1085,6 @@ func TestOperatorRestoreCommitsBoundedStepsAndWaitsForExactRetention(t *testing.
 		t.Fatalf("last unretained restore step=%+v", second)
 	}
 	for {
-		rows, err := ReadOwnSessionUses(t.Context(), database.Pool, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
 		pending := []int64{}
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(number order by number),'{}') from (select number from session_use_own_records where not broker_retained order by number limit 500) p`).Scan(&pending); err != nil {
 			t.Fatal(err)
@@ -1004,7 +1092,7 @@ func TestOperatorRestoreCommitsBoundedStepsAndWaitsForExactRetention(t *testing.
 		if len(pending) == 0 {
 			break
 		}
-		evidenceBatch(t, database, oauthwire.NumberedUses{HeldOwn: pending, OwnNewest: rows[len(rows)-1].Number})
+		evidenceBatch(t, database, oauthwire.NumberedUses{HeldOwn: pending, OwnNewest: evidenceState(t, database).OwnAny})
 	}
 	last := stepEvidenceRestore(t, database, restore.ID)
 	if !last.Done || last.WaitingForBroker || len(last.Sessions) != 0 {
@@ -1019,9 +1107,9 @@ func TestOperatorRestoreStopsAtCapacityWithoutEvictingAnEntry(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	number := recordEvidenceOwn(t, database, personalEvidence("capacity-restore"))
-	changeRow(t, database, `insert into session_use_own_records(number,session_id,session_sha256,use,identity_sha256,names_project,broker_required)
-		select $1::bigint+n,'held-'||n,$2,jsonb_build_object('number',$1::bigint+n),'held-'||n,false,true from generate_series(1,9999) n`, number, evidenceSessionSHA256("held"))
-	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{ID: "full-restore", All: true, Projects: []string{"PA"}}, true)
+	changeRow(t, database, `insert into session_use_own_records(number,session_id,session_sha256,use,identity_sha256,broker_required)
+		select $1::bigint+n,'held-'||n,$2,jsonb_build_object('number',$1::bigint+n),'held-'||n,true from generate_series(1,9999) n`, number, evidenceSessionSHA256("held"))
+	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{Restore: "full-restore", ID: "full-restore", All: true, Projects: []string{"PA"}}, true)
 	step := stepEvidenceRestore(t, database, "full-restore")
 	if !step.WaitingForBroker || step.Done || len(step.Sessions) != 0 {
 		t.Fatalf("full step=%+v", step)
@@ -1038,7 +1126,7 @@ func TestNoBrokerOperatorRestoreClosesKnownNamesOnly(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	recordEvidenceOwn(t, database, personalEvidence("dispatch-known"))
-	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{ID: "no-broker-restore", Sessions: []string{"envoy-only"}, Projects: []string{"PA"}}, false)
+	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{Restore: "no-broker-restore", ID: "no-broker-restore", Sessions: []string{"envoy-only"}, Projects: []string{"PA"}}, false)
 	step := stepEvidenceRestore(t, database, "no-broker-restore")
 	if !step.Done || step.WaitingForBroker || !slices.Contains(step.Sessions, "envoy-only") || !slices.Contains(step.Sessions, "dispatch-known") {
 		t.Fatalf("no broker step=%+v", step)
@@ -1052,7 +1140,7 @@ func TestNoBrokerOperatorRestoreClosesKnownNamesOnly(t *testing.T) {
 func TestRestoreIdentityCannotBeReusedForOtherInput(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	restore := oauthwire.SessionUseRestore{ID: "immutable-operator", All: true, Projects: []string{"PA"}}
+	restore := oauthwire.SessionUseRestore{Restore: "immutable-operator", ID: "immutable-operator", All: true, Projects: []string{"PA"}}
 	beginEvidenceRestore(t, database, restore, false)
 	restore.Projects = []string{"QA"}
 	tx, err := database.Pool.Begin(t.Context())
@@ -1065,6 +1153,52 @@ func TestRestoreIdentityCannotBeReusedForOtherInput(t *testing.T) {
 	}
 	if got := evidenceSQL(t, database, `select array_to_string(project_keys,',') from session_use_restore_jobs where restore_id='immutable-operator'`); got != "PA" {
 		t.Fatal(got)
+	}
+}
+
+func TestRestorePageIsRefused(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	finishEvidenceCensus(t, database)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	for name, page := range map[string]oauthwire.SessionUseRestore{
+		"no restore":       {ID: "page"},
+		"no identity":      {Restore: "restore"},
+		"a negative bound": {Restore: "restore", ID: "page", BrokerNewest: -1},
+		"more names":       {Restore: "restore", ID: "page", Sessions: slices.Repeat([]string{"named"}, oauthwire.MaxNumberedUses+1)},
+	} {
+		if err := BeginSessionUseRestore(t.Context(), tx, page, true); err == nil {
+			t.Errorf("a restore page with %s was accepted", name)
+		}
+	}
+	if err := BeginSessionUseRestore(t.Context(), tx, oauthwire.SessionUseRestore{Restore: "restore", ID: "page", Sessions: slices.Repeat([]string{"named"}, oauthwire.MaxNumberedUses)}, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestALaterRestorePageReadsWhatTheDatabaseSaidAtTheFirst(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	plant(t, database, "projects", map[string]any{"key": "PA"})
+	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{evidenceUse(10, "sealed-before", "PA"),
+		evidenceRow(20, oauthwire.SealedRecord, "sealed-before"), evidenceUse(30, "sealed-between", "PA")}, BrokerNewest: 30})
+	page := func(id string, sessions ...string) {
+		t.Helper()
+		beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{Restore: "two-pages", ID: id, Sessions: sessions, RowRulesSince: workActivation, BrokerNewest: 30}, true)
+	}
+	page("first")
+	plant(t, database, "projects", map[string]any{"key": "QA"})
+	evidenceBatch(t, database, oauthwire.NumberedUses{After: 30, Uses: []oauthwire.NumberedUse{evidenceRow(40, oauthwire.SealedRecord, "sealed-between")}, BrokerNewest: 40})
+	page("second", "named-later")
+	if step := stepEvidenceRestore(t, database, "second"); !slices.Equal(step.Sessions, []string{"named-later", "sealed-between"}) {
+		t.Errorf("the second page closed %v, want the session that it names and the one that the first page found unsealed", step.Sessions)
+	}
+	if got := evidenceSQL(t, database, `select string_agg(distinct array_to_string(project_keys, ','), ' ') from session_use_closures`); got != "PA" {
+		t.Errorf("the second page closed for the projects %q, want only the project of the first", got)
 	}
 }
 
@@ -1099,7 +1233,8 @@ func TestProvenUseKeepsPlacementAndSkipsOnlyExactAlreadyToldIdentity(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if number, err := RecordProvenSessionUse(t.Context(), tx, first, true); err != nil || number != 0 {
+	proven := oauthwire.SessionUse{Session: first.Session, Principal: first.Principal, Person: first.Person, Service: first.Service, ProjectScope: first.ProjectScope, Projects: first.Projects}
+	if number, err := RecordProvenSessionUse(t.Context(), tx, proven, true); err != nil || number != 0 {
 		t.Fatalf("exact already told=%d (%v)", number, err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
@@ -1110,13 +1245,12 @@ func TestProvenUseKeepsPlacementAndSkipsOnlyExactAlreadyToldIdentity(t *testing.
 	if got := evidenceSQL(t, database, `select project_key||':'||broker_use_placement::text from agent_sessions where id='proven-placement'`); got != "PA:false" {
 		t.Fatal(got)
 	}
-	third := first
-	third.Principal = new("different-account")
+	proven.Principal = new("different-account")
 	tx, err = database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if number, err := RecordProvenSessionUse(t.Context(), tx, third, true); err != nil || number == 0 {
+	if number, err := RecordProvenSessionUse(t.Context(), tx, proven, true); err != nil || number == 0 {
 		t.Fatalf("different original identity=%d (%v)", number, err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
@@ -1301,7 +1435,7 @@ func TestPartialNegativeProofWaitsWithoutRollingBackReplay(t *testing.T) {
 func TestClosureAcknowledgmentCoversEveryAccumulatedProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{ID: "local-closure", Sessions: []string{"closure-union"}, Projects: []string{"PA"}, All: true}, true)
+	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{Restore: "local-closure", ID: "local-closure", Sessions: []string{"closure-union"}, Projects: []string{"PA"}, All: true}, true)
 	stepEvidenceRestore(t, database, "local-closure")
 	projects := []string{"QA"}
 	remote := oauthwire.OwnSessionUse{Number: evidenceState(t, database).OwnAny + 1, Kind: oauthwire.OwnRestoreClosed, Session: "closure-union", Projects: &projects, TranscriptSources: json.RawMessage("null")}

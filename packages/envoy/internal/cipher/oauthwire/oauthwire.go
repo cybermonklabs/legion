@@ -83,6 +83,10 @@ const (
 	ExtraPath = "envoy_path"
 	// ExtraPathProblem is why the session's program takes no mail with the token.
 	ExtraPathProblem = "envoy_path_problem"
+	// ExtraListDiffers is, beside the problem another_list alone, the parts in which the token's list
+	// of projects differs from the one that the session's connections hold: one or more of projects,
+	// access and identity, joined by one space. It names no project.
+	ExtraListDiffers = "envoy_list_differs"
 	// FormPath is the introspection's question for the stored path of the token's session, asked with
 	// the value FormPathStored.
 	FormPath       = "envoy_path"
@@ -533,27 +537,27 @@ type Introspection struct {
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
 	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
 	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
-	// it (FormPath) is answered it, and PathProblem and PathInstall beside it.
+	// it (FormPath) is answered it, and PathProblem, PathInstall and ListDiffers beside it.
 	StoredPath string `json:"envoy_stored_path,omitempty"`
 	// PathProblem is why the hub gives the session's program no mail with this token now:
-	// program_too_old, not_moved or try_again, and absent where it names no reason.
+	// program_too_old, not_moved, try_again or another_list, and absent where it names no reason.
 	PathProblem string `json:"envoy_path_problem,omitempty"`
 	// PathInstall is one line with the versions of the programs that can run native, as the stack's
 	// operator wrote it, beside the problem program_too_old alone.
 	PathInstall string `json:"envoy_path_install,omitempty"`
+	// ListDiffers is the parts in which the token's list of projects differs from the one that the
+	// session's connections hold now, beside the problem another_list alone: one or more of projects,
+	// access and identity, joined by one space.
+	ListDiffers string `json:"envoy_list_differs,omitempty"`
 	// Authority is the token's authority, with the values that the answer of the token's trade
 	// carried. The writer of the answer may escape a character of it, so a reader takes its values
 	// and not the one text of native.EncodeTokenAnswer. It is absent for a machine login's own token,
 	// which no exchange decided, and in every answer of a broker built before the member.
 	Authority json.RawMessage `json:"authority,omitempty"`
-	// SessionUse is the use of Session that the token was issued for, in the form of the broker's
-	// numbered record of it: the account principal, person, service, holder, project scope and
-	// projects as the token stores them, each null where the token holds none. A reader matches it
-	// to that record by these facts. It is not the record: Number is 0, and the first-token time and
-	// every member about issuance, coverage or another record are empty. It gives no authority, which
-	// the members above alone do. It is absent for a token that names no session, and in every answer
-	// of a broker built before the member.
-	SessionUse *NumberedUse `json:"session_use,omitempty"`
+	// SessionUse is what the token stores of the use of Session that it was issued for. A reader
+	// matches it by these facts to the row of the broker's record (NumberedUse), and it proves no row. It gives no authority, which the members above alone do. It is absent for a token
+	// that names no session, and in every answer of a broker built before the member.
+	SessionUse *SessionUse `json:"session_use,omitempty"`
 }
 
 // SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath): the

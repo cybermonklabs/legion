@@ -84,7 +84,7 @@ func TestListenerSessionUseKeepsOnlyAuthenticatedNonEdgeEvidence(t *testing.T) {
 	_, database, _ := newTestServer(t, testServerOptions{})
 	seedSessionProjects(t, database, "LISTEN")
 	projects := []string{"LISTEN"}
-	use := oauthwire.NumberedUse{Kind: oauthwire.UseRecord, Session: "ses_listener_immutable", Principal: new("principal-original"), TokenUse: oauthwire.TokenUse{Person: new("alice"), Service: new("service-original"), HeldFor: new("holder-original"), ProjectScope: new("named"), Projects: &projects}}
+	use := oauthwire.SessionUse{Session: "ses_listener_immutable", Principal: new("principal-original"), Person: new("alice"), Service: new("service-original"), HeldFor: new("holder-original"), ProjectScope: new("named"), Projects: &projects}
 	credential := envoybus.SessionCredential{Person: "alice", Projects: projects, Broker: true, HeldTo: "LISTEN", SessionUse: &use}
 	authorize := func(context.Context, store.Queryer, model.Actor, contracts.Envelope) (bool, error) { return true, nil }
 	request := envoybus.SessionAccessRequest{Session: use.Session, Credential: &credential, AtEdge: true}
@@ -119,9 +119,7 @@ func TestProvenRequestDoesNotDuplicateExactBrokerEvidence(t *testing.T) {
 	answer := liveNamedToken(caller.jkt)
 	projects := []string{brokerTestProject}
 	use := oauthwire.NumberedUse{Number: 1, Kind: oauthwire.UseRecord, Session: answer.Session, Principal: new("original-principal"), TokenUse: oauthwire.TokenUse{Person: new("alice"), Service: new(""), HeldFor: new("original-held-for"), ProjectScope: new("named"), Projects: &projects}, Principals: []string{}, CoveredBy: []int64{}}
-	proven := use
-	proven.Number = 0
-	answer.SessionUse = &proven
+	answer.SessionUse = &oauthwire.SessionUse{Session: use.Session, Principal: use.Principal, Person: use.Person, Service: use.Service, HeldFor: use.HeldFor, ProjectScope: use.ProjectScope, Projects: use.Projects}
 	seedExec(t, rig.database, "hold the broker's exact original evidence", `insert into session_use_broker_records(number,kind,session_id,payload) values(1,'use',$1,$2)`, use.Session, mustSessionUseJSON(t, use))
 	rig.broker.Says("exact-evidence", answer)
 	response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "exact-evidence", nil))
@@ -187,13 +185,13 @@ func TestProvenSessionUseCacheMissesChangedExactTuple(t *testing.T) {
 	t.Parallel()
 	for _, change := range []struct {
 		name  string
-		apply func(*oauthwire.NumberedUse)
+		apply func(*oauthwire.SessionUse)
 	}{
-		{"principal", func(use *oauthwire.NumberedUse) { use.Principal = new("another-original-principal") }},
-		{"service", func(use *oauthwire.NumberedUse) { use.Service = new("another-original-service") }},
-		{"held-for", func(use *oauthwire.NumberedUse) { use.HeldFor = new("another-original-holder") }},
-		{"nil-held-for", func(use *oauthwire.NumberedUse) { use.HeldFor = nil }},
-		{"empty-held-for", func(use *oauthwire.NumberedUse) { use.HeldFor = new("") }},
+		{"principal", func(use *oauthwire.SessionUse) { use.Principal = new("another-original-principal") }},
+		{"service", func(use *oauthwire.SessionUse) { use.Service = new("another-original-service") }},
+		{"held-for", func(use *oauthwire.SessionUse) { use.HeldFor = new("another-original-holder") }},
+		{"nil-held-for", func(use *oauthwire.SessionUse) { use.HeldFor = nil }},
+		{"empty-held-for", func(use *oauthwire.SessionUse) { use.HeldFor = new("") }},
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			trace := &poolStatements{}

@@ -40,7 +40,6 @@ type SessionUseOutstanding struct {
 type SessionUseState struct {
 	Broker          int64
 	OwnAny          int64
-	OwnProject      int64
 	BrokerOwn       int64
 	RestoreRevision int64
 	RestoredAt      *time.Time
@@ -97,13 +96,13 @@ func ReadSessionUseState(ctx context.Context, q Queryer) (SessionUseState, error
 	var state SessionUseState
 	var activation *string
 	var at *time.Time
-	if err := q.QueryRow(ctx, `select s.broker,s.own_any,s.own_project,s.broker_own,s.restore_revision,s.restored_at,s.restore_projects,
+	if err := q.QueryRow(ctx, `select s.broker,s.own_any,s.broker_own,s.restore_revision,s.restored_at,s.restore_projects,
 		s.takeover_end,s.takeover_activation,s.observed_broker,r.turned_on_at,
 		coalesce((select jsonb_agg(jsonb_build_object('number',number,'session_sha256',session_sha256) order by number)
 			from public.session_use_floor_losses where resolution is null),'[]'::jsonb),
 		c.completed_at is not null and c.completed_activation is not distinct from `+evidenceActivationSQL+`
 		from public.session_use_state s cross join public.row_security_switch r cross join public.session_use_census c where s.singleton and c.singleton`).Scan(
-		&state.Broker, &state.OwnAny, &state.OwnProject, &state.BrokerOwn, &state.RestoreRevision, &state.RestoredAt, &state.RestoreProjects,
+		&state.Broker, &state.OwnAny, &state.BrokerOwn, &state.RestoreRevision, &state.RestoredAt, &state.RestoreProjects,
 		&state.TakeoverEnd, &activation, &state.ObservedBroker, &at, &state.MissingOwn, &state.CensusComplete); err != nil {
 		return state, err
 	}
@@ -269,7 +268,7 @@ func validateBrokerUseBatch(batch oauthwire.NumberedUses) error {
 			return err
 		}
 	}
-	for _, numbers := range [][]int64{batch.MissingOwn, batch.HeldOwn, batch.NotHeldOwn} {
+	for _, numbers := range [][]int64{batch.HeldOwn, batch.NotHeldOwn} {
 		if err := validateEvidenceNumbers(numbers); err != nil {
 			return err
 		}
@@ -457,8 +456,8 @@ func insertOwnSessionUseIn(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSess
 	if !same {
 		return false, fmt.Errorf("%w: own %d", ErrBrokerUseConflict, own.Number)
 	}
-	tag, err := tx.Exec(ctx, `insert into public.session_use_own_records(number,session_id,session_sha256,use,identity_sha256,names_project,broker_required,broker_retained)
-		values($1,$2,$3,$4,$5,$6,$7,$8) on conflict(number) do nothing`, own.Number, own.Session, hash, payload, identity, own.NamesProject(), brokerConfigured, retained)
+	tag, err := tx.Exec(ctx, `insert into public.session_use_own_records(number,session_id,session_sha256,use,identity_sha256,broker_required,broker_retained)
+		values($1,$2,$3,$4,$5,$6,$7) on conflict(number) do nothing`, own.Number, own.Session, hash, payload, identity, brokerConfigured, retained)
 	if err != nil {
 		return false, err
 	}
@@ -467,8 +466,7 @@ func insertOwnSessionUseIn(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSess
 			return false, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `update public.session_use_state set own_any=greatest(own_any,$1),own_project=case when $2 then greatest(own_project,$1) else own_project end
-		where singleton and (own_any<$1 or $2 and own_project<$1)`, own.Number, own.NamesProject()); err != nil {
+	if _, err := tx.Exec(ctx, `update public.session_use_state set own_any=$1 where singleton and own_any<$1`, own.Number); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `update public.session_use_floor_losses set resolution='replayed' where number=$1 and session_sha256=$2 and resolution is null`, own.Number, hash); err != nil {
@@ -597,7 +595,7 @@ func gatherEvidenceSessions(ctx context.Context, tx pgx.Tx, batch oauthwire.Numb
 
 // IngestBrokerUses stores both immutable streams and exact proofs in the caller's transaction.
 func IngestBrokerUses(ctx context.Context, tx pgx.Tx, batch oauthwire.NumberedUses) (oauthwire.UseConfirmation, error) {
-	answer := oauthwire.UseConfirmation{OwnUses: []oauthwire.OwnSessionUse{}, BrokerUses: []oauthwire.NumberedUse{}, SessionsToSeal: []string{}, NotHeldOwn: []int64{}, ConfirmedOwn: []int64{}, MissingOwn: []int64{}}
+	answer := oauthwire.UseConfirmation{OwnUses: []oauthwire.OwnSessionUse{}, BrokerUses: []oauthwire.NumberedUse{}, SessionsToSeal: []string{}, ConfirmedOwn: []int64{}, MissingOwn: []int64{}}
 	if err := validateBrokerUseBatch(batch); err != nil {
 		return answer, err
 	}
@@ -785,7 +783,7 @@ func IngestBrokerUses(ctx context.Context, tx pgx.Tx, batch oauthwire.NumberedUs
 	if err != nil {
 		return answer, err
 	}
-	complete := answer.BrokerComplete && answer.OwnComplete && answer.SealsComplete && last == batch.BrokerNewest && batch.KnewEffectiveOn != nil && *batch.KnewEffectiveOn && state.RowRulesSince != nil && batch.KnewRowRulesSince != nil && *state.RowRulesSince == *batch.KnewRowRulesSince
+	complete := answer.BrokerComplete && answer.OwnComplete && answer.SealsComplete && batch.KnewEffectiveOn != nil && *batch.KnewEffectiveOn && state.RowRulesSince != nil && batch.KnewRowRulesSince != nil && *state.RowRulesSince == *batch.KnewRowRulesSince
 	if complete {
 		var retained bool
 		if err := tx.QueryRow(ctx, `select not exists(select from (`+outstandingEvidenceSQL+`) pending)`).Scan(&retained); err != nil {
@@ -813,16 +811,14 @@ func IngestBrokerUses(ctx context.Context, tx pgx.Tx, batch oauthwire.NumberedUs
 }
 
 // ReadSessionUseConfirmation answers batch again after its ingest has committed, from what the database holds now. It
-// stores no use, and it keeps what committed acknowledges: Confirmed, Reset, EffectiveOn and ConfirmedOwn. Every other
-// part is read anew. The transaction must allow writes, because an exact own row that the answer asks for is marked as
-// requested.
+// stores no use, and it keeps what committed acknowledges: Confirmed, Reset, EffectiveOn and ConfirmedOwn, except that it
+// resets where more rows are missing by now than one answer takes. Every other part is read anew. The transaction must
+// allow writes, because an exact own row that the answer asks for is marked as requested.
 func ReadSessionUseConfirmation(ctx context.Context, tx pgx.Tx, batch oauthwire.NumberedUses, committed oauthwire.UseConfirmation) (oauthwire.UseConfirmation, error) {
 	if _, err := tx.Exec(ctx, limitSessionUse); err != nil {
 		return committed, err
 	}
-	answer := committed
-	answer.OwnUses, answer.NotHeldOwn = []oauthwire.OwnSessionUse{}, []int64{}
-	return sessionUseReceiptIn(ctx, tx, batch, answer)
+	return sessionUseReceiptIn(ctx, tx, batch, committed)
 }
 
 func sessionUseReceiptIn(ctx context.Context, tx pgx.Tx, batch oauthwire.NumberedUses, answer oauthwire.UseConfirmation) (oauthwire.UseConfirmation, error) {
@@ -831,50 +827,36 @@ func sessionUseReceiptIn(ctx context.Context, tx pgx.Tx, batch oauthwire.Numbere
 		return answer, err
 	}
 	answer.RowRulesSince, answer.BrokerNewest = state.RowRulesSince, state.Broker
-	if err := tx.QueryRow(ctx, `select coalesce((select number from public.session_use_own_records order by number desc limit 1),0),
-		coalesce((select number from public.session_use_own_records where names_project order by number desc limit 1),0)`).Scan(&answer.OwnNewest, &answer.OwnProjectNewest); err != nil {
+	if err := tx.QueryRow(ctx, `select coalesce((select number from public.session_use_own_records order by number desc limit 1),0)`).Scan(&answer.OwnNewest); err != nil {
 		return answer, err
 	}
-	rows, err := tx.Query(ctx, `select use from public.session_use_own_records where number>$1 or number=any($2::bigint[]) order by number limit 500`, batch.OwnNewest, batch.MissingOwn)
+	last, carried := batch.After, make([]int64, 0, len(batch.Uses))
+	for _, use := range batch.Uses {
+		last, carried = use.Number, append(carried, use.Number)
+	}
+	var unsent bool
+	answer.BrokerUses, unsent, err = sessionUseReplay[oauthwire.NumberedUse](ctx, tx, `select number,payload as body,number<$2 as in_range from public.session_use_broker_records
+		where number>$1 and number<$2 and number<>all($3::bigint[]) or number>$4 and number<=$5`, batch.After, last, carried, batch.BrokerNewest, answer.BrokerNewest)
 	if err != nil {
 		return answer, err
 	}
-	for rows.Next() {
-		var own oauthwire.OwnSessionUse
-		if err := rows.Scan(&own); err != nil {
-			rows.Close()
-			return answer, err
-		}
-		answer.OwnUses = append(answer.OwnUses, own)
+	if unsent && !answer.Reset {
+		answer.Reset, answer.Confirmed = true, batch.After
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return answer, err
-	}
-	answer.BrokerUses, err = ReadBrokerSessionUses(ctx, tx, batch.BrokerNewest)
+	answer.OwnUses, _, err = sessionUseReplay[oauthwire.OwnSessionUse](ctx, tx, `select number,use as body,false as in_range from public.session_use_own_records
+		where number>$1 and number<=$2`, batch.OwnNewest, answer.OwnNewest)
 	if err != nil {
 		return answer, err
 	}
-	brokerThrough, ownThrough := batch.BrokerNewest, batch.OwnNewest
-	if len(answer.BrokerUses) != 0 {
-		brokerThrough = answer.BrokerUses[len(answer.BrokerUses)-1].Number
+	brokerThrough, ownThrough := last, batch.OwnNewest
+	if count := len(answer.BrokerUses); count != 0 {
+		brokerThrough = max(last, answer.BrokerUses[count-1].Number)
 	}
-	for _, own := range answer.OwnUses {
-		ownThrough = max(ownThrough, own.Number)
+	if count := len(answer.OwnUses); count != 0 {
+		ownThrough = answer.OwnUses[count-1].Number
 	}
-	answer.BrokerComplete = !answer.Reset && state.Broker >= batch.BrokerNewest && brokerThrough >= answer.BrokerNewest
+	answer.BrokerComplete = !answer.Reset && last == batch.BrokerNewest && brokerThrough >= answer.BrokerNewest
 	answer.OwnComplete = ownThrough >= answer.OwnNewest
-	if answer.BrokerComplete && answer.OwnComplete && len(state.MissingOwn) == 0 {
-		for _, number := range batch.MissingOwn {
-			var exists bool
-			if err := tx.QueryRow(ctx, `select exists(select from public.session_use_own_records where number=$1)`, number).Scan(&exists); err != nil {
-				return answer, err
-			}
-			if !exists {
-				answer.NotHeldOwn = append(answer.NotHeldOwn, number)
-			}
-		}
-	}
 	if err := tx.QueryRow(ctx, `select coalesce(array_agg(number order by number),'{}') from (select number from public.session_use_floor_losses where resolution is null order by number limit 500) missing`).Scan(&answer.MissingOwn); err != nil {
 		return answer, err
 	}
@@ -885,6 +867,23 @@ func sessionUseReceiptIn(ctx context.Context, tx pgx.Tx, batch oauthwire.Numbere
 	}
 	answer.SessionsToSeal, answer.SealCursor, answer.SealsComplete, err = SessionUseSessionsToSeal(ctx, tx, batch.SealCursor)
 	return answer, err
+}
+
+func sessionUseReplay[Use any](ctx context.Context, tx pgx.Tx, missing string, arguments ...any) (uses []Use, unsent bool, err error) {
+	rows, err := tx.Query(ctx, fmt.Sprintf(`with missing as (%s order by number limit %d), measured as (
+			select number,body,in_range,row_number() over sent=1 or row_number() over sent<=%d and sum(octet_length(body::text)) over sent<=%d as fits
+			from missing window sent as (order by number)
+		) select body,coalesce((select bool_or(in_range) from measured where not fits),false) from measured where fits order by number`,
+		missing, oauthwire.MaxNumberedUses+1, oauthwire.MaxNumberedUses, oauthwire.MaxUseBytes), arguments...)
+	if err != nil {
+		return nil, false, err
+	}
+	uses, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Use, error) {
+		var use Use
+		err := row.Scan(&use, &unsent)
+		return use, err
+	})
+	return uses, unsent, err
 }
 
 func storeHistoricalAccounts(ctx context.Context, tx pgx.Tx, accounts []oauthwire.HistoricalAccount) (bool, error) {
@@ -1122,11 +1121,11 @@ func RecordOwnSessionUse(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessio
 
 // RecordProvenSessionUse records an actual request or non-edge listener's full broker credential. It answers zero for a
 // session longer than MaxSessionIDBytes, as RecordOwnSessionUse does.
-func RecordProvenSessionUse(ctx context.Context, tx pgx.Tx, use oauthwire.NumberedUse, brokerConfigured bool) (int64, error) {
+func RecordProvenSessionUse(ctx context.Context, tx pgx.Tx, use oauthwire.SessionUse, brokerConfigured bool) (int64, error) {
 	if len(use.Session) > MaxSessionIDBytes {
 		return 0, nil
 	}
-	if use.Kind != oauthwire.UseRecord || !validEvidenceSession(use.Session) {
+	if !validEvidenceSession(use.Session) {
 		return 0, errors.New("proven use requires a valid session credential")
 	}
 	for _, claim := range []*string{use.Principal, use.Person, use.Service, use.HeldFor, use.ProjectScope} {
@@ -1626,48 +1625,6 @@ func rebuildSessionUseEvidence(ctx context.Context, tx pgx.Tx, session string) e
 	return err
 }
 
-// ReadOwnSessionUses returns at most 500 original own rows after a peer's prefix.
-func ReadOwnSessionUses(ctx context.Context, q Queryer, after int64) ([]oauthwire.OwnSessionUse, error) {
-	if after < 0 {
-		return nil, errors.New("own replay prefix must be nonnegative")
-	}
-	rows, err := q.Query(ctx, `select use from public.session_use_own_records where number>$1 order by number limit 500`, after)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := make([]oauthwire.OwnSessionUse, 0)
-	for rows.Next() {
-		var own oauthwire.OwnSessionUse
-		if err := rows.Scan(&own); err != nil {
-			return nil, err
-		}
-		result = append(result, own)
-	}
-	return result, rows.Err()
-}
-
-// ReadBrokerSessionUses returns at most 500 original broker rows after a peer's prefix.
-func ReadBrokerSessionUses(ctx context.Context, q Queryer, after int64) ([]oauthwire.NumberedUse, error) {
-	if after < 0 {
-		return nil, errors.New("broker replay prefix must be nonnegative")
-	}
-	rows, err := q.Query(ctx, `select payload from public.session_use_broker_records where number>$1 order by number limit 500`, after)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := make([]oauthwire.NumberedUse, 0)
-	for rows.Next() {
-		var use oauthwire.NumberedUse
-		if err := rows.Scan(&use); err != nil {
-			return nil, err
-		}
-		result = append(result, use)
-	}
-	return result, rows.Err()
-}
-
 type evidenceCensusSource struct {
 	table   string
 	origins []RowSecuritySessionOrigin
@@ -2006,10 +1963,17 @@ func SessionUseEvidenceReady(ctx context.Context, q Queryer, broker int64, outst
 	return held && state.TakeoverEnd != nil, err
 }
 
-// BeginSessionUseRestore stores exact operator input before bounded resumable closure steps.
+// BeginSessionUseRestore stores one page of the operator's exact input before bounded resumable closure steps. The first
+// page of a restore also stores what the database said then: every project and the last seal. Each later page reads both,
+// so a project or a seal that comes between two pages does not change what the restore closes.
 func BeginSessionUseRestore(ctx context.Context, tx pgx.Tx, restore oauthwire.SessionUseRestore, brokerConfigured bool) error {
-	if restore.ID == "" || !validEvidenceText(restore.ID) {
-		return errors.New("restore requires an identity")
+	for _, name := range []string{restore.Restore, restore.ID} {
+		if name == "" || !validEvidenceText(name) {
+			return errors.New("restore page requires the name of its restore and an identity of its own")
+		}
+	}
+	if restore.BrokerNewest < 0 || len(restore.Sessions) > oauthwire.MaxNumberedUses {
+		return errors.New("restore page requires a nonnegative broker bound and at most 500 names")
 	}
 	for _, session := range restore.Sessions {
 		if !validEvidenceSession(session) {
@@ -2045,12 +2009,6 @@ func BeginSessionUseRestore(ctx context.Context, tx pgx.Tx, restore oauthwire.Se
 	if !state.CensusComplete {
 		return errors.New("finish the canonical session census before beginning a restore")
 	}
-	projects := restore.Projects
-	if len(projects) == 0 {
-		if err := tx.QueryRow(ctx, `select array(select key from public.projects order by key)`).Scan(&projects); err != nil {
-			return err
-		}
-	}
 	if err := lockSessionUseState(ctx, tx); err != nil {
 		return err
 	}
@@ -2059,11 +2017,12 @@ func BeginSessionUseRestore(ctx context.Context, tx pgx.Tx, restore oauthwire.Se
 			return err
 		}
 	}
-	var through string
-	if err := tx.QueryRow(ctx, `select coalesce(max(session_id),'') from public.session_use_sessions`).Scan(&through); err != nil {
-		return err
-	}
-	tag, err := tx.Exec(ctx, `insert into public.session_use_restore_jobs(restore_id,input,broker_required,project_keys,through_session) values($1,$2,$3,$4,$5) on conflict do nothing`, restore.ID, body, brokerConfigured, projects, through)
+	tag, err := tx.Exec(ctx, `insert into public.session_use_restore_jobs(restore_id,restore,input,broker_required,project_keys,every_project,seals_through,through_session)
+		select $1,$2,$3,$4,case when cardinality($5::text[])=0 then said.every_project else $5 end,said.every_project,said.seals_through,
+			(select coalesce(max(session_id),'') from public.session_use_sessions)
+		from (select coalesce((select every_project from public.session_use_restore_jobs where restore=$2 limit 1),array(select key from public.projects order by key)) as every_project,
+			coalesce((select seals_through from public.session_use_restore_jobs where restore=$2 limit 1),(select broker from public.session_use_state where singleton)) as seals_through) said
+		on conflict do nothing`, restore.ID, restore.Restore, body, brokerConfigured, restore.Projects)
 	if err != nil {
 		return err
 	}
@@ -2085,8 +2044,9 @@ func StepSessionUseRestore(ctx context.Context, tx pgx.Tx, restoreID string) (Se
 	var restore oauthwire.SessionUseRestore
 	var projects []string
 	var after, through string
+	var sealsThrough int64
 	var brokerConfigured, done bool
-	if err := tx.QueryRow(ctx, `select input,project_keys,after_session,through_session,broker_required,done from public.session_use_restore_jobs where restore_id=$1 for update`, restoreID).Scan(&restore, &projects, &after, &through, &brokerConfigured, &done); err != nil {
+	if err := tx.QueryRow(ctx, `select input,project_keys,seals_through,after_session,through_session,broker_required,done from public.session_use_restore_jobs where restore_id=$1 for update`, restoreID).Scan(&restore, &projects, &sealsThrough, &after, &through, &brokerConfigured, &done); err != nil {
 		return step, err
 	}
 	if done {
@@ -2121,7 +2081,7 @@ func StepSessionUseRestore(ctx context.Context, tx pgx.Tx, restoreID string) (Se
 	}
 	for _, session := range sessions {
 		var sealed bool
-		if err := tx.QueryRow(ctx, `select broker_sealed from public.session_use_sessions where session_id=$1`, session).Scan(&sealed); err != nil {
+		if err := tx.QueryRow(ctx, `select exists(select from public.session_use_broker_records where session_id=$1 and kind='sealed' and number<=$2)`, session, sealsThrough).Scan(&sealed); err != nil {
 			return step, err
 		}
 		if brokerConfigured && !restore.All && !restore.RulesWereOff && restore.RowRulesSince != "" && sealed {

@@ -112,7 +112,7 @@ func readRoomAPI(t *testing.T, dir string) (names, leaks []string) {
 				case *ast.SelectorExpr:
 					if alias, ok := node.X.(*ast.Ident); ok && rawRoomImport(imports[alias.Name]) {
 						canonical := name == "SessionCredential.SessionUse" &&
-							imports[alias.Name] == "github.com/sjawhar/envoy/internal/cipher/oauthwire" && node.Sel.Name == "NumberedUse"
+							imports[alias.Name] == "github.com/sjawhar/envoy/internal/cipher/oauthwire" && node.Sel.Name == "SessionUse"
 						if !canonical {
 							leaked = true
 						}

@@ -105,7 +105,7 @@ func (rig *edgeReportRig) callAs(t *testing.T, session string, credential envoyb
 	}
 }
 
-func edgeFixtureSessionUse(session string, credential envoybus.SessionCredential) *oauthwire.NumberedUse {
+func edgeFixtureSessionUse(session string, credential envoybus.SessionCredential) *oauthwire.SessionUse {
 	projects := slices.Clone(credential.Projects)
 	if projects == nil {
 		projects = []string{}
@@ -114,10 +114,10 @@ func edgeFixtureSessionUse(session string, credential envoybus.SessionCredential
 	if credential.HeldTo != "" {
 		scope = ciphertoken.ProjectScopeNamed
 	}
-	return &oauthwire.NumberedUse{
-		Kind: oauthwire.UseRecord, Session: session, Principal: new("edge-fixture-principal"),
-		TokenUse: oauthwire.TokenUse{Person: new(credential.Person), Service: new(""), HeldFor: new(""),
-			ProjectScope: &scope, Projects: &projects},
+	return &oauthwire.SessionUse{
+		Session: session, Principal: new("edge-fixture-principal"),
+		Person: new(credential.Person), Service: new(""), HeldFor: new(""),
+		ProjectScope: &scope, Projects: &projects,
 	}
 }
 

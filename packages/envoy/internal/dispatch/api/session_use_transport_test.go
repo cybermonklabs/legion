@@ -27,8 +27,9 @@ func TestSessionTransportCountsProverAndRequestWriterUse(t *testing.T) {
 	broker := newCanonicalUseBroker(t)
 	caller := newBrokerCaller(t)
 	source := agentstream.NewMemory()
+	listener, _ := newBroadcastListener(t, `[]`)
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, agentStream: source, brokerTokens: stubBrokerTokens(t, broker),
+		store: database, agentStream: source, brokerTokens: stubBrokerTokens(t, broker), envoyURL: listener.URL,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
 	issues := map[string]string{

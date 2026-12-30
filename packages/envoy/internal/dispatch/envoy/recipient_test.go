@@ -19,7 +19,7 @@ func TestSessionAccessNeverInfersCredentialFromARegistryAnswer(t *testing.T) {
 		known      bool
 		refused    bool
 	}{
-		{"receiving credential", `{"session_id":"recipient","registration":"current","registered_at":37,"transcript_sources":{ "kind":"sessions", "sessions":["origin"] },"transcript_sources_at":37,"credential":{"person":"alice@example.com","projects":["P"],"broker":true,"session_use":{"number":0,"kind":"use","session":"recipient","principal":"original-principal","person":"Alice@Example.com","service":null,"held_for":"Original Holder","project_scope":"read-person","projects":[],"first_token_at":null}}}`, http.StatusOK, true, false},
+		{"receiving credential", `{"session_id":"recipient","registration":"current","registered_at":37,"transcript_sources":{ "kind":"sessions", "sessions":["origin"] },"transcript_sources_at":37,"credential":{"person":"alice@example.com","projects":["P"],"broker":true,"session_use":{"session":"recipient","principal":"original-principal","person":"Alice@Example.com","service":null,"held_for":"Original Holder","project_scope":"read-person","projects":[]}}}`, http.StatusOK, true, false},
 		{"old registry metadata", `{"session_id":"recipient","projects":["P"],"principal":"alice@example.com"}`, http.StatusOK, false, false},
 		{"known without receiver", `{"session_id":"recipient","credential":null}`, http.StatusOK, false, false},
 		{"unbound credential", `{"session_id":"recipient","credential":{"person":"alice@example.com","projects":["P"],"broker":true}}`, http.StatusOK, false, true},
@@ -45,12 +45,10 @@ func TestSessionAccessNeverInfersCredentialFromARegistryAnswer(t *testing.T) {
 				t.Fatalf("receiving credential: %+v", registration)
 			}
 			if row.known {
-				want := &oauthwire.NumberedUse{
-					Kind: oauthwire.UseRecord, Session: "recipient", Principal: new("original-principal"),
-					TokenUse: oauthwire.TokenUse{
-						Person: new("Alice@Example.com"), HeldFor: new("Original Holder"),
-						ProjectScope: new("read-person"), Projects: new([]string{}),
-					},
+				want := &oauthwire.SessionUse{
+					Session: "recipient", Principal: new("original-principal"),
+					Person: new("Alice@Example.com"), HeldFor: new("Original Holder"),
+					ProjectScope: new("read-person"), Projects: new([]string{}),
 				}
 				if !reflect.DeepEqual(registration.Credential.SessionUse, want) ||
 					registration.RegisteredAt != 37 || registration.TranscriptSourcesAt != 37 ||

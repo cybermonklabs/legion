@@ -35,13 +35,10 @@ func canonicalUseAnswer(answer ciphertoken.Introspection) ciphertoken.Introspect
 	if answer.Projects != nil {
 		projects = new(slices.Clone(answer.Projects))
 	}
-	answer.SessionUse = &oauthwire.NumberedUse{
-		Kind: oauthwire.UseRecord, Session: answer.Session,
-		Principal: new("api-fixture:" + answer.Person + ":" + answer.Service),
-		TokenUse: oauthwire.TokenUse{
-			Person: new(answer.Person), Service: new(answer.Service), HeldFor: new("api-fixture-holder"),
-			ProjectScope: new(answer.ProjectScope), Projects: projects,
-		},
+	answer.SessionUse = &oauthwire.SessionUse{
+		Session: answer.Session, Principal: new("api-fixture:" + answer.Person + ":" + answer.Service),
+		Person: new(answer.Person), Service: new(answer.Service), HeldFor: new("api-fixture-holder"),
+		ProjectScope: new(answer.ProjectScope), Projects: projects,
 	}
 	return answer
 }

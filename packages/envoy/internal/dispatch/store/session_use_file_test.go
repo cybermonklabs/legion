@@ -58,6 +58,7 @@ func sessionFileSeedOverrides(table string) map[string]string {
 		"kept_delivery_expiries": {"post_kind": "'comment'", "post_id": comment},
 		"going_request_posts":    {"comment_id": comment, "message_id": "null"},
 		"request_keys":           {"source_relation": "'artifacts'", "source_id": file + "::text"},
+		"request_key_steps":      {"entry": `'{"key":"KEYCASE-1"}'`},
 		"write_suggestions":      {"source_kind": "'ask'", "source_issue_key": "null", "source_artifact_id": file, "source_ask_id": ask},
 		"search_items":           {"kind": "'document'", "id": file + "::text"},
 		"search_text_versions":   {"kind": "'comment'", "id": comment + "::text", "event_seq": "1", "project_key": "''"},

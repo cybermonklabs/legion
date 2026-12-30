@@ -87,23 +87,19 @@ func TestSessionTransportABrokenInEdgeOnlyHidesASession(t *testing.T) {
 	ofNoProject := bus.SessionCredential{Person: rigHuman, Broker: true}
 	registered := map[string]bus.SessionCredential{provenInPriv: heldToPriv, provenInNone: ofNoProject, knownInInfra: heldToInfra}
 	provenPriv := heldToPriv.Clone()
-	provenPriv.SessionUse = &oauthwire.NumberedUse{
-		Kind: oauthwire.UseRecord, Session: provenInPriv, Principal: new("edge-grant-fixture-principal"),
-		TokenUse: oauthwire.TokenUse{
-			Person: new(limited), Service: new(""), ProjectScope: new("named"), Projects: new([]string{"PRIV"}),
-		},
+	provenPriv.SessionUse = &oauthwire.SessionUse{
+		Session: provenInPriv, Principal: new("edge-grant-fixture-principal"),
+		Person: new(limited), Service: new(""), ProjectScope: new("named"), Projects: new([]string{"PRIV"}),
 	}
 	provenInfra := heldToInfra.Clone()
-	provenInfra.SessionUse = &oauthwire.NumberedUse{
-		Kind: oauthwire.UseRecord, Session: knownInInfra, Principal: new("edge-grant-fixture-principal"),
-		TokenUse: oauthwire.TokenUse{
-			Person: new(rigHuman), Service: new(""), ProjectScope: new("named"), Projects: new([]string{"INFRA"}),
-		},
+	provenInfra.SessionUse = &oauthwire.SessionUse{
+		Session: knownInInfra, Principal: new("edge-grant-fixture-principal"),
+		Person: new(rigHuman), Service: new(""), ProjectScope: new("named"), Projects: new([]string{"INFRA"}),
 	}
 	provenNone := ofNoProject.Clone()
-	provenNone.SessionUse = &oauthwire.NumberedUse{
-		Kind: oauthwire.UseRecord, Session: provenInNone, Principal: new("edge-grant-fixture-principal"),
-		TokenUse: oauthwire.TokenUse{Person: new(rigHuman), Service: new(""), ProjectScope: new("person")},
+	provenNone.SessionUse = &oauthwire.SessionUse{
+		Session: provenInNone, Principal: new("edge-grant-fixture-principal"),
+		Person: new(rigHuman), Service: new(""), ProjectScope: new("person"),
 	}
 
 	database := seedPostWriters(t, privOwner)

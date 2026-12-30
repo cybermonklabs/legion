@@ -23,7 +23,6 @@ create table public.session_use_state (
   singleton boolean primary key default true check (singleton),
   broker bigint not null default 0,
   own_any bigint not null default 0,
-  own_project bigint not null default 0,
   broker_own bigint not null default 0,
   restore_revision bigint not null default 0,
   restored_at timestamptz,
@@ -55,14 +54,12 @@ create table public.session_use_own_records (
   broker_required boolean not null,
   use jsonb not null,
   identity_sha256 text not null,
-  names_project boolean not null,
   recorded_at timestamptz not null default clock_timestamp()
 );
 create index session_use_own_session on public.session_use_own_records(session_id, number);
 create index session_use_own_hash on public.session_use_own_records(session_sha256, number);
 create index session_use_own_identity on public.session_use_own_records(identity_sha256, number);
 create index session_use_own_pending on public.session_use_own_records(number) where broker_required and not broker_retained;
-create index session_use_own_project on public.session_use_own_records(number) where names_project;
 
 create table public.session_use_floor_losses (
   number bigint primary key,
@@ -124,9 +121,12 @@ insert into public.session_use_census default values;
 
 create table public.session_use_restore_jobs (
   restore_id text primary key,
+  restore text not null,
   input jsonb not null,
   broker_required boolean not null,
   project_keys text[] not null,
+  every_project text[] not null,
+  seals_through bigint not null,
   after_session text collate "C" not null default '',
   through_session text collate "C" not null,
   done boolean not null default false,

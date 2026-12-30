@@ -67,11 +67,11 @@ const dispatchSessionAccessConcurrent = 16
 
 // SessionCredential is the credential facts a session receives under.
 type SessionCredential struct {
-	Person     string                 `json:"person"`
-	Projects   []string               `json:"projects"`
-	Broker     bool                   `json:"broker"`
-	HeldTo     string                 `json:"held_to,omitempty"`
-	SessionUse *oauthwire.NumberedUse `json:"session_use,omitempty"`
+	Person     string                `json:"person"`
+	Projects   []string              `json:"projects"`
+	Broker     bool                  `json:"broker"`
+	HeldTo     string                `json:"held_to,omitempty"`
+	SessionUse *oauthwire.SessionUse `json:"session_use,omitempty"`
 }
 
 // Equal reports whether both name the same credential facts and exact broker evidence.
@@ -95,24 +95,6 @@ func (c SessionCredential) Clone() SessionCredential {
 	use.Projects = cloneCredentialFact(use.Projects)
 	if use.Projects != nil {
 		*use.Projects = slices.Clone(*use.Projects)
-	}
-	use.FirstTokenAt = cloneCredentialFact(use.FirstTokenAt)
-	use.Principals = slices.Clone(use.Principals)
-	use.UseNumber = cloneCredentialFact(use.UseNumber)
-	use.CoveredBy = slices.Clone(use.CoveredBy)
-	if use.Own != nil {
-		own := *use.Own
-		own.SessionSHA256 = cloneCredentialFact(own.SessionSHA256)
-		own.Person = cloneCredentialFact(own.Person)
-		own.Projects = cloneCredentialFact(own.Projects)
-		if own.Projects != nil {
-			*own.Projects = slices.Clone(*own.Projects)
-		}
-		own.TranscriptSources = slices.Clone(own.TranscriptSources)
-		own.Registration = cloneCredentialFact(own.Registration)
-		own.RegisteredAt = cloneCredentialFact(own.RegisteredAt)
-		own.TranscriptSourcesAt = cloneCredentialFact(own.TranscriptSourcesAt)
-		use.Own = &own
 	}
 	c.SessionUse = &use
 	return c

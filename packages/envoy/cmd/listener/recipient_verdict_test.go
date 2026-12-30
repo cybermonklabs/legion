@@ -32,15 +32,14 @@ func listenerCredentialToken(t *testing.T, rig *privateRig, sessionID, person st
 	token := sessionID + ":" + person + ":" + strings.Join(projects, ",")
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
 	answer.Projects = slices.Sorted(slices.Values(projects))
-	raw := oauthwire.TokenUse{
+	use := &oauthwire.SessionUse{
+		Session: sessionID, Principal: new("listener-fixture-principal"),
 		Person: new(answer.Person), Service: new(answer.Service), ProjectScope: new(answer.ProjectScope),
 	}
 	if answer.Projects != nil {
-		raw.Projects = new(slices.Clone(answer.Projects))
+		use.Projects = new(slices.Clone(answer.Projects))
 	}
-	answer.SessionUse = &oauthwire.NumberedUse{
-		Kind: oauthwire.UseRecord, Session: sessionID, Principal: new("listener-fixture-principal"), TokenUse: raw,
-	}
+	answer.SessionUse = use
 	rig.broker.Says(token, answer)
 	return token
 }
@@ -103,12 +102,10 @@ func TestAStaleUseReportCannotReplaceANewerReceivingRegistration(t *testing.T) {
 			waitForSecond()
 			expected := bus.SessionCredential{
 				Person: "outside@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true,
-				SessionUse: &oauthwire.NumberedUse{
-					Kind: oauthwire.UseRecord, Session: privIntruder, Principal: new("listener-fixture-principal"),
-					TokenUse: oauthwire.TokenUse{
-						Person: new("outside@example.com"), Service: new(""),
-						ProjectScope: new("person"), Projects: new([]string{"INFRA", "PRIV"}),
-					},
+				SessionUse: &oauthwire.SessionUse{
+					Session: privIntruder, Principal: new("listener-fixture-principal"),
+					Person: new("outside@example.com"), Service: new(""),
+					ProjectScope: new("person"), Projects: new([]string{"INFRA", "PRIV"}),
 				},
 			}
 			before, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)

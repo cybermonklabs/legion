@@ -8,13 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-const wholeUseAnswer = `{"confirmed":0,"reset":false,"effective_on":null,"row_rules_since":null,"own_uses":[],"own_newest":0,"own_project_newest":0,"broker_uses":[],"broker_newest":0,"sessions_to_seal":[],"seal_cursor":"","broker_complete":true,"own_complete":true,"seals_complete":true,"not_held_own":[],"confirmed_own":[],"missing_own":[]}`
-const wholeUseRequest = `{"after":0,"uses":[],"broker_newest":0,"own_newest":0,"knew_row_rules_since":null,"knew_effective_on":null,"seal_cursor":"","missing_own":[],"held_own":[],"not_held_own":[],"own_uses":[],"historical_accounts":[]}`
+const wholeUseAnswer = `{"confirmed":0,"reset":false,"effective_on":null,"row_rules_since":null,"own_uses":[],"own_newest":0,"broker_uses":[],"broker_newest":0,"sessions_to_seal":[],"seal_cursor":"","broker_complete":true,"own_complete":true,"seals_complete":true,"confirmed_own":[],"missing_own":[]}`
+const wholeUseRequest = `{"after":0,"uses":[],"broker_newest":0,"own_newest":0,"knew_row_rules_since":null,"knew_effective_on":null,"seal_cursor":"","held_own":[],"not_held_own":[],"own_uses":[],"historical_accounts":[]}`
 
 func TestUseConfirmationRequiresEveryFieldAndAWholeAnswer(t *testing.T) {
 	t.Parallel()
 	for _, body := range []struct {
-		raw string
+		raw    string
 		decode func([]byte) error
 	}{
 		{wholeUseAnswer, func(raw []byte) error { _, err := oauthwire.DecodeUseConfirmation(raw); return err }},
@@ -76,15 +76,59 @@ func TestConfirmationCannotAcknowledgeAnUncarriedHead(t *testing.T) {
 	}
 }
 
-func TestOwnSourcesKeepOriginalNumbersAndProjectHighwaterMeaning(t *testing.T) {
+func TestAMessagePassesOverANewMemberAndARowDoesNot(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct { source string; want bool }{
-		{`{"kind":"none"}`, false}, {`{"kind":"incomplete"}`, false},
-		{`{"kind":"sessions","sessions":["s"]}`, false}, {`{"kind":"sessions","sessions":["parent"]}`, true},
+	row := `{"number":1,"kind":"sealed","session":"s","principal":null,"person":null,"service":null,"held_for":null,"project_scope":null,"projects":null,"first_token_at":null,"principals":[],"use_number":null,"own":null,"covered_by":[]}`
+	request := strings.Replace(wholeUseRequest, `"broker_newest":0`, `"broker_newest":1`, 1)
+	for _, c := range []struct {
+		name, raw string
+		accepted  bool
+		decode    func([]byte) error
+	}{
+		{"an answer", strings.Replace(wholeUseAnswer, `{`, `{"added":null,`, 1), true, func(raw []byte) error { _, err := oauthwire.DecodeUseConfirmation(raw); return err }},
+		{"a request", strings.Replace(wholeUseRequest, `{`, `{"added":{"x":1},`, 1), true, func(raw []byte) error { _, err := oauthwire.DecodeNumberedUses(raw); return err }},
+		{"a row", strings.Replace(request, `"uses":[]`, `"uses":[`+strings.Replace(row, `{`, `{"added":1,`, 1)+`]`, 1), false, func(raw []byte) error { _, err := oauthwire.DecodeNumberedUses(raw); return err }},
+		{"the row as it is", strings.Replace(request, `"uses":[]`, `"uses":[`+row+`]`, 1), true, func(raw []byte) error { _, err := oauthwire.DecodeNumberedUses(raw); return err }},
 	} {
-		own := oauthwire.OwnSessionUse{Number: 42, Kind: oauthwire.OwnTranscriptSources, Session: "s", TranscriptSources: json.RawMessage(row.source)}
-		if got := own.NamesProject(); got != row.want {
-			t.Errorf("%s project evidence=%t, want %t", row.source, got, row.want)
+		if err := c.decode([]byte(c.raw)); (err == nil) != c.accepted {
+			t.Errorf("%s with a member of a later build: %v, want accepted %t", c.name, err, c.accepted)
+		}
+	}
+	if _, err := oauthwire.DecodeUseConfirmation([]byte(strings.Replace(wholeUseAnswer, `"confirmed":0`, `"confirmed":7`, 1))); err == nil {
+		t.Error("an answer confirms a row above its own newest")
+	}
+}
+
+func TestABrokerTakesBackOnlyRowsThatItsMessageShowsAsMissing(t *testing.T) {
+	t.Parallel()
+	lastPage := oauthwire.NumberedUses{After: 5, BrokerNewest: 20, Uses: []oauthwire.NumberedUse{{Number: 10}, {Number: 20}}}
+	earlierPage := oauthwire.NumberedUses{After: 5, BrokerNewest: 20, Uses: []oauthwire.NumberedUse{{Number: 10}}}
+	for _, c := range []struct {
+		name     string
+		request  oauthwire.NumberedUses
+		returned []int64
+		newest   int64
+		complete bool
+		accepted bool
+	}{
+		{"a gap below the first carried row", lastPage, []int64{6, 9}, 20, true, true},
+		{"a gap between carried rows", lastPage, []int64{15}, 20, true, true},
+		{"a gap and a row above the newest", lastPage, []int64{15, 25}, 25, true, true},
+		{"a carried row", lastPage, []int64{10}, 20, true, false},
+		{"a row at the start of the page", lastPage, []int64{5}, 20, true, false},
+		{"rows out of order", lastPage, []int64{15, 9}, 20, true, false},
+		{"complete below the newest", lastPage, []int64{25}, 30, true, false},
+		{"a gap on an earlier page", earlierPage, []int64{7}, 20, false, true},
+		{"complete on an earlier page", earlierPage, []int64{7}, 20, true, false},
+		{"complete on an earlier page with no gap", earlierPage, nil, 20, true, false},
+		{"a row that a later page answers for", earlierPage, []int64{15}, 20, false, false},
+	} {
+		answer := oauthwire.UseConfirmation{Confirmed: c.request.Uses[len(c.request.Uses)-1].Number, BrokerNewest: c.newest, BrokerComplete: c.complete}
+		for _, number := range c.returned {
+			answer.BrokerUses = append(answer.BrokerUses, oauthwire.NumberedUse{Number: number})
+		}
+		if err := answer.ValidateFor(c.request); (err == nil) != c.accepted {
+			t.Errorf("%s: %v, want accepted %t", c.name, err, c.accepted)
 		}
 	}
 }
@@ -94,7 +138,7 @@ func TestCoverageAndHashClosureWireRejectForgedReferences(t *testing.T) {
 	useNumber := int64(4)
 	for _, refs := range [][]int64{{}, {4}, {11}, {3, 2}, {2, 2}, {2, 3}} {
 		row := oauthwire.NumberedUse{Number: 10, Kind: oauthwire.IssuedWithCoverage, Session: "s", UseNumber: &useNumber, Principals: []string{}, CoveredBy: refs}
-		batch := oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{row}, BrokerNewest: 10, MissingOwn: []int64{}, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}
+		batch := oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{row}, BrokerNewest: 10, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}
 		raw, _ := json.Marshal(batch)
 		_, err := oauthwire.DecodeNumberedUses(raw)
 		valid := len(refs) == 2 && refs[0] == 2 && refs[1] == 3
@@ -106,7 +150,7 @@ func TestCoverageAndHashClosureWireRejectForgedReferences(t *testing.T) {
 	hash := strings.Repeat("a", 64)
 	own := oauthwire.OwnSessionUse{Number: 8, Kind: oauthwire.OwnRestoreClosed, SessionSHA256: &hash, Projects: &projects}
 	row := oauthwire.NumberedUse{Number: 10, Kind: oauthwire.DispatchOwnRecord, Own: &own, Principals: []string{}, CoveredBy: []int64{}}
-	batch := oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{row}, BrokerNewest: 10, MissingOwn: []int64{}, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}
+	batch := oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{row}, BrokerNewest: 10, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}
 	raw, _ := json.Marshal(batch)
 	if _, err := oauthwire.DecodeNumberedUses(raw); err != nil {
 		t.Fatal(err)

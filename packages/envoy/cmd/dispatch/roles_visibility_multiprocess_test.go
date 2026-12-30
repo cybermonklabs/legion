@@ -148,11 +148,9 @@ func TestTheRolesOfAServerFollowAnAccessChangeTogether(t *testing.T) {
 			Session: "ses_of_the_roles",
 			Credential: &bus.SessionCredential{
 				Person: "alice", Projects: []string{"VAULT"}, Broker: true,
-				SessionUse: &oauthwire.NumberedUse{
-					Kind: oauthwire.UseRecord, Session: "ses_of_the_roles", Principal: new("visibility-fixture-principal"),
-					TokenUse: oauthwire.TokenUse{
-						Person: new("alice"), Service: new(""), ProjectScope: new("person"), Projects: new([]string{"VAULT"}),
-					},
+				SessionUse: &oauthwire.SessionUse{
+					Session: "ses_of_the_roles", Principal: new("visibility-fixture-principal"),
+					Person: new("alice"), Service: new(""), ProjectScope: new("person"), Projects: new([]string{"VAULT"}),
 				},
 			},
 		})

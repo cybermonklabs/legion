@@ -21,8 +21,8 @@ func TestListenerSessionUseCommitsBeforeAcknowledgementAndAuthorizationIsNotUse(
 	seedSessionProjects(t, database, "FIRST", "SECOND")
 	ctx := context.Background()
 	first := envoybus.SessionCredential{Person: "alice", Projects: []string{"FIRST"}, Broker: true, HeldTo: "FIRST"}
-	first.SessionUse = &oauthwire.NumberedUse{Kind: oauthwire.UseRecord, Session: "listener-only-user",
-		Principal: new("principal-first"), TokenUse: oauthwire.TokenUse{Person: new("alice"), Projects: &first.Projects, ProjectScope: new("named")}}
+	first.SessionUse = &oauthwire.SessionUse{Session: "listener-only-user",
+		Principal: new("principal-first"), Person: new("alice"), Projects: &first.Projects, ProjectScope: new("named")}
 	authorize := func(context.Context, store.Queryer, model.Actor, contracts.Envelope) (bool, error) { return true, nil }
 	request := envoybus.SessionAccessRequest{Session: "listener-only-user", Credential: &first}
 	answer, err := listenerSessionAccess(ctx, database, authorize, request, nil)
@@ -31,8 +31,8 @@ func TestListenerSessionUseCommitsBeforeAcknowledgementAndAuthorizationIsNotUse(
 	}
 	wantSessionUse(t, database, request.Session, "FIRST", "broker", "alice", "FIRST")
 	second := envoybus.SessionCredential{Person: "bob", Projects: []string{"SECOND"}, Broker: true, HeldTo: "SECOND"}
-	second.SessionUse = &oauthwire.NumberedUse{Kind: oauthwire.UseRecord, Session: "listener-only-user",
-		Principal: new("principal-second"), TokenUse: oauthwire.TokenUse{Person: new("bob"), Projects: &second.Projects, ProjectScope: new("named")}}
+	second.SessionUse = &oauthwire.SessionUse{Session: "listener-only-user",
+		Principal: new("principal-second"), Person: new("bob"), Projects: &second.Projects, ProjectScope: new("named")}
 	request.Credential = &second
 	request.Item = &contracts.Envelope{Source: "dispatch"}
 	answer, err = listenerSessionAccess(ctx, database, authorize, request, nil)

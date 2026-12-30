@@ -101,13 +101,10 @@ func TestAFailedSessionUseReportKeepsItsCredentialAndRetries(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			rig := newPrivateRig(t)
 			var reports atomic.Int32
-			use := oauthwire.NumberedUse{
-				Kind: oauthwire.UseRecord, Session: privIntruder, Principal: new("account:original"),
-				TokenUse: oauthwire.TokenUse{
-					Person: new("Outside@Example.com"), Service: new(""), HeldFor: new("Original Holder"),
-					ProjectScope: new(ciphertoken.ProjectScopeConsented),
-				},
-				Principals: []string{}, CoveredBy: []int64{},
+			use := oauthwire.SessionUse{
+				Session: privIntruder, Principal: new("account:original"),
+				Person: new("Outside@Example.com"), Service: new(""), HeldFor: new("Original Holder"),
+				ProjectScope: new(ciphertoken.ProjectScopeConsented),
 			}
 			listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 				if request.Session != privIntruder || !reflect.DeepEqual(request.Credential.SessionUse, &use) {
@@ -237,12 +234,10 @@ func TestReceivingReportsReadOnlyTheCachedPriorCredential(t *testing.T) {
 func TestReceivingCredentialCopiesTheAuthenticatedRawEvidence(t *testing.T) {
 	t.Parallel()
 	projects := []string{"INFRA"}
-	raw := &oauthwire.NumberedUse{
-		Kind: oauthwire.UseRecord, Session: privIntruder, Principal: new("account:original"),
-		TokenUse: oauthwire.TokenUse{
-			Person: new("Outside@Example.com"), Service: new(""), HeldFor: new("Original Holder"),
-			ProjectScope: new(oauthwire.ProjectScopeReadNamed), Projects: &projects,
-		},
+	raw := &oauthwire.SessionUse{
+		Session: privIntruder, Principal: new("account:original"),
+		Person: new("Outside@Example.com"), Service: new(""), HeldFor: new("Original Holder"),
+		ProjectScope: new(oauthwire.ProjectScopeReadNamed), Projects: &projects,
 	}
 	request := httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", nil)
 	request = request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{
@@ -491,10 +486,9 @@ func TestReceivingReportsKeepCredentialOrderWithoutTheOperationDeadline(t *testi
 	cancel()
 	first := bus.SessionCredential{
 		Person: "same@example.com", Projects: []string{"INFRA"}, Broker: true,
-		SessionUse: &oauthwire.NumberedUse{
-			Kind: oauthwire.UseRecord, Session: privIntruder, Principal: new("account:original"),
-			TokenUse: oauthwire.TokenUse{HeldFor: new("first"), ProjectScope: new("person")},
-			Principals: []string{}, CoveredBy: []int64{},
+		SessionUse: &oauthwire.SessionUse{
+			Session: privIntruder, Principal: new("account:original"),
+			HeldFor: new("first"), ProjectScope: new("person"),
 		},
 	}
 	second := first.Clone()
@@ -546,9 +540,9 @@ func TestAStaleReportSuccessDoesNotSettleALaterFailedCredential(t *testing.T) {
 	rig := newPrivateRig(t)
 	first := bus.SessionCredential{
 		Person: "same@example.com", Projects: []string{"INFRA"}, Broker: true,
-		SessionUse: &oauthwire.NumberedUse{
-			Kind: oauthwire.UseRecord, Session: privIntruder,
-			TokenUse: oauthwire.TokenUse{HeldFor: new("first")},
+		SessionUse: &oauthwire.SessionUse{
+			Session: privIntruder,
+			HeldFor: new("first"),
 		},
 	}
 	second := first.Clone()
@@ -649,12 +643,10 @@ func TestReceivingRegistrationKeepsCredentialWithoutDispatch(t *testing.T) {
 				answer := sessionAnswer(privIntruder, "outside@example.com", rig.caller.JKT())
 				answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNamed, []string{"INFRA"}
 				if evidence == "another session" {
-					answer.SessionUse = &oauthwire.NumberedUse{
-						Kind: oauthwire.UseRecord, Session: "another-session", Principal: new("account:other"),
-						TokenUse: oauthwire.TokenUse{
-							Person: new(answer.Person), Service: new(answer.Service),
-							ProjectScope: new(answer.ProjectScope), Projects: new([]string{"INFRA"}),
-						},
+					answer.SessionUse = &oauthwire.SessionUse{
+						Session: "another-session", Principal: new("account:other"),
+						Person: new(answer.Person), Service: new(answer.Service),
+						ProjectScope: new(answer.ProjectScope), Projects: new([]string{"INFRA"}),
 					}
 				}
 				rig.broker.Says(token, answer)
@@ -878,11 +870,9 @@ func TestAKnownSessionRecordDoesNotAuthorizeACurrentReceivingCredential(t *testi
 		return registration
 	}
 	current := read()
-	want := &oauthwire.NumberedUse{
-		Kind: oauthwire.UseRecord, Session: privIntruder, Principal: new("listener-fixture-principal"),
-		TokenUse: oauthwire.TokenUse{
-			Person: new("outside@example.com"), Service: new(""), ProjectScope: new("person"), Projects: new([]string{"INFRA"}),
-		},
+	want := &oauthwire.SessionUse{
+		Session: privIntruder, Principal: new("listener-fixture-principal"),
+		Person: new("outside@example.com"), Service: new(""), ProjectScope: new("person"), Projects: new([]string{"INFRA"}),
 	}
 	if current.Credential == nil || current.Registration == "" || !reflect.DeepEqual(current.Credential.SessionUse, want) ||
 		current.RegisteredAt == 0 || current.TranscriptSourcesAt != current.RegisteredAt ||

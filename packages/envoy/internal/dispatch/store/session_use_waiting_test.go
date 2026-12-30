@@ -438,15 +438,7 @@ func TestAQuoteTakesTheProjectsOfASessionWhoseMessageIsLost(t *testing.T) {
 		t.Helper()
 		waitingMessage(t, database, source, session)
 		waitingReply(t, database, reply, source, `{"kind":"user","id":"alice"}`)
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
-				return err
-			}
-			_, err := tx.Exec(t.Context(), `delete from messages where id = $1`, workMessage(source))
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
+		loseWaitingMessage(t, database, source)
 		requireWaitingRead(t, database, reply, waitingMember, 0)
 	}
 
@@ -461,6 +453,19 @@ func TestAQuoteTakesTheProjectsOfASessionWhoseMessageIsLost(t *testing.T) {
 	editStoredFunction(t, database, "a judgement that forgets a lost source", functionEdit{sessionUseJudgement, `where not rewritten and not exists(`, `where false and not exists(`})
 	waitingStep(t, database)
 	requireWaitingRead(t, database, 4, waitingOutsider, 1)
+}
+
+func loseWaitingMessage(t *testing.T, database *Store, number int) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `delete from messages where id = $1`, workMessage(number))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestABroadcastWaitsForEachSessionThatItReached(t *testing.T) {
@@ -481,7 +486,11 @@ func TestABroadcastWaitsForEachSessionThatItReached(t *testing.T) {
 			t.Errorf("reader %+v reads broadcast %s %d times, want %d", viewer, id, got, want)
 		}
 	}
-	const kept, control = "76000000-0000-4000-8000-000000000001", "76000000-0000-4000-8000-000000000002"
+	const (
+		kept    = "76000000-0000-4000-8000-000000000001"
+		lost    = "76000000-0000-4000-8000-000000000002"
+		control = "76000000-0000-4000-8000-000000000003"
+	)
 	broadcast(kept, 1, "first", "second")
 	requireRead(kept, Viewer{Open: true, Person: "alice"}, 1)
 	requireRead(kept, waitingOutsider, 0)
@@ -492,10 +501,20 @@ func TestABroadcastWaitsForEachSessionThatItReached(t *testing.T) {
 	waitingStep(t, database)
 	requireRead(kept, waitingOutsider, 1)
 
+	broadcast(lost, 3, "third", "fourth")
+	loseWaitingMessage(t, database, 3)
+	waitingSeal(t, database, "third")
+	waitingStep(t, database)
+	requireRead(lost, waitingOutsider, 0)
+	waitingSeal(t, database, "fourth")
+	waitingStep(t, database)
+	requireRead(lost, waitingOutsider, 1)
+
 	editStoredFunction(t, database, "a stamp that judges no mark that it copies again", functionEdit{`public.broadcasts_row_security_stamp()`,
 		`session_use_recopied and session_use_marked`, `false and session_use_marked`})
-	broadcast(control, 3, "third", "fourth")
-	waitingSeal(t, database, "third")
+	broadcast(control, 5, "fifth", "sixth")
+	loseWaitingMessage(t, database, 5)
+	waitingSeal(t, database, "fifth")
 	waitingStep(t, database)
 	requireRead(control, waitingOutsider, 1)
 }

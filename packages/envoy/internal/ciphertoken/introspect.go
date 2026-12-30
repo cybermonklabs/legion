@@ -127,12 +127,9 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	return caller
 }
 
-func sessionUseOf(answer Introspection) *oauthwire.NumberedUse {
+func sessionUseOf(answer Introspection) *oauthwire.SessionUse {
 	use := answer.SessionUse
-	if use == nil || use.Kind != oauthwire.UseRecord || use.Session != answer.Session || use.Principal == nil ||
-		use.Number != 0 || use.FirstTokenAt != nil || use.UseNumber != nil || use.Own != nil ||
-		len(use.Principals) != 0 || len(use.CoveredBy) != 0 ||
-		fold.Login(deref(use.Person)) != fold.Login(answer.Person) || deref(use.Service) != answer.Service ||
+	if use == nil || use.Session != answer.Session || use.Principal == nil || fold.Login(deref(use.Person)) != fold.Login(answer.Person) || deref(use.Service) != answer.Service ||
 		deref(use.ProjectScope) != answer.ProjectScope || !slices.Equal(deref(use.Projects), answer.Projects) {
 		return nil
 	}
@@ -263,7 +260,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		return Introspection{}, 0, ErrNotASession
 	}
 	answer.Person = fold.Login(answer.Person)
-	var use *oauthwire.NumberedUse
+	var use *oauthwire.SessionUse
 	if json.Unmarshal(answer.SessionUse, &use) == nil {
 		answer.Introspection.SessionUse = use
 	}

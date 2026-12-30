@@ -20,11 +20,11 @@ var ErrItemUndecided error = bus.ErrItemUndecided
 
 // SessionCredential is the credential facts a session receives under.
 type SessionCredential struct {
-	Person     string                 `json:"person"`
-	Projects   []string               `json:"projects"`
-	Broker     bool                   `json:"broker"`
-	HeldTo     string                 `json:"held_to,omitempty"`
-	SessionUse *oauthwire.NumberedUse `json:"session_use,omitempty"`
+	Person     string                `json:"person"`
+	Projects   []string              `json:"projects"`
+	Broker     bool                  `json:"broker"`
+	HeldTo     string                `json:"held_to,omitempty"`
+	SessionUse *oauthwire.SessionUse `json:"session_use,omitempty"`
 }
 
 // Equal reports whether both name the same credential facts and exact broker evidence.

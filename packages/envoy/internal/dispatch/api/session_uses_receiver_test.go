@@ -53,7 +53,7 @@ func (f *sessionFloorFixture) Write(_ context.Context, value []byte, previous ui
 }
 
 func emptySessionUseBatch() oauthwire.NumberedUses {
-	return oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{}, MissingOwn: []int64{}, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}
+	return oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{}, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}
 }
 
 func TestSessionUsesAuthenticatedReceiverCommitsAndRetainsExactEvidence(t *testing.T) {
@@ -90,19 +90,32 @@ func TestSessionUsesAuthenticatedReceiverCommitsAndRetainsExactEvidence(t *testi
 		}
 	}
 	account := issuer.mint(t, serviceTokenAudience)
-	for range 2 {
-		response := post(account, raw)
+	confirm := func(sent oauthwire.NumberedUses) oauthwire.UseConfirmation {
+		t.Helper()
+		response := post(account, mustSessionUseJSON(t, sent))
 		if response.Code != http.StatusOK {
 			t.Fatalf("receiver: %d %s", response.Code, response.Body.String())
 		}
 		confirmation, err := oauthwire.DecodeUseConfirmation(response.Body.Bytes())
-		if err != nil || confirmation.Confirmed != 1 {
-			t.Fatalf("confirmation %+v: %v", confirmation, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := confirmation.ValidateFor(sent); err != nil {
+			t.Fatal(err)
+		}
+		return confirmation
+	}
+	for range 2 {
+		if confirmation := confirm(batch); confirmation.Confirmed != 1 || len(confirmation.BrokerUses) != 0 {
+			t.Fatalf("confirmation %+v", confirmation)
 		}
 	}
 	var stored oauthwire.NumberedUse
 	if err := database.Pool.QueryRow(t.Context(), `select payload from session_use_broker_records where number=1`).Scan(&stored); err != nil || !reflect.DeepEqual(stored, use) {
 		t.Fatalf("original payload %+v, %v; want %+v", stored, err, use)
+	}
+	if returned := confirm(emptySessionUseBatch()).BrokerUses; len(returned) != 1 || !reflect.DeepEqual(returned[0], use) {
+		t.Fatalf("a broker that lost its record got %+v back, want %+v", returned, use)
 	}
 	floor.err = errors.New("hub unavailable")
 	batch.After = 1

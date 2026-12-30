@@ -172,7 +172,7 @@ func restoreClosing(t *testing.T, database *store.Store, all bool, sessions ...s
 		t.Fatalf("read the state before the restore: %+v, %v, want the row rules on", state, err)
 	}
 	waitInTx(t, database, func(tx pgx.Tx) error {
-		if err := store.BeginSessionUseRestore(t.Context(), tx, oauthwire.SessionUseRestore{ID: "restore", Sessions: sessions, Projects: []string{},
+		if err := store.BeginSessionUseRestore(t.Context(), tx, oauthwire.SessionUseRestore{Restore: "restore", ID: "restore", Sessions: sessions, Projects: []string{},
 			All: all, RowRulesSince: *state.RowRulesSince, BrokerNewest: state.Broker}, true); err != nil {
 			return err
 		}
@@ -195,7 +195,7 @@ func settleWaitSessions(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	batch := oauthwire.NumberedUses{KnewRowRulesSince: state.RowRulesSince, KnewEffectiveOn: new(true),
-		MissingOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}
+		NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}
 	for _, session := range []string{waitReader, waitOther, waitKnownWriter} {
 		waitInTx(t, database, func(tx pgx.Tx) error {
 			number, err := store.RecordSessionOrigin(ctx, tx, session, "registration-of-"+session, 1, json.RawMessage(`{"kind":"none"}`), true)

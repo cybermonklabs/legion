@@ -316,7 +316,7 @@ func listenerSessionAccess(ctx context.Context, system *store.Store, authorize L
 		brokerConfigured := uses != nil && uses.BrokerConfigured
 		if credential.Broker {
 			if credential.SessionUse != nil {
-				if credential.SessionUse.Kind != oauthwire.UseRecord || credential.SessionUse.Session != request.Session {
+				if credential.SessionUse.Session != request.Session {
 					return envoybus.SessionAccessAnswer{}, errors.New("the listener credential has no exact original session-use evidence")
 				}
 				own, err = store.RecordProvenSessionUse(ctx, tx, *credential.SessionUse, brokerConfigured)
