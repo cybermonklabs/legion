@@ -51,10 +51,10 @@ func TestATablesSplicedRowsRenderAsTheWholeTable(t *testing.T) {
 		}{{"with the table as it was", reader(before)}, {"without it", nil}} {
 			rendered = 0
 			got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, reader(after), splice.was)
-			work[splice.name] = rendered
 			if !ok {
 				continue
 			}
+			work[splice.name] = rendered
 			if got != want {
 				t.Errorf("%s: the splice %s gives %q, the whole render %q", name, splice.name, got, want)
 			}
@@ -66,7 +66,7 @@ func TestATablesSplicedRowsRenderAsTheWholeTable(t *testing.T) {
 				spliced++
 			}
 		}
-		if work["with the table as it was"] < work["without it"] {
+		if len(work) == 2 && work["with the table as it was"] < work["without it"] {
 			short++
 		}
 	}

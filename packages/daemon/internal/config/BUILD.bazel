@@ -13,6 +13,7 @@ exports_files(
 go_library(
     name = "config",
     srcs = [
+        "acproles.go",
         "answers.go",
         "backends.go",
         "capabilities.go",
@@ -73,6 +74,7 @@ go_library(
 go_test(
     name = "config_test",
     srcs = [
+        "acproles_test.go",
         "admission_p0_bound_test.go",
         "answers_paths_test.go",
         "answers_paths_written_test.go",

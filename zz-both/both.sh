@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Times the edit "list-beside" of the shape "blocks" on two states of the repository in one pod, in turns.
-# A is the state of the first timed run (25dd918a), in zz-first-state; B is today's code (5641d7e6: main at 0a39c0d3 and every part of the edit time), in the root.
+# A is the state of the first timed run (25dd918a), in zz-first-state; B is today's code (3bc1364d: main at b0f5b948 with #15743's 07970978 and every part of the edit time), in the root.
 # Both databases hold rows as they are stored before the background fill of the project columns: A has no such columns, and B's are emptied after the fill of the shape. No background fill runs.
 #
 # Laid down before the run:

@@ -44,8 +44,8 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 // UpdateEditedDocument writes what UpdateDocument writes, for an edit that made want of before, and
 // does not compare the top-level blocks and the table rows that the edit left alone. before is what
 // ReadUnshared read from frag, and neither may have changed since. runs is what
-// RenderedDocument.RunsTo answered for the edit. Where before was made another way, or runs do not
-// lead from it to want, the whole document is compared.
+// RenderedDocument.RunsTo answered for this edit: of other runs only a wrong number of blocks is
+// noticed. Then, and where before was made another way, the whole document is compared.
 func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
