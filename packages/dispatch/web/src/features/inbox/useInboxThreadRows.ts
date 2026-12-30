@@ -281,7 +281,7 @@ export function useInboxThreadRows({
   const behind = doneRead?.behind;
   const more = behind === "answers" ? answers : dismissed;
   const muteHeld = done
-    ? pages !== undefined && pages.every((page) => typeof page.mute_held === "boolean")
+    ? pages?.every((page) => typeof page.mute_held === "boolean")
       ? pages.some((page) => page.mute_held === true)
       : undefined
     : threads.data?.mute_held;

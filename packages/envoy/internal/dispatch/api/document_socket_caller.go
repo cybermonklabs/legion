@@ -25,7 +25,7 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOri
 	case err != nil && presentsAuthorization(r):
 		s.WriteAuthenticationError(w, r, err)
 	case len(formerHostOrigins) != 0 && errors.Is(err, identity.ErrNoIdentity):
-		identity.WriteErrorWithFields(w, err, map[string]any{"former": true, "origins": formerHostOrigins})
+		identity.WriteErrorWithFields(w, err, &identity.ErrorFields{Former: true, Origins: formerHostOrigins})
 	case err != nil:
 		closed := accesslog.ClosedByClient(w, err)
 		if code, _ := identity.Refusal(err); code == apicode.IdentityError && !closed {
