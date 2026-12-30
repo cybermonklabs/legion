@@ -75,14 +75,14 @@ type PressButtonProps = Omit<PressProps, "type" | "variant"> & { readonly childr
   );
 
 const INLINE_RETRY = {
-  app: "font-medium underline aria-disabled:opacity-50 text-inline-link hover:text-inline-link-hover",
-  page: "font-medium underline aria-disabled:opacity-50 text-inline-ink hover:text-inline-ink hover:underline",
+  app: "font-medium underline aria-disabled:opacity-50 text-link hover:text-link-hover",
+  page: "font-medium underline aria-disabled:opacity-50 text-page-ink hover:text-page-ink hover:underline",
 } as const;
 
 function pressButtonLook(all: PressButtonProps): string {
   if (all.variant === "inline") {
     return all.presentation === "show-more"
-      ? "text-xs font-medium underline text-inline-muted aria-disabled:opacity-50"
+      ? "text-xs font-medium underline text-page-muted aria-disabled:opacity-50"
       : INLINE_RETRY[all.surface];
   }
   const variant = all.variant ?? "secondary";

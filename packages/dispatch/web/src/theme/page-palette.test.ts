@@ -9,7 +9,7 @@ const DESIGN_SRC = join(import.meta.dir, "../../../../design/src");
 const THEME_CSS = readFileSync(join(DESIGN_SRC, "theme.css"), "utf8");
 
 const STAYS_THE_APPS = ["callout-danger-line", "callout-success-line", "focus", "success"];
-const BY_SURFACE = ["inline-ink", "inline-link", "inline-link-hover", "inline-muted"];
+const BY_SURFACE = ["link", "link-hover", "page-ink", "page-muted"];
 
 function packageSources(): Map<string, string> {
   const files = readdirSync(join(DESIGN_SRC, "ui")).filter((file) =>
