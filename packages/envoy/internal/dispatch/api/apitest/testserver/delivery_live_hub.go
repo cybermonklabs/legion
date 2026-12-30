@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -316,6 +317,8 @@ func (r *HubRig) IntakeOwes() string {
 		return "a catch-up of the change log"
 	case len(core.HubGenerationConnectedForTest(generation)) > 0:
 		return "the catch-up a connected listener is owed"
+	case len(core.HubGenerationWakeFreshnessForTest(generation)) > 0:
+		return "a read of the freshness row"
 	case r.Count(0, seeded) == 0:
 		return "the relay's feed, whose apply marks every view dirty"
 	}
@@ -498,10 +501,10 @@ func (c *FakeLiveConn) EventDelta(t *testing.T, database *store.Store, sub strin
 	return delta
 }
 
-func (c *FakeLiveConn) Refusal(t *testing.T, sub, code string) core.LiveError {
+func (c *FakeLiveConn) Refusal(t *testing.T, sub, code string) dispatchwire.LiveError {
 	t.Helper()
 	frame := c.Next(t, code+" for "+sub)
-	refusal, ok := frame.(core.LiveError)
+	refusal, ok := frame.(dispatchwire.LiveError)
 	if !ok || refusal.Sub != sub || refusal.Code != code {
 		raw, _ := json.Marshal(frame)
 		t.Fatalf("frame = %s, want %s for %s", raw, code, sub)

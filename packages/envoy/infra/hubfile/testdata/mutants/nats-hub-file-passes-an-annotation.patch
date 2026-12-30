@@ -1,0 +1,14 @@
+# nats-hub-file-passes-an-annotation: an auth.conf that an annotation holds, which each reader of the pod template sees, is taken as the hub's file.
+# package: ./infra/hubfile/
+# must fail: TestAFileThatIsNotOneWholeFileIsRefused/auth-conf_from_an_annotation
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -162,7 +162,7 @@
+ 		}
+ 	}
+ 	auth := mounted.given[authConf][0]
+-	if shared := sharedName(r.statefulSet); auth.configMap != shared && auth.configMap != ConfigMapName(r.statefulSet, []byte(auth.text)) {
++	if shared := sharedName(r.statefulSet); auth.configMap != "" && auth.configMap != shared && auth.configMap != ConfigMapName(r.statefulSet, []byte(auth.text)) {
+ 		return File{}, fmt.Errorf("%s is not named %s, and its name does not hold the hash of its %s", auth.object, shared, authConf)
+ 	}
+ 	return File{ConfigMap: auth.configMap, AuthConf: auth.text, NatsConf: mounted.given[natsConf][0].text}, nil

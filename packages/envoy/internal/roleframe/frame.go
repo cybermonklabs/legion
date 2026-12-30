@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -82,17 +81,14 @@ func TrimBOM(data []byte) []byte {
 // EachTopLevelField visits borrowed key tokens and values and refuses trailing text.
 // It scans ignored values at any depth without validating their contents.
 func EachTopLevelField(data []byte, visit func(key, value []byte)) error {
-	end, err := TopLevelJSONFields(data, visit)
+	end, err := topLevelJSONFields(data, visit)
 	if err != nil {
 		return err
 	}
 	return endOfJSONDocument(data, end)
 }
 
-// TopLevelJSONFields visits borrowed key tokens and values through an object's end.
-// It returns the offset after the object and does not examine trailing text.
-// Ignored values are scanned at any depth without validating their contents.
-func TopLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
+func topLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
 	i := skipJSONSpace(data, 0)
 	if i == len(data) || data[i] != '{' {
 		return 0, errors.New("it does not start with {")
@@ -111,17 +107,17 @@ func TopLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error)
 		}
 		key := data[i:keyEnd]
 		if !jsonStringTextValid(key[1 : len(key)-1]) {
-			return 0, fmt.Errorf("the key %s at byte %d holds a bad escape", shown(key[1:len(key)-1]), i)
+			return 0, fmt.Errorf("the key at byte %d holds a bad escape", i)
 		}
 		keyAt := i
 		i = skipJSONSpace(data, keyEnd)
 		if i == len(data) || data[i] != ':' {
-			return 0, fmt.Errorf("the key %s at byte %d has no colon after it", shown(key[1:len(key)-1]), keyAt)
+			return 0, fmt.Errorf("the key at byte %d has no colon after it", keyAt)
 		}
 		start := skipJSONSpace(data, i+1)
 		end, err := endOfJSONValue(data, start)
 		if err != nil {
-			return 0, fmt.Errorf("the value of the key %s at byte %d: %w", shown(key[1:len(key)-1]), keyAt, err)
+			return 0, fmt.Errorf("the value of the key at byte %d: %w", keyAt, err)
 		}
 		visit(key, data[start:end])
 		i = skipJSONSpace(data, end)
@@ -229,31 +225,7 @@ func hexDigit(digit byte) (rune, bool) {
 	return 0, false
 }
 
-const shownChars = 40
-
-func shown(text []byte) string {
-	var quoted strings.Builder
-	quoted.WriteByte('"')
-	i := 0
-	for i < len(text) {
-		_, size := utf8.DecodeRune(text[i:])
-		part := strconv.Quote(string(text[i : i+size]))
-		part = part[1 : len(part)-1]
-		if quoted.Len()-1+len(part) > shownChars {
-			break
-		}
-		quoted.WriteString(part)
-		i += size
-	}
-	quoted.WriteByte('"')
-	if i == len(text) {
-		return quoted.String()
-	}
-	return fmt.Sprintf("%s... (%d bytes)", quoted.String(), len(text))
-}
-
-// JSONKey decodes a validated JSON key token.
-func JSONKey(token []byte) string {
+func jsonKey(token []byte) string {
 	if bytes.IndexByte(token, '\\') < 0 {
 		return string(token[1 : len(token)-1])
 	}
@@ -360,7 +332,7 @@ func jsonType(raw json.RawMessage) string {
 // Fields that do not decode retain their zero values.
 func (f Frame) Envelope() contracts.Envelope {
 	fields := map[string]json.RawMessage{}
-	_ = EachTopLevelField(f.Data, func(key, value []byte) { fields[JSONKey(key)] = value })
+	_ = EachTopLevelField(f.Data, func(key, value []byte) { fields[jsonKey(key)] = value })
 	var item contracts.Envelope
 	value := reflect.ValueOf(&item).Elem()
 	for i := range value.NumField() {

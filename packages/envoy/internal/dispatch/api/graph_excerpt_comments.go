@@ -64,7 +64,7 @@ func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edg
 	}
 	texts, _, err := refs.BlockTexts(ctx, tx, who, asked)
 	switch {
-	case core.SearchStatementEnded(err):
+	case store.ReadCancellation(ctx, err) == store.TimedOut:
 		slog.Warn("dispatch: leave the whole texts of graph excerpts unread past their bound",
 			"blocks", len(asked), "bound", graphExcerptTextsTimeout, "error", err)
 		return graphExcerptTexts{asked: asked, timedOut: true}, nil

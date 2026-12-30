@@ -12,21 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func jjTools(t *testing.T, arms string) map[string]string {
 	t.Helper()
 	tools := testTools(t)
-	wrapper := filepath.Join(t.TempDir(), "jj")
-	script := "#!/bin/sh\n" +
-		"case \" $* \" in\n" + arms + "esac\n" +
-		"exec '" + tools["jj"] + "' \"$@\"\n"
-	if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	tools["jj"] = wrapper
+	tools["jj"] = jjWrapper(t, tools["jj"], "case \" $* \" in\n"+arms+"esac\n")
 	return tools
 }
 
@@ -185,7 +178,7 @@ func stopAfterTheAdd(t *testing.T, run *recordingRunner, req Request, location W
 	t.Helper()
 	record := filepath.Join(location.Dir, ".jj", createdFile)
 	realTools := run.tools
-	run.tools = jjTools(t, "*' workspace add '*)\n  '"+realTools["jj"]+"' \"$@\" || exit\n  mkfifo '"+record+"' || exit\n  exit 0\n;;\n")
+	run.tools = jjTools(t, "*' workspace add '*)\n  "+shellprefix.Literal(realTools["jj"])+" \"$@\" || exit\n  mkfifo '"+record+"' || exit\n  exit 0\n;;\n")
 	_, err := Provision(context.Background(), run, req)
 	run.tools = realTools
 	if err == nil || !strings.Contains(err.Error(), record+" is a fifo") {

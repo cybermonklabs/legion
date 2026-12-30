@@ -271,11 +271,17 @@ func (f *Fixture) machineLog() string {
 		}
 	}
 	body := "reading start=" + start + " hub=hub/hub\ncensus-json-v1 " + machine + "\nreading end=" + end + fmt.Sprintf(" servers=1 unknown=0 open=%d closed=%d\n", open, closed) + "verdict session-user PASS\nverdict static-users PASS\n"
+	return FramedLog(body, "PASS")
+}
+
+// FramedLog is the log of a census that prints body and ends with verdict for both of its rules.
+func FramedLog(body, verdict string) string {
 	var compressed bytes.Buffer
 	writer := gzip.NewWriter(&compressed)
 	_, _ = io.WriteString(writer, body)
 	_ = writer.Close()
-	return "census-gzip-base64 begin\n" + base64.StdEncoding.EncodeToString(compressed.Bytes()) + "\ncensus-gzip-base64 end lines=1\nverdict session-user PASS\nverdict static-users PASS\n"
+	return "census-gzip-base64 begin\n" + base64.StdEncoding.EncodeToString(compressed.Bytes()) +
+		"\ncensus-gzip-base64 end lines=1\nverdict session-user " + verdict + "\nverdict static-users " + verdict + "\n"
 }
 
 type responseStatus struct {

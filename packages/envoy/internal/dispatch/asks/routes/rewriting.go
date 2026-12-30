@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -73,7 +75,10 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 		return
 	}
 	caller, ok := h.caller(w, r)
-	if !ok || !h.readsProject(w, r, caller, id) {
+	if !ok {
+		return
+	}
+	if run.Viewer, ok = h.projectReader(w, r, caller, id); !ok {
 		return
 	}
 	with, hasModel, err := h.Kit.RewriteModel(r)
@@ -97,11 +102,11 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 	h.Kit.Answer(w, http.StatusAccepted, answer)
 }
 
-func (h *Routes) readsProject(w http.ResponseWriter, r *http.Request, caller Caller, id string) bool {
+func (h *Routes) projectReader(w http.ResponseWriter, r *http.Request, caller Caller, id string) (model.Viewer, bool) {
 	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
-		return false
+		return viewer, false
 	}
 	reads, err := h.Asks.Reads.InProjectOf(r.Context(), viewer, id)
 	switch {
@@ -110,7 +115,7 @@ func (h *Routes) readsProject(w http.ResponseWriter, r *http.Request, caller Cal
 	case !reads:
 		h.Kit.Refuse(w, r, apicode.Refuse(apicode.NotFound, "no ask has the id %s", id))
 	}
-	return err == nil && reads
+	return viewer, err == nil && reads
 }
 
 func refuseBody(r *http.Request) error {
@@ -125,34 +130,39 @@ func refuseBody(r *http.Request) error {
 }
 
 func jsonHeld(body []byte) string {
-	var value any
-	if json.Unmarshal(body, &value) != nil {
+	kind := jsontext.Value(body).Kind()
+	var members map[string]*any
+	var held any = &members
+	if kind != '{' {
+		held = new(any)
+	}
+	if json.Unmarshal(body, held) != nil {
 		return "bytes that are not JSON"
 	}
-	switch value := value.(type) {
-	case map[string]any:
-		if len(value) == 0 {
-			return "an empty JSON object"
-		}
-		names := slices.Sorted(maps.Keys(value))
-		held := "the member " + quotedNames(names)
-		if len(names) > 1 {
-			held = "the members " + quotedNames(names)
-		}
-		if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, "instructions") }) {
-			held += ": a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites"
-		}
-		return held
-	case []any:
+	switch kind {
+	case 'n':
+		return "JSON null"
+	case '[':
 		return "a JSON array"
-	case string:
+	case '"':
 		return "a JSON string"
-	case float64:
+	case '0':
 		return "a JSON number"
-	case bool:
+	case 't', 'f':
 		return "a JSON boolean"
 	}
-	return "JSON null"
+	if len(members) == 0 {
+		return "an empty JSON object"
+	}
+	names := slices.Sorted(maps.Keys(members))
+	text := "the member " + quotedNames(names)
+	if len(names) > 1 {
+		text = "the members " + quotedNames(names)
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, "instructions") }) {
+		text += ": a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites"
+	}
+	return text
 }
 
 func quotedNames(names []string) string {
@@ -190,12 +200,15 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, ok := h.askID(w, r)
-	if !ok || !h.readsProject(w, r, caller, id) {
+	if !ok {
+		return
+	}
+	if _, ok := h.projectReader(w, r, caller, id); !ok {
 		return
 	}
 	person, _ := apiform.PersonLogin(caller.Actor)
 	options := draftstream.Options{Poll: draftstream.Poll, Bound: h.Asks.Reads.RewriteBound, Clock: h.Clock}
-	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
+	r, source := h.Kit.Stream(r, func(ctx context.Context) (json.RawMessage, bool, error) {
 		draft, running, err := h.Asks.Reads.DraftFor(ctx, id, person)
 		if err != nil || draft == nil {
 			return nil, err == nil && !running, err
@@ -205,4 +218,5 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request) {
 		}{*draft})
 		return encoded, false, err
 	})
+	draftstream.Serve(w, r, options, source)
 }
