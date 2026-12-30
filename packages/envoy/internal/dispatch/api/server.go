@@ -831,7 +831,9 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 		handler = s.withinGoingRun(handler, keyedWrite)
 		handler = s.gateDelegatedWrite(route, decoder, handler)
 		handler = s.gateControllerRule(route, handler)
-		handler = s.fenceDaemonWrites(route, handler)
+		if !strings.HasSuffix(route.Pattern, "/me/github-account") && !(route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments")) {
+			handler = s.fenceDaemonWrites(route, handler)
+		}
 		handler = s.withinProjectScope(route, handler)
 		handler = s.holdToSight(route, handler)
 	} else {
