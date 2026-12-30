@@ -192,16 +192,17 @@ func classifyAlter(table relation, cmd *pgquery.AlterTableCmd) ([]columnChange, 
 func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange, bool) {
 	c := column{relation: table, name: def.GetColname()}
 	required := def.GetIsNotNull()
-	hasDefault := nonNullDefault(def.GetRawDefault())
+	hasDefault, known := literalDefault(def.GetRawDefault())
 	var changes []columnChange
-	known := true
 	for _, node := range def.GetConstraints() {
 		constraint := node.GetConstraint()
 		switch constraint.GetContype() {
 		case pgquery.ConstrType_CONSTR_NOTNULL:
 			required = true
 		case pgquery.ConstrType_CONSTR_DEFAULT:
-			hasDefault = nonNullDefault(constraint.GetRawExpr())
+			nonNull, classified := literalDefault(constraint.GetRawExpr())
+			hasDefault = nonNull
+			known = known && classified
 		case pgquery.ConstrType_CONSTR_NULL:
 		default:
 			part, classified := classifyConstraint(table, constraint)
@@ -215,12 +216,13 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 	return changes, known
 }
 
-func nonNullDefault(node *pgquery.Node) bool {
-	for node.GetTypeCast() != nil {
-		node = node.GetTypeCast().GetArg()
+func literalDefault(node *pgquery.Node) (nonNull, known bool) {
+	if node == nil {
+		return false, true
 	}
-	val := node.GetAConst()
-	return val != nil && !val.GetIsnull()
+	// Executing an expression while adding a column can modify existing state.
+	literal := node.GetAConst()
+	return literal != nil && !literal.GetIsnull(), literal != nil
 }
 
 func classifyConstraint(table relation, constraint *pgquery.Constraint) ([]columnChange, bool) {
