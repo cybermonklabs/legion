@@ -629,8 +629,14 @@ func namedLinks(arrays, columns string) string {
 		)`
 }
 
-const isNamedLink = `r.artifact_id = p.artifact_id and r.block_id = p.block_id and r.kind = p.kind
-		  and r.to_kind = p.to_kind and r.to_id = p.to_id`
+// isNamedLink matches a row of block_refs to the link of p with its key. With a plain equality on
+// the target, the planner can look each link up by its target alone and read every link to it. The
+// last line follows from the bounds: a hash join needs it to tell the links of one block apart, and
+// no index on the target can serve it.
+const isNamedLink = `r.artifact_id = p.artifact_id and r.block_id = p.block_id
+		  and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
+		  and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)
+		  and (r.to_id || '') = p.to_id`
 
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	if len(b.dropped) > 0 {
