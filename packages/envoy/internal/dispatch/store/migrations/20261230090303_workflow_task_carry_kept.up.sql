@@ -10,8 +10,13 @@
 -- that is not joined_withdrawn or is carry_kept. The release before this one neither reads nor
 -- writes the column, so the two roll side by side (docs/site/src/content/docs/dispatch/server/
 -- processes.md, "Two builds at once"): that release reads a kept carry as withdrawn, which holds
--- its merger, and its withdrawals leave the default false. A plain add with a constant default is a
--- catalog change that rewrites no row.
+-- its merger. A row that release writes and this one never marked keeps the default false. Its
+-- withdrawals select only rows that are not joined_withdrawn, so a failure or a plan change it
+-- handles leaves a row this release kept as it was, until a process of this release withdraws it
+-- (for a failure, its next read of the gate at that head): in that time a reader of this release
+-- still counts the carry, so the merger can launch while the gate fails the check and the
+-- protected write waits, and a reader of that release does not, so the merger stays held. A plain
+-- add with a constant default is a catalog change that rewrites no row.
 alter table workflow_task_carried_heads add column carry_kept boolean not null default false;
 
 -- The read role reads it with the carry's other columns.

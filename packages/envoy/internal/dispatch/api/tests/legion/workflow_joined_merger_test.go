@@ -1522,6 +1522,19 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						if n := liveApprovals(next); n != 0 {
 							t.Fatalf("after retracting the sole carry at %s, %d joined approvals stand, want none", next, n)
 						}
+						// A plan change withdraws a carry that is only kept, as it withdraws a live one
+						// (endChangedPlanApprovals): a review of the join added in the plan changes the
+						// joined task's merge, so no carry stands at the head and none stays kept.
+						f.SetPlan(t, append(slices.Clone(tasks), apitest.ReviewOfJoin(extraReview))...)
+						const changedPlan = "after a plan change while the carry is only kept"
+						assertCarries(changedPlan, next, wantTotal, nil)
+						if kept := apitest.CountRows(t, f.Database, `select count(*) from workflow_task_carried_heads
+							where issue_key = $1 and head_sha = $2 and carry_kept`, f.Issue.Key, next); kept != 0 {
+							t.Fatalf("%s: %d carries at %s stay kept, want none", changedPlan, kept, next)
+						}
+						if n := liveApprovals(next); n != 0 {
+							t.Fatalf("%s: %d joined approvals stand at %s, want none", changedPlan, n, next)
+						}
 						return
 					}
 					// The merger's decision: the pass at the reviewed head carries to the merge of main.
