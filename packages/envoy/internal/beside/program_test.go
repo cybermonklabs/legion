@@ -63,6 +63,7 @@ func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 type pod struct {
 	*hub
 	server   *listenerservertest.Server
+	wire     *testnats.Proxy
 	dispatch *httptest.Server
 	socket   string
 	program  *cmdtest.Process
@@ -73,6 +74,7 @@ func startPod(t *testing.T, dispatch http.Handler) *pod {
 	t.Helper()
 	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
+	p.wire = testnats.StartProxy(t, p.server.NATSURL())
 	p.socket = p.listen()
 	p.startProgram(t)
 	testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
@@ -84,7 +86,7 @@ func (p *pod) startProgram(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.server.NATSURL(), dispatchVar+"="+p.dispatch.URL)
+	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL)
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -256,6 +258,35 @@ func TestAMessageThatWaitsForTheAgentStartsOneTurn(t *testing.T) {
 	defer p.mu.Unlock()
 	require.Greater(t, p.asked, before, "the message never came again, so this shows nothing about a repeat")
 	require.Equal(t, 1, p.turns)
+}
+
+// With the epoch of before, the listener sends the open messages only seconds later.
+func TestEachNewConnectionAsksForTheOpenMessages(t *testing.T) {
+	l := &link{Settings: Settings{Log: slog.New(slog.DiscardHandler)}, mail: NewMail(MailConfig{}), changed: make(chan struct{}, 1)}
+	before := l.mail.Registration().Epoch
+	l.connection(true, nil)
+	require.NotEqual(t, before, l.mail.Registration().Epoch)
+	require.Len(t, l.changed, 1, "the session is not registered again")
+}
+
+// The listener hands the messages over while nobody hears them.
+func TestMessagesDuringALostConnectionComeAtTheNextOne(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
+	require.NoError(t, err)
+	name, ok := bus.SessionConsumerName(hubSession)
+	require.True(t, ok)
+	p.wire.Cut()
+	p.send(t, 3)
+	testwait.Eventually(t, "the listener to hand the messages over", func() bool {
+		info, err := js.ConsumerInfo(bus.Stream, name)
+		return err == nil && info.NumAckPending == 3
+	})
+	p.wire.Restore()
+	p.awaitWaiting(t, 3)
+	p.save()
+	p.awaitConfirmed(t)
 }
 
 func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {

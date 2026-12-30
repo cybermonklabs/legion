@@ -38,7 +38,8 @@ var ErrSessionEnded = errors.New("the agent's session has ended")
 // Message is one message for the conversation. The conversation takes each ID once.
 type Message struct {
 	ID string
-	// Writer is "person:<email>" or "agent:<session>", and empty where nobody vouches for one.
+	// Writer is "person:<email>", "agent:<session>" or legionacp.ActorLegion, and empty where nobody
+	// vouches for one.
 	Writer string
 	Blocks []acp.ContentBlock
 }

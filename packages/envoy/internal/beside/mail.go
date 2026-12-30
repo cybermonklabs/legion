@@ -16,6 +16,8 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -185,7 +187,10 @@ func (m *Mail) take(d *delivery, data []byte) {
 		}
 	}
 	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic, ""))}
-	if e.SourceSession != "" {
+	switch {
+	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
+		message.Writer = legionacp.ActorLegion
+	case e.SourceSession != "":
 		message.Writer = "agent:" + e.SourceSession
 	}
 	m.put(d, message)

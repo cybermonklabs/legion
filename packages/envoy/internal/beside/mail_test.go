@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
@@ -205,6 +206,21 @@ func TestAMessageIsConfirmedOnlyWhenItIsSaved(t *testing.T) {
 	})
 	i.isSaved("m7")
 	i.read(func() { require.Equal(t, []string{"reply-7 received", "reply-7 done"}, i.replies) })
+}
+
+// The launcher ends a wait that the agent declared at each message but Legion's own.
+func TestOnlyAMessageOfTheDaemonIsLegions(t *testing.T) {
+	i := startMail(t)
+	daemon, agent, service := agentSent("m1", "from the daemon"), agentSent("m2", "from an agent"), agentSent("m3", "from a service")
+	daemon.SourceSession = contracts.LegionDaemonSessionPrefix + "INFRA"
+	service.Source, service.SourceSession = "github", ""
+	for at, e := range []listenerwire.Envelope{daemon, agent, service} {
+		i.Receive(frame(t, uint64(at+1), e))
+	}
+	i.waitPut("m1", "m2", "m3")
+	i.read(func() {
+		require.Equal(t, []string{legionacp.ActorLegion, "agent:session-2", ""}, []string{i.put[0].Writer, i.put[1].Writer, i.put[2].Writer})
+	})
 }
 
 func TestARedeliveredFrameJoinsItsOpenOne(t *testing.T) {
