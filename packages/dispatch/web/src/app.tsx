@@ -730,14 +730,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   useEffect(() => {
     const key = legacyPinnedAgentsKey(user.login);
     if (migrated.current === key) return;
-    const kept = window.localStorage.getItem(key);
-    if (kept === null) return;
+    if (window.localStorage.getItem(key) === null) return;
     migrated.current = key;
     void (async () => {
-      const old = legacyPinnedIds(kept);
-      for (const [at, sessionId] of old.entries()) {
-        if ((await writePin(sessionId, true)) === "failed") return;
-        window.localStorage.setItem(key, JSON.stringify(old.slice(at + 1)));
+      for (;;) {
+        const [sessionId] = legacyPinnedIds(window.localStorage.getItem(key));
+        if (sessionId === undefined) break;
+        if (!(await writePin(sessionId, true))) return;
+        const left = legacyPinnedIds(window.localStorage.getItem(key));
+        window.localStorage.setItem(key, JSON.stringify(left.filter((id) => id !== sessionId)));
       }
       window.localStorage.removeItem(key);
     })();

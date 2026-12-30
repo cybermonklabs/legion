@@ -284,7 +284,7 @@ test("the rail lists the pinned agents oldest pin first", async ({ browser }) =>
 });
 
 const OLD_PINS = "dispatch.agents.pinned:alice";
-const UNSEEN = "01a0e200-4848-7473-acc5-0000000000ff";
+const UNROUTABLE = "not an agent id";
 
 async function keepOldPins(page: Page, ids: readonly string[]): Promise<void> {
   await page.route("**/old-pins-seed", (route) =>
@@ -302,7 +302,7 @@ async function holdPins(page: Page): Promise<{ release: () => void; sent: string
   const held = Promise.withResolvers<void>();
   await page.route("**/me/agents/*/state", async (route) => {
     if (route.request().method() === "PUT") {
-      sent.push(new URL(route.request().url()).pathname.split("/").at(-2) ?? "");
+      sent.push(decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2) ?? ""));
       await held.promise;
     }
     await route.continue().catch(() => undefined);
@@ -351,10 +351,10 @@ test("scratch: a reload in the middle of a pin that cannot be marked says nothin
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await keepOldPins(page, [UNSEEN, ALPHA]);
+    await keepOldPins(page, [UNROUTABLE, ALPHA]);
     const held = await holdPins(page);
     await page.goto("/");
-    await expect.poll(() => held.sent).toEqual([UNSEEN]);
+    await expect.poll(() => held.sent).toEqual([UNROUTABLE]);
     await page.unroute("**/me/agents/*/state");
     const answers: string[] = [];
     page.on("response", (response) => {
@@ -369,6 +369,7 @@ test("scratch: a reload in the middle of a pin that cannot be marked says nothin
     await page.waitForTimeout(3_000);
     const text = await page.evaluate(() => document.body.innerText);
     console.log("scratch reload", JSON.stringify({ answers, notSaved: text.includes("Not saved") }));
+    expect(answers.some((answer) => answer.startsWith("400 "))).toBe(true);
     expect((await getAgentStates())[ALPHA]?.pinned_at).toBeDefined();
     expect(text).not.toContain("Not saved");
   } finally {
