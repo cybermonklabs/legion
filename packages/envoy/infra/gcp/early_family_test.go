@@ -19,7 +19,7 @@ func TestEarlyFamilyHub(t *testing.T) {
 	t.Parallel()
 	families := []string{
 		"notifications.envoy.mailbox.>", "notifications.envoy.agentinput.cut", "notifications.envoy.context.>",
-		"notifications.envoy.retire.>", "notifications.envoy.fanout.>", "notifications.envoy.authority.>",
+		"notifications.envoy.retire.>", "notifications.envoy.list.>", "notifications.envoy.fanout.>", "notifications.envoy.authority.>",
 		"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.r.*.*",
 		"notifications.envoy.catchup.witness", "notifications.envoy.catchup.visibility",
 		"notifications.envoy.control.>", "notifications.envoy.hold.barrier", "notifications.envoy.brokerwake.>",
@@ -27,6 +27,7 @@ func TestEarlyFamilyHub(t *testing.T) {
 		"notifications.envoy.kept.session.>", "notifications.envoy.kept.daemon.>",
 	}
 	hostOnly := []string{"notifications.envoy.kept.fence.>", "notifications.envoy.notice.>"}
+	const unheard = "notifications.envoy.list.>"
 	for _, hub := range []struct {
 		name     string
 		authConf func(t *testing.T, users []gcp.NATSUserArgs, inventory bool) string
@@ -67,7 +68,7 @@ func TestEarlyFamilyHub(t *testing.T) {
 					{Name: "dispatch", NKey: keyB, DispatchMachineID: pulumi.StringRef("example-dispatch")},
 					{Name: "clickhouse", NKey: keyC, ClickHouse: true},
 				}
-				listeners, others := []string{keyB}, []string{keyC, keySessions}
+				listeners, others, hearsAll := []string{keyB}, []string{keyC, keySessions}, []string{keyA}
 				if inventory {
 					_, daemon := testnats.User(t)
 					_, webhook := testnats.User(t)
@@ -76,14 +77,20 @@ func TestEarlyFamilyHub(t *testing.T) {
 						gcp.NATSUserArgs{Name: "webhook", NKey: webhook, ListenerMachineID: pulumi.StringRef("example-listener-webhook"), GitHubWebhook: true},
 						gcp.NATSUserArgs{Name: "daemon", NKey: daemon, Daemon: true})
 					listeners, others = append(listeners, keyD, webhook, keyListener), append(others, daemon)
+					hearsAll = append(hearsAll, keyD, webhook)
 				}
-				rules := publishRules(t, hub.authConf(t, users, inventory))
+				rules := userRules(t, hub.authConf(t, users, inventory))
 				require.Len(t, rules, 1+len(listeners)+len(others))
 				denied := make(map[string][]string)
-				for key, publish := range rules {
-					require.Empty(t, core.AdmittedRequiredDenySubjects(&publish), key)
-					denied[key] = publish.Deny
+				var deaf []string
+				for key, user := range rules {
+					require.Empty(t, core.AdmittedRequiredDenySubjects(&user.Publish), key)
+					denied[key] = user.Publish.Deny
+					if slices.Contains(user.Subscribe.Deny, unheard) {
+						deaf = append(deaf, key)
+					}
 				}
+				require.ElementsMatch(t, hearsAll, deaf, "the users that hold the subscribe deny %s", unheard)
 				require.Subset(t, denied[keyA], slices.Concat(families, hostOnly))
 				for _, key := range listeners {
 					require.Subset(t, denied[key], families, key)
@@ -102,16 +109,19 @@ func TestEarlyFamilyHub(t *testing.T) {
 	}
 }
 
-func publishRules(t *testing.T, conf string) map[string]core.Rules {
+func userRules(t *testing.T, conf string) map[string]core.Permissions {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "nats-server.conf")
 	require.NoError(t, os.WriteFile(path, []byte(conf), 0o600))
 	options, err := natsserver.ProcessConfigFile(path)
 	require.NoError(t, err)
-	rules := make(map[string]core.Rules)
+	rules := make(map[string]core.Permissions)
 	for _, user := range options.Nkeys {
 		require.NotNil(t, user.Permissions, user.Nkey)
-		rules[user.Nkey] = core.Rules{Allow: user.Permissions.Publish.Allow, Deny: user.Permissions.Publish.Deny}
+		rules[user.Nkey] = core.Permissions{
+			Publish:   core.Rules{Allow: user.Permissions.Publish.Allow, Deny: user.Permissions.Publish.Deny},
+			Subscribe: core.Rules{Allow: user.Permissions.Subscribe.Allow, Deny: user.Permissions.Subscribe.Deny},
+		}
 	}
 	return rules
 }

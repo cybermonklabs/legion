@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkflowPeopleSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issue_revision": {
+      "type": "integer"
+    },
+    "value": {
+      "type": "string"
+    },
+    "write_id": {
+      "type": "string"
+    },
+    "writer_role": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "value",
+    "issue_revision",
+    "changed"
+  ],
+  "type": "object"
+}

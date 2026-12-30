@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Caller: callerRule{Kind: callerBearer, Refusal: apicode.AcceptForbidden}, Versions: onlyV2,
-		Sight: sightPath,
+		Sight: sightPath, SendsOnLaterPost: true,
 		Description: "The attempt's session records that it took the message as its user's own turn, " +
 			"under a bearer credential, the session naming itself in actor: a cookie caller and another " +
 			"session's attempt are 403 ACCEPT_FORBIDDEN. One compare-and-set: only a direct message to " +
@@ -28,7 +28,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"and the message's stored body; leaves the attempt's state to the send, and appends message.accepted. The same " +
 			"session accepting an attempt it already accepted answers 200 the same and writes nothing. 400 STATE_INVALID " +
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
-			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds).",
+			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds). " +
+			laterPostDescription,
 		Handler:  s.putDeliveryStateV2,
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
@@ -38,7 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeSession,
 		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageMissingRefusal, deliveryMissingRefusal,
+			undeclaredKeyRefusal, messageMissingRefusal, laterPostRefusal, deliveryMissingRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},

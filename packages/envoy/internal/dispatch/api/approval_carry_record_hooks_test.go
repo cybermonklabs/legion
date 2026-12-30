@@ -96,3 +96,11 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 		})
 	}
 }
+
+type carriedPath struct {
+	handler              http.Handler
+	issueKey, artifactID string
+	version, from        int
+	reason               string
+	carries              int
+}

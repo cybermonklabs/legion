@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -327,4 +328,12 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 				latest[0].FieldTrees, issue.Key, raw)
 		}
 	})
+}
+
+func tourLoginRecord(record, state string) wire.RecordResponse {
+	return wire.RecordResponse{
+		RecordID: record, Kind: "launcher_credential", State: state, Approver: "alice",
+		Identifiers: []string{"tour-host"}, Reason: "the tour's machine", RulesVersion: "tour",
+		ExpiresAt: time.Now().UTC().Add(time.Hour), RequestedAt: time.Now().UTC(),
+	}
 }

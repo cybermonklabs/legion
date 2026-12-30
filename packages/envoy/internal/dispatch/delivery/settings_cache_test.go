@@ -13,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func settingsWake(t *testing.T, pool *store.Pool) <-chan struct{} {
@@ -121,8 +123,8 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	stop, err := startIntakes(runCtx, tuning, IntakeDeps{
-		Connect: func(name string) (*bus.Client, error) {
-			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
 		},
 		Pool:         counted,
 		Leases:       deliveryTestIntakeLeases(t, counted),
@@ -141,7 +143,7 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	})
 	awaitBoundDurable(t, publisher)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchJobDurable)
 		return err == nil && info.PushBound
 	}, func() string { return "the job intake never bound its durable" })
 	waitFor(t, func() bool { return counter.reads.Load() >= 2 }, func() string {

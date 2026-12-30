@@ -9,6 +9,6 @@
 
 - Nothing commits `dist/` or `legion/`; the release builds them.
 
-- A change that makes `scripts/build.ts` or `scripts/verify-build.sh` read a new file adds it to `scripts/build-inputs.txt` and to the `claude_envoy` entry of `.github/release-version-args.json`.
+- A change that makes `scripts/build.ts` or `scripts/verify-build.sh` read a new file adds it to the `claude_envoy` entry of `.github/release-version-args.json` when that entry's `paths` do not already cover it.
 
 - See [ARCHITECTURE.md](ARCHITECTURE.md) for relay registration, message delivery and Legion hook placement.

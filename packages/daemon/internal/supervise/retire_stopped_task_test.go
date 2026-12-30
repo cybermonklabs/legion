@@ -114,7 +114,7 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 			h.t.Fatalf("the retirement of the stopped phase's task = %t, %v; want it retired", retired, err)
 		}
 	}
-	turnBound := func(h *harness) bool {
+	turnTimerArmed := func(h *harness) bool {
 		h.m.mu.Lock()
 		defer h.m.mu.Unlock()
 		_, armed := h.m.timers[TimerTurn]
@@ -143,7 +143,7 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
 		}
-		if turnBound(h) {
+		if turnTimerArmed(h) {
 			t.Fatal("the wait for the retired prompt's turn is still armed")
 		}
 	})
@@ -153,7 +153,7 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		h.reach(StateReady)
 		h.must(stopped)
 		late := h.wantPrompts(1)[0].DeliveryID
-		if !turnBound(h) {
+		if !turnTimerArmed(h) {
 			t.Fatal("the acknowledged prompt waits for its turn on nothing, want the bound armed")
 		}
 
@@ -161,7 +161,7 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
 		}
-		if turnBound(h) {
+		if turnTimerArmed(h) {
 			t.Fatal("the wait for the retired prompt's turn is still armed, which holds every later send")
 		}
 		if outstanding := h.outstanding(); len(outstanding) != 0 {

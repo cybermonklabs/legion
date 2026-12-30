@@ -31,8 +31,10 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
+            "e2e/agent-activity.e2e.ts",
             "e2e/agent-codex-kinds.e2e.ts",
             "e2e/done.e2e.ts",
+            "e2e/issue-threads-tab.e2e.ts",
             "e2e/threads-order.e2e.ts",
         ],
     },
@@ -513,9 +515,10 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 50,
         "specs": [
             "e2e/followers.e2e.ts",
+            "e2e/removal-request.e2e.ts",
             "e2e/tester-details-history-chord-probe.e2e.ts",
             "e2e/tester-details-subscribers-probe.e2e.ts",
             "e2e/tester-held-compose-reveal-probe.e2e.ts",

@@ -192,6 +192,7 @@ type handler struct {
 	unchanged      bool
 	mux            *http.ServeMux
 	slots          chan struct{}
+	reviewSlots    chan struct{}
 	reposMu        sync.Mutex
 	repos          map[string]*repository
 	cacheMu        sync.Mutex
@@ -232,19 +233,21 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 		dir = gitDir
 	}
 	h := &handler{
-		gitDir:    dir,
-		origin:    strings.TrimRight(origin, "/"),
-		parallel:  parallel,
-		unchanged: unchanged,
-		slots:     make(chan struct{}, parallel),
-		repos:     make(map[string]*repository),
-		cache:     make(map[cacheKey]*list.Element),
-		stall:     defaultStall,
+		gitDir:      dir,
+		origin:      strings.TrimRight(origin, "/"),
+		parallel:    parallel,
+		unchanged:   unchanged,
+		slots:       make(chan struct{}, parallel),
+		reviewSlots: make(chan struct{}, parallel),
+		repos:       make(map[string]*repository),
+		cache:       make(map[cacheKey]*list.Element),
+		stall:       defaultStall,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)
 	mux.HandleFunc("POST /v1/forward-merges", h.forwardMerges)
+	mux.HandleFunc("POST /v1/review-comparison", h.reviewComparison)
 	mux.HandleFunc("POST /v1/staging", h.stage)
 	mux.HandleFunc("POST /v1/staging-refs/delete", h.deleteStagingRefs)
 	h.mux = mux

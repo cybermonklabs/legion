@@ -1,0 +1,22 @@
+# nats-session-path-end-of-the-path-by-the-process-clock: whether the logins on the path before a change have ended is judged by the auth process's clock, which can be ahead of the one that gave the change its time.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheDatabasesClockSaysWhetherThePathBeforeHasEnded/a-process-far-ahead
+# must fail: TestTheDatabasesClockSaysWhetherThePathBeforeHasEnded/a-process-far-behind
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"slices"
++	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+ 	"github.com/jackc/pgx/v5/pgxpool"
+@@ -63,6 +64,7 @@
+ 	if err := row.Scan(append(before, &c.Place, &c.Link, &c.Transfer, &c.From, &c.To, &c.At, &c.FromPathEnds, &c.FromPathEnded)...); err != nil {
+ 		return RecordedChange{}, err
+ 	}
++	c.FromPathEnded = !time.Now().Before(c.FromPathEnds)
+ 	for _, path := range []*Path{&c.From, &c.To} {
+ 		if !path.Known() {
+ 			*path = StoredUnknown

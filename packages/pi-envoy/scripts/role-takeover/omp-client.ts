@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
 import type { PiApi } from "@legion/pi-shared/pi-types";
-import envoyExtension from "../../extensions/envoy";
 import { type BranchEntry, createStandInHost, type EventHandler } from "../../test/stand-in-host";
 
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
@@ -18,7 +17,11 @@ interface Command {
   readonly everyMs?: number;
 }
 
-const { ROLE_TAKEOVER_CWD, ROLE_TAKEOVER_CLIENT_LOG, ENVOY_HEARTBEAT_MS } = process.env;
+const { ROLE_TAKEOVER_CWD, ROLE_TAKEOVER_CLIENT_LOG, ROLE_TAKEOVER_PLUGIN, ENVOY_HEARTBEAT_MS } =
+  process.env;
+const { default: envoyExtension }: typeof import("../../extensions/envoy") = await import(
+  ROLE_TAKEOVER_PLUGIN ?? "../../extensions/envoy"
+);
 const cwd = ROLE_TAKEOVER_CWD ?? process.cwd();
 const heartbeatMs = Number(ENVOY_HEARTBEAT_MS);
 

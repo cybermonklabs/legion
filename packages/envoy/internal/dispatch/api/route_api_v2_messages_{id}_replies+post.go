@@ -7,10 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/replies", Caller: callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden}, Versions: onlyV2,
-		Sight: sightPath,
+		Sight: sightPath, SendsOnLaterPost: true,
 		Description: "The targeted session's answer to one delivery attempt of a message, " +
 			"under a bearer credential: the session names itself in actor, and the attempt must be " +
 			"its own; a cookie caller, an attempt that is not its own and a body naming neither or both of body and " +
@@ -27,7 +27,7 @@ var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; an error on " +
 			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. 404 MESSAGE_NOT_FOUND " +
 			"for an id no message has, or an attempt of 1 or more it does not have; an attempt below 1 is 403 " +
-			"REPLY_FORBIDDEN. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
+			"REPLY_FORBIDDEN. " + laterPostDescription + " " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  s.replyMessageV2,
 		Resource: "replies", Kind: kindCollection, Key: "{id}",
 		Query: messageRepliesV2Query{},
@@ -43,7 +43,7 @@ var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 		IDs:    v2MessageIDs(),
 		Reread: (*server).rereadMessageReply,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
+			undeclaredKeyRefusal, messageMissingRefusal, laterPostRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			messageInputRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,
 			targetMissingRefusal, quoteAmbiguousRefusal,
 		},
