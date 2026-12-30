@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type handlerDoer struct {
@@ -52,7 +53,7 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCarryRig(t, apitest.TwoChecks)
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	routes := apptest.Table(false)
 	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
 		catalogue, err := api.BuildGoingCatalogueForTest(routes, version)
 		if err != nil {
@@ -138,7 +139,7 @@ func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
 	rig.CarrySourceResult(t, apitest.FormerA, "pass")
 	rig.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 	screenshot := "dispatch://" + apitest.CarryIssue + "/artifact/" + apitest.UploadImage(t, rig.Handler, apitest.CarryIssue, "carry.png", "pixels").Artifact.Slug
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	routes := apptest.Table(false)
 	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest)
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +190,7 @@ var goingRoutesRefusingUndeclared = map[string]func(*testing.T){
 
 func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	t.Parallel()
-	served := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	served := apptest.Table(false)
 	catalogue, err := api.BuildGoingCatalogueForTest(served, core.ApiV2ForTest)
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +276,7 @@ func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) 
 
 func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 	t.Parallel()
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	routes := apptest.Table(false)
 	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest)
 	if err != nil {
 		t.Fatal(err)

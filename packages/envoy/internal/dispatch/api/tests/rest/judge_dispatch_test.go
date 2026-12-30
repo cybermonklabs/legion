@@ -119,7 +119,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	testcleanup.Add(t, dispatchServer.Close)
 	origin := "http://" + dispatchServer.Listener.Addr().String()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Oidc: issuer.Verifier(t), AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
+		Register: apptest.RegisterModules, Oidc: issuer.Verifier(t), AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
 		BrokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker.URL, Origins: []string{origin},
@@ -444,10 +444,12 @@ func serviceTokenRefusal(t *testing.T, served *api.ServerForTest, service string
 	return api.HandlerRefusalForTest{}
 }
 
+func introspectsItsCaller(route core.ApiRouteForTest) bool { return route.CallerIntrospection }
+
 func mountedIntrospectionRoutes(t *testing.T, served *api.ServerForTest) []core.ApiRouteForTest {
 	t.Helper()
 	var marked []core.ApiRouteForTest
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range testserver.ServedRoutes(served) {
 		if route.CallerIntrospection {
 			marked = append(marked, route)
 		}
@@ -460,7 +462,7 @@ func mountedIntrospectionRoutes(t *testing.T, served *api.ServerForTest) []core.
 
 func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRig(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	targets, policy := titleUpdate(apitest.BrokerTestProject+"-1", "A malformed service token must not write")
 	body := apitest.CapabilityRequest(apitest.CredentialClass{}, "dispatch_issue_update", targets, policy)
@@ -493,6 +495,7 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 				credential.ProjectScope != oauthwire.BaseProjectScope(row.projectScope) || !slices.Equal(credential.Projects, row.projects) {
 				t.Fatalf("the verifier resolved credential %+v, not the malformed shape under test", credential)
 			}
+			visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, introspectsItsCaller)
 			var routes []routeProbe
 			for _, route := range mountedIntrospectionRoutes(t, rig.Served) {
 				probe := routeProbe{name: route.Method + " " + route.Pattern, path: testserver.ReadOnlyProbePath(route.Pattern)}
@@ -513,7 +516,7 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 			judgedCaller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Credential: actor.Credential, Broker: true})
 			for _, probe := range routes {
 				t.Run(probe.name, func(t *testing.T) {
-					route := testserver.TableRoute(t, probe.name)
+					route := apptest.TableRoute(t, probe.name)
 					request := caller.Presenting(t, route.Method, probe.path, row.name, probe.body)
 					response := rig.Serve(request)
 					refusal := apitest.GateRefusalOf(response)
@@ -524,6 +527,9 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 						core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"slug": "spec"}}), nil)
 					if got := testserver.JudgeVerdict(t, rig.Served, testserver.VersionedRequest(route, request), judged, err); got != (testserver.LayerVerdict{Refusal: want}) {
 						t.Errorf("the step judge answered %+v, want %+v", got, want)
+					}
+					if introspectsItsCaller(route) {
+						visits.Add(route)
 					}
 				})
 			}
@@ -553,6 +559,7 @@ func TestCallerIntrospectionKeepsEachServiceShapeCondition(t *testing.T) {
 			row.change(&credential)
 			actor.Credential = &credential
 			want := serviceTokenRefusal(t, f.rig.Served, row.service)
+			visits := apptest.VisitsOf(t, api.ServerDepsForTest(f.rig.Served).TestHooks.Enabled, introspectsItsCaller)
 			for _, route := range mountedIntrospectionRoutes(t, f.rig.Served) {
 				name := route.Method + " " + route.Pattern
 				t.Run(name, func(t *testing.T) {
@@ -566,6 +573,7 @@ func TestCallerIntrospectionKeepsEachServiceShapeCondition(t *testing.T) {
 					if got := (*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})); got != want || ran != 0 {
 						t.Errorf("the shape gate answered %+v and ran its handler %d times, want %+v and no handler run", got, ran, want)
 					}
+					visits.Add(route)
 				})
 			}
 		})

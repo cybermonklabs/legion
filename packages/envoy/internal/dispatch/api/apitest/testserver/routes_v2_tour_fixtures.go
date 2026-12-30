@@ -39,6 +39,7 @@ type RouteTour struct {
 	Handler                     http.Handler
 	Database                    *store.Store
 	Served                      *api.ServerForTest
+	register                    RegisterServer
 	Routes                      map[string]core.ApiRouteForTest
 	Listener                    *apitest.FakeListener
 	MoveRegistrations           *sync.Map
@@ -165,7 +166,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
-		Handler: handler, Database: database, Served: served, Routes: tourRouteIndex(served),
+		Handler: handler, Database: database, Served: served, register: register, Routes: tourRouteIndex(served),
 		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  serviceTokens,
 		AgentStream:    agentStream,

@@ -11,12 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func TestTheDaemonAndDeliveryWritesTakeNoRequestKey(t *testing.T) {
 	t.Parallel()
 	var writes []string
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		if !route.OfINFRA979 || route.Method == http.MethodGet {
 			continue
 		}
@@ -41,7 +42,7 @@ func TestAPostThatWritesNothingStatesNoRequestKeyAndTakesNoKey(t *testing.T) {
 	readOnly := map[string]bool{
 		"POST /api/v2/projects/{key}/delivery-rank": false, "POST /api/v2/delivery-rank": false, "POST /api/v2/me/capability-checks": false,
 	}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		name := route.Method + " " + route.Pattern
 		if _, named := readOnly[name]; !named {
 			continue

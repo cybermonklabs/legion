@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func testCommandSignInReplays(t *testing.T) {
@@ -30,7 +31,7 @@ func testCommandSignInReplays(t *testing.T) {
 					order = "token-first"
 				}
 				t.Run(order, func(t *testing.T) {
-					tour, signed := testserver.CommandTourRun(tc.ended)(t)
+					tour, signed := testserver.CommandTourRun(tc.ended)(t, apptest.RegisterModules)
 					route := tour.RequireMounted(t, http.MethodPut, tc.pattern)
 					token := refusalCommandPersonalToken(t, tour, signed)
 					key := uuid.NewString()

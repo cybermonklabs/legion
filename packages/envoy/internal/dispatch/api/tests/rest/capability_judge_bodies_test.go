@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type judgedBodyRoute struct {
@@ -27,9 +28,9 @@ type judgedBodyRoute struct {
 
 func TestEachJudgeReadsTheBodyItsRouteDecodes(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	var routes []judgedBodyRoute
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
+	for _, route := range testserver.ServedRoutes(rig.Served) {
 		name := route.Method + " " + route.Pattern
 		if declared, held := core.JudgedRoutesForTest[name]; held {
 			routes = append(routes, judgedBodyRoute{name: name, route: route, judged: declared})
@@ -43,6 +44,10 @@ func TestEachJudgeReadsTheBodyItsRouteDecodes(t *testing.T) {
 
 func requireJudgedBodyAsserts(t *testing.T, rig *testserver.PrivateProjectRig, routes []judgedBodyRoute) {
 	t.Helper()
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool {
+		_, judged := core.JudgedRoutesForTest[apptest.RouteName(route)]
+		return judged
+	})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue whose routes the judges read", nil)
 	document := apitest.EmptyDocument(t, rig.Handler, issue, "Judged notes").ID
 	const path = "/api/v2/me/capability-checks"
@@ -75,6 +80,7 @@ func requireJudgedBodyAsserts(t *testing.T, rig *testserver.PrivateProjectRig, r
 				readJudgedBody(t, rig, request(), each.name+" with "+what+" from "+who, step, each.judged)
 			}
 		}
+		visits.Add(each.route)
 	}
 }
 
