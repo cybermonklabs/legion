@@ -1560,7 +1560,7 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 		if naming, ok := value.(routing.JSONFaultNamer); ok {
 			err = naming.FirstJSONFault(read.Bytes(), err)
 		}
-		return nil, invalidJSONBody(err)
+		return nil, InvalidJSONBody(err)
 	}
 	if checked, ok := value.(routing.JSONBodyValidator); ok {
 		if err := checked.ValidateJSONBody(read.Bytes()); err != nil {
@@ -1577,8 +1577,8 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 	return read.Bytes(), nil
 }
 
-func invalidJSONBody(err error) error {
-	return Errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
+func InvalidJSONBody(err error) error {
+	return Errorf(apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
 }
 
 // WriteJSON writes body as the JSON response with the given status.
