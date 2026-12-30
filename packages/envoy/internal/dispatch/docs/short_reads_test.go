@@ -283,11 +283,17 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 		read shortRead
 		id   uint64
 	}
-	starts, answers := make(chan started, len(f.reads)), make(chan error, len(f.reads))
+	type answered struct {
+		read shortRead
+		at   time.Time
+		err  error
+	}
+	starts, answers := make(chan started, len(f.reads)), make(chan answered, len(f.reads))
 	for _, read := range f.reads {
 		go func() {
 			starts <- started{read, goroutinetest.ID()}
-			answers <- f.read(read, shortReadBound)
+			err := f.read(read, bigReadBound)
+			answers <- answered{read, time.Now(), err}
 		}()
 	}
 	for range f.reads {
@@ -297,10 +303,14 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 			return !live || strings.Contains(trace, "pgxpool.(*Pool).Acquire")
 		})
 	}
+	opened := time.Now()
 	f.gate.open()
 	for range f.reads {
-		if err := testwait.Receive(t, "a short read beside the reads of the big rooms", answers); err != nil {
-			t.Error(err)
+		answer := testwait.Receive(t, "a short read beside the reads of the big rooms", answers)
+		if answer.err != nil {
+			t.Error(answer.err)
+		} else if took := answer.at.Sub(opened); took > shortReadBound {
+			t.Errorf("a read of %s took %v from the moment a connection could come free, want at most %v", answer.read.what, took, shortReadBound)
 		}
 	}
 	for range f.big {
