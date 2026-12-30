@@ -194,9 +194,10 @@ func liveAfterCollection() uint64 {
 	}
 }
 
-// agentRenewal is the server's answer to its agent's renewal, which waits for a change of the
-// agent's runs: the agent always holds one in flight, so it is no leak.
-const agentRenewal = "github.com/sjawhar/envoy/internal/dispatch/api.(*AgentListener).renew"
+// agentCall serves one call of the server's agent, and its func1 watches that call's
+// connection. An idle agent always holds calls in flight that wait for a change of its runs, a
+// renewal and a claim for each free place, so they are no leak; the goroutine count bounds them.
+const agentCall = "github.com/sjawhar/envoy/internal/dispatch/api.(*AgentListener).serve"
 
 func reportLeaksOnSignal(process string) {
 	signals := make(chan os.Signal, 1)
@@ -218,7 +219,7 @@ func reportLeaksOnSignal(process string) {
 			var found error
 			for range 20 {
 				http.DefaultTransport.(*http.Transport).CloseIdleConnections()
-				if found = goleak.Find(marked, goleak.IgnoreTopFunction(agentRenewal)); found == nil {
+				if found = goleak.Find(marked, goleak.IgnoreAnyFunction(agentCall), goleak.IgnoreAnyFunction(agentCall+".func1")); found == nil {
 					break
 				}
 				time.Sleep(500 * time.Millisecond)

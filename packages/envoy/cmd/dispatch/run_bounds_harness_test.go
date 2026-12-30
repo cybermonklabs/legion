@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -621,29 +622,84 @@ type heapProfile struct {
 	roomsTop     string
 }
 
-// profileHeap reads the server's heap profile; with collect it asks for a collection first
-// (gc=1), so the profile is of the heap as of now.
-func (s *runServer) profileHeap(collect bool) (heapProfile, error) {
+// readHeapProfile reads the server's heap profile and the index of its inuse_space values; with
+// collect it asks for a collection first (gc=1), so the profile is of the heap as of now.
+func (s *runServer) readHeapProfile(collect bool) (*profile.Profile, int, error) {
 	address := "http://" + s.profiler + "/debug/pprof/heap"
 	if collect {
 		address += "?gc=1"
 	}
 	answer, err := http.Get(address)
 	if err != nil {
-		return heapProfile{}, err
+		return nil, 0, err
 	}
 	defer func() { _ = answer.Body.Close() }()
 	if answer.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(answer.Body)
-		return heapProfile{}, fmt.Errorf("GET %s: %d %.300s", address, answer.StatusCode, body)
+		return nil, 0, fmt.Errorf("GET %s: %d %.300s", address, answer.StatusCode, body)
 	}
 	read, err := profile.Parse(answer.Body)
 	if err != nil {
-		return heapProfile{}, fmt.Errorf("parse the heap profile: %w", err)
+		return nil, 0, fmt.Errorf("parse the heap profile: %w", err)
 	}
 	index := slices.IndexFunc(read.SampleType, func(v *profile.ValueType) bool { return v.Type == "inuse_space" })
 	if index < 0 {
-		return heapProfile{}, errors.New("the heap profile has no inuse_space")
+		return nil, 0, errors.New("the heap profile has no inuse_space")
+	}
+	return read, index, nil
+}
+
+// heapSites is the server's live heap after a collection by the function of this repository
+// nearest each sample's allocation.
+func (s *runServer) heapSites(t *testing.T) map[string]int64 {
+	t.Helper()
+	read, index, err := s.readHeapProfile(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites := map[string]int64{}
+	for _, sample := range read.Sample {
+		sites[allocationSite(sample)] += sample.Value[index]
+	}
+	return sites
+}
+
+func allocationSite(sample *profile.Sample) string {
+	for _, location := range sample.Location {
+		for _, line := range location.Line {
+			if line.Function != nil && strings.HasPrefix(line.Function.Name, "github.com/sjawhar/envoy/") {
+				return line.Function.Name
+			}
+		}
+	}
+	return "(outside this repository)"
+}
+
+// heapGrowth is the sites whose live heap grew most from before to after, the largest first.
+func heapGrowth(before, after map[string]int64, most int) string {
+	grown := map[string]int64{}
+	for site, bytes := range after {
+		grown[site] = bytes - before[site]
+	}
+	for site, bytes := range before {
+		if _, kept := after[site]; !kept {
+			grown[site] = -bytes
+		}
+	}
+	sites := slices.SortedFunc(maps.Keys(grown), func(a, b string) int { return cmp.Compare(grown[b], grown[a]) })
+	var told []string
+	for _, site := range sites[:min(most, len(sites))] {
+		told = append(told, fmt.Sprintf("%s %+d KiB", site, grown[site]>>10))
+	}
+	return strings.Join(told, "; ")
+}
+
+// profileHeap reads the server's heap profile; with collect it asks for a collection first
+// (gc=1), so the profile is of the heap as of now.
+func (s *runServer) profileHeap(collect bool) (heapProfile, error) {
+	read, index, err := s.readHeapProfile(collect)
+	if err != nil {
+		return heapProfile{}, err
 	}
 	var heap heapProfile
 	byRoom := map[string]int64{}

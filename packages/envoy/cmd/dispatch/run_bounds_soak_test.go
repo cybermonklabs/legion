@@ -23,6 +23,9 @@ const (
 	// soakAhead is the runs each person holds queued or working while the soak feeds the server:
 	// under the 20 a person may queue.
 	soakAhead = 8
+	// soakProfileRate is the bytes of allocation between two samples of the server's heap
+	// profile: fine enough that the profile names what grew by a kilobyte a run.
+	soakProfileRate = 4096
 )
 
 // soakControlEnv, set to a number of bytes, runs c21's negative control: the server keeps that
@@ -78,7 +81,7 @@ func soakControls(t *testing.T) []string {
 // start. The agent is the one process the server started for the whole test, so no restart of it
 // gave back what the runs held.
 func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it measures one server's heap, so it runs with no other test beside it
-	env := append([]string{runBoundsLeaksEnv + "=1"}, soakControls(t)...)
+	env := append([]string{runBoundsLeaksEnv + "=1", "GODEBUG=memprofilerate=" + strconv.Itoa(soakProfileRate)}, soakControls(t)...)
 	s := startRunServer(t, runSeed{issues: 300, targets: 8, spec: 8 << 10, comments: 60, roster: 15}, env...)
 	ctx := testwait.Context(t)
 	if _, err := s.feed(ctx, soakAhead, soakWarm, nil); err != nil {
@@ -93,6 +96,7 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	}
 	agent, _ := s.agentPID(t)
 	before := s.liveHeap(t)
+	sitesBefore := s.heapSites(t)
 	started := time.Now()
 	planned, err := s.feed(ctx, soakAhead, soakRuns, nil)
 	soaked := time.Since(started)
@@ -101,6 +105,7 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	}
 	s.settle(t)
 	after := s.liveHeap(t)
+	sitesAfter := s.heapSites(t)
 	serverEnd, agentEnd := s.signalLeaks(t, runBoundsServer), s.signalLeaks(t, runBoundsAgent)
 	agentAfter, agents := s.agentPID(t)
 	states, err := s.states(ctx)
@@ -113,6 +118,7 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 		planned, soaked.Round(time.Second), float64(planned)/soaked.Seconds(), states.total("waiting"), agents)
 	t.Logf("c21: the server's live heap %d KiB before and %d KiB after, %+.0f bytes a run (bound: under %d); goroutines %d before and %d after; goleak: %.2000s",
 		before>>10, after>>10, serverPerRun, soakPerRun, serverStart.goroutines, serverEnd.goroutines, serverEnd.verdict)
+	t.Logf("c21: the server's heap grew most at %s", heapGrowth(sitesBefore, sitesAfter, 12))
 	t.Logf("c21: the agent's live heap %d KiB before and %d KiB after, %+.0f bytes a run (bound: under %d); goroutines %d before and %d after; goleak: %.2000s",
 		agentStart.live>>10, agentEnd.live>>10, agentPerRun, soakPerRun, agentStart.goroutines, agentEnd.goroutines, agentEnd.verdict)
 
