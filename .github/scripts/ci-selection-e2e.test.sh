@@ -38,12 +38,15 @@ copied=$(find "$work/repository-cache" -type f | wc -l)
 echo "repository cache: $copied files copied, $listed listed in $listing"
 check "the repository cache holds each listed file, and some" "$( ((listed > 0 && copied == listed)) && echo true || echo false)"
 
-# The nested Bazel's output root is under $HOME, and so under the test's own TEST_TMPDIR.
+# Inside a test, Bazel puts its output root under TEST_TMPDIR. The repository rules of the fixture's
+# modules name each archive by digest and URLs; with URLs as no canonical id, the cache serves it by
+# its digest alone, as the sealed nested Bazel of tools/moves/internal/sealedbazel does.
 unset XDG_CACHE_HOME
 cat > "$HOME/.bazelrc" <<EOF
 startup --host_jvm_args=-Xmx512m
 common --repository_cache=$work/repository-cache
 common --repository_disable_download
+common --repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0
 EOF
 # pyyaml is on PYTHONPATH (the pyyaml tool), so this python3 does not run isolated.
 python3 -B - "$root/.github/workflows/ci.yaml" > "$work/step.sh" <<'PY'
@@ -132,11 +135,14 @@ outcome() {
 
 status=$(run_tests "$work/baseline.log" //...)
 echo "baseline: bazel test //... exit $status"
+check "baseline: bazel test //... exits 0" "$(is "$status" 0)"
 for label in compiler_reader_test direct_reader_test module_reader_test other_test; do
   check "baseline: //:$label passes" "$(is "$(outcome "$work/baseline.log" "//:$label")" PASSED)"
 done
+# Bazel resolved the module graph from the committed lock, offline, and wrote nothing new into it.
+check "baseline: the fixture's lock is the committed one" \
+  "$(cmp -s MODULE.bazel.lock "$root/.github/scripts/ci-selection-e2e.MODULE.bazel.lock" && echo true || echo false)"
 git add -f .bazelversion .bazelrc MODULE.bazel MODULE.bazel.lock BUILD.bazel fixture.bzl unrelated.txt
-check "baseline: the fixture's lock is the committed one" "$(is "$(git status --porcelain)" "")"
 git commit -q -m baseline
 LEGION_BASE_SHA=$(git rev-parse HEAD)
 export LEGION_BASE_SHA TESTED_SHA
