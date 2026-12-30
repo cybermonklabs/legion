@@ -1,8 +1,12 @@
 package telemetry
 
 import (
+	"context"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // SchemaFiles is the embedded migration set, from which a control takes a view's statement as the
@@ -13,6 +17,18 @@ var SchemaFiles = schemaFiles
 // EmbeddedSchema is the migrations as the runner loads them, in version order
 // (later_migrations_test.go).
 var EmbeddedSchema = embeddedSchema
+
+// MigrateWithout applies every embedded migration but those of versions, as a store holds them that
+// ran a release with later migrations before the release that brings these.
+func MigrateWithout(ctx context.Context, client *Client, versions ...int) ([]int, error) {
+	migrations, err := embeddedSchema()
+	if err != nil {
+		return nil, err
+	}
+	return migrate(ctx, client, Unlocked, slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool {
+		return slices.Contains(versions, migration.Version)
+	}))
+}
 
 // DropViewerFilter makes every statement of a Reader keep the rows of every viewer until t ends:
 // the control of the board's read as a limited member, which must then find a hidden project's
@@ -29,11 +45,7 @@ const slowStoreProofBudget = time.Minute
 
 // NewSnapshotForTest supplies a previously completed observation for source-order and grant tests.
 func NewSnapshotForTest(client *Client, current []Visibility) *Snapshot {
-	rows := make(map[string]Visibility, len(current))
-	for _, project := range current {
-		rows[project.Project] = project
-	}
-	return &Snapshot{client: client, rows: rows, proofBudget: slowStoreProofBudget}
+	return &Snapshot{client: client, rows: byProject(current), proofBudget: slowStoreProofBudget}
 }
 
 // AllowSlowStore gives the refreshes of a snapshot that Run returned the time of NewSnapshotForTest.

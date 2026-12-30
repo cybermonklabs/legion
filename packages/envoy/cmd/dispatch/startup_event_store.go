@@ -107,7 +107,7 @@ func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.St
 }
 
 type projectsStore interface {
-	Refresh(ctx context.Context, read func(context.Context) ([]telemetry.Visibility, error)) (int, error)
+	Update(ctx context.Context, read func(context.Context) ([]telemetry.Visibility, error)) (int, error)
 }
 
 type projectsRefresh struct {
@@ -120,7 +120,7 @@ type projectsRefresh struct {
 func (r *projectsRefresh) pass(ctx context.Context) error {
 	passCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
-	changed, err := r.store.Refresh(passCtx, r.read)
+	changed, err := r.store.Update(passCtx, r.read)
 	switch {
 	case ctx.Err() != nil:
 	case err != nil:

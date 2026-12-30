@@ -39,6 +39,28 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
+- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`) and the agent's records on the disk (`journal`).
+  The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_start_task` and `launcher_turn_ended` go out on it and their answers come back past the command loop.
+  One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
+  When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
+  The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
+  A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
+  The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
+  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
+  The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered wait is deleted only after that.
+  It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
+  One process at a time has the journal open, and a second launcher of the same agent ends at once.
+  When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
+  The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
+  The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
+  Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
+  The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
+  An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
+
+- A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
+  Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
+  A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.
+
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 
 ## Invariants
@@ -74,12 +96,55 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
 
+- The runtime suite (`internal/runtime/runtimetest`) checks the same process contract in tmux and Agent Sandbox for Oh My Pi and Claude Code.
+  A runtime that can freeze a place without replacing its processes also tests freeze and thaw through `runtime.Freezer`.
+
 - Tasks that reuse an agent wait for that agent to be free.
   An independent task with an available agent may start while another task is running.
 
 - `internal/claim` imports no Legion package but `fault` and Envoy's `listenerwire`, whose generated `LegionProjectToken` turns a project key into a claim's project token, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
 
-- `internal/stateevent` holds the state event shape, since `record`'s tests import `store`, so `store` cannot import `record`.
+- `internal/stateevent` holds the state event shape, since `record` and `api` both use it and `api` imports `record`, so `record` cannot take it from `api`.
+
+- The role-keyed claim state in the state lane is the claim selected by the whole-state projection, not the claim whose process wrote last.
+  The daemon injects publication at the pool's transaction-final boundary, after every source mutation and before commit.
+  The same dispatcher maintains every affected enabled lane in the source transaction, including a peer lane whose claim a foreign issue write changes.
+  Change marks retain actual old and new owner identities; retained membership comes from stored project rows, never an issue-key prefix.
+  Transaction-local marks are append-only exact values with no unique text key, so publication adds no composite-key width limit to source writes.
+  Each owning lane consolidates its marks by issue, preserving descendant intent from any write.
+  The marks of changed issues, the selected-state baselines and the queued events roll back with their transaction or savepoint.
+
+- A linger deadline changes which claims the state shows with no write of its own, so `state_publication` holds the instant up to which the lane has published them, and each published state read shows claims as of that instant and never as of its own clock.
+  The state source chooses its mode when it is composed: without a workflow it uses its own clock for claim visibility and publishes no state events, even when an earlier run left a publication cutoff.
+  It disables only its own lane and still maintains an enabled peer affected by its writes.
+  A publishing workflow commits its cutoff before serving, and a published state read fails if that cutoff is missing.
+  Publication only moves that instant forward, and refreshes in the same transaction every issue that a deadline it passes can change: a snapshot taken after a deadline and before its timer agrees with its own sequence number.
+
+- Publication takes all candidate claim-project token locks before the complete sorted set of state counters, then sorted project/issue baseline locks.
+  The counter set includes pending ordinary state rows, so the deferred sequencer cannot invert the order.
+  An immediate insert trigger records pending state intent separately from claim marks, so state-only writes join the same counter order without a mark heap.
+  Discovery reads transaction settings before any table, and commits that enqueue no state row, publish no change and have no eligible linger timer need no outbox relation lock.
+  A project-only candidate takes its counter even before a binding exists and rereads that binding there, without acquiring a token lock afterward.
+  Write transactions run at read committed, so selection reads after the counter lock see the preceding publisher's committed source changes and baseline.
+  That counter lock alone keeps one baseline for each exact project and issue: the publisher that holds it updates the baselines its lane already has and inserts only the absent ones, so no write may make a baseline without it.
+  The baseline table has no unique key for this, because an index over both texts refuses the longest issue key that `issues` stores.
+  A baseline is the state lane's record of what it published, not tree state, so the tree write fence leaves its table open as it leaves `state_publication`: one root's change can rewrite the baseline of an issue in another tree.
+  The finalizer permits project reads only within derived publication; each underlying project-wide query retains its read fence for other callers.
+
+- A boot commits its event first, its exact project-token/run binding and its full claim rebaseline in one transaction before serving.
+  The dispatcher is installed before post-migration startup writes, so those writes can maintain a peer before the local run is bound.
+  Peer publication uses the lane's bound run for all its pending state rows and preserves its visibility cutoff; only that lane's own publisher advances its clock boundary.
+  Rebinding uses the exact pending-lane set discovered before the locks; state rows created by the publisher already carry that lane's run.
+
+- The same baseline records synthetic issue presence from non-controller shown claims, including roles with no displayed worker.
+  Only a key with no retained issue row in this project has that synthetic phase; initialization and removal never overwrite a recorded phase.
+  A lifecycle outbox timer refreshes selection at each linger deadline without changing a claim or polling.
+  The timer's outbox row ends only when the instant that `state_publication` holds has reached that deadline.
+  A claim of this project on another project's issue goes on this project's lane, selected with no phase or run, since those rows are the other project's.
+  The same rule applies when another daemon maintains this lane: retained keys use this lane's own phase/run inputs, and unretained keys use none.
+  The pool hook covers daemon writes made through its supported transaction boundary, not arbitrary external SQL.
+  The migration does not exclude older daemon writers that lack this finalizer; their writes have no same-source publication guarantee.
+  Removing the binding and baseline schema requires stopping every daemon that shares the database; live schema removal is unsupported.
 
 - Under `runtime.tmux.pane_user`, each pane's own command starts its shim as the pane user, and every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> worker-shim host <op>`, and each op and each answer line has a bound.
   Both run under the one sudo rule the operator writes, which admits `<legion> worker-shim` and nothing else; the daemon never installs it.
@@ -141,6 +206,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
+  Dispatch's typed answer alone decides whether a native issue takes a slot.
+  Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
@@ -318,6 +385,55 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A pod's home goes with the pod; each role's `/tmp` and `/var/tmp` are on the pod's volume.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
+- A Claude Code launch that names its claim takes ownership of its session before the launcher reads the session's saved files: claim, session, launch generation and an id of that one opening, in a row of the session table.
+  Each of its saves reads that row in the transaction of the write, and is refused where another opening owns the session.
+  A new opening adds an empty line to the row of each of its files, or makes the row, so a launcher that compares only a row's byte length with the one it last saved finds that the row moved.
+  For the same reason each of its saves leaves the row longer than it was.
+  After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
+  A launcher of a release without this ownership that starts late, and reads the rows only after a later opening took them, can still save over them.
+  In the same transaction the opening adds the whole lines of the transcript and of the host-record file that the row lacks, up to the first one that is not valid UTF-8 or holds a zero byte, and before the agent starts it writes the row to the file.
+  So the file begins with the exact bytes of its row, except where the two really differ and the local file is taken: the first save then replaces the row.
+  Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
+  The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
+  At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
+  Where a file holds exactly the bytes of its row, empty lines included, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
+  The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
+  The names of its three files are part of that ownership: an opening that names other files is refused, so the names are fixed from the first release on.
+  The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
+  The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
+  A start writes the saved records back where the local file is missing or does not begin with them.
+  A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.
+
+- Before a requested save answers that transcript rows or host records are saved, it reads them back from the database and compares them with the file.
+  On one connection it reads back only the records behind the prefix that it confirmed last, where the new prefix extends that one; a new connection starts again from the first byte, since it can reach a restored database.
+  The receipt of a row names its session, journal, transcript incarnation, launch generation and opening.
+  The save socket takes rows of the keeper's own transcript and a prefix of its own host-record file, and refuses a row of any other path.
+  An opening that another one replaced gets no receipt and saves nothing more.
+  A new opening notes a transcript write by a launcher that takes no ownership, as during a rollback, and each later opening reports it until the host acknowledges it with a checkpoint that is saved.
+
+- The Claude bridge reports a sent person's input as withdrawn only when exact lifecycle evidence says it was cancelled before starting.
+  Otherwise a Stop returns outcome-not-known without listing it as withdrawn.
+  A line that repeats an input (`repeats`) is a later copy of the same message.
+  It takes the place of a copy that still waits, or that went to Claude Code and has no answer yet: that copy's own line then ends as `repeat_pending`, so Claude Code gets the message once.
+  Two connections are read in no fixed order, so a message's first line can also come after its later copy.
+  The later copy then keeps its place, and the first line ends as `repeat_pending`, or with the answer that a Stop already gave.
+  A later copy of a message that Claude Code confirmed is refused as `repeat_pending` and never queued, so the plugin gives it back and finds the message's line in the transcript when it comes again.
+  Claude Code can echo an input and then drop it, so an echo confirms nothing by itself.
+  One that comes after Claude Code started the input, or said that it completed, counts.
+  An earlier one is only noted, and it counts once Claude Code says that the input completed, or names it in a result that ran a turn, also after its step.
+  An input that Claude Code dropped stays dropped, also when an echo of it comes after that, so a later copy goes to Claude Code.
+  An echo of a message's first line with no other word can also mean that Claude Code had the input before, so the bridge refuses that line as `repeat_pending` and ends its step.
+  It still counts the message as with Claude Code: a later copy waits for what Claude Code says of it, and a Stop that caught the line says that the outcome is not known.
+  An input whose step ended with none of these stays open.
+  Its answer can come at any later time or never, so it gives its place at its connection back; a connection has 64 places, and reads no further line while messages that wait hold all of them.
+  Claude Code's later word that it dropped such an input makes the message not taken, and a Stop answers outcome-not-known.
+  A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
+  A later copy of a message that a Stop answered gets the Stop's answer, `withdrawn` or `not_known`, and does not run; once Claude Code says that it dropped each input of the message, `not_known` becomes `withdrawn`.
+  Where a copy names an input that this bridge never had, as after a move to a new pod, a Stop answers outcome-not-known, since the first copy may have run at the earlier bridge.
+  A connection that asked for no capabilities gets `withdrawn` for each person's message that a Stop found with Claude Code, and never `not_known`: a plugin that does not ask takes that for a failed delivery, and the message would come again after the Stop.
+  It gets `repeat_pending` only for a line that names an input (`inputUuid` or `repeats`), and such a plugin names none.
+  Stable input UUIDs prevent a repeated tuple from creating another synthetic turn, and capability-negotiated inbox replies are correlated by request id so an unsettled repeat cannot block later mail.
+
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
   This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.
@@ -378,6 +494,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Each Go write of a session's row also writes the row of its id and the references of its blobs, by the rules of Oh My Pi's store and in the same transaction, where the database holds those tables (`keys` in `internal/ompsessions/ompsessions.go`).
   Oh My Pi and Legion find a session by the first, and Oh My Pi keeps a blob by the second.
+  The references name every blob that the content names, also one that the blob table does not hold.
+  Oh My Pi can store that blob after the write, and a `gc` that reads the references in place of the transcripts can delete a stored blob that none of them names.
+  The write locks the stored blobs that the session names or named before, since a `gc` locks a blob before it reads whether a reference names it.
 
 ### Credentials, the controller and prompts
 
@@ -474,9 +593,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
-- Where a Claude Code role's environment holds `ANTHROPIC_API_KEY`, that environment alone decides where its model calls go, and no settings file does, the repository's included (`HoldModelRoute` in `internal/claudelaunch`).
-  This is no guard of the key: the repository's code runs as the role and can read what the role can.
-  A role that has only an `apiKeyHelper` or only `ANTHROPIC_AUTH_TOKEN` is outside it: `HoldModelRoute` acts only on `ANTHROPIC_API_KEY`, and with only a helper Claude Code would ignore that command and have no key.
+- Legion holds a configured Claude Code role's model destination and proxy to the host's route.
+  A role with `ANTHROPIC_API_KEY` uses Claude Code's native host-managed environment route.
+  For `model_key_command`, the bridge gives Claude Code a per-process settings file with the native helper, the host proxy and the host's TLS trust or system defaults.
+  The helper runs inside the role and Claude Code refreshes its output without putting it in the process environment.
+  Claude Code still reads the role's other settings and the repository's hooks.
+  Repository code runs as the role and can read what the role can.
 
 ## Build and deploy
 

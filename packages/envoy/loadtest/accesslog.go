@@ -162,16 +162,13 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 		return accessLine{}, false, fmt.Errorf("a request line whose status %q does not read", fields["status"])
 	}
 	l.Status = status
-	for key, into := range map[string]*int64{"elapsed_ms": &l.ElapsedMs, "bytes": &l.Bytes, "db_ms": &l.DBMs,
-		"db_calls": &l.DBCalls, "db_wait_ms": &l.DBWaitMs, "roster_wait_ms": &l.RosterWaitMs,
-		"stream_fetches": &l.StreamFetches, "stream_hold_start_ms": &l.StreamHoldStartMs,
-		"stream_hold_ms": &l.StreamHoldMs, "first_byte_ms": &l.FirstByteMs} {
-		value, ok := fields[key]
+	for _, number := range accessLineNumbers {
+		value, ok := fields[number.key]
 		if !ok {
 			continue
 		}
-		if *into, err = strconv.ParseInt(value, 10, 64); err != nil {
-			return accessLine{}, false, fmt.Errorf("a request line whose %s %q does not read", key, value)
+		if *number.at(&l), err = strconv.ParseInt(value, 10, 64); err != nil {
+			return accessLine{}, false, fmt.Errorf("a request line whose %s %q does not read", number.key, value)
 		}
 	}
 	if value, ok := fields["aborted"]; ok {
@@ -185,6 +182,22 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 	_, hold := fields["stream_hold_ms"]
 	l.Held = holdStart && hold
 	return l, true, nil
+}
+
+var accessLineNumbers = []struct {
+	key string
+	at  func(*accessLine) *int64
+}{
+	{"elapsed_ms", func(l *accessLine) *int64 { return &l.ElapsedMs }},
+	{"bytes", func(l *accessLine) *int64 { return &l.Bytes }},
+	{"db_ms", func(l *accessLine) *int64 { return &l.DBMs }},
+	{"db_calls", func(l *accessLine) *int64 { return &l.DBCalls }},
+	{"db_wait_ms", func(l *accessLine) *int64 { return &l.DBWaitMs }},
+	{"roster_wait_ms", func(l *accessLine) *int64 { return &l.RosterWaitMs }},
+	{"stream_fetches", func(l *accessLine) *int64 { return &l.StreamFetches }},
+	{"stream_hold_start_ms", func(l *accessLine) *int64 { return &l.StreamHoldStartMs }},
+	{"stream_hold_ms", func(l *accessLine) *int64 { return &l.StreamHoldMs }},
+	{"first_byte_ms", func(l *accessLine) *int64 { return &l.FirstByteMs }},
 }
 
 func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
@@ -314,7 +327,7 @@ func summaryOffered(path string) (offered map[string]int, pagers map[string]*cur
 	var summary struct {
 		Requests struct {
 			Routes map[string]struct {
-				Count  int            `json:"count"`
+				Count  *int           `json:"count"`
 				Cursor *cursorSummary `json:"cursor"`
 				Values map[string]struct {
 					Count  int            `json:"count"`
@@ -329,7 +342,9 @@ func summaryOffered(path string) (offered map[string]int, pagers map[string]*cur
 	offered = make(map[string]int, len(summary.Requests.Routes))
 	pagers = map[string]*cursorSummary{}
 	for name, r := range summary.Requests.Routes {
-		offered[name] = r.Count
+		if r.Count != nil {
+			offered[name] = *r.Count
+		}
 		if r.Cursor != nil {
 			pagers[name] = r.Cursor
 		}
@@ -370,13 +385,17 @@ func accessReport(lines []accessLine, mix *routeMix, offered map[string]int) []r
 			if !slices.Contains(order, route) {
 				order = append(order, route)
 			}
-			offers[route] += offered[rt.Name]
+			if count, ok := offered[rt.Name]; !ok {
+				offers[route] = -1
+			} else if offers[route] >= 0 {
+				offers[route] += count
+			}
 		}
 	}
 	rows := make([]routeReport, 0, len(order))
 	for _, route := range order {
 		known := -1
-		if offered != nil {
+		if mix != nil && offered != nil {
 			known = offers[route]
 		}
 		rows = append(rows, reportRoute(route, byRoute[route], known))
@@ -470,6 +489,9 @@ func runAccessLog(args []string) error {
 	if *logPath == "" {
 		return errors.New("-log is required")
 	}
+	if *judge && !*issueList && *summaryPath != "" && *mixPath == "" {
+		return errors.New("-judge with -summary requires -mix to map the offered counts to Dispatch routes")
+	}
 	var from, to time.Time
 	var err error
 	if *fromFlag != "" {
@@ -522,6 +544,13 @@ func runAccessLog(args []string) error {
 			return err
 		}
 	}
+	if *judge && !listReport && offered != nil {
+		for _, rt := range mix.Routes {
+			if _, ok := offered[rt.Name]; !ok {
+				return fmt.Errorf("-summary holds no offered count for mix route %q", rt.Name)
+			}
+		}
+	}
 	f, err := os.Open(*logPath)
 	if err != nil {
 		return err
@@ -566,6 +595,9 @@ func runAccessLog(args []string) error {
 		return issueListVerdict(os.Stdout, &rep, *judge, *expectHead, offered != nil)
 	}
 	rows := accessReport(lines, mix, offered)
+	if *judge && (len(rows) == 0 || len(lines) == 0) {
+		return errors.New("cannot judge an empty route set: no request lines fall in the selected window")
+	}
 	failed := 0
 	if *judge {
 		for i := range rows {

@@ -29,20 +29,17 @@ This requires a sandbox implementation that isolates the network, such as CI's l
 Under gVisor, such as a build-cluster pod, a linux-sandbox action that gets a network namespace of its own fails (`"ioctl": Inappropriate ioctl for device`): gVisor refuses the loopback ioctl that namespace needs.
 `.bazelrc` gives every action without `requires-network` such a namespace, so there add `build --sandbox_default_allow_network` to `~/.bazelrc`, which Bazel reads after the workspace's `.bazelrc`.
 An action tagged `block-network` still gets the namespace with that line, so run those targets on a host whose kernel gives linux-sandbox its namespaces.
-On GitHub Actions, `setup-bazel` configures Linux's namespace-isolating sandbox and mounts a dedicated tmpfs at `/mnt/legion-bazel-sandbox` for test sandboxes, including their `TEST_TMPDIR` and private `/tmp`.
-The mount is outside `/dev/shm`, which Bazel makes writable in every action, and has a different filesystem device so tests can exercise real cross-filesystem operations.
-Its `size=50%` is a ceiling, not reserved memory: both tmpfs mounts, the tests and Bazel share the runner's RAM.
+On GitHub Actions, `setup-bazel` configures Linux's namespace-isolating sandbox.
+Both `bazel build` and `bazel test` use the runner's disk under Bazel's output base for their sandboxes.
+This lets a cold `bazel test` unpack the Go modules and the Bun install together without filling a shared memory filesystem.
+The sandbox's `TEST_TMPDIR` and private `/tmp` remain on a different filesystem from `/dev/shm`, so tests can exercise cross-filesystem operations.
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
-On Linux with unprivileged user namespaces, the manual canary command also requires that mount.
-If `setup-bazel` has not mounted it, create it before running the canaries:
+On Linux with unprivileged user namespaces, run the sandbox canaries with the CI options:
 
 ```sh
-sudo mkdir -p /mnt/legion-bazel-sandbox
-sudo mount -t tmpfs -o "size=50%,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/legion-bazel-sandbox
 bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:all
 ```
 
-Keep it mounted while Bazel is running; run `bazel shutdown` before `sudo umount /mnt/legion-bazel-sandbox`.
 One canary asks for a separate network namespace; the other checks that the default gives it one.
 Both also check that the runner's sockets are unreachable.
 CI adds its sandbox policy digest to the test environment, and both canaries declare `.bazelrc` because it sets the default network policy.
@@ -53,7 +50,7 @@ Its report names each call it converts, pins or refuses, and why.
 
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 17, PostgreSQL 16 and PgBouncer archives.
 `postgres17` (`//bazel/postgres:server17`) is the nearest stand-in for Aurora PostgreSQL 17: PostgreSQL 17 with pgvector and without `pg_textsearch`.
-Its `DISPATCH_TEST_DATABASE_URL` names a login that is no superuser and reads no superuser-only setting, so a target on it tests Dispatch's search without BM25 (`store_builtin_ranker_test`, `api_builtin_ranker_test`).
+Its `DISPATCH_TEST_DATABASE_URL` names a login that is no superuser and reads no superuser-only setting, so a target on it tests Dispatch's search without BM25 (`store_builtin_ranker_test`, and `builtin_ranker_test` in `internal/dispatch/api/tests/search`).
 The database owner can create trusted extensions, including the `btree_gin` that Dispatch's migrations create.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
 `postgres_dispatch` (`//bazel/postgres:server_dispatch`) is the PostgreSQL 18 service with `storetest`'s Open template already in it, so a test that names it replays no migration.
@@ -61,6 +58,7 @@ A test that needs an empty server, another template or a superuser's settings of
 The `PostgresSnapshot` action (`//bazel/postgres:dispatch_snapshot`) makes the template once from the embedded migrations and the pinned server, and archives the stopped cluster; each service unpacks its own writable copy.
 The GNU libc version of the machine that runs Bazel is an input of the action, because PostgreSQL compares collations with it: machines of one version share the archive.
 With remote execution, the workers build and restore the archive, and the image in their platform's properties is the key (`bazel/remote/README.md`).
+`postgres_dispatch_client` uses the same template and pins the snapshot action to the Bazel client so a test with `requires-docker` restores it on a machine with the same GNU libc version.
 The archive records the version it was made with, and a server on a machine of another version refuses it and names both; `pg_server_other_libc_test` checks that.
 `storetest` checks the template's name and full digest before the first test and refuses an absent or stale one; it never migrates a replacement.
 
@@ -130,11 +128,11 @@ Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the firs
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`.
 So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
 The `clickhouse` service starts empty and each test applies its migrations.
-Two tests of the private records apply every migration: `TestPrivateRecordsReachTheUpgradedEventStore`, because it reads the upgraded store through `telemetry.Run`, which applies every migration as a starting server does, and `TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne`, which compares an upgraded store with a fresh one.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
-Four tests apply all of them on purpose.
+Seven tests apply all of them on purpose.
 `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView` each ask what the newest public views show of a row stored earlier.
 `TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh` and `TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh` each ask what a whole upgrade leaves of the visits stored before it: no migration may change them.
+`TestPrivateRecordsReachTheUpgradedEventStore` reads the upgraded store through `telemetry.Run`, which applies every migration as a starting server does, and `TestAStoreWithoutThePrivateRecordsUpgradesToAFreshOne` and `TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne` each compare an upgraded store with a fresh one.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` guards what those tests do not see: it takes a store with rows through the newest migrations, counts every table's rows before and after them, and reads the fields of what arrives after them.
 When its whole target takes more than 20 s on a calm machine, move its start forward: give the target a prepared state with a later cutoff, and set `laterMigrationsStart` to that cutoff.
 Then also run the timeline's refresh once after the last migration, over the rows that the older release stored: today the test leaves that out for its time.

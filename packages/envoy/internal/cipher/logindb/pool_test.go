@@ -3,7 +3,11 @@ package logindb_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -257,4 +262,50 @@ func TestAConnectionWithoutAnAnswerGivesItsPlaceUpAtOnceAndItsStatementEnds(t *t
 			requireSleeping(0, "the server to end the statement")
 		})
 	}
+}
+
+type logLines struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *logLines) Write(line []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, string(line))
+	return len(line), nil
+}
+
+func (l *logLines) naming(text string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(l.lines), func(line string) bool { return !strings.Contains(line, text) })
+}
+
+func TestThePreparationOfAPoolEndsInTimeAndSaysWhatItLeft(t *testing.T) {
+	// Not parallel: it captures the process's default logger (logtest.SetDefault).
+	said := &logLines{}
+	logtest.SetDefault(t, slog.NewTextHandler(said, nil))
+	login := open(t, storetest.URL(t))
+	var asked atomic.Int64
+	pool, err := login.OpenPool("the unanswered use", 2, func(ctx context.Context, _ *pgx.Conn) error {
+		if asked.Add(1) <= 2 {
+			return nil
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	openAll(t, pool)
+	ended := make(chan struct{})
+	go func() {
+		login.PreparePools(t.Context())
+		close(ended)
+	}()
+	testwait.Receive(t, "the preparation of a pool whose statements get no answer to end", ended)
+	lines := said.naming("the unanswered use")
+	require.Len(t, lines, 1)
+	require.Contains(t, lines[0], "connections=2")
+	openAll(t, pool)
 }

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -81,16 +80,40 @@ func sameOptional[T comparable](left, right *T) bool {
 }
 
 type Binding struct {
-	Session           string `json:"session,omitempty"`
-	Start             int64  `json:"start,omitempty" minimum:"1"`
-	BindingID         string `json:"binding_id" required:"true"`
-	TeamRun           string `json:"team_run,omitempty"`
-	AgentKey          string `json:"agent_key,omitempty"`
-	Repository        string `json:"repository,omitempty"`
-	Revision          string `json:"revision,omitempty"`
-	PullRequest       int    `json:"pull_request,omitempty"`
-	ReadinessRevision int64  `json:"readiness_revision,omitempty" minimum:"1"`
-	RoleType          string `json:"role_type,omitempty"`
+	Session           string    `json:"session,omitempty"`
+	Start             int64     `json:"start,omitempty" minimum:"1"`
+	BindingID         string    `json:"binding_id" required:"true"`
+	TeamRun           string    `json:"team_run,omitempty"`
+	AgentKey          string    `json:"agent_key,omitempty"`
+	Repository        string    `json:"repository,omitempty"`
+	Revision          string    `json:"revision,omitempty"`
+	PullRequest       int       `json:"pull_request,omitempty"`
+	ReadinessRevision int64     `json:"readiness_revision,omitempty" minimum:"1"`
+	RoleType          string    `json:"role_type,omitempty"`
+	TaskText          *TaskText `json:"task_text,omitempty" description:"For a task: the text that the launch's worker reads. A launch that has a text keeps it, and the answer gives it."`
+}
+
+// TaskText is the text of a task for one launch, with the plan and the review inputs that the
+// executing daemon wrote it from.
+type TaskText struct {
+	Text             string            `json:"text" required:"true"`
+	PlanID           string            `json:"plan_id,omitempty" description:"The ID of the issue's selected plan. Absent for an issue that has none."`
+	PlanVersion      int               `json:"plan_version,omitempty" minimum:"1" description:"The version of the plan's document. Absent for a plan with no document."`
+	ReviewBase       string            `json:"review_base,omitempty" description:"The review_base of the confirmation that the text was written from."`
+	ReviewComparison *ReviewComparison `json:"review_comparison,omitempty" description:"The review_comparison of the confirmation that the text was written from."`
+}
+
+// SavedTaskText is what Dispatch holds of a launch's task text. It is empty for a launch that has none.
+type SavedTaskText struct {
+	Text    string     `json:"text,omitempty"`
+	BoundAt *time.Time `json:"bound_at,omitempty" description:"When Dispatch saved the text with the launch."`
+	ReadAt  *time.Time `json:"read_at,omitempty" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
+}
+
+// TaskTextRead is the answer to the worker that a launch is bound to.
+type TaskTextRead struct {
+	Text   string    `json:"text"`
+	ReadAt time.Time `json:"read_at" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
 }
 
 type Placement struct {
@@ -111,6 +134,7 @@ type Confirmation struct {
 	ReviewComparison *ReviewComparison `json:"review_comparison,omitempty"`
 	PrecedingReview  *Receipt          `json:"preceding_review,omitempty"`
 	ReportWriteRoute string            `json:"report_write_route,omitempty" enum:"reports"`
+	TaskText         *SavedTaskText    `json:"task_text,omitempty" description:"What Dispatch holds of the launch's task text. Every answer to a task confirmation has it: a Dispatch that omits it keeps no task texts."`
 }
 
 const (
@@ -143,8 +167,9 @@ func (c ReviewComparison) Matches(p Placement, base string) bool {
 // ProvesFull reports whether the record proves one exact comparison from a unique merge base.
 func (c ReviewComparison) ProvesFull() bool {
 	return c.State == ReviewComparisonProved && c.RepositoryID > 0 &&
-		commitid.Valid(c.Base) && !commitid.Zero(c.Base) && commitid.Valid(c.Head) && !commitid.Zero(c.Head) &&
-		commitid.Valid(c.MergeBase) && !commitid.Zero(c.MergeBase) &&
+		contracts.ValidCommitID(c.Base) && !contracts.ZeroCommitID(c.Base) &&
+		contracts.ValidCommitID(c.Head) && !contracts.ZeroCommitID(c.Head) &&
+		contracts.ValidCommitID(c.MergeBase) && !contracts.ZeroCommitID(c.MergeBase) &&
 		len(c.Base) == len(c.Head) && len(c.MergeBase) == len(c.Head)
 }
 
@@ -228,11 +253,34 @@ type TaskChanged struct {
 }
 
 // TaskDependencyWake identifies a source receipt and the issue that must read its current facts.
+// Seq is 1 in every wake: a daemon that runs issues by steps reports a broken delivery for an event
+// without a Seq above 0, a Notify or an object as Payload, and the source event's own Seq would tell
+// a reader of IssueKey about an issue that it may not see. A session that follows IssueKey is shown
+// an unreadable event unless Actor is there, and nothing where the event is quiet.
 type TaskDependencyWake struct {
-	ID       int64  `json:"id"`
-	IssueKey string `json:"issue_key"`
-	Project  string `json:"project"`
-	Type     string `json:"type"`
+	ID       int64     `json:"id"`
+	IssueKey string    `json:"issue_key"`
+	Project  string    `json:"project"`
+	Seq      int64     `json:"seq"`
+	Type     string    `json:"type"`
+	Actor    WakeActor `json:"actor"`
+	Notify   bool      `json:"notify"`
+	Quiet    bool      `json:"quiet"`
+	Payload  struct{}  `json:"payload"`
+}
+
+// WakeActor names the writer of a wake.
+type WakeActor struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// NewTaskDependencyWake answers the quiet wake of issue, in project, by the event source. A system
+// actor writes it: whoever wrote the source event did not act on issue, and a reader of issue may
+// not see that writer.
+func NewTaskDependencyWake(source int64, issue, project string) TaskDependencyWake {
+	return TaskDependencyWake{ID: source, IssueKey: issue, Project: project, Seq: 1,
+		Type: TaskDependencyChangedEvent, Actor: WakeActor{Kind: "system", ID: "dispatch-task-dependency"}, Quiet: true}
 }
 
 type Refusal struct {

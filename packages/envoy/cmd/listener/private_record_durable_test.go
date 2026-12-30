@@ -18,7 +18,8 @@ func TestListenerPrivateRecordFilterUpgradePreservesItsDurableAndUnreadMessages(
 	oldSubjects := slices.DeleteFunc(slices.Clone(bus.StreamSubjects()), func(subject string) bool {
 		return strings.HasPrefix(subject, "private.")
 	})
-	config := listenerDurableConfig(rig.client, rig.durable, oldSubjects)
+	config := listenerDurableConfig(rig.client, rig.durable)
+	config.FilterSubject, config.FilterSubjects = "", oldSubjects
 	config.DeliverPolicy, config.MaxAckPending = nats.DeliverAllPolicy, 1
 	if _, err := js.AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatal(err)
@@ -56,7 +57,7 @@ func TestListenerPrivateRecordFilterUpgradePreservesItsDurableAndUnreadMessages(
 	if before.AckFloor.Consumer != 1 || before.NumAckPending != 1 || before.NumPending != 1 {
 		t.Fatalf("old durable does not hold the expected cursor and owed messages: %+v", before)
 	}
-	if err := ensureFixedDurable(t.Context(), rig.client, rig.durable, bus.StreamSubjects(), nil); err != nil {
+	if _, err := correctListenerDurable(t.Context(), rig.client, rig.durable, before); err != nil {
 		t.Fatal(err)
 	}
 	after, err := js.ConsumerInfo(bus.Stream, rig.durable)
@@ -66,13 +67,8 @@ func TestListenerPrivateRecordFilterUpgradePreservesItsDurableAndUnreadMessages(
 	if !after.Created.Equal(before.Created) || after.AckFloor.Stream < before.AckFloor.Stream || after.AckFloor.Consumer < before.AckFloor.Consumer {
 		t.Fatalf("upgrade replaced or rewound the durable: before %+v, after %+v", before, after)
 	}
-	if !slices.Contains(after.Config.FilterSubjects, "private.*.notifications.dispatch.record.>") {
-		t.Fatalf("upgrade did not add the narrow private record family: %v", after.Config.FilterSubjects)
-	}
-	for _, filter := range oldSubjects {
-		if !slices.ContainsFunc(after.Config.FilterSubjects, func(subject string) bool { return bus.SubjectContains(subject, filter) }) {
-			t.Errorf("the update lost old filter %s: %v", filter, after.Config.FilterSubjects)
-		}
+	if after.Config.FilterSubject != consumerFilterAll || len(after.Config.FilterSubjects) != 0 {
+		t.Fatalf("the upgraded durable takes %q and %v, want every subject", after.Config.FilterSubject, after.Config.FilterSubjects)
 	}
 	publish("private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded", "unread-private-plan")
 	publish("private.BB.notifications.dispatch.record.BB.BB-1.step.recorded", "unread-private-step")

@@ -292,9 +292,11 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 				{"ses_record_missing", frameGiveBack},
 			} {
 				for _, message := range []bus.SessionMessage{{Subject: subject, Data: data}, forwardedFrom(subject, scope.session, data)} {
-					if got := relays.privateWithholds(scope.session, message); got.action != scope.want {
+					got := relays.privateWithholds(scope.session, message)
+					if got.action != scope.want {
 						t.Errorf("%s, on %s: action %d (%q), want %d", scope.session, message.Subject, got.action, got.reason, scope.want)
 					}
+					requireRecordedVerdict(t, "the private record rule", relays, scope.session, message, got)
 				}
 			}
 		})
@@ -307,9 +309,12 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 	marked := []byte(payloadJSON(t, item))
 	for _, id := range []string{"ses_record_owner", "ses_record_other", "ses_record_missing"} {
 		for _, message := range []bus.SessionMessage{{Subject: subject, Data: marked}, forwardedFrom(subject, id, marked)} {
-			if got := (&sessionRelays{sessions: rig.deps.sessions}).privateWithholds(id, message); got.action != frameDrop {
+			relays := &sessionRelays{sessions: rig.deps.sessions}
+			got := relays.privateWithholds(id, message)
+			if got.action != frameDrop {
 				t.Errorf("%s, on %s: a record that carries a role mark: action %d (%q), want a drop", id, message.Subject, got.action, got.reason)
 			}
+			requireRecordedVerdict(t, "the private record rule", relays, id, message, got)
 		}
 	}
 	if got := (&sessionRelays{}).privateWithholds("ses_record_missing", bus.SessionMessage{Subject: subject, Data: data}); got.action != frameGiveBack {

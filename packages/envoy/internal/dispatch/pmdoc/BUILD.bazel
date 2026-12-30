@@ -33,6 +33,7 @@ COUNTED = [
     "TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly",
     "TestParseIsLinearInATableOfEscapedPipes",
     "TestParseIsLinearInFootnoteReferences",
+    "TestParseIsLinearInLinkTitlesAndFootnoteLabels",
     "TestParseRefusesAMebibyteOfQuotesInBoundedTime",
     "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
     "TestSearchSnippetIsLinearInItsSource",
@@ -62,6 +63,7 @@ go_library(
         "display_encode.go",
         "display_exact.go",
         "display_json.go",
+        "display_links.go",
         "display_places.go",
         "display_tree_version.go",
         "doc.go",
@@ -79,6 +81,7 @@ go_library(
         "line_cursor.go",
         "line_suffix.go",
         "lines.go",
+        "link_definitions.go",
         "linkify.go",
         "list_spacing.go",
         "logged_error.go",
@@ -178,7 +181,6 @@ go_test(
         "carry_block_ids_test.go",
         "change_request_release_test.go",
         "code_held_lines_test.go",
-        "core_attrs_inventory_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
         "counted_std_test.go",
@@ -199,11 +201,11 @@ go_test(
         "display_cache_heap_test.go",
         "display_encode_test.go",
         "display_json_test.go",
+        "display_links_test.go",
         "display_places_test.go",
         "display_test.go",
         "display_tree_version_test.go",
         "edit_quote_finder_test.go",
-        "editor_node_names_test.go",
         "elements_test.go",
         "email_readback_test.go",
         "engine_answers_test.go",
@@ -234,6 +236,7 @@ go_test(
         "layout_inserted_deleted_test.go",
         "layout_test.go",
         "linear_test.go",
+        "link_definitions_test.go",
         "linkify_test.go",
         "list_spacing_test.go",
         "lone_cr_compat_test.go",
@@ -339,7 +342,6 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":pmdoc"],
-    embedsrcs = ["schema/editor-node-names.json"],
     shared_inner = True,  # keep
     tags = ["resources:memory:1600"],  # keep
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
@@ -668,7 +670,6 @@ filegroup(
         "testdata/task-form-near/**",
     ]) + [
         "schema/blocks.json",
-        "schema/editor-node-names.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/plan-with-pull-request.json",
@@ -712,6 +713,7 @@ exports_files(
         "testdata/fixtures.json",
     ],
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
     ],
 )
@@ -722,7 +724,7 @@ filegroup(
     srcs = glob(["testdata/corpus/*.md"]),
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
     ],

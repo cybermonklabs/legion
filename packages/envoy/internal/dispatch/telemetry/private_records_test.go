@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +27,6 @@ import (
 const privateRecordsVersion = 20261228110100
 const privateRecordDerivativesVersion = 20261228110200
 const privateRecordsAdmittedVersion = 20261228110300
-const beforeStageVisitRepairs = 20261227063100
 const stageVisitRepairsVersion = 20261227063300
 
 func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
@@ -212,7 +210,7 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	current := []telemetry.Visibility{{Project: "BB", Visibility: model.ProjectPublic, EventID: 2}}
 	read := func(context.Context) ([]telemetry.Visibility, error) { return current, nil }
 	snapshot := telemetry.Run(t.Context(), telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema},
-		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }, read, clock.Real(), time.Millisecond)
+		telemetry.Unlocked, read, clock.Real(), time.Millisecond)
 	if snapshot == nil {
 		t.Fatal("boot returned no visibility snapshot")
 	}
@@ -220,7 +218,7 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[1004]")
 	delayedPlan := privateRecordMessage(t, "plan-recorded.json", "BB", 3101, true)
 	delayedStep := privateRecordMessage(t, "step-recorded.json", "BB", 3102, true)
-	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) {
+	if _, err := snapshot.Update(t.Context(), func(context.Context) ([]telemetry.Visibility, error) {
 		stale := slices.Clone(current)
 		publish(delayedPlan)
 		publish(delayedStep)
@@ -235,7 +233,7 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	refresh := func() {
 		t.Helper()
 		store.AwaitLaterVisibilityWrite(t)
-		if _, err := snapshot.Refresh(t.Context(), read); err != nil {
+		if _, err := snapshot.Update(t.Context(), read); err != nil {
 			t.Fatalf("refresh visibility and exact record proofs: %v", err)
 		}
 	}
@@ -280,7 +278,8 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	})
 	for _, statement := range []string{
 		"CREATE USER " + badCapture.User + " IDENTIFIED WITH sha256_password BY 'test'",
-		"GRANT INSERT ON events.project_visibility TO " + badCapture.User,
+		"GRANT SELECT, INSERT ON events.project_visibility TO " + badCapture.User,
+		"GRANT SELECT ON events.public_projects TO " + badCapture.User,
 	} {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
 			t.Fatal(err)
@@ -289,7 +288,7 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	captureSnapshot := telemetry.NewSnapshotForTest(store.Client(badCapture), current)
 	current[0].Visibility = model.ProjectPrivate
 	store.AwaitLaterVisibilityWrite(t)
-	if _, err := captureSnapshot.Refresh(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
+	if _, err := captureSnapshot.Update(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
 		t.Fatalf("refused capture reported %v, want ACCESS_DENIED after storing visibility", err)
 	}
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[]")
@@ -311,7 +310,8 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 		"GRANT SELECT ON events.dispatch_records TO " + withoutProofWrite.User,
 		"GRANT SELECT ON events.dispatch_record_publications TO " + withoutProofWrite.User,
 		"GRANT INSERT ON events.timeline_changes TO " + withoutProofWrite.User,
-		"GRANT INSERT ON events.project_visibility TO " + withoutProofWrite.User,
+		"GRANT SELECT, INSERT ON events.project_visibility TO " + withoutProofWrite.User,
+		"GRANT SELECT ON events.public_projects TO " + withoutProofWrite.User,
 	} {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
 			t.Fatal(err)
@@ -336,7 +336,7 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	proofSnapshot := telemetry.NewSnapshotForTest(store.Client(withoutProofWrite), proofCurrent)
 	proofCurrent[1].Visibility = model.ProjectPrivate
 	store.AwaitLaterVisibilityWrite(t)
-	if _, err := proofSnapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return proofCurrent, nil }); !telemetry.IsCode(err, accessDenied) {
+	if _, err := proofSnapshot.Update(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return proofCurrent, nil }); !telemetry.IsCode(err, accessDenied) {
 		t.Fatalf("refused AA proof while closing BB reported %v, want ACCESS_DENIED", err)
 	}
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[]")
@@ -356,14 +356,14 @@ FROM (SELECT * FROM events.dispatch_records FINAL WHERE event_id = 3502) AS r CR
 	publish(privateRecordMessage(t, "step-recorded.json", "BB", 8001, true))
 	store.Settle(t)
 	store.AwaitLaterVisibilityWrite(t)
-	if _, err := batchSnapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return batchCurrent, nil }); err != nil {
+	if _, err := batchSnapshot.Update(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return batchCurrent, nil }); err != nil {
 		t.Fatalf("capture independent project batches: %v", err)
 	}
 	if got := count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_records_public WHERE project = 'AA' AND event_id BETWEEN 6000 AND 7000"); got != 999 {
 		t.Fatalf("first AA capture released %d new rows, want 999 beside its earlier pending row", got)
 	}
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "event_id = 8001", "[8001]")
-	if _, err := batchSnapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return batchCurrent, nil }); err != nil {
+	if _, err := batchSnapshot.Update(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return batchCurrent, nil }); err != nil {
 		t.Fatalf("drain the unchanged source observation's next exact batch: %v", err)
 	}
 	if got := count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_records_public WHERE project = 'AA' AND event_id BETWEEN 6000 AND 7000"); got != 1001 {
@@ -487,7 +487,17 @@ func TestPrivateRecordPublicDerivativesUpgrade(t *testing.T) {
 	for _, c := range privateRecordDerivativeCases {
 		assertPrivateDerivativeOutputs(t, store, c, "withheld")
 	}
-	migrateThrough(t, store, privateRecordsAdmittedVersion)
+	last, err := telemetry.Statements(statementFile(t, privateRecordsAdmittedVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendUnrecorded(t, store, last)
+	for _, c := range privateRecordDerivativeCases {
+		assertPrivateDerivativeOutputs(t, store, c, "withheld")
+	}
+	if applied := migrateThrough(t, store, privateRecordsAdmittedVersion); !slices.Equal(applied, []int{privateRecordsAdmittedVersion}) {
+		t.Fatalf("an upgrade stopped before it recorded its last migration went on with %v, want %d again", applied, privateRecordsAdmittedVersion)
+	}
 	if applied := migrateThrough(t, store, privateRecordsAdmittedVersion); len(applied) != 0 {
 		t.Fatalf("the repeated schema migration applied %v", applied)
 	}
@@ -555,10 +565,18 @@ func mergeStoredRows(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
+func sendUnrecorded(t *testing.T, store *telemetrytest.Store, statements []string) {
+	t.Helper()
+	for _, statement := range statements {
+		if err := store.Client(telemetrytest.Schema).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("send a statement of a migration that is not recorded: %s: %v", statement, err)
+		}
+	}
+}
+
 func TestAnUpgradeStoppedAtTheTimelineRefreshKeepsPublicVisitSegments(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	schema := store.Client(telemetrytest.Schema)
-	if _, err := telemetry.MigrateBefore(t.Context(), schema, privateRecordDerivativesVersion); err != nil {
+	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), privateRecordDerivativesVersion); err != nil {
 		t.Fatalf("make the schema before the derived views: %v", err)
 	}
 	store.GrantReaders(t)
@@ -573,11 +591,7 @@ func TestAnUpgradeStoppedAtTheTimelineRefreshKeepsPublicVisitSegments(t *testing
 		t.Fatal(err)
 	}
 	stop := slices.Index(statements, statementOf(t, statements, "ALTER TABLE events.issue_timeline_rows_refresh MODIFY QUERY"))
-	for _, statement := range statements[:stop+1] {
-		if err := schema.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("apply the upgrade up to its timeline refresh: %s: %v", statement, err)
-		}
-	}
+	sendUnrecorded(t, store, statements[:stop+1])
 	refreshIssue(t, store, timelineProject, changed.issue)
 	refreshSegments(t, store)
 	if got := count(t, store, "SELECT count() FROM events.issue_timeline_rows FINAL WHERE project = 'TL' AND issue_key = '"+changed.issue+"' AND notEmpty(public_visits)"); got != 1 {
@@ -615,7 +629,7 @@ func TestAStoredProofMarksItsTimelineAlsoWhenItsViewFails(t *testing.T) {
 	current := publicTimelineVisibility()
 	snapshot := telemetry.NewSnapshotForTest(store.Client(telemetrytest.Schema), current)
 	store.AwaitLaterVisibilityWrite(t)
-	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return current, nil }); !telemetry.IsCode(err, throwIfRaised) {
+	if _, err := snapshot.Update(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return current, nil }); !telemetry.IsCode(err, throwIfRaised) {
 		t.Fatalf("a proof insert whose view fails reported %v, want ClickHouse's code %d", err, throwIfRaised)
 	}
 	if got := count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_record_publications WHERE issue_key = '"+c.issue+"'"); got != 2 {
@@ -750,7 +764,7 @@ func publishPrivateDerivatives(t *testing.T, store *telemetrytest.Store, c priva
 func refreshDerivativeProofs(t *testing.T, store *telemetrytest.Store, snapshot *telemetry.Snapshot, current []telemetry.Visibility) {
 	t.Helper()
 	store.AwaitLaterVisibilityWrite(t)
-	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return current, nil }); err != nil {
+	if _, err := snapshot.Update(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return current, nil }); err != nil {
 		t.Fatalf("refresh derived record proofs: %v", err)
 	}
 }
@@ -815,7 +829,7 @@ func checkPrivateRecordPublicDerivatives(t *testing.T, store *telemetrytest.Stor
 		assertPrivateDerivativeOutputs(t, store, c, "withheld")
 	}
 	store.AwaitLaterVisibilityWrite(t)
-	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) {
+	if _, err := snapshot.Update(t.Context(), func(context.Context) ([]telemetry.Visibility, error) {
 		stale := slices.Clone(current)
 		publishPrivateDerivatives(t, store, cases[0])
 		stale[0].Repositories = []string{"example/stale"}
@@ -986,11 +1000,24 @@ func assertPrivateDerivativeOutputs(t *testing.T, store *telemetrytest.Store, c 
 	}
 }
 
-// TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne: a store can have applied migrations with
-// a higher version than stageVisitRepairsVersion before that one, so the upgrade takes it out of
-// order. The upgraded store must hold the definitions of a fresh one and show the public the same
-// before it computes an issue again, and compute the same visits for the same records once it does.
+// TestAStoreWithoutThePrivateRecordsUpgradesToAFreshOne: a store can have applied later migrations
+// before those of the private records, so its upgrade takes them out of order.
+func TestAStoreWithoutThePrivateRecordsUpgradesToAFreshOne(t *testing.T) {
+	requireUpgradeToAFreshStore(t, privateRecordsVersion, privateRecordDerivativesVersion, privateRecordsAdmittedVersion)
+}
+
+// TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne: such a store can lack
+// stageVisitRepairsVersion too. It is a test of its own because each store after a target's first
+// applies every migration, and two such upgrades outlast the time of one test.
 func TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne(t *testing.T) {
+	requireUpgradeToAFreshStore(t, stageVisitRepairsVersion, privateRecordsVersion, privateRecordDerivativesVersion, privateRecordsAdmittedVersion)
+}
+
+// requireUpgradeToAFreshStore fails unless a store that applies the migrations late after all others
+// holds the definitions of a fresh one, shows the public the same before it computes an issue again,
+// and computes the same visits for the same records once it does.
+func requireUpgradeToAFreshStore(t *testing.T, late ...int) {
+	t.Helper()
 	type outcome struct {
 		definitions map[string]string
 		visits      string
@@ -1018,29 +1045,7 @@ func TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne(t *testing.T) {
 			"arrayMap(v -> (v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.session, v.attempt, v.result), public_visits) "+
 			"FROM events.issue_timeline_rows FINAL ORDER BY project, issue_key")}
 	}
-	var upgraded, fresh outcome
-	t.Run("upgraded", func(t *testing.T) {
-		store := sharedStore.Start(t, telemetrytest.EnvOptions())
-		if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), privateRecordsVersion); err != nil {
-			t.Fatalf("apply the migrations before %d: %v", privateRecordsVersion, err)
-		}
-		repaired := storeDefinitions(t, store)["stage_visits"]
-		takeOutStageVisitRepairs(t, store)
-		if storeDefinitions(t, store)["stage_visits"] == repaired {
-			t.Fatal("events.stage_visits still holds the repairs that this store must lack")
-		}
-		fill(t, store)
-		if applied := store.MigrateSchema(t); len(applied) < 2 || applied[0] != stageVisitRepairsVersion || applied[1] != privateRecordsVersion {
-			t.Fatalf("the upgrade applied %v, want %d and then each from %d on", applied, stageVisitRepairsVersion, privateRecordsVersion)
-		}
-		for _, c := range privateRecordDerivativeCases {
-			assertPrivateDerivativeOutputs(t, store, c, "withheld")
-		}
-		markAllTimelineIssues(t, store)
-		refreshTimeline(t, store)
-		refreshSegments(t, store)
-		upgraded = read(t, store)
-	})
+	var fresh outcome
 	t.Run("fresh", func(t *testing.T) {
 		store := sharedStore.Start(t, telemetrytest.EnvOptions())
 		store.MigrateSchema(t)
@@ -1050,36 +1055,41 @@ func TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne(t *testing.T) {
 	if len(fresh.definitions) == 0 || strings.Count(fresh.visits, "\n") < len(privateRecordDerivativeCases) {
 		t.Fatalf("the fresh store holds %d definitions and these visits, so there is nothing to compare:\n%s", len(fresh.definitions), fresh.visits)
 	}
-	for _, name := range slices.Sorted(maps.Keys(fresh.definitions)) {
-		if upgraded.definitions[name] != fresh.definitions[name] {
-			t.Errorf("events.%s after the upgrade:\n%s\nin a fresh store:\n%s", name, upgraded.definitions[name], fresh.definitions[name])
+	t.Run("upgraded", func(t *testing.T) {
+		store := sharedStore.Start(t, telemetrytest.EnvOptions())
+		held, err := telemetry.MigrateWithout(t.Context(), store.Client(telemetrytest.Schema), late...)
+		if err != nil {
+			t.Fatalf("apply the migrations other than %v: %v", late, err)
 		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(upgraded.definitions)) {
-		if _, ok := fresh.definitions[name]; !ok {
-			t.Errorf("the upgraded store holds events.%s, and a fresh one does not", name)
+		if newest := held[len(held)-1]; newest < privateRecordsAdmittedVersion {
+			t.Fatalf("the store's newest migration is %d, want one after %d", newest, privateRecordsAdmittedVersion)
 		}
-	}
-	if upgraded.visits != fresh.visits {
-		t.Errorf("the stored visits after the upgrade:\n%s\nin a fresh store:\n%s", upgraded.visits, fresh.visits)
-	}
-}
+		fill(t, store)
+		if applied := store.MigrateSchema(t); !slices.Equal(applied, late) {
+			t.Fatalf("the upgrade applied %v, want %v", applied, late)
+		}
+		for _, c := range privateRecordDerivativeCases {
+			assertPrivateDerivativeOutputs(t, store, c, "withheld")
+		}
+		markAllTimelineIssues(t, store)
+		refreshTimeline(t, store)
+		refreshSegments(t, store)
 
-func takeOutStageVisitRepairs(t *testing.T, store *telemetrytest.Store) {
-	t.Helper()
-	statements, err := telemetry.Statements(statementFile(t, beforeStageVisitRepairs))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for login, statement := range map[telemetry.Login]string{
-		telemetrytest.Schema: statementOf(t, statements, "VIEW events.stage_visits\n"),
-		telemetrytest.Admin: "ALTER TABLE events.legion_schema_versions DELETE WHERE version > " + strconv.Itoa(beforeStageVisitRepairs) +
-			" AND version <= " + strconv.Itoa(stageVisitRepairsVersion) + " SETTINGS mutations_sync = 2",
-	} {
-		if err := store.Client(login).Exec(t.Context(), statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
+		upgraded := read(t, store)
+		for _, name := range slices.Sorted(maps.Keys(fresh.definitions)) {
+			if upgraded.definitions[name] != fresh.definitions[name] {
+				t.Errorf("events.%s after the upgrade:\n%s\nin a fresh store:\n%s", name, upgraded.definitions[name], fresh.definitions[name])
+			}
 		}
-	}
+		for _, name := range slices.Sorted(maps.Keys(upgraded.definitions)) {
+			if _, ok := fresh.definitions[name]; !ok {
+				t.Errorf("the upgraded store holds events.%s, and a fresh one does not", name)
+			}
+		}
+		if upgraded.visits != fresh.visits {
+			t.Errorf("the stored visits after the upgrade:\n%s\nin a fresh store:\n%s", upgraded.visits, fresh.visits)
+		}
+	})
 }
 
 func storeDefinitions(t *testing.T, store *telemetrytest.Store) map[string]string {
