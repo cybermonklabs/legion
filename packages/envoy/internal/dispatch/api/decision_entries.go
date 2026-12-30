@@ -142,7 +142,7 @@ func decisionEntriesSQL(scope string) string {
 			select node.kind, node.id, node.state from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.Kind) + ` q
 			cross join lateral (
 				select g.kind, g.id, g.state from graph_nodes g
-				where g.kind = '` + graphstore.KindAsk + `' and g.id = q.id::text and g.state <> '` + graphstore.StateGone + `'
+				where g.kind = '` + graphstore.KindAsk + `' and g.id = (select q.id::text offset 0) and g.state <> '` + graphstore.StateGone + `'
 				  and ` + refs.VisibleRow("g", "$2") + `
 				offset 0
 			) node
