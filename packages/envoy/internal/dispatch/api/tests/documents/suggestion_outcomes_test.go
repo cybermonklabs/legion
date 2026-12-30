@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -135,7 +136,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	source := apitest.CreateOutcomeIssue(t, handler, project, "Source issue")
 
 	hub := &pglisten.Hub{Owner: "suggestion outcome test", Dial: database.Pool.Listener}
-	wake := hub.Wake(core.EventsChannel)
+	wake := hub.Wake(events.EventsChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 

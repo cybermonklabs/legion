@@ -13,7 +13,6 @@
 ["TestCommentPartiesOfNamesThePersonByKind"]	300
 ["TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne"]	300
 ["TestEachSocketsAgeFallsInItsWindow"]	300
-["TestEventGapRereadCadence"]	300
 ["TestKnownSessionsLongestIDIsTheLongestAReferenceNames"]	300
 ["TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure"]	300
 ["TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre"]	300
