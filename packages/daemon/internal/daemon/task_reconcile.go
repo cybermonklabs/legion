@@ -483,9 +483,6 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 }
 
 func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient record.Issue, seq int64) (int64, error) {
-	if !recipient.Behind(seq - 1) {
-		return 0, nil
-	}
 	shown, err := store.ReadOnly(ctx, q.work.pool, "read the status Dispatch shows of the recipient of a stop notice", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		rows, err := q.work.records.DispatchIssuesOf(ctx, tx, []string{recipient.Key})
 		if err != nil {
@@ -500,27 +497,7 @@ func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient re
 	if err != nil || shown != record.DoneStatus {
 		return 0, err
 	}
-	var log []json.RawMessage
-	for after := recipient.LastDispatchSeq; after < seq-1; {
-		page, err := q.work.dispatch.EventsPage(ctx, recipient.Key, after)
-		if err != nil {
-			return 0, fmt.Errorf("read the event log of %s after %d for a move before its stop notice at %d: %w", recipient.Key, after, seq, err)
-		}
-		log = append(log, page.Events...)
-		if !page.More || page.Last <= after {
-			break
-		}
-		after = page.Last
-	}
-	moved, err := intake.NewestStatusChangeUpTo(log, seq-1)
-	if err != nil || moved == nil || moved.Status == record.DoneStatus {
-		return 0, err
-	}
-	current, err := q.readTaskIssue(ctx, "read the recipient of a stop notice after its event log", recipient.Key)
-	if err != nil || current == nil || current.Generation != recipient.Generation || current.LastDispatchSeq != recipient.LastDispatchSeq {
-		return 0, err
-	}
-	return moved.Seq, nil
+	return recipient.LastDispatchSeq + 1, nil
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
