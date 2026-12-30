@@ -36,7 +36,7 @@ func newFixture() *fixture {
 	clock := func() time.Time { return f.now }
 	f.store = rolemailboxtest.NewStore(clock, 1<<20)
 	f.Box = &rolemailbox.Box{
-		Store: f.store, Now: clock, MaxAge: maxAge, PageBytes: 1 << 20,
+		Store: f.store, Cutoff: func(string) bool { return false }, Now: clock, MaxAge: maxAge, PageBytes: 1 << 20,
 		Fits: func(c rolemailbox.Copy) int { return len(c.Body) },
 		Note: func(c rolemailbox.Copy) (string, error) {
 			if string(c.Body) == "no note" {

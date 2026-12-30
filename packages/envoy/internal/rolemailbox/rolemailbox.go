@@ -177,10 +177,12 @@ type Store interface {
 // at their longest. Put refuses a copy that takes more alone. Note says what the caller has to know of a copy
 // that waits, and copies with the same note share it in memory. A copy whose Note is an error counts as
 // unreadable, and one whose error is ErrForeign is deleted, since it stands in the way of the copy with its
-// id. So is each message under a subject of no copy, which would never end, but for the one under Barrier.
+// id. So is each message under a subject of no copy, which would never end, but for the one under Barrier
+// and those that Cutoff names.
 type Box struct {
 	Store     Store
 	Barrier   string
+	Cutoff    func(subject string) bool
 	Now       func() time.Time
 	MaxAge    time.Duration
 	PageBytes int
@@ -394,6 +396,9 @@ func (b *Box) look(ctx context.Context, of Name, cleans bool) ([]Mailbox, error)
 func (b *Box) list(ctx context.Context, of Name) (copies, strays []string, err error) {
 	subjects, err := b.Store.Subjects(ctx, of)
 	for _, subject := range subjects {
+		if b.Cutoff(subject) {
+			continue
+		}
 		if _, _, ok := Parse(subject); ok {
 			copies = append(copies, subject)
 		} else if subject != b.Barrier {

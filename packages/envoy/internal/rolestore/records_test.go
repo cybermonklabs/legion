@@ -13,6 +13,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore"
@@ -34,6 +37,7 @@ func TestRecordsOfOthers(t *testing.T) {
 	t.Run("changed while it is read", func(t *testing.T) { changedWhileRead(t, r) })
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
 	t.Run("notices", func(t *testing.T) { noticeWithoutItsStream(t, r, r.open(t, client).Notices) })
+	t.Run("a cutoff", func(t *testing.T) { cutoffStands(t, r) })
 	t.Run("open", func(t *testing.T) { openRefuses(t, r, client) })
 }
 
@@ -199,6 +203,47 @@ func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 	}
 	rolestoretest.Delete(t, r.conn, other.Name)
 	rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[bus.Stream])
+}
+
+func cutoffStands(t *testing.T, r *rig) {
+	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
+	registry, log := metrics.New(), &logtest.Buffer{}
+	signals, logger := roleservice.NewSignals(registry), slog.New(slog.NewTextHandler(log, nil))
+	stores := r.openWith(t, r.conn, signals, logger)
+	record := []byte(`{"v":1}`)
+	cutoffs := map[string]string{
+		contracts.RoleMailboxCutoffSubject(2, contracts.CutoffSmall, 0, 1):               native.RoleMailboxStream,
+		"$KV." + bus.RoleLeasesBucket + "." + contracts.CutoffKey(contracts.CutoffSmall): leasesStream,
+	}
+	before := map[string]uint64{}
+	for subject, stream := range cutoffs {
+		stored, err := r.js.Publish(subject, record)
+		if err != nil || stored.Stream != stream {
+			t.Fatalf("put a cutoff under %s: %+v, %v", subject, stored, err)
+		}
+		before[subject] = stored.Sequence
+	}
+	testwait.Until(t, "the copy of the leases to hold the cutoff", func() (bool, bool) {
+		all, err := stores.Held.All(t.Context())
+		return true, err == nil && all[contracts.CutoffKey(contracts.CutoffSmall)] != nil
+	})
+
+	if err := roleservice.New(stores, roleservice.Options{Now: time.Now, Logger: logger, Signals: signals}).Pass(t.Context()); err != nil {
+		t.Errorf("the pass was not whole: %v", err)
+	}
+	for subject, stream := range cutoffs {
+		if left, err := r.js.GetLastMsg(stream, subject); err != nil || left.Sequence != before[subject] {
+			t.Errorf("after a pass the cutoff under %s is %+v (%v), want it as it was put, at %d", subject, left, err, before[subject])
+		}
+	}
+	for _, count := range []string{"envoy_role_service_foreign_messages_total", "envoy_role_service_unreadable_records_total", "envoy_role_service_unreadable_copies"} {
+		if text := string(registry.Text(count)); !strings.Contains(text, count+" 0\n") {
+			t.Errorf("the signal says %q, want that nothing was counted", text)
+		}
+	}
+	if text := log.String(); strings.Contains(text, "cutoff") || strings.Contains(text, "level=ERROR") {
+		t.Errorf("the pass wrote about a cutoff:\n%s", text)
+	}
 }
 
 func openRefuses(t *testing.T, r *rig, client *nats.Conn) {

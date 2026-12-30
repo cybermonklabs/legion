@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -339,17 +340,20 @@ func TestMailThatCannotBeReadIsCountedAndStopsNothing(t *testing.T) {
 	s.wants(unreadableSeries, 3)
 }
 
-func TestAPassLeavesTheOperatorsBarrierAlone(t *testing.T) {
+func TestAPassLeavesTheOperatorsBarrierAndACutoffAlone(t *testing.T) {
 	const barrier = "notifications.envoy.mailbox.role.hold.barrier"
+	cutoff := contracts.RoleMailboxCutoffSubject(2, contracts.CutoffSmall, 0, 1)
 	s := plainScene(t)
-	if err := s.world.Mail.Put(t.Context(), barrier, nil, []byte("hold")); err != nil {
-		t.Fatal(err)
+	for _, subject := range []string{barrier, cutoff} {
+		if err := s.world.Mail.Put(t.Context(), subject, nil, []byte("hold")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := s.engine.Pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if left, err := s.world.Mail.Subjects(t.Context(), ""); err != nil || !slices.Equal(left, []string{barrier}) {
-		t.Errorf("after a pass the mailboxes' stream holds %q (%v), want the barrier", left, err)
+	if left, err := s.world.Mail.Subjects(t.Context(), ""); err != nil || !slices.Equal(left, []string{cutoff, barrier}) {
+		t.Errorf("after a pass the mailboxes' stream holds %q (%v), want the cutoff and the barrier", left, err)
 	}
 }
 

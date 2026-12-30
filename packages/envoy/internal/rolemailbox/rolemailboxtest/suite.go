@@ -68,6 +68,8 @@ func (r Rig) subject(owner, id string) string { return r.Prefix + owner + "." + 
 
 func (r Rig) barrier() string { return r.Prefix + "hold.barrier" }
 
+func (r Rig) cutoff() string { return r.Prefix + "2.cutoff.small-0.n.1" }
+
 var ours = map[string]string{"Envoy-Role-Copy": "record"}
 
 func (r Rig) put(t *testing.T, subject, body string) rolemailbox.Copy {
@@ -98,7 +100,7 @@ func (r Rig) all(t *testing.T) []string {
 
 func (r Rig) box() *rolemailbox.Box {
 	return &rolemailbox.Box{
-		Store: r.Store, Barrier: r.barrier(), Now: time.Now, MaxAge: 72 * time.Hour, PageBytes: Room,
+		Store: r.Store, Barrier: r.barrier(), Cutoff: func(subject string) bool { return subject == r.cutoff() }, Now: time.Now, MaxAge: 72 * time.Hour, PageBytes: Room,
 		Fits: func(c rolemailbox.Copy) int { return len(c.Body) },
 		Note: func(c rolemailbox.Copy) (string, error) {
 			if c.Meta["Envoy-Role-Copy"] == "" {
@@ -247,6 +249,7 @@ func listing(t *testing.T, r Rig) {
 func strays(t *testing.T, r Rig) {
 	good := r.put(t, r.subject("a.b", "1"), "x")
 	r.put(t, r.barrier(), "hold")
+	r.put(t, r.cutoff(), "")
 	r.put(t, r.subject("a.b.c", "2"), "x")
 	pulled := r.Pull(t)
 	testwait.Eventually(t, "the pulled message to be stored on "+pulled, func() bool { return slices.Contains(r.all(t), pulled) })
@@ -254,8 +257,8 @@ func strays(t *testing.T, r Rig) {
 	if err != nil || len(boxes) != 2 || boxes[0].Name != "" || boxes[0].Foreign != 2 || boxes[0].Unreadable != 0 || len(boxes[1].Copies) != 1 || boxes[1].Copies[0].Ref != good.Ref {
 		t.Errorf("the mailboxes are %+v, %v, want 2 messages of none and the one copy", boxes, err)
 	}
-	if left := r.all(t); !slices.Equal(left, []string{r.subject("a.b", "1"), r.barrier()}) {
-		t.Errorf("the store holds %q, want the copy and the operator's message", left)
+	if left := r.all(t); !slices.Equal(left, []string{r.cutoff(), r.subject("a.b", "1"), r.barrier()}) {
+		t.Errorf("the store holds %q, want the cutoff, the copy and the operator's message", left)
 	}
 	for _, none := range []string{r.Prefix + "a.b", r.subject("a.b", "1.2")} {
 		if err := r.Store.End(t.Context(), none, 100); !errors.Is(err, rolemailbox.ErrGone) {
