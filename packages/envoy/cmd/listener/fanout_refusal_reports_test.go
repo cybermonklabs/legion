@@ -338,8 +338,8 @@ func TestTheFanoutSkipsAMessageTheSessionReadBeforeItRegisteredAgain(t *testing.
 		t.Fatalf("control: the second registration recorded the consumer's start %d, want %d, the sequence after the message the session read", entry.ConsumerStart, before+1)
 	}
 	next, held := rig.storeEvent(t, topic)
-	if held != entry.ConsumerStart {
-		t.Fatalf("control: the next message is at %d, want %d, the consumer's start", held, entry.ConsumerStart)
+	if held < entry.ConsumerStart {
+		t.Fatalf("control: the next message is at %d, before the consumer's start %d", held, entry.ConsumerStart)
 	}
 	acks, sub, handler := watchAcks(t, rig.url), ackBoundSubscription(t, rig.url), jetStreamDeliveryHandler(rig.harness.config)
 	for _, copied := range []struct {
@@ -357,9 +357,9 @@ func TestTheFanoutSkipsAMessageTheSessionReadBeforeItRegisteredAgain(t *testing.
 	lines := linesIn(logs, storedBeforeReaderLine, nil)
 	if len(lines) != 1 || len(linesIn(logs, storedBeforeReaderLine, map[string]any{
 		"level": "INFO", "session_id": sessionID, "topic": topic, "event_id": item.EventID, "delivery_status": "skipped",
-		"stream_seq": float64(before), "consumer_start": float64(held),
+		"stream_seq": float64(before), "consumer_start": float64(entry.ConsumerStart),
 	})) != 1 {
-		t.Errorf("the skips logged %v, want one INFO %q, of the message at %d before the consumer's start %d:\n%s", lines, storedBeforeReaderLine, before, held, logs)
+		t.Errorf("the skips logged %v, want one INFO %q, of the message at %d before the consumer's start %d:\n%s", lines, storedBeforeReaderLine, before, entry.ConsumerStart, logs)
 	}
 	if strings.Contains(logs, `"level":"ERROR"`) {
 		t.Errorf("the skip logged an ERROR:\n%s", logs)

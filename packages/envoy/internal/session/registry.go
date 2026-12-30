@@ -137,9 +137,9 @@ const DeliveryConsumer = "consumer"
 
 // ConsumerHoldsStored reports whether the session's own consumer holds the stored message of stream
 // sequence storedSeq, so no delivery path owes it anything: a session on consumer delivery is held
-// every message at or after the sequence its consumer starts at (ConsumerStart). A stored message
-// below that start is in no consumer (ConsumerStartsAfter), and the topic fan-out skips it with a log
-// line (fanoutDelivery in cmd/listener/delivery.go). For a message on the session's own agent subject
+// every message at or after the sequence its consumer starts at (ConsumerStart). The topic fan-out
+// skips a stored message below that start (ConsumerStartsAfter) with a log line (fanoutDelivery in
+// cmd/listener/delivery.go). For a message on the session's own agent subject
 // it says whether the listener holds the message until the consumer takes it (cmd/listener's
 // agentSubjectNeedsDelivery and decideConsumerCopy), or acknowledges it for the consumer the
 // session's next registration starts. storedSeq 0 names a message that is
