@@ -70,20 +70,20 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("ask %s: encode its options: %w", ask.ID, err)
 			}
-			var answerJSON, resolutionJSON any
+			var answerJSON, resolutionJSON *string
 			if row.answer != nil {
 				encoded, err := json.Marshal(row.answer)
 				if err != nil {
 					return fmt.Errorf("ask %s: encode its answer: %w", ask.ID, err)
 				}
-				answerJSON = string(encoded)
+				answerJSON = new(string(encoded))
 			}
 			if row.resolution != nil {
 				encoded, err := json.Marshal(row.resolution)
 				if err != nil {
 					return fmt.Errorf("ask %s: encode its resolution: %w", ask.ID, err)
 				}
-				resolutionJSON = string(encoded)
+				resolutionJSON = new(string(encoded))
 			}
 			nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked[position])
 			if _, err := tx.Exec(ctx, `
@@ -115,7 +115,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 						graphstore.SessionNode(ask.Follower, seedAuthor, ask.CreatedAt, graphstore.NoEvent))
 				}
 			}
-			opening := model.Ask{
+			opening := asks.Ask{
 				ID:              ask.ID,
 				IssueKey:        issueKey,
 				ArtifactID:      artifactID,
@@ -136,13 +136,13 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 					spec = r.plan.documents[primary].ID
 				}
 			}
-			payload, err := askOpenedPayload(opening, refs.AskScopeOf(opening, spec))
+			payload, err := askOpenedPayload(opening, refs.AskScopeOf(opening.Wire(), spec))
 			if err != nil {
 				return err
 			}
 			stored := opening
 			stored.State, stored.Answer = ask.State, row.answer
-			if err := indexAskParts(ctx, tx, stored, ask.CreatedAt); err != nil {
+			if err := indexAskParts(ctx, tx, stored.Wire(), ask.CreatedAt); err != nil {
 				return err
 			}
 			opened = append(opened, []any{
@@ -410,7 +410,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			comment := r.plan.comments[index]
 			body, beforeEdit, anchor := r.drawComment(comment)
 			var issueKey, artifactID, repliesTo, askID *string
-			var editedAt any
+			var editedAt *time.Time
 			if comment.Issue >= 0 {
 				issueKey = &r.plan.issues[comment.Issue].Key
 			}
@@ -437,7 +437,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				answers = &r.plan.comments[comment.RepliesTo].ID
 			}
 			if comment.Edited {
-				editedAt = comment.CreatedAt.Add(time.Hour)
+				editedAt = new(comment.CreatedAt.Add(time.Hour))
 			}
 			arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
 				comment.CreatedAt, askID, repliesTo, editedAt}
