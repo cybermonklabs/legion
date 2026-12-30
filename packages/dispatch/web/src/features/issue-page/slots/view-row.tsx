@@ -33,7 +33,10 @@ const ViewRowCounts = memo(function ViewRowCounts({
   contentsPaned,
   filter,
   issue,
-}: Pick<SlotProps, "issue"> & { readonly contentsPaned: boolean; readonly filter: string }): ReactNode {
+}: Pick<SlotProps, "issue"> & {
+  readonly contentsPaned: boolean;
+  readonly filter: string;
+}): ReactNode {
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const signals = useMemo(
@@ -84,7 +87,9 @@ function ViewRowControls({
         active={active}
         issueKey={issue.key}
         outline={
-          contentsPaned || active !== "conversation" ? undefined : <OutlineSheet slot={{ issue, route }} />
+          contentsPaned || active !== "conversation" ? undefined : (
+            <OutlineSheet slot={{ issue, route }} />
+          )
         }
         signals={signals}
         takePress={takePress}
