@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 
 import type { Artifact } from "../../api/types";
 import {
-  conversationAsked,
   conversationTreeDrawn,
   conversationViewsDrawn,
   holdsNodes,
@@ -12,7 +11,7 @@ import {
   type TreeIssue,
   type TreeViewsDrawn,
   threadsShown,
-  useStoredConversation,
+  useConversationAsked,
   worksInTree,
 } from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
@@ -34,7 +33,7 @@ export function useConversationPage(
   spec: Artifact | undefined,
   search: string
 ): ConversationPage {
-  const asked = conversationAsked(search, useStoredConversation());
+  const asked = useConversationAsked(search);
   const shown = useQuery({
     ...conversationTreeQuery(issueKey),
     enabled: false,
@@ -64,6 +63,6 @@ export function useConversationPage(
 }
 
 export function useThreadsRuledOut(search: string): boolean {
-  const asked = conversationAsked(search, useStoredConversation());
+  const asked = useConversationAsked(search);
   return !threadsShown(search, asked !== "today");
 }
