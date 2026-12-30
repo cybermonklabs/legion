@@ -33,12 +33,20 @@ type visibilityReading struct {
 	window   bus.Sender
 }
 
-func (r *visibilityReading) private(project string) (bool, error) {
-	says, known := r.projects[project]
+func takesPrivateLane(projects map[string]access.ProjectPrivacy, project string) (bool, error) {
+	says, known := projects[project]
 	if !known {
-		return false, fmt.Errorf("%w: no visibility is stored for project %q", bus.ErrUnsent, project)
+		return false, fmt.Errorf("no visibility is stored for project %q", project)
 	}
 	return says.Private || !says.Explained(), nil
+}
+
+func (r *visibilityReading) private(project string) (bool, error) {
+	private, err := takesPrivateLane(r.projects, project)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", bus.ErrUnsent, err)
+	}
+	return private, nil
 }
 
 func (r *visibilityReading) decide(lane ownerLane) (bool, error) {

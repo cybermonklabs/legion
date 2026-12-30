@@ -28,7 +28,9 @@ export function privateEventSubjectParts(subject: string):
 }
 
 export function underPrivateEventPrefix(subject: string): boolean {
-  return /^private\.(?:.*\.)?notifications\.dispatch\.(?:issue|project|document)\./.test(subject);
+  return /^private\.(?:.*\.)?notifications\.dispatch\.(?:issue|project|document|record)\./.test(
+    subject
+  );
 }
 
 export function privateDispatchMatches(

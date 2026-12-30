@@ -40,12 +40,13 @@ func TestPrivateProjectAndDocumentSubjectsKeepTheirWrapperAndOwner(t *testing.T)
 	}
 }
 
-func TestATopicsPrivateFiltersTakeItsProjectAndDocumentEventsUnderTheirProjectAlone(t *testing.T) {
+func TestATopicsPrivateFiltersTakeItsEventsAndRecordsUnderTheirProjectAlone(t *testing.T) {
 	t.Parallel()
 	every := []string{
 		"private.*.notifications.dispatch.issue.>",
 		"private.*.notifications.dispatch.project.>",
 		"private.*.notifications.dispatch.document.>",
+		"private.*.notifications.dispatch.record.>",
 	}
 	for _, row := range []struct {
 		topic string
@@ -70,8 +71,11 @@ func TestATopicsPrivateFiltersTakeItsProjectAndDocumentEventsUnderTheirProjectAl
 		{"notifications.dispatch.document.*.*.artifact.version", []string{"private.*.notifications.dispatch.document.*.*.artifact.version"}},
 		{"notifications.dispatch.document.BB.design-md", nil},
 
+		{"notifications.dispatch.record.BB.BB-1.>", []string{"private.BB.notifications.dispatch.record.BB.BB-1.>"}},
+		{"notifications.dispatch.record.BB.*.step.recorded", []string{"private.BB.notifications.dispatch.record.BB.*.step.recorded"}},
+		{"notifications.dispatch.record.BB.BB-1.recorded", nil},
+
 		{"private.BB.notifications.dispatch.project.BB.>", nil},
-		{"notifications.dispatch.record.>", nil},
 		{"notifications.agent.ses_a", nil},
 	} {
 		if got := PrivateDispatchFilters(row.topic); !slices.Equal(got, row.want) {

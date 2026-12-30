@@ -40,7 +40,7 @@ A private event of these families has no public copy, and keeps the message iden
 A dependency wake uses the target project's private lane when that project is private.
 Missing source or target visibility leaves the wake owed.
 
-A private source in another project wakes a target through a genuine event owned by the target issue.
+A source in another project that must take the private lane, by its visibility or by a newest switch that disagrees with it, wakes a target through a genuine event owned by the target issue.
 The broker allocates that event through the event table's existing insert default and commits its internal source/target association in the same transaction.
 Its wire payload contains only the target event's `id`, `issue_key`, `project` and `type`; its receipt and time also belong to that target event.
 The source and target association is withheld from `dispatch_reader`.

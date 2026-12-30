@@ -222,43 +222,6 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 	return tokens[0], tokens[1], tokens[2] + "." + tokens[3], true
 }
 
-func PrivateRecordFilter(topic string) (string, bool) {
-	rest, more := topic, true
-	for _, literal := range [...]string{"notifications", "dispatch", "record"} {
-		if !more {
-			return "", false
-		}
-		var token string
-		token, rest, more = strings.Cut(rest, ".")
-		if token == ">" && !more {
-			return PrivatePrefix + "*." + DispatchRecordTopicPrefix + ">", true
-		}
-		if token != "*" && token != literal {
-			return "", false
-		}
-	}
-	if !more {
-		return "", false
-	}
-	project, _, _ := strings.Cut(rest, ".")
-	for remaining := rest; more; {
-		var token string
-		token, remaining, more = strings.Cut(remaining, ".")
-		if token == "" || strings.ContainsAny(token, " \t\r\n") ||
-			(strings.Contains(token, "*") && token != "*") ||
-			(strings.Contains(token, ">") && (token != ">" || more)) {
-			return "", false
-		}
-	}
-	if project != "*" && project != ">" && !projectKey.MatchString(project) {
-		return "", false
-	}
-	if project == ">" {
-		project = "*"
-	}
-	return PrivatePrefix + project + "." + DispatchRecordTopicPrefix + rest, true
-}
-
 func SubjectProject(subject string) (project, repo string, ok bool) {
 	if private, wrapped, isPrivate := SplitPrivate(subject); isPrivate {
 		if strings.HasPrefix(wrapped, DispatchRecordTopicPrefix) {

@@ -66,8 +66,8 @@ func PrivateDispatchFilters(topic string) []string {
 }
 
 // AppendPrivateDispatchFilters appends to dst the filters that together take a private project's
-// issue, project or document event exactly when topic takes that event on a subject a public
-// project's events have, and appends to ends where each filter ends in dst.
+// issue, project or document event or Legion record exactly when topic takes it on a subject a
+// public project's events and records have, and appends to ends where each filter ends in dst.
 func AppendPrivateDispatchFilters(dst []byte, ends []int, topic string) ([]byte, []int) {
 	dst, ends = AppendPrivateDispatchIssueFilters(dst, ends, topic)
 	if rest, valid := eventFilterRest(topic, "project"); valid {
@@ -75,6 +75,9 @@ func AppendPrivateDispatchFilters(dst []byte, ends []int, topic string) ([]byte,
 	}
 	if rest, valid := eventFilterRest(topic, "document"); valid {
 		dst, ends = appendPrivateOwnedFilter(dst, ends, dispatchDocumentTopicPrefix, rest, 2)
+	}
+	if rest, valid := eventFilterRest(topic, "record"); valid {
+		dst, ends = appendPrivateOwnedFilter(dst, ends, DispatchRecordTopicPrefix, rest, 3)
 	}
 	return dst, ends
 }

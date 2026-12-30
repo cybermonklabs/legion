@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { createConsumerDelivery } from "../consumer-delivery";
 import { renderInbound } from "../delivery";
+import { createDeliveryLedger } from "../delivery-ledger";
 import { isFollowedMail } from "../host/follows";
 import { privateDispatchMatches, privateEventSubjectParts } from "../private-dispatch";
+import { SESSION } from "./consumer-session";
 
 const subject = "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed";
 const wake = {
@@ -118,6 +121,15 @@ const issueEvent = {
   type: "issue.updated",
   payload: { key: "BB-1", title: "Private", status: "todo" },
 };
+const recordTopic = "private.BB.notifications.dispatch.record.BB.BB-1.step.recorded";
+const recordEvent = {
+  ...event,
+  issue_key: "BB-1",
+  type: "step.recorded",
+  seq: 0,
+  quiet: true,
+  payload: { id: "node-1", issue: "BB-1", changed: ["result"] },
+};
 const frameOf = (topic: string, payload: object) => ({
   ...wake,
   topic,
@@ -145,7 +157,91 @@ test.each([
   expect(follows(publicTopic.replaceAll("BB", "AA"))).toBe(false);
 });
 
+test("a private record reaches a follower of its public topic, and only a controller shows it", () => {
+  const follows = (followed: string) =>
+    isFollowedMail([[followed, { since: 0 }]], { subject: recordTopic, storedAtMs: 10_000 });
+  for (const followed of [
+    "notifications.dispatch.record.BB.BB-1.>",
+    "notifications.dispatch.record.>",
+    "notifications.dispatch.>",
+  ]) {
+    expect(follows(followed), followed).toBe(true);
+  }
+  for (const followed of [
+    "notifications.dispatch.record.AA.>",
+    "notifications.dispatch.record.BB.BB-2.>",
+    "notifications.dispatch.issue.BB.BB-1.>",
+  ]) {
+    expect(follows(followed), followed).toBe(false);
+  }
+  const raw = JSON.stringify(frameOf(recordTopic, recordEvent));
+  const shown = renderInbound(raw, "reader", recordTopic, undefined, { skipNothing: true });
+  expect({ skip: shown.skip, event: shown.envelope?.event_id }).toEqual({
+    skip: false,
+    event: "dispatch-71",
+  });
+  expect(renderInbound(raw, "reader", recordTopic).skip).toBe(true);
+});
+
 test.each([
+  ["public then private", [recordTopic.slice("private.BB.".length), recordTopic]],
+  ["private then public", [recordTopic, recordTopic.slice("private.BB.".length)]],
+])("a record stored on both lanes, %s, is handed over once", (_order, subjects) => {
+  const handed: string[] = [];
+  const settled: string[] = [];
+  const ledger = createDeliveryLedger({
+    host: {
+      sessionID: () => SESSION,
+      followedSubjects: () => [],
+      showFailureNotice: async () => undefined,
+      failureNoticeFailed: () => undefined,
+      log: () => undefined,
+      write: () => undefined,
+    },
+    now: () => 10_000,
+  });
+  const delivery = createConsumerDelivery({
+    sessionID: SESSION,
+    host: {
+      deliver: (frame) => {
+        handed.push(frame.subject);
+        void ledger.recordDelivered(JSON.parse(frame.data));
+        frame.done();
+      },
+      gap: () => undefined,
+      log: () => undefined,
+    },
+    ledger,
+    publish: (reply, body) => {
+      if (body === "done" || body === "nak") settled.push(`${reply} ${body}`);
+    },
+    persist: () => true,
+    now: () => 10_000,
+    monotonic: () => 10_000,
+    every: () => () => undefined,
+  });
+  delivery.setFollowed(["notifications.dispatch.record.BB.BB-1.>"]);
+  for (const [index, subject] of subjects.entries()) {
+    const headers: Record<string, string> = {
+      "Envoy-Subject": subject,
+      "Envoy-Stream-Seq": String(index + 1),
+      "Envoy-Stream-Id": "stream-records",
+      "Envoy-Delivered": "1",
+      "Envoy-Stored-At": new Date(10_000).toISOString(),
+    };
+    delivery.receive({
+      data: JSON.stringify(frameOf(subject, recordEvent)),
+      reply: `_INBOX.records.${index + 1}`,
+      headers: { get: (name) => headers[name] ?? "" },
+    });
+  }
+  expect(handed).toEqual(subjects.slice(0, 1));
+  expect(settled).toEqual(["_INBOX.records.1 done", "_INBOX.records.2 done"]);
+});
+
+test.each([
+  ["another issue on a record's subject", recordTopic, { ...recordEvent, issue_key: "BB-2" }],
+  ["another record on a record's subject", recordTopic, { ...recordEvent, type: "plan.recorded" }],
   ["another project", documentTopic, { ...documentEvent, project: "AA" }],
   ["another type", documentTopic, { ...documentEvent, type: "artifact.approved" }],
   ["no document", documentTopic, { ...documentEvent, artifact_id: null }],
@@ -159,7 +255,8 @@ test.each([
 ])("a private event frame of %s is refused", (_case, topic, payload) => {
   const frame = frameOf(topic, payload);
   expect(privateDispatchMatches(topic, frame)).toBe(false);
-  expect(renderInbound(JSON.stringify(frame), "reader", topic).skip).toBe(true);
+  const shown = { skipNothing: true };
+  expect(renderInbound(JSON.stringify(frame), "reader", topic, undefined, shown).skip).toBe(true);
 });
 
 test.each([

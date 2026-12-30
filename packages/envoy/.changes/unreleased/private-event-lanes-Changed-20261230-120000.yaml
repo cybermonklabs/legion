@@ -7,9 +7,10 @@ body: |-
   before the change could finish in public however long it was held. A project whose
   visibility disagrees with its newest switch counts as private. The payload of each issue,
   project and document event carries `sent_visibility` and `sent_revision`, the state that
-  chose its subject. The notification stream is at generation 13, sessions that follow a
-  project or a document receive its private events, and a scoped daemon's grant takes
-  `project.*` events of its own private project.
+  chose its subject. The notification stream is at generation 13. A session that follows a
+  project, a document or the step and plan records of a run receives those of a private project
+  that its token names. A scoped daemon's grant takes `project.*` events of its own private
+  project.
 time: 2026-12-30T12:00:00Z
 custom:
   Issue: private-event-lanes

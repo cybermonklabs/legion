@@ -446,7 +446,7 @@ A private project's use `private.<PROJECT>.notifications.dispatch.record.<PROJEC
 The same reading and the same 5 seconds apply to a record.
 A task dependency wake uses only `notifications.dispatch.issue.<PROJECT>.<KEY>.workflow.task.dependency_changed`, with `private.<PROJECT>.` at the start when the target project is private.
 Its payload has exactly `id`, `issue_key`, `project` and `type`, and a receiving daemon rereads the target's current task state.
-A private source in another project creates a separate event owned by the target issue, so the wake's ID and time belong to the target.
+A source in another project that is private, or whose visibility and newest switch disagree, creates a separate event owned by the target issue, so the wake's ID and time belong to the target.
 That event advances the target's history, `last_seq`, `last_event_at` and `updated_at`, can affect list order and can make a write using an earlier `expected_sequence` return `ISSUE_CHANGED` or a verified close return `CLOSE_REVISION_STALE`.
 The wake reveals the time of target reconciliation and carries no source issue, actor or receipt.
 Same-project and public-source wakes keep their source event identity.
@@ -461,6 +461,7 @@ It carries `id`, `issue_key` and `project` (the issue the record is about), `typ
 So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent its task back to (`returned_to`).
 A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
 The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
+That topic takes a private project's records too, for a session whose token names the project.
 A session receives the records as it receives an issue's events.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
 An event past the largest message the bus takes, as a plan of thousands of tasks can be, goes out as Dispatch's stand-in: its payload holds only the payload's short fields (the record's `id`, `issue` and `changed` among them) and `payload_omitted: true`, and the event keeps its `id`.

@@ -1076,8 +1076,8 @@ func sessionConsumerTarget(sessionID string, subjects []string) (string, []strin
 
 // SessionConsumerFilters is the filter subjects of the consumer of a session whose own subjects are
 // own (SessionOwnSubjects) and that follows follows. The follows and the session's agent subject,
-// each in every form (contracts.TopicForms) and each form with its private issue, project and
-// document filters (contracts.PrivateDispatchFilters), are reduced (ReduceFilterSubjects): a filter
+// each in every form (contracts.TopicForms) and each form with its private issue, project, document
+// and record filters (contracts.PrivateDispatchFilters), are reduced (ReduceFilterSubjects): a filter
 // that another contains goes, and two public filters that overlap in part merge into filters that
 // cover both. Two private filters that overlap in part both stay, since a merged one would take
 // private events that no follow takes. The per-session forms join them as they are, less any filter

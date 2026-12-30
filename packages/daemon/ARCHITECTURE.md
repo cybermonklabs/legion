@@ -57,6 +57,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The events of the daemon's own project arrive on their public subjects or, while the project is private, under `private.<project>.`, and the event id says which event a copy is, whichever subject brought it.
   Unscoped intake reads both through one consumer, in stream order; scoped intake reads each through a consumer of its own, so a private event can arrive before an earlier public one.
+  A project's rank order below the committed revision changes nothing, so an order that arrives late on the other subject leaves the newer one.
   A later issue event settles that issue's given-up earlier ones on either subject (`settleGivenUpBefore`), and a private event of another project is refused.
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.

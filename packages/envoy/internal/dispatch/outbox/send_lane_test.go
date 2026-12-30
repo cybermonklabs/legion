@@ -3,17 +3,20 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -131,7 +134,12 @@ type sendLaneScene struct {
 func newSendLaneScene(t *testing.T) *sendLaneScene {
 	t.Helper()
 	fake := clocktest.New(time.Now())
-	scene := &sendLaneScene{laneScene: newLaneSceneForIssue(t, "TT-1", bus.WithWindowClock(fake)), time: fake}
+	return newSendLaneSceneOn(t, fake, fake)
+}
+
+func newSendLaneSceneOn(t *testing.T, fake *clocktest.Fake, window clock.Clock) *sendLaneScene {
+	t.Helper()
+	scene := &sendLaneScene{laneScene: newLaneSceneForIssue(t, "TT-1", bus.WithWindowClock(window)), time: fake}
 	scene.outbox.holdClock = fake
 	scene.steered = &steeredPublisher{Publisher: scene.publisher}
 	scene.outbox.deps.Publisher = scene.steered
@@ -382,6 +390,66 @@ func TestAHeldBatchTakesTheLaneOfItsProjectWhenEachSendLeaves(t *testing.T) {
 	}
 }
 
+// TestASendWhoseReadingEndsBeforeTheBussLastCheckIsDecidedAgain makes the project private, and ends
+// the life of the reading that chose the public subjects, as the bus reads its clock for the last
+// time before the first write.
+func TestASendWhoseReadingEndsBeforeTheBussLastCheckIsDecidedAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name               string
+		laneWindow, events int
+		clockReads         int64
+	}{
+		{"a single send", 1, 1, 4},
+		{"a fast batch", 200, 3, 5},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			var scene *sendLaneScene
+			var left atomic.Int64
+			scene = newSendLaneSceneOn(t, fake, clocktest.WithNow(fake, func() time.Time {
+				if left.Add(-1) == 0 {
+					if err := switchVisibility(t.Context(), scene.database, scene.broker, "TT", model.ProjectPrivate); err != nil {
+						t.Errorf("make the project private: %v", err)
+					}
+					fake.Advance(pastTheBound)
+				}
+				return fake.Now()
+			}))
+			scene.outbox.deps.LaneWindow = row.laneWindow
+			scene.steered.beforeSend = func(send int) {
+				if send == 1 {
+					left.Store(row.clockReads)
+				}
+			}
+			written := make([]model.Event, row.events)
+			for i := range written {
+				written[i] = model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "lane-writer"},
+					Payload: map[string]any{"changed": []string{"title"}, "title": fmt.Sprintf("title %d", i)}}
+			}
+			written = appendEvents(t, scene.database, scene.broker, written...)
+			scene.scan(t).await(t)
+			if left.Load() > 0 {
+				t.Fatalf("control: the bus read its clock %d times too few for the change to land", left.Load())
+			}
+			if calls, _ := scene.publisher.snapshot(); row.laneWindow > 1 && (len(calls) == 0 || calls[0].outcome.Sent != 0 || !errors.Is(calls[0].outcome.Err, bus.ErrWindowDeadline)) {
+				t.Fatalf("control: the first fast batch is %+v, want one that its deadline stopped before its first message", calls)
+			}
+			want := map[int64][]string{}
+			for _, event := range append(slices.Clone(written), scene.accessChanges(t)...) {
+				want[event.ID] = copiesOf(event, true, scene.stamp(t))
+			}
+			requireSentCopies(t, sentCopies(t, scene.conn), want)
+			for id := range want {
+				if done := readEventRow(t, scene.database, id); done.publishedAt == nil || done.attempts != 0 {
+					t.Fatalf("event %d is left as %+v, want it published with no attempt counted", id, done)
+				}
+			}
+		})
+	}
+}
+
 // TestABatchUnderAFreshReadingMayFinishInPublicAndTheNextEventIsPrivateFromTheFirstOn changes the
 // project's visibility once the batch has its reading, with no time passed, and writes the next
 // event at once after it.
@@ -460,26 +528,95 @@ func TestARetryAfterItsProjectTurnsPrivateStoresNoFurtherCopy(t *testing.T) {
 	}
 }
 
-// TestAWakeWhoseSourceTurnsPrivateBeforeItLeavesGoesAsTheTargetsOwnEvent holds the wake of another
-// project's issue until its source's project is private.
-func TestAWakeWhoseSourceTurnsPrivateBeforeItLeavesGoesAsTheTargetsOwnEvent(t *testing.T) {
-	t.Parallel()
-	const wake = "notifications.dispatch.issue.BB.BB-1." + report.TaskDependencyChangedEvent + " unstamped"
-	scene := newSendLaneScene(t)
-	if _, err := scene.database.Pool.Exec(t.Context(), `
+const waitingIssueWake = "notifications.dispatch.issue.BB.BB-1." + report.TaskDependencyChangedEvent + " unstamped"
+
+// appendWakeSource makes BB-1, an issue of a public project, wait for TT-1, and writes the event of
+// TT-1 that wakes it.
+func (s *sendLaneScene) appendWakeSource(t *testing.T) model.Event {
+	t.Helper()
+	if _, err := s.database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('BB', 'Waiting project', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('BB-1', 'BB', 1, 'Waiting issue', '{"kind":"user","id":"alice"}', 'U')`); err != nil {
 		t.Fatal(err)
 	}
-	scene.outbox.deps.TaskPlanDependents = eachSource(func(_ context.Context, _ store.Queryer, source string) ([]string, error) {
+	s.outbox.deps.TaskPlanDependents = eachSource(func(_ context.Context, _ store.Queryer, source string) ([]string, error) {
 		if source == "TT-1" {
 			return []string{"BB-1"}, nil
 		}
 		return nil, nil
 	})
-	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("TT-1"), Type: report.TaskChangedEvent,
+	return appendEvent(t, s.database, s.broker, model.Event{IssueKey: new("TT-1"), Project: "TT", Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "session", ID: "dependency-source"}, Payload: report.TaskChanged{Task: "work"}})
+}
+
+func (s *sendLaneScene) requireOneWakeOfItsOwnEvent(t *testing.T, source int64) {
+	t.Helper()
+	var target int64
+	if err := s.database.Pool.QueryRow(t.Context(), `select target_event_id from outbox_task_reconciliations where source_event_id = $1 and target_issue = 'BB-1'`,
+		source).Scan(&target); err != nil {
+		t.Fatalf("read the target's own event: %v", err)
+	}
+	for id, copies := range sentCopies(t, s.conn) {
+		if id == target && !slices.Equal(copies, []string{waitingIssueWake}) || id != target && slices.Contains(copies, waitingIssueWake) {
+			t.Fatalf("the stream holds %v of event %d, want one wake, of the target's own event %d", copies, id, target)
+		}
+	}
+	for _, id := range []int64{source, target} {
+		if done := readEventRow(t, s.database, id); done.publishedAt == nil || done.attempts != 0 {
+			t.Fatalf("event %d is left as %+v, want it published with no attempt counted", id, done)
+		}
+	}
+}
+
+// TestAWakeOfAProjectThatItsNewestSwitchContradictsGoesAsTheTargetsOwnEventAtOnce wakes an issue of
+// another project from one whose stored visibility and newest switch do not agree.
+func TestAWakeOfAProjectThatItsNewestSwitchContradictsGoesAsTheTargetsOwnEventAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		stand func(*testing.T, *sendLaneScene)
+	}{
+		{"public in its row beside a committed private switch", func(t *testing.T, s *sendLaneScene) {
+			s.switchTo(t, model.ProjectPrivate)
+			s.setAlone(t, model.ProjectPublic)
+		}},
+		{"private in its row beside a newest switch to public", func(t *testing.T, s *sendLaneScene) {
+			s.switchTo(t, model.ProjectPrivate)
+			s.switchTo(t, model.ProjectPublic)
+			s.setAlone(t, model.ProjectPrivate)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			scene := newSendLaneScene(t)
+			row.stand(t, scene)
+			source := scene.appendWakeSource(t)
+			item, _, err := Envelope(source, "", model.ProjectPublic)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owed, err := readTaskWakeDestinations(t.Context(), scene.database.Pool, &batchEvent{pendingEvent: pendingEvent{event: source}, item: item},
+				[]taskDependentIssue{{project: "BB", issue: "BB-1"}})
+			if err != nil || len(owed) != 1 || !owed[0].unappended {
+				t.Fatalf("the read of what is owed gives %+v (%v), want one wake whose event is still to append", owed, err)
+			}
+			scene.scan(t).await(t)
+			scene.scan(t).await(t)
+			scene.requireOneWakeOfItsOwnEvent(t, source.ID)
+			scene.makeDue(t)
+			scene.scan(t).await(t)
+			scene.requireOneWakeOfItsOwnEvent(t, source.ID)
+		})
+	}
+}
+
+// TestAWakeWhoseSourceTurnsPrivateBeforeItLeavesGoesAsTheTargetsOwnEvent holds the wake of another
+// project's issue until its source's project is private.
+func TestAWakeWhoseSourceTurnsPrivateBeforeItLeavesGoesAsTheTargetsOwnEvent(t *testing.T) {
+	t.Parallel()
+	scene := newSendLaneScene(t)
+	source := scene.appendWakeSource(t)
 	turnPrivate := sync.OnceFunc(func() {
 		if err := switchVisibility(t.Context(), scene.database, scene.broker, "TT", model.ProjectPrivate); err != nil {
 			t.Errorf("make the source's project private: %v", err)
@@ -489,7 +626,7 @@ func TestAWakeWhoseSourceTurnsPrivateBeforeItLeavesGoesAsTheTargetsOwnEvent(t *t
 	scene.steered.atReading = func(int) { turnPrivate() }
 	scene.scan(t).await(t)
 	for id, copies := range sentCopies(t, scene.conn) {
-		if slices.Contains(copies, wake) {
+		if slices.Contains(copies, waitingIssueWake) {
 			t.Fatalf("event %d of the project that is private now woke the other project: %v", id, copies)
 		}
 	}
@@ -498,15 +635,8 @@ func TestAWakeWhoseSourceTurnsPrivateBeforeItLeavesGoesAsTheTargetsOwnEvent(t *t
 	}
 	scene.makeDue(t)
 	scene.scan(t).await(t)
-	var target int64
-	if err := scene.database.Pool.QueryRow(t.Context(), `select target_event_id from outbox_task_reconciliations where source_event_id = $1 and target_issue = 'BB-1'`,
-		source.ID).Scan(&target); err != nil {
-		t.Fatalf("read the target's own event: %v", err)
-	}
-	copies := sentCopies(t, scene.conn)
-	if !slices.Equal(copies[target], []string{wake}) || slices.Contains(copies[source.ID], wake) {
-		t.Fatalf("the stream holds %v of the target's event %d and %v of its source, want the wake of the target's event alone", copies[target], target, copies[source.ID])
-	}
+	scene.scan(t).await(t)
+	scene.requireOneWakeOfItsOwnEvent(t, source.ID)
 }
 
 // TestASendWhoseReadingsKeepExpiringWaitsWithNoAttemptCounted passes the life of each reading before

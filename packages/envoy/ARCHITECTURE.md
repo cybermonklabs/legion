@@ -415,6 +415,7 @@ The three share one module, which pins their dependency versions, and one image;
   A project with no stored visibility is an error that is tried again, never a public send.
 
 - The outbox sends a Legion plan or step record on exactly one record subject: the public record subject for a public project, its private form for a private one.
+  A session that follows the public record subject gets the private form too, for each private project it may see.
   NATS cannot require a private wrapper's project token to equal the event subject's project token, so the outbox and readers enforce that equality.
   A subject already stored is not rewritten.
   An issue event of a public project goes out on two subjects, `notifications.dispatch.issue.<KEY>.<type>` and `notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`.
@@ -423,9 +424,10 @@ The three share one module, which pins their dependency versions, and one image;
   Its message id is the one that public subject has, so a retry after a visibility change is dropped as a repeat where that copy is stored.
   The owner copies of issue, project and document events carry the reading that chose their subject: `sent_visibility`, and `sent_revision`, the revision of the project's newest switch or 0.
   Copies to agents and roles, Legion records and dependency wakes carry neither.
-  Dependency wake subjects depend on target visibility alone.
+  A dependency wake's subject depends on the target's project alone.
+  The plan of a wake of another project's issue already uses the decision of the send, in the transaction that records the pair, so a source that must take the private lane never gets an inline wake.
   An inline wake whose source turned private before it left waits, and the next batch gives the target an event of its own.
-  A private source in a different project appends genuine target-owned reconciliation work with a durable internal association; its receipt and time come from that event.
+  Such a source in a different project appends genuine target-owned reconciliation work with a durable internal association; its receipt and time come from that event.
   The event advances the target issue's sequence, history and update time, can reorder lists and can invalidate a conditional write.
   It carries no source metadata, but its time still reveals target reconciliation.
   Each foreign pair's inline wake or target event is committed before that wake is sent and survives restart.

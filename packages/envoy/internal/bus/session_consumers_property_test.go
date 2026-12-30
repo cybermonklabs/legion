@@ -270,6 +270,11 @@ func propertyPrivateEvents() []privateEventSubjects {
 			add(project, "notifications.dispatch.document."+project+".INFRA-1."+kind)
 		}
 	}
+	for _, kind := range []string{"plan.recorded", "step.recorded"} {
+		for _, issue := range []struct{ project, key string }{{"INFRA", "INFRA-1"}, {"INFRA", "INFRA-2"}, {"OTHER", "OTHER-1"}} {
+			add(issue.project, contracts.DispatchRecordSubject(issue.project, issue.key, kind))
+		}
+	}
 	return events
 }
 
@@ -288,9 +293,10 @@ func tokenSequences(alphabet []string, most int) []string {
 }
 
 // TestAFollowsPrivateFiltersTakeAPrivateEventExactlyWhenTheFollowTakesItsPublicTwin compares each
-// follow of up to four tokens past the issue family and three past the project and document
-// families, and each such follow with `>` after it, with every event of three issues, two projects
-// and two documents on the subjects it has in a public project.
+// follow of up to four tokens past the issue and record families and three past the project and
+// document families, and each such follow with `>` after it, with every event of three issues, two
+// projects and two documents and every record of those issues on the subjects it has in a public
+// project.
 func TestAFollowsPrivateFiltersTakeAPrivateEventExactlyWhenTheFollowTakesItsPublicTwin(t *testing.T) {
 	t.Parallel()
 	follows := []string{
@@ -301,7 +307,9 @@ func TestAFollowsPrivateFiltersTakeAPrivateEventExactlyWhenTheFollowTakesItsPubl
 		"notifications.*.issue.*.comment.created",
 		"notifications.dispatch.project.>",
 		"notifications.dispatch.document.>",
+		"notifications.dispatch.record.>",
 		"notifications.dispatch.*.INFRA.*.created",
+		"notifications.dispatch.*.INFRA.*.*.recorded",
 	}
 	alphabet := []string{"*", "INFRA", "OTHER", "INFRA-1", "comment", "created"}
 	for _, rest := range tokenSequences(alphabet, 4) {
@@ -311,6 +319,9 @@ func TestAFollowsPrivateFiltersTakeAPrivateEventExactlyWhenTheFollowTakesItsPubl
 		for _, family := range []string{"notifications.dispatch.project.", "notifications.dispatch.document."} {
 			follows = append(follows, family+rest, family+rest+".>")
 		}
+	}
+	for _, rest := range tokenSequences([]string{"*", "INFRA", "OTHER", "INFRA-1", "plan", "recorded"}, 4) {
+		follows = append(follows, contracts.DispatchRecordTopicPrefix+rest, contracts.DispatchRecordTopicPrefix+rest+".>")
 	}
 	events := propertyPrivateEvents()
 	taken := 0

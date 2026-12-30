@@ -1,7 +1,9 @@
 kind: Fixed
 body: |-
-  A session that follows a private project's project or document events shows them once. A
-  frame whose private subject and payload name different owners is not shown.
+  A session that follows a private project's project or document events shows them once, and a
+  Legion controller that follows its step and plan records gets them on their public topic. A
+  frame whose private subject and payload name different owners is not shown. A session with a
+  task subagent that follows a topic no longer loses the private events it follows itself.
 time: 2026-12-30T12:00:00Z
 custom:
   Issue: private-event-lanes

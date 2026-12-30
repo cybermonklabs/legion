@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -213,6 +214,17 @@ func retainLegacyTaskWake(ctx context.Context, tx pgx.Tx, sourceID int64, target
 	return true, nil
 }
 
+func laneVisibility(projects map[string]access.ProjectPrivacy, project string) (string, error) {
+	private, err := takesPrivateLane(projects, project)
+	if err != nil {
+		return "", err
+	}
+	if private {
+		return model.ProjectPrivate, nil
+	}
+	return model.ProjectPublic, nil
+}
+
 func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, targets []taskDependentIssue) ([]destination, error) {
 	var recorded []taskDependentIssue
 	if err := deps.lanes.statement(func() error {
@@ -255,17 +267,15 @@ func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, tar
 		var inline *destination
 		err := deps.lanes.statement(func() error {
 			return pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error {
-				var err error
-				if err := tx.QueryRow(ctx, `select visibility from projects where key = $1`, sourceProject).Scan(&target.sourceVisibility); err != nil {
+				projects, err := access.ReadPrivacy(ctx, tx, map[string]int64{sourceProject: 0, target.project: 0})
+				if err != nil {
 					return err
 				}
-				if err := tx.QueryRow(ctx, `select visibility from projects where key = $1`, target.project).Scan(&target.visibility); err != nil {
+				if target.sourceVisibility, err = laneVisibility(projects, sourceProject); err != nil {
 					return err
 				}
-				for _, visibility := range []string{target.visibility, target.sourceVisibility} {
-					if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
-						return fmt.Errorf("task dependency wake for %s requires stored project visibility, got %q", target.issue, visibility)
-					}
+				if target.visibility, err = laneVisibility(projects, target.project); err != nil {
+					return err
 				}
 				if target.sourceVisibility == model.ProjectPrivate {
 					written, err = appendTaskReconciliation(ctx, tx, deps.Broker, event.event.ID, target)

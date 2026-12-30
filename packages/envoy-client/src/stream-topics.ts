@@ -1,5 +1,6 @@
 import {
   AGENT_TOPIC_PREFIX,
+  dispatchRecordSubjectParts,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
@@ -174,5 +175,6 @@ export function rememberedTopics(topics: readonly string[] | undefined): string[
 }
 
 export function interestMatchForms(subject: string): string[] {
-  return topicForms(privateEventSubjectParts(subject) === undefined ? subject : publicForm(subject));
+  const owned = privateEventSubjectParts(subject) ?? dispatchRecordSubjectParts(subject);
+  return topicForms(owned === undefined ? subject : publicForm(subject));
 }

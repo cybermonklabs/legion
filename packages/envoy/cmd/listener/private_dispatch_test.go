@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -25,12 +26,16 @@ func TestPrivateDependencyFramesRequireTheirTargetProjectAndExactPayload(t *test
 		{name: "public project reader", projects: []string{"AA"}},
 		{name: "empty scope"},
 		{name: "wrong target", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.Payload = strings.ReplaceAll(item.Payload, "BB-1", "AA-1") }},
-		{name: "source field added", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.Payload = strings.TrimSuffix(item.Payload, "}") + `,"source_issue":"AA-1"}` }},
+		{name: "source field added", projects: []string{"BB"}, alter: func(item *contracts.Envelope) {
+			item.Payload = strings.TrimSuffix(item.Payload, "}") + `,"source_issue":"AA-1"}`
+		}},
 		{name: "wrong receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.EventID = "dispatch-72" }},
 		{name: "wrong trace receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.TraceID = "dispatch-72" }},
 		{name: "wrong source receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.SourceEventID = "72" }},
 		{name: "wrong dedupe receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.DedupeKey = "dispatch-72:dependency:BB-1" }},
-		{name: "duplicate project", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.Payload = strings.TrimSuffix(item.Payload, "}") + `,"project":"BB"}` }},
+		{name: "duplicate project", projects: []string{"BB"}, alter: func(item *contracts.Envelope) {
+			item.Payload = strings.TrimSuffix(item.Payload, "}") + `,"project":"BB"}`
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			item := base
@@ -145,6 +150,64 @@ func TestPrivateProjectAndDocumentFramesReachTheirProjectsReadersAlone(t *testin
 				if (shared.action == framePass) != want {
 					t.Errorf("the listener's verdict for a session of %s = %d (%s), want pass %t", reader, shared.action, shared.reason, want)
 				}
+			}
+		})
+	}
+}
+
+// TestARecordOfAPrivateProjectReachesItsControllerOnItsPublicTopicAlone stores a record of BB as the
+// outbox sends it once BB is private, with and without a public copy whose answer was lost before.
+// Both copies name one event, by which a session's plugin drops the second.
+func TestARecordOfAPrivateProjectReachesItsControllerOnItsPublicTopicAlone(t *testing.T) {
+	t.Parallel()
+	const (
+		controller = "ses_record_controller"
+		outsider   = "ses_record_outsider"
+		public     = "notifications.dispatch.record.BB.BB-1.step.recorded"
+		private    = "private.BB.notifications.dispatch.record.BB.BB-1.step.recorded"
+	)
+	for _, row := range []struct {
+		name         string
+		publicStored bool
+	}{
+		{"still queued when the project turns private", false},
+		{"stored in public with a lost answer", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			reader, stranger := startSessionStandIn(t, rig.url, controller, answerDone), startSessionStandIn(t, rig.url, outsider, answerDone)
+			requireStatus(t, rig.subscribe(t, rig.namedToken(controller, "BB"), controller, "notifications.dispatch.record.BB.BB-1.>", issueWild), http.StatusOK, "the controller's registration")
+			requireStatus(t, rig.subscribe(t, rig.namedToken(outsider, "AA"), outsider, "notifications.dispatch.record.>", issueWild), http.StatusOK, "the other project's registration")
+			item := contracts.Envelope{EventID: "dispatch-71", Source: "dispatch", SourceEventID: "71", TraceID: "dispatch-71", DedupeKey: "dispatch-71",
+				Payload: `{"id":71,"issue_key":"BB-1","project":"BB","seq":0,"type":"step.recorded","quiet":true,"actor":{"kind":"session","id":"legion-daemon:B"},"payload":{"id":"node-1","issue":"BB-1","changed":["result"]}}`}
+			store := func(subject string) {
+				t.Helper()
+				item.Topic = subject
+				if err := rig.harness.client.PublishStoredAs(t.Context(), subject, item, bus.StoredMsgID(item)); err != nil {
+					t.Fatalf("store the record on %s: %v", subject, err)
+				}
+			}
+			receive := func(standIn *sessionStandIn, subject string) {
+				t.Helper()
+				frame := receiveFrames(t, standIn, 1)[0]
+				if got := frame.msg.Header.Get(bus.RelayHeaderSubject); got != subject || frame.item.EventID != item.EventID || frame.item.DedupeKey != item.DedupeKey {
+					t.Fatalf("the session received event %s (%s) of %s, want the record's event %s on %s", frame.item.EventID, frame.item.DedupeKey, got, item.EventID, subject)
+				}
+			}
+			if row.publicStored {
+				store(public)
+				receive(reader, public)
+				receive(stranger, public)
+			}
+			rig.makePrivate(t, "BB")
+			store(private)
+			marker, _ := rig.storeEvent(t, infraEvent)
+			receive(reader, private)
+			reader.noneBefore(t, marker)
+			stranger.noneBefore(t, marker)
+			if got := rig.withheld(t, withheldPrivateProject); got != 1 {
+				t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1: the other project's session alone", withheldPrivateProject, got)
 			}
 		})
 	}
