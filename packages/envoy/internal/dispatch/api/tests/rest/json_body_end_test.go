@@ -29,7 +29,7 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 			t.Errorf("a value and the blank tail %q: %v, want it read", tail, err)
 		}
 	}
-	for _, tail := range append(apitest.JSONBodyTails(), apitest.JSONBodyTail{"blanks and bracket", " \n]"}, apitest.JSONBodyTail{"second object", "{}"}, apitest.JSONBodyTail{"word", "x"}) {
+	for _, tail := range append(apitest.JSONBodyTails(), apitest.JSONBodyTail{Name: "blanks and bracket", Text: " \n]"}, apitest.JSONBodyTail{Name: "second object", Text: "{}"}, apitest.JSONBodyTail{Name: "word", Text: "x"}) {
 		if err := read(`{"title":"One."}` + tail.Text); refusalCodeOf(err) != "INVALID_JSON" {
 			t.Errorf("a value and a %s: %v, want INVALID_JSON", tail.Name, err)
 		}
