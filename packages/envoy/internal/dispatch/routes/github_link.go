@@ -118,12 +118,6 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.OriginRefused, "invalid request origin")
 		return
 	}
-	req.Body = http.MaxBytesReader(w, req.Body, githubLinkMaxBody)
-	if person := req.PostFormValue(githubLinkPersonField); person != "" && person != r.principalKey(principal) {
-		setNoStoreNoReferrer(w.Header())
-		http.Redirect(w, req, githubLinkSettingsPage, http.StatusSeeOther)
-		return
-	}
 	nonce := auth.RandomToken("", 24)
 	generation := r.sourceGeneration(req)
 	exp := r.now().Add(githubLinkTTL).Unix()
