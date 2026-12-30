@@ -366,8 +366,7 @@ func repairUpkeepWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.Window
 			project_key = q.project_key, pending_since = q.pending_since
 		from embedding_queue q, unnest($1::text[], $2::text[]) k(kind, id)
 		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
-		and e.embedding is not null and e.embedded_hash = q.content_hash
-		and (e.text_snapshot, e.content_hash, e.covers) is distinct from (q.text_snapshot, q.content_hash, q.covers)`, kinds, ids); err != nil {
+		and e.embedding is not null and e.embedded_hash = q.content_hash`, kinds, ids); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `delete from embedding_queue q using embeddings e,
