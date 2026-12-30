@@ -570,7 +570,9 @@ func DialContext(ctx context.Context, name string, urls []string, environment fu
 // dial that is left, which opens no connection before the caller runs it. Under
 // WithConnectInBackground that dial still tries each server once before it returns, or the first alone
 // under WithConnectionChanges and none under WithFirstRound(false), and a server that takes the
-// connection and says nothing holds it for the connect timeout. A caller that cannot wait for that runs it in a goroutine of its own.
+// connection and says nothing holds it for the connect timeout. Each server whose try has not begun
+// once firstRoundBound has passed is left to the background. A caller that cannot wait for that runs
+// it in a goroutine of its own.
 func PrepareDial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (func() (*nats.Conn, error), error) {
 	return prepareDial(context.Background(), name, urls, environment, options...)
 }

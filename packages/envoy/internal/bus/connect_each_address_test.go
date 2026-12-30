@@ -16,15 +16,22 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 func serverName(index int) string { return fmt.Sprintf("server %d", index) }
 
 func fakeServers(t *testing.T, kinds ...string) (urls []string, dialled func() []string) {
+	t.Helper()
+	return fakeServersHeld(t, func() {}, kinds...)
+}
+
+func fakeServersHeld(t *testing.T, hold func(), kinds ...string) (urls []string, dialled func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var order []string
@@ -47,6 +54,7 @@ func fakeServers(t *testing.T, kinds ...string) (urls []string, dialled func() [
 				mu.Lock()
 				order = append(order, serverName(index))
 				mu.Unlock()
+				hold()
 				if kind == "refuses" {
 					_, _ = fmt.Fprintf(conn, `INFO {"server_id":"fake","version":"2.15.4","proto":1,"max_payload":1048576,"connect_urls":["%s"]}`+"\r\n", advertised)
 					_, _ = conn.Read(make([]byte, 4096))
@@ -238,6 +246,49 @@ func TestAConnectWithNoFirstRoundLeavesEachTryToTheBackground(t *testing.T) {
 			redial()
 			logtest.AwaitLogged(t, logged, "the connection", "envoy nats connected")
 			require.Equal(t, row.ends, strings.Count(logged.String(), "envoy nats reconnect attempt failed"), "the lines:\n%s", logged)
+		})
+	}
+}
+
+// Each address before the last one holds its try for the whole connect timeout, on a test clock.
+func TestAConnectInTheBackgroundHoldsItsCallerForThreeSilentAddressesAtMost(t *testing.T) {
+	t.Parallel()
+	_, accepting := testnats.StartConfig(t, "authorization { users: [{ user: service, password: service }] }\n", nil, false)
+	for _, row := range []struct {
+		name       string
+		silent     int
+		background bool
+		connected  bool
+	}{
+		{"the third address is tried first", 2, true, true},
+		{"the fourth address is left to the background", 3, true, false},
+		{"a connect with no background tries the fourth", 3, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dialClock := clocktest.New(time.Now())
+			urls, dialled := fakeServersHeld(t, func() { dialClock.Advance(connectTimeout) }, slices.Repeat([]string{"ends"}, row.silent)...)
+			held := make(chan struct{})
+			redial := sync.OnceFunc(func() { close(held) })
+			t.Cleanup(redial)
+			logged := &logtest.Buffer{}
+			options := []DialOption{
+				WithDialClock(dialClock), WithCredential(nats.UserInfo("service", "service"), nil),
+				WithLogger(slog.New(slog.NewTextHandler(logged, nil))),
+				WithRedialWait(func(int, time.Duration) time.Duration { <-held; return 0 }),
+			}
+			if row.background {
+				options = append(options, WithConnectInBackground())
+			}
+			conn, err := Dial("service", append(urls, accepting), func(string) (string, bool) { return "", false }, options...)
+			require.NoError(t, err)
+			t.Cleanup(conn.Close)
+			require.Equal(t, row.connected, conn.IsConnected(), "connected once the connect returned, after the tries of %v", dialled())
+			redial()
+			testwait.Until(t, "the connection to the address that answers", func() (string, bool) {
+				return conn.Status().String(), conn.IsConnected()
+			})
+			require.NotContains(t, logged.String(), natsconn.ConnectionUnprinted, "a line names an address that was left out as a failed try")
 		})
 	}
 }

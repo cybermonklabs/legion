@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch waits once, not once for each of its connections, for a NATS that answers nothing at start. Its first connection still tries each server for up to 5 seconds before the start goes on. While that connection has no answer, each later one of the same start leaves its tries to the background. A start with a NATS that answers is unchanged.
+  Dispatch waits once, not once for each of its connections, for a NATS that answers nothing at start. Its first connection still tries each server for up to 5 seconds before the start goes on, and begins no further try once 12 seconds have passed. While that connection has no answer, each later one of the same start leaves its tries to the background. A start with a NATS that answers is unchanged.
 time: 2026-12-30T06:30:00Z
 custom:
   Issue: INFRA-7368

@@ -83,18 +83,6 @@ type laterConnection struct {
 }
 
 func laterConnections(state *startupState) []laterConnection {
-	client := func(connect func(name string) (*bus.Client, error)) func(name string) laterConnection {
-		return func(name string) laterConnection {
-			return laterConnection{name, func() (func(), error) {
-				connected, err := connect(name)
-				if err != nil {
-					return nil, err
-				}
-				return connected.Close, nil
-			}}
-		}
-	}
-	intake, ciIntake := client(state.connectIntake(bus.WithWriteDeadline(delivery.IntakeWriteDeadline))), client(state.connectIntake())
 	return []laterConnection{
 		{"dispatch-agent-stream", func() (func(), error) {
 			_, closeConnection, err := state.openAgentStream(state.natsClient)
@@ -102,13 +90,20 @@ func laterConnections(state *startupState) []laterConnection {
 		}},
 		{"dispatch-private-projects", func() (func(), error) {
 			bucket, err := state.connectPrivateProjects()
-			if err != nil {
-				return nil, err
-			}
-			return bucket.Close, nil
+			return closing(bucket, err)
 		}},
-		intake("dispatch-intake"), intake("dispatch-job-intake"), intake("dispatch-legion-intake"), ciIntake("dispatch-ci-intake"),
+		{"dispatch-intake", func() (func(), error) {
+			client, err := state.connectIntake(bus.WithWriteDeadline(delivery.IntakeWriteDeadline))("dispatch-intake")
+			return closing(client, err)
+		}},
 	}
+}
+
+func closing(connection interface{ Close() }, err error) (closeConnection func(), _ error) {
+	if err != nil {
+		return nil, err
+	}
+	return connection.Close, nil
 }
 
 func (c laterConnection) open(t *testing.T) {
