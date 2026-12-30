@@ -744,9 +744,6 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.refuseStepsWithoutBoundaries(ctx); err != nil {
 		return err
 	}
-	if err := setKeyTriggers(ctx, database.Pool, false); err != nil {
-		return err
-	}
 
 	if err := mp.maps(ctx, tables); err != nil {
 		return err
