@@ -26,7 +26,7 @@ func (s St) rest(still, who, off int) shortEnding {
 			if p == 1 {
 				*q, s.Ot[1], s.Ow[1], s.Om[1], s.Og[1], s.Oq[1], s.On[1], s.Ox[1], s.Oy[1] = Prog{}, 0, 0, 0, 0, 0, 0, 0, 0
 			}
-			q.Up, q.C = 0, 0
+			q.Up, q.C, q.LastWrite, q.Seen = 0, 0, 0, 0
 		} else if q.Up == 0 {
 			s.starts(p)
 		}
@@ -62,7 +62,11 @@ func (s St) rest(still, who, off int) shortEnding {
 			}
 			e := s.top()
 			if e.S == s.C.W.A {
-				e = s.add(s.C.W.E)
+				var f fault
+				e, f = s.store(s.C.W.E)
+				if f != "" {
+					return shortEnding{result: string(f)}
+				}
 				renewed = round
 			}
 			s.answer(e)
@@ -118,7 +122,7 @@ func (s *St) judge(still, who int, know Prog, row int8, ahead, renewed, made, bo
 	if later {
 		s.Ot[0], s.On[0], s.Ow[0], s.Om[0] = s.Oq[0], s.Ox[0], s.Oy[0], s.Og[0]
 	}
-	result := s.judgeV3(still, who, know, row, ahead, renewed, made, both)
+	result := s.judgeEnding(still, who, know, row, ahead, renewed, made, both)
 	out := shortEnding{result: result}
 	if later && strings.HasPrefix(result, "LIMIT") {
 		out.result += ", after a gap"
@@ -137,7 +141,7 @@ func (s *St) judge(still, who int, know Prog, row int8, ahead, renewed, made, bo
 	return out
 }
 
-func (s *St) judgeV3(still, who int, know Prog, row int8, ahead, renewed, made, both bool) string {
+func (s *St) judgeEnding(still, who int, know Prog, row int8, ahead, renewed, made, both bool) string {
 	t, c, p := s.top(), s.C, s.P[0]
 	if !s.counts() && still == 2 {
 		return ""
@@ -266,7 +270,7 @@ func TestShortRuleJudgeSeparatesV3LabelsFromCurrentAcceptance(t *testing.T) {
 		s := state()
 		got := s.judge(0, 0, s.P[0], 1, false, true, false, true)
 		if !strings.HasPrefix(got.result, "LIMIT (b)") || !got.rejected || got.exception != "" {
-			t.Fatalf("a v3 limit silently accepted untold running mail: %+v", got)
+			t.Fatalf("a limit silently accepted untold running mail: %+v", got)
 		}
 	})
 	t.Run("same_list_at_old_number", func(t *testing.T) {

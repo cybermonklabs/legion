@@ -91,7 +91,7 @@ func (s *St) ruleList(e Ent, g int8) *rules.List {
 	if e.I == 0 {
 		return nil
 	}
-	return &rules.List{TopicList: rules.TopicList{Topics: topicsOf(s.Top[e.L])}, LogID: modelLogs[g], Name: uint64(e.first()), WriteID: modelID(e.write()), OfWrite: modelID(e.write()), Kind: modelKinds[e.K], ListID: modelID(e.D), OfList: uint64(e.O), OwnEnd: e.K == 3, Rights: rightsOf(e.V), CameBack: returnOf(e)}
+	return &rules.List{TopicList: rules.TopicList{Topics: topicsOf(s.Top[e.L])}, LogID: modelLogs[g], Name: uint64(e.first()), WriteID: modelID(e.I), FirstWrite: modelID(e.J), OfWrite: modelID(e.OJ), Kind: modelKinds[e.K], ListID: modelID(e.D), OfList: uint64(e.O), OwnEnd: e.K == 3, Rights: rightsOf(e.V), CameBack: returnOf(e)}
 }
 
 func (s *St) mark() *rules.WholeWanted {
@@ -259,10 +259,20 @@ func (s *St) repair(recovered *rules.ListEntry, above *rules.LogPosition, mark *
 	} else if above == nil && mark != nil {
 		above = &mark.Above
 	}
-	d := rules.BeforeListRewrite(rules.LandingFacts{
+	facts := rules.LandingFacts{
 		LogID: modelLogs[s.G], RecordLogID: s.recordLog(), LogLast: uint64(s.Last), Finished: finished, Recovered: recovered,
 		Before: optionalEntry(s.C.Prev, s.C.PG), Landing: optionalEntry(s.top(), s.G), Fanout: s.place(), Row: s.row(), RowID: modelID(s.Row.I), Above: above,
-	})
+	}
+	d := rules.BeforeListRewrite(facts)
+	if first := d.ReadFirst; first != nil {
+		facts.PreviousRead, facts.PreviousLogID, facts.Through = true, modelLogs[0], uint64(s.Th)
+		n := int8(first.LogSeq)
+		stands := s.at(n)
+		facts.AtFirst = &rules.ListBaseRead{LogID: modelLogs[s.G], Number: first.LogSeq, First: uint64(s.First), Leader: true, AllServers: true, OtherSubject: stands.I == 0 && n <= s.Last, SessionMatches: stands.I != 0, Entry: optionalEntry(stands, s.G)}
+		if d = rules.BeforeListRewrite(facts); d.ReadFirst != nil {
+			panic(fmt.Sprintf("the rule asks again for a number that was read: %+v", d))
+		}
+	}
 	if d.Take != nil {
 		if d.Gap && s.recordLog() != modelLogs[s.G] {
 			s.noteGap()
@@ -271,15 +281,20 @@ func (s *St) repair(recovered *rules.ListEntry, above *rules.LogPosition, mark *
 		if gap || d.Gap {
 			s.noteGap()
 		}
-		if rules.WholeWantedGapSince(mark, finished, *d.Take, w.K == 1 && modelID(w.E.I) == d.Take.WriteID) != nil {
+		mark, since := rules.WholeWantedAfterList(mark, finished, *d.Take, w.K == 1 && modelID(w.E.I) == d.Take.WriteID)
+		if since != nil {
 			s.noteGap()
 		}
-		s.finish(s.find(*d.Take), s.G, rules.WholeWantedAfterList(mark, finished, *d.Take, w.K == 1 && modelID(w.E.I) == d.Take.WriteID))
+		s.finish(s.find(*d.Take), s.G, mark)
 		return true
 	}
 	source, from := s.C.E, s.C.G
 	if d.Writing.Entry.WriteID != finished.WriteID {
-		source, from = s.find(d.Writing.Entry), s.G
+		chosen := d.Writing.Entry
+		if recovered != nil && recovered.WriteID == chosen.WriteID {
+			chosen = *recovered
+		}
+		source, from = s.find(chosen), s.G
 	}
 	next := Wr{E: source, K: 3, G: s.G, A: int8(d.Writing.After), Ab: int8(d.Writing.Above)}
 	next.E.S, next.E.F, next.E.B, next.E.O = 0, int8(d.Writing.Entry.FirstNumber), modelNumber(d.Writing.Entry.BeforeID), int8(d.Writing.Entry.OfList)
@@ -329,11 +344,11 @@ func (s *St) sending() rules.ListSendDecision {
 func (s *St) answer(e Ent) {
 	found := ruleEntry(e, s.G)
 	if e.I != 0 && rules.ListWriteLanded(s.attempt(), found) {
-		mark, finished, program := s.mark(), ruleEntry(s.C.E, s.C.G), s.C.W.K == 1
-		if rules.WholeWantedGapSince(mark, finished, found, program) != nil {
+		mark, since := rules.WholeWantedAfterList(s.mark(), ruleEntry(s.C.E, s.C.G), found, s.C.W.K == 1)
+		if since != nil {
 			s.noteGap()
 		}
-		s.finish(e, s.G, rules.WholeWantedAfterList(mark, finished, found, program))
+		s.finish(e, s.G, mark)
 		return
 	}
 	s.repair(nil, nil, s.mark(), false)
@@ -350,7 +365,10 @@ func (s *St) begin(w Wr, base *rules.LogPosition) {
 	}
 	got := rules.BeginListWrite(f)
 	w.E.S, w.E.F, w.E.I, w.E.C, w.E.B = 0, int8(got.Entry.FirstNumber), s.NI, int8(got.Entry.Count), modelNumber(got.Entry.BeforeID)
-	w.E.J, w.E.OJ = modelNumber(got.Entry.FirstWrite), modelNumber(got.Entry.OfWrite)
+	if w.K != 1 && w.K != 6 {
+		w.E.J = modelNumber(got.Entry.FirstWrite)
+	}
+	w.E.OJ = modelNumber(got.Entry.OfWrite)
 	if w.K == 1 || w.K == 4 {
 		s.Writes[w.E.L] = w.E.I
 	}
@@ -391,7 +409,7 @@ func (s *St) calls(r Req, waiting int8) (did callResult, a int, lacks bool, f fa
 	if moved || f != "" {
 		return callReconciles, again, false, f
 	}
-	change := rules.ListChange{Base: d.Base, BaseWrite: d.BaseWrite, Add: topicsOf(r.Ad), Remove: topicsOf(r.Rm), Start: r.Start != 0, Whole: r.Whole != 0, End: r.End != 0, ListID: modelID(r.D)}
+	change := rules.ListChange{Base: d.Base, BaseWrite: d.BaseWrite, LastWrite: modelID(r.LastWrite), Add: topicsOf(r.Ad), Remove: topicsOf(r.Rm), Start: r.Start != 0, Whole: r.Whole != 0, End: r.End != 0, ListID: modelID(r.D)}
 	if r.Whole != 0 {
 		change.Add = topicsOf(s.Top[r.L])
 	}
@@ -407,7 +425,7 @@ func (s *St) calls(r Req, waiting int8) (did callResult, a int, lacks bool, f fa
 	if s.Gap != 0 {
 		held = &rules.Gap{ID: "00000000000000000000000000000001", Kind: "lost"}
 	}
-	got := rules.ChangeList(rules.ListFacts{Current: s.ruleList(s.C.E, s.C.G), LogID: modelLogs[s.G], NewListID: modelID(s.NI + 1), AllSlicesPlaced: true, At: 1, Rights: rightsOf(r.V), WholeWanted: s.mark(), BaseLost: d.BaseLost, Gap: held}, change, verdicts)
+	got := rules.ChangeList(rules.ListFacts{Current: s.ruleList(s.C.E, s.C.G), LastWrite: rules.LastListWrite(optionalEntry(s.C.E, s.C.G)), LogID: modelLogs[s.G], NewListID: modelID(s.NI + 1), AllSlicesPlaced: true, At: 1, Rights: rightsOf(r.V), WholeWanted: s.mark(), BaseLost: d.BaseLost, Gap: held}, change, verdicts)
 	if d.BaseLost && held == nil && (got.Status == "changed" || got.Status == "stored" && s.mark() == nil) {
 		return callUnexpected, again, false, "NOTHELD the base counts as lost, and the answer names no gap"
 	}
@@ -424,6 +442,9 @@ func (s *St) calls(r Req, waiting int8) (did callResult, a int, lacks bool, f fa
 			did, answer = callChanged, changed
 		case "no_list":
 			did, answer = callNoList, noList
+			if waiting != 0 {
+				s.P[waiting-1].LastWrite, s.P[waiting-1].Seen = modelNumber(got.LastWrite), s.C.E.ownEnd()
+			}
 		case "ended":
 			did, answer = callEnded, ended
 		case "unavailable":
@@ -433,7 +454,7 @@ func (s *St) calls(r Req, waiting int8) (did callResult, a int, lacks bool, f fa
 		}
 		return did, answer, got.Lacks != nil && len(got.Lacks.Projects) != 0, f
 	}
-	w := Wr{K: 1, Pr: waiting, Bn: r.N, E: Ent{D: modelNumber(got.List.ListID)}}
+	w := Wr{K: 1, Pr: waiting, Bn: r.N, E: Ent{D: modelNumber(got.List.ListID), J: modelNumber(got.List.FirstWrite)}}
 	if d.BaseLost {
 		w.BaseLost = 1
 	}
@@ -452,14 +473,17 @@ func (s *St) calls(r Req, waiting int8) (did callResult, a int, lacks bool, f fa
 	}
 	w.E.setReturn(got.List.CameBack)
 	w.E.L = s.list(parent, top, by)
+	if end := s.C.E.ownEnd(); r.Whole != 0 && end != 0 && end != r.Seen {
+		f = "REVIVED a whole list is taken over an own end that came after its no_list"
+	}
 	s.begin(w, d.Base)
-	return callBegins, -1, false, ""
+	return callBegins, -1, false, f
 }
 
 func (s *St) reads() {
 	s.Pl++
 	if e := s.at(s.Pl); e.I != 0 {
-		if rules.ListPredecessorLost(modelLogs[s.RG], modelID(s.Row.I), ruleEntry(e, s.G)) {
+		if rules.ListPredecessorLost(modelLogs[s.RG], modelID(s.Row.I), rules.LogPosition{LogID: modelLogs[0], LogSeq: 1}, ruleEntry(e, s.G)) {
 			s.noteGap()
 		}
 		s.Row, s.RG = e, s.G

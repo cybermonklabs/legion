@@ -60,14 +60,18 @@ type Copy struct {
 // topics that it adds and removes, and whether its rights V name project R.
 type Req struct {
 	N, G, L, D, J     int8
+	LastWrite, Seen   int8
 	Ad, Rm            int16
 	Start, Whole, End int8
 	Pr, V             int8
 }
 
 // Prog saves N, G and J with the host's list so equal-number replacements remain distinguishable.
+// Seen is the own end that stood when its last no_list was made. No rule reads it.
 type Prog struct {
 	N, G, L, D, J int8
+	LastWrite     int8
+	Seen          int8
 	Ad, Rm        int16
 	Sa, Sm        int16
 	Up, Si, C     int8
@@ -91,7 +95,7 @@ type Send struct {
 // and Nx the highest number that was told as lost. The last line counts what was used up.
 type St struct {
 	Last, N, G, R, Th int8
-	Log               [9]Ent
+	Log               [16]Ent
 	C                 Copy
 	H                 [8]Copy
 	NH                int8
@@ -196,6 +200,25 @@ func (s *St) add(e Ent) Ent {
 		s.Ns = 0
 	}
 	return e
+}
+
+func (s *St) store(e Ent) (Ent, fault) {
+	e = s.add(e)
+	if e.K < 2 && e.F != 0 && (e.J == 0 || e.J == e.I) {
+		return e, "NAMED an entry that is its own first writing carries the number of a first writing"
+	}
+	return e, ""
+}
+
+// ownEnd names the own end that an entry shows: the end itself, or the one that a handover repeats.
+func (e Ent) ownEnd() int8 {
+	switch e.K {
+	case 1:
+		return e.I
+	case 3:
+		return e.OJ
+	}
+	return 0
 }
 
 func (s *St) cuts() {
