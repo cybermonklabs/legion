@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/accesswire"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 )
 
@@ -24,22 +25,20 @@ type Applied struct {
 	ContactAt *time.Time
 }
 
-type event struct{ kind, record, cause string }
-
-func preparation(project *accesswire.Project) event {
-	return event{KindPreparation, project.Key + " " + strconv.FormatInt(project.Revision, 10), causePreparation}
+func preparation(project *accesswire.Project) ends.End {
+	return ends.End{Kind: KindPreparation, Record: project.Key + " " + strconv.FormatInt(project.Revision, 10), Cause: causePreparation}
 }
 
-func eventsOf(before, after accesswire.List) []event {
-	var events []event
+func eventsOf(before, after accesswire.List) []ends.End {
+	var events []ends.End
 	for _, person := range after.OnHold {
 		if !slices.Contains(before.OnHold, person) {
-			events = append(events, event{KindHold, person, causeHold})
+			events = append(events, ends.End{Kind: KindHold, Record: person, Cause: causeHold})
 		}
 	}
 	for _, person := range after.Limited {
 		if !slices.Contains(before.Limited, person) {
-			events = append(events, event{KindMember, person, causeMember})
+			events = append(events, ends.End{Kind: KindMember, Record: person, Cause: causeMember})
 		}
 	}
 	now := make(map[string]*accesswire.Project, len(after.Projects))
@@ -56,7 +55,7 @@ func eventsOf(before, after accesswire.List) []event {
 		newPreparation := project != nil && project.State == accesswire.Preparing && (old.State != accesswire.Preparing || old.Revision != project.Revision)
 		if !newPreparation && (project == nil || old.State == accesswire.Public && project.State != accesswire.Public ||
 			slices.ContainsFunc(old.Named, func(person string) bool { return !slices.Contains(project.Named, person) })) {
-			events = append(events, event{KindProject, old.Key, causeProject})
+			events = append(events, ends.End{Kind: KindProject, Record: old.Key, Cause: causeProject})
 		}
 	}
 	for i := range after.Projects {
@@ -68,8 +67,8 @@ func eventsOf(before, after accesswire.List) []event {
 	return events
 }
 
-func reconciling(hash string, list accesswire.List) []event {
-	events := []event{{KindReconcile, hash, causeReconcile}}
+func reconciling(hash string, list accesswire.List) []ends.End {
+	events := []ends.End{{Kind: KindReconcile, Record: hash, Cause: causeReconcile}}
 	for i := range list.Projects {
 		if list.Projects[i].State == accesswire.Preparing {
 			events = append(events, preparation(&list.Projects[i]))
@@ -85,7 +84,7 @@ type applied struct {
 	restored     bool
 }
 
-func (a applied) events(verdict accesswire.Verdict, held accesswire.Record) ([]event, error) {
+func (a applied) events(verdict accesswire.Verdict, held accesswire.Record) ([]ends.End, error) {
 	if verdict.Outcome != accesswire.NewList && !a.restored {
 		return nil, nil
 	}
@@ -144,8 +143,8 @@ func (s Store) Apply(ctx context.Context, pending Pending, answer accesswire.Ans
 	}
 }
 
-func (s Store) store(ctx context.Context, pending Pending, verdict accesswire.Verdict, judgedBy int64, events []event) (cuts []int64, contact *time.Time, stored bool, err error) {
-	cuts = make([]int64, 0, len(events))
+func (s Store) store(ctx context.Context, pending Pending, verdict accesswire.Verdict, judgedBy int64, events []ends.End) (cuts []int64, contact *time.Time, stored bool, err error) {
+	cuts = []int64{}
 	err = logindb.InTx(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
 		var generation int64
 		if err := tx.QueryRow(ctx, `select generation from `+s.table()+` for update`).Scan(&generation); err != nil {
@@ -154,12 +153,12 @@ func (s Store) store(ctx context.Context, pending Pending, verdict accesswire.Ve
 		if generation != judgedBy {
 			return false, nil
 		}
-		for _, e := range events {
-			number, err := s.Cuts.Write(ctx, tx, e.kind, e.record, e.cause)
+		if len(events) > 0 {
+			written, err := s.Cuts.WriteAll(ctx, tx, events)
 			if err != nil {
 				return false, err
 			}
-			cuts = append(cuts, number)
+			cuts = written
 		}
 		err := tx.QueryRow(ctx, `update `+s.table()+` set generation = generation + 1, signed_record = $1, body = coalesce($2, body),
 				contact_at = greatest(contact_at, $3),

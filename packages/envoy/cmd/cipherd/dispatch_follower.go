@@ -16,17 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func newDispatchFollower(cfg config.NATSCallout, login *loginDatabase, client *projectaccess.Client, cut *connectionCut, registry *metrics.Registry) *people.Follower {
-	if cfg.AccessKeys == nil {
+func newDispatchFollower(access *people.Access, login *loginDatabase, client *projectaccess.Client, cut *connectionCut, registry *metrics.Registry) *people.Follower {
+	if access == nil {
 		return nil
 	}
-	store := people.Store{Pool: login.Pool, Schema: login.Schema, Cuts: ends.Store{Pool: login.Pool, Schema: login.Schema}}
+	store := people.Store{Pool: login.Pool, Schema: login.Schema, Cuts: ends.Store{Pool: login.Pool, Schema: login.Schema}, CutOn: access.CutOn}
 	if cut != nil {
-		store.CutOn, store.StartCuts = true, cut.looks.begin
+		store.StartCuts = cut.looks.begin
 		cut.looks.begins = make(chan chan struct{})
-		cut.looks.resolveBy(newDispatchLosses(store, *cfg.AccessKeys))
+		cut.looks.resolveBy(newDispatchLosses(store, access.Keys))
 	}
-	return &people.Follower{Store: store, Keys: *cfg.AccessKeys, Ask: askForAccessList(client), Clock: clock.Real(), Log: slog.Default(),
+	return &people.Follower{Store: store, Keys: access.Keys, Ask: askForAccessList(client), Clock: clock.Real(), Log: slog.Default(),
 		Metrics: people.NewMetrics(registry)}
 }
 
