@@ -8,27 +8,38 @@ depends_on:
   dispatch-api: build
   dispatch-architecture: build
   dispatch-asks: build
+  dispatch-auth: build
   dispatch-checks: build
   dispatch-delivery: build
   dispatch-deploys: build
+  dispatch-docs: build
   dispatch-documents: build
+  dispatch-duty: build
+  dispatch-embedqueue: build
+  dispatch-events: build
   dispatch-github: build
   dispatch-going: build
   dispatch-graph: build
+  dispatch-hnsw-freeze: build
   dispatch-identity: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
   dispatch-model: build
+  dispatch-outbox: build
   dispatch-platform: build
+  dispatch-pmdoc: build
   dispatch-posts: build
   dispatch-priorities: build
   dispatch-projects: build
   dispatch-push: build
+  dispatch-redeliver: build
   dispatch-refs: build
   dispatch-search: build
   dispatch-store: build
   dispatch-telemetry: build
+  dispatch-text: build
+  dispatch-textversions: build
   dispatch-upkeep: build
   dispatch-usecases: build
   dispatch-versions: build
@@ -37,6 +48,7 @@ depends_on:
   envoy-ci-evidence: build
   envoy-eventline: build
   envoy-listener: build
+  pgmigrate: build
   weborigin: build
 paths:
   - packages/envoy/cmd/dispatch
@@ -51,6 +63,7 @@ paths:
   - packages/envoy/internal/dispatch/issuerecords
   - packages/envoy/internal/dispatch/api/apitest
   - packages/envoy/internal/dispatch/apptest
+  - packages/envoy/internal/dispatch/benchtime
   - packages/envoy/internal/dispatch/telemetry/telemetrytest
   - packages/envoy/internal/dispatch/cmd/seed-issue-shape
 ---

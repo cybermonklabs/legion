@@ -329,5 +329,27 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 	keyedByTheLaterBuild()
 	rig.makePrivate(t)
 	walk("a project is private", true)
+	renamed := 0
+	for _, route := range rig.served.routes() {
+		if !route.SendsOnLaterPost {
+			continue
+		}
+		renamed++
+		what := route.Method + " " + route.Pattern + " under another name"
+		route.Pattern = versionPrefix(route.Version) + "/renamed/{id}"
+		request := rig.caller.presenting(t, route.Method, versionPrefix(route.Version)+"/renamed/"+post, scopedToken, nil)
+		request.SetPathValue("id", post)
+		actor, human, err := rig.served.optionalActor(request)
+		if err != nil {
+			t.Fatalf("%s: read the caller: %v", what, err)
+		}
+		response := httptest.NewRecorder()
+		held := rig.served.holdToSight(route, func(http.ResponseWriter, *http.Request) { t.Errorf("%s: its handler ran", what) })
+		withMountedRoute(route, loneCRWarner{}, held)(response, admitCaller(request, resolvedCaller{actor: actor, human: human}))
+		requireSentOn(what, strings.TrimPrefix(versionPrefix(route.Version), "/api/"), post, response)
+	}
+	if renamed != len(writes) {
+		t.Errorf("%d routes state SendsOnLaterPost, want the %d that take or answer a message", renamed, len(writes))
+	}
 	keyed("a project is private", callers[0])
 }

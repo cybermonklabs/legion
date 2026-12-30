@@ -98,7 +98,12 @@ func queryVector() []float32 { return angledVector(1, 1) }
 
 func defaultVector() []float32 { return angledVector(0, 1) }
 
-func issueEmbeddingText(title, spec string) string { return title + "\n\n" + spec + "\n" }
+func issueEmbeddingText(title, spec string) string {
+	if strings.TrimSpace(spec) == "" {
+		return title
+	}
+	return title + "\n\n" + spec + "\n"
+}
 
 func applySearchUpkeep(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -210,22 +215,44 @@ func windowOwedItems(t *testing.T, database *store.Store) {
 	}
 }
 
-func windowOwedOwners(t *testing.T, deps Deps) {
+func windowOwedOwners(t testing.TB, deps Deps) {
 	t.Helper()
 	service, ok := documentServiceOf(deps.Docs)
 	if !ok {
 		t.Fatal("the test server holds no document service to run the block-index tick with")
 	}
-	for range 10 {
-		tick, err := service.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
+	ctx := context.Background()
+	owed := func() int {
+		t.Helper()
+		documents, err := refs.DocumentsOwedWindows(ctx, deps.Store.Pool, "", math.MaxInt32)
+		if err != nil {
+			t.Fatalf("count the documents owed windows: %v", err)
+		}
+		count := len(documents)
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+			items, err := refs.ItemsOwedWindows(ctx, deps.Store.Pool, kind, "", math.MaxInt32)
+			if err != nil {
+				t.Fatalf("count the %ss owed windows: %v", kind, err)
+			}
+			count += len(items)
+		}
+		return count
+	}
+	for left := owed(); ; {
+		tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
 		if err != nil {
 			t.Fatalf("one pass of the block-index reconciliation: %v", err)
 		}
 		if tick.Windows == 0 {
 			return
 		}
+		now := owed()
+		if now >= left {
+			t.Fatalf("a pass of the block-index reconciliation windowed %d owners and left %d owed, no fewer than the %d before it: a writer queues them again",
+				tick.Windows, now, left)
+		}
+		left = now
 	}
-	t.Fatal("ten passes of the block-index reconciliation still had owners to window")
 }
 
 func embedWindowsAs(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, ownerKey string, vector []float32) {
