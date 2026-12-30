@@ -2222,8 +2222,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err != nil {
 		return err
 	}
-	managed := snapshot.Labeled || snapshot.Parent != nil
-	waitingForAdmission := !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)
+	waitingForAdmission := taskIssueWaitsForAdmission(snapshot, local)
 	admittedWithBlockers := local.admitted && snapshot.Open && !snapshot.Admission.Eligible
 	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
 		w.wakeIssueReconcile(snapshot.Issue)
@@ -2409,6 +2408,13 @@ func readLocalTaskIssueFacts(ctx context.Context, pool *store.Pool, issue string
 			left join issues using (key)`, issue).Scan(&local.admitted, &local.generation, &local.stoppedBy, &local.releasedForWait)
 		return local, err
 	})
+}
+
+// taskIssueWaitsForAdmission says the issue holds no admission slot and Dispatch lets admission give it one: the task
+// roster runs none of its tasks until admission does, and only admission can tell when.
+func taskIssueWaitsForAdmission(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
+	managed := snapshot.Labeled || snapshot.Parent != nil
+	return !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)
 }
 
 func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string, now time.Time) (taskgraph.Issue, map[string]dispatch.WorkflowTaskSlot, string) {
