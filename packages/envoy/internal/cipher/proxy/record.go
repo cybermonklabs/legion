@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -220,6 +221,33 @@ func leaving(w http.ResponseWriter, r *http.Request) *http.Request {
 	return r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { rec.left.Store(true) },
 	}))
+}
+
+// recheckedOnConnection is r with a trace that calls verify again once the transport holds a
+// connection for r (httptrace's GotConn): after the dial and the TLS handshake, and before the
+// transport writes any byte of r on that connection, so a recipient whose authority ended while
+// the connection was set up is refused there. A refusal ends r's context with verify's error,
+// which stops an HTTP/2 stream before its headers are written, and closes a connection that
+// carries r alone, which an HTTP/1.1 request is written on, so nothing of r reaches the service.
+func recheckedOnConnection(r *http.Request, verify func() error) *http.Request {
+	ctx, refuse := context.WithCancelCause(r.Context())
+	return r.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if err := verify(); err != nil {
+				refuse(err)
+				if !multiplexed(info.Conn) {
+					_ = info.Conn.Close()
+				}
+			}
+		},
+	}))
+}
+
+// multiplexed is whether conn is one other requests share: a connection that negotiated HTTP/2
+// in its TLS handshake.
+func multiplexed(conn net.Conn) bool {
+	state, ok := conn.(interface{ ConnectionState() tls.ConnectionState })
+	return ok && state.ConnectionState().NegotiatedProtocol == "h2"
 }
 
 // mayHaveLeft is whether the command's request may have reached its service (leaving); false on
