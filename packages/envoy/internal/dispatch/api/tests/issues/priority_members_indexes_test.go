@@ -248,8 +248,8 @@ func TestTheReadersPrioritiesReadAnswersAsTheStoredReadWhereNothingIsHidden(t *t
 
 // TestTheReadersPrioritiesReadGoesThroughThePartialIndexes holds the texts that a reader of fewer projects gets to the
 // check of TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes, under row security. Those texts also look
-// up whether an issue above a parked one states the priority: by both columns of the primary key, or by the issue alone,
-// which reads the few priorities of that one issue.
+// up by the issue whether an issue above a parked one states the priority, which reads the few priorities of that one
+// issue. They use priority_members_origins for nothing: its rows are those that no issue above states, hidden ones too.
 func TestTheReadersPrioritiesReadGoesThroughThePartialIndexes(t *testing.T) {
 	t.Parallel()
 	database := seedReadersPriorityFixture(t)
@@ -287,8 +287,8 @@ func TestTheReadersPrioritiesReadGoesThroughThePartialIndexes(t *testing.T) {
 		}
 	}
 	for _, index := range priorityMembersReadIndexes {
-		if !read[index] {
-			t.Errorf("no plan of the reader's texts reads %s, so they do not use the index its migration builds for the read", index)
+		if used := index != "priority_members_origins"; read[index] != used {
+			t.Errorf("a plan of the reader's texts reads %s: %t, want %t", index, read[index], used)
 		}
 	}
 }
@@ -318,8 +318,7 @@ func requirePriorityMembersReadThroughItsIndexes(t testing.TB, plan json.RawMess
 		if node.Type == "Bitmap Heap Scan" {
 			continue
 		}
-		byIssue := strings.Contains(node.IndexCond, "issue_key")
-		if looksUpAncestors && byIssue && (node.Index == "priority_members_issue" || node.Index == "priority_members_pkey" && strings.Contains(node.IndexCond, "priority_id")) {
+		if looksUpAncestors && node.Index == "priority_members_issue" && strings.Contains(node.IndexCond, "issue_key") {
 			continue
 		}
 		if !slices.Contains(priorityMembersReadIndexes, node.Index) {

@@ -336,6 +336,9 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 }
 
 func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
+	if err := core.ProjectApprovalReferenceLinks(ctx, q, links); err != nil {
+		return nil, err
+	}
 	rows := make([]referenceRowV2, len(links))
 	var documentRows []int
 	var ids []string

@@ -104,8 +104,14 @@ var priorityReaderOriginTerms = `backlog_stated as materialized (
 		from backlog_stated s
 		where not exists (
 			select 1
-			from backlog_above a join priority_members up on up.issue_key = a.above
-			where a.key = s.key and up.priority_id = s.priority and up.own
+			from backlog_above a
+			cross join lateral (
+				select up.priority_id
+				from priority_members up
+				where up.issue_key = a.above and up.own
+				offset 0
+			) up
+			where a.key = s.key and up.priority_id = s.priority
 		)
 	)`
 

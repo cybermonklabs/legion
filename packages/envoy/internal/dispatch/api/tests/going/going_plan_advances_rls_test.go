@@ -25,7 +25,8 @@ func TestACommandPlanGivesALimitedMemberNoStrategicPriority(t *testing.T) {
 			w := testserver.NewCommandWitness(t)
 			apitest.CreateTestPriority(t, w.Bob, map[string]any{"id": goal, "title": "Run the ferry on time"}, "")
 			under := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
-			bare := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry prices")
+			bare := apitest.CreatedIssue(t, "the issue under no goal",
+				apitest.CreateIssueUnder(t, w.Alice, apitest.CommandWitnessProject, "Ferry prices", "", nil)).Key
 			apitest.RequireCommandStatus(t, "put the issue under the goal", apitest.DispatchRequest(t, w.Bob, http.MethodPatch,
 				"/api/v2/issues/"+under, map[string]any{"advances": []string{goal}}, ""), http.StatusOK)
 			testserver.SeedMember(t, w.Db, *api.ServerDepsForTest(w.Server), apitest.CommandWitnessAlice, kind, apitest.CommandWitnessProject)

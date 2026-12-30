@@ -466,10 +466,10 @@ var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
 		` + IssueAdvancesTerms + `,
 		` + IssueComponentsTerms + issueRowCTEsEnd + issueRowLiveColumns + issueProgressColumnsUnread +
 	issueRowColumnsAfterProgress + `, ` + IssueRowLinksColumn + issueRowFrom + issueRowJoins +
-	`i.key = $1 and ` + access.IssueProjectClause("i.key", "$2") + "\n\t"
+	`i.key = $1 and ` + access.IssueProjectClause("$1::text", "$2") + "\n\t"
 
 var goingPlanIssueRowVisible = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, `, `+IssueRowLinksColumn,
-	`i.key = $1 and `+access.IssueProjectClause("i.key", "$2"), IssueComponentsTerms, ``, false)
+	`i.key = $1 and `+access.IssueProjectClause("$1::text", "$2"), IssueComponentsTerms, ``, false)
 
 func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue, error) {
 	if issue, ok := b.issues[ref]; ok {

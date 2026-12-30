@@ -69,12 +69,9 @@ func TestAWriterIsHeldToThePriorityRevisionItReads(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "stop the triggers that keep the keys", `do $$ begin
 		if exists (select from pg_trigger where tgrelid = 'priority_nodes'::regclass and tgname = 'zz_row_security_stamp') then
 			alter table priority_nodes disable trigger user;
-			alter table priority_tuples disable trigger user;
 		end if; end $$`)
 	apitest.SeedExec(t, rig.Database, "give the second goal to the private project",
 		`update priority_nodes set project_key = $2, owner = null, parties = null where kind = 'priority' and id = $1`, hidden, apitest.PrivateTestProject)
-	apitest.SeedExec(t, rig.Database, "give its edge to the private project",
-		`update priority_tuples set project_key = $2, owner = null, parties = null where to_kind = 'priority' and to_id = $1`, hidden, apitest.PrivateTestProject)
 
 	path := "/api/v1/issues/" + issue
 	read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, apitest.UnlistedPerson)

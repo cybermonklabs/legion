@@ -22,18 +22,25 @@ import (
 )
 
 var listingStatements = slices.Concat(statements(*api.ListingTextsNowForTest(&api.ListingTextsV1ForTest)), statements(*api.ListingTextsRoutedForTest(&api.ListingTextsV1ForTest)), plainV2KeysTexts(), []string{api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest)}, priorityPageStatements,
-	statements(*api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest)), statements(*api.ListingTextsRoutedForTest(&api.ListingTextsV1LimitedForTest)), []string{api.PriorityListingTextsKeysForTest(&api.PriorityListingsLimitedForTest), api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsLimitedForTest), api.PriorityListingTextsAfterForTest(&api.PriorityListingsLimitedForTest)})
+	statements(*api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest)), statements(*api.ListingTextsRoutedForTest(&api.ListingTextsV1LimitedForTest)), []string{api.PriorityListingTextsKeysForTest(&api.PriorityListingsLimitedForTest)})
 
-var priorityPageStatements = []string{api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsForTest), api.PriorityListingTextsAfterForTest(&api.PriorityListingsForTest)}
+var priorityPageStatements = []string{
+	api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsForTest), api.PriorityListingTextsAfterForTest(&api.PriorityListingsForTest),
+	api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsLimitedForTest), api.PriorityListingTextsAfterForTest(&api.PriorityListingsLimitedForTest),
+}
 
 var keyedListingCounts = map[string]string{
-	api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):  api.ListingTextCountForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))),
-	api.ListingTextPageForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):  api.ListingTextCountForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))),
-	api.ListingTextKeysForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))): api.ListingTextCountForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))),
-	api.ListingTextPageForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))): api.ListingTextCountForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))),
-	api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest):                                                    api.PriorityListingTextsCountForTest(&api.PriorityListingsForTest),
-	api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsForTest):                                                api.PriorityListingTextsCountForTest(&api.PriorityListingsForTest),
-	api.PriorityListingTextsAfterForTest(&api.PriorityListingsForTest):                                                   api.PriorityListingTextsCountForTest(&api.PriorityListingsForTest),
+	api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):        api.ListingTextCountForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))),
+	api.ListingTextPageForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):        api.ListingTextCountForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))),
+	api.ListingTextKeysForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):       api.ListingTextCountForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))),
+	api.ListingTextPageForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):       api.ListingTextCountForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))),
+	api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest):                                                          api.PriorityListingTextsCountForTest(&api.PriorityListingsForTest),
+	api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsForTest):                                                      api.PriorityListingTextsCountForTest(&api.PriorityListingsForTest),
+	api.PriorityListingTextsAfterForTest(&api.PriorityListingsForTest):                                                         api.PriorityListingTextsCountForTest(&api.PriorityListingsForTest),
+	api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest))): api.ListingTextCountForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest))),
+	api.ListingTextPageForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest))): api.ListingTextCountForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest))),
+	api.PriorityListingTextsKeysForTest(&api.PriorityListingsLimitedForTest):                                                   api.PriorityListingTextsCountForTest(&api.PriorityListingsLimitedForTest),
+	api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsLimitedForTest):                                               api.PriorityListingTextsCountForTest(&api.PriorityListingsLimitedForTest),
 }
 
 var listingReadStatements = slices.Concat(listingStatements, slices.Collect(maps.Values(keyedListingCounts)), []string{api.IssueFactsQueryForTest, api.IssueRowsQueryForTest})
