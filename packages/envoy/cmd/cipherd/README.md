@@ -66,6 +66,9 @@ The auth service refuses a missing, empty, malformed or inconsistent list before
 With the auth service off, it reads neither list.
 `BROKER_NATS_OWN_ACCOUNT_KINDS` names the kinds that sit in accounts of their own at a hub with the layout step `session`, with a space between them, and `session` for every session.
 Without it each client stays in the hub's global account, and a word that is no such kind stops the start.
+A kind may carry the moment at which all of it changes over, `dispatch@2027-01-20T12:00:00Z`, or goes back, `dispatch@until:2027-01-20T12:00:00Z` ([The account layout](../../infra/docs/nats-hub.md#the-account-layout) says when to set one).
+A copy that takes Dispatch or a listener kind back at a moment does not start while `BROKER_NATS_SESSION_PROFILES` offers `native`.
+Each copy names itself to the hub with both settings: `envoy-broker-callout kinds=dispatch@2027-01-20T12:00:00Z,session native=no`, with `kinds=none` for an empty setting.
 The start record names its value as `own_account_kinds`.
 The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.
 Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.

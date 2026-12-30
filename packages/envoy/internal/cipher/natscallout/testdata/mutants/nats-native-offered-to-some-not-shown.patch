@@ -1,0 +1,14 @@
+# nats-native-offered-to-some-not-shown: a copy that offers native to single sessions shows native=no.
+# package: ./cmd/cipherd/
+# must fail: TestTheHubListsWhichAuthProcessOffersNative
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -622,7 +622,7 @@
+ 		service, err := natscallout.Start(ctx, natscallout.Settings{
+ 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
+ 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
+-			Protected: cfg.NATS.Protected, OffersNative: cfg.NATS.SessionPaths.Rules.Offer == sessionpath.Offered,
++			Protected: cfg.NATS.Protected, OffersNative: cfg.NATS.SessionPaths.Rules.Offer == sessionpath.Offered && len(cfg.NATS.SessionPaths.Rules.OfferedTo) == 0,
+ 		}, deps)
+ 		fatal(err)
+ 		callout.Store(service)

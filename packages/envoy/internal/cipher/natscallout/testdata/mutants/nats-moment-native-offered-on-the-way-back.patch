@@ -1,0 +1,18 @@
+# nats-moment-native-offered-on-the-way-back: a copy starts that offers native while a kind that a session on native needs goes back at a moment.
+# package: ./cmd/cipherd/
+# must fail: TestTheStartRefusesSessionPathSettingsThatDoNotGoTogether/offered_while_dispatch_goes_back
+# must fail: TestTheStartRefusesSessionPathSettingsThatDoNotGoTogether/offered_while_listener_goes_back
+# must fail: TestTheStartRefusesSessionPathSettingsThatDoNotGoTogether/offered_while_webhook-listener_goes_back
+# must fail: TestTheStartRefusesSessionPathSettingsThatDoNotGoTogether/offered_while_edge-listener_goes_back
+# must fail: TestTheStartRefusesSessionPathSettingsThatDoNotGoTogether/offered_to_one_session_while_Dispatch_goes_back
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -43,7 +43,7 @@
+ 		if paths.Install == "" {
+ 			faults = append(faults, config.NATSSessionProfilesVariable+" offers native, and "+config.NATSNativeInstallVariable+" does not say which versions can run it")
+ 		}
+-		if word := kinds.NativeEnds(); word != "" {
++		if word := kinds.NativeEnds(); word != "" && !granted {
+ 			faults = append(faults, config.NATSSessionProfilesVariable+" offers native, and "+natslayout.KindsVariable+" names "+word+", so a session on native would lose its mail at that moment")
+ 		}
+ 	case sessionpath.NotOffered:
