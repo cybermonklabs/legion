@@ -1,0 +1,43 @@
+//go:build testhooks
+
+package access_test
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestAWriteScopedTokenCannotNamePeopleOfAnUnreadProject(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewNamedPersonFixture(t)
+	for _, row := range []struct {
+		name string
+		sees []string
+		want bool
+	}{
+		{name: "still a member", sees: []string{apitest.NamedPersonProject}, want: true},
+		{name: "no longer a member"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			viewer := model.Viewer{Person: apitest.AccessRestricted, Restricted: true, Sees: row.sees}
+			ctx := api.WithHeldViewerForTest(t.Context(), viewer)
+			api.HoldListedProjectForTest(ctx, viewer, apitest.NamedPersonProject)
+			if held, _ := api.ViewerFromForTest(ctx); !api.ViewerReadsForTest(held, apitest.NamedPersonProject) {
+				t.Fatal("test did not exercise a project-scoped write allowed to reach the handler")
+			}
+			target := func() (string, error) { return apitest.NamedPersonProject, nil }
+			s := api.NewServerForTest(api.ServerFieldsForTest{Deps: f.Deps})
+			got, err := api.ServerAllowedProjectLoginForTest(s, ctx, apitest.AccessOwner, target)
+			if row.want && (err != nil || got != apitest.AccessOwner) {
+				t.Errorf("visible project owner: %q, %v; want accepted", got, err)
+			}
+			if !row.want && err == nil {
+				t.Errorf("project scope alone confirmed the owner: %q", got)
+			}
+		})
+	}
+}

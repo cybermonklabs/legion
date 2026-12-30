@@ -20,7 +20,7 @@ import (
 
 var errLiveSocketClosed = errors.New("dispatch: the live socket closed")
 
-type liveSubscription interface{ stop() }
+type liveSubscription interface{ Stop() }
 
 type liveStreamer interface {
 	SendWait(ctx context.Context, frame any) error
@@ -33,7 +33,7 @@ type runningSubscription struct {
 	agentExit *natsExitWait
 }
 
-func (running *runningSubscription) stop() {
+func (running *runningSubscription) Stop() {
 	running.cancel()
 	if running.agentExit == nil {
 		<-running.done
@@ -257,7 +257,7 @@ func (s *server) endLive(socket *liveSocket, sub string, held *liveSub) {
 	socket.ending.Add(1)
 	go func() {
 		defer socket.ending.Done()
-		held.streamed.running.stop()
+		held.streamed.running.Stop()
 	}()
 }
 
