@@ -204,7 +204,7 @@ func registrationRepairRefusal() *edgeRefusal {
 
 const privateProjectsRefresh = 2 * time.Second
 
-const privateProjectsReadLimit = 3 * time.Second
+const privateProjectsReadLimit = 10 * time.Second
 
 const privateProjectsStale = 30 * time.Second
 
