@@ -143,6 +143,7 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context()})
 	root := rig.Issue(t, apitest.BrokerTestProject, "Visible ancestor", nil)
+	next := rig.Issue(t, apitest.BrokerTestProject, "Current visible ancestor", nil)
 	middle := rig.Issue(t, apitest.PrivateTestProject, "Private ancestor", map[string]any{"parent": root})
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", map[string]any{"parent": middle})
 	child := rig.Issue(t, apitest.BrokerTestProject, "Departing child", map[string]any{"parent": parent})
@@ -167,6 +168,8 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 	if len(frames) != 1 || !strings.Contains(string(frames[0].Wire.Event), middle) {
 		t.Fatalf("expected one queued removal naming %s before revocation, got %+v", middle, frames)
 	}
+	apitest.RequireTaken(t, "move the ancestor after the removal was queued",
+		rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+middle, map[string]any{"parent": next}), http.StatusOK)
 	rig.MakePrivate(t)
 	apitest.RequireTaken(t, "read the ancestor after revocation",
 		rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+middle, nil), http.StatusNotFound)
@@ -183,8 +186,8 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		if event.IssueKey != parent || event.Payload.Child != child || len(event.Payload.Ancestors) != 1 ||
-			event.Payload.Ancestors[0] != root || strings.Contains(string(frame.Event), middle) {
-			t.Fatalf("removal must name parent %s, child %s and only ancestor %s: %s", parent, child, root, frame.Event)
+			event.Payload.Ancestors[0] != next || strings.Contains(string(frame.Event), middle) {
+			t.Fatalf("removal must name parent %s, child %s and only current visible ancestor %s: %s", parent, child, next, frame.Event)
 		}
 	}
 	t.Run("replay", func(t *testing.T) {

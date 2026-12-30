@@ -777,11 +777,13 @@ function issueWriteTargets(
   const created = event.type === "issue.created";
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
+  const unlinked =
+    event.type === "issue.updated" && event.payload.parent === null && ancestors?.length === 0;
   const targets: RefreshTarget[] = [];
 
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] });
-  } else if (!created && (moved("parent") || moved("components") || moved("repo"))) {
+  } else if (!created && ((moved("parent") && !unlinked) || moved("components") || moved("repo"))) {
     targets.push({ queryKey: ["issue"] });
   } else {
     for (const ancestor of ancestors) {
@@ -1601,6 +1603,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (event.type === "child.added" || event.type === "child.removed") {
+    if (event.type === "child.removed") {
+      for (const ancestor of payloadStrings(event, "ancestors") ?? []) {
+        targets.push({ exact: true, queryKey: ["issue", ancestor] });
+        targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
+      }
+    }
     targets.push(referencePanel(issueReference));
     return targets;
   }

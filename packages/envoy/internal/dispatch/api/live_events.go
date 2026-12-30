@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -197,6 +199,10 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				resolved, resolvedEpoch = true, d.epoch
 			}
 			if seesUnknownReplySource != nil {
+				if !socketChildEventVisible(event.Event, viewer) {
+					after = event.Event.ID
+					continue
+				}
 				changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
 				if err == nil && changed {
 					event.Encoded, err = core.EncodeLiveEvent(event.Event)
@@ -217,6 +223,24 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 
 func liveEventNeedsProjection(kind string) bool {
 	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+}
+
+func socketChildEventVisible(event model.Event, viewer model.Viewer) bool {
+	if !contracts.IsDispatchChildEvent(event.Type) {
+		return true
+	}
+	raw, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return false
+	}
+	var payload struct {
+		Child string `json:"child_key"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return false
+	}
+	project, valid := contracts.IssueProject(payload.Child)
+	return valid && slices.Contains(viewer.Sees, project)
 }
 
 // eventVisible is whether the reader sees event: a workflow record by its issue's project
@@ -409,6 +433,10 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 			resolved = true
 		}
 		if seesUnknownReplySource != nil {
+			if !socketChildEventVisible(event, viewer) {
+				frames[i].Wire.Event = nil
+				continue
+			}
 			if _, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
 				return err
 			}

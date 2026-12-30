@@ -50,12 +50,10 @@ export function BodySlot({
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
   const key = issue.key;
-  const readChildren = (issue.children?.length ?? 0) > 0 || route.kind === "children";
+  const readChildren = route.kind === "children";
   const childPages = useChildIssuePages(key, key, readChildren);
-  // While the issue says it has no children the branch read is off, so no refresh reaches it, and
-  // rows it held from before (a child since moved away) are not drawn.
   const outlineIssue = useMemo(
-    () => ({ ...issue, children: readChildren ? (childPages.items ?? []) : [] }),
+    () => (readChildren ? { ...issue, children: childPages.items ?? [] } : issue),
     [issue, readChildren, childPages.items]
   );
   const {
@@ -137,7 +135,7 @@ export function BodySlot({
             takesFocus={takesFocus}
           />
         ) : (
-          <ChildBranchOwner.Provider value={key}>
+          <ChildBranchOwner.Provider value={readChildren ? key : undefined}>
             <IssueTree
               addressActs={acts}
               addressKey={following}

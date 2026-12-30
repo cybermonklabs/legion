@@ -626,6 +626,11 @@ const rules: Record<string, Rule> = {
     ],
     spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "pinned"],
   },
+  "an unlink with no visible destination leaves details outside the moved issue alone": {
+    event: event("issue.updated", issue({ ancestors: [], changed: ["parent"], parent: null })),
+    refreshes: ["detail", "log", "parentPanel", "components", "architecture", "referencesTab"],
+    spares: ["parent", "grandparent", "unrelatedDetail", "newParentPanel"],
+  },
   "a component change refreshes every issue detail and the component tree": {
     event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["components"] })),
     refreshes: ["unrelatedDetail", "components", "architecture"],

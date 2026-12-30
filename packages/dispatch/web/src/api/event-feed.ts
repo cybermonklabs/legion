@@ -12,6 +12,7 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+import { readLegacyChildRemovalAncestors, removeCachedChildRow } from "./issue-child-branch";
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -120,6 +121,7 @@ export function useEventFeed({
 
   useEffect(() => {
     const signedIn = queryClient.getQueryData<AuthenticatedUser>(["whoami"]);
+    const stopChildAncestry = new AbortController();
     let cursor = signedIn === undefined ? null : eventPosition(signedIn.event_head);
     let flush: number | undefined;
     let pendingAll = false;
@@ -214,6 +216,13 @@ export function useEventFeed({
           return;
         }
         try {
+          if (event.type === "child.removed") {
+            removeCachedChildRow(queryClient, event);
+            const { signal } = stopChildAncestry;
+            void readLegacyChildRemovalAncestors(queryClient, event, signal).then((found) => {
+              if (!signal.aborted && found.length > 0) queueRefresh(found);
+            });
+          }
           prependEventToLog(queryClient, event);
           hearLiveEvent(queryClient, event, viewer);
           if (
@@ -239,6 +248,7 @@ export function useEventFeed({
 
     return () => {
       stop();
+      stopChildAncestry.abort();
       stopFocus();
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
