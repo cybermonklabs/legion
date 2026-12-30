@@ -165,9 +165,9 @@ func storeColdReadCopies(t *testing.T, memory *memoryHarness, update []byte, cou
 // is checked byte for byte against the seed drawn as the upload's was
 // (docs.SeededUpdateAsStoredForTest), and the copy's own update is checked the same way against
 // itself. The copy's artifact row equals the upload's in every column but its id, its slug, its
-// name, its reference key, the time it was created and the count of its events (last_seq), which a
-// copy with no events has at zero. TestColdReadCacheEvictionPlateaus reads only such copies, so
-// this keeps its seed the product's.
+// name, its reference key, the time it was created, the count of its events (last_seq), which a
+// copy with no events has at zero, and writer_recorded, which only a request under a viewer sets.
+// TestColdReadCacheEvictionPlateaus reads only such copies, so this keeps its seed the product's.
 func requireSeededCopyIsTheUpload(t *testing.T, memory *memoryHarness, uploadedID, markdown string) {
 	t.Helper()
 	update, err := docs.SeededUpdateForTest(markdown)
@@ -187,7 +187,7 @@ func requireSeededCopyIsTheUpload(t *testing.T, memory *memoryHarness, uploadedI
 			select (select count(*) from doc_updates where artifact_id = $1),
 				coalesce((select (to_jsonb(u) - 'artifact_id' - 'created_at' - 'update')::text from doc_updates u where artifact_id = $1 limit 1), ''),
 				coalesce((select update from doc_updates where artifact_id = $1 limit 1), ''::bytea),
-				coalesce((select (to_jsonb(a) - 'id' - 'slug' - 'name' - 'ref_key' - 'created_at' - 'last_seq')::text from artifacts a where id = $1), '')
+				coalesce((select (to_jsonb(a) - 'id' - 'slug' - 'name' - 'ref_key' - 'created_at' - 'last_seq' - 'writer_recorded')::text from artifacts a where id = $1), '')
 		`, artifactID).Scan(&stored.rows, &stored.columns, &stored.update, &stored.artifact); err != nil {
 			t.Fatalf("read the stored row of document %s: %v", artifactID, err)
 		}
