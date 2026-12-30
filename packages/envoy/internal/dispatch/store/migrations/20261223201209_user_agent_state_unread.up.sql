@@ -1,5 +1,6 @@
 -- Deferred settlement keeps derived pair locks after every source-statement lock.
-create function public.user_agent_unread_state_owed() returns trigger language plpgsql as $$
+create function public.user_agent_unread_state_owed() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_op = 'INSERT' then
     perform public.user_agent_unread_owe(lower(new.login), new.session_id);

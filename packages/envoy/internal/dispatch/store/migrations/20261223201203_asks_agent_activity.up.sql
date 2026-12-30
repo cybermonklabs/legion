@@ -1,6 +1,7 @@
 -- An ask and an issue close must serialize before either transaction counts open asks.
 -- Older builds and direct SQL writers need the same issue-row guard as current handlers.
-create function public.agent_activity_asks_owed() returns trigger language plpgsql as $$
+create function public.agent_activity_asks_owed() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_op <> 'DELETE' then
     if new.state = 'open' and new.issue_key is not null then
@@ -20,7 +21,8 @@ end;
 $$;
 revoke execute on function public.agent_activity_asks_owed() from public;
 
-create function public.agent_activity_asks_truncated() returns trigger language plpgsql as $$
+create function public.agent_activity_asks_truncated() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.priority_members_trigger_lock('agent_activity_asks_truncated', false);
   perform public.agent_activity_refresh(array(select session_id from public.agent_activity where open_asks <> 0));

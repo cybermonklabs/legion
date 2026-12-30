@@ -1,15 +1,13 @@
 kind: Fixed
 body: |-
-  Activity, roster and unread-count triggers run as their source tables' owner, so a
-  request under row security can append a session's event and keeps whole-source values
-  even when some source rows are hidden from its writer. Their PL/pgSQL entry points and
-  helpers use a fixed search path, and no function in the family grants execution to
-  PUBLIC. The migration refuses existing triggers whose table and function have different
-  owners, and rolls back its rights changes. A same-named temporary debt table owned by
-  another role is refused before any of its statements run. Open a new connection after
-  that refusal. SET ROLE does not change an existing temporary table's owner.
-  Existing owner-created temporary tables on pooled connections remain usable.
-  The cross-project activity aggregate is classified as server content.
+  A write keeps the whole count of an agent's open asks, last activity and unread replies, and the whole
+  roster, whoever makes it: the fourteen trigger functions behind these values run as the owner of the
+  tables. With the writer's rights they would count only the rows that row-level security shows the writer,
+  and PostgreSQL would refuse such a write to a server whose requests run as `dispatch_app`. No server's
+  requests do yet, so today every value stays as it was.
+
+  A write on a connection where another role has made temporary tables of the same names is refused. Open a new
+  connection after that refusal, because `SET ROLE` does not change who owns an existing temporary table.
 time: 2026-12-29T12:25:28Z
 custom:
   Issue: INFRA-7293

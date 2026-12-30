@@ -1,6 +1,7 @@
 -- Older builds and direct SQL writers need the same ancestry guards as current handlers.
 -- A changed key preserves its old chain and publishes its new id for reads of an absent message.
-create function public.user_agent_unread_messages_owed() returns trigger language plpgsql as $$
+create function public.user_agent_unread_messages_owed() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_moved boolean;
 begin
@@ -42,7 +43,8 @@ end;
 $$;
 revoke execute on function public.user_agent_unread_messages_owed() from public;
 
-create function public.user_agent_unread_messages_truncated() returns trigger language plpgsql as $$
+create function public.user_agent_unread_messages_truncated() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.priority_members_trigger_lock('user_agent_unread_messages_truncated', false);
   delete from public.user_agent_unread;

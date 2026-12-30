@@ -54,11 +54,12 @@ create function public.user_agent_unread_count(of_login text, of_session text) r
         where r.login = $1 and r.reply_id = direct_thread.id
      )
 $$;
+revoke execute on function public.user_agent_unread_count(text, text) from public;
 
 -- A changed message's first old parent preserves the chain concurrent writers can still see.
 -- An inserted message has no old chain.
 create function public.user_agent_unread_link(of_node uuid, old_view boolean, out link_parent uuid, out link_ends boolean)
-language plpgsql stable as $$
+language plpgsql stable set search_path = pg_catalog, public, pg_temp as $$
 declare
   saved_inserted boolean;
 begin
@@ -75,10 +76,12 @@ begin
   link_ends := not found;
 end;
 $$;
+revoke execute on function public.user_agent_unread_link(uuid, boolean) from public;
 
 -- All climbs entering one cycle need the same representative, including after an ancestry change.
 -- Brent's cycle detection bounds memory independently of the chain's depth.
-create function public.user_agent_unread_root_of(start_id uuid, old_view boolean) returns uuid language plpgsql stable as $$
+create function public.user_agent_unread_root_of(start_id uuid, old_view boolean) returns uuid language plpgsql stable
+  set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_id uuid := start_id;
   v_link record;
@@ -116,9 +119,10 @@ begin
   end loop;
 end;
 $$;
+revoke execute on function public.user_agent_unread_root_of(uuid, boolean) from public;
 
 create function public.user_agent_unread_direct_pair(of_root uuid, out pair_login text, out pair_session text)
-language plpgsql stable as $$
+language plpgsql stable set search_path = pg_catalog, public, pg_temp as $$
 begin
   select lower(m.author->>'id'), substr(m.target, length('session:') + 1)
     into pair_login, pair_session
@@ -130,6 +134,7 @@ begin
      and m.author->>'kind' = 'user';
 end;
 $$;
+revoke execute on function public.user_agent_unread_direct_pair(uuid) from public;
 
 create function public.user_agent_unread_pair_of(in_reply_to uuid, issue_key text, target text, author jsonb)
 returns table(login text, session_id text) language sql stable as $$
@@ -140,10 +145,12 @@ returns table(login text, session_id text) language sql stable as $$
     from public.user_agent_unread_direct_pair(public.user_agent_unread_root_of($1, false)) pair
    where $1 is not null and pair.pair_login is not null
 $$;
+revoke execute on function public.user_agent_unread_pair_of(uuid, text, text, jsonb) from public;
 
 -- The count needs its own statement snapshot after the pair's row is held.
 -- Retrying handles another writer inserting or deleting that row during either lock attempt.
-create function public.user_agent_unread_refresh(logins text[], sessions text[]) returns void language plpgsql as $$
+create function public.user_agent_unread_refresh(logins text[], sessions text[]) returns void language plpgsql
+  set search_path = pg_catalog, public, pg_temp as $$
 declare
   pair record;
   counted integer;
@@ -172,8 +179,10 @@ begin
   end loop;
 end;
 $$;
+revoke execute on function public.user_agent_unread_refresh(text[], text[]) from public;
 
-create function public.user_agent_unread_owe(of_login text, of_session text) returns void language plpgsql as $$
+create function public.user_agent_unread_owe(of_login text, of_session text) returns void language plpgsql
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   if of_login is null or of_session is null then
     return;
@@ -183,9 +192,10 @@ begin
     on conflict (login, session_id) do nothing;
 end;
 $$;
+revoke execute on function public.user_agent_unread_owe(text, text) from public;
 
 create function public.user_agent_unread_owe_seed(of_seed uuid, of_reader text, of_exclusive boolean, of_old_view boolean)
-returns void language plpgsql as $$
+returns void language plpgsql set search_path = pg_catalog, public, pg_temp as $$
 begin
   if of_seed is null then
     return;
@@ -196,15 +206,17 @@ begin
     on conflict do nothing;
 end;
 $$;
+revoke execute on function public.user_agent_unread_owe_seed(uuid, text, boolean, boolean) from public;
 
 -- Fixed stripes bound advisory-lock usage when a write affects thousands of roots.
 create function public.user_agent_unread_stripe(of_id uuid) returns integer language sql immutable as $$
   select (pg_catalog.hashtextextended($1::text, 0) & 255)::integer
 $$;
+revoke execute on function public.user_agent_unread_stripe(uuid) from public;
 
 -- Shared climbs must visit each source link once, rather than once for every seed on the chain.
 create function public.user_agent_unread_roots(old_view boolean) returns table(start_id uuid, root_id uuid)
-language plpgsql stable as $$
+language plpgsql stable set search_path = pg_catalog, public, pg_temp as $$
 declare
   nodes uuid[];
   parents integer[];
@@ -291,12 +303,13 @@ begin
   end loop;
 end;
 $$;
+revoke execute on function public.user_agent_unread_roots(boolean) from public;
 
 -- An absent id needs its own guard so a concurrent publication cannot escape a read-by-id mark.
 -- Each volatile call needs a fresh snapshot after the guards already acquired.
 create function public.user_agent_unread_discovered()
 returns table(guard_stripe integer, guard_exclusive boolean, owed_login text, owed_session text)
-language plpgsql volatile as $$
+language plpgsql volatile set search_path = pg_catalog, public, pg_temp as $$
 begin
   return query
     with walked as materialized (
@@ -321,12 +334,13 @@ begin
      where w.root_id is null;
 end;
 $$;
+revoke execute on function public.user_agent_unread_discovered() from public;
 
 -- Discovery must repeat after guards are held, even when no lock acquisition waited.
 -- Expanding a guard set rolls back that attempt to preserve ascending stripe order.
 -- A later settlement in the same transaction can still upgrade an earlier shared guard in place.
 create function public.user_agent_unread_guard(out found_logins text[], out found_sessions text[])
-language plpgsql as $$
+language plpgsql set search_path = pg_catalog, public, pg_temp as $$
 declare
   guard_class constant integer := pg_catalog.hashtext('dispatch-user-agent-unread-roots');
   held_stripes integer[] := '{}';
@@ -379,8 +393,10 @@ begin
   delete from pg_temp.user_agent_unread_seeds;
 end;
 $$;
+revoke execute on function public.user_agent_unread_guard() from public;
 
-create function public.user_agent_unread_refresh_every_pair() returns trigger language plpgsql as $$
+create function public.user_agent_unread_refresh_every_pair() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_logins text[];
   v_sessions text[];
@@ -406,7 +422,8 @@ revoke execute on function public.user_agent_unread_refresh_every_pair() from pu
 
 -- Existing kept keys must also be visited so a rebuild removes counts whose source roots are gone.
 -- Limit each indexed input before merging, so the batch holds at most size pairs.
-create function public.user_agent_unread_fill_batch(size integer) returns integer language plpgsql as $$
+create function public.user_agent_unread_fill_batch(size integer) returns integer language plpgsql
+  set search_path = pg_catalog, public, pg_temp as $$
 declare
   passed_login text;
   passed_session text;
@@ -458,3 +475,4 @@ begin
   return cardinality(batch_logins);
 end;
 $$;
+revoke execute on function public.user_agent_unread_fill_batch(integer) from public;

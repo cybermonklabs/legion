@@ -51,7 +51,6 @@ func TestAWriterFiresTheKeptValuesTriggersWithoutTheRightToExecuteThem(t *testin
 		"grant all on all tables in schema public to " + role,
 		"grant usage on all sequences in schema public to " + role,
 		`do $$ declare ordinary regprocedure; begin
-			execute format('grant temporary on database %I to ` + role + `', current_database());
 			for ordinary in select oid from pg_proc where pronamespace = 'public'::regnamespace
 				and prokind = 'f' and prorettype <> 'trigger'::regtype and proowner = current_user::regrole loop
 				execute format('grant execute on function %s to ` + role + `', ordinary);

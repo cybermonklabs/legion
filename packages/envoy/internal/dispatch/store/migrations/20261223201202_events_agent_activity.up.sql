@@ -1,5 +1,6 @@
 -- Source triggers cover every writer, including older builds during rolling releases.
-create function public.agent_activity_events_owed() returns trigger language plpgsql as $$
+create function public.agent_activity_events_owed() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_op = 'INSERT' then
     perform public.agent_activity_owe(new.actor->>'id', false);
@@ -14,7 +15,8 @@ end;
 $$;
 revoke execute on function public.agent_activity_events_owed() from public;
 
-create function public.agent_activity_events_truncated() returns trigger language plpgsql as $$
+create function public.agent_activity_events_truncated() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.priority_members_trigger_lock('agent_activity_events_truncated', false);
   perform public.agent_activity_refresh(array(select session_id from public.agent_activity where last_activity is not null));

@@ -1,5 +1,10 @@
 -- Session activity belongs to the session, independently of its presence in the listener's roster.
 -- Source triggers cover older builds and direct SQL writers during rolling releases.
+--
+-- The trigger functions of this family run as their owner. With the writer's rights they would count only
+-- the rows that a row policy shows the writer, and store that count for everybody. What they call then
+-- runs with their rights too. PUBLIC may execute none of them, because a role that may execute an
+-- owner-run trigger function can bind it to a table of its own and have its own code run by it.
 create table public.agent_activity (
   session_id text primary key,
   -- One session's open-ask count fits the API's integer representation.
@@ -23,6 +28,7 @@ create function public.agent_open_asks(of_session text) returns integer language
      and a.author->>'id' = $1
      and (i.key is null or i.closed_at is null)
 $$;
+revoke execute on function public.agent_open_asks(text) from public;
 
 create function public.agent_last_activity(of_session text) returns timestamptz language sql stable as $$
   select e.created_at
@@ -31,10 +37,12 @@ create function public.agent_last_activity(of_session text) returns timestamptz 
    order by e.created_at desc
    limit 1
 $$;
+revoke execute on function public.agent_last_activity(text) from public;
 
 -- The count needs a fresh statement snapshot after acquiring the session row.
 -- A concurrent insert or delete can make either lock attempt miss, so retry until the row is held.
-create function public.agent_activity_refresh(sessions text[]) returns void language plpgsql as $$
+create function public.agent_activity_refresh(sessions text[]) returns void language plpgsql
+  set search_path = pg_catalog, public, pg_temp as $$
 declare
   counted text;
   asked integer;
@@ -57,10 +65,12 @@ begin
   end loop;
 end;
 $$;
+revoke execute on function public.agent_activity_refresh(text[]) from public;
 
 -- A distinct over events would read every event of each session to list it, so the walk takes one index
 -- probe for each. It answers the ids in their order, and an order by would run it to the last session.
-create function public.agent_activity_fill_batch(size integer) returns integer language plpgsql as $$
+create function public.agent_activity_fill_batch(size integer) returns integer language plpgsql
+  set search_path = pg_catalog, public, pg_temp as $$
 declare
   passed text;
   batch text[];
@@ -114,6 +124,7 @@ begin
   return cardinality(batch);
 end;
 $$;
+revoke execute on function public.agent_activity_fill_batch(integer) from public;
 
 -- Four temporary tables hold what a transaction owes the kept values, and no commit empties them. One
 -- that did would rebuild their indexes inside the lock that every write of one issue waits for, and
@@ -132,7 +143,8 @@ $$;
 -- Deleting a row, or making a table, gives the transaction its id, and no write may hold one while it
 -- waits for its owner's lock: the readers of events wait for the oldest id. So a write reaches
 -- kept_values_begin only through the triggers, after its lock.
-create function public.kept_values_begin() returns void language plpgsql as $$
+create function public.kept_values_begin() returns void language plpgsql
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   if coalesce(pg_catalog.current_setting('dispatch.kept_values_begun', true), '') = 'on' then
     return;
@@ -175,18 +187,45 @@ begin
   perform pg_catalog.set_config('dispatch.kept_values_begun', 'on', true);
 end;
 $$;
+revoke execute on function public.kept_values_begin() from public;
 
-create function public.kept_values_owed_ready() returns void language plpgsql as $$
+-- The debt tables stay with the connection and belong to the role that made them. A table of another
+-- role can carry that role's triggers, and a statement of these functions would run them as the owner.
+create function public.kept_values_check_owner() returns void language plpgsql
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  foreign_table pg_catalog.name;
 begin
+  select c.relname into foreign_table
+    from pg_catalog.pg_class c
+   where c.relnamespace = pg_catalog.pg_my_temp_schema()
+     and c.relname in ('agent_activity_owed', 'user_agent_unread_owed', 'user_agent_unread_seeds', 'user_agent_unread_parents')
+     and pg_catalog.pg_get_userbyid(c.relowner) <> current_user
+   limit 1;
+  if found then
+    raise exception 'kept-value temporary table pg_temp.% belongs to another role', foreign_table
+      using errcode = 'insufficient_privilege',
+            hint = 'Open a new connection.';
+  end if;
+end;
+$$;
+revoke execute on function public.kept_values_check_owner() from public;
+
+create function public.kept_values_owed_ready() returns void language plpgsql
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  perform public.kept_values_check_owner();
+  perform public.kept_values_begin();
   if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') = 'on' then
     return;
   end if;
-  perform public.kept_values_begin();
   perform pg_catalog.set_config('dispatch.kept_values_owed', 'on', true);
 end;
 $$;
+revoke execute on function public.kept_values_owed_ready() from public;
 
-create function public.agent_activity_owe(of_session text, recount boolean) returns void language plpgsql as $$
+create function public.agent_activity_owe(of_session text, recount boolean) returns void language plpgsql
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   if of_session is null then
     return;
@@ -196,6 +235,7 @@ begin
     on conflict do nothing;
 end;
 $$;
+revoke execute on function public.agent_activity_owe(text, boolean) from public;
 
 -- Source statements must finish before derived-state locks are acquired.
 -- The lock order is priority, unread stripes, then sorted activity and unread rows. No source row may
@@ -204,7 +244,7 @@ $$;
 -- The planner expects ten ids of an array it cannot see, so it prefers a new plan for each short
 -- one, and planning is most of what the settlement of one write costs.
 create function public.kept_values_settle_now() returns void language plpgsql volatile
-  set plan_cache_mode = force_generic_plan as $$
+  set plan_cache_mode = force_generic_plan set search_path = pg_catalog, public, pg_temp as $$
 declare
   owed record;
   active timestamptz;
@@ -250,9 +290,14 @@ begin
   end loop;
 end;
 $$;
+revoke execute on function public.kept_values_settle_now() from public;
 
-create function public.kept_values_settle() returns trigger language plpgsql as $$
+create function public.kept_values_settle() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
+  if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') = 'on' then
+    perform public.kept_values_check_owner();
+  end if;
   perform public.kept_values_settle_now();
   return null;
 end;

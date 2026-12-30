@@ -629,8 +629,7 @@ The activity and unread fills also visit already-kept keys, so a rebuild removes
 The trigger entry points for activity, roster and unread values run as the owner of their source tables.
 Their helper functions inherit that identity, so a request that sees only some source rows cannot replace a whole-source value with its own partial count.
 Every PL/pgSQL function in this family has a fixed `pg_catalog, public, pg_temp` search path, and no function in the family grants execution to `PUBLIC`.
-The migration refuses a trigger bound to a table whose owner differs from its function's owner, including a temporary table.
-That refusal rolls back the migration's rights changes.
+The files that make these trigger functions, `20261223201201` to `20261223201210`, give them these rights and revoke `EXECUTE` from `PUBLIC` in the same transaction, so they need none of the looks above.
 The release and boot fills run as the migration login, which must own those tables.
 
 `agent_roster_keep` uses `work_mem = '64MB'` because the default spills to disk at 22,890 sessions: the measured store took 115 ms with the default and 70 ms with 64 MB.
@@ -661,6 +660,7 @@ Deferred settlement with no owed value returns without inspecting the temporary 
 This protects an administrative SQL session that created same-named temporary tables before entering the owner's functions.
 Open a new connection after a refusal: `SET ROLE` does not change the owner of an existing temporary table.
 Owner-created temporary tables on pooled connections remain usable.
+One connection of a request pool serves `dispatch_app` and, inside `AsOwner`, the owner; both write through the owner's debt tables.
 Explicit immediate constraints settle each statement's debt; a later arbitrary SQL statement can still require a whole-transaction retry after a native conflict.
 
 ### Rebuild after writes that skipped triggers

@@ -1,6 +1,7 @@
 -- Closing an issue changes open-ask counts even when its ask rows do not change.
 -- The ask trigger's shared issue-row lock prevents a concurrent opening from being missed.
-create function public.agent_activity_issue_closed_owed() returns trigger language plpgsql as $$
+create function public.agent_activity_issue_closed_owed() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.agent_activity_owe(a.author->>'id', true)
      from public.asks a

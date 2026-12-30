@@ -1,6 +1,7 @@
 -- The live count matches login and reply_id, not the read row's session_id.
 -- Resolve both changed keys at settlement because ancestry can change after the source statement.
-create function public.user_agent_unread_reply_read_owed() returns trigger language plpgsql as $$
+create function public.user_agent_unread_reply_read_owed() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_op <> 'INSERT' then
     perform public.user_agent_unread_owe_seed(old.reply_id, old.login, false, false);

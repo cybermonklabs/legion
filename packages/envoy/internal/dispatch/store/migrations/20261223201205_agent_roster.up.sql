@@ -46,8 +46,10 @@ create function public.agent_roster_keep(sessions jsonb, sent timestamptz) retur
   values (true, $2, (select count(*) from listed))
   on conflict (singleton) do update set sent_at = excluded.sent_at, sessions = excluded.sessions
 $$;
+revoke execute on function public.agent_roster_keep(jsonb, timestamptz) from public;
 
-create function public.agent_roster_kept() returns trigger language plpgsql as $$
+create function public.agent_roster_kept() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   if pg_catalog.current_setting('transaction_isolation') <> 'read committed' then
     raise exception 'agent_roster_kept requires READ COMMITTED isolation (got %)',
@@ -60,7 +62,8 @@ end;
 $$;
 revoke execute on function public.agent_roster_kept() from public;
 
-create function public.agent_roster_cleared() returns trigger language plpgsql as $$
+create function public.agent_roster_cleared() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
 begin
   if pg_catalog.current_setting('transaction_isolation') <> 'read committed' then
     raise exception 'agent_roster_cleared requires READ COMMITTED isolation (got %)',
@@ -75,7 +78,8 @@ $$;
 revoke execute on function public.agent_roster_cleared() from public;
 
 -- Holding the source row prevents the fill from replacing a newer stored answer.
-create function public.agent_roster_fill() returns integer language plpgsql as $$
+create function public.agent_roster_fill() returns integer language plpgsql
+  set search_path = pg_catalog, public, pg_temp as $$
 declare
   stored record;
 begin
@@ -90,6 +94,7 @@ begin
   return (select sessions from public.agent_roster_state);
 end;
 $$;
+revoke execute on function public.agent_roster_fill() from public;
 
 create trigger agent_roster_kept after insert or update of answered, sessions, sent_at on public.route_roster
   for each row when (new.answered) execute function public.agent_roster_kept();
