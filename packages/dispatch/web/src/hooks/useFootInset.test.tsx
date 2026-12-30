@@ -650,6 +650,59 @@ test("the pass once a scroll of the document settles gives a box the reader scro
   }
 });
 
+function ListUnderFloat({ float }: { float: boolean }) {
+  return (
+    <>
+      <div data-testid="list" ref={sizedWithRoom(256, 640)} style={{ overflowY: "auto" }}>
+        <p data-testid="list-row">The last row of the list.</p>
+      </div>
+      <Float active={float} />
+    </>
+  );
+}
+
+async function whenAFloatComes(
+  before: number,
+  atThePass: number | undefined,
+  read: (list: HTMLElement) => void
+): Promise<void> {
+  boxes = { list: { bottom: window.innerHeight, top: window.innerHeight - 256 } };
+  under = "list-row";
+  const view = render(<ListUnderFloat float={false} />);
+  const list = screen.getByTestId("list");
+  try {
+    await nextFrame();
+    list.scrollTop = before;
+    view.rerender(<ListUnderFloat float />);
+    if (atThePass !== undefined) list.scrollTop = atThePass;
+    expect(list).not.toHaveAttribute(MARK_ATTRIBUTE);
+    await nextFrame();
+    expect(list).toHaveAttribute(MARK_ATTRIBUTE);
+    expect(list.getAttribute("style")).toContain("80px");
+    read(list);
+  } finally {
+    view.unmount();
+  }
+}
+
+test("a float that comes over a list standing at its end, with no scroll, gives the list its room and keeps it at its new end", async () => {
+  await whenAFloatComes(384, undefined, (list) => {
+    expect(list.scrollTop).toBe(464);
+  });
+});
+
+test("a list short of its end when a float comes, and back at its end before the pass, ends at its new end", async () => {
+  await whenAFloatComes(320, 384, (list) => {
+    expect(list.scrollTop).toBe(464);
+  });
+});
+
+test("a list the reader moved 80 px up from its end before the pass keeps its place when the float's room comes", async () => {
+  await whenAFloatComes(384, 304, (list) => {
+    expect(list.scrollTop).toBe(304);
+  });
+});
+
 test("a scroll of a scroller nested in a held box keeps the box held, and a scroll of the document after it lets the box go", async () => {
   boxes = { json: { bottom: window.innerHeight - 60, top: window.innerHeight - 316 } };
   under = "json-line";
