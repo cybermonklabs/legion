@@ -2,13 +2,7 @@ import { useMemo } from "react";
 import type { PriorityRow } from "../../api/types";
 import type { IssueStatus } from "../project/board-model";
 import { ageOf, AGES as ISSUE_AGES, runningIssueStatuses } from "../project/issues-table-model";
-import {
-  columnsById,
-  phoneHidden,
-  type TableColumn,
-  tableLayout,
-  withFunnelRoom,
-} from "./priority-table-model";
+import { columnsById, phoneHidden, type TableColumn, tableLayout } from "./priority-table-model";
 
 const WAITING_STATUSES: readonly IssueStatus[] = ["todo", "triage"];
 export const BACKLOG_STATUSES: readonly IssueStatus[] = ["backlog", "icebox"];
@@ -126,12 +120,13 @@ export const PRIORITY_ROW_ATTRIBUTE = "data-priority-row";
 export const PRIORITY_GROUP_ATTRIBUTE = "data-priority-group";
 export const PRIORITY_LINK_ATTRIBUTE = "data-priority-link";
 
-const layoutOf = (columns: readonly TableColumn<PriorityItem>[]) => ({
-  ...tableLayout(columns, "title", PRIORITY_ROW_ATTRIBUTE),
+export const PRIORITY_LAYOUT = {
+  ...tableLayout(PRIORITY_COLUMNS, "title", PRIORITY_ROW_ATTRIBUTE),
   fills: "title",
-});
-
-export const PRIORITY_LAYOUT = layoutOf(PRIORITY_COLUMNS);
-export const PRIORITY_WIDE_TOUCH_LAYOUT = layoutOf(withFunnelRoom(PRIORITY_COLUMNS));
+};
+export const PRIORITY_TOUCH_LAYOUT = {
+  ...PRIORITY_LAYOUT,
+  minimums: { ...PRIORITY_LAYOUT.minimums, title: 140 },
+};
 export const PRIORITY_PHONE_HIDDEN = phoneHidden(PRIORITY_COLUMNS);
 export const PRIORITY_SORTING = [{ id: "order", desc: false }];

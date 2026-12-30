@@ -55,6 +55,12 @@ This package has no `AGENTS.md`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
   A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
 
+- A popover draws nothing until the button that its `anchor` names is drawn, so it takes no focus from a page that lacks the button.
+  It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.
+  A ref or a function that gives `null` says that the button is missing.
+  A place on the page, such as a rectangle, names a button only through its `contextElement`; without one, the popover opens at the place as it is.
+  The rule is `useAnchorWatch` in `src/ui/popup-rules.ts`.
+
 - While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
   The list of open modals and the Tab ring are in `src/ui/modals.ts`.
   Tab goes from the modal's last control to the parts that stand above it and back, and stops only where the browser itself would stop.
