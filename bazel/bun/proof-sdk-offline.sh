@@ -105,6 +105,7 @@ fetch() {
   fi
   export BUN_INSTALL_CACHE_DIR=$cache
 
+  printf 'Offline SDK fetch: starting the proxy at %ss\n' "$SECONDS" >&2
   start_proxy "$work"
   if ! http_proxy="$proxy" https_proxy="$proxy" curl -sS -o /dev/null --max-time 60 https://registry.npmjs.org/; then
     echo "::error::the proxy refused registry.npmjs.org, so it faults more than the old proof SDK route"
