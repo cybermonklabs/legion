@@ -88,6 +88,32 @@ for (const [state, ask] of [
   ["answered", answeredAsk()],
   ["withdrawn", withdrawn],
 ] as const) {
+  test(`a framed card's ${state} decision draws its question above its document`, async () => {
+    const { view } = renderCard(
+      <AskCard
+        ask={ask}
+        documentPanel={<p>The document</p>}
+        head={HEAD}
+        initialThread={thread(ask)}
+        variant="full"
+      />
+    );
+    try {
+      const panel = await screen.findByText("The document");
+      const question = screen.getByText(ask.question);
+      expect(
+        question.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+for (const [state, ask] of [
+  ["answered", answeredAsk()],
+  ["withdrawn", withdrawn],
+] as const) {
   test(`a framed card's ${state} ask draws Reaches on its reply box's control line`, async () => {
     const { view } = renderCard(
       <AskCard ask={ask} head={HEAD} initialThread={followedThread(ask)} />

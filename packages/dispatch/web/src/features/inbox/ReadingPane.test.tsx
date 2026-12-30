@@ -2917,6 +2917,34 @@ test("Open page of a comment thread anchored in a project document opens the thr
   }
 });
 
+test("a reply under an answered decision opens on the decision's question, and More shows its place in the document", async () => {
+  const ask = decisionAsk({
+    answer: { at: "2026-10-08T01:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    state: "answered",
+  });
+  const getAsk = mockAskReads([ask]);
+  const { runtime, view } = renderThread(askThread(ask), {
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    const card = screen.getByTestId(`ask-${ask.id}`);
+    const inCard = within(card)
+      .getAllByText(ask.question)
+      .filter((words) => words.closest('[data-block-id="ship_it"]') === null);
+    expect(inCard).toHaveLength(1);
+    expect(
+      await screen.findByRole("menuitem", { hidden: true, name: "Show in the document" })
+    ).toBeDefined();
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
 test("a document that cannot be read falls back to the card, with Open page at the head", async () => {
   getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
   const { opened, view } = renderPane({ ask: decisionAsk() });
