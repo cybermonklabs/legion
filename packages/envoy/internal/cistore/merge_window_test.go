@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -33,6 +34,7 @@ func windowRun(id uint64, conclusion, observedAt, app string) contracts.CIObserv
 }
 
 type windowHead struct {
+	conn    *natsgo.Conn
 	s       *Store
 	writer  *Writer
 	z       *summarizer
@@ -53,6 +55,7 @@ func claimWindowHead(t *testing.T, listenerApp string, options ...Option) *windo
 	logs := &logtest.Buffer{}
 	listener := append([]Option{WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(t, fake)), WithMergeWindowApp(listenerApp)}, options...)
 	h := &windowHead{
+		conn:   conn,
 		s:      openStoreLogging(t, conn, logging.NewWithWriter("listener", logs), listener...),
 		writer: dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake))),
 		pub:    &recPub{},

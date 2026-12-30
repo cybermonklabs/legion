@@ -321,6 +321,7 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  other_change_saving: "Another change to this issue is being saved.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
   github_unreadable: "Details are unavailable for this repository.",
   names_unreadable: "Could not load the names this issue's rows cite.",
@@ -389,7 +390,7 @@ export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", {
   failed: "Not delivered",
   pending: "Sending",
   queued: "Queued",
-  sent: "Delivered",
+  sent: "Sent",
 } as const satisfies Record<DeliveryAttemptState, string>);
 
 export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", {

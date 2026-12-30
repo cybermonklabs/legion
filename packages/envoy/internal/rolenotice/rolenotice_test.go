@@ -441,7 +441,8 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 
 // The listener's letter of every drop it makes tells a forward Envoy did not confirm
 // (Drop.Forwarded): its text with the flag set is not its text without it, so a sender learns that
-// a session may hold the message.
+// a session may hold the message. The summary of a message too large for the bus says that it is,
+// and tells the forward too.
 func TestEveryListenerDropTellsAForwardThatMayHaveReachedAHolder(t *testing.T) {
 	t.Parallel()
 	in := inputs{sender: "ses_sender", role: "INFRA/tester", eventID: "01a26a0e", summary: "the first line", key: "a key"}
@@ -451,6 +452,14 @@ func TestEveryListenerDropTellsAForwardThatMayHaveReachedAHolder(t *testing.T) {
 			untold, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder}), sequence, "")
 			if told.Payload == untold.Payload {
 				t.Errorf("%s with holder %t: a forwarded drop's text is its unforwarded text:\n%s", reason, holder, told.Payload)
+			}
+			if reason != rolenotice.TooLarge {
+				continue
+			}
+			for forwarded, summary := range map[bool]string{true: told.PayloadSummary, false: untold.PayloadSummary} {
+				if !strings.Contains(summary, "too large for the message bus") || strings.Contains(summary, "may have reached a holder") != forwarded {
+					t.Errorf("%s with holder %t, forwarded %t: the summary is %q", reason, holder, forwarded, summary)
+				}
 			}
 		}
 	}

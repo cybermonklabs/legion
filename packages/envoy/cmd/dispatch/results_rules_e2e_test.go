@@ -563,7 +563,6 @@ func startRulesServer(t *testing.T) *rulesServer {
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKey})

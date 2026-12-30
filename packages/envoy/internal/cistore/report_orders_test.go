@@ -1651,6 +1651,52 @@ func TestAnOlderResultOutlivesAStaleRowOfItsRun(t *testing.T) {
 	}
 }
 
+func TestALaterCopyOfAnEarlierBuildsOlderResultIsNoNews(t *testing.T) {
+	t.Parallel()
+	const app = "271000"
+	for n, tc := range []struct {
+		name string
+		take func(*missedRig, head, []contracts.CIObservation)
+	}{
+		{name: "the older run's first result again", take: func(r *missedRig, _ head, runs []contracts.CIObservation) { r.record(runs[0]) }},
+		{name: "the older run's later result again", take: func(r *missedRig, _ head, runs []contracts.CIObservation) { r.record(runs[2]) }},
+		{name: "a listing of the commit", take: func(r *missedRig, h head, runs []contracts.CIObservation) {
+			listing := HeadListing{Runs: []contracts.CIObservation{runs[2], runs[3]}}
+			if _, err := (&Writer{store: r.store}).RecordHeadRuns(r.t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, listing); err != nil {
+				r.t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(9040+n)
+			runs := []contracts.CIObservation{
+				appRunAt(h, "test", 101, app, "success", "15:01"), appRunAt(h, "test", 102, app, "success", "15:02"),
+				appRunAt(h, "test", 101, app, "success", "15:03"), appRunAt(h, "test", 102, app, "skipped", "15:04"),
+			}
+			r.record(runs...)
+			r.put(h, func(st *State) {
+				check := st.Checks["test"]
+				check.Concluded.ObservedAt = runs[0].ObservedAt
+				st.Checks["test"] = check
+			})
+			told := r.wantSettled(h, 1, RunCounts{Skipped: 1}, "the earlier build's record")
+			if want := []ConcludedRunRef{{Name: "test", ID: 101, Conclusion: "success", Group: "passed"}}; !slices.Equal(told.ConcludedRuns, want) {
+				t.Fatalf("the settlement keeps %+v as the older results, want %+v", told.ConcludedRuns, want)
+			}
+			r.put(h, func(st *State) { st.SettledHash = st.Hash() })
+			tc.take(r, h, runs)
+			r.wantSettled(h, 1, RunCounts{Skipped: 1}, tc.name)
+			st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if kept := st.Checks["test"].Concluded; kept.CheckRunID != 101 || kept.Conclusion != "success" || kept.ObservedAt != runs[2].ObservedAt {
+				t.Errorf("the check keeps %+v, want the pass of run 101 at its later time", kept)
+			}
+			if !st.VerifiedSettlementStands() {
+				t.Error("the record lost its verified settlement, want it kept")
+			}
+		})
+	}
+}
+
 func TestAMarkOnAReplacedMergeCheckSettlesNothingAgain(t *testing.T) {
 	t.Parallel()
 	s := &Store{clock: clock.Real()}

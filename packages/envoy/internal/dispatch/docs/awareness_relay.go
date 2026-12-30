@@ -100,6 +100,14 @@ type awarenessHost interface {
 	countAwarenessChange(room string, client uint64, change awarenessChange)
 }
 
+type awarenessChange int
+
+const (
+	relayedState awarenessChange = iota
+	relayedRemoval
+	ownRemoval
+)
+
 type awarenessWindows struct {
 	beforeWatch        func(room string, aw *awareness.Awareness)
 	beforeSnapshot     func(room string, aw *awareness.Awareness, entries []awarenessEntry)

@@ -187,6 +187,7 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 			{"one project in the board order", `(i.project_key = $1::text)`, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), project, api.RankProjectListingsV1ForTest},
 		} {
 			for _, filter := range filters {
+				matched := 0
 				for _, page := range [][2]int{{0, 0}, {3, 0}, {3, 2}, {3, 90}} {
 					paged := page[0] > 0
 					args := listingAtCutPageArgs(texts.project, page[0], page[1])
@@ -197,7 +198,9 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 					}
 					head := atCutListingRows(t, database, apitest.BoundAtCut(t, headText, cut), withListingCut(args, cut))
 					main := atCutListingRows(t, database, apitest.BoundAtCut(t, mainListingAtCut(texts.projectFilter, texts.order, paged), cut), args)
-					if pastTheEnd := page[1] > len(keys); pastTheEnd {
+					if !paged {
+						matched = len(main)
+					} else if page[1] >= matched {
 						head, main = listingTotals(head), listingTotals(main)
 					}
 					requireSameAnswers(t, fmt.Sprintf("%s, %s, page %v, at cut %d", texts.name, filter.name, page, index+1), head, main)

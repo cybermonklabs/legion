@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"reflect"
@@ -2941,6 +2942,51 @@ func TestAnUnresolvedPassBelowAnUnfinishedRunIsNoPassInTheNameLevelFields(t *tes
 	}
 }
 
+func TestNeutralAndSkippedRunsAreCountedAsSkippedAndNeverAsPassed(t *testing.T) {
+	t.Parallel()
+	for i, conclusions := range [][3]string{
+		{"success", "neutral", "skipped"}, {"neutral", "success", "skipped"}, {"skipped", "neutral", "success"}, {"neutral", "skipped", "neutral"},
+	} {
+		t.Run(strings.Join(conclusions[:], "-"), func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(620+i)
+			var want RunCounts
+			groups := map[uint64]string{}
+			for j, name := range []string{"test", "test", "lint"} {
+				suite, id := fmt.Sprint(501+j), uint64(101+j)
+				r.attempt(h, suite, 1, "2026-11-19T15:39:00Z")
+				run := actionsRun(h, name, id, suite, "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z")
+				run.Conclusion = conclusions[j]
+				r.record(run, completedSuite(h, suite, 1, "2026-11-19T15:46:00Z"))
+				if run.Conclusion == "success" {
+					want.Passed++
+					groups[id] = "success passed"
+				} else {
+					want.Skipped++
+					groups[id] = run.Conclusion + " skipped"
+				}
+			}
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the commit published %d settlements, want 1", got)
+			}
+			sum := r.settled()
+			if sum.RunCounts == nil || *sum.RunCounts != want {
+				t.Errorf("the run counts are %+v, want %+v", sum.RunCounts, want)
+			}
+			got := map[uint64]string{}
+			for _, detail := range sum.CheckRunDetails {
+				got[detail.ID] = detail.Conclusion + " " + detail.Group
+			}
+			if !maps.Equal(got, groups) {
+				t.Errorf("the runs are listed as %v, want %v", got, groups)
+			}
+			line := fmt.Sprintf(": %d passed, 0 failed, 0 cancelled, %d skipped", want.Passed, want.Skipped)
+			if text := r.pub.last().PayloadSummary; !strings.Contains(text, line) {
+				t.Errorf("the headline is %q, want it to hold %q", text, line)
+			}
+		})
+	}
+}
+
 func TestEachRuleThatKeepsPlacesOrDropsARunAnswersWhatItChanged(t *testing.T) {
 	t.Parallel()
 	const suite, started, ended, later = "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z", "2026-11-19T15:50:00Z"
@@ -2955,6 +3001,7 @@ func TestEachRuleThatKeepsPlacesOrDropsARunAnswersWhatItChanged(t *testing.T) {
 		o.Status, o.Conclusion, o.CompletedAt, o.ObservedAt = "in_progress", "", "", o.StartedAt
 	}
 	older := func(o *contracts.CIObservation) { o.ObservedAt = started }
+	again := func(o *contracts.CIObservation) { o.CompletedAt, o.ObservedAt = later, later }
 	noApp := func(o *contracts.CIObservation) { o.AppID = "" }
 	noSuite := func(o *contracts.CIObservation) { o.SuiteID = "" }
 	noStart := func(o *contracts.CIObservation) { o.StartedAt = "" }
@@ -3033,6 +3080,8 @@ func TestEachRuleThatKeepsPlacesOrDropsARunAnswersWhatItChanged(t *testing.T) {
 	}{
 		{"a run the record did not hold", nil, check(run(101)), DecisionNew, isOwn},
 		{"a redelivery of the name's own run", []write{check(run(101))}, check(run(101)), DecisionRepeat, isOwn},
+		{"the result of the name's own run again, at a later time", []write{check(run(101))}, check(run(101, again)), DecisionTransition,
+			func(st State) bool { return own(st).CheckRunID == 101 && own(st).ObservedAt == later }},
 		{"the end of the name's own run", []write{check(run(101, running))}, check(run(101)), DecisionTransition, isOwn},
 		{"an end that names no App, suite, start or attempt", []write{check(run(101, running, secondAttempt))}, check(run(101, noApp, noSuite, noStart)), DecisionTransition,
 			func(st State) bool { return full(own(st), 2) }},
@@ -3041,6 +3090,8 @@ func TestEachRuleThatKeepsPlacesOrDropsARunAnswersWhatItChanged(t *testing.T) {
 			func(st State) bool { return own(st).CheckRunID == 102 && keptRun(st).Status == "in_progress" }},
 		{"an older run of the name", []write{check(run(102))}, check(run(101)), DecisionTransition, isKept},
 		{"a redelivery of a kept run", []write{check(run(102)), check(run(101))}, check(run(101)), DecisionRepeat, isKept},
+		{"the result of a kept run again, at a later time", []write{check(run(102)), check(run(101))}, check(run(101, again)), DecisionTransition,
+			func(st State) bool { return own(st).CheckRunID == 102 && keptRun(st).ObservedAt == later }},
 		{"the end of a kept run", []write{check(run(102)), check(run(101, running))}, check(run(101)), DecisionTransition, isKept},
 		{"the late start of a kept run that ended", []write{check(run(102)), check(run(101))}, check(run(101, running)), DecisionRepeat, isKept},
 

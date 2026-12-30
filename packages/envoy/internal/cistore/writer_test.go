@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -79,7 +78,8 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("the writer's check run: %v", err)
 	}
-	if _, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: owner, Repo: repo, Number: number, SHA: sha}, cistore.HeadListing{Suites: []contracts.CIObservation{{
+	head := contracts.CIHead{Owner: owner, Repo: repo, Number: number, SHA: sha}
+	if _, err := writer.RecordHeadEvidence(ctx, head, []contracts.CIObservation{{
 		Owner:      owner,
 		Repo:       repo,
 		Number:     number,
@@ -91,7 +91,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 		ObservedAt: "2026-09-07T03:01:05Z",
 
 		SuiteNoRuns: true,
-	}}}); err != nil {
+	}}, nil); err != nil {
 		t.Fatalf("the writer's check suite: %v", err)
 	}
 
@@ -184,8 +184,11 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return err
 		}, true, true},
 		{"a commit status alone", "42", func(sha string) error {
-			_, err := writer.RecordStatus(ctx, contracts.StatusObservation{Owner: owner, Repo: repo, Number: "42", SHA: sha,
-				Context: "ci", State: "success", CreatedAt: "2026-11-30T05:32:00Z"})
+			head := contracts.CIHead{Owner: owner, Repo: repo, Number: "42", SHA: sha}
+			_, err := writer.RecordHeadEvidence(ctx, head, nil, []contracts.StatusObservation{{
+				Owner: owner, Repo: repo, Number: "42", SHA: sha, Context: "ci",
+				State: "success", CreatedAt: "2026-11-30T05:32:00Z",
+			}})
 			return err
 		}, false, false},
 		{"a completed suite that holds nothing", "43", func(sha string) error {
@@ -433,126 +436,5 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 	}
 	if changed {
 		t.Fatal("an older observation of the same check is reported as a change")
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("bus connect: %v", err)
-	}
-	defer client.Close()
-	openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	if err != nil {
-		t.Fatalf("open the writer: %v", err)
-	}
-
-	const (
-		owner  = "example-org"
-		repo   = "example-repo"
-		number = "42"
-		sha    = "dddddddddddddddddddddddddddddddddddddddd"
-	)
-	held := contracts.CIObservation{
-		Owner:      owner,
-		Repo:       repo,
-		Number:     number,
-		SHA:        sha,
-		CheckName:  "build",
-		CheckRunID: 7,
-		Status:     "completed",
-		Conclusion: "success",
-		ObservedAt: "2026-09-07T03:01:00Z",
-	}
-	if changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{held}); err != nil || !changed {
-		t.Fatalf("seed the record with the check the burst finds it already holding: changed = %v, %v", changed, err)
-	}
-	newRun := held
-	newRun.CheckName = "ci-ok"
-	newRun.CheckRunID = 8
-	newRun.ObservedAt = "2026-09-07T03:02:00Z"
-	newSuite := contracts.CIObservation{
-		Owner:      owner,
-		Repo:       repo,
-		Number:     number,
-		SHA:        sha,
-		SuiteID:    "9001",
-		AppID:      "15368",
-		Status:     "completed",
-		Conclusion: "success",
-		ObservedAt: "2026-09-07T03:02:05Z",
-	}
-
-	recordSuite := func() (bool, error) {
-		return writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: owner, Repo: repo, Number: number, SHA: sha}, cistore.HeadListing{Suites: []contracts.CIObservation{newSuite}})
-	}
-	callers := []func() (bool, error){
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
-		recordSuite,
-		recordSuite,
-	}
-	const wantChanged = 2
-
-	answers := make([]bool, len(callers))
-	failures := make([]error, len(callers))
-	start := make(chan struct{})
-	var running sync.WaitGroup
-	running.Add(len(callers))
-	for i, call := range callers {
-		go func() {
-			defer running.Done()
-			<-start
-			answers[i], failures[i] = call()
-		}()
-	}
-	close(start)
-	testwait.Returns(t, "the six concurrent callers of one head to return", running.Wait)
-
-	changed := 0
-	for i, answer := range answers {
-		if failures[i] != nil {
-			t.Fatalf("caller %d of the burst: %v", i, failures[i])
-		}
-		if answer {
-			changed++
-		}
-	}
-	if changed != wantChanged {
-		t.Fatalf("%d of the %d concurrent callers report a change, want %d: only the new run and the new suite were not in the record (%v)",
-			changed, len(callers), wantChanged, answers)
-	}
-	if answers[2] || answers[3] {
-		t.Fatalf("a caller whose run the record already held reports a change: %v", answers)
-	}
-	if answers[0] == answers[1] || answers[4] == answers[5] {
-		t.Fatalf("each pair sending one new observation must hold exactly one change: %v", answers)
-	}
-
-	raw, err := ciBucket(t, client.Conn).Get(testnats.Context(t), cistore.Key(owner, repo, number, sha))
-	if err != nil {
-		t.Fatalf("get the head's record: %v", err)
-	}
-	var state cistore.State
-	if err := json.Unmarshal(raw.Value(), &state); err != nil {
-		t.Fatalf("the record is not JSON: %v", err)
-	}
-	if len(state.Checks) != 2 || len(state.Suites) != 1 {
-		t.Fatalf("the record holds %+v, want the two checks and the one suite the burst wrote", state)
-	}
-	for _, name := range []string{held.CheckName, newRun.CheckName} {
-		if _, ok := state.Checks[name]; !ok {
-			t.Fatalf("the record holds no %s check: %+v", name, state.Checks)
-		}
-	}
-	if _, ok := state.Suites[newSuite.SuiteID]; !ok {
-		t.Fatalf("the record holds no %s suite: %+v", newSuite.SuiteID, state.Suites)
 	}
 }

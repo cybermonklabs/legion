@@ -149,6 +149,8 @@ const (
 	// is the business of TagAdmin and of the google-service-account and anthropic-federation
 	// types, each of which demands one (TagRules).
 	TagRequesters = "requesters"
+	// TagRequesterRole requires a verified deployment placement on a group-owned agent-tier service account.
+	TagRequesterRole = "requester-role"
 	// TagScopes lists OAuth scope names, separated by white space, each the part of a Google scope
 	// that follows https://www.googleapis.com/auth/ (ParseScopes, Secret.ScopeURLs puts the prefix
 	// back). On a google-service-account secret they are the scopes its token is minted with; one
@@ -166,6 +168,8 @@ const (
 	// among them, ends each grant decided under the old one, which would otherwise mint at the new
 	// scopes at its next release.
 	TagScopes = "scopes"
+	// TagOneLiveToken limits a bound Google service account to one live access token.
+	TagOneLiveToken = "one-live-token"
 	// TagAdmin marks a secret whose grant is an administrator's: "true" is the only value the
 	// loader accepts, and anything else is refused (ReasonAdminMalformed). The broker cannot tell
 	// such a secret from its type — an admin console password and a personal API key are both
@@ -792,6 +796,10 @@ type Secret struct {
 	// administrator's, which the rules hold to human tier, a requesters list and an hour's cap
 	// (TagRules).
 	Admin bool
+	// GoogleAccount is the configured target account of a typed Google account binding.
+	GoogleAccount string `json:",omitempty"`
+	// OneLiveToken requires one live access token for GoogleAccount across broker replicas.
+	OneLiveToken bool `json:",omitempty"`
 	// Judge is the secret's judge tag as ParseJudge answers it, whole seconds from 1 to
 	// MaxJudgeSeconds, and 0 for a secret carrying none, which the model judge never decides
 	// (Set.JudgeSeconds). A value, never a pointer, for the same reason as MaxGrant. It is in
@@ -802,7 +810,8 @@ type Secret struct {
 	// none: the instruction the model judge follows when it decides a request for the secret. It
 	// is not in Version: it tells the judge how to decide requests to come and changes nothing a
 	// live grant may do, so writing it ends no grant.
-	Guidance string
+	Guidance      string
+	RequesterRole string
 	// ProfileDigest is the fingerprint of what a name is served as, for each name a grant of which
 	// a tag or the profiles file can widen:
 	// a profile's entry's, with the kind it is behind, its source's proxy-narrowed tag and, behind
@@ -866,12 +875,20 @@ func (secret Secret) Type() string {
 
 // PersonApprovesEveryRelease reports whether a person approves every release of the secret, so
 // the model judge decides none of its requests whatever its judge tag says: a secret tagged admin
-// (TagAdmin), and an anthropic-federation secret (TypeAnthropicFederation, read from its Source
-// with ParseTypeSource), whose token can be an organization administrator's whether or not the
-// tag says so. Each of the judge's gates reads it (requests' judgeKey, judgeStillDecides,
-// currentPolicyAdmits and JudgePolicy).
+// (TagAdmin), a secret tagged one-live-token (TagOneLiveToken), and an anthropic-federation secret
+// (TypeAnthropicFederation, read from its Source with ParseTypeSource), whose token can be an
+// organization administrator's whether or not the tag says so. Each of the judge's gates reads it
+// (requests' judgeKey, judgeStillDecides, currentPolicyAdmits and JudgePolicy).
 func (secret Secret) PersonApprovesEveryRelease() bool {
-	return secret.Admin || secret.Type() == TypeAnthropicFederation
+	return secret.Admin || secret.OneLiveToken || secret.Type() == TypeAnthropicFederation
+}
+
+func oneLiveTokenDigest(secret Secret) string {
+	if !secret.OneLiveToken {
+		return secret.ProfileDigest
+	}
+	digest := sha256.Sum256([]byte(TagOneLiveToken + "\n" + secret.GoogleAccount + "\n" + secret.ProfileDigest))
+	return hex.EncodeToString(digest[:])
 }
 
 // LegionSlackBotToken is the stored secret that holds the Legion Slack app's bot token, by the
@@ -931,7 +948,7 @@ type Set struct {
 	// excludes value versions and local value-read outcomes.
 	observed map[string]*sourceMetadata
 	// Version is the SHA-256 of every served secret's name, owner, tier, source, max-grant,
-	// github-owners, requesters, scopes, admin, project, project-channels and judge, and of the
+	// github-owners, requesters, requester-role, scopes, admin, project, project-channels and judge, and of the
 	// fingerprint of each profile it serves and of each name it serves behind the proxy
 	// (Secret.ProfileDigest): equal versions are equal policies. A request records
 	// the version it was decided under, so a live grant is re-evaluated only once the policy
@@ -1135,11 +1152,27 @@ func NewSet(secrets map[string]Secret) *Set {
 		default:
 			fmt.Fprintf(digest, "%s\t%s\t%s\t%s\t%s\t%s%s%s%s%s%s\n", s.secret.Name, s.secret.Owner, s.secret.Tier, s.secret.Source, s.secret.MaxGrant, s.secret.GitHubOwners, requesters, scopes, admin, projectTags, judge)
 		}
-		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "") {
+		if s.secret.RequesterRole != "" {
+			fmt.Fprintf(digest, "%s\trequester-role=%s\n", s.secret.Name, s.secret.RequesterRole)
+		}
+		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "" || s.secret.OneLiveToken) {
 			fmt.Fprintf(digest, "%s\tprofile=%s\n", s.secret.Name, s.secret.ProfileDigest)
 		}
 	}
 	return &Set{Version: hex.EncodeToString(digest.Sum(nil)), Secrets: secrets}
+}
+
+// ValidRequesterRole reports whether role is one placement label in a source tag or broker setting.
+func ValidRequesterRole(role string) bool {
+	return record.ValidService(role) && role[0] != '-' && role[len(role)-1] != '-'
+}
+
+func requesterRoleDigest(digest, role string) string {
+	if role == "" {
+		return digest
+	}
+	sum := sha256.Sum256([]byte(digest + "\trequester-role=" + role))
+	return hex.EncodeToString(sum[:])
 }
 
 // ServiceOwned reports whether the set serves name as a registered service's secret. Who is a

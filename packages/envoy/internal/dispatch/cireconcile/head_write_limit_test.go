@@ -8,12 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -36,17 +34,12 @@ func (w *slowHeadWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHe
 	return w.Writer.RecordHeadRuns(ctx, head, listing)
 }
 
-func (w *slowHeadWriter) RecordHeadStatuses(ctx context.Context, head contracts.CIHead, statuses []contracts.StatusObservation) (bool, error) {
+func (w *slowHeadWriter) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, suites []contracts.CIObservation, statuses []contracts.StatusObservation) (bool, error) {
 	w.statuses++
 	if w.refuse != nil {
 		return false, w.refuse
 	}
-	return w.Writer.RecordHeadStatuses(ctx, head, statuses)
-}
-
-func (w *slowHeadWriter) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
-	w.statuses++
-	return w.Writer.RecordStatus(ctx, observation)
+	return w.Writer.RecordHeadEvidence(ctx, head, suites, statuses)
 }
 
 func (h *harness) slowHeads(wait func(ctx context.Context, write int) error) *slowHeadWriter {
@@ -133,39 +126,6 @@ func TestAHeadsRecordsStopAtTheirLimitAndTheNextPassTakesTheHead(t *testing.T) {
 	h.requireBothSuites()
 	if state, _, _ := h.record(); len(state.Statuses) != 1 {
 		t.Errorf("the next pass left statuses %+v, want the head's one", state.Statuses)
-	}
-}
-
-type stoppedStatusWriter struct {
-	Writer
-	cancel   context.CancelFunc
-	statuses []string
-}
-
-func (w *stoppedStatusWriter) RecordHeadStatuses(context.Context, contracts.CIHead, []contracts.StatusObservation) (bool, error) {
-	return false, envoybustest.ErrTooLarge
-}
-
-func (w *stoppedStatusWriter) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
-	w.statuses = append(w.statuses, observation.Context)
-	w.cancel()
-	return false, ctx.Err()
-}
-
-func TestAStoppedStatusWriteLeavesTheNextStatusUncalled(t *testing.T) {
-	t.Parallel()
-	h := newHeadBatchRig(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	writer := &stoppedStatusWriter{Writer: h.writer, cancel: cancel}
-
-	changed, ok := h.r.record(ctx, writer, h.head, headAnswer{
-		suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success")},
-		statuses: []github.RepoStatus{headBatchStatus("ci/first", "failure"), headBatchStatus("ci/second", "success")},
-	})
-
-	if !changed || ok || len(writer.statuses) != 1 || writer.statuses[0] != "ci/first" {
-		t.Fatalf("stopped fallback = changed %v, ok %v, statuses %v; want the runs recorded, not ok, and only ci/first called", changed, ok, writer.statuses)
 	}
 }
 

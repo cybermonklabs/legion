@@ -183,18 +183,18 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 //
 // For a suite short in a later attempt (cistore.HeadRecord.ShortReruns) the answer also lists the
 // jobs of its workflow run's latest attempt, once, and writes onto each check run it read the
-// attempt GitHub gives the job of the same id. A re-run that keeps jobs of the attempt before is
-// short so: GitHub gives each job it keeps a new id in the new attempt and sends no webhook of it,
-// and the check run says nothing of its attempt. An attempt that starts between the two lists has
-// other ids, so it places none of the runs read, and the head stays held. A job list GitHub
-// refuses for good (a 403 that is no rate limit, a 404) is logged and leaves the runs unplaced:
-// what was read is written, and the listener asks again on its own waits. Any other failure of the
-// list has the head read again after the backoff, and is passed over in the same way at its
-// rerunJobsTries-th failure since the head was last read whole, so a list that keeps failing is
-// read only as long as the listener asks. Until then the read writes nothing, so what else it
-// found, such as the end of another run, waits for those tries too. A verify request passes the
-// list over at once: the settlement it holds back waits on no job's attempt. A rate limit is never
-// passed over.
+// attempt GitHub gives the job of the same id. It lists none for a full record, which takes no
+// attempt. A re-run that keeps jobs of the attempt before is short so: GitHub gives each job it
+// keeps a new id in the new attempt and sends no webhook of it, and the check run says nothing of
+// its attempt. An attempt that starts between the two lists has other ids, so it places none of the
+// runs read, and the head stays held. A job list GitHub refuses for good (a 403 that is no rate
+// limit, a 404) is logged and leaves the runs unplaced: what was read is written, and the listener
+// asks again on its own waits. Any other failure of the list has the head read again after the
+// backoff, and is passed over in the same way at its rerunJobsTries-th failure since the head was
+// last read whole, so a list that keeps failing is read only as long as the listener asks. Until
+// then the read writes nothing, so what else it found, such as the end of another run, waits for
+// those tries too. A verify request passes the list over at once: the settlement it holds back
+// waits on no job's attempt. A rate limit is never passed over.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	clock, interval := r.deadlineClock(), r.every(VerifyInterval)
 	next := clock.Now().Add(interval)
@@ -337,7 +337,9 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 func (r *Reconciler) queueRequests(places []verifyPlace, reads []contracts.CIReadRequest) answerQueue {
 	queue := answerQueue{waiting: make([]waitingRequest, 0, len(places)+len(reads))}
 	for _, place := range places {
-		queue.waiting = append(queue.waiting, r.waitingVerify(place.Request, place.At()))
+		waiting := r.waitingVerify(place.Request, place.At())
+		waiting.alreadyAnswered = place.Answered
+		queue.waiting = append(queue.waiting, waiting)
 	}
 	for _, request := range reads {
 		waiting := waitingRequest{at: request.Created, head: request.Head, revision: request.Revision, read: true, readRequest: request}
@@ -403,7 +405,13 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 				queue.requeue(r.waitingVerify(request, written))
 				continue
 			}
-			answer = func(ctx context.Context) bool { return r.verify(ctx, writer, request) }
+			answer = func(ctx context.Context) bool {
+				if taken.alreadyAnswered {
+					r.doneVerifying(ctx, writer, request)
+					return true
+				}
+				return r.verify(ctx, writer, request)
+			}
 		}
 		end := heads.begin(taken.head)
 		queue.start(taken.limited)
@@ -498,16 +506,17 @@ func (r *Reconciler) finishAttempt(ctx context.Context, request waitingRequest, 
 }
 
 type waitingRequest struct {
-	at          time.Time
-	due         time.Time
-	tried       time.Time
-	head        contracts.CIHead
-	revision    uint64
-	read        bool
-	limited     bool
-	taken       bool
-	verify      contracts.CIVerifyRequest
-	readRequest contracts.CIReadRequest
+	at              time.Time
+	due             time.Time
+	tried           time.Time
+	head            contracts.CIHead
+	revision        uint64
+	read            bool
+	limited         bool
+	taken           bool
+	alreadyAnswered bool
+	verify          contracts.CIVerifyRequest
+	readRequest     contracts.CIReadRequest
 }
 
 type answerQueue struct {
@@ -1442,7 +1451,9 @@ func verifyRetryAfter(failures int) time.Duration {
 // both, so no *githubapp.StatusError carries them), or 410, a page past githubapp's response
 // limit, a listing that does not end within maxPages, or the bound's refusal of the answer's own
 // write (bus.ErrTooLarge from MarkVerified, where the record is Overflowed already, or the stamp
-// alone would take it past its bound and the store writes it marked Overflowed).
+// alone would take it past its bound and the store writes it marked Overflowed). A write of what
+// GitHub answered past the record's bound never reaches here: record takes it as written
+// (refused), and the store writes the record marked Overflowed.
 func permanentVerifyFailure(err error) bool {
 	var tooLarge *githubapp.ResponseTooLargeError
 	var status *githubapp.StatusError

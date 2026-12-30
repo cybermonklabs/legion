@@ -93,6 +93,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A pass that lost the lease `ci-reconcile` to another process must not clear the request or give the head up (`duty.BeginFenced`), because the other process's pass can have read the head since.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
 
+- A read of a head whose record is marked `overflowed` asks GitHub for neither its workflow runs nor the jobs of its re-runs.
+  Such a record takes no further result, so each read would pay for these lists again and lose what they bring.
+
 - The end of a whole read must not clear a request that was made while it ran, also one for the same commit: GitHub can list a check run after the read asked for the runs.
   So the end compares `pull_request_heads.ci_read_whole_asks` with the count that it took before the read.
 
@@ -104,7 +107,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`) and, once the process has read the marks in the last hour or has served every period of the last hour, reads in turn the open heads that it has not given up, but for one whose record overflowed, about 70 minutes for 2,700 heads at two requests a head.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round.
+  A read of the marks that left out a record which the stream's leader cannot read counts as no such read for an hour, and only a process that has served every period of the last hour then starts the round.
   In the pass's log line `listener_marks` is then `false`, which says nothing of the listener where `marks_read` is `false` too, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
+  `marks_read` can also be `false` because the stream's leader could not read some of the records: a WARN names their revisions, and the pass still takes the marks of the records that it did read.
   Such a listener asks for no read of a head that it holds, so, past the redelivery window, only the pass's own read brings such a head a result whose webhook was lost.
   Where the pass finishes a read through the head's own repository and leaves a record that did not overflow, it clears the head's stamp, so that it takes the head up again once a listener that writes marks serves.
   `cireconcile.UnrecordedRetryMax` ends the pass's memory of when it read a head, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.

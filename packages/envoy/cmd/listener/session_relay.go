@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/pace"
 )
@@ -300,6 +302,7 @@ type sessionRelays struct {
 	openReceipts, awaitingReceipts int
 	refusals                       map[string]map[relayRefusal]relayRefused
 	heldAnswers                    map[string]map[session.ExpiryKey]*heldRelayAnswer
+	stops                          map[string][]*stopEvidence
 	judgingAnswers                 map[string]bool
 	lines                          inflight
 	runStarts                      uint64
@@ -762,6 +765,7 @@ type relayFrame struct {
 	sentMark       uint64
 	delivered      uint64
 	answered       bool
+	withheld       bool
 	proofReply     string
 	proofEpoch     string
 	summaryHeard   bool
@@ -780,6 +784,7 @@ type relayFrame struct {
 	item           contracts.Envelope
 	streamSeq      uint64
 	streamID       string
+	judgedBy       string
 	relay          *relayRecord
 	identity       *relayIdentity
 	again          bool
@@ -1658,14 +1663,13 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			return m.storedFilterFailed(run, read, err)
 		}
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
+		var publish func()
 		if err == nil && kept {
-			run.restartedAt.Store(run.listedAt)
+			publish = m.restarted(run, run.listedAt, start, filter)
 		}
 		unlock()
 		if err == nil && kept {
-			run.consumerName, run.consumerCreated, run.filter, run.requestLeft = start.Name, start.CreatedAt, filter, time.Time{}
-			m.consumerCounts().started(sessionID, start)
-			m.relayStarted(run, start)
+			publish()
 			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
 				return bus.SessionConsumerStart{}, nil, relayEnded
 			}
@@ -1735,8 +1739,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil || !consumerCallAnswered(err) {
 		holds, settleLost = m.settleFilter(locked, sessionID, revision)
 	}
+	var publish func()
 	if err == nil && settleLost == nil && !holds {
-		run.restartedAt.Store(at)
+		publish = m.restarted(run, at, start, filter)
 	}
 	unlock()
 	if err == nil && settleLost != nil {
@@ -1746,9 +1751,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
-		run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
-		m.consumerCounts().started(sessionID, start)
-		m.relayStarted(run, start)
+		publish()
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
@@ -1785,6 +1788,13 @@ func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, s
 
 func relayRestartCallBudget() time.Duration {
 	return storeRequestWaitOr(sessionConsumerCallTimeout)
+}
+
+func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (publish func()) {
+	run.restartedAt.Store(at)
+	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
+	m.consumerCounts().started(run.sessionID, start)
+	return m.relayStarted(run, start)
 }
 
 func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, rebuildRead, error) {
@@ -2323,6 +2333,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.framesMu.Unlock()
 		return rewind(relayRewindRoleTakenOver)
 	}
+	verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, run.sessionID, m.logger)
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
@@ -2361,6 +2372,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		}
 		frame.gapMark = owed
 	}
+	frame.judgedBy = verdict.judgedBy
 	frame.sentAt, frame.sentMark, frame.again = m.clk().Now(), m.delivery.mark(), true
 	run.pausedOn = frame.sentMark
 	deadline := frame.sentAt.Add(m.receiptWait)
@@ -2510,6 +2522,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			continue
 		}
+		verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, sessionID, m.logger)
 		switch verdict.action {
 		case frameHold:
 			continue
@@ -2531,7 +2544,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
 			role := read.Role
-			if verdict.reason == withheldAnotherSessionForm {
+			if verdict.reason == withheldAnotherSessionForm || verdict.reason == withheldSessionList {
 				role = ""
 			}
 			m.refuse(run, streamID, msg, role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
@@ -2576,7 +2589,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if notice != nil && notice.front {
 			m.frontFramed(run, notice.key)
 		}
-		if err := m.publishFrame(ctx, run, msg, read.Role, streamID, gap, gapReason, owed, notice); err != nil {
+		source := frameSource{role: read.Role, streamID: streamID, judgedBy: verdict.judgedBy}
+		if err := m.publishFrame(ctx, run, msg, source, gap, gapReason, owed, notice); err != nil {
 			if ctx.Err() != nil {
 				return relayEnded
 			}
@@ -2686,7 +2700,7 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 }
 
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, read roleframe.Frame, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
-	if strings.HasPrefix(msg.Subject, bus.ListTopicPrefix) {
+	if strings.HasPrefix(msg.Subject, native.SessionListPrefix) {
 		return frameDrops(withheldSessionList), roleFrameResult{}
 	}
 	formOf, underForm := formSession(msg.Subject)
@@ -2720,7 +2734,12 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if !admitted {
 		return frameHolds()
 	}
-	return edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
+	scope := messageScope(sessionID, msg)
+	verdict := edgeFrameVerdict(m.repositories, projects, scope)
+	if verdict.action == framePass && scope.text.Event != nil {
+		verdict.judgedBy = oauthwire.JoinProjects(projects)
+	}
+	return verdict
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {
@@ -2795,8 +2814,16 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 	return relayRetry
 }
 
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, role, streamID string, gap bool, gapReason bus.RelayGapReason, owed string, notice *expiryNotice) error {
-	attempt, publication := bus.DirectSendOnFrame(run.sessionID, streamID, msg)
+// frameSource says where a frame's message came from: the role it was sent to, the stream that holds it, and the projects
+// that its reader was judged by.
+type frameSource struct {
+	role     string
+	streamID string
+	judgedBy string
+}
+
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, source frameSource, gap bool, gapReason bus.RelayGapReason, owed string, notice *expiryNotice) error {
+	attempt, publication := bus.DirectSendOnFrame(run.sessionID, source.streamID, msg)
 	proofReply := m.proofForFrame(ctx, run, relayReceiptPublication{attempt: attempt, publication: publication})
 	replySession := run.sessionID
 	if proofReply != "" {
@@ -2805,7 +2832,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	reply := bus.SessionReplySubject(m.inbox, replySession)
 	token := reply[len(m.inbox)+len(run.sessionID)+2:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
-		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason, role: role}
+		reply: reply, subject: msg.Subject, streamID: source.streamID, streamSeq: msg.StreamSeq, role: source.role, judgedBy: source.judgedBy, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
@@ -2887,7 +2914,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		}
 	}
 	out.Reply = m.noticeReply(run, frame.reply)
-	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
+	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, frame.judgedBy, tooLarge); err != nil {
 		return err
 	}
 	m.refuse(run, frame.streamID, msg, "", refusalTooLarge, false)
@@ -3148,7 +3175,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
 	}
 	if reply == bus.RelayReplyDone {
-		receipt.relay.expiryAnsweredLocked(completed)
+		m.expiryAnsweredLocked(receipt.relay, completed, withheld)
 	}
 	var write *answerWrite
 	if reply == bus.RelayReplyDone && m.expiryAnswerCounts(sessionID, completed) {
@@ -3162,7 +3189,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if !withheld && frame.proofReply != "" {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
-	frame.answered = true
+	frame.answered, frame.withheld = true, withheld
 	var (
 		takenLine    bool
 		takenKey     relayRefusal

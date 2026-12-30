@@ -14,6 +14,7 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -137,6 +138,8 @@ func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.
 func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
 type CallerKindForTest = callerKind
+
+const CallerFenceRaiserForTest = CallerFenceRaiserForAPI
 
 const CallerLegionDaemonForTest = CallerLegionDaemonForAPI
 
@@ -599,7 +602,7 @@ type ListBoundsForTest = ListBoundsForAPI
 
 type LiveKindFieldsForTest struct {
 	Resumes bool
-	Start   func(ctx context.Context, stream LiveStreamer, sub string, view LiveView, resume *EventsLiveResume) (LiveSubscription, *LiveError)
+	Start   func(ctx context.Context, stream LiveStreamer, sub string, view LiveView, resume *EventsLiveResume) (LiveSubscription, *dispatchwire.LiveError)
 }
 
 type LiveKindForTest = LiveKind

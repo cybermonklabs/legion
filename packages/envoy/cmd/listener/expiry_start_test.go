@@ -80,6 +80,7 @@ func TestALossIsToldWithNoWaitingMessage(t *testing.T) {
 	rig.ageOut(t, lost)
 	standIn := rig.attach(t, answerDone)
 	rig.awaitReport(t)
+	rig.awaitStartJudged(t)
 	later := rig.store(t, rig.inbox())
 	frame := standIn.receive(t, 1)[0]
 	if gap := frame.msg.Header.Get(bus.RelayHeaderGap); frame.seq != later || gap != "true" {

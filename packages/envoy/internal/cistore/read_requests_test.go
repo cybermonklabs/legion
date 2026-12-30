@@ -505,16 +505,12 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	}
 }
 
-func suiteGaps(st State) []suiteGap {
-	return gapsOf(st, suiteRuns(st, ""))
-}
-
 func settlesInTheReleaseBefore(st State) bool {
 	runs := make([]projectedRun, 0, len(st.Checks))
 	for _, check := range st.Checks {
 		runs = append(runs, projectedRun{Check: &check})
 	}
-	return readyWithRuns(st, runs) && len(suiteGaps(st)) == 0
+	return readyWithRuns(st, runs) && len(gapsOf(st, suiteRuns(st, ""))) == 0
 }
 
 func asTheOlderListenerReads(t *testing.T, s *Store, h head) State {
@@ -598,7 +594,8 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 		r := newHeldRig(t)
 		h := head{"example-org", "example-repo", "52", "5e1d000000000000000000000000000000000052"}
 		r.record(h.check("deploy", 9601, "in_progress", "", "2026-11-30T01:01:00Z"))
-		if err := r.store.markOverflowed(h.key(), cachedAsStored(t, r.store, h).Generation); err != nil {
+		cachedAsStored(t, r.store, h)
+		if err := r.store.markOverflowed(h.key(), nil); err != nil {
 			t.Fatalf("mark the record overflowed: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)
@@ -725,6 +722,10 @@ func TestAListingKeepsTheCountOfTheCompletionItRepeats(t *testing.T) {
 		for route, list := range map[string]func(*missedRig, contracts.CIHead, HeadListing) error{
 			"a head's listing": func(r *missedRig, at contracts.CIHead, listing HeadListing) error {
 				_, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), at, listing)
+				return err
+			},
+			"a head's suites alone": func(r *missedRig, at contracts.CIHead, listing HeadListing) error {
+				_, err := (&Writer{store: r.store}).RecordHeadEvidence(t.Context(), at, listing.Suites, nil)
 				return err
 			},
 			"a commit's listing": func(r *missedRig, _ contracts.CIHead, listing HeadListing) error {
@@ -981,7 +982,7 @@ func TestAWorkflowWithNoJobYetHoldsBackNoKnownFailure(t *testing.T) {
 		if got := r.settle(h); got != 0 {
 			t.Fatalf("while nothing failed the head published %d settlements beside a workflow with no job, want none", got)
 		}
-		if _, err := (&Writer{store: r.store}).RecordStatus(t.Context(), h.status("ci/external", "failure", "2026-11-19T15:37:00Z")); err != nil {
+		if _, err := (&Writer{store: r.store}).RecordHeadEvidence(t.Context(), evidenceHead(h), nil, []contracts.StatusObservation{h.status("ci/external", "failure", "2026-11-19T15:37:00Z")}); err != nil {
 			t.Fatal(err)
 		}
 		r.wantSettled(h, 1, RunCounts{Passed: 1}, "once a commit status failed")

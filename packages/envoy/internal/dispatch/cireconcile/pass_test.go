@@ -915,9 +915,9 @@ func TestReadRequestCallsCountUnderTheCIVerifyCallerKind(t *testing.T) {
 		t.Fatalf("the read request was not answered: %+v", listed)
 	}
 	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
-	if core[VerifyCaller] != 2 || core[githubrate.Other] != 0 {
-		t.Fatalf("the read request's calls counted %v, want its two reads (check runs, check suites) under %s and none under %s",
-			core, VerifyCaller, githubrate.Other)
+	if len(core) != 1 || core[VerifyCaller] != 2 {
+		t.Fatalf("the read request's calls counted %v, want only its two reads (check runs, check suites) under %s",
+			core, VerifyCaller)
 	}
 }
 

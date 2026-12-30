@@ -169,7 +169,7 @@ func (f *senderTest) storeDevice(ctx context.Context, s pushstore.Subscription) 
 
 func (f *senderTest) reconcile() {
 	f.t.Helper()
-	pairs, err := f.sender.reconcile(f.ctx, f.clock.Now())
+	pairs, err := f.sender.reconcile(f.ctx)
 	checkTest(f.t, err)
 	f.waiting = pairs
 }
@@ -1011,6 +1011,23 @@ func (d duringSend) RoundTrip(r *http.Request) (*http.Response, error) {
 	return d.RoundTripper.RoundTrip(r)
 }
 
+func (f *senderTest) sendWhileTheWaitStartsAnew(id string) {
+	f.t.Helper()
+	waiting := f.waiting
+	cfg := f.config()
+	client := *cfg.Client
+	client.Transport = duringSend{client.Transport, sync.OnceFunc(func() {
+		f.answer(id)
+		f.reconcile()
+		f.clock.Advance(time.Second)
+		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.reconcile()
+	})}
+	cfg.Client = &client
+	_, err := NewSender(cfg).sendDue(f.ctx, waiting)
+	checkTest(f.t, err)
+}
+
 // The answer to a push whose wait ended while it was sent says nothing about the delivery of the
 // ask's next wait.
 func TestALateResultOfAPushLeavesTheNextWaitsDelivery(t *testing.T) {
@@ -1025,19 +1042,7 @@ func TestALateResultOfAPushLeavesTheNextWaitsDelivery(t *testing.T) {
 			id := f.ask("Does this ask wait two times?")
 			f.reconcile()
 			f.service.SetStatus(status)
-			waiting := f.waiting
-			cfg := f.config()
-			client := *cfg.Client
-			client.Transport = duringSend{client.Transport, sync.OnceFunc(func() {
-				f.answer(id)
-				f.reconcile()
-				f.clock.Advance(time.Second)
-				f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
-				f.reconcile()
-			})}
-			cfg.Client = &client
-			_, err := NewSender(cfg).sendDue(f.ctx, waiting)
-			checkTest(t, err)
+			f.sendWhileTheWaitStartsAnew(id)
 			f.requests(1)
 			if n := f.number(`select count(*) from push_deliveries where sent_at is null and attempts = 0 and next_attempt_at = found_at`); n != 1 {
 				t.Fatalf("%d deliveries of the second wait are due and untouched after the first one's late %d, want 1", n, status)
@@ -1047,6 +1052,24 @@ func TestALateResultOfAPushLeavesTheNextWaitsDelivery(t *testing.T) {
 			f.requests(2)
 		})
 	}
+}
+
+// A run reads its due deliveries once. A wait that starts anew while another ask's push is sent has a
+// new delivery, so the one that the run read sends nothing.
+func TestAWaitThatStartsAnewBeforeItsPushGetsOnePush(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	f.device(canonical, 0)
+	f.pass()
+	f.ask("Is the push of this ask the first one?")
+	second := f.ask("Does this ask wait two times?")
+	f.reconcile()
+	f.exec(`update push_deliveries set next_attempt_at = next_attempt_at + interval '1 millisecond' where ask_id = $1`, second)
+	f.clock.Advance(time.Second)
+	f.sendWhileTheWaitStartsAnew(second)
+	f.send()
+	f.send()
+	f.requests(2)
 }
 
 func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {

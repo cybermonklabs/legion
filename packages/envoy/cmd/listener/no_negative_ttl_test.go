@@ -334,8 +334,9 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 
 		for _, topic := range []string{contracts.LegacyAgentSubject("ses_ttl_exception"), "notifications.team.ttl-exception"} {
 			item := listenerTestEnvelope(topic, "ttl-exception-"+topic)
-			if err := publishDeliveryException(cfg.clk(), client, item, "delivery_failed", target); err != nil {
-				t.Fatalf("the delivery exception for %s was not acknowledged: %v", topic, err)
+			report, ok := newExceptionReport(cfg, reportKindDelivery, item, "delivery_failed", target, 0, nil)
+			if !ok || cfg.reports.send(t.Context(), report) {
+				t.Fatalf("the delivery exception for %s was not acknowledged", topic)
 			}
 			notificationsTTLStored(t, client, "delivery exception", bus.ExceptionTopicPrefix+topic, func(raw *nats.RawStreamMsg) bool {
 				var exception contracts.Envelope
@@ -456,7 +457,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		}
 		readyCtx, stopReady := context.WithCancel(testwait.Context(t))
 		defer stopReady()
-		startListenerReadyReports(readyCtx, client, rig.deps.delivery.logger, time.Hour)
+		startListenerReadyReports(readyCtx, newTestWakeReporter(t, client), rig.deps.delivery.logger, time.Hour)
 		notificationsTTLStored(t, client, "listener-ready wake", bus.LegionWakeTopic, func(raw *nats.RawStreamMsg) bool {
 			var item contracts.Envelope
 			var report wakeReport

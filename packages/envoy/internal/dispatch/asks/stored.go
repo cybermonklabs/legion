@@ -136,6 +136,3 @@ var endingsStatement = sync.OnceValue(func() string {
 		from asks a where a.id = any($1::uuid[])
 		  and ` + access.ItemOwnerClause(`a.issue_key`, `coalesce(a.artifact_id, a.block_artifact_id)`, `$3`)
 })
-
-// NodeAnswerColumnIn is rows.NodeAnswerColumnIn.
-func NodeAnswerColumnIn(table, ask string) string { return rows.NodeAnswerColumnIn(table, ask) }

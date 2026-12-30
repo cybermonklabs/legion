@@ -1,7 +1,6 @@
 package cireconcile
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -291,75 +289,6 @@ func TestAListingPastTheBoundEndsTheRecordAndCountsAsWritten(t *testing.T) {
 			changed, ok = h.r.record(t.Context(), h.writer, h.head, answer)
 			if _, later := h.stored(headSHA); changed || !ok || later != revision {
 				t.Fatalf("a listing that would fit the overflowed record = changed %t, ok %t, revision %d after %d; want it taken as written, with the record as it was", changed, ok, later, revision)
-			}
-		})
-	}
-}
-
-type itemWriter struct {
-	Writer
-	suites, statuses        []string
-	suiteFails, statusFails error
-}
-
-func (w *itemWriter) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
-	w.suites = append(w.suites, observation.SuiteID)
-	if w.suiteFails != nil {
-		return false, w.suiteFails
-	}
-	return w.Writer.RecordSuite(ctx, observation)
-}
-
-func (w *itemWriter) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
-	w.statuses = append(w.statuses, observation.Context)
-	if w.statusFails != nil {
-		return false, w.statusFails
-	}
-	return w.Writer.RecordStatus(ctx, observation)
-}
-
-func TestARefusedListingWritesNoneOfItsSuitesAloneAndStillTriesTheRest(t *testing.T) {
-	t.Parallel()
-	const otherSHA = "0123456789abcdef0123456789abcdef01234567"
-	for _, tc := range []struct {
-		name                    string
-		suiteFails, statusFails error
-		changed, ok             bool
-		suiteWarnings           int
-	}{
-		{name: "storage answers", changed: true, ok: true},
-		{name: "storage fails the other commit's suite", suiteFails: nats.ErrPermissionViolation, suiteWarnings: 1},
-		{name: "storage fails the status", statusFails: nats.ErrPermissionViolation, changed: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := newHeadBatchRig(t)
-			h.seed(1200, nil)
-			var logs bytes.Buffer
-			h.r.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-			writer := &itemWriter{Writer: h.writer, suiteFails: tc.suiteFails, statusFails: tc.statusFails}
-			changed, ok := h.r.record(t.Context(), writer, h.head, headAnswer{
-				suites: []github.CheckSuite{
-					headBatchSuite(100, headSHA, strings.Repeat("x", 2048)),
-					headBatchSuite(101, headSHA, "success"),
-					headBatchSuite(102, otherSHA, "success"),
-				},
-				statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")},
-			})
-			if st, _ := h.stored(headSHA); !st.Overflowed {
-				t.Fatal("the listing was not refused")
-			}
-			if changed != tc.changed || ok != tc.ok {
-				t.Errorf("record = changed %t, ok %t; want changed %t, ok %t", changed, ok, tc.changed, tc.ok)
-			}
-			if !slices.Equal(writer.suites, []string{"102"}) {
-				t.Errorf("suites written alone = %v, want 102 of the other commit and none of the refused listing", writer.suites)
-			}
-			if !slices.Equal(writer.statuses, []string{"ci/build"}) {
-				t.Errorf("statuses written alone = %v, want ci/build", writer.statuses)
-			}
-			if warnings := strings.Count(logs.String(), "ci reconcile did not record a check suite"); warnings != tc.suiteWarnings {
-				t.Errorf("%d warnings of a suite not recorded, want %d:\n%s", warnings, tc.suiteWarnings, logs.String())
 			}
 		})
 	}
@@ -655,6 +584,58 @@ func TestHeadEvidenceBatchReappliesAfterWebhookWinsCompareAndSwap(t *testing.T) 
 			if next != revision || !reflect.DeepEqual(before, after) {
 				t.Fatal("a stale suite rewrote evidence after the webhook won")
 			}
+		})
+	}
+}
+
+func TestAVerifyRequestWaitsWhileStorageFailsTheHeadsRuns(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []error{envoybustest.ErrTooLarge, nats.ErrPermissionViolation} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			advance := h.clockAt(h.ciClock.Now())
+			h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
+			h.listHead()
+			calls := &headBatchStorage{before: func(call int) error {
+				if call == 1 {
+					return failure
+				}
+				return nil
+			}}
+			requests := cirecord.NewVerifyWatch(logging.New("failing writer"))
+			t.Cleanup(func() { requests.End(h.natsGiveUp) })
+			h.reconciler.Open = func() (Writer, error) {
+				return cirecord.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("failing writer"), requests,
+					cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), h.ciClock.Now))),
+					cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
+						return envoybustest.NewKeyValue(headBatchLegacy{kv.Legacy(), calls}, headBatchWatch{kv.WatchHandle(), calls}, kv.Streams())
+					}))
+			}
+			h.putRecordAt(gitHubOwner, gitHubName, fakePull{number: 7, sha: headSHA}, h.completedRecord())
+			h.github.setCheckRuns(gitHubRepository, headSHA,
+				checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
+				checkRun(2, "late", "completed", "success", otherApp, "2026-11-05T03:02:00Z"))
+			h.github.setStatuses(gitHubRepository, headSHA, object{"id": 1, "context": "ci/external", "state": "success", "created_at": "2026-11-05T03:01:30Z"})
+			asked := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "7", SHA: headSHA}
+			h.requestVerify(asked)
+
+			h.verifyPass()
+
+			if state, _, ok := h.record(); !ok || state.Overflowed || state.Checks["late"].CheckRunID != 0 || state.VerifiedRev != 0 {
+				t.Fatalf("after %d writes the record holds run %d as late, overflowed %t, verified at %d (held %t); want no run of the read, unverified",
+					calls.writes, state.Checks["late"].CheckRunID, state.Overflowed, state.VerifiedRev, ok)
+			}
+			if listed := h.listing(); !listed.holdsHead(asked) {
+				t.Fatalf("the requests after a write of the runs that storage failed are %+v, want the head's kept", listed.Requests)
+			}
+			calls.before = nil
+			advance(verifyRetryMax)
+			h.verifyPass()
+			if state, _, ok := h.record(); !ok || state.Checks["late"].CheckRunID != 2 || state.VerifiedRev == 0 {
+				t.Fatalf("once storage works the record holds run %d as late, verified at %d (held %t); want run 2, verified", state.Checks["late"].CheckRunID, state.VerifiedRev, ok)
+			}
+			h.requireNoVerifyRequest(asked, "after the retry landed")
 		})
 	}
 }

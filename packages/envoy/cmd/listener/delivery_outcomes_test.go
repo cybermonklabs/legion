@@ -219,7 +219,7 @@ func viewOf(record *relayRecord) relayView {
 	}
 	slices.Sort(view.identities)
 	for _, done := range record.done {
-		view.done = append(view.done, *done...)
+		view.done = append(view.done, done.all...)
 	}
 	return view
 }
@@ -1880,6 +1880,128 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 	}
 }
 
+func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_floor_removed"
+		bound     = 2
+		rounds    = 5
+	)
+	url := testnats.URL(t)
+	rig := newOutcomeRigOnAStillBus(t, url, url)
+	rig.relays.doneRangesBound = bound
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	streamID, err := rig.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	var kept seqRanges
+	for round := range rounds {
+		item, sequence := storeAs(t, rig.relayRig, sessionID, "done-")
+		gone, removed := storeAs(t, rig.relayRig, sessionID, "open-")
+		if round < bound {
+			kept = append(kept, seqRange{sequence, sequence})
+		}
+		requireFrames(t, standIn.receive(t, 2), item, gone)
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): float64(round + 1), outcomeSeries(outcomeReceived): float64(2 * (round + 1))})
+		rig.awaitRelay(t, sessionID, "count the send of the message to delete", func(view relayView) bool {
+			return slices.Equal(view.identities, []uint64{removed}) && view.sends == 1
+		})
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, removed, natsgo.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("delete message %d: %v", removed, err)
+		}
+		rig.relays.presenceRemoved(streamID, removed)
+		run := rig.ownerOf(t, sessionID)
+		rig.relays.framesMu.Lock()
+		done := run.relay.done[streamID]
+		settled, answered := slices.Clone(done.all), slices.Clone(done.answered)
+		rig.relays.framesMu.Unlock()
+		if len(settled) > 1 {
+			t.Fatalf("UNKNOWN: after round %d the settled ranges are %v, want one", round+1, settled)
+		}
+		if !slices.Equal(answered, kept) {
+			t.Fatalf("after round %d the relay holds the answered ranges %v, want %v: the first %d and no later one", round+1, answered, kept, bound)
+		}
+	}
+}
+
+func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
+	t.Parallel()
+	const bound, rounds = 2, 4
+	for _, row := range []struct {
+		name, sessionID string
+		settle          func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error
+		leavesBetween   bool
+		ranges          func(done *settledRanges) seqRanges
+	}{
+		{"answered from memory", "ses_floor_repeated", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
+			relays.repeatAnswered(run.sessionID, session.ExpiryKey{StreamID: streamID, Sequence: msg.StreamSeq})
+			return msg.Ack()
+		}, false, func(done *settledRanges) seqRanges { return done.answered }},
+		{"withheld between messages that left the stream", "ses_floor_withheld", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
+			relays.refuse(run, streamID, msg, "", withheldProjectNotHeld, relays.acknowledgeWithheld(run.sessionID, streamID, msg, withheldProjectNotHeld))
+			return nil
+		}, true, func(done *settledRanges) seqRanges { return done.withheld }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			rig := newOutcomeRigOnAStillBus(t, url, url)
+			rig.relays.doneRangesBound = bound
+			rig.register(t, row.sessionID)
+			run := &relayRun{sessionID: row.sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
+			rig.relays.relayFor(row.sessionID, nil, run, relayStartRegistration)
+			start, pull, _ := rig.relays.restart(testwait.Context(t), run)
+			if pull == nil {
+				t.Fatal("the relay pulls no messages")
+			}
+			defer pull.Stop()
+			take := func(round int) bus.SessionMessage {
+				_, sequence := storeAs(t, rig.relayRig, row.sessionID, "open-")
+				msg, err := pull.Next(testwait.Context(t))
+				if err != nil || msg.StreamSeq != sequence {
+					t.Fatalf("round %d pulled message %d: %v, want %d", round, msg.StreamSeq, err, sequence)
+				}
+				return msg
+			}
+			var kept seqRanges
+			for round := range rounds {
+				var settled seqRange
+				for range 2 {
+					msg := take(round + 1)
+					if err := row.settle(rig.relays, run, start.StreamID, msg); err != nil {
+						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
+					}
+					settled = seqRange{msg.StreamSeq - 1, msg.StreamSeq}
+				}
+				if round < bound {
+					kept = append(kept, settled)
+				}
+				if row.leavesBetween {
+					msg := take(round + 1)
+					rig.relays.framesMu.Lock()
+					rig.relays.settleLocked(run.relay, run.relay.identityLocked(relayIdentityKey{streamID: start.StreamID, seq: msg.StreamSeq}))
+					rig.relays.framesMu.Unlock()
+					if err := msg.Ack(); err != nil {
+						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
+					}
+				} else {
+					rig.storeEvent(t, contracts.LegacyAgentSubject("ses_floor_unfollowed"))
+				}
+				rig.relays.framesMu.Lock()
+				ranges := slices.Clone(row.ranges(run.relay.settledOn(start.StreamID)))
+				rig.relays.framesMu.Unlock()
+				if !slices.Equal(ranges, kept) {
+					t.Fatalf("after round %d the relay holds the ranges %v, want %v: the first %d whole and no later one", round+1, ranges, kept, bound)
+				}
+			}
+		})
+	}
+}
+
 // A read the relay makes of its own consumer (readFloor) that the server answers only once the
 // consumer was made again, on a stream made again, offers nothing. The read began for the done
 // ranges of the old stream, and the consumer it finds is the one the relay's latest start left
@@ -1986,7 +2108,7 @@ func newFloorRig(created time.Time) *floorRig {
 }
 
 func (r *floorRig) start(created time.Time) {
-	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})
+	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})()
 }
 
 func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
@@ -2018,7 +2140,7 @@ func (r *floorRig) done(streamID string) []seqRange {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	if done := r.run.relay.done[streamID]; done != nil {
-		return slices.Clone(*done)
+		return slices.Clone(done.all)
 	}
 	return nil
 }
@@ -2045,7 +2167,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	rig := newFloorRig(created)
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: floorStream, Created: true, LastSeq: 100, PriorDelivered: 90, CreatedAt: created,
-	})
+	})()
 	old := rig.frame(floorStream, 80)
 	acker := &countingAcker{}
 	old.acker = acker
@@ -2057,7 +2179,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	const nextStream = "stream-recreated"
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 2, CreatedAt: created.Add(time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 3)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 0,
@@ -2074,7 +2196,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	}
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, LastSeq: 10, PriorDelivered: 4, CreatedAt: created.Add(time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 4, 80)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 3, handoverReceiptsMetric: 1,
@@ -2082,11 +2204,11 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	})
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 10, CreatedAt: created.Add(2 * time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 5)
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 6, CreatedAt: created.Add(3 * time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 7, 11)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 4, handoverReceiptsMetric: 3,
@@ -2136,7 +2258,7 @@ func TestWhichStartsRaiseARelaysBoundary(t *testing.T) {
 				rig.frame(floorStream, 3)
 			}
 			row.start.StreamID, row.start.CreatedAt = floorStream, created
-			rig.relays.relayStarted(rig.run, row.start)
+			rig.relays.relayStarted(rig.run, row.start)()
 			rig.complete(floorStream, 3, 20, 21)
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): row.received, handoverReceiptsMetric: row.handedOver})
 			var raised []uint64
@@ -2806,8 +2928,8 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		case withheldAnotherSessionForm:
 			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
 		case withheldSessionList:
-			subject, header = bus.ListTopicPrefix+sessionID, natsgo.Header{}
-			addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+			subject, header = native.SessionListPrefix+sessionID, natsgo.Header{}
+			addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 			rig.awaitStarted(t, sessionID)
 			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
 		case bus.LaneRefusedHeaderBlock:
@@ -3256,24 +3378,36 @@ func TestANakOfACompletedMessagesReplayNamesTheMessage(t *testing.T) {
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestARefusedCopyOfAnotherSessionsFormIsTheSessionsOutcome(t *testing.T) {
-	lines := eventlinetest.Install(t, eventline.Listener, "another-sessions-form", time.Hour)
-	rig := startOutcomeRig(t)
-	const sessionID, other = "ses_outcome_form_line", "ses_outcome_form_line_other"
-	startSessionStandIn(t, rig.url, sessionID, answerDone)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
-	item := listenerTestEnvelope(contracts.RoleSubject("INFRA", "reviewer"), "another-sessions-form-"+id.New())
-	if _, err := rig.harness.client.JS().Publish(formSubject(t, "INFRA", other), marshalListenerEnvelope(t, item)); err != nil {
-		t.Fatalf("store the role message on another session's form: %v", err)
-	}
-	awaitCounts(t, rig.met, outcomeCounts{refusalSeries(withheldAnotherSessionForm): 1})
-	var got []string
-	for _, entry := range lines.Entries(t) {
-		if entry["event"] == "envoy.delivery" {
-			got = append(got, fmt.Sprintf("%v for %v %v", entry["outcome"], entry["recipient_kind"], entry["recipient"]))
-		}
-	}
-	if want := []string{"refused for session " + sessionID}; !slices.Equal(got, want) {
-		t.Errorf("the refused copy wrote %q, want %q", got, want)
+func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
+	const sessionID = "ses_outcome_subject_line"
+	for _, row := range []struct{ name, subject, reason string }{
+		{"another session's form", formSubject(t, "INFRA", "ses_outcome_subject_line_other"), withheldAnotherSessionForm},
+		{"the session's list", native.SessionListPrefix + sessionID, withheldSessionList},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "refused-by-subject", time.Hour)
+			rig := startOutcomeRig(t)
+			startSessionStandIn(t, rig.url, sessionID, answerDone)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
+			if row.reason == withheldSessionList {
+				addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+				rig.awaitStarted(t, sessionID)
+				filterOnLists(t, rig.sessionConsumerRig, sessionID, row.subject)
+			}
+			item := listenerTestEnvelope(contracts.RoleSubject("INFRA", "reviewer"), "refused-by-subject-"+id.New())
+			if _, err := rig.harness.client.JS().Publish(row.subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatalf("store the role message on %s: %v", row.subject, err)
+			}
+			awaitCounts(t, rig.met, outcomeCounts{refusalSeries(row.reason): 1})
+			var got []string
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] == "envoy.delivery" {
+					got = append(got, fmt.Sprintf("%v for %v %v", entry["outcome"], entry["recipient_kind"], entry["recipient"]))
+				}
+			}
+			if want := []string{"refused for session " + sessionID}; !slices.Equal(got, want) {
+				t.Errorf("the refused copy wrote %q, want %q", got, want)
+			}
+		})
 	}
 }

@@ -901,3 +901,67 @@ func TestAListenerThatStartsAsksForAnOldRerunOnlyWhereSomebodyWaits(t *testing.T
 		})
 	}
 }
+
+func (h *harness) fillRecord() {
+	h.t.Helper()
+	state, _, held := h.record()
+	if !held {
+		h.t.Fatal("the head has no record to fill")
+	}
+	state.Overflowed, state.RunsWhole = true, false
+	h.putProofRecord(state)
+}
+
+func TestAReadOfAFullRecordAsksGitHubForNoListItCannotKeep(t *testing.T) {
+	t.Parallel()
+	const byWholeRead, byVerifyRequest = "whole read", "verify request"
+	for _, tc := range []struct {
+		name       string
+		rerun      rerunAttempt
+		asked      string
+		runs, jobs int
+	}{
+		{"an ended re-run with no end on record", rerunAllJobs("success").withoutEnd(), byWholeRead, 1, 0},
+		{"an ended re-run with no end on record", rerunAllJobs("success").withoutEnd(), byVerifyRequest, 1, 0},
+		{"a re-run short of jobs", rerunFailedJobs("success"), byVerifyRequest, 0, 1},
+	} {
+		for _, full := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, %s, full %t", tc.name, tc.asked, full), func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t, verdictAppID)
+				h.listHead()
+				h.rerunListed(tc.rerun)
+				h.rerunDelivered(rerunFirst())
+				h.rerunDelivered(tc.rerun)
+				if full {
+					h.fillRecord()
+				}
+				pull := fakePull{number: pullOfRerun, sha: headSHA}
+				head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA}
+				sent := h.github.count()
+				if tc.asked == byWholeRead {
+					h.askWholeRead(pull)
+					h.pass()
+				} else {
+					h.requestVerify(head)
+					h.verifyPass()
+				}
+				want := [2]int{tc.runs, tc.jobs}
+				if full {
+					want = [2]int{}
+				}
+				if read := len(h.github.sincePath(sent, runsOf(pull))); read != 1 {
+					t.Fatalf("GitHub was asked for the head's check runs %d times, want once, or this case tests nothing", read)
+				}
+				if got := [2]int{h.workflowRunListings(sent, pull), len(h.github.sincePath(sent, rerunJobsPath))}; got != want {
+					t.Fatalf("GitHub was asked for %d lists of workflow runs and %d of jobs, want %d and %d", got[0], got[1], want[0], want[1])
+				}
+				if tc.asked == byVerifyRequest {
+					h.requireNoVerifyRequest(head, "after the verify pass")
+				} else if left := h.wholeReadAsked(pull); left != "" {
+					t.Fatalf("the read left the request for %.7s, want it answered", left)
+				}
+			})
+		}
+	}
+}
