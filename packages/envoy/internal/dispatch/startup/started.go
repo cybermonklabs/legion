@@ -94,15 +94,8 @@ const announceRetry = 5 * time.Second
 // (announceRetry).
 const statementTimeout = 3 * time.Second
 
-// defaultPublishTimeout bounds one publish: its context, which the bus client gives the reconnect
-// wait, the flush and the acknowledgement alike, and once it ends sends nothing. The bus client
-// bounds its own publish too, but a client that is still dialling or reconnecting must not hold the
-// publishing transaction, and with it every other process's publish, for longer than this: the
-// next pass tries again.
 const defaultPublishTimeout = 10 * time.Second
 
-// publishPassTimeout bounds a pass's publishing transaction as a whole, its statements and its
-// publishes together, so a database link that stalls mid-pass ends the pass rather than the loop.
 const publishPassTimeout = 30 * time.Second
 
 // Publisher is what an Announcer publishes through: the bus client.
@@ -245,8 +238,6 @@ func (a *Announcer) pass(ctx context.Context) time.Time {
 		slog.Warn("dispatch: announce the server fleet's build; the pass retries", "error", err)
 	}
 	retry := err != nil || !read.decided
-	// A fleet with nothing to publish costs no publishing transaction. A pass whose announce
-	// failed cannot tell, so it tries.
 	if (read.unpublished || err != nil) && a.deps.Publisher != nil {
 		if !a.deps.Publisher.Connected() {
 			retry = true
@@ -430,31 +421,30 @@ type pending struct {
 	lists       BuildLists
 }
 
-// publish publishes every announcement whose published_at is null, oldest first, and sets
-// published_at on each one the stream acknowledges, holding advisorystore.BuildAnnounce so one
-// process publishes at a time, and reports whether it held the lock. Its caller holds a publisher
-// that reports a connection. It does nothing when another process holds the lock. The first
-// publish that fails ends the pass, so announcements reach the stream in their order; the
-// acknowledged ones before it are kept. A publish that landed but whose acknowledgement or whose
-// published_at was lost is published again by a later pass, and the stream, which keys a Dispatch
-// envelope by its dedupe key, stores it once.
 func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, publishPassTimeout)
 	defer cancel()
-	tx, err := a.deps.Pool.Begin(ctx)
+	conn, err := a.deps.Pool.Acquire(ctx)
 	if err != nil {
 		return false, err
 	}
-	// A no-op once the transaction has committed.
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	locked, err := advisorystore.TryBuildAnnounce().Try(ctx, tx)
+	publisher := advisorystore.TryBuildAnnounceSession()
+	locked, err := publisher.Try(ctx, conn)
 	if err != nil {
+		err = duty.CloseSession(conn, err)
+		conn.Release()
 		return false, err
 	}
 	if !locked {
+		conn.Release()
 		return false, nil
 	}
-	rows, err := tx.Query(ctx, `
+	defer func() {
+		if err := duty.FreeSessionUnlock(conn, publisher.Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+			slog.Warn("dispatch: release the announcement publisher's lock", "error", err)
+		}
+	}()
+	rows, err := conn.Query(ctx, `
 		select seq, commit, announced_at, emits, emits_fields from server_build_announcements
 		where published_at is null
 		order by seq`)
@@ -483,14 +473,11 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 			failed = fmt.Errorf("publish %s: %w", item.EventID, err)
 			break
 		}
-		if _, err := tx.Exec(ctx, `update server_build_announcements set published_at = now() where seq = $1`, p.seq); err != nil {
+		if _, err := conn.Exec(ctx, `update server_build_announcements set published_at = now() where seq = $1`, p.seq); err != nil {
 			failed = fmt.Errorf("record %s published: %w", item.EventID, err)
 			break
 		}
 		slog.Info("dispatch: published the server fleet's build", "commit", p.commit, "seq", p.seq, "event_id", item.EventID, "duplicate", duplicate)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return true, errors.Join(failed, err)
 	}
 	return true, failed
 }

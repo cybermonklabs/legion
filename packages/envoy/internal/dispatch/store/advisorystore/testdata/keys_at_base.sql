@@ -749,4 +749,8 @@ select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext(:'sessio
 \echo '# captured at eca6403d (internal/dispatch/access/store.go:739)'
 select 'session-tie', 'exclusive', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
 rollback;
+select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
+\echo '# captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)'
+select 'build-announce', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock(0x44414E4E4F554E43) \g /dev/null
 \endif
