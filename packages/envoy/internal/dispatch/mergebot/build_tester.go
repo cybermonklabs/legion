@@ -595,6 +595,9 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	case BuildPassed:
 		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
 	case BuildFailed:
+		if read.Failures.hasFailureRecords() && len(t.buildBaseFiles(ctx, s)) == 0 {
+			return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, PushRunsAgain)
+		}
 		cause, err := t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, dbNow, cache)
 		if err != nil {
 			return false, err
