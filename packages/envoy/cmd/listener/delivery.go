@@ -292,10 +292,7 @@ func (message deliveryMessage) retryAfter(delay time.Duration) {
 
 func (cfg listenerDeliveryHandlerConfig) lastTry(message deliveryMessage) bool {
 	metadata := message.metadata
-	if metadata == nil || metadata.NumDelivered >= durableMaxDeliver {
-		return true
-	}
-	return metadata.NumDelivered >= consumerMaxDeliver && !message.cancelled() && !cfg.undecided.youngTerm(cfg.now())
+	return metadata == nil || metadata.NumDelivered >= consumerMaxDeliver && !message.cancelled() && !cfg.undecided.youngTerm(cfg.now())
 }
 
 const lastTryFailedLine = "listener ended a message whose last try failed"
@@ -980,6 +977,8 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 	}
 }
 
+const storedBeforeReaderLine = "listener skipped a message stored before the session's consumer starts"
+
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
 	sendBack, wakeLost := reportFollowedWakes(cfg, message, item, items)
@@ -1032,6 +1031,18 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 				sessionID:    interest.SessionID,
 				metricStatus: "skipped",
 				duration:     &deliveryTimer,
+			})
+			continue
+		}
+		if errors.Is(err, session.ErrBeforeConsumerStart) {
+			applyDeliveryOutcome(cfg, item, deliveryOutcome{
+				sessionID:    interest.SessionID,
+				metricStatus: "skipped",
+				duration:     &deliveryTimer,
+				log: func(logger *logging.Logger) {
+					logger.DeliveryLog(slog.LevelInfo, storedBeforeReaderLine, interest.SessionID, item.Topic, item.EventID, "skipped",
+						slog.Uint64("stream_seq", message.storedSeq()), slog.Uint64("consumer_start", target.ConsumerStart))
+				},
 			})
 			continue
 		}
