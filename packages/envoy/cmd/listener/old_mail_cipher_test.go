@@ -268,7 +268,8 @@ func TestFourWildcardFollowersThatRegisterAfterTheClickGetOnlyWhatTheyMaySee(t *
 	r := newCipherMailRigBeforeTheClick(t)
 	const member, sender, subscribe = "ses_mail_member", "ses_mail_sender", "/v1/interests/subscribe"
 	const mixed, twoPrivate = "ses_mail_mixed_sender", "ses_mail_two_private_sender"
-	const publicRole, teamTopic, projectTopic = "mail-public-role", "notifications.team.mail-senders", "notifications.legion.priv.notes"
+	const publicRole, teamTopic = "mail-public-role", "notifications.team.mail-senders"
+	const controllerRole, projectTopic = "legion-priv-controller", "notifications.legion.priv.controller"
 	const infraSenderRole = "legion-infra-infra-8-architect"
 	everything := []string{issueWild, "notifications.>", "notifications.team.>"}
 	memberToken, senderToken := r.mint(t, member, true), r.mint(t, sender, true)
@@ -369,9 +370,12 @@ func TestFourWildcardFollowersThatRegisterAfterTheClickGetOnlyWhatTheyMaySee(t *
 		}
 		return last.Data
 	}
+	requireStatus(t, r.claimAs(t, memberToken, member, controllerRole), http.StatusOK, "the member's claim of PRIV's controller role")
+	requireStatus(t, r.subscribe(t, memberToken, member, append(slices.Clone(everything), projectTopic)...), http.StatusOK, "the member's registration on PRIV's own topic")
 	noted := r.sendMail(t, senderToken, publishRoute, marshalled(t, map[string]any{
-		"topic": projectTopic, "source_session": sender, "message": "for PRIV's daemon",
+		"topic": projectTopic, "source_session": sender, "message": "for PRIV's controller",
 	}), "the message to PRIV's topic")
+	requireCipherSender(t, "the message stored on PRIV's topic", stored(projectTopic), noted, whole)
 	r.requireReceivedSender(t, "the message to PRIV's topic", member, stands[0].receive(t, 1)[0], noted, whole)
 	afterNote, _ := r.storeEvent(t, infraEvent)
 	for i, follower := range followers[1:] {
