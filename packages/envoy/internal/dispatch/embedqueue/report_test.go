@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -202,7 +201,7 @@ func startReport(t *testing.T, ticks *clocktest.Fake, leases, database *store.St
 	deps := ReportDeps{
 		Store: database, Leases: storetest.Leases(t, leases.Pool), Identity: configuredIdentity,
 		Window: DefaultCoverageWindow, Interval: ReportInterval, Clock: ticks,
-		Log: &worker.logs, Logger: slog.New(slog.NewTextHandler(&worker.logs, nil)),
+		Log: &worker.logs,
 	}
 	done := make(chan struct{})
 	go func() {

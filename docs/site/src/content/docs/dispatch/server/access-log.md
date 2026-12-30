@@ -39,7 +39,8 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 
 A log pipe that stops reading holds no request on its access line or on a diagnostic written to that pipe.
 Both use bounded queues with writer goroutines.
-The serving diagnostic queue and the stop-report queue each hold at most 4,096 lines or 8 MiB of queued data.
+Until the diagnostic queue starts, before the server listens, diagnostics go straight to standard error, and a logger made in that time writes to the queue once it has started.
+The serving diagnostic queue and the stop-report queue each hold at most 4,096 writes or 8 MiB of queued data, and one write can hold several lines, as a search coverage report does.
 The access queue has the same limits.
 Queued data is not the whole buffer allocation: a writer also holds its in-flight line and small buffers for reuse.
 Each writer bounds the sum of its line-buffer capacities at 24 MiB, or 72 MiB across the three writers, excluding allocator and queue bookkeeping overhead.
@@ -51,8 +52,8 @@ A job that holds a lease writes its diagnostics to the diagnostic queue too, so 
 
 Shutdown gives application requests and documents their drain budgets before closing the access writer.
 It counts lines left at the writer's drain bound as `abandoned` while the same HTTP endpoint can still answer `/metrics`.
-That endpoint stays available until the process exits, without waiting for a scraper.
-A SIGKILL or an out-of-memory kill loses queued lines and counts none.
+That endpoint stays available until the process exits, without waiting for a scraper, but when the server's listener itself has failed, `/metrics` ends with it.
+A SIGKILL, an out-of-memory kill or a crash from a panic loses queued lines and counts none.
 At stop entry, the default diagnostic logger switches to a separate, empty stop-report queue, so a full request-diagnostic queue does not consume its capacity.
 Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
 Exit joins its writes only after access-line accounting, within the exit budget.

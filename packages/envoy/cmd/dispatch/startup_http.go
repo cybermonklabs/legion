@@ -35,7 +35,7 @@ import (
 
 func (state *startupState) startAccessLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
-	state.accessLines = accesslog.NewLines(os.Stderr, outcomes, accessLineCap, accessByteCap)
+	state.accessLines = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
 	accesslog.SetOutput(state.accessLines)
 	return func() { closeAccessLines(state.accessLines, accessDrainBound) }
 }
@@ -284,7 +284,7 @@ func (state *startupState) serve() {
 		embedqueue.RunReport(ctx, embedqueue.ReportDeps{
 			Store: database, Leases: leases.jobs[jobSearchCoverageReport], Identity: state.embedderIdentity(),
 			Window: boot.SearchCoverageWindow, Interval: cmp.Or(boot.LeaseInterval, embedqueue.ReportInterval),
-			Log: &state.log,
+			Log: state.log,
 		})
 	})
 	runner.startJob(jobRegistryPrune, func() {
@@ -338,8 +338,8 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines, state.beginStop)
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waitBackground, waitIntakes,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

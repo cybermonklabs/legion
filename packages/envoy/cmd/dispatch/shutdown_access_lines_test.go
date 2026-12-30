@@ -8,12 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -56,7 +53,7 @@ func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 	registry := metrics.New()
 	log := &logtest.Buffer{}
 	stderr := &gatedWriter{gate: make(chan struct{}), log: log}
-	lines := accesslog.NewLines(stderr, accesslog.NewLineCounter(registry, accesslog.LinesMetric, "Access lines"), accessLineCap, accessByteCap)
+	lines := accesslog.NewLines(stderr, accesslog.NewLineCounter(registry, accesslog.LinesMetric, "Access lines"), queuedWriteCap, queuedByteCap)
 	t.Cleanup(func() {
 		stderr.open()
 		lines.Close(accessDrainBound)
@@ -76,7 +73,7 @@ func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
 		_, err := serveUntilStopped(ctx, cancel, server, startServing(t.Context(), cancel, server, listener), documentService, database.Pool,
-			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), lines, func() {})
+			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), lines)
 		served <- err
 	}()
 	cancel()
@@ -169,19 +166,14 @@ func TestMetricsListenerDuplicateKeepsAcceptNonblocking(t *testing.T) {
 
 func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	t.Parallel()
-	read, write, filler := fillableStandardError(t)
-	t.Cleanup(func() {
-		if filler >= 0 {
-			_ = syscall.Close(filler)
-		}
-	})
+	pipe := newFillablePipe(t)
 	database := storetest.Open(t)
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
-		Env: githubAppEnv(t, github.URL), SettleDelay: stagedPastTheRun, Stderr: write,
+		Env: githubAppEnv(t, github.URL), SettleDelay: stagedPastTheRun, Stderr: pipe.write,
 	})
-	copied := copyStandardError(p, read)
+	pipe.follow(p)
 	p.waitHealthy(t)
 	server := &rulesServer{process: p, database: database}
 	server.project(t, "FLP", "acme/widgets")
@@ -197,20 +189,14 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 		t.Fatalf("hold the document cursor: %v", err)
 	}
 
-	if err := read.SetReadDeadline(time.Now()); err != nil {
-		t.Fatalf("stop reading Dispatch's standard error: %v", err)
-	}
-	testwait.Receive(t, "the last read of Dispatch's standard error before the hold", copied)
-	fillPipe(t, filler)
-	err = syscall.Close(filler)
-	filler = -1
-	if err != nil {
+	pipe.block(t)
+	if err := pipe.closeFiller(); err != nil {
 		t.Fatalf("close Dispatch's standard-error filler: %v", err)
 	}
 	result := encodedBody(t, map[string]string{"check": "c-pipe", "verdict": "fail", "commit": strings.Repeat("c", 40)})
 	answered, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
-	dropped := accesslog.DiagnosticLinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
+	dropped := diagnosticLinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
 	dryRuns := func(phase string) {
 		t.Helper()
 		t.Logf("dry-run round: %s", phase)
@@ -262,12 +248,9 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 		t.Error("the shutdown refusal kept its connection available for another request")
 	}
 
-	if err := read.SetReadDeadline(time.Time{}); err != nil {
-		t.Fatalf("read Dispatch's standard error again: %v", err)
-	}
-	copied = copyStandardError(p, read)
+	pipe.resume(t, p)
 	p.WaitExit(t, "SIGTERM, once its standard error was read again")
-	testwait.Receive(t, "the end of Dispatch's standard error", copied)
+	testwait.Receive(t, "the end of Dispatch's standard error", pipe.copied)
 	output := p.Output.String()
 	if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
@@ -284,33 +267,6 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	}
 }
 
-func fillableStandardError(t *testing.T) (read, write *os.File, filler int) {
-	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("the test fills Dispatch's standard error through /proc/self/fd")
-	}
-	read, write, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("make Dispatch's standard-error pipe: %v", err)
-	}
-	t.Cleanup(func() { _ = read.Close() })
-	filler, err = syscall.Open(fmt.Sprintf("/proc/self/fd/%d", write.Fd()), syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		_ = write.Close()
-		t.Fatalf("open Dispatch's standard-error pipe to fill it: %v", err)
-	}
-	return read, write, filler
-}
-
-func copyStandardError(p *dispatchProcess, read *os.File) <-chan struct{} {
-	copied := make(chan struct{})
-	go func() {
-		defer close(copied)
-		_, _ = io.Copy(p.Output, read)
-	}()
-	return copied
-}
-
 func TestABlockedLogPipeHoldsNoGitHubCall(t *testing.T) {
 	t.Parallel()
 	reset := time.Now().Add(time.Hour)
@@ -319,7 +275,7 @@ func TestABlockedLogPipeHoldsNoGitHubCall(t *testing.T) {
 		permissions: map[string]string{"contents": "read", "metadata": "read"}})
 	stderr := &gatedWriter{gate: make(chan struct{}), log: &logtest.Buffer{}}
 	t.Cleanup(stderr.open)
-	state := &startupState{diagnostics: accesslog.NewLines(stderr, nil, logLineCap, logByteCap)}
+	state := &startupState{diagnostics: accesslog.NewLines(stderr, nil, queuedWriteCap, queuedByteCap)}
 	counter := state.countGitHubCalls()
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
 	testwait.Returns(t, "GitHub calls behind a checkpoint, with standard error held", func() {
@@ -386,11 +342,12 @@ func TestAStopPastItsExitBudgetWaitsForNoBlockedLogLine(t *testing.T) {
 				stderr := &gatedWriter{gate: make(chan struct{}), log: &logtest.Buffer{}}
 				defer stderr.open()
 				registry := metrics.New()
-				outcomes := accesslog.NewLineCounter(registry, accesslog.DiagnosticLinesMetric, "Log lines other than access lines")
+				outcomes := accesslog.NewLineCounter(registry, diagnosticLinesMetric, diagnosticLinesHelp)
 				began := time.Now()
 				state := &startupState{
-					diagnostics:  accesslog.NewLines(stderr, outcomes, logLineCap, logByteCap),
-					stopReport:   accesslog.NewLines(stderr, outcomes, logLineCap, logByteCap),
+					log:          &switchedLines{},
+					diagnostics:  accesslog.NewLines(stderr, outcomes, queuedWriteCap, queuedByteCap),
+					stopReport:   accesslog.NewLines(stderr, outcomes, queuedWriteCap, queuedByteCap),
 					exitDeadline: began.Add(row.exitDeadline),
 				}
 				for _, lines := range []*accesslog.Lines{state.diagnostics, state.stopReport} {
@@ -400,8 +357,8 @@ func TestAStopPastItsExitBudgetWaitsForNoBlockedLogLine(t *testing.T) {
 				if waited := time.Since(began); waited != row.waits {
 					t.Errorf("the exit waited %s for its blocked lines, want %s", waited, row.waits)
 				}
-				abandoned := accesslog.DiagnosticLinesMetric + `{outcome="` + accesslog.LineAbandoned + `"}`
-				if text := string(registry.Text(accesslog.DiagnosticLinesMetric)); metricSample(t, text, abandoned) != 2 {
+				abandoned := diagnosticLinesMetric + `{outcome="` + accesslog.LineAbandoned + `"}`
+				if text := string(registry.Text(diagnosticLinesMetric)); metricSample(t, text, abandoned) != 2 {
 					t.Errorf("the exit did not count its two blocked lines abandoned:\n%s", text)
 				}
 			})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -71,31 +72,35 @@ func shutdownProbes(probe time.Duration) silenceBounds {
 var processStarted = time.Now()
 
 const (
-	accessLineCap = 4096
-	accessByteCap = 8 << 20
+	queuedWriteCap = 4096
+	queuedByteCap  = 8 << 20
 )
 
 const accessDrainBound = 5 * time.Second
 
-const (
-	logLineCap = 4096
-	logByteCap = 8 << 20
-)
-
 const logExitMargin = 500 * time.Millisecond
 
+const diagnosticLinesMetric = "envoy_dispatch_diagnostic_lines_total"
+
+const diagnosticLinesHelp = "Writes to the diagnostic queue and the stop-report queue, each of one or more log lines (the GitHub rate reading and the event log go through neither),"
+
 type switchedLines struct {
-	current atomic.Pointer[accesslog.Lines]
+	direct io.Writer
+	queue  atomic.Pointer[accesslog.Lines]
 }
 
-func (s *switchedLines) Write(line []byte) (int, error) { return s.current.Load().Write(line) }
+func (s *switchedLines) Write(lines []byte) (int, error) {
+	if queue := s.queue.Load(); queue != nil {
+		return queue.Write(lines)
+	}
+	return s.direct.Write(lines)
+}
 
 func (state *startupState) startLogLines() func() {
-	outcomes := accesslog.NewLineCounter(state.met, accesslog.DiagnosticLinesMetric, "Log lines other than access lines")
-	state.diagnostics = accesslog.NewLines(os.Stderr, outcomes, logLineCap, logByteCap)
-	state.stopReport = accesslog.NewLines(os.Stderr, outcomes, logLineCap, logByteCap)
-	state.log.current.Store(state.diagnostics)
-	slog.SetDefault(slog.New(slog.NewTextHandler(&state.log, nil)))
+	outcomes := accesslog.NewLineCounter(state.met, diagnosticLinesMetric, diagnosticLinesHelp)
+	state.diagnostics = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	state.stopReport = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	state.log.queue.Store(state.diagnostics)
 	return state.closeLogLines
 }
 
@@ -104,16 +109,17 @@ func (state *startupState) closeLogLines() {
 	if exit := state.exitDeadline.Add(shutdownExitReserve - logExitMargin); !state.exitDeadline.IsZero() && exit.Before(by) {
 		by = exit
 	}
-	state.log.current.Store(state.stopReport)
+	state.log.queue.Store(state.stopReport)
 	state.diagnostics.Close(max(0, time.Until(by)))
 	state.stopReport.Close(max(0, time.Until(by)))
 }
 
-func (state *startupState) beginStop() {
-	state.log.current.Store(state.stopReport)
+func (state *startupState) beginStop(exitDeadline time.Time) {
+	state.log.queue.Store(state.stopReport)
 	if err := serveMetricsUntilExit(state.listener, state.met.Handler()); err != nil {
 		slog.Warn("dispatch: /metrics ends with the server's listener", "error", err)
 	}
+	state.background.ArmExit(exitDeadline)
 }
 
 func serveMetricsUntilExit(listener net.Listener, metrics http.Handler) error {
@@ -181,8 +187,8 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
-	lines *accesslog.Lines, beginStop func()) (time.Time, error) {
+	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
+	lines *accesslog.Lines) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
@@ -190,9 +196,8 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
-	beginStop()
 	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
-	armExit(exitDeadline)
+	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
 	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)

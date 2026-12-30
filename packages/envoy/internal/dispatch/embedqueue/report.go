@@ -64,8 +64,8 @@ func (w CoverageWindow) seconds(items int64) int64 {
 
 // ReportDeps are what the coverage report runs with. Identity is the configured embedder's, empty
 // when there is none. Log takes the lines of a round in one Write, so a log that can lose a write
-// loses all of them or none, and the last line never vouches for a line that is gone. Logger takes
-// the lines of the leased loop. A nil Clock is the real one, and a nil Logger the default one.
+// loses all of them or none, and the last line never vouches for a line that is gone. It takes the
+// lines of the leased loop too. A nil Clock is the real one.
 type ReportDeps struct {
 	Store    *store.Store
 	Leases   duty.Leases
@@ -74,7 +74,6 @@ type ReportDeps struct {
 	Interval time.Duration
 	Clock    clock.Clock
 	Log      io.Writer
-	Logger   *slog.Logger
 }
 
 // RunReport writes the coverage report (Coverage) to the log at the start and then every
@@ -87,8 +86,8 @@ type ReportDeps struct {
 // the error gives its cause from a closed list and the SQLSTATE, and never the text of the
 // database's error, which can quote a value.
 func RunReport(ctx context.Context, deps ReportDeps) {
-	deps.Clock, deps.Logger = cmp.Or(deps.Clock, clock.Real()), cmp.Or(deps.Logger, slog.Default())
-	duty.RunLeasedOn(ctx, deps.Clock, deps.Logger, deps.Leases, ReportLease, deps.Interval, duty.TickAtStart, deps.round)
+	deps.Clock = cmp.Or(deps.Clock, clock.Real())
+	duty.RunLeasedOn(ctx, deps.Clock, slog.New(slog.NewTextHandler(deps.Log, nil)), deps.Leases, ReportLease, deps.Interval, duty.TickAtStart, deps.round)
 }
 
 func (d ReportDeps) round(ctx context.Context) {

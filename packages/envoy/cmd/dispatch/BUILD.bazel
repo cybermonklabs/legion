@@ -632,7 +632,10 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine"],
+        cases = [
+            "TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession",
+            "TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine",
+        ],
         rule = dict(
             name = "dispatch_blocked_log_pipe_test",
             size = "small",

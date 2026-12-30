@@ -15,6 +15,7 @@ ALONE = [
 
 # keep
 REPORT = [
+    "TestAReportThatLosesAWriteNeverKeepsItsLastLineWithoutEveryKind",
     "TestARoundCountsTheItemsOfEveryProjectAndNamesNone",
     "TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts",
     "TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker",

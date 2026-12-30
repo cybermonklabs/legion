@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,10 +55,8 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			runner:              jobRunner{roles: roles.All},
 			leases:              leases,
 			boot:                boot,
+			log:                 &switchedLines{direct: os.Stderr},
 		}
-		lines := accesslog.NewLines(os.Stderr, nil, logLineCap, logByteCap)
-		t.Cleanup(func() { lines.Close(accessDrainBound) })
-		s.log.current.Store(lines)
 		startLegacyPollingForTest(t, s)
 		deadline := time.After(30 * time.Second)
 		var lastEnd time.Time

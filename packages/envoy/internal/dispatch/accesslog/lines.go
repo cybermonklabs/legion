@@ -12,12 +12,7 @@ import (
 // outcome: LineWritten, LineDropped, LineFailed or LineAbandoned.
 const LinesMetric = "envoy_dispatch_access_lines_total"
 
-// DiagnosticLinesMetric counts, by the same outcomes, the log lines that go through cmd/dispatch's
-// diagnostic queue and its stop-report queue, each a Lines of its own. Lines offered in one Write
-// count once.
-const DiagnosticLinesMetric = "envoy_dispatch_diagnostic_lines_total"
-
-// The outcomes of LinesMetric and DiagnosticLinesMetric: the label values of their `outcome`.
+// The outcomes of a counter of lines (NewLineCounter): the label values of its `outcome`.
 const (
 	// LineWritten is a line the writer's output took whole.
 	LineWritten = "written"
@@ -103,7 +98,8 @@ func NewLines(out io.Writer, outcomes *metrics.Counter, maxLines, maxBytes int) 
 
 // Write queues a copy of line and returns len(line) and nil, whatever the output is doing: it
 // waits on nothing but the queue's own lock, which no write to the output holds. A line the queue
-// has no room for, or one offered after Close, is counted dropped.
+// has no room for, or one offered after Close, is counted dropped. One Write may hold several
+// lines, which are queued, written or dropped together, and take one place and count as one.
 func (l *Lines) Write(line []byte) (int, error) {
 	l.mu.Lock()
 	if l.closed || l.count >= l.maxLines || l.bytes+len(line) > l.maxBytes {
