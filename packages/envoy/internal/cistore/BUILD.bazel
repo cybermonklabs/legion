@@ -21,6 +21,7 @@ go_library(
         "render.go",
         "revisions.go",
         "suites_whole.go",
+        "trim.go",
         "verify.go",
         "verify_held.go",
         "verify_watch.go",
@@ -84,6 +85,7 @@ go_test(
         "record_bound_test.go",
         "record_fields_test.go",
         "record_runs_test.go",
+        "record_trim_test.go",
         "record_wait_bound_test.go",
         "render_test.go",
         "retained_status_record_test.go",
@@ -119,6 +121,7 @@ go_test(
         "write_close_test.go",
         "write_loss_recovery_test.go",
         "writer_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep

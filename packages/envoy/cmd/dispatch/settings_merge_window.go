@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -15,6 +16,7 @@ const (
 	stagingWorkflow          = "ENVOY_MERGE_BOT_STAGING_WORKFLOW"
 	stagingVerdict           = "ENVOY_MERGE_BOT_STAGING_VERDICT_JOB"
 	stagingSingle            = "ENVOY_MERGE_BOT_STAGING_SINGLE_JOB"
+	stagingSkippedJobs       = "ENVOY_MERGE_BOT_STAGING_SKIPPED_JOBS"
 	stagingExempt            = "ENVOY_MERGE_BOT_STAGING_EXEMPT_JOB"
 	stagingFailedTargetsStep = "ENVOY_MERGE_BOT_STAGING_FAILED_TARGETS_STEP"
 	stagingBuildStep         = "ENVOY_MERGE_BOT_STAGING_BUILD_STEP"
@@ -45,7 +47,9 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: stagingVerdict, Required: "in stage, drain or land mode unless the single job is set",
 			Description: "Exact display name of the job that reports the verdict of a workflow with multiple jobs."},
 		{Name: stagingSingle, Required: "in stage, drain or land mode unless the verdict job is set",
-			Description: "Exact display name of the job that reports the verdict when it is the only job in the run."},
+			Description: "Exact display name of the job that reports the verdict when it is the only job in the run, or when the run lists every skipped job with it."},
+		{Name: stagingSkippedJobs, Required: "in stage, drain or land mode when the single job is set",
+			Description: "JSON array of exact display names of the jobs that a run may list beside the single job. Dispatch then takes the single job's verdict when it is alone, or when the run lists all of these jobs too, each completed as skipped, with no steps and at the same head. `[]` accepts the single job alone. A repeated name, or the name of the single or verdict job, refuses startup."},
 		{Name: stagingExempt, Required: "no",
 			Description: "Exact display name of a job exempt from ordinary job-level judgment and restart classification. It must complete and the workflow must still succeed."},
 		{Name: stagingFailedTargetsStep, Required: "no",
@@ -100,32 +104,42 @@ func readMergeBotActions(env settingValues, modes mergebot.Modes, problems *sett
 		}
 		return value
 	}
-	stepList := func(name string) []string {
+	nameList := func(name, kind string) []string {
 		raw := strings.TrimSpace(env.get(name))
 		if raw == "" {
 			return nil
 		}
-		var steps []string
-		if json.Unmarshal([]byte(raw), &steps) != nil || steps == nil {
-			problems.invalid(name, fmt.Errorf("%s must be a JSON array of step names", name))
+		var names []string
+		if json.Unmarshal([]byte(raw), &names) != nil || names == nil {
+			problems.invalid(name, fmt.Errorf("%s must be a JSON array of %s names", name, kind))
 			return nil
 		}
-		for _, step := range steps {
-			if strings.TrimSpace(step) == "" || strings.ContainsFunc(step, unicode.IsControl) {
-				problems.invalid(name, fmt.Errorf("%s must contain nonempty step names without control characters", name))
+		for _, entry := range names {
+			if strings.TrimSpace(entry) == "" || strings.ContainsFunc(entry, unicode.IsControl) {
+				problems.invalid(name, fmt.Errorf("%s must contain nonempty %s names without control characters", name, kind))
 				return nil
 			}
 		}
-		return steps
+		return names
 	}
 	staging := mergebot.StagingConfig{
 		Workflow:   workflow(stagingWorkflow),
 		VerdictJob: text(stagingVerdict, false), SingleJob: text(stagingSingle, false), ExemptJob: text(stagingExempt, false),
 		FailedTargetsStep: text(stagingFailedTargetsStep, false), BuildStep: text(stagingBuildStep, false),
-		SetupSteps: stepList(stagingSetupSteps), SingleSetupSteps: stepList(stagingSingleSetupSteps),
+		SkippedJobs: nameList(stagingSkippedJobs, "job"),
+		SetupSteps:  nameList(stagingSetupSteps, "step"), SingleSetupSteps: nameList(stagingSingleSetupSteps, "step"),
 	}
 	if stages && staging.VerdictJob == "" && staging.SingleJob == "" {
 		problems.group("required", errors.New("a staging repository needs a verdict job or a single job"), stagingVerdict, stagingSingle)
+	}
+	if stages && staging.SingleJob != "" && strings.TrimSpace(env.get(stagingSkippedJobs)) == "" {
+		problems.add(stagingSkippedJobs, "required", fmt.Errorf("%s is required when a staging repository has a single job; [] names no skipped job", stagingSkippedJobs))
+	}
+	for index, job := range staging.SkippedJobs {
+		if job == staging.SingleJob || job == staging.VerdictJob || slices.Contains(staging.SkippedJobs[:index], job) {
+			problems.invalid(stagingSkippedJobs, fmt.Errorf("%s cannot repeat a job or name a verdict job", stagingSkippedJobs))
+			break
+		}
 	}
 	if staging.ExemptJob != "" && (staging.ExemptJob == staging.VerdictJob || staging.ExemptJob == staging.SingleJob) {
 		problems.invalid(stagingExempt, fmt.Errorf("%s cannot name a verdict job", stagingExempt))

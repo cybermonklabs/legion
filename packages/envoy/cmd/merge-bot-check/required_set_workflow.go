@@ -13,6 +13,24 @@ var workflowJobKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 const ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
 
+// The partitioned layout main added names its two helper jobs and their conditions here. They
+// are left as main wrote them until the INFRA-7964 spec decides how a deployment names them: the
+// layout the check accepts is which checks a test branch needs.
+const (
+	ciPrepareJob       = "prepare-packages"
+	ciPartJob          = "package-part"
+	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && !inputs.selection"
+	ciPartCondition    = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
+	ciJoinCondition    = "(!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciReadyCondition + ")"
+)
+
+// ciReadyName is the draft-skipping job name for the configured check: the check's own name on a
+// staging push or a ready pull request, and the check's name with " (not run)" on a draft.
+func ciReadyName(check string) string {
+	quoted := strings.ReplaceAll(check, "'", "''")
+	return "${{ (" + ciReadyCondition + ") && '" + quoted + "' || '" + quoted + " (not run)' }}"
+}
+
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
 
 var pullRequestTypes = []string{
@@ -80,17 +98,20 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 		out.fail("%s has a push trigger, but under the profile %s it has none", target.Workflow, profile)
 	}
 	jobs := top.Field("jobs")
+	partitioned := !jobs.Field(ciPrepareJob).Missing() && !jobs.Field(ciPartJob).Missing()
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
-		if job != target.CIJob {
-			out.fail("%s has unexpected job %q; a staging push's run must list %s alone, since GitHub lists a skipped job too", target.Workflow, job, target.CIJob)
+		if job != target.CIJob && !(partitioned && (job == ciPrepareJob || job == ciPartJob)) {
+			out.fail("%s has unexpected job %q; expected %s alone or %s with both %s and %s", target.Workflow, job, target.CIJob, target.CIJob, ciPrepareJob, ciPartJob)
 			continue
 		}
 		judgeEvidence(out, func() {
 			if len(fields.Keys()) == 0 {
 				fields.Unread(fmt.Sprintf("job %q enumerated no fields", job))
 			}
-			if !fields.Field("needs").Missing() {
+			if partitioned {
+				target.checkPackageJob(out, job, fields)
+			} else if !fields.Field("needs").Missing() {
 				out.fail("%s job %q must not depend on other jobs", target.Workflow, job)
 			}
 		})
@@ -99,10 +120,15 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 				checkCIExecution(fields)
 			}
 		})
-		draftName := false
-		nameRead := judgeEvidence(out, func() {
-			draftName = target.checkCIJob(out, job, fields)
-		})
+		if job != target.CIJob {
+			continue
+		}
+		draftName, nameRead := partitioned, true
+		if !partitioned {
+			nameRead = judgeEvidence(out, func() {
+				draftName = target.checkCIJob(out, job, fields)
+			})
+		}
 		if hasPullRequest {
 			target.checkPullRequestTrigger(out, job, config.Field("pull_request"), draftName, nameRead)
 		}
@@ -110,6 +136,58 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	if jobs.Field(target.CIJob).Missing() {
 		out.fail("%s has no job %s", target.Workflow, target.CIJob)
 	}
+}
+
+func (target requiredSetTarget) checkPackageJob(out *result, job string, fields evidence.Value) {
+	if !fields.Field("continue-on-error").Missing() {
+		out.fail("%s job %q must not set continue-on-error", target.Workflow, job)
+	}
+	name, needs, strategy := fields.Field("name"), fields.Field("needs"), fields.Field("strategy")
+	if job != target.CIJob && !name.Missing() {
+		out.fail("%s job %q must not set a name", target.Workflow, job)
+	}
+	if job != ciPartJob && !strategy.Missing() {
+		out.fail("%s job %q must not set a strategy", target.Workflow, job)
+	}
+	var wantCondition string
+	switch job {
+	case ciPrepareJob:
+		wantCondition = ciPrepareCondition
+		if !needs.Missing() {
+			out.fail("%s job %q must not depend on other jobs", target.Workflow, job)
+		}
+	case ciPartJob:
+		wantCondition = ciPartCondition
+		if needs.Missing() || !needs.MatchesText(ciPrepareJob, "is not a readable dependency") {
+			out.fail("%s job %q must have needs: %s", target.Workflow, job, ciPrepareJob)
+		}
+		if !hasPackagePartMatrix(strategy) {
+			out.fail("%s job %q must have strategy.matrix.part as its only matrix dimension", target.Workflow, job)
+		}
+	case target.CIJob:
+		wantCondition = ciJoinCondition
+		if readyName := ciReadyName(target.CICheck); name.OptionalText() != readyName {
+			out.fail("%s job %q must use the name %s", target.Workflow, job, readyName)
+		}
+		if !needs.IsList() || !slices.Equal(needs.TextList(true, "is not a dependency list"), []string{ciPrepareJob, ciPartJob}) {
+			out.fail("%s job %q must have needs: [%s, %s]", target.Workflow, job, ciPrepareJob, ciPartJob)
+		}
+	}
+	if condition := fields.Field("if"); condition.Missing() || !condition.MatchesText(wantCondition, "is not a readable condition") {
+		out.fail("%s job %q must run with if: %s", target.Workflow, job, wantCondition)
+	}
+}
+
+func hasPackagePartMatrix(strategy evidence.Value) bool {
+	if !strategy.IsObject() {
+		return false
+	}
+	matrix := strategy.Field("matrix")
+	if !matrix.IsObject() || !slices.Equal(matrix.Keys(), []string{"part"}) {
+		return false
+	}
+	part := matrix.Field("part")
+	return part.IsText() && part.Text() == "${{ fromJSON(needs.prepare-packages.outputs.parts) }}"
 }
 
 func checkCIExecution(job evidence.Value) {
@@ -163,17 +241,16 @@ func checkCIExecution(job evidence.Value) {
 
 func (target requiredSetTarget) checkCIJob(out *result, job string, fields evidence.Value) bool {
 	name, condition := fields.Field("name"), fields.Field("if")
-	quotedCheck := strings.ReplaceAll(target.CICheck, "'", "''")
-	ciReadyName := "${{ (" + ciReadyCondition + ") && '" + quotedCheck + "' || '" + quotedCheck + " (not run)' }}"
+	readyName := ciReadyName(target.CICheck)
 	text := name.OptionalText()
 	effectiveName := text
 	if effectiveName == "" {
 		effectiveName = job
 	}
-	draftName := text == ciReadyName
+	draftName := text == readyName
 	if hasCondition := !condition.Missing(); hasCondition {
 		if condition.MatchesText(ciReadyCondition, "is not a readable condition") && !draftName && effectiveName == target.CICheck {
-			out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", target.Workflow, job, target.CICheck, ciReadyName)
+			out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", target.Workflow, job, target.CICheck, readyName)
 			return draftName
 		}
 	}
@@ -183,7 +260,7 @@ func (target requiredSetTarget) checkCIJob(out *result, job string, fields evide
 			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", target.Workflow, job, target.CICheck, ciReadyCondition)
 		}
 	case effectiveName != target.CICheck:
-		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", target.Workflow, job, target.CICheck, ciReadyName)
+		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", target.Workflow, job, target.CICheck, readyName)
 	case !condition.Missing():
 		out.fail("%s job %q must run on every pull request and every push to %s**, with no if, or skip only a draft with if: %s", target.Workflow, job, target.RefPrefix, ciReadyCondition)
 	}

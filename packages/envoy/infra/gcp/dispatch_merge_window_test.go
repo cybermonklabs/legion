@@ -308,6 +308,7 @@ func TestMergeBotActionsRenderWithStagingOff(t *testing.T) {
 		"workflow":          property.New("groups.yml"),
 		"verdictJob":        property.New("Judgment"),
 		"singleJob":         property.New("Test group"),
+		"skippedJobs":       stringArray("Plan group", "Test part"),
 		"exemptJob":         property.New("Report metadata"),
 		"failedTargetsStep": property.New("Read group failures"),
 		"buildStep":         property.New("Exercise group"),
@@ -330,9 +331,32 @@ func TestMergeBotActionsRenderWithStagingOff(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, []any{
-		"groups.yml", "Judgment", "Test group", "Report metadata", "Read group failures", "Exercise group",
+		"groups.yml", "Judgment", "Test group", `["Plan group","Test part"]`, "Report metadata", "Read group failures", "Exercise group",
 		`["Prepare, configure"]`, `["Start runner"]`, "heads.yml", "Test head", "Exercise head",
 	}, selectors)
+}
+
+func TestMergeBotSkippedJobsRenderAnEmptyList(t *testing.T) {
+	t.Parallel()
+	const variable = "ENVOY_MERGE_BOT_STAGING_SKIPPED_JOBS"
+	for _, tc := range []struct {
+		name string
+		jobs map[string]property.Value
+		want any
+	}{
+		{"absent", map[string]property.Value{}, nil},
+		{"empty", map[string]property.Value{"skippedJobs": stringArray()}, "[]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := dispatchConstructBaseInputs()
+			tc.jobs["singleJob"] = property.New("Test group")
+			inputs["mergeBotStaging"] = property.New(property.NewMap(tc.jobs))
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, appEnv(t, m)[variable])
+		})
+	}
 }
 
 func TestMergeBotStacksRender(t *testing.T) {

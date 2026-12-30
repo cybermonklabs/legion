@@ -442,11 +442,19 @@ func firstNaming(ctx context.Context, p pinned, key string, parts bool, candidat
 		if err != nil {
 			return "", err
 		}
-		if named, ok := headerID(head); ok && named == key && filepath.IsAbs(path) && strings.HasSuffix(path, ".jsonl") {
+		if named, ok := headerID(head); ok && named == key && IsSessionFile(path) {
 			return path, nil
 		}
 	}
 	return "", nil
+}
+
+// IsSessionFile reports whether path is the absolute path of a file <name>.jsonl. Oh My Pi can take a row's
+// path of another form for a session id.
+func IsSessionFile(path string) bool {
+	_, name := filepath.Split(path)
+	stem, ok := strings.CutSuffix(name, ".jsonl")
+	return ok && stem != "" && filepath.IsAbs(path)
 }
 
 const byIDTable = "SELECT i.path FROM public.omp_session_files_ids i JOIN public.omp_session_files f USING (path) " +

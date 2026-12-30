@@ -22,6 +22,74 @@ func goalJournalRowOf(t *testing.T, r *goalRecord, number int) int {
 	return -1
 }
 
+func goalStagingJobs(ci job) []job {
+	return []job{
+		{ID: 41, Name: "prepare-packages", HeadSHA: ci.HeadSHA, Status: "completed", Conclusion: "skipped"},
+		ci,
+		{ID: 42, Name: "package-part", HeadSHA: ci.HeadSHA, Status: "completed", Conclusion: "skipped"},
+	}
+}
+
+func TestGoalReplaysStagingCIWithSkippedPackages(t *testing.T) {
+	t.Parallel()
+	run := workflowRun{ID: 101, Event: "push", HeadBranch: "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1", HeadSHA: oneJobFixtureSHA, Path: ".github/workflows/ci.yaml", Attempt: 1, Status: "completed", Conclusion: "success"}
+	ci := job{ID: 31, Name: "ci", HeadSHA: run.HeadSHA, Status: "completed", Conclusion: "success"}
+	for _, tc := range []struct {
+		name string
+		edit func(*runEvidence)
+		pass bool
+	}{
+		{"ci first", func(e *runEvidence) { e.Jobs[0], e.Jobs[1] = e.Jobs[1], e.Jobs[0] }, true},
+		{"ci last", func(e *runEvidence) { e.Jobs[2], e.Jobs[1] = e.Jobs[1], e.Jobs[2] }, true},
+		{"pull request", func(e *runEvidence) { e.Run.Event = "pull_request" }, false},
+		{"main push", func(e *runEvidence) { e.Run.HeadBranch = "main" }, false},
+		{"another workflow", func(e *runEvidence) { e.Run.Path = ".github/workflows/main-cache.yaml" }, false},
+		{"missing run head", func(e *runEvidence) { e.Run.HeadSHA = "" }, false},
+		{"all jobs on another head", func(e *runEvidence) { e.Run.HeadSHA = "other" }, false},
+		{"one sibling on another head", func(e *runEvidence) { e.Jobs[2].HeadSHA = "other" }, false},
+		{"a package job ran", func(e *runEvidence) { e.Jobs[0].Conclusion = "success" }, false},
+		{"no ci", func(e *runEvidence) { e.Jobs = slices.Delete(e.Jobs, 1, 2) }, false},
+		{"ci-ok instead of ci", func(e *runEvidence) { e.Jobs[1].Name = "ci-ok" }, false},
+		{"additional ci-ok", func(e *runEvidence) { e.Jobs = append(e.Jobs, job{Name: "ci-ok"}) }, false},
+		{"a sole ci on another head", func(e *runEvidence) {
+			e.Jobs = []job{ci}
+			e.Run.HeadSHA = "other"
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := runEvidence{Run: run, Jobs: goalStagingJobs(ci)}
+			tc.edit(&evidence)
+			var out result
+			goalCheckEvidence(&goalRecord{Actions: fixtureActions(t)}, landedRecord{Evidence: evidence}, "the landing", nil, &out)
+			if len(out.failures) != 0 || (len(out.unknown) == 0) != tc.pass {
+				t.Fatalf("replayed evidence = %+v, want pass %v", out, tc.pass)
+			}
+			evidence.Run.Conclusion = "failure"
+			for index := range evidence.Jobs {
+				if evidence.Jobs[index].Name == "ci" {
+					evidence.Jobs[index].Conclusion = "failure"
+				}
+			}
+			if knownFailedCI(evidence, *fixtureActions(t)) != tc.pass {
+				t.Fatalf("want known CI failure %v for %+v", tc.pass, evidence)
+			}
+		})
+	}
+}
+
+func TestGoalKeepsCIOKOnTheSplitRoute(t *testing.T) {
+	t.Parallel()
+	actions := *fixtureActions(t)
+	evidence := runEvidence{Run: workflowRun{Path: ".github/workflows/ci.yaml"}, Jobs: []job{{Name: "checks"}, {ID: 1, Name: "ci-ok", Status: "completed", Conclusion: "success"}}}
+	if verdict, ci, err := goalRunVerdict(evidence, actions); err != nil || ci != nil || verdict != "ci-ok" {
+		t.Fatalf("got verdict %q, ci %+v, error %v; want split evidence", verdict, ci, err)
+	}
+	evidence.Jobs[0].Name = "ci"
+	if _, _, err := goalRunVerdict(evidence, actions); err == nil {
+		t.Fatal("accepted both ci and ci-ok")
+	}
+}
+
 func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 	t.Parallel()
 	const staging = "019b0234-1234-7000-8000-000000000001"

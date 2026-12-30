@@ -37,6 +37,7 @@ type projectionStore struct {
 	gates          map[string]map[record.DesignStep]record.DesignGate
 	owed           []record.OwedStart
 	rank           record.RankState
+	visible        map[string]record.VisibleBlockers
 	assignments    map[string][]record.Assignment
 	planTasks      []record.PlanTask
 	taskActs       map[string]map[string]record.RunningStep
@@ -45,6 +46,10 @@ type projectionStore struct {
 
 func (s projectionStore) RankState(context.Context, pgx.Tx, string) (record.RankState, error) {
 	return s.rank, nil
+}
+
+func (s projectionStore) VisibleBlockers(context.Context, pgx.Tx, string) (map[string]record.VisibleBlockers, error) {
+	return s.visible, nil
 }
 
 func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.PlanTask, error) {

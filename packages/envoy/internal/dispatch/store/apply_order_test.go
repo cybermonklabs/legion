@@ -936,6 +936,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
+	"person_answers": {
+		meets: "person_answers_one_source, an answer's row and a reply's",
+		rows: []map[string]string{
+			{"reply_id": "null"},
+			{"reply_id": "(select id from comments order by id limit 1)"},
+		},
+	},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",
 		rows: []map[string]string{

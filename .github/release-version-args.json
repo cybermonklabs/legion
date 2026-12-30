@@ -227,6 +227,7 @@
       "packages/envoy/natsconn/",
       "packages/envoy/natscred/",
       "packages/envoy/natsgrant/",
+      "packages/envoy/natslevel/",
       "packages/envoy/natsurl/",
       "packages/envoy/natsversion/",
       "packages/envoy/pgdsn/",
