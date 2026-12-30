@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -525,6 +526,102 @@ func TestASyncRestoresAPurgedCompletionMarker(t *testing.T) {
 	requireSync(t, writer, envoybus.PrivateProjectsSync{}, stands)
 	require.NotZero(t, hub.marked(t), "the next Sync must restore the marker")
 	require.Equal(t, []string{"PRIV"}, hub.keys(t))
+}
+
+func (h privateProjectsHub) requireMarkerOver(t *testing.T, replaced uint64) {
+	t.Helper()
+	stored, err := h.admin.GetMsg("KV_envoy_private_projects", h.marked(t))
+	require.NoError(t, err)
+	require.Equal(t, nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(replaced, 10)}}, stored.Header,
+		"the headers stored with the completion marker")
+}
+
+func TestASyncsMarkerNamesTheRevisionItReplaces(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	writer := hub.writer(t, "writer")
+	stands := database{"AA": at(1, committed)}
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"AA"}}, stands)
+	hub.requireMarkerOver(t, 0)
+
+	live := hub.marked(t)
+	stands["AA"] = at(2, committed)
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"AA"}}, stands)
+	hub.requireMarkerOver(t, live)
+
+	kv := hub.bucket(t)
+	for _, remove := range []func(string, ...nats.DeleteOpt) error{kv.Delete, kv.Purge} {
+		require.NoError(t, remove(bus.PrivateProjectsSyncedKey))
+		require.Zero(t, hub.marked(t), "control: the marker is gone")
+		removed, err := hub.admin.GetLastMsg("KV_envoy_private_projects", "$KV.envoy_private_projects."+bus.PrivateProjectsSyncedKey)
+		require.NoError(t, err)
+		requireSync(t, writer, envoybus.PrivateProjectsSync{}, stands)
+		hub.requireMarkerOver(t, removed.Sequence)
+	}
+}
+
+func TestASyncRepairsAnUnconditionalMarkerDuringRollout(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	writer := hub.writer(t, "writer")
+	stands := database{"ONE": at(5, preparing)}
+	_, err := hub.bucket(t).Put("ONE", []byte("5 preparing"))
+	require.NoError(t, err)
+	legacy, err := hub.bucket(t).Put(bus.PrivateProjectsSyncedKey, []byte("old writer"))
+	require.NoError(t, err)
+	for range 2 {
+		requireSync(t, writer, envoybus.PrivateProjectsSync{}, stands)
+		hub.requireMarkerOver(t, legacy)
+		repaired := hub.marked(t)
+		requireSync(t, writer, envoybus.PrivateProjectsSync{}, stands)
+		require.Equal(t, repaired, hub.marked(t), "a pass over a conditional marker moved it")
+		legacy, err = hub.bucket(t).Put(bus.PrivateProjectsSyncedKey, []byte("older process still running"))
+		require.NoError(t, err)
+	}
+}
+
+func TestAConcurrentMarkerWriteRequiresAnotherComparison(t *testing.T) {
+	t.Parallel()
+	for name, before := range map[string]func(kv nats.KeyValue) error{
+		"no marker":        func(nats.KeyValue) error { return nil },
+		"a deleted marker": func(kv nats.KeyValue) error { return kv.Delete(bus.PrivateProjectsSyncedKey) },
+		"an unconditional marker": func(kv nats.KeyValue) error {
+			_, err := kv.Put(bus.PrivateProjectsSyncedKey, []byte("old writer"))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hub := startPrivateProjectsHub(t, true)
+			require.NoError(t, before(hub.bucket(t)))
+			stands := database{}
+			fast := hub.writer(t, "fast")
+			proxy := testnats.StartProxy(t, hub.server.URL())
+			slow := hub.writerOn(t, "slow", proxy.URL(), hub.clock)
+			held := proxy.Withhold("$KV.envoy_private_projects."+bus.PrivateProjectsSyncedKey, "")
+			type answer struct {
+				synced envoybus.PrivateProjectsSync
+				err    error
+			}
+			answered := make(chan answer, 1)
+			go func() {
+				synced, err := slow.Sync(testnats.Context(t), stands.read)
+				answered <- answer{synced, err}
+			}()
+			testwait.Receive(t, "the slow marker write", held.Held())
+			requireSync(t, fast, envoybus.PrivateProjectsSync{}, stands)
+			first := hub.marked(t)
+			require.NotZero(t, first, "control: the fast writer marked the bucket")
+			held.Release()
+			got := testwait.Receive(t, "the slow comparison", answered)
+			require.NoError(t, got.err)
+			require.Equal(t, envoybus.PrivateProjectsSync{}, got.synced)
+			require.Equal(t, first, hub.marked(t), "the slow writer replaced a marker that it had not listed")
+			listings := hub.listings(t)
+			requireSync(t, slow, envoybus.PrivateProjectsSync{}, stands)
+			require.Positive(t, listings(), "the incomplete comparison reused its list")
+		})
+	}
 }
 
 func TestASyncPutsBackAKeyTakenBetweenItsListAndItsRead(t *testing.T) {
