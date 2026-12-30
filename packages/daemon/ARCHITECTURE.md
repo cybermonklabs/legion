@@ -334,7 +334,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
   The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
   At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
-  Where a file holds exactly the bytes of its row, empty lines included, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
+  Where a file begins with exactly the bytes of its row, empty lines included, and holds no further line that the table can take, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   The names of its three files are part of that ownership: an opening that names other files is refused, so the names are fixed from the first release on.
   The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
@@ -364,6 +364,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It still counts the message as with Claude Code: a later copy waits for what Claude Code says of it, and a Stop that caught the line says that the outcome is not known.
   An input whose step ended with none of these stays open.
   Its answer can come at any later time or never, so it gives its place at its connection back; a connection has 64 places, and reads no further line while messages that wait hold all of them.
+  A connection whose client is gone keeps its socket and two goroutines while such an input of its own is open: until the input is answered, a later copy of the message takes its place, or Claude Code ends.
   Claude Code's later word that it dropped such an input makes the message not taken, and a Stop answers outcome-not-known.
   A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
   A later copy of a message that a Stop answered gets the Stop's answer, `withdrawn` or `not_known`, and does not run; once Claude Code says that it dropped each input of the message, `not_known` becomes `withdrawn`.

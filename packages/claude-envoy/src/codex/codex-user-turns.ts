@@ -2,7 +2,11 @@ import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/d
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { attemptKey } from "@legion/envoy-client/host/identity"
-import type { ConfirmedOutcome, DeliveryWork } from "@legion/envoy-client/host/records"
+import {
+  type ConfirmedOutcome,
+  type DeliveryWork,
+  showsAgain,
+} from "@legion/envoy-client/host/records"
 import {
   acceptUserTurn,
   isUserTurnCandidate,
@@ -11,11 +15,10 @@ import {
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { readAttempt, WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
 import type { ClaudeRecordRuntime } from "../claude-record-delivery"
+import { answeredCommand, takeWithdrawn } from "../recorded-user-turns"
 import {
   acceptLanded,
-  answeredCommand,
   type PreparedRecordedTurn,
-  takeWithdrawn,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../user-turn-router"
@@ -132,7 +135,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         checkRecipient: checked,
         dispatch: options.dispatch,
         frame,
-        handled: () => key !== undefined && view.attempts.has(key),
+        handled: () => (key !== undefined && view.attempts.has(key)) || showsAgain(view, delivery),
         handle: async () => {
           checked()
           await runtime.append([

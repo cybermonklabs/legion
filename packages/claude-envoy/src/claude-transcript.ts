@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
-import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { MOD_PLUGIN_NAME, type ModContentBlock, type ModEvent } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
   CLAUDE_THINKING_HIDDEN,
@@ -21,7 +21,7 @@ import {
   type StreamInput,
   writtenCardText,
 } from "./agent-stream-claude"
-import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
+import { claudeEchoedCommandLine, claudeMidTurnMessage, writtenRow } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
 import {
   claudeResponseRow,
@@ -414,6 +414,22 @@ function nativeAppend(
   time: number | undefined,
 ): { readonly event: AppendEvent; readonly requiresVisibility: boolean } | undefined {
   if (data["isCompactSummary"] === true) return undefined
+  const note = type === "attachment" ? writtenRow(data) : undefined
+  if (note?.isNote === true && note.plugin === MOD_PLUGIN_NAME) {
+    if (note.isHeld) return undefined
+    const content = [{ type: "text", text: note.text }]
+    return {
+      event: {
+        door: "prompt",
+        ...(time !== undefined && { at: time }),
+        kind: "append",
+        message: { isMeta: true, content, role: "user", type: "user" },
+        origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
+        uuid,
+      },
+      requiresVisibility: false,
+    }
+  }
   const isMeta = data["isMeta"] === true
   let content: ModContentBlock[]
   let door: AppendEvent["door"]
