@@ -118,7 +118,7 @@ type taskIssueEventReader func(context.Context, string, int64) (json.RawMessage,
 func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) (dispatchEvent, bool, error) {
 	raw, found, err := read(ctx, hint.Issue, hint.Event)
 	if err != nil || !found {
-		return dispatchEvent{}, found, err
+		return dispatchEvent{}, false, nil
 	}
 	var event dispatchEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
