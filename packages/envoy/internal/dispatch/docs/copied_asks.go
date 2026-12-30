@@ -65,6 +65,7 @@ func readCopiedAskSources(
 	}
 	defer found.Close()
 	candidates := map[string][]copiedSource{}
+	seen := map[string]struct{}{}
 	for found.Next() {
 		var issueKey *string
 		var project, slug, kind string
@@ -83,9 +84,63 @@ func readCopiedAskSources(
 		}
 		document := refs.ArtifactRef(issueKey, project, nil, slug, kind, primary)
 		candidates[*ask.BlockID] = append(candidates[*ask.BlockID], copiedSource{ask: ask, document: document})
+		seen[ask.ID] = struct{}{}
 	}
 	if err := found.Err(); err != nil {
 		return nil, fmt.Errorf("iterate copied ask sources: %w", err)
+	}
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		for document, pending := range ledger.Asks.OpeningBlocks() {
+			if document == artifactID {
+				continue
+			}
+			var eligible []model.Ask
+			for _, ask := range pending {
+				if _, stored := seen[ask.ID]; stored || ask.BlockID == nil ||
+					!slices.Contains(unindexed, *ask.BlockID) || settlementRetracted(ask) || deleteWithdrawn(ask) {
+					continue
+				}
+				eligible = append(eligible, ask)
+			}
+			if len(eligible) == 0 {
+				continue
+			}
+			source, registered := ledger.registeredOwner(document)
+			if held, locked := ledger.heldOwner(document); locked {
+				source, registered = held.owner, true
+			}
+			var session *string
+			kind := "doc"
+			if !registered || source.Slug == "" {
+				if err := tx.QueryRow(ctx, `
+					select issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
+					from artifacts where id = $1
+				`, document).Scan(&source.IssueKey, &source.Project, &session, &source.Slug, &kind, &source.Primary); err != nil {
+					return nil, fmt.Errorf("read a queued copied ask's document: %w", err)
+				}
+			}
+			sameOwner := source.IssueKey != nil && owner.IssueKey != nil && *source.IssueKey == *owner.IssueKey
+			if owner.IssueKey == nil {
+				sameOwner = source.IssueKey == nil && session == nil && source.Project == owner.Project
+			}
+			if !sameOwner {
+				continue
+			}
+			ref := refs.ArtifactRef(source.IssueKey, source.Project, session, source.Slug, kind, source.Primary)
+			for _, ask := range eligible {
+				candidates[*ask.BlockID] = append(candidates[*ask.BlockID], copiedSource{ask: ask, document: ref})
+				seen[ask.ID] = struct{}{}
+			}
+		}
+	}
+	for block, matches := range candidates {
+		slices.SortFunc(matches, func(a, b copiedSource) int {
+			if order := a.ask.CreatedAt.Compare(b.ask.CreatedAt); order != 0 {
+				return order
+			}
+			return strings.Compare(a.ask.ID, b.ask.ID)
+		})
+		candidates[block] = matches
 	}
 	if len(candidates) == 0 {
 		return nil, nil
@@ -265,8 +320,8 @@ type documentAsks struct {
 	asks       []model.Ask
 }
 
-func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, documents ...documentAsks) ([]string, error) {
-	copies, err := lockedCopiesOf(ctx, tx, ahead, documents...)
+func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
+	copies, err := lockedCopiesOf(ctx, tx, documents...)
 	if err != nil || len(copies) == 0 {
 		return nil, err
 	}
@@ -276,7 +331,29 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docume
 	return copies, nil
 }
 
-func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, documents ...documentAsks) ([]string, error) {
+func oweIssueCopies(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
+	var copies []string
+	for _, document := range documents {
+		if document.owner.IssueKey == nil {
+			return nil, fmt.Errorf("read issue copies of %s: the document has no issue owner", document.artifactID)
+		}
+		found, err := copiesOf(ctx, tx, document)
+		if err != nil {
+			return nil, err
+		}
+		copies = append(copies, found...)
+	}
+	slices.Sort(copies)
+	copies = slices.Compact(copies)
+	if len(copies) > 0 {
+		if err := markSettlementPending(ctx, tx, copies, nil, false, true, nil, false); err != nil {
+			return nil, err
+		}
+	}
+	return copies, nil
+}
+
+func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
 	var projects []string
 	for _, document := range documents {
 		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask model.Ask) bool { return ask.BlockID != nil }) {
@@ -293,25 +370,12 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 		}
 	}
 	var copies []string
-	// kept for one release: stored-ask-state
-	if ahead != nil {
-		b := &pgx.Batch{}
-		for _, document := range documents {
-			queueCopiesOf(b, document, &copies)
-		}
-		ahead.queue(b)
-		if err := tx.SendBatch(ctx, b).Close(); err != nil {
+	for _, document := range documents {
+		found, err := copiesOf(ctx, tx, document)
+		if err != nil {
 			return nil, err
 		}
-		ahead.keep()
-	} else {
-		for _, document := range documents {
-			found, err := copiesOf(ctx, tx, document)
-			if err != nil {
-				return nil, err
-			}
-			copies = append(copies, found...)
-		}
+		copies = append(copies, found...)
 	}
 	slices.Sort(copies)
 	return slices.Compact(copies), nil
@@ -346,21 +410,6 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 		return nil, fmt.Errorf("read copies of asks: %w", err)
 	}
 	return copies, nil
-}
-
-func queueCopiesOf(b *pgx.Batch, document documentAsks, copies *[]string) {
-	query, args, blocks := copiesStatement(document)
-	if !blocks {
-		return
-	}
-	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
-		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("read copies of asks: %w", err)
-		}
-		*copies = append(*copies, found...)
-		return nil
-	})
 }
 
 func copiesStatement(document documentAsks) (string, []any, bool) {
@@ -413,12 +462,10 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	if err != nil {
 		return err
 	}
-	// kept for one release: stored-ask-state
-	ahead, err := readAheadOfBlockWrite(ctx, tx, document.artifactID)
-	if err != nil {
+	if _, _, err := lockArtifactOwner(ctx, tx, document.artifactID); err != nil {
 		return err
 	}
-	copies, err := owedCopiesOf(ctx, tx, ahead, document)
+	copies, err := owedCopiesOf(ctx, tx, document)
 	if err != nil {
 		return err
 	}

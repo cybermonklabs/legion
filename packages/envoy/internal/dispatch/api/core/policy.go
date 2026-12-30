@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Policy is every fact of one route that the chain of layers around its handler reads and that is
@@ -18,6 +19,7 @@ type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
 	Sight                   SightClass
+	OwnerRules              []store.OwnerRule
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
@@ -83,8 +85,8 @@ type Freshness int
 type Deadline int
 
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
-// project-free credential calls only the GET routes that state one, and the limited-token gate
-// answers it 401 on every other route.
+// project-free credential calls only the GET routes that state one and the caller-introspection
+// routes, and the limited-token gate answers it 401 on every other route.
 type JudgeAdmission struct {
 	Slug string
 }
@@ -103,7 +105,7 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 
 func (row RouteRow) policy() Policy {
 	return Policy{
-		Caller: row.Caller, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
+		Caller: row.Caller, Sight: row.Sight, OwnerRules: row.OwnerRules, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
 		Authorities: row.Authorities, Read: row.Read,
 		Scope: row.Scope, ProjectOf: ProjectPathOf(row.ProjectOf, row.Pattern), SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, HidesRow: row.HidesRow, CallerIntrospection: row.CallerIntrospection,

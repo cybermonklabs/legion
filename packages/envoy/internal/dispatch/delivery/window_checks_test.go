@@ -3,15 +3,14 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -392,10 +391,9 @@ func TestWindowSnapshotKeepsRelevantEvidenceErrors(t *testing.T) {
 			t.Fatalf("corrupt the selected current settlement: %v, %v", tag, err)
 		}
 		_, err = windowAttributor().LoadWindowSnapshot(w.ctx, w.pool, "acme/widgets", w.at)
-		var databaseError *pgconn.PgError
-		if !errors.As(err, &databaseError) || databaseError.Code != "22P02" ||
-			!strings.Contains(databaseError.Message, "not-a-generation") {
-			t.Fatalf("snapshot with malformed current evidence returned %v, want PostgreSQL 22P02 for not-a-generation", err)
+		if state := store.ReadSQLState(err); !state.Is(pgerrcode.InvalidTextRepresentation) ||
+			!strings.Contains(state.PgError().Message, "not-a-generation") {
+			t.Fatalf("snapshot with malformed current evidence returned %v, want PostgreSQL %s for not-a-generation", err, pgerrcode.InvalidTextRepresentation)
 		}
 	})
 }
@@ -534,11 +532,12 @@ func (w *eventWindowTest) status(sha string, seq uint64, state string, created t
 func (w *eventWindowTest) answer(boundary, seq uint64, state string, created time.Time) {
 	w.t.Helper()
 	readAt := w.at.Add(time.Duration(seq) * time.Second)
-	body := windowStatusBody(w.sha, state, 2000+seq, created)
+	body := contracts.StatusListEntry{ID: new(int64(2000 + seq)), Context: new(windowStatusName),
+		State: &state, CreatedAt: new(githubTime(created))}
 	e := contracts.GithubCIRepairEnvelope(contracts.RepairInput{Kind: contracts.GithubStatusKind,
 		Repo: "acme/widgets", ObjectName: windowStatusName, Need: "5", HeadSHA: w.sha,
 		Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: w.epoch, ReadAt: readAt,
-		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{body})})
+		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{body})})
 	w.apply(e, seq, readAt.Add(time.Second))
 }
 

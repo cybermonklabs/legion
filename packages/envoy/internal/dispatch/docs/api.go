@@ -13,14 +13,11 @@ import (
 )
 
 type API interface {
+	hookAPI
 	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error)
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error)
-	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
-	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
-	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
-	SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error)
 	Text(ctx context.Context, artifactID string) (string, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
 	TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error)
@@ -32,6 +29,7 @@ type API interface {
 	SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error)
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
+	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
@@ -66,9 +64,8 @@ type API interface {
 	JoinWrite(ctx context.Context, artifactID string) error
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
-	CountRoomSyncSends(sent RoomSyncSends)
+	PublishRoomSignals(sent RoomSignals)
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
-	Quiesce(ctx context.Context) error
 }
 
 type Stored struct {

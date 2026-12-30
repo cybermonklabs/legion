@@ -140,8 +140,6 @@ var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
-const DownloadCacheControlForTest = downloadCacheControl
-
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
 var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
@@ -175,8 +173,6 @@ type KeyedAnswerFieldsForTest struct {
 }
 
 var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
-
-const KeyedAnswerKeptForTest = keyedAnswerKept
 
 func KeyedAnswerPassedForTest(v *KeyedAnswer) bool { return v.Passed }
 
@@ -286,13 +282,9 @@ var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
 
 var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
 
-const VersionCacheControlForTest = VersionCacheControl
-
 var WholeDurationUnitsForTest = WholeDurationUnits
 
 var WriteErrorAtForTest = writeErrorAt
-
-var WriteErrorForTest = WriteError
 
 var WriteEventCaptureFinishForTest = (*writeEventCapture).finish
 
