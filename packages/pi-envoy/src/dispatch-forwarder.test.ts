@@ -105,6 +105,7 @@ test("through an omp plugin link with no sibling, the checkout's pi-dispatch run
     "repo/packages/pi-envoy/bin/dispatch": forwarder,
     "repo/plugins/pi-dispatch/bin/dispatch": fake("checkout"),
   });
+  mkdirSync(path.join(root, "plugins/node_modules/@sjawhar"), { recursive: true });
   symlinkSync(
     path.join(root, "repo/packages/pi-envoy"),
     path.join(root, "plugins/node_modules/@sjawhar/pi-envoy"),
