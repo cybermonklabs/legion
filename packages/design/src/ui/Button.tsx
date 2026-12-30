@@ -42,7 +42,6 @@ export type PressProps = Omit<
   ComponentPropsWithRef<"button">,
   "children" | "className" | "disabled" | "style" | "type"
 > & {
-  readonly variant?: StandardButtonVariant;
   readonly refused?: string | ShownReason;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
@@ -60,7 +59,7 @@ export function PressButton({
   title,
   children,
   ...props
-}: Omit<PressProps, "variant"> &
+}: PressProps &
   (
     | { readonly square: true; readonly variant?: IconButtonVariant }
     | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
@@ -109,7 +108,7 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
+export type ButtonProps = PressProps & { readonly children: string } & (
     | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
     | { readonly variant: OwnLookVariant; readonly icon?: never }
   );
