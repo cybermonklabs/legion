@@ -116,9 +116,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 	if database == nil {
 		return nil, errors.New("copyDatabase cannot run past the guard without a database connection")
 	}
-	if err := requireEveryRow(ctx, database.Pool); err != nil {
-		return nil, err
-	}
 	if opts.ImageMigrated && (opts.CheckComplete || opts.ProbeProjects || opts.ProbeVisibility != "" || opts.CheckVisibility != "" || opts.MakeRankCopy || opts.DropRankCopy) {
 		if err := checkImageMigratedCopySchema(ctx, database.Pool, opts.AfterCopyFills); err != nil {
 			return nil, err
