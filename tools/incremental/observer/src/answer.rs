@@ -840,6 +840,8 @@ pub(crate) mod tests {
 
     #[test]
     fn who_writes_to_a_file_is_nobody_only_where_the_kernel_could_answer() {
+        // A process that another test makes has the file open for writing too until its program starts.
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let at = std::env::temp_dir().join(format!("observer-lease-{}", std::process::id()));
         std::fs::write(&at, "a").unwrap();
         for (error, is_held) in [(None, false), (Some(EACCES), false), (Some(EINVAL), false), (Some(ENOMEM), true)] {
