@@ -280,7 +280,7 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			// failed attempt was rerun (1003, 1017) down to their attempt 2, and dropped their
 			// runs; suite 1010, rerun only now, was trimmed at its attempt 1. A history that no
 			// longer reaches the bound trims none of them.
-			state, recorded := h.recorded()
+			state, recorded := h.Recorded()
 			for _, suite := range []int64{1003, 1017} {
 				attempt := state.Suites[strconv.FormatInt(suite, 10)].TrimmedAttempt
 				held := slices.ContainsFunc(recorded.Runs, func(run cichecks.Run) bool { return run.SuiteID == suite })
