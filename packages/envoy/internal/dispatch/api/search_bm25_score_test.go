@@ -219,6 +219,8 @@ func TestBM25PlanSettingsRestoreConnectionDefaults(t *testing.T) {
 			defaults[i] = "on"
 		case "'pg_catalog.english'":
 			defaults[i] = "pg_catalog.simple"
+		case "force_custom_plan":
+			defaults[i] = "force_generic_plan"
 		default:
 			t.Fatalf("choose a distinct startup value for %s=%s", setting.name, setting.value)
 		}
