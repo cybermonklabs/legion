@@ -80,10 +80,11 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, nil, false
 	}
-	actor, err := h.Kit.Writer(r, input.Actor)
+	actor, session, err := h.Kit.Writer(r, input.Actor)
 	if err != nil {
 		return refused(err)
 	}
+	h.Kit.ChargeWriter(r, session, input.Actor)
 	ask, err := newAsk(input, true)
 	if err != nil {
 		return refused(err)

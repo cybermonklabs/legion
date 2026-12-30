@@ -2359,18 +2359,6 @@ The report flags each minute counted by `count()` or by the stream read, and a d
 A day is flagged, and not measured, where the durable's creation time in any of those reads is later than the second-to-last read before the day's start, since a listener then made it again and it writes the stream again from its first message; or where the stream's first sequence at the stream read is above the lowest floor that the list needs plus 1.
 The whole count, exact or an upper bound, has these limits, which the report states beside it: a pair whose earlier copy was written before the day can be missed; and the count holds only where the clocks of the reads and of ClickHouse differ by less than one read, and where the durable's floor does not fall, as it can where the server lowers it after the stream loses data (`AckFloor`, `internal/bus/session_consumers.go`).
 
-### Numbers for fan-out
-
-- β\_f, for each subject family the sum of each message's data bytes times its eligible session recipients: `fanout_bytes.sql`, over the stream read's families and data bytes, joined on the stream sequence with the recipients of `recipients.sql` over the same day.
-  A forward to a role is stored on its holder's agent subject and delivered to that one session, so its role recipient counts once, as one session recipient of the forward's bytes.
-
-- κ\_f, the eligible recipients: `recipients.sql`.
-
-- A notice that the listener stores for a sender, such as a dead letter (`publishDeadLetter`, through `PublishStoredAs`), is a stored message of its own, and its delivery writes an `envoy.delivery` line under the notice's own stream sequence, so it counts as a session recipient of the notice, never of the message that caused it.
-
-- The absent population: `absent_population.sql`, the sessions with an accepted registration record over the measured day.
-  The measurement joins its rows by session id with repeated reads of the session registry, which keeps a session's record for 2 hours (`session.BucketMaxAge`), from the start of the planned day through the measured day.
-
 ## Profile server
 
 `ENVOY_PROFILE_PORT` starts a profile server on a port and a mux of its own, bound on `ENVOY_LISTEN_HOST` (`cmd/listener/profile_server.go`).
