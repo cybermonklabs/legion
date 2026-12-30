@@ -4,6 +4,7 @@ import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
+import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
@@ -91,10 +92,7 @@ export function PressButton({
           }
           onClick?.(event);
         }}
-        onKeyDown={(event) => {
-          onKeyDown?.(event);
-          if (event.repeat && event.key === "Enter") event.preventDefault();
-        }}
+        onKeyDown={pressOnce(onKeyDown)}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
       >
