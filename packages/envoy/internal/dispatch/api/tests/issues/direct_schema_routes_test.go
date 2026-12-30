@@ -129,3 +129,40 @@ func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNone(t *testing.T) 
 	}
 	t.Logf("exercised %d schema-dependent write arms across %d mounted routes and preserved %d pre-commit refusal arms", steps, len(routes), refused)
 }
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestDocumentStepRoutesAnswerAfterTwoInstallsAsWithNone(t *testing.T) {
+	reached := map[string]bool{
+		"POST /api/v2/issues":                           false,
+		"POST /api/v2/issues/{key}/parent-approvals":    false,
+		"POST /api/v2/artifacts/{id}/approval-requests": false,
+	}
+	for _, step := range testserver.TourSteps() {
+		if _, held := reached[step.Route()]; !held || step.Status != http.StatusCreated {
+			continue
+		}
+		t.Run(step.NameMethod(), func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			tour := testserver.NewRouteTour(t)
+			route := tour.StepRoute(t, step)
+			tour, request := step.SetupMethod(t, tour)
+			testserver.AwaitBackgroundWrites(t, tour.Served)
+			testserver.AwaitSettledDocuments(t, tour.Database)
+			checks := apitest.InstallAtDocumentCheck(t, tour.Docs, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
+			response := tour.Serve(tour.Request(t, route, request, ""))
+			tour.Docs.OnWriteSchemaCheckForTest(nil)
+			if response.Code != step.Status {
+				t.Fatalf("the write two installs overtook answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+			}
+			if got := checks.Load(); got < 3 {
+				t.Fatalf("the write's document steps made %d schema checks, want a third run after the second install", got)
+			}
+			reached[step.Route()] = true
+		})
+	}
+	for route, held := range reached {
+		if !held {
+			t.Errorf("no route-tour step reached a document step of %s", route)
+		}
+	}
+}

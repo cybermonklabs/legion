@@ -115,7 +115,7 @@ func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T)
 	}{
 		{"a named version, before its first read", 0, "warning", named},
 		{"a named version, after its first read", 1, "warning", named},
-		{"an upload's version", 1, "warning", func(ctx context.Context, service *Service, id string) error {
+		{"the version of an upload beside a comment", 1, "warning", func(ctx context.Context, service *Service, id string) error {
 			stored, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
 			if err != nil {
 				return err
@@ -135,6 +135,7 @@ func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
 			service, id := newResidentReadService(t, calloutsDocument)
+			placeUploadAnchors(t, service, id, []uploadAnchor{{MarkComment, "Outside paragraph."}})
 			editAsBrowserPeer(t, service, id, 1, reuseBob, appendBlocks(t, "Bob's line.\n"))
 			waitForLandedAppends(t, service, id)
 			installCalloutDefaults(t, "note", nil)

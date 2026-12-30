@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -38,6 +39,7 @@ import (
 type RouteTour struct {
 	Handler                     http.Handler
 	Database                    *store.Store
+	Docs                        *docs.Service
 	Served                      *api.ServerForTest
 	Routes                      map[string]core.ApiRouteForTest
 	Listener                    *apitest.FakeListener
@@ -126,7 +128,7 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
-	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
+	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
 		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
@@ -151,7 +153,7 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
-		Handler: handler, Database: database, Served: served, Routes: tourRouteIndex(served),
+		Handler: handler, Database: database, Docs: deps.Docs.(*docs.Service), Served: served, Routes: tourRouteIndex(served),
 		Listener: listener, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  serviceTokens,
 		AgentStream:    agentStream,
