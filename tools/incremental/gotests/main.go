@@ -481,7 +481,10 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind 
 		return err
 	}
 	r := &runner{binary: binary, dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
-	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together), p.turnOf(b.Name), func(i int, one process) error {
+	// Nothing of a run that nobody records is kept. So there the tests of a package share a process, as under go test, and what they
+	// make once for all of them is made once.
+	_, recorded := os.LookupEnv(markVariable)
+	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together || !recorded), p.turnOf(b.Name), func(i int, one process) error {
 		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
 		if one.started() {
 			one.caches = cachesOf(b.settings, func(command string) bool { return p.proofs.looks(ctx, command, b.settings["GOROOT"], p.keep) })
