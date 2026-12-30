@@ -200,3 +200,39 @@ func TestMailCore_RD3_AFullRecordPageIsNoFirstPage(t *testing.T) {
 	w.handles(gapKey(gap.GapID))
 	w.isReadToTheEnd()
 }
+
+func TestMailCore_RI1_RightsThatChangeThereAndBack(t *testing.T) {
+	t.Parallel()
+	t.Run("a list has gone out under the narrower rights", func(t *testing.T) {
+		t.Parallel()
+		w := signedCore(t)
+		lists := len(w.lists)
+		w.reconnects("narrower")
+		if len(w.lists) != lists+1 {
+			t.Fatalf("%d lists go under the narrower rights, want one", len(w.lists)-lists)
+		}
+		w.reconnects("ours")
+		if len(w.lists) != lists+2 || w.read != nil {
+			t.Fatalf("%d lists go and the read %+v is out, want one more list before any read", len(w.lists)-lists, w.read)
+		}
+	})
+	t.Run("no connection has stood under the narrower rights", func(t *testing.T) {
+		t.Parallel()
+		w := signedCore(t)
+		lists := len(w.lists)
+		w.reconnects("ours")
+		if len(w.lists) != lists || w.read == nil {
+			t.Fatalf("%d lists go and the read %+v is out, want a read alone", len(w.lists)-lists, w.read)
+		}
+	})
+	t.Run("a sign-in was owed before", func(t *testing.T) {
+		t.Parallel()
+		w := newCoreCase(t, coreSaved(90))
+		for _, context := range []string{"narrower", "ours"} {
+			w.reconnects(context)
+			if w.list == nil || !w.list.Start || w.read != nil {
+				t.Fatalf("under %q goes the list %+v and the read %+v, want the sign-in alone", context, w.list, w.read)
+			}
+		}
+	})
+}

@@ -509,6 +509,18 @@ func TestMailCore_HB2_BothHalvesTakeTheSameAnswers(t *testing.T) {
 	w.isConfirmedAt(at("10:04:00"))
 }
 
+func TestMailCore_EN3_ASaveThatSucceedsAfterTheEndLeavesTheEndAlone(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.follows(topicB)
+	w.answer(coreList(native.SessionListStatusChanged, 120))
+	w.c.list.end(w.now.Add(10 * time.Second))
+	w.persist()
+	if w.save != nil || w.list == nil || w.list.End != "list-120" {
+		t.Fatalf("after the end the host is to save %+v and the call is %+v, want the end of list-120 alone", w.save, w.list)
+	}
+}
+
 func TestMailCore_EN3_AFailedSaveDoesNotComeAfterTheEnd(t *testing.T) {
 	t.Parallel()
 	w := signedCore(t)
@@ -890,5 +902,26 @@ func TestMailCore_RD4_OnlyTheMessageThatWasPutOffAndWhatStandsBehindItWait(t *te
 			w.passes(time.Nanosecond)
 			w.hasGiven(append(atOnce, nameOf(2), nameOf(3))...)
 		})
+	}
+}
+
+func TestMailCore_EN4_OnANewConnectionAStopWaitsForAReceiptThatNamesOnlyAPlace(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(3)
+	w.page(pageOf(3))
+	w.reconnects("ours")
+	w.ends(false)
+	if !w.c.isBusy() {
+		t.Fatal("the stop does not wait, and the service has not answered place 3")
+	}
+	receipts := len(w.receipts)
+	w.page(pageOf(3))
+	if len(w.receipts) != receipts+1 || w.receipts[receipts].Places[me].Seq != 3 {
+		t.Fatalf("after the page the receipts %+v go, want one that names 3", w.receipts[receipts:])
+	}
+	w.confirmReceipt()
+	if w.c.isBusy() {
+		t.Fatal("the stop still waits, and the receipt is answered")
 	}
 }
