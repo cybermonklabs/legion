@@ -1042,26 +1042,6 @@ func (p *PgVersioned) pool() *store.Pool {
 	return p.store.Pool
 }
 
-func (s *Service) documentRooms(ctx context.Context, what, sql string, args ...any) ([]string, error) {
-	rows, err := s.store.Pool.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list %s: %w", what, err)
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var artifactID string
-		if err := rows.Scan(&artifactID); err != nil {
-			return nil, fmt.Errorf("scan document room: %w", err)
-		}
-		ids = append(ids, artifactID)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate %s: %w", what, err)
-	}
-	return ids, nil
-}
-
 var _ persistence.VersionedPersistence = (*PgVersioned)(nil)
 
 const maxUpdateItems = 1 << 20

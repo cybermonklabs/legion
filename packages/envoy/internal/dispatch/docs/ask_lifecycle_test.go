@@ -8,9 +8,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
@@ -18,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -674,4 +679,245 @@ func storeLiveTextAsTheLatestVersion(t *testing.T, service *Service, artifactID 
 	`, artifactID, markdown); err != nil {
 		t.Fatalf("store the live document's text as the latest version: %v", err)
 	}
+}
+
+type queryHook struct {
+	matches func(sql string) bool
+	start   func(context.Context) context.Context
+	end     func()
+}
+
+type hookedQueryKey struct{}
+
+func (h *queryHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !h.matches(data.SQL) {
+		return ctx
+	}
+	if h.start != nil {
+		ctx = h.start(ctx)
+	}
+	return context.WithValue(ctx, hookedQueryKey{}, true)
+}
+
+func (h *queryHook) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(hookedQueryKey{}) != nil && h.end != nil {
+		h.end()
+	}
+}
+
+func readsOwedWork(sql string) bool {
+	return strings.HasPrefix(strings.TrimSpace(sql), "select") && strings.Contains(sql, "doc_settlements_pending")
+}
+
+func listsOwedWork(sql string) bool {
+	return readsOwedWork(sql) && strings.Contains(sql, "issue_key")
+}
+
+func newIssuePassService(t *testing.T, tracer pgx.QueryTracer) *Service {
+	t.Helper()
+	database := storetest.Open(t)
+	if tracer != nil {
+		database = storetest.TracedStore(t, database, tracer)
+	}
+	deps := testServiceDeps(database)
+	deps.Settle, deps.TestHooks, deps.IssueSettleBudget = time.Hour, true, time.Minute
+	return newSeamService(t, deps)
+}
+
+func createIssueDocuments(t *testing.T, service *Service, count int) []string {
+	t.Helper()
+	documents := make([]string, count)
+	for index := range documents {
+		documents[index] = createIssueDocument(t, service.store, 1, "# Settled")
+	}
+	slices.Sort(documents)
+	return documents
+}
+
+func seedSettled(t *testing.T, service *Service, markdown string, documents ...string) {
+	t.Helper()
+	for _, document := range documents {
+		seedServiceText(t, service, document, markdown)
+		settleCurrentGeneration(t, service, document)
+	}
+}
+
+func typeUnstored(t *testing.T, service *Service, artifactID, markdown string) {
+	t.Helper()
+	author := model.Actor{Kind: "user", ID: "typing-author"}
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("open the document to type in it: %v", err)
+	}
+	service.addConnection(artifactID, 1, author)
+	editAsPeer(t, service, artifactID, appendBlocks(t, markdown))
+	service.removeConnection(artifactID, 1)
+	if !service.hasDurableAppend(artifactID) {
+		t.Fatal("the store has the edit already, want it held in this process")
+	}
+}
+
+func holdEdit(t *testing.T, service *Service, artifactID, markdown string) (store func()) {
+	t.Helper()
+	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	release := func() { service.hooks.releaseFlushHold(artifactID) }
+	testcleanup.Add(t, release)
+	typeUnstored(t, service, artifactID, markdown)
+	return func() {
+		release()
+		waitForLandedAppends(t, service, artifactID)
+	}
+}
+
+func requireOwes(t *testing.T, service *Service, artifactID string, want bool) {
+	t.Helper()
+	if owes, err := settlementPending(context.Background(), service.store.Pool, artifactID); err != nil || owes != want {
+		t.Fatalf("document %s owes a settlement: %t, %v; want %t", artifactID, owes, err, want)
+	}
+}
+
+func TestSettlingAnIssuesDocumentsAsksForThemAtOnce(t *testing.T) {
+	t.Parallel()
+	type sent struct{ settle, ask int64 }
+	counts := map[int]sent{}
+	for _, count := range []int{3, 30} {
+		counter := &storetest.StatementCounter{}
+		service := newIssuePassService(t, counter)
+		documents := createIssueDocuments(t, service, count)
+		ctx := context.Background()
+		start := counter.Count()
+		if err := service.SettleIssueDocuments(ctx, "DOC-1"); err != nil {
+			t.Fatal(err)
+		}
+		settled := counter.Count()
+		owes, err := IssueOwesSettlement(ctx, service.store.Pool, "DOC-1")
+		if err != nil || owes {
+			t.Fatalf("an issue of %d settled documents owes a settlement: %t, %v; want false", count, owes, err)
+		}
+		counts[count] = sent{settle: settled - start, ask: counter.Count() - settled}
+		seedServiceText(t, service, documents[count-1], "Context.\n")
+		if owes, err := IssueOwesSettlement(ctx, service.store.Pool, "DOC-1"); err != nil || !owes {
+			t.Fatalf("an issue whose last document owes a settlement owes one: %t, %v; want true", owes, err)
+		}
+	}
+	if counts[3] != counts[30] {
+		t.Fatalf("statements with 3 settled documents: %+v, with 30: %+v; want the same", counts[3], counts[30])
+	}
+}
+
+func TestSettlingAnIssuesDocumentsKeepsAnEditStoredWhileItAsks(t *testing.T) {
+	t.Parallel()
+	var store func()
+	var once sync.Once
+	service := newIssuePassService(t, &queryHook{matches: readsOwedWork, end: func() {
+		if store != nil {
+			once.Do(store)
+		}
+	}})
+	documents := createIssueDocuments(t, service, 2)
+	seedSettled(t, service, "Context.\n", documents...)
+	store = holdEdit(t, service, documents[1], freshBlock)
+	if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err != nil {
+		t.Fatal(err)
+	}
+	if ask := blockAskOn(t, service, documents[1], "fresh"); ask.State != "open" {
+		t.Fatalf("the question of the edit is %s, want open", ask.State)
+	}
+	requireOwes(t, service, documents[1], false)
+}
+
+func TestSettlingAnIssuesDocumentsWaitsForAnEditThatArrivesWhileAnotherSettles(t *testing.T) {
+	t.Parallel()
+	service := newIssuePassService(t, nil)
+	documents := createIssueDocuments(t, service, 2)
+	first, second := documents[0], documents[1]
+	seedSettled(t, service, "Context.\n", second)
+	seedServiceText(t, service, first, "Context.\n")
+	service.AfterSettleLockForTest(onFirst(first, func() {
+		if err := service.HoldRoomPersistence(second, 2*time.Second); err != nil {
+			t.Error(err)
+		}
+		typeUnstored(t, service, second, freshBlock)
+	}))
+	if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err != nil {
+		t.Fatal(err)
+	}
+	if ask := blockAskOn(t, service, second, "fresh"); ask.State != "open" {
+		t.Fatalf("the question that arrived while the first document settled is %s, want open", ask.State)
+	}
+}
+
+func TestSettlingAnIssuesDocumentsReachesACopyThatItsSettlementMarks(t *testing.T) {
+	t.Parallel()
+	service := newIssuePassService(t, nil)
+	documents := createIssueDocuments(t, service, 4)
+	copyBefore, source, copyAfter, asking := documents[0], documents[1], documents[2], documents[3]
+	seedSettled(t, service, "Context.\n\n"+regionBlock, source, copyBefore, copyAfter)
+	editAsBrowserPeer(t, service, source, 1, model.Actor{Kind: "user", ID: "typing-author"}, removeBlockWithID("region"))
+	waitForLandedAppends(t, service, source)
+	seedServiceText(t, service, asking, "Context.\n\n"+freshBlock)
+	retracted := blockAskOn(t, service, source, "region").ID
+	mark := latestEventID(t, service.store)
+
+	if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, event := range eventsAfter(t, service.store, mark) {
+		if strings.HasPrefix(event.kind, "ask.") {
+			got = append(got, event.kind+" "+event.id)
+		}
+	}
+	want := []string{
+		"ask.resolved " + retracted,
+		"ask.opened " + blockAskOn(t, service, copyAfter, "region").ID,
+		"ask.opened " + blockAskOn(t, service, asking, "fresh").ID,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the events of the settlement = %q, want %q", got, want)
+	}
+	requireOwes(t, service, copyBefore, true)
+}
+
+func TestSettlingAnIssuesDocumentsAsksAgainAfterAFailedQuery(t *testing.T) {
+	t.Parallel()
+	var failed atomic.Bool
+	service := newIssuePassService(t, &queryHook{matches: listsOwedWork, start: func(ctx context.Context) context.Context {
+		if !failed.CompareAndSwap(false, true) {
+			return ctx
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		return cancelled
+	}})
+	document := createIssueDocuments(t, service, 1)[0]
+	seedServiceText(t, service, document, "Context.\n\n"+freshBlock)
+	if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !failed.Load() {
+		t.Fatal("no query for the documents that owe work ran")
+	}
+	if ask := blockAskOn(t, service, document, "fresh"); ask.State != "open" {
+		t.Fatalf("the question behind the failed query is %s, want open", ask.State)
+	}
+}
+
+func TestSettlingAnIssuesDocumentsSettlesARetiredOneAndLeavesADeletedOne(t *testing.T) {
+	t.Parallel()
+	service := newIssuePassService(t, nil)
+	documents := createIssueDocuments(t, service, 2)
+	retired, deleted := documents[0], documents[1]
+	seedServiceText(t, service, retired, "Context.\n")
+	seedServiceText(t, service, deleted, "Context.\n")
+	retireAsItStands(t, service.store, retired, "the first document")
+	if err := deleteDocument(context.Background(), service.store, "DOC-1", deleted); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err != nil {
+		t.Fatal(err)
+	}
+	requireOwes(t, service, retired, false)
+	requireOwes(t, service, deleted, true)
 }

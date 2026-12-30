@@ -22,9 +22,30 @@ import (
 
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
-const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
+const (
+	liveIssueDocuments = `from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
+	notRetired         = ` and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
+	owesSettlement     = `exists (select from doc_settlements_pending p where p.artifact_id = a.id)`
+	namedOrOwing       = ` and (a.id = any($2::uuid[]) or ` + owesSettlement + `)`
 
-const issueDocumentRooms = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`
+	issueDocumentIDs     = `select a.id::text ` + liveIssueDocuments + notRetired + ` order by a.id`
+	issueDocumentRooms   = `select a.id::text ` + liveIssueDocuments + ` order by a.id`
+	owingIssueDocuments  = `select a.id::text ` + liveIssueDocuments + notRetired + namedOrOwing + ` order by a.id`
+	owingIssueRooms      = `select a.id::text ` + liveIssueDocuments + namedOrOwing + ` order by a.id`
+	issueOwesASettlement = `select exists (select ` + liveIssueDocuments + ` and ` + owesSettlement + `)`
+)
+
+func listDocuments(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	return documents, nil
+}
 
 type lifecycleWriteContextKey struct{}
 
@@ -47,13 +68,9 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	}
 	// kept for one release: stored-ask-state
 	given := asksByID(asks)
-	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
+	documents, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
 	if err != nil {
-		return fmt.Errorf("list the issue's documents: %w", err)
-	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("list the issue's documents: %w", err)
+		return err
 	}
 	ctx = withLifecycleWrite(withOwnerVerified(ctx))
 	owner := artifactOwner{IssueKey: &issueKey}
@@ -427,49 +444,70 @@ const (
 // IssueOwesSettlement reports whether a stored row holds a settlement that SettleIssueDocuments would
 // run for the issue. An edit that its room has not yet appended has no row.
 func IssueOwesSettlement(ctx context.Context, q store.Queryer, issueKey string) (bool, error) {
-	rows, err := q.Query(ctx, issueDocumentRooms, issueKey)
-	if err != nil {
-		return false, fmt.Errorf("list the issue's documents: %w", err)
+	var owes bool
+	if err := q.QueryRow(ctx, issueOwesASettlement, issueKey).Scan(&owes); err != nil {
+		return false, fmt.Errorf("read whether the issue owes a settlement: %w", err)
 	}
-	rooms, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return false, fmt.Errorf("list the issue's documents: %w", err)
-	}
-	for _, room := range rooms {
-		if owes, err := settlementPending(ctx, q, room); err != nil || owes {
-			return owes, err
-		}
-	}
-	return false, nil
+	return owes, nil
 }
 
 func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined
 	}
-	rooms, err := s.documentRooms(ctx, "the issue's documents", issueDocumentRooms, issueKey)
+	rooms, err := listDocuments(ctx, s.store.Pool, issueDocumentRooms, issueKey)
 	if err != nil {
 		return err
 	}
 	deadline := s.clock.Now().Add(s.issueSettleBudget)
 	var failures []error
-	for _, room := range rooms {
-		var err error
-		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
-			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
-				break
-			}
-			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
-				break
-			}
-			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
+	for last := ""; ; {
+		var room string
+		if err := s.withinSettleAttempts(ctx, deadline, func() (err error) {
+			room, err = s.nextOwingRoom(ctx, issueKey, rooms, last)
+			return err
+		}); err != nil {
+			return errors.Join(append(failures, err)...)
 		}
-		if err != nil {
+		if room == "" {
+			return errors.Join(failures...)
+		}
+		last = room
+		if err := s.withinSettleAttempts(ctx, deadline, func() error { return s.settleOwedNow(ctx, room, deadline) }); err != nil {
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}
 	}
-	return errors.Join(failures...)
+}
+
+func (s *Service) withinSettleAttempts(ctx context.Context, deadline time.Time, try func() error) error {
+	var err error
+	for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
+		if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
+			break
+		}
+		if err = try(); err == nil || attempt == issueSettleAttempts {
+			break
+		}
+		_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
+	}
+	return err
+}
+
+func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []string, last string) (string, error) {
+	owing, err := listDocuments(ctx, s.store.Pool, owingIssueRooms, issueKey, s.appendingRooms(rooms))
+	if err != nil {
+		return "", err
+	}
+	next := slices.IndexFunc(owing, func(room string) bool { return room > last })
+	if next < 0 {
+		return "", nil
+	}
+	return owing[next], nil
+}
+
+func (s *Service) appendingRooms(rooms []string) []string {
+	return slices.DeleteFunc(slices.Clone(rooms), func(room string) bool { return !s.hasDurableAppend(room) })
 }
 
 func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {

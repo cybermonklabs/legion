@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -86,13 +85,13 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	ctx = store.WithRun(withOwnerVerified(ctx), "")
 	mark := ledger.writes.Mark()
 	tx := ledger.tx
-	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
+	listed, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
 	if err != nil {
-		return fmt.Errorf("list the issue's close documents: %w", err)
+		return err
 	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	documents, err := listDocuments(ctx, tx, owingIssueDocuments, issueKey, append(s.appendingRooms(listed), ledger.changedDocuments()...))
 	if err != nil {
-		return fmt.Errorf("read the issue's close documents: %w", err)
+		return err
 	}
 	writes := make([]*liveWrite, 0, len(documents))
 	for _, document := range documents {
