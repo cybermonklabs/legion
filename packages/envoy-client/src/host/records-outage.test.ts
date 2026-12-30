@@ -40,6 +40,26 @@ function tellerOnClock() {
   };
 }
 
+test.each([
+  ["of a damaged file says to repair or remove it, and what a removal loses", true],
+  ["of another refusal names no file to remove", false],
+])("the notice %s", (_, isDamaged) => {
+  const told: string[] = [];
+  let clock = 0;
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => false,
+    now: () => clock,
+  });
+  const answer = isDamaged ? ({ ...DOWN, damaged: true } as const) : DOWN;
+  outage.openRefused(answer, PLACE);
+  clock = MINUTE + 1;
+  outage.openRefused(answer, PLACE);
+  expect(told).toEqual([expect.stringContaining(PLACE)]);
+  expect(told[0]?.includes("Repair it, or remove it")).toBe(isDamaged);
+  expect(told[0]?.includes("A removal loses")).toBe(isDamaged);
+});
+
 test("an outage is told once a message has waited more than a minute in it, and never without one", () => {
   const teller = tellerOnClock();
   expect(teller.refusedAt(0)).toBe(0);

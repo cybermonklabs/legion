@@ -24,6 +24,7 @@ import {
   type RowReference,
   sameBinding,
   type Unavailable,
+  UNSUPPORTED_RECORD,
 } from "@legion/envoy-client/host/records"
 
 export interface HostFileRecordsOptions {
@@ -216,6 +217,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     reason: messageFor(error),
   })
   const lost = (reason: string): Unavailable => ({ kind: "unavailable", reason, lost: true })
+  const damaged = (reason: string): Unavailable => ({ kind: "unavailable", reason, damaged: true })
   const locked = <T>(operation: (lock: FileHandle) => Promise<T>) =>
     withHostFileLock(path, operation, options.steps, !recordSeen)
 
@@ -273,6 +275,8 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       )
       const projection = previous?.projection ?? createRecordProjection(binding)
       const prepared = projection.prepare(pending)
+      if (prepared.kind === "unavailable" && prepared.reason !== UNSUPPORTED_RECORD)
+        return damaged(prepared.reason)
       if (prepared.kind !== "found") return prepared
       let secret = previous?.secret
       for (const raw of pending) {
@@ -281,11 +285,11 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
         if (record.kind !== "file-metadata") continue
         const value = record.payload?.secret
         if (secret !== undefined || typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value))
-          return unavailable(new Error("Host record metadata is corrupt"))
+          return damaged("Host record metadata is corrupt")
         secret = value
       }
       if (secret === undefined && pending.length !== 0)
-        return unavailable(new Error("Initialized host record metadata is missing"))
+        return damaged("Initialized host record metadata is missing")
       if (secret === undefined && (initialized || recordSeen))
         return lost("Initialized host record file holds no whole record")
       if (repair && complete !== stamp.size) await file.truncate(complete)

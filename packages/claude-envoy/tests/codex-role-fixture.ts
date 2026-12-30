@@ -39,6 +39,7 @@ import { type CodexHostRecords, createCodexHostRecords } from "../src/codex/code
 import { codexInboxDirectory, putInbox, takenBy, withdrawWaiting } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexCardNotifier } from "../src/codex/codex-server"
+import { codexSourceReads } from "../src/codex/codex-source-reads"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { startChannelSession } from "../src/envoy-channel-server"
@@ -777,6 +778,7 @@ Database.prototype.run = function (query, ...args) {
                     binding,
                     records: store,
                     stateDirectory: home,
+                    sourceReads: codexSourceReads(Infinity),
                     listenerTopics,
                   })
                   return opened.kind === "found"
