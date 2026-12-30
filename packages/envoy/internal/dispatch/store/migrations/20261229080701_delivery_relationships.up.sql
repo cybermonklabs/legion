@@ -36,8 +36,8 @@
 -- The five functions of the change log keep the triggers that stand on them, also one that another role has made on a table
 -- of its own, and that trigger would then run as the owner. 20261229060000_trigger_functions_closed takes EXECUTE from
 -- PUBLIC, and 20261229060001_check_scope_trigger_owners refuses such a trigger, so this migration refuses to run while
--- PUBLIC may execute one of the five. Do not run the down file of 20261229060000 while this migration stands: it gives
--- PUBLIC the five back.
+-- PUBLIC may execute one of the five. This migration has no down file, so the down file of 20261229060000 cannot run after
+-- it: that file refuses while a function that it opens to PUBLIC runs as its owner.
 --
 -- The release before this one names its columns in every write and reads only the old tables, so it
 -- serves beside this one. The old tables stay; rolling back is an image rollback alone.

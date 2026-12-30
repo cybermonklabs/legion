@@ -1,5 +1,5 @@
--- The table holds less than 16 MB in production, so this build holds up its writers for a moment only. A concurrent
--- build waits for every older transaction of the database.
+-- The table holds less than 16 MB in production, so this file holds up its writers for a moment only, and its readers too,
+-- since drop index stops both. A concurrent build waits for every older transaction of the database.
 set local lock_timeout = '500ms';
 -- A batch holds up to 64 pull requests, and the heads of 55 exceed what a row of an index holds. So these keys name the
 -- numbers alone, and each reader compares the heads.
