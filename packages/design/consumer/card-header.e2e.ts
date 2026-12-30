@@ -888,7 +888,8 @@ async function pressAreas(card: Locator, first: string, second: string, widen = 
     (line, probe) => {
       const a = line.querySelector<HTMLElement>(probe.first);
       const b = line.querySelector<HTMLElement>(probe.second);
-      if (a === null || b === null) return { first: 0, second: 0, both: 0, where: "no parts" };
+      if (a === null || b === null)
+        return { first: 0, second: 0, both: 0, depth: 0, where: "no parts" };
       const style = document.createElement("style");
       style.textContent =
         "[data-card-head-line] [data-probe-wide][data-probe-wide]::before { content: '' !important; position: absolute !important; top: -60px !important; right: -60px !important; bottom: -60px !important; left: -60px !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; translate: none !important; transform: none !important; } [data-probe-bare]::before { content: none !important; }";
@@ -925,7 +926,13 @@ async function pressAreas(card: Locator, first: string, second: string, widen = 
       const span = (values: number[]) =>
         values.length === 0 ? "none" : `${Math.min(...values)}..${Math.max(...values)}`;
       const where = `shared x ${span(shared.map(([x]) => x ?? 0))} y ${span(shared.map(([, y]) => y ?? 0))}; first ${JSON.stringify(ra)}; second ${JSON.stringify(rb)}`;
-      return { first: ofFirst.size, second: ofSecond.size, both, where };
+      const xs = shared.map(([x]) => x ?? 0);
+      const ys = shared.map(([, y]) => y ?? 0);
+      const depth =
+        shared.length === 0
+          ? 0
+          : Math.min(Math.max(...xs) - Math.min(...xs) + 1, Math.max(...ys) - Math.min(...ys) + 1);
+      return { first: ofFirst.size, second: ofSecond.size, both, depth, where };
     },
     { first, second, widen }
   );
@@ -978,10 +985,13 @@ test.describe("the head's press areas with a finger", () => {
       expect(areas.second, "the probe saw the priority's press area").toBeGreaterThan(0);
       const widened = await pressAreas(card, MARK, PRIORITY, true);
       expect(
-        widened.both,
+        widened.depth,
         "the probe sees an overlap once the mark's area is widened"
-      ).toBeGreaterThan(0);
-      expect(areas.both, `the points both press areas cover: ${areas.where}`).toBe(0);
+      ).toBeGreaterThan(1);
+      expect(
+        areas.depth,
+        `how deep both press areas cover the same points, past the one line where touching areas both take the hit: ${areas.where}`
+      ).toBeLessThanOrEqual(1);
     });
   }
 
