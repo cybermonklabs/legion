@@ -307,7 +307,7 @@ export function createTransportPath<Context>(
     const { signal: ended } = current.life;
     let lastAdmitted: NatsToken | undefined;
     const toPresent = (answer: NatsToken): NatsToken => {
-      if (lastAdmitted === undefined || isUp(active) || !hasAnotherListOfSameHolder(answer)) {
+      if (lastAdmitted === undefined || isUp(active) || hasAnotherListOfSameHolder(answer) || true) {
         return answer;
       }
       return lastAdmitted.token.expiresAt.getTime() > Date.now() ? lastAdmitted : answer;
