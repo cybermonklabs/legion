@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,6 +9,7 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
+import { ShortcutHelpOpener } from "../issue-page/shortcut-help-opener";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
@@ -38,7 +39,7 @@ function LocationProbe() {
   return <output data-testid="location">{useLocation().search}</output>;
 }
 
-function renderDrawer(personKeys?: PersonKeys) {
+function renderDrawer(personKeys?: PersonKeys, openHelp?: () => void) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -46,8 +47,10 @@ function renderDrawer(personKeys?: PersonKeys) {
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider personKeys={personKeys}>
-          <LocationProbe />
-          <Harness />
+          <ShortcutHelpOpener.Provider value={openHelp}>
+            <LocationProbe />
+            <Harness />
+          </ShortcutHelpOpener.Provider>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -426,6 +429,36 @@ test("in the drawer, New message on a key of its own writes a new message with a
     view.unmount();
     window_.happyDOM.setViewport({ width: was });
     getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test.each([
+  ["Help, the drawer's own ?", undefined],
+  ["New message, which a person moved to ?", { "inbox.compose": ["?"] }],
+] as const)("in the drawer, ? runs %s", async (name, personKeys) => {
+  const user = userEvent.setup();
+  const openHelp = mock(() => {});
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const view = renderDrawer(personKeys, openHelp);
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    await waitFor(() =>
+      expect(within(drawer).getByRole("button", { name: "Close" })).toHaveFocus()
+    );
+    expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(true);
+    expect(bindingApplies(DIALOG_SCOPE, "help-inbox-drawer")).toBe(true);
+    await user.keyboard("?");
+    if (personKeys === undefined) {
+      expect(openHelp).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("compose-dialog")).not.toBeInTheDocument();
+    } else {
+      expect(await screen.findByTestId("compose-dialog")).toBeTruthy();
+      expect(openHelp, `${name}: Help took the press`).not.toHaveBeenCalled();
+    }
+  } finally {
+    view.unmount();
     getInbox.mockRestore();
   }
 });

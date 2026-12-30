@@ -62,6 +62,7 @@ import { agentsQuery } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import type { PersonKeys } from "../shell/keymap-catalogue";
 import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -139,7 +140,8 @@ function renderBoard(
   initialEntry = "/projects/CORE",
   lanes?: boolean,
   container?: HTMLElement,
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  personKeys?: PersonKeys
 ) {
   const { list: listIssues, requests } = answerBoardReads(list, state);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
@@ -147,7 +149,7 @@ function renderBoard(
   const tree = (edges: boolean | undefined, board = true) => (
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
+        <KeymapProvider personKeys={personKeys}>
           <CurrentRoute />
           <Navigation into={navigation} />
           {board && <IssueBoard lanes={lanes} project="CORE" showEdges={edges} />}
@@ -2250,6 +2252,30 @@ test("Space on a focused card lifts nothing, and the card's instructions name th
   } finally {
     cleanup();
     patchIssue.mockRestore();
+  }
+});
+
+test("the card's instructions leave out a Help key that a Board action has taken", async () => {
+  const { cleanup } = renderBoard(
+    {},
+    undefined,
+    keyboardIssues,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { "board.move-next": ["?"] }
+  );
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const alpha = within(board).getByRole("article", { name: "CORE-1 Alpha" });
+    const describedBy = alpha.getAttribute("aria-describedby");
+    expect(describedBy).not.toBeNull();
+    expect(document.getElementById(describedBy as string)?.textContent).toBe(
+      "Focus a card and press Shift+J, Shift+K, Shift+H or ? to move it."
+    );
+  } finally {
+    cleanup();
   }
 });
 

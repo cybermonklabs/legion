@@ -8315,6 +8315,7 @@ const PRESSES_AFTER_J = {
   p: { key: "p" },
   "Shift+O": { key: "O", shiftKey: true },
   "Shift+U, the key a person gave Decline": { key: "U", shiftKey: true },
+  "Ctrl+Shift+Enter, a key a person gave Priority": { ctrlKey: true, key: "Enter", shiftKey: true },
 } as const;
 
 test.each(Object.keys(PRESSES_AFTER_J) as (keyof typeof PRESSES_AFTER_J)[])(
@@ -8334,7 +8335,7 @@ test.each(Object.keys(PRESSES_AFTER_J) as (keyof typeof PRESSES_AFTER_J)[])(
       opened,
     ];
     const { unmount } = renderInbox("/?item=ask-a", {
-      personKeys: { "inbox.decline": ["Shift+U"] },
+      personKeys: { "inbox.decline": ["Shift+U"], "inbox.priority": ["p", "Ctrl+Shift+Enter"] },
     });
     try {
       await screen.findByRole("radio", { name: "a one" });
@@ -8346,7 +8347,7 @@ test.each(Object.keys(PRESSES_AFTER_J) as (keyof typeof PRESSES_AFTER_J)[])(
       });
       const card = await screen.findByTestId("ask-ask-b");
       const pane = within(card);
-      if (name === "p") {
+      if (name === "p" || name === "Ctrl+Shift+Enter, a key a person gave Priority") {
         // The pane the open menu is in holds ask b's card, and no other pane is drawn.
         const shown = screen.getByTestId("inbox-pane");
         expect(shown).toContainElement(card);
