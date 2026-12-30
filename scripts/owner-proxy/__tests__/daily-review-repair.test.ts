@@ -3,12 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { renderDailyReport } from "../../../skills/owner-proxy/scripts/lib/daily-report.ts";
 import {
   type ReviewRepairDelivery,
   repairDailyReviewAct,
 } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
-import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { type Ledger, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const askID = "4dbcfc25-3f8a-4a4f-98d6-bafa8941e2fd";
 const commentID = "33374420-fdf3-4ba2-8ac0-b62fd842d91c";
@@ -69,12 +70,13 @@ const correction: ProxyEntry = {
 async function fixture(
   body: (
     rig: ReturnType<typeof source>,
-    ledger: ReturnType<typeof openLedger>,
+    ledger: Ledger,
     config: ProxyConfig,
     act: ProxyEntry,
     ownerCorrection: ProxyEntry
   ) => Promise<void>,
-  project = false
+  project = false,
+  displayOrigin = origin
 ) {
   const dir = await mkdtemp(join(tmpdir(), "repair-review-"));
   const ledger = openLedger(join(dir, "ledger.md"));
@@ -85,8 +87,18 @@ async function fixture(
     shadow_minimum_answers: { questions: 0 },
   } as unknown as ProxyConfig;
   const priorOrigin = process.env.DISPATCH_PUBLIC_URL;
-  process.env.DISPATCH_PUBLIC_URL = origin;
-  const act = project ? { ...original, item: projectItem, source_event_id: 80 } : original;
+  const priorAttestation = process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION;
+  if (displayOrigin) process.env.DISPATCH_PUBLIC_URL = displayOrigin;
+  else delete process.env.DISPATCH_PUBLIC_URL;
+  delete process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION;
+  const act = project
+    ? {
+        ...original,
+        item: projectItem,
+        source_event_id: 80,
+        link: `https://dispatch.example-ns.svc.cluster.local${artifactPath}/events?ids=80`,
+      }
+    : original;
   const ownerCorrection = project ? { ...correction, item: projectItem } : correction;
   try {
     await ledger.append(act);
@@ -103,15 +115,23 @@ async function fixture(
       entry_ids: [original.id],
       sections: { "review-block": original.id },
     });
-    await body(source(ledger, project), ledger, config, act, ownerCorrection);
+    await body(
+      source(ledger, project, displayOrigin === origin),
+      ledger,
+      config,
+      act,
+      ownerCorrection
+    );
   } finally {
     if (priorOrigin === undefined) delete process.env.DISPATCH_PUBLIC_URL;
     else process.env.DISPATCH_PUBLIC_URL = priorOrigin;
+    if (priorAttestation !== undefined)
+      process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION = priorAttestation;
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-function source(ledger: ReturnType<typeof openLedger>, project: boolean) {
+function source(ledger: Ledger, project: boolean, hasDisplayOrigin: boolean) {
   const noticePath = project ? `${artifactPath}/comments` : commentsPath;
   const eventsPath = project ? `${artifactPath}/events` : "/api/v1/issues/FIX-10/events";
   const artifact = { id: artifactID, issue_key: null, project: "FIX", slug: "project-guide-md" };
@@ -223,7 +243,7 @@ function source(ledger: ReturnType<typeof openLedger>, project: boolean) {
         expect(body.mentions).toEqual([
           { target: project ? "session:project-document-asker" : "person:asker@example.com" },
         ]);
-        expect(body.body).toContain(`${origin}${eventsPath}?ids=89`);
+        if (hasDisplayOrigin) expect(body.body).toContain(`${origin}${eventsPath}?ids=89`);
         comments.push({
           id: noticeID,
           created_at: repairedAt,
@@ -302,8 +322,69 @@ test("corrects a project-document question on its native ask, event and comment 
       "replace",
       "notice",
     ]);
+    const report = await renderDailyReport({
+      records: await ledger.readDays(),
+      config,
+      from: new Date("2026-12-11T03:00:00Z"),
+      to: new Date("2026-12-12T03:00:00Z"),
+      reviewWritten: true,
+      dispatchOrigin: "https://reports.example",
+    });
+    expect(report.acts).toBe(2);
+    expect(report.body).toContain(
+      `[Act receipt](https://reports.example${artifactPath}/events?ids=80)`
+    );
+    expect(report.body).toContain(
+      `[Repair receipt](https://reports.example${artifactPath}/events?ids=89)`
+    );
+    expect(report.body).toContain(
+      `[Original act](https://reports.example${artifactPath}/events?ids=80)`
+    );
+    expect(report.body).not.toContain(".svc.cluster.local");
   }, true);
 });
+
+test.each(["", "URL with no origin"])(
+  "a project repair completes with unusable display configuration %j and the report states the error",
+  (displayOrigin) =>
+    fixture(
+      async ({ delivery, operations }, ledger, config, act, ownerCorrection) => {
+        const result = await repairDailyReviewAct(config, act, ownerCorrection, ledger, delivery);
+        expect(result).toMatchObject({
+          state: "confirmed",
+          repair: { source_event_id: 89 },
+          notice: { id: noticeID },
+        });
+        expect(
+          operations.filter((operation) => operation === "replace" || operation === "notice")
+        ).toEqual(["replace", "notice"]);
+        const reportInput = {
+          records: await ledger.readDays(),
+          config,
+          from: new Date("2026-12-11T03:00:00Z"),
+          to: new Date("2026-12-12T03:00:00Z"),
+          reviewWritten: true,
+        };
+        const report = await renderDailyReport(reportInput);
+        expect(report.acts).toBe(2);
+        expect(report.body).toContain("DISPATCH_PUBLIC_URL");
+        expect(report.body).toContain("Exact act receipt unavailable");
+        expect(report.body).toContain("Exact repair receipt unavailable");
+        expect(report.body).not.toMatch(/\[(?:Act receipt|Repair receipt|Original act)\]\(/);
+        expect(report.body).not.toContain(".svc.cluster.local");
+        expect(result).toMatchObject({ repair: { link: `${artifactPath}/events?ids=89` } });
+        expect(await repairDailyReviewAct(config, act, ownerCorrection, ledger, delivery)).toEqual(
+          result
+        );
+        const laterReport = await renderDailyReport({ ...reportInput, dispatchOrigin: origin });
+        expect(laterReport.body).toContain(
+          `[Repair receipt](${origin}${artifactPath}/events?ids=89)`
+        );
+      },
+      true,
+      displayOrigin
+    )
+);
 
 test("refuses a project-document repair when the ask points to a different document", async () => {
   await fixture(

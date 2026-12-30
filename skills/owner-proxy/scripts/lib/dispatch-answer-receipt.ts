@@ -11,12 +11,65 @@ function issueEventsPath(issue: string) {
   return `/api/v1/issues/${issue}/events`;
 }
 
-export function dispatchEventLink(item: string, path: string, origin?: string): string | undefined {
-  const publicOrigin = process.env.DISPATCH_PUBLIC_URL || undefined;
-  const linkOrigin = origin ?? isolatedReportOrigin() ?? publicOrigin;
-  if (!linkOrigin) return item;
+export function dispatchReceiptOrigin(
+  origin = process.env.DISPATCH_PUBLIC_URL
+): string | undefined {
+  const isolated = isolatedReportOrigin();
+  if (isolated) return isolated;
+  if (!origin) return;
   try {
-    return new URL(path, dispatchOrigin(linkOrigin)).href;
+    const publicOrigin = dispatchOrigin(origin);
+    const url = new URL(publicOrigin);
+    const host = url.hostname.replace(/\.$/, "");
+    if (
+      url.protocol === "https:" &&
+      !/^(?:localhost$|127\.|\[::1\]$)/.test(host) &&
+      !/\.(?:localhost|local|svc)$/.test(host)
+    )
+      return publicOrigin;
+  } catch {
+    return;
+  }
+}
+
+export function dispatchEventLink(path: string, origin?: string): string | undefined {
+  const linkOrigin = dispatchReceiptOrigin(origin);
+  if (linkOrigin) return new URL(path, linkOrigin).href;
+}
+
+const artifactIdPattern = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
+const artifactId = new RegExp(`^${artifactIdPattern}$`);
+const artifactEventPath = new RegExp(`^/api/v1/artifacts/(${artifactIdPattern})/events$`);
+
+function storedArtifactId(links: readonly unknown[], eventId: number) {
+  for (const link of links) {
+    if (typeof link !== "string") continue;
+    const url = URL.parse(link, "https://dispatch.invalid");
+    if (url?.search !== `?ids=${eventId}`) continue;
+    const id = artifactEventPath.exec(url.pathname)?.[1];
+    if (id) return id;
+  }
+}
+
+function dispatchAnswerEventPath(
+  item: string,
+  kind: unknown,
+  eventId: unknown,
+  storedLinks: readonly unknown[] = []
+): string | undefined {
+  if (!isDispatchEventId(eventId) || (kind !== "questions" && kind !== "approvals")) return;
+  try {
+    const { issue, project, artifact } = dispatchAskTarget(item);
+    if (issue) return `${issueEventsPath(issue)}?ids=${eventId}`;
+    const id =
+      artifact && artifactId.test(artifact) ? artifact : storedArtifactId(storedLinks, eventId);
+    if (id) return `/api/v1/artifacts/${id}/events?ids=${eventId}`;
+    const query = new URLSearchParams({
+      assignee: "me",
+      kind: kind === "questions" ? "ask" : "approval",
+      project,
+    });
+    return `/api/v2/events/${eventId}?${query}`;
   } catch {
     return;
   }
@@ -26,23 +79,11 @@ export function dispatchAnswerEventLink(
   item: string,
   kind: unknown,
   eventId: unknown,
-  origin?: string
+  origin?: string,
+  storedLinks: readonly unknown[] = []
 ): string | undefined {
-  if (!isDispatchEventId(eventId) || (kind !== "questions" && kind !== "approvals")) return;
-  try {
-    const { issue, project } = dispatchAskTarget(item);
-    const query = new URLSearchParams({
-      assignee: "me",
-      kind: kind === "questions" ? "ask" : "approval",
-      project,
-    });
-    const path = issue
-      ? `${issueEventsPath(issue)}?ids=${eventId}`
-      : `/api/v2/events/${eventId}?${query}`;
-    return dispatchEventLink(item, path, origin);
-  } catch {
-    return;
-  }
+  const path = dispatchAnswerEventPath(item, kind, eventId, storedLinks);
+  if (path) return dispatchEventLink(path, origin);
 }
 
 export function dispatchAnswerDecision(answer: unknown): string | undefined {

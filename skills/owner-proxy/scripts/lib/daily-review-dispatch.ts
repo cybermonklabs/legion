@@ -5,7 +5,8 @@ import { type ReviewComment, readReviewComments } from "./daily-review-comments.
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
 import { readDocumentText } from "./record-doc.ts";
-import { assertReportDestination } from "./report-destination.ts";
+import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
+import { withDailyAskDelivery } from "./run-report-file.ts";
 
 export type { ReviewComment } from "./daily-review-comments.ts";
 
@@ -17,9 +18,17 @@ async function dispatch(path: string, input?: Record<string, unknown>) {
     { timeoutMs: 30_000, stdin: input && JSON.stringify(input) }
   );
   if (result.code === 1 && result.stdout.trim().startsWith("ARTIFACT_NOT_FOUND:")) {
-    return { status: 404, body: { error: result.stdout.trim() } };
+    return { status: 404, body: { error: result.stdout.trim() }, notSent: true };
   }
-  return dispatchApiAnswer(result.code, result.stdout, result.stderr);
+  const answer = dispatchApiAnswer(result.code, result.stdout, result.stderr);
+  return {
+    ...answer,
+    notSent:
+      result.dispatchPostOmitted === true ||
+      result.dispatchRefusal !== undefined ||
+      result.code === 127 ||
+      [400, 401, 403, 404, 413, 415, 422].includes(answer.status),
+  };
 }
 
 async function get(path: string) {
@@ -99,28 +108,40 @@ export function dailyReviewDispatch(
     const target = { path: `${ownerPath}/asks`, link: base };
     const marker = `<!-- owner-proxy:${key} -->`;
     const body = `${DAILY_PROXY_ASK_PREFIX}\n\n${question}\n\n${marker}`;
-    const readCurrent = async () => {
+    const recipient = config.owner.email.toLowerCase();
+    const identity = JSON.stringify([isolatedReportOrigin(), base, recipient, key]);
+    const readCurrent = async (senders: ReadonlySet<string>) => {
       const rows = await get(target.path);
       if (!Array.isArray(rows)) throw new Error("Dispatch returned no review ask list");
-      return rows.find(
-        (row) =>
-          publishedByProxy(row) &&
+      return rows.find((row) => {
+        const askedOf = field(row, "asked_of");
+        return (
+          publishedByProxy(row, senders) &&
           String(field(row, "question")).includes(marker) &&
-          field(row, "asked_of") === config.owner.email
-      );
-    };
-    const prior = await readCurrent();
-    let id = field(prior, "id");
-    if (typeof id !== "string") {
-      const result = await dispatch(target.path, {
-        question: body,
-        asked_of: config.owner.email,
-        ...(options && { options: options.map((label) => ({ label })) }),
+          typeof askedOf === "string" &&
+          askedOf.toLowerCase() === recipient
+        );
       });
-      id = field(result.body, "id") ?? field(await readCurrent(), "id");
-    }
-    if (typeof id !== "string") throw new Error(`Cannot confirm daily proxy ask ${key}`);
-    return { id, link: `${target.link}/ask/${id}` };
+    };
+    return withDailyAskDelivery(identity, async (attemptedBy, recordAttempt) => {
+      const senders = new Set(attemptedBy ? [attemptedBy] : []);
+      let id = field(await readCurrent(senders), "id");
+      if (typeof id !== "string" && !attemptedBy) {
+        // Record the sender before posting so a restart can find an ambiguous delivery.
+        await recordAttempt(session);
+        const result = await dispatch(target.path, {
+          question: body,
+          asked_of: config.owner.email,
+          ...(options && { options: options.map((label) => ({ label })) }),
+        });
+        if (result.notSent) await recordAttempt(null);
+        id =
+          (result.status === 200 ? field(result.body, "id") : undefined) ??
+          field(await readCurrent(senders), "id");
+      }
+      if (typeof id !== "string") throw new Error(`Cannot confirm daily proxy ask ${key}`);
+      return { id, link: `${target.link}/ask/${id}` };
+    });
   }
 
   return {

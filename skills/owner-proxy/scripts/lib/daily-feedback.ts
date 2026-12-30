@@ -82,7 +82,7 @@ export async function recordDailyFeedback({
     processed.add(id);
   };
 
-  const repairs = [...dispatchRepairAnswers(records).values()];
+  const repairs = [...new Set(dispatchRepairAnswers(records).values())];
   for (const entry of [...records]) {
     if (
       entry.type !== "owner_answer" ||
@@ -136,7 +136,7 @@ export async function recordDailyFeedback({
       String(answer.text ?? selectionLabels(answer.selected)?.join(", ") ?? ""),
       { overturn: true, cost: 0 },
       previous,
-      repair?.entry.id
+      repair?.checkpoint.id
     );
   }
 

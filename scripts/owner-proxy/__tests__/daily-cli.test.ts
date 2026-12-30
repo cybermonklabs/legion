@@ -29,7 +29,7 @@ async function runFixtureProcess(
   return { code, stdout, stderr };
 }
 
-async function fixture({ reportTo = true, attested = true } = {}) {
+async function fixture({ reportTo = true, attested = true, timeoutMs = 10_000 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "test-owner-proxy-daily-"));
   const statePath = join(directory, "dispatch.json");
   const script = String.raw`#!${process.execPath}
@@ -126,7 +126,7 @@ review_at: 00:00Z
     : { DISPATCH_URL: origin, OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined };
   const invoke = async (command: string, session = "local-review-parent") => {
     const output = await runFixtureProcess([process.execPath, cli, command, "--config", config], {
-      timeoutMs: 10_000,
+      timeoutMs,
       env: {
         ...process.env,
         PATH: `${directory}:${process.env.PATH}`,
@@ -144,7 +144,9 @@ review_at: 00:00Z
 }
 
 test("the daily CLI publishes a review and report once, and writes no review on an empty day", async () => {
-  const f = await fixture();
+  // Allow time for six CLI subprocesses to start and finish on loaded pods.
+  const timeoutMs = 30_000;
+  const f = await fixture({ timeoutMs });
   const dayStart = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
   const actAt = new Date(dayStart - 60_000).toISOString();
   const oldArrival = new Date(dayStart - 2 * 86_400_000).toISOString();
@@ -217,7 +219,7 @@ test("the daily CLI publishes a review and report once, and writes no review on 
   expect(out.markdown).toContain("Keep the fixture local");
   expect(out.comments[1].body).toContain("dispatch://TEST-7/ask/act-receipt");
 
-  const empty = await fixture();
+  const empty = await fixture({ timeoutMs });
   expect((await empty.invoke("review")).state).toBe("empty");
   expect((await empty.invoke("report")).acts).toBe(0);
   const emptyOut = JSON.parse(await readFile(empty.statePath, "utf-8"));
@@ -227,7 +229,7 @@ test("the daily CLI publishes a review and report once, and writes no review on 
   expect(emptyOut.comments[0].body).toContain("0 agreements, 0 disagreements.");
   expect(emptyOut.feedbackReads).toBeUndefined();
   expect((await empty.ledger.readDays()).filter((row) => row.type === "report")).toHaveLength(0);
-}, 20_000);
+}, 60_000);
 
 test.each(["review", "report"])("%s rejects the ledger staged for a switch", async (command) => {
   const f = await fixture();

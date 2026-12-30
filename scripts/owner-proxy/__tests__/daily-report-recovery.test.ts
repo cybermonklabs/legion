@@ -505,6 +505,102 @@ test("the daily report includes a source-accepted stale act with its verdict and
   expect(rendered.body).not.toContain(rejectedItem);
 });
 
+test("a keyless legacy report leaves a source-accepted stale act and a late confirmation unreported", async () => {
+  const covered = sourceAct({ at: "2026-11-04T13:01:00Z", acted_at: "2026-11-04T13:00:00Z" });
+  const staleLink = `${item}#pullrequestreview-582`;
+  const stale = sourceAct({
+    type: "stale_caught",
+    at: "2026-11-04T14:01:00Z",
+    acted_at: "2026-11-04T14:00:00Z",
+    state: "retry",
+    undo_state: "reversed",
+    link: staleLink,
+    source_id: "582",
+    intent_id: "intent-582",
+    read_back: { review: { id: 582, state: "APPROVED", html_url: staleLink } },
+  });
+  const lateLink = `${item}#pullrequestreview-583`;
+  const late = sourceAct({
+    at: "2026-11-05T03:02:00Z",
+    acted_at: "2026-11-04T15:00:00Z",
+    link: lateLink,
+    source_id: "583",
+    intent_id: "intent-583",
+    read_back: { review: { id: 583, state: "APPROVED", html_url: lateLink } },
+  });
+  const legacy = newEntry({
+    type: "daily_report",
+    kind: "proxy",
+    day: "2026-11-05",
+    at: "2026-11-05T03:01:00Z",
+    state: "local",
+    acts: 1,
+    session,
+    actor: `agent:${session}`,
+  });
+  const report = await renderDailyReport({
+    ...reportInput,
+    records: [covered, stale, legacy, late],
+  });
+  expect(report.acts).toBe(2);
+  expect(report.body).not.toContain(link);
+  expect(report.body).toContain(`Verdict: approve. [Act receipt](${staleLink})`);
+  expect(report.body).toContain(`Verdict: approve. [Act receipt](${lateLink})`);
+});
+
+test("the report prefers a native owner answer over its correction label and keeps distinct events", async () => {
+  const ask = "dispatch://FIX-10/ask/4dbcfc25-3f8a-4a4f-98d6-bafa8941e2fd";
+  const answeredAt = "2026-11-05T15:00:00Z";
+  const native = newEntry({
+    type: "owner_answer",
+    kind: "questions",
+    mode: "decide",
+    item: ask,
+    project: "FIX",
+    revision: null,
+    at: "2026-11-05T15:00:01Z",
+    session,
+    actor: `agent:${session}`,
+    event_id: 620,
+    event_at: answeredAt,
+    owner_answer: { user: owner.email, at: answeredAt, selected: ["Green"], text: "Proceed" },
+  });
+  const label = newEntry({
+    type: "owner_answer",
+    kind: native.kind,
+    mode: native.mode,
+    item: ask,
+    project: native.project,
+    revision: native.revision,
+    at: "2026-11-05T15:01:00Z",
+    session,
+    actor: `person:${owner.email}`,
+    trigger: "correction",
+    source: "dispatch",
+    answer_event_id: "620",
+    answered_at: answeredAt,
+    answer: "Proceed",
+    link: ask,
+    feedback: "disagree",
+  });
+  const other = newEntry({ ...native, id: undefined, event_id: 621 });
+  const legacy = newEntry({ ...label, id: undefined, answer_event_id: "619", answer: "Hold" });
+  const report = await renderDailyReport({
+    ...reportInput,
+    records: [label, native, other, legacy],
+  });
+  expect(
+    report.body
+      .split("\n")
+      .filter((line) => line.startsWith("- Owner on "))
+      .map((line) => line.split("): ")[1])
+  ).toEqual([
+    "Green, Proceed. Proxy verdict: unavailable.",
+    "Green, Proceed. Proxy verdict: unavailable.",
+    "Hold. Proxy verdict: unavailable.",
+  ]);
+});
+
 test("the daily report names unattributed Inbox answers alongside valid counts", async () => {
   const feedbackCounts = { agreements: 2, disagreements: 1, unattributed: 3 };
   const rendered = await renderDailyReport({ ...reportInput, records: [], feedbackCounts });

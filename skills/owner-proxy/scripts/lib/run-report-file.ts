@@ -31,7 +31,8 @@ export function runReportPath(): string {
 async function withRunReport<T>(
   readable: boolean,
   use: (file: FileHandle) => Promise<T>,
-  path = runReportPath()
+  path = runReportPath(),
+  lockWaitSeconds = 5
 ) {
   const directory = dirname(path);
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -54,7 +55,7 @@ async function withRunReport<T>(
       throw new Error(`Unsafe owner proxy report file: ${path}`);
     }
     if ((stat.mode & 0o777) !== 0o600) await file.chmod(0o600);
-    const lock = Bun.spawn(["flock", "--exclusive", "--wait", "5", "0"], {
+    const lock = Bun.spawn(["flock", "--exclusive", "--wait", String(lockWaitSeconds), "0"], {
       stdin: file.fd,
       stdout: "ignore",
       stderr: "ignore",
@@ -185,6 +186,38 @@ export function saveDailyRunReview(
 
 export function withDailyReportDelivery<T>(deliver: () => Promise<T>): Promise<T> {
   return withRunReport(false, deliver, `${runReportPath()}.delivery.lock`);
+}
+
+export function withDailyAskDelivery<T>(
+  identity: string,
+  deliver: (
+    sender: string | undefined,
+    recordAttempt: (sender: string | null) => Promise<void>
+  ) => Promise<T>
+): Promise<T> {
+  return withRunReport(
+    true,
+    async (file) => {
+      const rows = await readReportRows(file);
+      const attempt = rows.findLast(
+        (row) => row?.type === "daily_ask_attempt" && row.identity === identity
+      );
+      if (attempt && attempt.sender !== null && typeof attempt.sender !== "string") {
+        throw new Error("Invalid daily review ask attempt");
+      }
+      return deliver(
+        typeof attempt?.sender === "string" ? attempt.sender : undefined,
+        async (sender) => {
+          await file.writeFile(
+            `${JSON.stringify({ type: "daily_ask_attempt", identity, sender })}\n`
+          );
+          await file.sync();
+        }
+      );
+    },
+    `${runReportPath()}.ask-delivery.jsonl`,
+    95
+  );
 }
 
 export async function appendRunReport(record: Record<string, unknown>): Promise<void> {

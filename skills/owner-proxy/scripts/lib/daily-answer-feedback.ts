@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isDispatchEventId } from "./dispatch-answer-receipt.ts";
-import { dispatchAskTarget } from "./dispatch-ask.ts";
+import { type DispatchAskTarget, dispatchAskTarget } from "./dispatch-ask.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
 
@@ -76,73 +76,86 @@ export function ownerDispatchRepairSender(checkpoint: ProxyEntry, attempt: Proxy
 }
 
 interface DispatchRepairAnswer {
-  entry: ProxyEntry;
+  checkpoint: ProxyEntry;
   original: ProxyEntry;
   askId: string;
   id: string;
   at: string;
   eventId: number;
+  link: string;
   session: string;
   tokenId: string;
 }
 
 export function dispatchRepairAnswers(records: readonly ProxyEntry[]) {
   const byId = new Map(records.map((row) => [row.id, row]));
-  const checkpoints = new Map<number, { row: ProxyEntry; session: string; tokenId: string }>();
-  for (const row of records) {
-    if (row.type !== "review_repair_attempt" || row.stage !== "repaired") continue;
-    const eventId = field(row.receipt, "source_event_id");
-    const attempt = typeof row.attempt_id === "string" ? byId.get(row.attempt_id) : undefined;
-    const sender = ownerDispatchRepairSender(row, attempt);
-    if (isDispatchEventId(eventId) && sender) checkpoints.set(eventId, { row, ...sender });
-  }
+  const checkpoints = new Map<number, DispatchRepairAnswer>();
   const repairs = new Map<string, DispatchRepairAnswer>();
-  const seenEvents = new Set<number>();
-  for (const entry of records) {
-    if (entry.type !== "review_repaired" || typeof entry.entry_id !== "string") continue;
-    const original = byId.get(entry.entry_id);
-    const repair = asObject(entry.repair);
+  for (const checkpoint of records) {
+    if (checkpoint.type !== "review_repair_attempt" || checkpoint.stage !== "repaired") continue;
+    const attempt =
+      typeof checkpoint.attempt_id === "string" ? byId.get(checkpoint.attempt_id) : undefined;
+    const sender = ownerDispatchRepairSender(checkpoint, attempt);
+    const original =
+      typeof checkpoint.repair_of === "string" ? byId.get(checkpoint.repair_of) : undefined;
+    const receipt = asObject(checkpoint.receipt);
     if (
+      !sender ||
       original?.type !== "confirmed" ||
       (original.kind !== "questions" && original.kind !== "approvals") ||
-      original.kind !== entry.kind ||
       !original.item ||
-      typeof repair?.id !== "string" ||
-      !repair.id ||
-      typeof repair.at !== "string" ||
-      !Number.isFinite(Date.parse(repair.at)) ||
-      !isDispatchEventId(repair.source_event_id) ||
-      seenEvents.has(repair.source_event_id)
+      !sameFeedbackItem(checkpoint, original) ||
+      typeof receipt?.id !== "string" ||
+      !receipt.id ||
+      typeof receipt.at !== "string" ||
+      !Number.isFinite(Date.parse(receipt.at)) ||
+      typeof receipt.link !== "string" ||
+      !receipt.link ||
+      !isDispatchEventId(receipt.source_event_id) ||
+      checkpoints.has(receipt.source_event_id)
     )
       continue;
-    const checkpoint = checkpoints.get(repair.source_event_id);
-    if (
-      !checkpoint ||
-      checkpoint.row.repair_of !== original.id ||
-      checkpoint.row.correction_id !== entry.correction_id ||
-      !sameFeedbackItem(checkpoint.row, original) ||
-      field(checkpoint.row.receipt, "id") !== repair.id ||
-      field(checkpoint.row.receipt, "at") !== repair.at ||
-      field(checkpoint.row.receipt, "link") !== repair.link
-    )
-      continue;
-    let askId: string;
+    let target: DispatchAskTarget;
     try {
-      askId = dispatchAskTarget(original.item).id;
+      target = dispatchAskTarget(original.item);
     } catch {
       continue;
     }
-    seenEvents.add(repair.source_event_id);
-    repairs.set(entry.id, {
-      entry,
+    const path =
+      original.kind === "questions"
+        ? `/api/v1/asks/${target.id}/answer`
+        : `/api/v2/asks/${target.id}/approval-review-corrections`;
+    if (target.project !== original.project || field(attempt?.write_request, "path") !== path)
+      continue;
+    const answer = {
+      checkpoint,
       original,
-      askId,
-      id: repair.id,
-      at: repair.at,
-      eventId: repair.source_event_id,
-      session: checkpoint.session,
-      tokenId: checkpoint.tokenId,
-    });
+      askId: target.id,
+      id: receipt.id,
+      at: receipt.at,
+      link: receipt.link,
+      eventId: receipt.source_event_id,
+      ...sender,
+    };
+    checkpoints.set(answer.eventId, answer);
+    repairs.set(checkpoint.id, answer);
+  }
+  for (const entry of records) {
+    if (entry.type !== "review_repaired") continue;
+    const receipt = asObject(entry.repair);
+    if (!isDispatchEventId(receipt?.source_event_id)) continue;
+    const answer = checkpoints.get(receipt.source_event_id);
+    if (
+      !answer ||
+      entry.entry_id !== answer.original.id ||
+      entry.kind !== answer.original.kind ||
+      entry.correction_id !== answer.checkpoint.correction_id ||
+      receipt.id !== answer.id ||
+      receipt.at !== answer.at ||
+      receipt.link !== answer.link
+    )
+      continue;
+    repairs.set(entry.id, answer);
   }
   return repairs;
 }

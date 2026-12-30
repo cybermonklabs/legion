@@ -62,8 +62,8 @@ export async function dispatchRepairReceipt(
     lowerId
   );
   if (eventId === undefined) return;
-  const link = dispatchEventLink(original.item, `${eventsPath}?ids=${eventId}`);
-  if (!link) return;
+  const eventPath = `${eventsPath}?ids=${eventId}`;
+  const link = dispatchEventLink(eventPath) ?? eventPath;
   return {
     id: text(answer.id) ? answer.id : `${ask.id}:${at}`,
     at,

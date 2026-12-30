@@ -31,6 +31,17 @@ export function scopedOverturns(
       .map((entry) => [entry.id, entry])
   );
   const repairs = dispatchRepairAnswers(records);
+  const heldRepairs = new Set<string>();
+  for (const hold of records) {
+    if (hold.type !== "mode_hold" || hold.kind !== kind || !Array.isArray(hold.overturn_ids))
+      continue;
+    for (const id of hold.overturn_ids) {
+      const repair = typeof id === "string" ? repairs.get(id) : undefined;
+      if (repair && recordedRoundScope(repair.original).project === hold.project) {
+        heldRepairs.add(repair.checkpoint.id);
+      }
+    }
+  }
   const pairs: Array<{
     act: ProxyEntry;
     answer: ProxyEntry;
@@ -55,6 +66,7 @@ export function scopedOverturns(
     if (repair) {
       const previous = asObject(answer.previous_answer);
       if (
+        heldRepairs.has(repair.checkpoint.id) ||
         answer.source !== "dispatch" ||
         typeof answer.answer_event_id !== "string" ||
         !previous ||
@@ -74,7 +86,7 @@ export function scopedOverturns(
     const time = Date.parse(answer.answered_at);
     if (time >= now - WEEK && time <= now && time >= Date.parse(repair?.at ?? actTime(original))) {
       pairs.push({
-        act: repair?.entry ?? original,
+        act: repair?.checkpoint ?? original,
         answer,
         time,
         scope: recordedRoundScope(original),
