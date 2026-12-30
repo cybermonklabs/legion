@@ -344,7 +344,7 @@ async function backAfterAPost(hasRole: boolean) {
 
   expect(await run.prompt(first, "user")).toBe(FIRST)
   await serves(first)
-  return { run, post }
+  return { run, first, post }
 }
 
 test.each([
@@ -353,9 +353,12 @@ test.each([
 ] as const)(
   "after a /resume %s, a post on a topic that both sessions follow shows in the second one too",
   async (_, hasRole) => {
-    const { run, post } = await backAfterAPost(hasRole)
-    expect(await run.relay(post)).toBe("queued")
+    const { run, first, post } = await backAfterAPost(hasRole)
+    const sent = run.send(post)
+    expect(await shows(run, first)).toContain("to each session that follows")
+    await run.until("the answer of the post", () => sent.answers().includes("done"))
     expect(await run.relay(post)).toBe("done")
+    expect(run.queuedRuns()).toBe(2)
   },
 )
 

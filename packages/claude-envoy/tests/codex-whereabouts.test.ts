@@ -826,26 +826,26 @@ test("a Retry of a message that the session before handled is nowhere", async ()
   expect(await each.whereIs({ ...each.identity, person: { ...first, attempt: 2 } })).toBe("nowhere")
 })
 
-test.each([
-  "an older thread of the pod's session",
-  "the session before, outside a pod",
-] as const)("a turn that a move left open in %s holds nothing", async (scene) => {
-  const each = await world(scene, "a card with a key")
-  await each.saves()
-  each.rollout.append(turnStarted)
-  expect(await each.whereIs()).toBe("open turn")
-  await writeCodexSessionRecord(codexSessionRecordFile(each.home, process.pid), {
-    session_id: each.thread,
-    transcript_path: each.rollout.path,
-    codex_home: each.home,
-    cwd: each.home,
-    source: "startup",
-    codex_executable: null,
-    codex_started: null,
-  })
-  await markSessionEnded(each.home, process.pid, each.thread)
-  expect(await each.whereIs()).toBe("nowhere")
-})
+test.each(["an older thread of the pod's session", "the session before, outside a pod"] as const)(
+  "a turn that a move left open in %s holds nothing",
+  async (scene) => {
+    const each = await world(scene, "a card with a key")
+    await each.saves()
+    each.rollout.append(turnStarted)
+    expect(await each.whereIs()).toBe("open turn")
+    await writeCodexSessionRecord(codexSessionRecordFile(each.home, process.pid), {
+      session_id: each.thread,
+      transcript_path: each.rollout.path,
+      codex_home: each.home,
+      cwd: each.home,
+      source: "startup",
+      codex_executable: null,
+      codex_started: null,
+    })
+    await markSessionEnded(each.home, process.pid, each.thread)
+    expect(await each.whereIs()).toBe("nowhere")
+  },
+)
 
 test("a waiting file that goes away while the hooks are read is not nowhere", async () => {
   const each = await world("the running thread", "a card with a key")
