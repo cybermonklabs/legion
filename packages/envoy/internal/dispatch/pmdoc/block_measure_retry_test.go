@@ -50,7 +50,7 @@ func TestMeasuredReadbackDiscardsAnOvertakenSchemaStep(t *testing.T) {
 				}
 				step := measuredSchemaStep{
 					markdown: markdown, offsets: offsets, layout: layout,
-					written: from.WriteReadsBackWithLayout(layout, WholeDocument(before), WholeDocument(after), runs),
+					written: from.WriteReadsBackFromBlocks(WholeDocument(before), WholeDocument(after), runs),
 					stored:  stored, schema: schema,
 				}
 				if attempts == 1 {
@@ -58,7 +58,7 @@ func TestMeasuredReadbackDiscardsAnOvertakenSchemaStep(t *testing.T) {
 					if err := Install(schemas[boolInt(creatable)]); err != nil {
 						t.Fatal(err)
 					}
-					if layout.BlocksMeasured() || from.WriteReadsBackWithLayout(layout, WholeDocument(before), WholeDocument(after), runs) {
+					if layout.BlocksMeasured() || from.WriteReadsBackFromBlocks(WholeDocument(before), WholeDocument(after), runs) {
 						t.Fatal("the overtaken step's measurements or verdict remain current")
 					}
 				}

@@ -1762,10 +1762,6 @@ func (t *batchTree) next(doc *pmdoc.SparseDocument, ids []string) *batchTree {
 	return &batchTree{doc: doc, sparse: t.sparse, write: t.write, wrote: wrote, footnotes: t.footnotes}
 }
 
-func validatedBatchTree(valid pmdoc.ValidDocument) *batchTree {
-	return &batchTree{doc: pmdoc.WholeDocument(valid.Node()), valid: valid.Sparse(), done: true}
-}
-
 func (t *batchTree) validated(operation string) (pmdoc.ValidSparseDocument, error) {
 	if !t.done {
 		t.done = true
@@ -2425,28 +2421,6 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	}
 	sort.Strings(missing)
 	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor marks: %s", axis, index, strings.Join(missing, ", "))}
-}
-
-func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots []tableAnchorSnapshot, before string, working stillWorking) error {
-	index := 0
-	_, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
-		snapshot, _, table, err := tableAnchorCheck(current, op)
-		if err != nil || !table {
-			return err
-		}
-		if index >= len(snapshots) || snapshots[index].signature != snapshot.signature {
-			return &ErrInvalidOp{Field: "index", Reason: "table anchors changed during validation; retry"}
-		}
-		index++
-		return nil
-	}, before, blockReadBacks{}, working)
-	if err != nil {
-		return err
-	}
-	if index != len(snapshots) {
-		return &ErrInvalidOp{Field: "index", Reason: "table anchors changed during validation; retry"}
-	}
-	return nil
 }
 
 func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {

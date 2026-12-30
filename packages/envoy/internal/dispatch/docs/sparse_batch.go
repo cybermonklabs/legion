@@ -350,15 +350,6 @@ func (b *sparseBatch) asStored(doc *pmdoc.SparseDocument, runs []pmdoc.BlockRun)
 	return doc.Replacing(stored), nil
 }
 
-func (b *sparseBatch) token() (string, error) {
-	token, err := pmdoc.StreamDocumentToken(b.txn, b.fragment, nil, nil)
-	if err != nil {
-		return "", documentSchemaError(err)
-	}
-	b.write.blockWork().streamedPass("token")
-	return token, nil
-}
-
 func (b *sparseBatch) tokenWithMarks(visit pmdoc.MarkVisitor) (string, error) {
 	token, err := pmdoc.StreamDocumentTokenAndMarks(b.txn, b.fragment, nil, nil, pmdoc.AnchorMark, visit)
 	if err != nil {

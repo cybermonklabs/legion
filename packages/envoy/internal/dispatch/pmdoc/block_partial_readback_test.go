@@ -43,11 +43,8 @@ func TestPartialReadbackUsesOnlyMeasuredChangedBlocks(t *testing.T) {
 	if !ok || !next.HoldsDocumentTotals() {
 		t.Fatalf("splice kept no totals: ok=%t cause=%q", ok, cause)
 	}
-	if !from.WriteReadsBackWithLayout(next, WholeDocument(before), WholeDocument(after), runs) {
+	if !from.WriteReadsBackFromBlocks(WholeDocument(before), WholeDocument(after), runs) {
 		t.Fatal("ordinary edit did not take the partial write verdict")
-	}
-	if reads, decided := from.ReadsBackFromBlocks(before, after, runs); !decided || !reads {
-		t.Fatalf("partial parse reads=%t decided=%t", reads, decided)
 	}
 	if got, cause := next.StoredVerdictFromBlocks(from, WholeDocument(before), WholeDocument(after)); cause != "" || got.Refusal != nil {
 		t.Fatalf("partial stored verdict %+v cause=%q", got, cause)
@@ -259,10 +256,6 @@ func TestPartialAgreementNormalizesChangedListLikeWhole(t *testing.T) {
 	whole, err := got.Whole()
 	if err != nil || !whole.Equal(want) {
 		t.Fatalf("partial agreement differs: err=%v got=%+v want=%+v", err, whole, want)
-	}
-	at, decided := from.agreeWithReadBackAt(before, after, [2]*Node{after.Children[0]})
-	if !decided || !at.Equal(want) {
-		t.Fatal("the partial targeted agreement lost spread normalization")
 	}
 	if len(from.partial.blocks) != 1 {
 		t.Fatal("agreement measured an untouched block")

@@ -64,7 +64,7 @@ func TestMeasuredReadbackFollowsStructuralSplices(t *testing.T) {
 	}
 }
 
-func TestTouchedReadbackUsesTheCandidatesNarrowedVerbatimRule(t *testing.T) {
+func TestAgentSpliceTakesOnlyContainedVerbatimText(t *testing.T) {
 	t.Parallel()
 	for _, row := range narrowedProbes() {
 		t.Run(row.name, func(t *testing.T) {
@@ -72,12 +72,9 @@ func TestTouchedReadbackUsesTheCandidatesNarrowedVerbatimRule(t *testing.T) {
 			markdown, offsets, layout := measuredReadbackLayout(t, before)
 			after := replaceBlocks(before, map[int]*Node{2: paragraph("last edited")})
 			runs := changedRuns(3, []int{2})
-			_, _, next, ok, _, _ := layout.AgentSplice(markdown, offsets, runs, func(index int) (*Node, error) { return after.Children[index], nil })
+			_, _, _, ok, _, _ := layout.AgentSplice(markdown, offsets, runs, func(index int) (*Node, error) { return after.Children[index], nil })
 			if ok == row.marks {
 				t.Fatalf("spliced=%t, uncontained=%t", ok, row.marks)
-			}
-			if ok && !layout.WriteReadsBackWithLayout(next, WholeDocument(before), WholeDocument(after), runs) {
-				t.Fatal("contained verbatim text forced the whole write verdict")
 			}
 			compareBlockReadback(t, before, after, runs)
 		})

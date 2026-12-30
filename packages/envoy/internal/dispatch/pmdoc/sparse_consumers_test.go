@@ -114,7 +114,7 @@ func TestASparseListMarkerAlternatesWithTheListsBeforeIt(t *testing.T) {
 			t.Parallel()
 			whole := markerRunFixture(t)
 			position := quoteRange(t, whole, test.quote).From
-			want, found := MarkerAt(whole, position)
+			want, _, found := markerAt(whole, position)
 			if !found || want.Kind != MarkerBullet || want.Other != test.other {
 				t.Fatalf("the whole marker is %+v, found=%t; want a bullet marker with other=%t", want, found, test.other)
 			}
@@ -216,7 +216,7 @@ func TestASparseTableIndexRefusalReadsOnlyTheTable(t *testing.T) {
 	}
 	_, _, layout := measuredReadbackLayout(t, whole)
 	id := whole.Children[2].ID()
-	want := TableIndexErrorFor(whole, id, "row", "9", "is past the last row")
+	want := validOf(t, whole).Sparse().TableIndexErrorFor(id, "row", "9", "is past the last row")
 	read, err := layout.ValidateSparseDocument(sparseValidationDocument(t, whole, 2), "test")
 	if err != nil {
 		t.Fatal(err)

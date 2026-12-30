@@ -83,18 +83,12 @@ func TestPlainTransformsKeepTheirWholeDocumentStandInRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	titleAt, taskAt := quoteRange(t, whole, "Title").From, quoteRange(t, whole, "one").From
 	for _, test := range []struct {
 		name string
 		run  func(*Node) (*Node, error)
 	}{
-		{"retype", func(doc *Node) (*Node, error) {
-			return RetypeBlock(doc, whole.Children[1].ID(), "callout", map[string]any{"kind": "note"})
-		}},
 		{"attributes", func(doc *Node) (*Node, error) { return SetBlockAttributes(doc, "c1", map[string]any{"title": "New"}) }},
 		{"body", func(doc *Node) (*Node, error) { return SetBlockBody(doc, "c1", []*Node{paragraph("New.")}, nil) }},
-		{"heading", func(doc *Node) (*Node, error) { return SetHeadingLevel(doc, titleAt, 2) }},
-		{"task", func(doc *Node) (*Node, error) { return SetTaskChecked(doc, taskAt, true) }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

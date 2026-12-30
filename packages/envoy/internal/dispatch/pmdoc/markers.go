@@ -55,11 +55,6 @@ func LeadingBlockMarker(markdown string) (BlockMarker, int) {
 	return BlockMarker{}, 0
 }
 
-func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
-	marker, _, found := markerAt(doc, position)
-	return marker, found
-}
-
 func markerAt(doc *Node, position int) (BlockMarker, int, bool) {
 	var marker BlockMarker
 	depth := 0
@@ -134,13 +129,9 @@ func (at TextblockAt) OneLine() bool {
 	return at.Node.Type == "heading" || parent.Type == "table_cell" || parent.Type == "table_header"
 }
 
-func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
-	return setHeadingLevel(doc, position, level, (*Node).Validate)
-}
-
-// SetHeadingLevel is SetHeadingLevel over d's validated tree: it validates only the top-level
-// block the change copied, and takes d's unread blocks from d's layout. A position inside a block
-// no edit read is refused with ErrStandIn.
+// SetHeadingLevel sets the level of the heading whose text starts at position. It validates only
+// the top-level block the change copied, and takes d's unread blocks from d's layout. A position
+// inside a block no edit read is refused with ErrStandIn.
 func (d ValidDocument) SetHeadingLevel(position, level int) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("SetHeadingLevel")

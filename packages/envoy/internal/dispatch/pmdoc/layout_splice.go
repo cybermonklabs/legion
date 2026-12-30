@@ -29,12 +29,6 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	return result, positions, next, ok
 }
 
-// SpliceWithRendered also names kept blocks rendered again for their marker or first position.
-func (l *Layout) SpliceWithRendered(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool, []int) {
-	result, positions, next, ok, _, rendered := l.spliceRendering(markdown, offsets, runs, read, false)
-	return result, positions, next, ok, rendered
-}
-
 // AgentSplice declines documents whose contextual verbatim reading is not block-local.
 // It also returns the decline cause and kept blocks rendered again.
 func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int) {

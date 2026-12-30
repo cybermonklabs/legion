@@ -65,10 +65,6 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, poi
 	return encoded, point, read, nil
 }
 
-func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint, bool, error) {
-	return s.treePointSource(room, live, nil)
-}
-
 func (s *Service) treePointSource(room string, live *crdt.Doc, source **versionState) (*pmdoc.Node, roomPoint, bool, error) {
 	if live == nil {
 		return nil, roomPoint{}, false, errDocUnloaded
@@ -78,7 +74,7 @@ func (s *Service) treePointSource(room string, live *crdt.Doc, source **versionS
 	var readErr error
 	point, _, settles, err := s.atPoint(room, live, func(_ roomPoint, view *crdt.ApplyView) {
 		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
-		if readErr == nil && source != nil {
+		if readErr == nil {
 			*source = versionStateInView(view)
 		}
 	})
@@ -92,10 +88,6 @@ func (s *Service) treePointSource(room string, live *crdt.Doc, source **versionS
 	return valid.Node(), point, settles, nil
 }
 
-func stateTree(state []byte) (*pmdoc.Node, error) {
-	return stateTreeSource(state, nil)
-}
-
 func stateTreeSource(state []byte, source **versionState) (*pmdoc.Node, error) {
 	doc := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
@@ -105,9 +97,7 @@ func stateTreeSource(state []byte, source **versionState) (*pmdoc.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	if source != nil {
-		*source = versionStateOf(doc)
-	}
+	*source = versionStateOf(doc)
 	return tree, nil
 }
 

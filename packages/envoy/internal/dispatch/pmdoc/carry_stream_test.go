@@ -46,6 +46,8 @@ func carryShapes(t *testing.T) []carryShape {
 	}
 	for name, text := range map[string]string{
 		"fence":                               carryDecision,
+		"tilde fence line in front matter":    "---\n~~~\n---\n\n" + carryAsk + "\nKeep.\n",
+		"backtick fence line in front matter": "---\n````\n---\n\n" + carryAsk + "\nKeep.\n",
 		"marker flip":                         "- One\n\n" + carryAsk + "\n- Two\n",
 		"blockquote marker flip":              "> - One\n>\n> :::ask{#q1 urgency=\"low\"}\n> Which?\n> :::\n>\n> - Two\n",
 		"spread":                              "- One.\n\n  :::ask{#q1 urgency=\"low\"}\n  Which?\n  :::\n\n- Two.\n",

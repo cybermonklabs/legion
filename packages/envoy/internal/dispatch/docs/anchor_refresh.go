@@ -115,10 +115,6 @@ type changedAnchor struct {
 	ask       *asks.Event
 }
 
-func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
-	return s.refreshDocumentAnchors(ctx, tx, artifactID, pmdoc.WholeDocument(tree), actor)
-}
-
 func (s *Service) refreshDocumentAnchors(ctx context.Context, tx pgx.Tx, artifactID string, document *pmdoc.SparseDocument, actor model.Actor) error {
 	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
 	if err != nil {

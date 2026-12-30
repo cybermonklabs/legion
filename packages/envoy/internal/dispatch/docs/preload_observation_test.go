@@ -9,6 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func (s *Service) roomLoadedHere(room string) bool {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	return len(s.roomSlots.rooms[room].loads) > 0
+}
+
 func TestSocketAdmissionKeepsItsPreloadWhileAnEarlierUnloadIsCounted(t *testing.T) {
 	t.Parallel()
 	service, id := newTestService(t)

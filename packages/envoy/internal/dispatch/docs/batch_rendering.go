@@ -102,13 +102,6 @@ func measureOwedIndexTotals(batch *sparseBatch, write *liveWrite) error {
 	return nil
 }
 
-func beforeLayoutOf(write *liveWrite, held *pmdoc.Layout) *pmdoc.Layout {
-	if write == nil || write.batchLayout == nil || held == nil || !write.batchLayout.SameRendering(held) {
-		return held
-	}
-	return write.batchLayout
-}
-
 func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, after *pmdoc.SparseDocument) (*renderedTree, string) {
 	if held == nil || held.layout == nil {
 		return nil, missing

@@ -234,9 +234,8 @@ func TestLayoutSourceAttributesAndWritePointersKeepWholeRefusals(t *testing.T) {
 	if !errors.Is(want, ErrBlockPointer) || !errors.Is(got, ErrBlockPointer) || got.Error() != want.Error() || reads != 2 {
 		t.Fatalf("source issue refusal %v, whole %v, reads %d", got, want, reads)
 	}
-	pointers, ok := layout.BlockPointersForWrite()
-	if !ok || !reflect.DeepEqual(pointers, blockPointers(doc, true)) {
-		t.Fatalf("write pointers = %#v, %t; whole %#v", pointers, ok, blockPointers(doc, true))
+	if pointers := blockPointers(attributes, true); !reflect.DeepEqual(pointers, blockPointers(doc, true)) {
+		t.Fatalf("write pointers = %#v; whole %#v", pointers, blockPointers(doc, true))
 	}
 	resolve := func(found []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		if len(found) != 1 || found[0].Block != "task" {
@@ -247,11 +246,11 @@ func TestLayoutSourceAttributesAndWritePointersKeepWholeRefusals(t *testing.T) {
 		}, nil
 	}
 	want = CheckBlockPointers(doc, nil, resolve)
-	got = CheckBlockPointerValues(pointers, nil, resolve)
+	got = CheckBlockPointers(attributes, nil, resolve)
 	if !errors.Is(want, ErrBlockPointer) || !errors.Is(got, ErrBlockPointer) || got.Error() != want.Error() {
 		t.Fatalf("source pointer refusal %v, whole %v", got, want)
 	}
-	if err := CheckBlockPointerValues(pointers, pointers, func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+	if err := CheckBlockPointers(attributes, attributes, func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		t.Fatal("unchanged pointers made a target read")
 		return BlockWriting{}, nil, nil
 	}); err != nil {
@@ -267,9 +266,13 @@ func TestLayoutWritePointersIncludeQualifiedIssueNeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	ordinary, ok := layout.BlockPointers()
-	write, writeOK := layout.BlockPointersForWrite()
-	if !ok || !writeOK || len(ordinary) != 0 || len(write) != 1 || write[0].Target.Kind != "issue" || write[0].Target.ID != "CORE-2" || !write[0].outsideTree {
-		t.Fatalf("qualified need: ordinary %#v, %t; write %#v, %t", ordinary, ok, write, writeOK)
+	attributes, attributesOK := layout.TypedAttributesTree()
+	if !ok || !attributesOK {
+		t.Fatalf("source pointers %t, source attributes %t; want both", ok, attributesOK)
+	}
+	write := blockPointers(attributes, true)
+	if len(ordinary) != 0 || len(write) != 1 || write[0].Target.Kind != "issue" || write[0].Target.ID != "CORE-2" || !write[0].outsideTree {
+		t.Fatalf("qualified need: ordinary %#v; write %#v", ordinary, write)
 	}
 	if !reflect.DeepEqual(write, blockPointers(doc, true)) {
 		t.Fatalf("qualified need differs from whole source: %#v", write)
@@ -297,9 +300,6 @@ func TestLayoutSourceFactsDeclineUnavailableAndChangedSchema(t *testing.T) {
 		if attrs, ok := candidate.TypedAttributesTree(); ok || attrs != nil {
 			t.Fatal("unavailable typed attributes were accepted")
 		}
-		if pointers, ok := candidate.BlockPointersForWrite(); ok || pointers != nil {
-			t.Fatal("unavailable write pointers were accepted")
-		}
 	}
 	var schema BlockSchema
 	if err := json.Unmarshal(SchemaJSON(), &schema); err != nil {
@@ -317,9 +317,6 @@ func TestLayoutSourceFactsDeclineUnavailableAndChangedSchema(t *testing.T) {
 	}
 	if attrs, ok := layout.TypedAttributesTree(); ok || attrs != nil {
 		t.Fatal("typed attributes from another schema were accepted")
-	}
-	if pointers, ok := layout.BlockPointersForWrite(); ok || pointers != nil {
-		t.Fatal("write pointers from another schema were accepted")
 	}
 	previous.install()
 	broken := *layout

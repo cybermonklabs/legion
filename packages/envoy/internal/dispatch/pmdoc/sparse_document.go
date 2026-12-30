@@ -296,9 +296,10 @@ func (d *SparseDocument) ContainingTextblock(position int) (TextblockAt, bool) {
 	return at, true
 }
 
-// MarkerAt is MarkerAt over d, and ErrStandIn for a position inside a block no edit read. The
-// marker of a top-level list's items alternates with the lists before it (otherListMarkers), so
-// read fills, by live index, each unread block back to the first that ends that run.
+// MarkerAt is the marker of the block whose text starts at position, and ErrStandIn for a position
+// inside a block no edit read. The marker of a top-level list's items alternates with the lists
+// before it (otherListMarkers), so read fills, by live index, each unread block back to the first
+// that ends that run.
 func (d *SparseDocument) MarkerAt(position int, read func(live int) error) (BlockMarker, bool, error) {
 	alone, index, start, ok := d.blockAround(position)
 	if !ok {
@@ -494,9 +495,9 @@ func (d ValidSparseDocument) InsertTableRows(target Range, markdown string, afte
 	return d.doc.derived(out), inserted, err
 }
 
-// TableIndexErrorFor is TableIndexErrorFor over d's validated tree, whose unread blocks its
-// layout admitted, so the refusal reads no block but the table's. A table not found while d holds
-// a block no edit read is ErrStandIn: the table can stand in that block.
+// TableIndexErrorFor is the refusal of a row or column index of the table blockID. d's layout
+// admitted its unread blocks, so the refusal reads no block but the table's. A table not found
+// while d holds a block no edit read is ErrStandIn: the table can stand in that block.
 func (d ValidSparseDocument) TableIndexErrorFor(blockID, axis, index, problem string) error {
 	if d.valid.doc == nil {
 		return wantsDocument("TableIndexErrorFor")

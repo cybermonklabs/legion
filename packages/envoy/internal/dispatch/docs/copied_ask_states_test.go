@@ -767,7 +767,11 @@ func TestACopyRetypedToACalloutStatesNoCopiedFrom(t *testing.T) {
 			}
 
 			editLiveTree(t, service, copied, func(tree *pmdoc.Node) *pmdoc.Node {
-				retyped, err := pmdoc.RetypeBlock(tree, "ship", "callout", nil)
+				valid, err := pmdoc.ValidateDocument(tree, "RetypeBlock")
+				if err != nil {
+					t.Fatalf("validate the copy: %v", err)
+				}
+				retyped, err := valid.RetypeBlock("ship", "callout", nil)
 				if err != nil {
 					t.Fatalf("retype the copy's block ship to a callout: %v", err)
 				}

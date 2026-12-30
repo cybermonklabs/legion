@@ -21,10 +21,6 @@ type askReading struct {
 	kind    string
 }
 
-func askReadings(tree *pmdoc.Node) []askReading {
-	return askReadingsSparse(pmdoc.WholeDocument(tree))
-}
-
 func askReadingsSparse(tree *pmdoc.SparseDocument) []askReading {
 	var found []askReading
 	tree.WalkRead(func(node *pmdoc.Node) bool {

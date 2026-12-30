@@ -712,15 +712,6 @@ func (l *Layout) TypedAttributesTree() (*Node, bool) {
 // BlockPointers returns the complete source pointer view in document order.
 // The first typed holder suppresses later holders even when it writes no pointer.
 func (l *Layout) BlockPointers() ([]BlockPointer, bool) {
-	return l.sourceBlockPointers(false)
-}
-
-// BlockPointersForWrite includes qualified issue needs used by introduction validation.
-func (l *Layout) BlockPointersForWrite() ([]BlockPointer, bool) {
-	return l.sourceBlockPointers(true)
-}
-
-func (l *Layout) sourceBlockPointers(includeIssueNeeds bool) ([]BlockPointer, bool) {
 	units, ok := l.sourceCarryUnits()
 	if !ok {
 		return nil, false
@@ -745,7 +736,7 @@ func (l *Layout) sourceBlockPointers(includeIssueNeeds bool) ([]BlockPointer, bo
 				continue
 			}
 			node := Node{Type: fact.typ, Attrs: fact.attributes()}
-			pointers = appendBlockPointers(pointers, manifest, id, &node, includeIssueNeeds)
+			pointers = appendBlockPointers(pointers, manifest, id, &node, false)
 		}
 	}
 	return pointers, true
