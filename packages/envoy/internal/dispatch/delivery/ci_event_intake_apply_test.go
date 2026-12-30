@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -137,7 +138,7 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 				}
 				return nil
 			}},
-		{name: "a unique violation", keys: true, wantParked: true, wantError: "23505",
+		{name: "a unique violation", keys: true, wantParked: true, wantError: pgerrcode.UniqueViolation,
 			answer: func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 				_, err := tx.Exec(ctx, `insert into ci_rig_keys (key) values ($1)`, msg.ID)
 				return err
@@ -288,7 +289,7 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConf
 func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies(t *testing.T) {
 	t.Parallel()
 	const conflicts, firstAlone = 6, 5
-	for _, code := range []string{"40P01", "40001", "55P03", "57014"} {
+	for _, code := range []string{pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
 			var mu sync.Mutex

@@ -3517,6 +3517,10 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 		}
 		pair.requireConnected(t, artifact, "the editor on "+tab.name, tab.peer, "after C's settlement")
 	}
+	a.awaitLinesQueuedSoFar(t)
+	b.awaitLinesQueuedSoFar(t)
+	c.Terminate(t)
+	c.WaitExit(t, "SIGTERM")
 	for _, p := range []*dispatchProcess{a, b, c} {
 		for _, unanswered := range []string{
 			"dispatch: ask the other processes about a document's rooms; its owner alone answers",

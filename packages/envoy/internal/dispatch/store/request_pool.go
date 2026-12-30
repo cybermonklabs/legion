@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
+const requestPoolName = "request"
+
 type requestPart struct {
 	system     *Pool
 	form       settingsForm
@@ -56,7 +58,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	if system.IsRequest() {
 		return nil, errors.New("store: a request pool opens beside the system pool, not beside another request pool")
 	}
-	config := system.Config()
+	config := system.ConfigNamed(requestPoolName)
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)

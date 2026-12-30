@@ -9,10 +9,10 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 const ServerTransactionBound = 5 * time.Second
@@ -78,9 +78,8 @@ func EndedAtBound(ctx context.Context, err error) bool {
 }
 
 func stoppedBeforeCommit(ctx context.Context, err error) bool {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		return pgError.Code == "55P03" || pgError.Code == "25P04" || store.ReadCancellation(ctx, err) == store.TimedOut
+	if state := store.ReadSQLState(err); state.PgError() != nil {
+		return state.Is(pgerrcode.LockNotAvailable, sqlstate.TransactionTimeout) || store.ReadCancellation(ctx, err) == store.TimedOut
 	}
 	return EndedAtBound(ctx, err)
 }
