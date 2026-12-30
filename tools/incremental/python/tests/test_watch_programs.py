@@ -148,6 +148,112 @@ def test_what_lies_beside_a_database_whose_own_code_is_heard(mode: str, root: pa
         assert record["missed"] + record["unheard"] == []
 
 
+OF_A_DATABASE = """
+import contextlib, os, sqlite3, subprocess
+def connect(name="words.db"):
+    return contextlib.closing(sqlite3.connect(name, uri=True))
+def read(name="words.db"):
+    with connect(name) as base:
+        return base.execute("select word from words").fetchall()
+def change():
+    with connect() as base:
+        base.execute("update words set word = 'new'")
+        base.commit()
+"""
+KILLED = """
+if not os.fork():
+    base = sqlite3.connect("words.db")
+    base.execute("update words set word = 'new'")
+    base.commit()
+    os.kill(os.getpid(), 9)
+os.wait()
+"""
+
+
+def with_words(root: pathlib.Path, mode: str) -> None:
+    with contextlib.closing(sqlite3.connect(root / "words.db")) as made:
+        made.execute(f"pragma journal_mode={mode}").fetchall()
+        made.execute("create table words(word)")
+        made.execute("insert into words values ('old')")
+        made.commit()
+    time.sleep(0.05)
+
+
+@pytest.mark.parametrize("mode", ["wal", "delete"])
+@pytest.mark.parametrize("name", ["words.db", "file:words.db?mode=ro"])
+@pytest.mark.parametrize("is_open", [False, True])
+def test_who_reads_a_database_changed_nothing_that_another_stage_sees(
+    mode: str, name: str, is_open: bool, root: pathlib.Path, stages: Stages
+) -> None:
+    """SQLite opens it to write, and makes and removes empty files beside it."""
+    with_words(root, mode)
+    with contextlib.closing(sqlite3.connect(root / "words.db")) as other:
+        if is_open:
+            other.execute("select * from words").fetchall()
+        for record in stages(*[OF_A_DATABASE + f"read({name!r})"] * 2):
+            assert (record["own_changed"], record["unheard"]) == ([], [])
+
+
+@pytest.mark.parametrize("mode", ["wal", "delete"])
+@pytest.mark.parametrize("is_open", [False, True])
+def test_who_changes_a_database_changed_what_another_stage_sees(
+    mode: str, is_open: bool, root: pathlib.Path, stages: Stages
+) -> None:
+    """The change is in the database, or beside it where another one has it open."""
+    with_words(root, mode)
+    with contextlib.closing(sqlite3.connect(root / "words.db")) as other:
+        if is_open:
+            other.execute("select * from words").fetchall()
+        (record,) = stages(OF_A_DATABASE + "change()")
+    assert record["own_changed"] == ["words.db-wal" if is_open and mode == "wal" else "words.db"]
+
+
+@pytest.mark.parametrize(
+    "takes",
+    [
+        "os.remove('words.db-wal')",
+        "subprocess.run(['rm', 'words.db-wal'], check=True)",
+        "subprocess.run(['sh', '-c', ': > words.db-wal'], check=True)",
+        "open('words.db-wal', 'w').close()",
+        "os.waitpid(os.fork() or [os.remove('words.db-wal'), os._exit(0)], 0)",
+    ],
+)
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_who_takes_away_what_lies_beside_a_database_changed_it(
+    takes: str, when: str, root: pathlib.Path, stages: Stages
+) -> None:
+    """The words in it are lost, and nothing in the database says so."""
+    with_words(root, "wal")
+    subprocess.run([sys.executable, "-c", OF_A_DATABASE + KILLED], cwd=root, check=True)
+    assert (root / "words.db-wal").stat().st_size
+    read = "read('file:words.db?mode=ro')"  # the last one of the others puts it in
+    (record,) = stages(OF_A_DATABASE + "\n".join([takes, read] if when == "before" else [read, takes]))
+    assert "words.db-wal" in record["own_changed"]
+
+
+@pytest.mark.parametrize("by", ["the stage", "a program"])
+def test_a_file_that_was_opened_to_change_it_and_stayed_as_it_was(by: str, root: pathlib.Path, stages: Stages) -> None:
+    """As a table that is mapped with the right to write it, of which the stage only reads."""
+    for name in ("read.bin", "changed.bin"):
+        (root / name).write_bytes(b"one")
+    (root / "new").symlink_to("read.bin")
+    (root / "link").symlink_to("read.bin")
+    time.sleep(0.05)
+    text = """
+import mmap, os
+for name, new in ("read.bin", b""), ("changed.bin", b"two"):
+    with open(name, "r+b") as file, mmap.mmap(file.fileno(), 0) as table:
+        assert table[:] == b"one"
+        if new:
+            table[:] = new
+os.replace("new", "link")
+"""
+    if by == "a program":
+        text = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {text!r}], check=True)"
+    (record,) = stages(text)
+    assert record["own_changed"] == ["changed.bin", "link", "new"]
+
+
 READS = """
 #include <stdio.h>
 #include <stdlib.h>

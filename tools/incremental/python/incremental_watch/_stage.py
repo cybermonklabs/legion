@@ -195,6 +195,7 @@ class Seen:
         self.missed: dict[str, None] = {}
         self.unheard: dict[str, None] = {}
         self.forks: set[str] = set()  # those that did not say yet that they tell the library
+        self.has_forked = False
         self.of_process: set[str] = set()  # of both, what each later stage says for itself
         self.is_deaf = False  # a program ran that nobody heard
         self.removed: set[str] = set()
@@ -256,7 +257,7 @@ class Seen:
             self.found(path, _hooks.SOMETHING)
 
     def read_if_filled(self, path: str) -> None:
-        is_first = path not in self.reads and path not in self.links
+        is_first = path not in self.reads and path not in self.links and path not in self.changed()
         is_hollow = is_first or path in self.hollow
         self.read(path)
         if is_hollow:
@@ -279,7 +280,9 @@ class Seen:
             self.read(path)
 
     def write(self, path: str, *, anew: bool) -> None:
-        if not anew:
+        if anew:
+            self.hollow.discard(path)
+        else:
             self._looks_at_own(path, is_to_change=True)
         if path in self.wrote:
             return
@@ -453,6 +456,7 @@ class Seen:
         self.sets.add(path)
 
     def remove(self, path: str) -> None:
+        self.hollow.discard(path)
         self._changes(path)
         self.stands.clear()  # one of them can be below it
         self.removed.add(path)
@@ -726,6 +730,7 @@ def _before_a_fork() -> None:
     if isinstance(told, Seen) and _notes is not None:
         _fork.number = str(next(_forks))
         told.forks.add(_fork.number)
+        told.has_forked = True
 
 
 def _in_a_fork() -> None:
@@ -1360,7 +1365,7 @@ def _own(seen: Seen, counts: _Counts) -> _Own:
                     found.add((folder + one.rpartition("/")[2]).removeprefix(root))
         return sorted(found)
 
-    changed = seen.changed()
+    changed = {path for path in seen.changed() if not _is_as_before(seen, path)}
     looks = {
         path
         for path, is_to_change in seen.own_seen.items()
@@ -1376,6 +1381,19 @@ def _own(seen: Seen, counts: _Counts) -> _Own:
         "own_seen": names(looks),
         "own_listed": names(filter(seen.is_in_own, seen.own_listed)),
     }
+
+
+def _is_as_before(seen: Seen, path: str) -> bool:
+    """Whether the stage opened the file to change it, and nobody has changed it since before the
+    stage. Who reads a database opens it so, and makes empty files beside it. What was in one of
+    these is in the database before it goes away, unless a program or another process took it."""
+    if path in seen.hollow:
+        is_alone = not seen.programs and not seen.has_forked
+        return (is_alone or _is_new(seen, path) is True) and not _is_filled(path)
+    if path not in seen.wrote or path in seen.removed or path in seen.folders:
+        return False
+    found = there(path), there(path, follow=False)
+    return all(one is not None and one.st_ctime_ns < seen.began - _TICK_NS for one in found)
 
 
 def _may(path: str, right: str) -> bool:
