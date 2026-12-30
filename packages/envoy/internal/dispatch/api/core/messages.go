@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -45,7 +44,7 @@ func (s *Server) MessageReplyParentRefusal(ctx context.Context, q Queryer, inRep
 	if key == "" {
 		refusal = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
 	}
-	if _, err := uuid.Parse(*inReplyTo); err != nil {
+	if !isRowID(*inReplyTo) {
 		return refusal
 	}
 	var found bool
@@ -70,7 +69,7 @@ func (s *Server) MessageReplyParentRefusal(ctx context.Context, q Queryer, inRep
 }
 
 func ThreadDelivery(ctx context.Context, q Queryer, key, id string, recipientSQL func(post string) string) (*string, string, error) {
-	if _, err := uuid.Parse(id); err != nil {
+	if !isRowID(id) {
 		return nil, "", nil
 	}
 	var target, delivery *string

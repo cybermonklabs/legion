@@ -1883,7 +1883,6 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     async (_id, target, delivery) => attempt(target ?? "", { attempt: 2, delivery })
   );
   const known = stubKnownSessions();
-
   const client = readsHeld();
   client.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } });
   client.setQueryData(["comments", KEY], [mentioned], { updatedAt: Date.now() - 60_000 });
