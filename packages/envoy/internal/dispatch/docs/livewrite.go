@@ -424,7 +424,10 @@ func (s *Service) loadFork(ctx context.Context, room string, client crdt.ClientI
 		loaded, decoded, err = loadDecoded(ctx, s.persistence, room, maxUpdateItems, crdt.WithClientID(client))
 		return err
 	})
-	return loaded, decoded, err
+	if err != nil {
+		return StoredLoad{}, nil, err
+	}
+	return loaded, decoded, nil
 }
 
 func forkLoaded(client crdt.ClientID, loaded StoredLoad, decoded *crdt.Doc) (*crdt.Doc, error) {
