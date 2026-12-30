@@ -503,3 +503,37 @@ test.skipIf(!live)(
     }
   }
 );
+
+test.skipIf(!live)(
+  "a restore of a snapshot with no delivery settings, after a row that wrote them, sends dispatch_delivery_settings",
+  async () => {
+    await sql(
+      "create table if not exists schema_migrations (version bigint primary key)",
+      ...deliverySettings
+    );
+    const schema = "e2e_block_00000000000000ee";
+    await snapshotBlock(schema, tableSet("delivery_settings"));
+    await sql(
+      "insert into delivery_settings (id, deploy_repo, last_error) values (1, 'acme/row', 'the row')"
+    );
+    const listener = await listening(noticeChannels);
+    try {
+      await restoreBlock(schema);
+      expect(await sql("select count(*) from delivery_settings")).toBe("0");
+      // The delivery workers read their settings again on dispatch_delivery_settings and find
+      // none. delivery_changes is the other notice an ordinary trigger of delivery_settings
+      // sends (restoreNotices); delivery_freshness reads a row, and the snapshot has none.
+      expect((await listener.heard()).map(({ channel }) => channel).sort()).toEqual([
+        "delivery_changes",
+        "dispatch_delivery_settings",
+      ]);
+    } finally {
+      listener.close();
+      await sql(
+        `DROP SCHEMA IF EXISTS ${schema} CASCADE`,
+        "drop table delivery_settings",
+        "drop function delivery_settings_changed()"
+      );
+    }
+  }
+);
