@@ -3,10 +3,10 @@
 # must fail: TestAStartWhoseReadOfItsOwnDatabaseGoesSilentGoesOn
 --- a/packages/envoy/cmd/cipherd/login_database.go
 +++ b/packages/envoy/cmd/cipherd/login_database.go
-@@ -80,7 +80,7 @@
+@@ -73,7 +73,7 @@
  
  func (l *loginDatabase) start(ctx context.Context) error {
- 	if !l.own {
+ 	if !l.Apart() {
 -		return l.prepareOverSilence(ctx)
 +		return l.prepare(ctx)
  	}
