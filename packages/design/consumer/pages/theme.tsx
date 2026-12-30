@@ -21,6 +21,8 @@ const ROLES = [
   ["callout-success-line", "bg-callout-success-line"],
   ["progress", "bg-progress"],
   ["backdrop", "bg-backdrop"],
+  ["page-ink", "bg-page-ink"],
+  ["page-muted", "bg-page-muted"],
   ["merged", "bg-merged"],
   ["surface-recessed", "bg-surface-recessed"],
   ["badge-info-raised", "bg-badge-info-raised"],
