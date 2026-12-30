@@ -1329,7 +1329,11 @@ test("a command whose mark for the release without records cannot be saved does 
   await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
   expect({ launched, marks: marked.length }).toEqual({ launched: 0, marks: 1 })
   expect(told).toEqual([
-    { body: expect.stringContaining("its result is not known"), followUp: true },
+    {
+      body: expect.stringContaining("its result is not known"),
+      followUp: true,
+      key: expect.any(String),
+    },
   ])
 })
 

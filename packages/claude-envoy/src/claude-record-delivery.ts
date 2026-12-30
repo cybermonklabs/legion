@@ -1438,15 +1438,12 @@ export function createClaudeRecordDelivery(
             check()
             if (stopped !== undefined) return stopped
             lifetime.started()
-            const body = `${slashCommandFrom(target.body) ?? command.command}: ${COMMAND_RESULT_NOT_KNOWN}`
-            const answer = await tell(target, { body, followUp: true })
-            return "refused" in answer
-              ? { kind: "failed", shown: false, reason: answer.refused }
-              : {
-                  kind: "answered-command",
-                  shown: false,
-                  answer: { ...answer, body, commandOutcome: "not-known" },
-                }
+            const name =
+              slashCommandFrom(command.command) ?? slashCommandFrom(target.body) ?? command.command
+            const answer = { body: `${name}: ${COMMAND_RESULT_NOT_KNOWN}`, followUp: true }
+            return await runtime.answerOnce(identity, target, answer, (result, client) =>
+              input.reply(target, result, recipient, client),
+            )
           })(),
         )
 

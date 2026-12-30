@@ -610,6 +610,43 @@ test.each([
   },
 )
 
+test("the word that an edited command's result is not known goes out under one key also after a kill, and is told to the session where Dispatch refuses it for good", async () => {
+  const f = await fixture("look at this")
+  const { identity } = f
+  await f.runtime.append([
+    f.runtime.record("command-state", { identity, command: "/compact", state: "started" }),
+  ])
+  const dispatch = answersAtDispatch()
+  dispatch.answers(new Error("Dispatch does not answer"))
+  const cards: string[] = []
+  const send = (runtime: ClaudeRecordRuntime) =>
+    deliveryOn(runtime, claudeRouter(f, runtime, dispatch.reply, {}), dispatch.reply)
+      .enqueue({ subject, raw: f.raw }, openDelivery)
+      .catch(() => undefined)
+  const killed = runtimeOn(f.records)
+  const cutOff = send(killed)
+  await until("the answer to be sent once", () => dispatch.sent.length > 0)
+  await killed.close()
+  await cutOff
+
+  dispatch.answers(new DispatchServiceError("REPLY_FORBIDDEN", 403, "not this session's"))
+  const next = runtimeOn(f.records, {
+    tell: async (card) => {
+      cards.push(card)
+    },
+  })
+  const refused = send(next)
+  await until("the session to be told", () => cards.length > 0)
+  await next.close()
+  await refused
+  const body = expect.stringMatching(/^\/compact: .*not known/)
+  const answer = { body, followUp: true, key: expect.any(String) }
+  expect(dispatch.sent.length).toBeGreaterThan(1)
+  expect(dispatch.sent).toEqual(dispatch.sent.map(() => answer))
+  expect(new Set(dispatch.sent.map(({ key }) => key)).size).toBe(1)
+  expect(cards).toEqual([expect.stringContaining("the outcome of this command")])
+})
+
 const retryOf = ({ body }: Fixture, mode: "aside" | "steer") => ({
   subject,
   raw: personSendFrame({ session: sessionId, eventId: "retry", messageId, body, attempt: 2, mode }),

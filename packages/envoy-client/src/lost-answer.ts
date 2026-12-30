@@ -45,9 +45,11 @@ function lostWords(
       : undefined;
   }
   if (delivery.mode === "btw") return ANSWER;
-  return result.command_outcome !== undefined || commandStart.test(delivery.body)
-    ? OUTCOME
-    : undefined;
+  const isOfCommand =
+    result.command_outcome !== undefined ||
+    result.followUp === true ||
+    commandStart.test(delivery.body);
+  return isOfCommand ? OUTCOME : undefined;
 }
 
 interface PostCommands {
