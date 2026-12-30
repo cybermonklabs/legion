@@ -34,8 +34,9 @@ const (
 func repairSHA(n int) string { return fmt.Sprintf("%040x", 0xc0000000+n) }
 
 type gitHubAnswer struct {
-	status int
-	body   string
+	status  int
+	body    string
+	headers http.Header
 }
 
 type repairClock struct {
@@ -167,6 +168,9 @@ func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 		return
+	}
+	for name, values := range a.headers {
+		w.Header()[name] = values
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(a.status)

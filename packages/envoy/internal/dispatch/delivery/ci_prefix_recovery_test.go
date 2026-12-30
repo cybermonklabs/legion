@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -844,6 +845,75 @@ func TestStepFUnusableObjectAnswersRemainUnread(t *testing.T) {
 			}
 			if held, answered := r.debts(); held != 1 || answered != 0 || !hasReceiptGap(r.head(r.sha), "") {
 				t.Errorf("unusable %s must stay explicitly unread: held=%d answered=%d", tc.name, held, answered)
+			}
+		})
+	}
+}
+
+func TestStepFRepairRateWindowRequestTrace(t *testing.T) {
+	t.Parallel()
+	const id = 75001
+	const noReading = -1
+	object := runRead(id)
+	redirect := "/repositories/1/check-runs/75001"
+	for _, tc := range []struct {
+		name     string
+		warm     bool
+		used     int
+		moved    bool
+		want     []string
+		answered int
+	}{
+		{"fresh count below ceiling", true, 1, false, []string{object}, 1},
+		{"fresh count at ceiling", true, 9000, false, nil, 0},
+		{"redirect reaches ceiling", true, 8999, true, []string{object}, 0},
+		{"cold credentials at ceiling", false, 9000, false, []string{"GET /repos/" + repairRepo + "/installation"}, 0},
+		{"no prior count", true, noReading, false, []string{object}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStepFRig(t, stepFExpiredTTL)
+			r.step.ReadsPerPass = 100
+			tail := r.receipt(r.missedRun(id, "step-f-budget-"+strings.ReplaceAll(tc.name, " ", "-")))
+			r.expire(true)
+			_, stop := r.start()
+			defer stop()
+			r.awaitAckFloor(tail)
+			client := r.publisher.GitHub
+			if tc.warm {
+				if _, err := client.RepositoryToken(t.Context(), "octo-org", "octo-repo"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+			if tc.used != noReading {
+				if _, err := client.RateBucket(1, githubrate.Core, githubrate.Bucket{Limit: 15000, Used: tc.used, Reset: reset}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.moved {
+				r.mu.Lock()
+				r.answers["GET " + redirect] = r.answers[object]
+				r.answers[object] = gitHubAnswer{status: http.StatusMovedPermanently, headers: http.Header{
+					"Location":              {redirect},
+					"X-Ratelimit-Resource":  {"core"},
+					"X-Ratelimit-Limit":     {"15000"},
+					"X-Ratelimit-Used":      {"9000"},
+					"X-Ratelimit-Remaining": {"6000"},
+					"X-Ratelimit-Reset":     {fmt.Sprint(reset.Unix())},
+				}}
+				r.mu.Unlock()
+			}
+			before := len(r.gh.Requests())
+			r.pass(r.stream().Now)
+			var paths []string
+			for _, request := range r.gh.Requests()[before:] {
+				paths = append(paths, request.Method + " " + request.Path)
+			}
+			debts, answered := r.debts()
+			t.Logf("wire requests %v, receipts %d, answered %d", paths, debts, answered)
+			if !slices.Equal(paths, tc.want) || debts != 1 || answered != tc.answered {
+				t.Errorf("wire requests %v, receipts %d, answered %d, want %v, 1, %d", paths, debts, answered, tc.want, tc.answered)
 			}
 		})
 	}
