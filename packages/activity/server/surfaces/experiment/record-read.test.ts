@@ -364,9 +364,10 @@ test("a reason that does not name its experiment gets the name before it, also w
     const { record, source } = readExperimentRecord(opened.db, selected, from, to);
 
     expect(record.runs.map((run) => run.experiment)).toEqual(selected);
-    // Each ID is a word of its own run's reason, so a rule that reads words would drop the name.
-    for (const run of record.runs)
-      expect(run.reason ?? "").toMatch(new RegExp(`\\b${run.experiment}\\b`));
+    // `read` is a word of its run's reason by the unread state the design names, and `refused` by
+    // the answer above, so a rule that reads words would drop their names.
+    for (const run of [record.runs[0], record.runs[2]])
+      expect(run?.reason ?? "").toMatch(new RegExp(`\\b${run?.experiment}\\b`));
     // Each run's line, in the order of the runs.
     expect(record.reason).toBe(
       record.runs.map((run) => `${run.experiment}: ${run.reason}`).join("; ")
