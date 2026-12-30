@@ -3540,7 +3540,7 @@ test("while one of the card's writes is out, its other sends are held and send n
     await user.paste("Which release?");
     await chooseAskBack(user, view);
     await waitFor(() => expect(questions).toEqual(["Which release?"]));
-    const answer = view.getByRole("button", { name: "Answer" });
+    const answer = view.getByRole("button", { name: "Sending…" });
     expect(answer.getAttribute("aria-disabled")).toBe("true");
     expect(answer.hasAttribute("disabled")).toBe(false);
     await user.click(answer);

@@ -732,7 +732,7 @@ export function useAskAnswerForm({
   );
   const wordsRefusal = holdsFailedQuestionBack
     ? ASK_FORM_WORDS.refused.question_back
-    : holdsDraftQuestionBack
+    : holdsDraftQuestionBack && !questionBackOut
       ? ASK_FORM_WORDS.refused.question_back_no_retry
       : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
   const answerRefusal = documentRefusal ?? wordsRefusal;

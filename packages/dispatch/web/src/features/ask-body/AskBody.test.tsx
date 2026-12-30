@@ -316,6 +316,7 @@ for (const [name, ask, pick] of [
         body: "Can we wait for the freeze?",
       });
       expect(action).toHaveTextContent(/^Sending…$/);
+      expect(action).not.toHaveAccessibleDescription();
       await user.click(action);
       expect(posted).toHaveBeenCalledTimes(1);
 
