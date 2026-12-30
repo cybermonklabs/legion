@@ -154,7 +154,7 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 }
 
 func requestsNewWork(child record.Issue, fact intake.DispatchIssue) bool {
-	if child.ClosedOnChecksAt == nil || child.Status != record.DoneStatus || fact.Requester == claim.RoleArchitect {
+	if child.ClosedOnChecksAt == nil || !record.ClosedByItsRecord(child) || fact.Requester == claim.RoleArchitect {
 		return false
 	}
 	return controllerStatusWrite(fact) || fact.ActorSession == "" && (!fact.DaemonActor || fact.PersonActor != "")
