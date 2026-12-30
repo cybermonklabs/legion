@@ -26,7 +26,7 @@ const (
 	searchIndexStepLine              = "dispatch: joined segments of a search index"
 	searchIndexStepCutLine           = "dispatch: a step that joins segments of a search index was cut off; its join starts from the beginning"
 	searchIndexStepBusyLine          = "dispatch: a step that joins segments of a search index waited for a lock until its lock timeout; a later poll tries again"
-	searchIndexVacuumLongLine        = "dispatch: a VACUUM of search_items works on a search index, or waits to, for long; this process joins none of that index's segments until it is done"
+	searchIndexVacuumLongLine        = "dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items, or to several in turn; it joins none of that index's segments while it finds one there"
 	searchIndexStepFailedLine        = "dispatch: a step that joins segments of a search index failed; a later poll tries again"
 	searchIndexCompactionPausedLine  = "dispatch: the steps that join segments of a search index were cut off twice in a row; this process joins none of that index until the pause ends"
 	searchIndexCompactionReadLine    = "dispatch: reading which search indexes have segments to join failed; a later poll tries again"
@@ -62,8 +62,9 @@ type searchIndexCompactor interface {
 // An index whose question or step fails is left until the next pass, which comes later after each
 // pass that failed, and the pass goes on with the others.
 //
-// A pass leaves an index alone while a VACUUM works on it (store.ErrSearchIndexStepBesideVacuum), and
-// looks again at the next poll. After searchIndexVacuumLong of that it says so once.
+// A pass leaves an index alone where a VACUUM or an ANALYZE has its lock or waits for it
+// (store.ErrSearchIndexStepBesideVacuum), and looks again at the next poll. searchIndexVacuumLong
+// after it first found one there, it says so once.
 //
 // Where steps on one index are cut off searchIndexCompactionCuts times in a row, the process leaves
 // that index for searchIndexCompactionPause and goes on with the others, since each try costs its

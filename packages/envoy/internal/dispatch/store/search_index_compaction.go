@@ -30,11 +30,13 @@ const SearchIndexStepTimeout = 4 * time.Minute
 // spills can join under it too, until the role's default ends that write (RoleStatementTimeout),
 // so a step waits longer than the longest write: PostgreSQL gives the lock to a step that already
 // waits before any later write can try for it. A step that waits in vain gives up
-// (ErrSearchIndexStepBusy), and a later one tries again. It leaves the index to a VACUUM that has
-// the lock or waits for it (searchIndexVacuumed).
+// (ErrSearchIndexStepBusy), and a later one tries again. It leaves the index to a VACUUM or an
+// ANALYZE that has the lock or waits for it (searchIndexVacuumed).
 //
 // The second comes at the end, before a step publishes its join, and a spill holds that lock for
-// about a second. A step that gives up there has lost its join (ErrSearchIndexStepCut).
+// about a second. A step that gives up there has lost its join (ErrSearchIndexStepCut). A VACUUM or
+// an ANALYZE spills too as it cleans the index up, and an automatic one that a step waits for there
+// can be ended: no look can see it coming when the step begins.
 const SearchIndexStepLockTimeout = 40 * time.Second
 
 // SearchIndexStepIdleTimeout is how long a step's session may sit idle inside its transaction,
@@ -61,8 +63,9 @@ var ErrSearchIndexStepHeld = errors.New("another session holds the lease " + sea
 // SearchIndexStepLockTimeout for a lock before it began a join.
 var ErrSearchIndexStepBusy = errors.New("a search index compaction step waited for a lock until its lock timeout and joined nothing")
 
-// ErrSearchIndexStepBesideVacuum is CompactSearchIndex's answer where a VACUUM of search_items works
-// on the index or is next to (searchIndexVacuumed). It joined nothing and waited for nothing.
+// ErrSearchIndexStepBesideVacuum is CompactSearchIndex's answer where a VACUUM or an ANALYZE of
+// search_items has one of pg_textsearch's locks on the index or waits for one
+// (searchIndexVacuumed). It joined nothing and did not wait for that lock.
 var ErrSearchIndexStepBesideVacuum = errors.New("a VACUUM of search_items works on the index, so this step joins nothing")
 
 // ErrSearchIndexStepCut is CompactSearchIndex's answer where the step lost a join it had begun: its
@@ -123,15 +126,17 @@ type SearchIndexStep struct {
 
 const searchIndexLevelCountsQuery = `select bm25_level_counts($1::text::regclass)`
 
-// searchIndexVacuumed is the SQL condition that a VACUUM of search_items holds, or waits for, one of
-// the locks that pg_textsearch takes on the index $1. A step that waits for such a VACUUM ends it:
-// PostgreSQL cancels an automatic one that blocks another session for longer than deadlock_timeout,
-// 1 s by default, and the next one starts from the beginning.
+// searchIndexVacuumed is the SQL condition that a VACUUM or an ANALYZE of search_items holds, or
+// waits for, one of the locks that pg_textsearch takes on the index $1. An ANALYZE ends with the
+// same clean-up of each index as a VACUUM. A step that waits for either ends it: PostgreSQL cancels
+// an automatic one that blocks another session for longer than deadlock_timeout, 1 s by default,
+// and the next one starts from the beginning.
 //
-// A VACUUM is the process that has both such a lock and SHARE UPDATE EXCLUSIVE on the table. A save
-// that joins has a weaker lock on the table and a step has none, while ANALYZE, a concurrent index
-// build and the forms of ALTER TABLE that take this lock on the table take none on an index that
-// stands. pg_locks shows all that to every login, which pg_stat_activity.backend_type does not.
+// Only these two have both such a lock and SHARE UPDATE EXCLUSIVE on the table. A save that joins
+// has a weaker lock on the table and a step has none, while a concurrent index build, CREATE
+// STATISTICS and the forms of ALTER TABLE that take this lock on the table take none on an index
+// that stands. pg_locks shows all that to every login, which pg_stat_activity.backend_type does
+// not.
 const searchIndexVacuumed = `exists (
 		select from pg_locks on_index
 		  join pg_locks on_table on on_table.pid = on_index.pid and on_table.database = on_index.database
@@ -140,8 +145,9 @@ const searchIndexVacuumed = `exists (
 		   and on_table.locktype = 'relation' and on_table.relation = 'search_items'::regclass
 		   and on_table.mode = 'ShareUpdateExclusiveLock' and on_table.granted)`
 
-// The look for a VACUUM and the step are one statement, so no round trip lies between them. A VACUUM
-// that takes the lock in between is still waited for, and so ended if it is an automatic one.
+// The look and the step are one statement, so no round trip lies between them. A VACUUM or an
+// ANALYZE that takes the lock in between is still waited for, and so ended if it is an automatic
+// one.
 const searchIndexStepQuery = `
 	select s.ran, bm25_level_counts($1::text::regclass)
 	  from (select case when ` + searchIndexVacuumed + ` then null else bm25_compact_step($1::text::regclass) end) as s(ran)`

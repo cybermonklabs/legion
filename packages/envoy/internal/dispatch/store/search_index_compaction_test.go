@@ -185,43 +185,43 @@ func asTableOwner(t *testing.T, s *Store) *Store {
 	return owner
 }
 
-// A step on an index that a VACUUM works on, or waits for, joins nothing and waits for nothing, so it
-// never ends an automatic one. That one is TestASearchIndexStepLetsAnAutomaticVacuumFinish
-// (cmd/dispatch); this one is started by hand, which PostgreSQL ends for no waiting session. What
-// remains is a VACUUM that comes for the index's lock between the look and the step's own request for
-// it, inside one statement.
+// A step on an index whose lock a VACUUM or an ANALYZE has, or waits for, joins nothing and does
+// not wait for that lock. These are started by hand, which PostgreSQL ends for no waiting session;
+// the automatic VACUUM is TestASearchIndexStepLetsAnAutomaticVacuumFinish (cmd/dispatch).
 //
-// Negative controls: a step that does not look waits until its lock timeout beside both VACUUMs; one
-// that looks for locks that are held alone waits beside the second.
+// Negative controls: a step that does not look waits until its lock timeout beside all three; one
+// that looks for locks that are held alone waits beside the last.
 func TestAStepStandsAsideForAVacuum(t *testing.T) {
 	t.Parallel()
-	t.Run("that holds the index's lock", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		s := openTestStore(t)
-		oweAJoin(t, s, 0)
-		owner := asTableOwner(t, s)
-		pid, _ := runBeside(t, s, 2*time.Second, `vacuum search_items`)
-		var hidden bool
-		if err := owner.Pool.QueryRow(ctx, `select backend_type is null from pg_stat_activity where pid = $1`, int64(pid)).Scan(&hidden); err != nil || !hidden {
-			t.Fatalf("the owner of the table may not read the kind of the VACUUM's process: %v, %v; want that", hidden, err)
-		}
-		testwait.Until(t, "a step beside the VACUUM on one index", func() (struct{}, bool) {
-			index := indexLocked(t, s, pid, true)
-			if index == "" {
-				return struct{}{}, false
+	for _, command := range []string{"VACUUM", "ANALYZE"} {
+		t.Run(command+" that holds the index's lock", func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openTestStore(t)
+			oweAJoin(t, s, 0)
+			owner := asTableOwner(t, s)
+			pid, _ := runBeside(t, s, 2*time.Second, command+` search_items`)
+			var hidden bool
+			if err := owner.Pool.QueryRow(ctx, `select backend_type is null from pg_stat_activity where pid = $1`, int64(pid)).Scan(&hidden); err != nil || !hidden {
+				t.Fatalf("the owner of the table may not read the kind of the %s's process: %v, %v; want that", command, hidden, err)
 			}
-			step, err := owner.CompactSearchIndex(ctx, index)
-			if indexLocked(t, s, pid, true) != index {
-				return struct{}{}, false
-			}
-			if !errors.Is(err, ErrSearchIndexStepBesideVacuum) || step.Ran {
-				t.Errorf("beside the VACUUM on %s the step answers %+v, %v, want %v", index, step, err, ErrSearchIndexStepBesideVacuum)
-			}
-			return struct{}{}, true
+			testwait.Until(t, "a step beside the "+command+" on one index", func() (struct{}, bool) {
+				index := indexLocked(t, s, pid, true)
+				if index == "" {
+					return struct{}{}, false
+				}
+				step, err := owner.CompactSearchIndex(ctx, index)
+				if indexLocked(t, s, pid, true) != index {
+					return struct{}{}, false
+				}
+				if !errors.Is(err, ErrSearchIndexStepBesideVacuum) || step.Ran {
+					t.Errorf("beside the %s on %s the step answers %+v, %v, want %v", command, index, step, err, ErrSearchIndexStepBesideVacuum)
+				}
+				return struct{}{}, true
+			})
 		})
-	})
-	t.Run("that waits for the index's lock", func(t *testing.T) {
+	}
+	t.Run("VACUUM that waits for the index's lock", func(t *testing.T) {
 		t.Parallel()
 		ctx := testwait.Context(t)
 		s := openTestStore(t)
@@ -281,15 +281,11 @@ func TestAStepJoinsBesideAnotherHolderOfTheVacuumsTableLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `analyze search_items`); err != nil {
+	if _, err := tx.Exec(ctx, `lock table search_items in share update exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
-	var held bool
-	if err := tx.QueryRow(ctx, `select exists (select from pg_locks where pid = pg_backend_pid() and relation = 'search_items'::regclass and mode = 'ShareUpdateExclusiveLock')`).Scan(&held); err != nil || !held {
-		t.Fatalf("after an ANALYZE its transaction holds the table's lock: %v, %v; want that", held, err)
-	}
 	if step, err := s.CompactSearchIndex(ctx, compactedIndex); err != nil || !step.Ran {
-		t.Errorf("beside an ANALYZE the step answers %+v, %v, want its join", step, err)
+		t.Errorf("beside a session with that lock alone the step answers %+v, %v, want its join", step, err)
 	}
 }
 

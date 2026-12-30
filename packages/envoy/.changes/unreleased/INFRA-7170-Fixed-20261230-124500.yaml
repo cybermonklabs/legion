@@ -1,15 +1,15 @@
 kind: Fixed
 body: |-
-  The job that joins the segments of the search indexes leaves an index to an automatic `VACUUM` of
-  `search_items`, and so almost never ends one. A step of the job waited for the index's lock while
-  the `VACUUM` held it, and PostgreSQL ends an automatic `VACUUM` that blocks another session for
-  longer than `deadlock_timeout`, 1 second by default. The next one started from the beginning, so
-  one that needed longer than that in an index could be ended again and again. A step now looks
-  first whether a `VACUUM` works on the index or waits to, and leaves the index for a later poll. A
-  `VACUUM` that takes the lock between that look and the step's own request can still be ended. A
-  process that has left an index to a `VACUUM` for 30 minutes logs `dispatch: a VACUUM of
-  search_items works on a search index, or waits to, for long`. While a release rolls, a server of
-  the release before can still end a `VACUUM`.
+  The job that joins the segments of the search indexes leaves an index to an automatic `VACUUM` or
+  `ANALYZE` of `search_items`, and so almost never ends one. A step of the job waited for the
+  index's lock while the `VACUUM` or the `ANALYZE` held it, and PostgreSQL ends an automatic one
+  that blocks another session for longer than `deadlock_timeout`, 1 second by default. The next one
+  started from the beginning, so one that needed longer than that in an index could be ended again
+  and again. A step now looks first whether one of them has the lock or waits for it, and leaves the
+  index for a later poll. Two short moments remain in which a step can still end one: just after
+  that look, and when the step publishes its join. A process that has left an index to them for 30
+  minutes logs `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of
+  search_items`. While a release rolls, a server of the release before can still end them.
 time: 2026-12-30T12:45:00Z
 custom:
   Issue: INFRA-7170
