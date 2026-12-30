@@ -3350,10 +3350,11 @@ function InboxBody({
       // A message to one or more agents, from the page and from the drawer alike. In a text field
       // the key types the letter, as every single-key binding does. The card in hand keeps its
       // own `n`, Decline to answer: on the page its keys stand in the `ask` scope above this one,
-      // and in the drawer, where both stand in the dialog's scope, this one stands down for it.
+      // and in the drawer, where both stand in the dialog's scope, this one is the scope's
+      // fallback, so it stands down only for a press that Decline takes.
       effect: "moves the reader",
+      fallback: true,
       run: () => onCompose(),
-      when: () => cardScope === "ask" || askCardActions(cardHand())?.decline === undefined,
     },
     {
       action: "inbox.back",
