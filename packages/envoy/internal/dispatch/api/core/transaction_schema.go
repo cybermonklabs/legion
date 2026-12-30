@@ -16,13 +16,9 @@ func DecodedWriteSchema(r *http.Request) bool {
 
 type SchemaAnswer struct {
 	*HeldAnswer
-	request   http.ResponseWriter
 	json      any
 	holdsJSON bool
 }
-
-// Unwrap gives http.ResponseController and accesslog.MarkClosedByClient the request's own writer.
-func (answer *SchemaAnswer) Unwrap() http.ResponseWriter { return answer.request }
 
 func (answer *SchemaAnswer) WriteJSON(status int, body any) {
 	if answer.status != 0 {
@@ -33,11 +29,11 @@ func (answer *SchemaAnswer) WriteJSON(status int, body any) {
 
 func (answer *SchemaAnswer) send() {
 	if !answer.holdsJSON {
-		answer.Send(answer.request)
+		answer.Send()
 		return
 	}
-	answer.sendHead(answer.request)
-	WriteJSON(answer.request, answer.status, answer.json)
+	answer.sendHead()
+	WriteJSON(answer.outer, answer.status, answer.json)
 }
 
 func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Request, step func(http.ResponseWriter, *http.Request) T) T {
@@ -46,7 +42,7 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 		value  T
 	}
 	made, err := docs.UnderTransactionSchema(withFirstAnswers(r.Context()), func(ctx context.Context) (attempted, error) {
-		answer := &SchemaAnswer{HeldAnswer: HoldAnswer(w), request: w}
+		answer := &SchemaAnswer{HeldAnswer: HoldAnswer(w)}
 		ctx = context.WithValue(ctx, decodedWriteSchemaKey{}, true)
 		value := step(answer, r.WithContext(ctx))
 		if s.DecodedWriteStepped != nil {

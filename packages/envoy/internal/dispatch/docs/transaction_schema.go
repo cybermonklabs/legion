@@ -126,7 +126,7 @@ func (tx *schemaTransaction) Commit(ctx context.Context) error {
 		return tx.Tx.Commit(ctx)
 	}
 	err := store.CommitChecked(ctx, tx.Tx, tx.state.check)
-	if !store.CommitWasNotSent(err) {
+	if !store.CommitStoredNothing(err) {
 		tx.state.final = true
 	}
 	return err

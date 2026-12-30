@@ -12,6 +12,7 @@ import (
 
 // HeldAnswer is the answer a handler wrote before its caller decided to send it.
 type HeldAnswer struct {
+	outer   http.ResponseWriter
 	header  http.Header
 	status  int
 	body    bytes.Buffer
@@ -19,9 +20,14 @@ type HeldAnswer struct {
 }
 
 // HoldAnswer starts an answer to w's request with the headers that w has.
-func HoldAnswer(w http.ResponseWriter) *HeldAnswer { return &HeldAnswer{header: w.Header().Clone()} }
+func HoldAnswer(w http.ResponseWriter) *HeldAnswer {
+	return &HeldAnswer{outer: w, header: w.Header().Clone()}
+}
 
 func (answer *HeldAnswer) Header() http.Header { return answer.header }
+
+// Unwrap gives http.ResponseController and accesslog.MarkClosedByClient the request's own writer.
+func (answer *HeldAnswer) Unwrap() http.ResponseWriter { return answer.outer }
 
 // HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
 // accesslog.RefusalHolder: only the answer that goes out names it on the request's line.
@@ -52,19 +58,19 @@ func (answer *HeldAnswer) Rename(from, to string) {
 	}
 }
 
-// Send writes the answer to w, whose headers it replaces.
-func (answer *HeldAnswer) Send(w http.ResponseWriter) {
-	answer.sendHead(w)
+// Send writes the answer to the writer it was held from, whose headers it replaces.
+func (answer *HeldAnswer) Send() {
+	answer.sendHead()
 	if answer.status != 0 {
-		w.WriteHeader(answer.status)
-		_, _ = w.Write(answer.body.Bytes())
+		answer.outer.WriteHeader(answer.status)
+		_, _ = answer.outer.Write(answer.body.Bytes())
 	}
 }
 
-func (answer *HeldAnswer) sendHead(w http.ResponseWriter) {
-	clear(w.Header())
-	maps.Copy(w.Header(), answer.header)
+func (answer *HeldAnswer) sendHead() {
+	clear(answer.outer.Header())
+	maps.Copy(answer.outer.Header(), answer.header)
 	if answer.refusal != "" {
-		accesslog.NoteRefusal(w, answer.refusal)
+		accesslog.NoteRefusal(answer.outer, answer.refusal)
 	}
 }
