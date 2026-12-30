@@ -170,6 +170,7 @@ _CODEX_PARTITIONS = {
     "bun_test_codex_native_relay_fallback_recovery": "tests/codex-native-relay-fallback-recovery.test.ts",
     "bun_test_codex_native_relay_wait_recovery": "tests/codex-native-relay-wait-recovery.test.ts",
     "bun_test_codex_native_relay_refusal_recovery": "tests/codex-native-relay-refusal-recovery.test.ts",
+    "bun_test_codex_native_relay_accept": "tests/codex-native-relay-accept.test.ts",
     "bun_test_codex_native_relay_admission": "tests/codex-native-relay-admission.test.ts",
     "bun_test_codex_native_relay_admission_restart": "tests/codex-native-relay-admission-restart.test.ts",
 }
@@ -191,9 +192,99 @@ _CODEX_ROLE_TESTS = {
     ],
 }
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + [
+_RECORD_TESTS = [
+    "src/claude-host-records.test.ts",
+    "src/claude-keeper.test.ts",
+    "src/claude-record-rows.test.ts",
+    "src/host-file-records.test.ts",
+    "tests/claude-cleared-cards.test.ts",
+    "tests/claude-left-command.test.ts",
+    "tests/claude-native-mail.test.ts",
+    "tests/claude-native-roles.test.ts",
+    "tests/claude-record-delivery.test.ts",
+    "tests/claude-record-positions.test.ts",
+    "tests/claude-record-scope.test.ts",
+    "tests/claude-record-session.test.ts",
+    "tests/claude-record-stop.test.ts",
+    "tests/claude-record-sync.test.ts",
+    "tests/claude-record-takeover.test.ts",
+    "tests/claude-review-identity.test.ts",
+    "tests/claude-two-sessions.test.ts",
+    "tests/mod-record-attribution.test.ts",
+]
+
+_STOP_TESTS = [
+    "tests/claude-stop-told.test.ts",
+]
+
+_STOP_ROWS = {
+    "pod": "on the bridge of a pod, .* stays away after ",
+    "terminal": "on a terminal, .* stays away after ",
+}
+
+_RECORD_TURN_TESTS = [
+    "tests/claude-busy-note.test.ts",
+    "tests/claude-record-turns.test.ts",
+] + _STOP_TESTS
+
+_CODEX_RECORD_DELIVERY_TESTS = [
+    "tests/codex-record-delivery.test.ts",
+]
+
+_CODEX_RECORD_DELIVERY_ROWS = {
+    "cards": "a (card|command|run|server|shown) ",
+    "messages": "a (message|person.s|session.s) ",
+    "moves": "(after a kill, |cards |outside a pod|the |words )",
+    "posts": "a direct post ",
+    "turns": "after a kill during a turn",
+}
+
+_CODEX_POD_SESSION_TESTS = [
+    "tests/codex-pod-session.test.ts",
+]
+
+_CODEX_HOOK_TAKE_TESTS = ["tests/codex-hook-take.test.ts"]
+
+_CODEX_HOOK_TAKE_SERVER_ROWS = "(a card that comes again|a managed worker.s message|a person.s message to|the notice of) "
+
+_CODEX_NEW_THREAD_TESTS = ["tests/codex-new-thread.test.ts"]
+
+_CODEX_NEW_THREAD_HELD_ROWS = "(a message that a killed process|with a role, after) "
+
+_CODEX_TAKEOVER_TESTS = ["tests/codex-record-takeover.test.ts"]
+
+_CODEX_TAKEOVER_MARK_ROWS = "(a marked|where an earlier release.s hook) "
+
+_CODEX_TAKE_TESTS = [
+    "tests/codex-attempt-identity.test.ts",
+    "tests/codex-managed-accept.test.ts",
+    "tests/codex-queue-records.test.ts",
+    "tests/codex-take-rule.test.ts",
+    "tests/codex-whereabouts.test.ts",
+]
+
+_CODEX_RECORD_TESTS = [
+    "tests/codex-host-records.test.ts",
+    "tests/codex-record-gaps.test.ts",
+    "tests/codex-record-lineage.test.ts",
+    "tests/codex-record-sync.test.ts",
+]
+
+_CODEX_NATIVE_TESTS = {
+    "bun_test_codex_native_mail": [
+        "tests/codex-native-mail.test.ts",
+        "tests/codex-native-recovery.test.ts",
+    ],
+    "bun_test_codex_native_session": [
+        "tests/codex-native-new-thread.test.ts",
+        "tests/codex-native-paths.test.ts",
+        "tests/codex-native-roles.test.ts",
+    ],
+}
+
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_POD_SESSION_TESTS + [
     test_file
-    for test_files in _CODEX_ROLE_TESTS.values()
+    for test_files in _CODEX_ROLE_TESTS.values() + _CODEX_NATIVE_TESTS.values()
     for test_file in test_files
 ] + [
     _CODEX_NO_PROC_TEST,
@@ -215,6 +306,8 @@ _CHANNEL_TESTS = glob(
     [
         "tests/envoy-channel-*.test.ts",
         "tests/envoy-client.test.ts",
+        "tests/legacy-stop-read.test.ts",
+        "tests/router-reply-session.test.ts",
     ],
     exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS,
 )
@@ -283,6 +376,40 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = srcs,
+        bun_args = bun_args,
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, srcs, bun_args in [
+        ("bun_test_records", _RECORD_TESTS, []),
+        (
+            "bun_test_record_turns",
+            _RECORD_TURN_TESTS,
+            [
+                "-t",
+                "'^(?!.*(%s))'" % "|".join(_STOP_ROWS.values()),
+            ],
+        ),
+    ] + [
+        (
+            "bun_test_record_stops_" + part,
+            _STOP_TESTS,
+            [
+                "-t",
+                "'%s'" % rows,
+            ],
+        )
+        for part, rows in _STOP_ROWS.items()
+    ]
+]
+
 bun_test(
     name = "bun_test_transcript_sources",
     size = "small",
@@ -292,6 +419,106 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = srcs,
+        bun_args = bun_args,
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+        tools = ["codex"],
+    )
+    for name, srcs, bun_args in [
+        ("bun_test_codex_records", _CODEX_RECORD_TESTS, []),
+        ("bun_test_codex_takes", _CODEX_TAKE_TESTS, []),
+        (
+            "bun_test_codex_hook_take_rest",
+            _CODEX_HOOK_TAKE_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _CODEX_HOOK_TAKE_SERVER_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_hook_take_server",
+            _CODEX_HOOK_TAKE_TESTS,
+            [
+                "-t",
+                "'^%s'" % _CODEX_HOOK_TAKE_SERVER_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_new_thread_held",
+            _CODEX_NEW_THREAD_TESTS,
+            [
+                "-t",
+                "'^%s'" % _CODEX_NEW_THREAD_HELD_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_new_thread_rest",
+            _CODEX_NEW_THREAD_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _CODEX_NEW_THREAD_HELD_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_takeover_marks",
+            _CODEX_TAKEOVER_TESTS,
+            [
+                "-t",
+                "'^%s'" % _CODEX_TAKEOVER_MARK_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_takeover_rest",
+            _CODEX_TAKEOVER_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _CODEX_TAKEOVER_MARK_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_pod_session_messages",
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^a message '",
+            ],
+        ),
+        (
+            "bun_test_codex_pod_session_rest",
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^(?!a message )'",
+            ],
+        ),
+        (
+            "bun_test_codex_record_delivery_rest",
+            _CODEX_RECORD_DELIVERY_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % "|".join(_CODEX_RECORD_DELIVERY_ROWS.values()),
+            ],
+        ),
+    ] + [
+        (
+            "bun_test_codex_record_delivery_" + part,
+            _CODEX_RECORD_DELIVERY_TESTS,
+            [
+                "-t",
+                "'^%s'" % rows,
+            ],
+        )
+        for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
+    ]
+]
 
 bun_test(
     name = "bun_test_codex",
@@ -335,6 +562,20 @@ bun_test(
     for name, test_files in _CODEX_ROLE_TESTS.items()
 ]
 
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = test_files,
+        bun_args = ["--timeout=30000"],
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, test_files in _CODEX_NATIVE_TESTS.items()
+]
+
 bun_test(
     name = "bun_test_codex_working_copy",
     size = "small",
@@ -368,6 +609,40 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+[
+    bun_test(
+        name = "bun_test_codex_shared_" + case,
+        size = "small",
+        srcs = ["tests/codex-shared-real.test.ts"],
+        bun_args = [
+            "-t",
+            "' %s(?!-)'" % case,
+        ],
+        data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+            "LEGION_E2E_DISPATCH_STACK": "1",
+            "LEGION_E2E_ENVOY_STACK": "1",
+            "LEGION_TEST_CODEX_SHARED_CASE": case,
+        },
+        script = "test:main",
+        services = ["postgres_bun"],
+        tags = ["cpu:2"],
+        tmpdir_left_empty = True,
+        tools = [
+            "codex",
+            "envoy_stack",
+            "tmux",
+        ],
+    )
+    for case in [
+        "delivered",
+        "isolated",
+        "listed",
+        "stopped",
+    ]
+]
 
 bun_test(
     name = "bun_test_codex_no_proc",
@@ -500,3 +775,344 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_starts_without_modes",
+    size = "small",
+    srcs = ["c/starts-without-modes/tests/codex-native-mail.test.ts"],
+    bun_args = ["-t", "'a card and a person.s message of the native path show once each'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_leaves_a_waiting_card",
+    size = "small",
+    srcs = ["c/leaves-a-waiting-card/tests/codex-native-recovery.test.ts"],
+    bun_args = ["-t", "'a card that waits for the hook when the path moves'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_names_native_without_a_take_back",
+    size = "small",
+    srcs = ["c/names-native-without-a-take-back/tests/codex-native-paths.test.ts"],
+    bun_args = ["-t", "'with the native path, a Codex that cannot take a queued message back'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_keeps_an_answered_follow_open",
+    size = "small",
+    srcs = ["c/keeps-an-answered-follow-open/tests/codex-native-paths.test.ts"],
+    bun_args = ["-t", "'one list of topics goes from the native path'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_ends_the_old_one_at_a_resume",
+    size = "small",
+    srcs = ["c/ends-the-old-one-at-a-resume/tests/codex-native-new-thread.test.ts"],
+    bun_args = ["-t", "'a thread that a person resumes ends no other session, and replaces none'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_ends_the_source_of_a_fork",
+    size = "small",
+    srcs = ["c/ends-the-source-of-a-fork/tests/codex-native-new-thread.test.ts"],
+    bun_args = ["-t", "'a fork with the turns of its source ends no other session, and replaces none'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_ends_the_old_one_for_a_program",
+    size = "small",
+    srcs = ["c/ends-the-old-one-for-a-program/tests/codex-native-new-thread.test.ts"],
+    bun_args = ["-t", "'a thread that a program begins ends no other session, and replaces none'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_ends_the_old_one_for_a_queued_turn",
+    size = "small",
+    srcs = ["c/ends-the-old-one-for-a-queued-turn/tests/codex-native-new-thread.test.ts"],
+    bun_args = ["-t", "'a thread whose first turn comes from Codex.s queue ends no other session, and replaces none'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_ends_a_session_that_runs_a_turn",
+    size = "small",
+    srcs = ["c/ends-a-session-that-runs-a-turn/tests/codex-native-new-thread.test.ts"],
+    bun_args = ["-t", "'a thread that begins while the old one runs a turn'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_ends_the_old_one_without_a_time",
+    size = "small",
+    srcs = ["c/ends-the-old-one-without-a-time/tests/codex-native-new-thread.test.ts"],
+    bun_args = ["-t", "'a thread whose first turn has no time ends no other session, and replaces none'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_ends_the_old_one_whose_end_has_no_time",
+    size = "small",
+    srcs = ["c/ends-the-old-one-whose-end-has-no-time/tests/codex-native-new-thread.test.ts"],
+    bun_args = ["-t", "'a thread that begins after a turn whose end has no time ends no other session, and replaces none'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_ends_the_caller_of_a_new_thread",
+    size = "small",
+    srcs = ["c/ends-the-caller-of-a-new-thread/tests/codex-native-new-thread.test.ts"],
+    bun_args = ["-t", "'a thread that the old one.s last turn names ends no other session, and replaces none'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_gives_a_worker_the_native_path",
+    size = "small",
+    srcs = ["c/gives-a-worker-the-native-path/tests/codex-native-paths.test.ts"],
+    bun_args = ["-t", "'a session that Legion starts stays on the relay'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_claims_by_force_without_the_epoch",
+    size = "small",
+    srcs = ["c/claims-by-force-without-the-epoch/tests/codex-native-roles.test.ts"],
+    bun_args = ["-t", "'a role of a session at work moves with the epoch'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_starts_the_relay_without_open_follows",
+    size = "small",
+    srcs = ["c/starts-the-relay-without-open-follows/tests/codex-native-paths.test.ts"],
+    bun_args = ["-t", "'a follow made before the list came goes to the relay'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_starts_claude_on_the_relay_without_open_follows",
+    size = "small",
+    srcs = ["c/starts-claude-on-the-relay-without-open-follows/tests/claude-native-mail.test.ts"],
+    bun_args = ["-t", "'a follow made before the list came goes to the relay'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_takes_an_ended_follow_from_the_listener",
+    size = "small",
+    srcs = ["c/takes-an-ended-follow-from-the-listener/tests/claude-native-mail.test.ts"],
+    bun_args = ["-t", "'a follow made before the list came goes to the relay'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_saves_no_list_at_a_start_on_the_relay",
+    size = "small",
+    srcs = ["c/saves-no-list-at-a-start-on-the-relay/tests/claude-native-mail.test.ts"],
+    bun_args = ["-t", "'a follow made before the list came goes to the relay'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_forgets_an_open_follow_at_a_native_start",
+    size = "small",
+    srcs = ["c/forgets-an-open-follow-at-a-native-start/tests/claude-native-mail.test.ts"],
+    bun_args = ["-t", "'Envoy hears of a follow that was taken back before the list came'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_drops_an_unfollow_without_a_list",
+    size = "small",
+    srcs = ["c/drops-an-unfollow-without-a-list/tests/claude-native-mail.test.ts"],
+    bun_args = ["-t", "'Envoy hears of a follow that was taken back before the list came'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_repeats_a_follow_without_a_list",
+    size = "small",
+    srcs = ["c/repeats-a-follow-without-a-list/tests/claude-native-mail.test.ts"],
+    bun_args = ["-t", "'a follow keeps its id when the session registers again'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_tells_nothing_of_an_open_follow",
+    size = "small",
+    srcs = ["c/tells-nothing-of-an-open-follow/tests/claude-native-mail.test.ts"],
+    bun_args = ["-t", "'a follow without a list, of a topic '"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_tells_a_topic_of_another_inbox_again",
+    size = "small",
+    srcs = ["c/tells-a-topic-of-another-inbox-again/tests/claude-native-mail.test.ts"],
+    bun_args = ["-t", "'a follow without a list, of a topic of another inbox'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_deregisters_a_native_thread",
+    size = "small",
+    srcs = ["c/deregisters-a-native-thread/tests/codex-shared-faults.test.ts"],
+    bun_args = ["-t", "'a thread that took its mail from the native path keeps its session'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_claude_native_mail",
+    size = "small",
+    srcs = ["c/unchanged-claude-native-mail/tests/claude-native-mail.test.ts"],
+    bun_args = ["-t", "'Envoy hears of a follow that was taken back before the list came|a follow keeps its id when the session registers again|a follow made before the list came goes to the relay|a follow without a list, of a topic |a follow without a list, of a topic of another inbox'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_codex_native_mail",
+    size = "small",
+    srcs = ["c/unchanged-codex-native-mail/tests/codex-native-mail.test.ts"],
+    bun_args = ["-t", "'a card and a person.s message of the native path show once each'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_codex_native_new_thread",
+    size = "small",
+    srcs = ["c/unchanged-codex-native-new-thread/tests/codex-native-new-thread.test.ts"],
+    bun_args = ["-t", "'a fork with the turns of its source ends no other session, and replaces none|a thread that a person resumes ends no other session, and replaces none|a thread that a program begins ends no other session, and replaces none|a thread that begins after a turn whose end has no time ends no other session, and replaces none|a thread that begins while the old one runs a turn|a thread that the old one.s last turn names ends no other session, and replaces none|a thread whose first turn comes from Codex.s queue ends no other session, and replaces none|a thread whose first turn has no time ends no other session, and replaces none'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_codex_native_paths",
+    size = "small",
+    srcs = ["c/unchanged-codex-native-paths/tests/codex-native-paths.test.ts"],
+    bun_args = ["-t", "'a follow made before the list came goes to the relay|a session that Legion starts stays on the relay|one list of topics goes from the native path|with the native path, a Codex that cannot take a queued message back'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_codex_native_recovery",
+    size = "small",
+    srcs = ["c/unchanged-codex-native-recovery/tests/codex-native-recovery.test.ts"],
+    bun_args = ["-t", "'a card that waits for the hook when the path moves'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_codex_native_roles",
+    size = "small",
+    srcs = ["c/unchanged-codex-native-roles/tests/codex-native-roles.test.ts"],
+    bun_args = ["-t", "'a role of a session at work moves with the epoch'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_codex_shared_faults",
+    size = "small",
+    srcs = ["c/unchanged-codex-shared-faults/tests/codex-shared-faults.test.ts"],
+    bun_args = ["-t", "'a thread that took its mail from the native path keeps its session'"],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
