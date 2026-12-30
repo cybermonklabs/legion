@@ -9,6 +9,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -30,9 +31,8 @@ import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
-import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
+import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
-import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
@@ -47,8 +47,8 @@ import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/liv
 import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
-import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
+import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { HISTORY_PATH } from "./features/going/history/history-route";
 import { GoingOnPage } from "./features/going/page/GoingOnPage";
@@ -92,7 +92,6 @@ import {
   routeIsInbox,
   routeProjectOf,
   threadsTabRoute,
-  unknownToShell,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
@@ -117,7 +116,6 @@ import {
   type ShellNavigation,
   ShellNavigationContext,
   type ShellSearch,
-  ShellSearchContext,
 } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -339,6 +337,7 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 }
 
 function SignInPage(): ReactNode {
+  const notKeptWordsId = useId();
   const queryClient = useQueryClient();
   const { pathname, search, state } = useLocation();
   const query = copyAddress();
@@ -348,21 +347,18 @@ function SignInPage(): ReactNode {
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
         Sign in to review your team&apos;s open decisions.
       </p>
-      <KeptWrites>
-        {(describedBy) => (
-          <a
-            aria-describedby={describedBy}
-            className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-            href={addressPath("/auth/start", query)}
-            onClick={(event) => {
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-              writesOf(queryClient).leavingToSignIn();
-            }}
-          >
-            Sign in with Google
-          </a>
-        )}
-      </KeptWrites>
+      <a
+        aria-describedby={notKeptWordsId}
+        className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
+        href={addressPath("/auth/start", query)}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          writesOf(queryClient).leavingToSignIn();
+        }}
+      >
+        Sign in with Google
+      </a>
+      <KeptWrites notKeptWordsId={notKeptWordsId} />
     </ShellMessagePage>
   );
 }
@@ -444,7 +440,7 @@ function NavigationContents({
   onSignOut: () => void;
   signOutError: string | undefined;
   signOutPending: boolean;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   const signOutFooter = useRef<HTMLDivElement>(null);
   const signOutButton = useRef<HTMLButtonElement>(null);
@@ -547,27 +543,23 @@ function ShellProviders({
   drawer,
   navigation,
   openHelp,
-  search,
 }: {
   agentWorkspace: AgentWorkspace["navigation"];
   children: ReactNode;
   drawer: MarginDrawer | undefined;
   navigation: ShellNavigation | undefined;
   openHelp: () => void;
-  search: ShellSearch | undefined;
 }): ReactNode {
   return (
     <MarginProvider>
       <ReferenceNamesProvider>
         <MarginSlotProvider drawer={drawer} drawsSlot={drawer !== undefined}>
           <ShellNavigationContext.Provider value={navigation}>
-            <ShellSearchContext.Provider value={search}>
-              <ShortcutHelpOpener.Provider value={openHelp}>
-                <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
-                  {children}
-                </AgentWorkspaceNavigation.Provider>
-              </ShortcutHelpOpener.Provider>
-            </ShellSearchContext.Provider>
+            <ShortcutHelpOpener.Provider value={openHelp}>
+              <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
+                {children}
+              </AgentWorkspaceNavigation.Provider>
+            </ShortcutHelpOpener.Provider>
           </ShellNavigationContext.Provider>
         </MarginSlotProvider>
       </ReferenceNamesProvider>
@@ -590,20 +582,6 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   ) : (
     <Link {...badge} to="/">
       {label}
-    </Link>
-  );
-}
-
-function CompactUnreadReplies(): ReactNode {
-  const unread =
-    useQuery({ ...userAgentStateQuery(), refetchOnMount: false, select: totalUnreadReplies })
-      .data ?? 0;
-  return unread === 0 ? null : (
-    <Link
-      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-      to="/agents"
-    >
-      {unreadRepliesLabel(unread)}
     </Link>
   );
 }
@@ -632,7 +610,7 @@ function LiveUpdatesStopped(): ReactNode {
   );
 }
 
-function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
+function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
@@ -682,7 +660,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const detailsIssue = parseIssuePath(location.pathname)?.key;
   const drawerState = useMarginDrawerState(detailsIssue);
   const detailsDrawer = issueFrame ? drawerState : undefined;
-  const hasMargin = routeHasMargin(location.pathname, location.search);
+  const conversationHere = useConversationHere(location.pathname, location.search);
+  const hasMargin = routeHasMargin(
+    location.pathname,
+    location.search,
+    conversationHere.tree && !issueFrame
+  );
   const marginRailShown = hasMargin && marginHidden;
   const agentColumnShown = workspace.shown && !agentColumnHidden;
   const rightRailShown = marginRailShown || (workspace.shown && agentColumnHidden);
@@ -700,7 +683,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             : "";
   const inboxFillsViewport = useInboxFillsViewport();
   const phoneViewport = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const threadsTab = !issueFrame && threadsTabRoute(location.pathname, location.search);
+  const threadsTab = !issueFrame && threadsTabRoute(location.pathname, conversationHere.threads);
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (threadsTab && !phoneViewport) ||
@@ -750,14 +733,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   useEffect(() => {
     const key = legacyPinnedAgentsKey(user.login);
     if (migrated.current === key) return;
-    const kept = window.localStorage.getItem(key);
-    if (kept === null) return;
+    if (window.localStorage.getItem(key) === null) return;
     migrated.current = key;
     void (async () => {
-      const old = legacyPinnedIds(kept);
-      for (const [at, sessionId] of old.entries()) {
-        if ((await writePin(sessionId, true)) === "failed") return;
-        window.localStorage.setItem(key, JSON.stringify(old.slice(at + 1)));
+      for (;;) {
+        const [sessionId] = legacyPinnedIds(window.localStorage.getItem(key));
+        if (sessionId === undefined) break;
+        if (!(await writePin(sessionId, true))) return;
+        const left = legacyPinnedIds(window.localStorage.getItem(key));
+        window.localStorage.setItem(key, JSON.stringify(left.filter((id) => id !== sessionId)));
       }
       window.localStorage.removeItem(key);
     })();
@@ -798,11 +782,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  const unknownRoute = unknownToShell(
-    location.pathname,
-    location.search,
-    issuePageChoice === "outline"
-  );
+  const unknownRoute = conversationHere.unknownToShell;
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
     {
@@ -1013,7 +993,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       drawer={detailsDrawer}
       navigation={shellNavigation}
       openHelp={openHelp}
-      search={shellNavigation === undefined ? undefined : shellSearch}
     >
       <div
         className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}
@@ -1076,7 +1055,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
-                <CompactUnreadReplies />
               </span>
             </div>
             <div className="flex shrink-0 items-center">
@@ -1233,12 +1211,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </ErrorBoundary>
         ) : null}
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? (
-          <CreateIssueDialog
-            newPage={issuePageChoice === "outline"}
-            onClose={() => setCreateOpen(false)}
-          />
-        ) : null}
+        {createOpen ? <CreateIssueDialog onClose={() => setCreateOpen(false)} /> : null}
         <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />
@@ -1247,7 +1220,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   );
 }
 
-function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
+function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const login = user.login;
   useEffect(() => {

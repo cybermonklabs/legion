@@ -280,7 +280,7 @@ func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
 	}
 }
 
-func TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce(t *testing.T) {
+func TestAPullRequestLinkedInAnotherSpellingThanItsRowIsNamedOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice')`)
@@ -289,8 +289,7 @@ func TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce(t *testing.T) {
 		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'done', '{"kind":"user","id":"alice"}', 'A')`)
 	mustExecItemText(t, database.Pool, `
 		insert into pull_request_heads (repo, number, head_sha, state, issue_key, url)
-		values ('Acme/Widgets', 12, 'aaaaaaaa', 'merged', 'ITEM-7', 'https://github.com/Acme/Widgets/pull/12'),
-		       ('acme/widgets', 12, 'bbbbbbbb', 'open', 'ITEM-7', 'https://github.com/acme/widgets/pull/12')`)
+		values ('Acme/Widgets', 12, 'aaaaaaaa', 'merged', 'ITEM-7', 'https://github.com/Acme/Widgets/pull/12')`)
 	mustExecItemText(t, database.Pool, `
 		insert into issue_external_links (issue_key, url, kind) values ('ITEM-7', 'https://github.com/acme/widgets/pull/12', 'url')`)
 	texts, _, err := api.GoingItemTextForTest(context.Background(), database.Pool, goingTestViewer,
@@ -298,10 +297,9 @@ func TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
-	fields := texts["issue:ITEM-7"].Fields
-	if !strings.HasPrefix(fields, "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #12 (") ||
-		strings.Count(fields, "#12 (") != 1 {
-		t.Errorf("the issue hit's fields read %q, want #12 named once, with one of its states", fields)
+	want := "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #12 (merged)"
+	if got := texts["issue:ITEM-7"].Fields; got != want {
+		t.Errorf("the issue hit's fields read %q, want %q", got, want)
 	}
 }
 

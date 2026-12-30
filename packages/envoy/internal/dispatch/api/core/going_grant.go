@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
@@ -168,11 +169,13 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run str
 
 func ReadGoingGrant(ctx context.Context, q Queryer, run string, hold bool) (GoingGrant, error) {
 	var grant GoingGrant
-	if err := q.QueryRow(ctx, `
-		select kind, login, generation, expires_at, token_id::text
-		from going_run_grants
-		where run_id = $1::uuid
-	`+goingShareLock(hold), run).Scan(&grant.Kind, &grant.Login, &grant.Generation, &grant.Expires, &grant.Token); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select kind, login, generation, expires_at, token_id::text
+			from going_run_grants
+			where run_id = $1::uuid
+		`+goingShareLock(hold), run).Scan(&grant.Kind, &grant.Login, &grant.Generation, &grant.Expires, &grant.Token)
+	}); err != nil {
 		return GoingGrant{}, fmt.Errorf("read the run's grant: %w", err)
 	}
 	switch grant.Kind {
@@ -266,15 +269,17 @@ func (s *Server) goingTokenCaller(ctx context.Context, q Queryer, grant GoingGra
 		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	token := identity.KeptToken{ID: *grant.Token}
-	err := q.QueryRow(ctx, `
-		with current_token as materialized (
-			select owner, name, scopes, projects, revoked_at, expires_at
-			from agent_tokens
-			where id = $1::uuid`+lock+`
-		)
-		select owner, name, scopes, projects, revoked_at is not null, expires_at, expires_at <= clock_timestamp()
-		from current_token
-	`, token.ID).Scan(&token.Owner, &token.Name, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &token.Expired)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			with current_token as materialized (
+				select owner, name, scopes, projects, revoked_at, expires_at
+				from agent_tokens
+				where id = $1::uuid`+lock+`
+			)
+			select owner, name, scopes, projects, revoked_at is not null, expires_at, expires_at <= clock_timestamp()
+			from current_token
+		`, token.ID).Scan(&token.Owner, &token.Name, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &token.Expired)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenRevoked}
 	}

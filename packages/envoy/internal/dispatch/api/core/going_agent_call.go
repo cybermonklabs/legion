@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -41,7 +43,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 			refusal = goingAgentRefusal(agentwire.CodeCallPanicked, "the server recovered a panic while running the call")
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, GoingCallTime)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(a.callTime, GoingCallTime))
 	defer cancel()
 	woken, unregister := a.S.GoingRunEvents.Wait(request.Run)
 	defer unregister()
@@ -88,6 +90,7 @@ func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.Cal
 
 func (a *AgentListener) authorizeCallOn(ctx context.Context, q Queryer, request agentwire.CallRequest, hold bool) (ResolvedCaller, *agentwire.Error) {
 	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, budgetEnds time.Time) (ResolvedCaller, error) {
+		ctx = store.WithOwnerRules(ctx, "revalidate a leased command-bar run's credential", []store.OwnerRule{store.OwnerReadsGoingRunGrant})
 		return a.S.GoingGrantCallerOn(ctx, q, run, budgetEnds, hold)
 	})
 }

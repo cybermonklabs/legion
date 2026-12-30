@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -167,4 +169,186 @@ func TestAChangeWhoseWriteCommitsAfterItsLastTryWasAnsweredIsDone(t *testing.T) 
 	w.PlannerCarriesOut(t, 0)
 	testwait.Receive(t, "the commit to be let through", released)
 	w.RequireClosedOnce(t, path, issue)
+}
+
+func TestALastTryWhoseIssuesStayLockedFailsEachOfTheirChangesWithItsReasonAndCarriesOutTheNext(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work"), w.FileIssue(t, "Pier work"), w.FileIssue(t, "Quay work")}
+	busy, free := keys[:3], keys[3]
+	path := w.ApproveAll(t, "close the four", keys...)
+	w.LastTryOf(t, path)
+	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), busy...)
+	planner, run := w.PlannerClaims(t, time.Minute)
+	*core.AgentListenerRunTimeForTest(planner) = 12 * time.Second
+	started := time.Now()
+	core.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
+	took := time.Since(started)
+	waiting, err := storetest.LockWaiters(ctx, hold.Tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold.Release()
+	rows := w.Reaches(t, path, "done").Plan.Rows
+	for i, row := range rows {
+		want := "failed"
+		if keys[i] == free {
+			want = "done"
+		}
+		if row.State != want || (want == "failed") != (row.Reason == core.GoingRowUnwrittenWordsForTest) {
+			t.Errorf("after the last try of %s change %d is %s %q, want %s", took, i+1, row.State, row.Reason, want)
+		}
+	}
+	if waiting != 0 {
+		t.Errorf("%d writes still wait on %v after their changes were stored as failed", waiting, busy)
+	}
+	var busyEvents, freeClosed int
+	if err := w.Db.Pool.QueryRow(ctx, `select
+		count(*) filter (where issue_key = any($2::text[])), count(*) filter (where issue_key = $3 and type = 'issue.closed')
+		from events where actor->'act'->>'run' = $1`,
+		strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), busy, free).Scan(&busyEvents, &freeClosed); err != nil {
+		t.Fatal(err)
+	}
+	if busyEvents != 0 || freeClosed != 1 {
+		t.Errorf("the run wrote %d events on %v and closed %s %d times, want none and once", busyEvents, busy, free, freeClosed)
+	}
+}
+
+func TestALastTryGivesTheChangeAfterARefusedOneItsCallThoughEarlierChangesTookTime(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work"), w.FileIssue(t, "Pier work"), w.FileIssue(t, "Quay work")}
+	path := w.ApproveAll(t, "close the four", keys...)
+	w.LastTryOf(t, path)
+	routes := *api.ServerGoingWritesForTest(w.Server)
+	var held sync.Mutex
+	calls := map[string]int{}
+	later := http.NewServeMux()
+	later.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, "/api/v2/issues/")
+		held.Lock()
+		calls[key]++
+		refused := key == keys[2] || (calls[key] <= 2 && key != keys[3])
+		held.Unlock()
+		if refused {
+			core.WriteJSON(out, apicode.EditQueueFull.Status(), core.ErrorBodyForTest{Code: apicode.EditQueueFull.Name(), Error: "the edit queue is full"})
+			return
+		}
+		routes.ServeHTTP(out, r)
+	})
+	*api.ServerGoingWritesForTest(w.Server) = later
+	planner, run := w.PlannerClaims(t, time.Minute)
+	*core.AgentListenerRunTimeForTest(planner) = 30 * time.Second
+	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	rows := w.Reaches(t, path, "done").Plan.Rows
+	held.Lock()
+	defer held.Unlock()
+	for i, want := range []struct{ state, reason string }{{"done", ""}, {"done", ""}, {"failed", "the edit queue is full"}, {"done", ""}} {
+		if rows[i].State != want.state || rows[i].Reason != want.reason {
+			t.Fatalf("change %d is %s %q after %d calls, want %s %q; calls %v", i+1, rows[i].State, rows[i].Reason, calls[keys[i]], want.state, want.reason, calls)
+		}
+	}
+	if calls[keys[0]] != 3 || calls[keys[1]] != 3 || calls[keys[3]] != 1 {
+		t.Fatalf("the changes were called %v, want changes 1 and 2 three times and change 4 once", calls)
+	}
+}
+
+func TestALastTryWithMoreChangesThanItsTimeAllowsStoresEachAsFailedWithItsReason(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")}
+	for i := range 9 {
+		keys = append(keys, w.FileIssue(t, fmt.Sprintf("Harbour work %d", i+1)))
+	}
+	path := w.ApproveAll(t, "close the ten", keys...)
+	before := w.Issues(t)
+	w.LastTryOf(t, path)
+	slow := http.NewServeMux()
+	slow.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+		core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+	})
+	*api.ServerGoingWritesForTest(w.Server) = slow
+	planner, run := w.PlannerClaims(t, time.Minute)
+	*core.AgentListenerRunTimeForTest(planner) = 2 * time.Second
+	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	rows := w.Reaches(t, path, "done").Plan.Rows
+	for i, row := range rows {
+		if row.State != "failed" || row.Reason != core.GoingRowUnwrittenWordsForTest {
+			t.Errorf("change %d of %d, whose write needs more than its share, is %s %q; want failed %q", i+1, len(rows), row.State, row.Reason, core.GoingRowUnwrittenWordsForTest)
+		}
+	}
+	w.Unchanged(t, before)
+}
+
+func TestTheFinalWriteOfALastTryEndsInTimeToKeepItsOwnRefusal(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	before := w.Issues(t)
+	w.LastTryOf(t, path)
+	var writes sync.Mutex
+	calls := 0
+	busy := http.NewServeMux()
+	busy.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		writes.Lock()
+		calls++
+		final := calls > 1
+		writes.Unlock()
+		<-r.Context().Done()
+		if !final {
+			core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+			return
+		}
+		core.WriteJSON(out, apicode.EditQueueFull.Status(), core.ErrorBodyForTest{Code: apicode.EditQueueFull.Name(), Error: "the issue stayed busy until the write's time ended"})
+	})
+	*api.ServerGoingWritesForTest(w.Server) = busy
+	planner, run := w.PlannerClaims(t, time.Minute)
+	*core.AgentListenerRunTimeForTest(planner) = 6 * time.Second
+	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	if row := w.Reaches(t, path, "done").Plan.Rows[0]; row.State != "failed" || row.Reason != "the issue stayed busy until the write's time ended" {
+		t.Fatalf("a final write answered only as its time ended left the change %s %q, want failed with that answer's refusal", row.State, row.Reason)
+	}
+	w.Unchanged(t, before)
+}
+
+func TestAFinalCallThatEndsOnItsOwnLimitWithinItsShareStoresTheChangeAsFailed(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	before := w.Issues(t)
+	w.LastTryOf(t, path)
+	planner, run := w.PlannerClaims(t, 0)
+	callTime := 2 * time.Second
+	*core.AgentListenerCallTimeForTest(planner) = callTime
+	gate, err := w.Db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.WithoutCancel(ctx))
+	if _, err := gate.Exec(ctx, `set local idle_in_transaction_session_timeout = '60s'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.LockGoingWrites(ctx, gate, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	core.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
+	took := time.Since(started)
+	var held bool
+	if err := gate.QueryRow(ctx, `select exists(select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted)`).Scan(&held); err != nil || !held {
+		t.Fatalf("the hold of the run's writes ended while the planner ran: held=%t (%v)", held, err)
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if took > 15*callTime {
+		t.Fatalf("the last try took %s, want its calls to end on their own limit of %s, long before the change's share", took, callTime)
+	}
+	if row := w.Reaches(t, path, "done").Plan.Rows[0]; row.State != "failed" || row.Reason != core.GoingRowUnwrittenWordsForTest {
+		t.Fatalf("a final call that ended on its own limit within its share left the change %s %q, want failed %q", row.State, row.Reason, core.GoingRowUnwrittenWordsForTest)
+	}
+	w.Unchanged(t, before)
 }

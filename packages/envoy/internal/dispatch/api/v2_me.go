@@ -54,13 +54,13 @@ var tokenScopesInvalidRefusal = apicode.Refusal{Condition: apicode.TokenScopesIn
 
 var markKinds = []string{"issue", "agent", "document", "thread", "message", "ask"}
 
-var markArms = map[string]any{
-	"issue":    issueMarkV2Input{},
-	"agent":    agentMarkV2Input{},
-	"document": documentMarkV2Input{},
-	"thread":   threadMarkV2Input{},
-	"message":  messageMarkV2Input{},
-	"ask":      askMarkV2Input{},
+var markArms = map[string]reflect.Type{
+	"issue":    reflect.TypeFor[issueMarkV2Input](),
+	"agent":    reflect.TypeFor[agentMarkV2Input](),
+	"document": reflect.TypeFor[documentMarkV2Input](),
+	"thread":   reflect.TypeFor[threadMarkV2Input](),
+	"message":  reflect.TypeFor[messageMarkV2Input](),
+	"ask":      reflect.TypeFor[askMarkV2Input](),
 }
 
 const markText = "A mark is the caller's own state on one object, a field that is null left " +
@@ -157,7 +157,7 @@ func (s *server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tokens, err := s.agentTokensOf(r.Context(), actor.ID)
+	tokens, err := s.agentTokensOf(r, actor.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -173,27 +173,30 @@ func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	s.createAgentTokenFrom(w, r, actor, core.V2Body[createAgentTokenInput](r))
 }
 
-func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) bool {
-	return s.RequireHeldV2(w, r, id, "agent token", `select exists (
-		select 1 from agent_tokens where id = $1 and owner = $2
-		union all
-		select 1 from agent_read_tokens where id = $1 and owner = $2
-	)`,
-		core.Errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id), owner)
+func missingAgentTokenV2(id string) error {
+	return core.Errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id)
+}
+
+func (s *server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	return s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
 }
 
 func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
-	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {
+	if !ok {
 		return
 	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID)
+	reach, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
+	if !held {
+		return
+	}
+	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID, reach)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !revoked {
-		core.WriteError(w, r, apicode.AgentTokenNotFound, "you hold no agent token "+r.PathValue("id"))
+		s.WriteHandlerError(w, r, missingAgentTokenV2(r.PathValue("id")))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -201,10 +204,14 @@ func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
-	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {
+	if !ok {
 		return
 	}
-	s.updateAgentTokenScopesFrom(w, r, actor, core.V2Body[updateAgentTokenScopesInput](r))
+	reach, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
+	if !held {
+		return
+	}
+	s.updateAgentTokenScopesFrom(w, r, actor, reach, core.V2Body[updateAgentTokenScopesInput](r))
 }
 
 type markStaleV2 struct {
@@ -457,9 +464,9 @@ func markItemWrite(item markItemV2) (markWrite, error) {
 	if !known {
 		return markWrite{}, core.Errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(slices.Sorted(maps.Keys(markArms)), ", "))
 	}
-	value := reflect.New(reflect.TypeOf(arm))
+	value := reflect.New(arm)
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
-		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %v", item.Kind, item.ID, err)
+		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}
 	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
 }
@@ -517,8 +524,9 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
 	var stale *markStale
 	if errors.As(err, &stale) {
-		code, status := core.RefusalPair(r, apicode.StateStale)
-		core.WriteJSON(w, status, markStaleV2{Code: code, Error: stale.Error(), State: stale.mark})
+		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
+			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
+		})
 		return 0, false
 	}
 	if err != nil {

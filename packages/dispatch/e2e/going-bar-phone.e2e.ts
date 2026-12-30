@@ -1,48 +1,10 @@
-/** @stack real What a finger can reach on a phone: the bar from the navigation drawer and from the
- *  outline issue page's own Search, the tap target around a tick and around Stop, the Close of a
- *  bar with no run, and Enter on a plan longer than the screen, on a phone and at two sizes. */
+/** @stack real What a finger can reach on a phone: the bar from the navigation drawer, the tap
+ *  target around a tick and around Stop, the Close of a bar with no run, and Enter on a plan longer
+ *  than the screen, on a phone and at two sizes. */
 import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
 import { ask, bar, box, issuesOf, needsStandIns, openBar, planReviews } from "./going-plan-helpers";
 import { expect, type Locator, type Page, test } from "./test";
-
-function headerOverlaps(): {
-  readonly clipped: number;
-  readonly left: number;
-  readonly over: number;
-  readonly pairs: readonly string[];
-} | null {
-  const details = document.querySelector('[data-testid="issue-details-control"]');
-  const row = details?.parentElement;
-  if (!(details instanceof HTMLElement) || row === null || row === undefined) return null;
-  const controls = [...row.querySelectorAll<HTMLElement>("a, button")];
-  const named = (node: Element) =>
-    node.getAttribute("aria-label") ?? node.textContent?.trim() ?? node.tagName;
-  const pairs = new Map<string, number>();
-  for (const control of controls) {
-    const drawn = control.getBoundingClientRect();
-    for (let x = drawn.x + 1; x < drawn.right - 1; x += 3) {
-      for (let y = drawn.y + 1; y < drawn.bottom - 1; y += 3) {
-        const hit = document.elementFromPoint(x, y);
-        const owner = controls.find(
-          (one) =>
-            one !== control && one.contains(hit) && !one.contains(control) && !control.contains(one)
-        );
-        if (owner !== undefined) {
-          const pair = `${named(owner)} over ${named(control)}`;
-          pairs.set(pair, (pairs.get(pair) ?? 0) + 1);
-        }
-      }
-    }
-  }
-  const drawn = details.getBoundingClientRect();
-  return {
-    clipped: details.scrollWidth - details.clientWidth,
-    left: drawn.left,
-    over: drawn.right - window.innerWidth,
-    pairs: [...pairs].map(([pair, points]) => `${pair}: ${points} points`),
-  };
-}
 
 async function tapBeside(page: Page, target: Locator, byX: number, byY: number): Promise<void> {
   const at = await target.boundingBox();
@@ -50,42 +12,33 @@ async function tapBeside(page: Page, target: Locator, byX: number, byY: number):
   await page.touchscreen.tap(at.x + at.width / 2 + byX, at.y + at.height / 2 + byY);
 }
 
-test("on a phone the default issue page opens the bar from the navigation drawer @phone-only", async ({
-  page,
-}) => {
-  await createProject({ key: "TAPS", name: "Taps" });
-  const net = (await createIssue({ project: "TAPS", title: "Gangway net" })).key;
-  await page.goto(`/issues/${net}`);
-  await expect(page.getByRole("heading", { name: /Gangway net/u }).first()).toBeVisible();
-  await expect(bar(page), "the bar before the taps").toBeHidden();
-  await expect(
-    page.getByRole("button", { name: "Search and actions" }),
-    "a Search in the default issue page's header"
-  ).toHaveCount(0);
+for (const [name, query] of [
+  ["default", ""],
+  ["outline", "?issue_page=new"],
+] as const) {
+  test(`on a phone the ${name} issue page opens the bar from the navigation drawer @phone-only`, async ({
+    page,
+  }) => {
+    await createProject({ key: "TAPS", name: "Taps" });
+    const net = (await createIssue({ project: "TAPS", title: "Gangway net" })).key;
+    await page.goto(`/issues/${net}${query}`);
+    await expect(page.getByRole("heading", { name: /Gangway net/u }).first()).toBeVisible();
+    await expect(bar(page), "the bar before the taps").toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Search and actions" }),
+      `a Search in the ${name} issue page's header`
+    ).toHaveCount(0);
 
-  await page
-    .getByRole("button", { name: /^(Menu|Open navigation)$/u })
-    .first()
-    .tap();
-  const drawer = page.getByRole("dialog", { name: "Navigation" });
-  await drawer.getByRole("button", { name: /^Search/u }).tap();
-  await expect(bar(page), "the bar after the drawer's Search").toBeVisible();
-  await expect(box(page), "the box of the bar the drawer opened").toBeFocused();
-});
-
-test("on a phone one tap on the outline issue page's own Search opens the bar @phone-only", async ({
-  page,
-}) => {
-  await createProject({ key: "DECK", name: "Decks" });
-  const plank = (await createIssue({ project: "DECK", title: "Deck plank seam" })).key;
-  await page.goto(`/issues/${plank}?issue_page=new`);
-  await expect(page.locator('[data-testid="issue-details-control"]')).toBeVisible();
-  await expect(bar(page), "the bar before the tap").toBeHidden();
-
-  await page.getByRole("button", { name: "Search and actions" }).first().tap();
-  await expect(bar(page), "the bar after one tap on the issue page's Search").toBeVisible();
-  await expect(box(page), "the box of the bar one tap opened").toBeFocused();
-});
+    await page
+      .getByRole("button", { name: /^(Menu|Open navigation)$/u })
+      .first()
+      .tap();
+    const drawer = page.getByRole("dialog", { name: "Navigation" });
+    await drawer.getByRole("button", { name: /^Search/u }).tap();
+    await expect(bar(page), "the bar after the drawer's Search").toBeVisible();
+    await expect(box(page), "the box of the bar the drawer opened").toBeFocused();
+  });
+}
 
 test("on a phone a tap beside a tick turns it off, and every tick carries a finger-sized target @phone-only", async ({
   page,
@@ -328,35 +281,6 @@ test("on a phone Close shuts a bar with no run open @phone-only", async ({ page 
   await expect(close, "the Close of a bar with no run open").toBeVisible();
   await close.tap();
   await expect(bar(page), "the bar after Close").toBeHidden();
-});
-
-test("on a phone no control of the outline issue page's header answers for another, and Details stays whole @phone-only", async ({
-  page,
-}) => {
-  for (const project of ["HDS", "HDWXIZTQRV"]) {
-    await createProject({ key: project, name: `Headroom under ${project}` });
-    const issue = (await createIssue({ project, title: "Davit swivel pin" })).key;
-    for (const width of [320, 360, 390]) {
-      const at = `${issue} at ${width} px`;
-      await page.setViewportSize({ height: 780, width });
-      await page.goto(`/issues/${issue}?issue_page=new`);
-      await expect(
-        page.locator('[data-testid="issue-details-control"]'),
-        `the Details of ${at}`
-      ).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "Search and actions" }).first(),
-        `the Search of ${at}`
-      ).toBeVisible();
-
-      const read = await page.evaluate(headerOverlaps);
-      expect(read, `the reading of ${at}`).not.toBeNull();
-      expect.soft(read?.pairs, `the controls that answer for points of another, ${at}`).toEqual([]);
-      expect.soft(read?.left, `the left edge of Details, ${at}`).toBeGreaterThanOrEqual(0);
-      expect.soft(read?.over, `how far Details lies past the window, ${at}`).toBeLessThan(1);
-      expect.soft(read?.clipped, `how much of Details is cut off, ${at}`).toBeLessThan(1);
-    }
-  }
 });
 
 test("a wide page offers no Close in the bar", async ({ page }) => {

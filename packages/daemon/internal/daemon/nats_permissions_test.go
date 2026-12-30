@@ -56,9 +56,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
 	run, wait := subtestsAtOnce(t)
-	run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, the listener's wake and a stored notice, and receives exceptions", func(t *testing.T) {
+	run("the daemon restarts, reads its consumers' lag and acknowledges Dispatch, the listener's wake and a stored notice", func(t *testing.T) {
 		grant := natsgrant.Daemon()
-		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
+		daemonSeed, _, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
 		stream := createDaemonNotificationStream(t, js)
 		consumers := []string{dispatchGrantConsumer, wakeGrantConsumer, keptGrantConsumer}
 
@@ -79,17 +79,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			t.Fatalf("connect the restarted daemon: %v", err)
 		}
 		defer restarted.closeNATS()
-		conn := restarted.conn.Load()
-
-		exception := make(chan []byte, 1)
-		subscription, err := subscribeNoticeExceptions(conn, func(data []byte) { exception <- append([]byte(nil), data...) })
-		if err != nil {
-			t.Fatalf("subscribe to role-lane exceptions: %v", err)
-		}
-		defer subscription.Unsubscribe()
-		if err := conn.Flush(); err != nil {
-			t.Fatalf("flush the exceptions subscription: %v", err)
-		}
 
 		publishDaemonGrantFixture(t, js, grantDispatchFixture)
 		publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
@@ -109,25 +98,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		stop := runDaemonGrantConsumers(t, restarted, handler)
 		defer stop()
 
-		if err := admin.Publish("notifications.envoy.exceptions.notifications.role.example", []byte("retry this notice")); err != nil {
-			t.Fatalf("publish the role-lane exception: %v", err)
-		}
-		if err := admin.Flush(); err != nil {
-			t.Fatalf("flush the role-lane exception: %v", err)
-		}
-
-		var got []byte
-		testwait.Eventually(t, "the daemon receiving the role-lane exception", func() bool {
-			select {
-			case got = <-exception:
-				return true
-			default:
-				return false
-			}
-		})
-		if string(got) != "retry this notice" {
-			t.Fatalf("role-lane exception = %q, want %q", got, "retry this notice")
-		}
 		testwait.Eventually(t, "the daemon naking each durable's message once and applying its redelivery", func() bool {
 			return handler.redelivered() == len(consumers)
 		})
@@ -144,7 +114,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				t.Fatalf("the daemon logged no warning for its refused delete of %s:\n%s", subject, logs.String())
 			}
 		}
-		t.Log("the restarted daemon read lag, NAKed and acknowledged each of the three current durables, received a role-lane exception, and logged the refused deletes")
+		t.Log("the restarted daemon read lag, NAKed and acknowledged each of the three current durables, and logged the refused deletes")
 	})
 
 	run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {

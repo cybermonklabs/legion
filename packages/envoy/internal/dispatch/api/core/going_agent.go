@@ -33,6 +33,8 @@ const (
 	goingRenewWait      = 10 * time.Second
 	goingAgentFrameTime = 10 * time.Second
 	GoingCallTime       = 60 * time.Second
+	goingTurnWait       = 10 * time.Second
+	goingStoreTime      = 5 * time.Second
 	GoingCallSlots      = 16
 )
 
@@ -49,9 +51,13 @@ type AgentListener struct {
 	closeIn      func()
 	instance     string
 	Slots        chan struct{} `json:"-" dispatch:"private"`
+	rows         rowsInOrder
 	leaseSlots   atomic.Int64
 	decisionTime time.Duration
 	rowTime      time.Duration
+	runTime      time.Duration
+	callTime     time.Duration
+	triesRowOnce bool
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
 	stepsOnly    bool
@@ -391,7 +397,7 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	switch refusal.Code {
 	case agentwire.CodeGrantEnded:
 		reason, known := GoingEndReason(refusal.Reason)
-		if !known {
+		if refusal.Reason == "" || !known {
 			reason, _ = GoingEndReason(refusal.Code)
 		}
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})

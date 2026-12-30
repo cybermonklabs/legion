@@ -1592,6 +1592,25 @@ test("Escape and Enter each end the title's edit with the focus back on Edit tit
   }
 });
 
+test("a title pasted on two lines into the middle of the old one leaves the caret after it", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+  try {
+    const { editor } = await openTitleEditor(user);
+    const [start, rest] = [issue.title.slice(0, 3), issue.title.slice(3)];
+    (editor as HTMLTextAreaElement).setSelectionRange(3, 3);
+    await user.paste("A\n  B");
+    expect(editor).toHaveValue(`${start}A B${rest}`);
+    await user.keyboard("X");
+    expect(editor).toHaveValue(`${start}A BX${rest}`);
+    await user.keyboard("{Escape}");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("a closed issue's title is its heading alone, with no Edit title", async () => {
   const user = userEvent.setup();
   const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });

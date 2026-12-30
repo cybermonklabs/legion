@@ -60,7 +60,9 @@ func TestCommandBarPlansCarriesOutAndReversesAChange(t *testing.T) {
 
 	can := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v1/going/capability", nil, "")
 	apitest.RequireCommandStatus(t, "read the capability", can, http.StatusOK)
-	if !apitest.DecodeBody[api.GoingCapabilityForTest](t, can).CanChange {
+	if !apitest.DecodeBody[struct {
+		CanChange bool `json:"can_change"`
+	}](t, can).CanChange {
 		t.Fatalf("a server with both models says it plans no changes: %s", can.Body)
 	}
 
@@ -1018,6 +1020,34 @@ func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIs
 					waiting, under, private, seen, said, words, !seen)
 			}
 		})
+	}
+}
+
+func TestASearchOfAProjectItsReaderNeverSawOnlyMentionsIt(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	w.LeaveVault(t, w.VaultIssue(t))
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	path, run, work := claimPlanned(t, w, planner, "find the moon work", "planner-search-unseen")
+	if keys, err := work.Closest(ctx, "VAULT", "moon launch"); err != nil || len(keys) != 0 {
+		t.Fatalf("the planner searches VAULT, which alice cannot see, and finds %v, %v; want nothing", keys, err)
+	}
+	words := "I found nothing you can read about the moon launch"
+	if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+		t.Fatal(err)
+	}
+	endPlanned(t, planner, run, agentwire.StateDone)
+	if _, said := runTells(t, w, path, true); !strings.Contains(said, words) {
+		t.Errorf("a run whose planner searched only VAULT, which alice never saw, tells her %s; want %q shown", said, words)
+	}
+}
+
+func TestASearchAnswersFiltersAreAnEchoAndItsResultsAreIdentities(t *testing.T) {
+	t.Parallel()
+	answer := []byte(`{"filters":{"project":["MOAT"],"author":"MOAT-2"},"results":[{"key":"VAULT-1","project":"VAULT"}]}`)
+	if names := core.GoingIdentityNamesForTest("/api/v2/search-results", answer); !slices.Equal(names, []string{"VAULT", "VAULT-1"}) {
+		t.Errorf("a search answer gives the identities %v; want its result VAULT-1 and its project VAULT, and not the filters it echoes", names)
 	}
 }
 

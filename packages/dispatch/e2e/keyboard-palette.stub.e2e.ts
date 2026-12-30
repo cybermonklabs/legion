@@ -39,24 +39,24 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/3679b488-a33e-4005-a866-e04f7607484e/blocks",
+    request: "GET //stub/api/v1/artifacts/7a96c815-c13b-4eb3-8f3f-a511d2983daa/blocks",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/3679b488-a33e-4005-a866-e04f7607484e/text",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=3679b488-a33e-4005-a866-e04f7607484e&include_issue_open=1&state=all",
+    request: "GET //stub/api/v1/artifacts/7a96c815-c13b-4eb3-8f3f-a511d2983daa/text",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=3679b488-a33e-4005-a866-e04f7607484e&limit=100&order=activity",
+      "GET //stub/api/v1/issues/CORE-1/asks?document=7a96c815-c13b-4eb3-8f3f-a511d2983daa&include_issue_open=1&state=all",
+    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1/comments?artifact=7a96c815-c13b-4eb3-8f3f-a511d2983daa&limit=100&order=activity",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
@@ -76,29 +76,29 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/me/documents/3679b488-a33e-4005-a866-e04f7607484e/read",
+    request: "GET //stub/api/v1/me/documents/7a96c815-c13b-4eb3-8f3f-a511d2983daa/read",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/19751353-6065-4af9-912b-76ea4a2d9bab/blocks",
+    request: "GET //stub/api/v1/artifacts/1f8a7e62-f880-49ea-a20c-ffd1ea401a68/blocks",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/19751353-6065-4af9-912b-76ea4a2d9bab/text",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=19751353-6065-4af9-912b-76ea4a2d9bab&include_issue_open=1&state=all",
+    request: "GET //stub/api/v1/artifacts/1f8a7e62-f880-49ea-a20c-ffd1ea401a68/text",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=19751353-6065-4af9-912b-76ea4a2d9bab&limit=100&order=activity",
+      "GET //stub/api/v1/issues/CORE-1/asks?document=1f8a7e62-f880-49ea-a20c-ffd1ea401a68&include_issue_open=1&state=all",
+    row: "a board card's row runs on the card that opened the palette",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1/comments?artifact=1f8a7e62-f880-49ea-a20c-ffd1ea401a68&limit=100&order=activity",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
@@ -129,12 +129,12 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/me/documents/19751353-6065-4af9-912b-76ea4a2d9bab/read",
+    request: "GET //stub/api/v1/me/documents/1f8a7e62-f880-49ea-a20c-ffd1ea401a68/read",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/asks/b5c5de9f-e356-4426-96fd-75d4c4f0dcaf",
+    request: "GET //stub/api/v1/asks/1c61f788-ebf3-42aa-a24d-68694e04967a",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
   {
@@ -171,7 +171,7 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request:
-      "PUT //stub/api/v1/me/documents/f2273f8a-ba82-46b0-a25a-279c4c6312a1/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+      "PUT //stub/api/v1/me/documents/41fac4d8-4224-4717-8dd0-19af0f712f7b/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   },
   {

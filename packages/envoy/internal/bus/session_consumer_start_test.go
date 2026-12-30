@@ -233,7 +233,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		}
 		capture.take(t, replyBeforeFirstDelivery, consumerAPI("INFO", name))
 		held := publishStored(t, owner, agent, "held")
-		pull := pullSession(t, consumers, session)
+		pull := pullSession(t, consumers, session, PullRequeued(2))
 		if msg := next(t, pull); msg.StreamSeq != held {
 			t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
 		}
@@ -373,7 +373,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 			t.Fatalf("ensure: %v", err)
 		}
 		held := publishStored(t, owner, agent, "held")
-		pull := pullSession(t, consumers, session)
+		pull := pullSession(t, consumers, session, PullRequeued(2))
 		if msg := next(t, pull); msg.StreamSeq != held {
 			t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
 		}

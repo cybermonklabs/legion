@@ -103,6 +103,8 @@ var goingAnswerText = map[string]bool{"title": true, "name": true, "body": true,
 
 var goingAnswerReferences = map[string]bool{"blocked_by": true, "needs": true}
 
+var goingAnswerEchoes = map[string]bool{"filters": true}
+
 const goingProjectList = "/api/v2/projects"
 
 func goingNameWhole(value string) bool {
@@ -114,8 +116,8 @@ func goingIdentityNames(path string, answer []byte) []string {
 		return nil
 	}
 	type container struct {
-		object, wantKey bool
-		field           string
+		object, wantKey, echo bool
+		field                 string
 	}
 	var open []container
 	var names []string
@@ -128,11 +130,11 @@ func goingIdentityNames(path string, answer []byte) []string {
 		top := len(open) - 1
 		if delim, isDelim := token.(json.Delim); isDelim {
 			if delim == '{' || delim == '[' {
-				field := ""
+				field, echo := "", false
 				if top >= 0 {
-					field = open[top].field
+					field, echo = open[top].field, open[top].echo || goingAnswerEchoes[open[top].field]
 				}
-				open = append(open, container{object: delim == '{', wantKey: delim == '{', field: field})
+				open = append(open, container{object: delim == '{', wantKey: delim == '{', field: field, echo: echo})
 				continue
 			}
 			open = open[:top]
@@ -146,7 +148,7 @@ func goingIdentityNames(path string, answer []byte) []string {
 			open[top].wantKey = false
 			continue
 		}
-		if value, isText := token.(string); isText && (top < 0 || !goingAnswerText[open[top].field] && !goingAnswerReferences[open[top].field]) && goingNameWhole(value) {
+		if value, isText := token.(string); isText && (top < 0 || !open[top].echo && !goingAnswerText[open[top].field] && !goingAnswerReferences[open[top].field]) && goingNameWhole(value) {
 			names = append(names, value)
 		}
 		if top >= 0 && open[top].object {

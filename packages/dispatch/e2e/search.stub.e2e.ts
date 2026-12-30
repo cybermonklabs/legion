@@ -21,6 +21,7 @@ import {
   seedSearchFixture,
 } from "./search";
 import { knownMisses } from "./stub/known-misses";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
@@ -38,17 +39,6 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     request: "GET //stub/api/v1/search?q=astrolabe",
     row: "the rail Search control opens the palette and Escape returns focus to it",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/search?q=astrolabe",
-    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
-  },
-  {
-    project: "stub-phone",
-    request:
-      "POST //stub/api/v1/search-records/39b0877a-9a1c-49d9-af22-e4ab623f4c8b/opened-hits body:d827a102ce8b5feef78c657cd57e02bd3af683acab5b5abfc7c1a5c500b84b09",
-    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
   }
 );
 
@@ -77,6 +67,7 @@ const phoneTest = stubbed(async () => {
     selected: ["On the chart table"],
     text: "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the instrument's serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.",
   });
+  await markIssuesRead([fixture.commentIssueKey]);
   return fixture;
 });
 
@@ -138,6 +129,7 @@ phoneTest(
 
     await options.last().tap();
     const hits = 4;
+    await expect(dialog.getByTestId("search-degraded")).toBeVisible();
     await expect(options).toHaveCount(hits);
     await expect(dialog.getByRole("option", { name: /^issue / })).toHaveCount(1);
     await expect(dialog.getByRole("option", { name: /^ask / })).toContainText(

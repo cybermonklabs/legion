@@ -884,8 +884,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const { ticket } = shown;
     ticket.cancelled = true;
     if (shown.id !== undefined) {
-      if (!keep) forgetRun(shown.id);
-      void stopChangeRun(shown.id, input.login).catch(() => undefined);
+      const line = keep ? undefined : keptRun(shown.id);
+      if (line !== undefined) forgetRun(line.id);
+      void stopChangeRun(shown.id, input.login).catch(() => {
+        if (line !== undefined) keepRun(line);
+      });
     }
     setShown(undefined);
     setDraft("");

@@ -8,7 +8,6 @@ import {
   parseIssuePath,
   parseProjectPath,
   routeProjectOf,
-  unknownToShell,
 } from "../refs/page-routes";
 import { buildDispatchReference } from "../refs/routes";
 
@@ -77,13 +76,15 @@ export function blockReferenceOf(pathname: string, search: string, id: string): 
   return parseCanonicalBlockReference(reference) === undefined ? "" : reference;
 }
 
+export function projectOfPage(pathname: string, unknownToShell: boolean): string | undefined {
+  return unknownToShell ? undefined : routeProjectOf(pathname);
+}
+
 export function scopeOfProject(
   pathname: string,
-  search: string,
-  newPage = false
+  unknownToShell: boolean
 ): BarScopeName | undefined {
-  if (unknownToShell(pathname, search, newPage)) return undefined;
-  const project = routeProjectOf(pathname);
+  const project = projectOfPage(pathname, unknownToShell);
   return project === undefined ? undefined : { lead: "the project ", name: project };
 }
 
@@ -91,9 +92,9 @@ export function scopeOfPage(
   pathname: string,
   search: string,
   documentName: string | undefined,
-  newPage = false
+  unknownToShell: boolean
 ): BarScopeName | undefined {
-  if (unknownToShell(pathname, search, newPage)) return undefined;
+  if (unknownToShell) return undefined;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
     return { lead: "", name: issue.key };
@@ -105,12 +106,15 @@ export function scopeOfPage(
   if (project.kind === "document") {
     return { lead: "", name: documentName ?? project.slug };
   }
-  return scopeOfProject(pathname, search, newPage);
+  return scopeOfProject(pathname, false);
 }
 
-export function issueOfPage(pathname: string, search: string, newPage = false): string | undefined {
-  if (unknownToShell(pathname, search, newPage)) return undefined;
-  return parseIssuePath(pathname, search)?.key;
+export function issueOfPage(
+  pathname: string,
+  search: string,
+  unknownToShell: boolean
+): string | undefined {
+  return unknownToShell ? undefined : parseIssuePath(pathname, search)?.key;
 }
 
 export type BarScopeLevel = "block" | "page" | "project";

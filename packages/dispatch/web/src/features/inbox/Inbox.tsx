@@ -1,21 +1,21 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
-import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, innermostModal } from "@legion/design/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
   memo,
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { askThreadQuery, inboxQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -154,7 +154,7 @@ import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useInboxWrites } from "./ask-writes";
-import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
+import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
 import {
@@ -210,6 +210,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
+import { listHoldsAsksOf } from "./one-read";
 import { ASK_OPTION_KEYS, askOptionForKey, OptionDigitsContext } from "./option-digits";
 import {
   AskAnswerWritesContext,
@@ -281,6 +282,7 @@ import { InboxItemFocusContext } from "./useAnswerFormFocus";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
+import { useInboxAsks, useInboxReads } from "./useInboxAsks";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxHandOff } from "./useInboxHandOff";
 import {
@@ -436,6 +438,15 @@ const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = '[role="checkbox"]';
 
+/** Show departure inside the held card so the notice does not move the rest of the drawer. */
+function DrawerRowLeftNotice({ id, show }: { id: string; show: InboxShow }): ReactNode {
+  const rowsLeft = useContext(RowsLeftContext);
+  return (
+    <p className={`text-sm empty:sr-only ${textMutedOnCanvas}`} role="status">
+      {rowsLeft.has(id) ? ROW_LEFT_WORDS[show] : null}
+    </p>
+  );
+}
 /**
  * An ask the reader answered or replied to, as a row of Done: the Inbox's short row
  * (`ShortRowFrame`), its Title the question and its Marks how the reader handled it - their
@@ -594,6 +605,7 @@ const InboxShortRow = memo(function InboxShortRow({
  */
 const InboxCardRow = memo(function InboxCardRow({
   ask,
+  drawerShow,
   group: groupKey,
   marked,
   onAnswered,
@@ -606,6 +618,7 @@ const InboxCardRow = memo(function InboxCardRow({
   viewer,
 }: Omit<InboxRowProps, "ordinal"> & {
   ask: InboxRow;
+  drawerShow: InboxShow;
   onAnswered: AskAnswered;
   ordinalIndex: number | undefined;
   ordinalTotal: number | undefined;
@@ -630,6 +643,7 @@ const InboxCardRow = memo(function InboxCardRow({
       section={section}
       selected={false}
     >
+      {drawerShow === undefined ? null : <DrawerRowLeftNotice id={rowId(row)} show={drawerShow} />}
       <div className="mb-1.5 flex flex-col gap-1">
         <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
           {reads}
@@ -672,6 +686,7 @@ const InboxCardRow = memo(function InboxCardRow({
 /** A Reply or an Agent row where the question rows are cards: the row's mark over the card's
  *  shell, whose thread body - and whose **Dismiss** - is written elsewhere. */
 function ThreadCardRow({
+  drawerShow,
   group: groupKey,
   marked,
   onMark,
@@ -679,7 +694,7 @@ function ThreadCardRow({
   row,
   section,
   thread,
-}: InboxRowProps & { thread: MyReplyRow }): ReactNode {
+}: InboxRowProps & { drawerShow: InboxShow; thread: MyReplyRow }): ReactNode {
   return (
     <InboxRowShell
       group={groupKey}
@@ -689,6 +704,7 @@ function ThreadCardRow({
       section={section}
       selected={false}
     >
+      {drawerShow === undefined ? null : <DrawerRowLeftNotice id={rowId(row)} show={drawerShow} />}
       {/* The mark sits where a question card's does, on a line of its own above the card. */}
       <div className="mb-1.5 flex items-center gap-2">
         <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={thread} />
@@ -705,13 +721,14 @@ function ThreadCardRow({
  *  as a thread's card draws them (`ThreadRowCard`). */
 function AnsweredCardRow({
   answered,
+  drawerShow,
   group: groupKey,
   marked,
   onMark,
   onRelease,
   row,
   section,
-}: InboxRowProps & { answered: AnsweredAsk }): ReactNode {
+}: InboxRowProps & { answered: AnsweredAsk; drawerShow: InboxShow }): ReactNode {
   return (
     <InboxRowShell
       group={groupKey}
@@ -721,6 +738,7 @@ function AnsweredCardRow({
       section={section}
       selected={false}
     >
+      {drawerShow === undefined ? null : <DrawerRowLeftNotice id={rowId(row)} show={drawerShow} />}
       <div className="mb-1.5 flex min-w-0 items-center gap-2" data-inbox-card-identity="">
         {answered.thread === undefined ? null : (
           <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={answered.thread} />
@@ -811,32 +829,6 @@ function priorityPicksOut(writes: readonly Write[]): string[] {
     if (issue !== undefined) issues.add(issue);
   }
   return [...issues].sort();
-}
-
-/**
- * How many reads of the Inbox (`inboxQuery`) Dispatch has answered since the list mounted: each
- * fetch of it that succeeded, and none of the changes a write makes to its data itself - an
- * optimistic update, a rollback - which no answer of Dispatch's is. A read answered with what the
- * data already held counts as well, though it leaves that data as it was, the same array: the
- * read the Snooze names wait for (`snoozedHere`) is often that one, Dispatch confirming the
- * moment the optimistic update already drew.
- */
-function useInboxReads(): number {
-  const queryClient = useQueryClient();
-  const answered = useRef(0);
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      const hash = hashKey(inboxQuery().queryKey);
-      return queryClient.getQueryCache().subscribe((event) => {
-        if (event.type !== "updated" || event.query.queryHash !== hash) return;
-        if (event.action.type !== "success" || event.action.manual === true) return;
-        answered.current += 1;
-        onChange();
-      });
-    },
-    [queryClient]
-  );
-  return useSyncExternalStore(subscribe, () => answered.current);
 }
 
 /** The row to keep where the reader last saw it (`seen`), if any: one kept for the reader
@@ -1211,9 +1203,9 @@ function InboxBody({
   }
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
-  // One inbox query, which only this page and its drawer read; the list below is a client-side
-  // partition of it, so an answered row leaves every list of it at once.
-  const inbox = useQuery(inboxQuery());
+  // The Inbox's asks for the Assignee choice, with what Blocked on you counts beside them
+  // (`useInboxAsks`).
+  const { askCounts, inbox, ownAsks, waitingOn } = useInboxAsks(filter.assignees, viewer);
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
   const show: InboxShow = filter.show ?? "inbox";
@@ -2878,13 +2870,9 @@ function InboxBody({
   // go on the dialog's scope instead.
   const cardScope: KeymapScope = keymapScope === DIALOG_SCOPE ? keymapScope : "ask";
   useKeymapScope(cardScope === "ask" ? "ask" : null);
-  /** Whether the focus is in a dialog the list itself holds - a card's Decline to answer, drawn
-   *  in its row - which, as the innermost dialog, owns the keyboard: Escape closes it before
-   *  anything of the list under it. On the page a dialog's scope masks the list's keys already;
-   *  in the drawer both are the `dialog` scope's, so there the list's keys stand down for it. */
-  const inHeldDialog = () => {
-    const modal = closestMatching(document.activeElement, '[aria-modal="true"]');
-    return modal !== null && rowAround(modal) !== null;
+  const modalOverList = () => {
+    const modal = innermostModal();
+    return modal !== null && modal !== scroller?.current;
   };
   /** The card the Inbox's card keys act on: the selected question's (`answerHand`), but none
    *  while the focus is inside an ask card on a page that consults the `ask` scope, where that
@@ -2899,7 +2887,7 @@ function InboxBody({
         ? outsideAskCard()
           ? answerHand()
           : null
-        : inHeldDialog()
+        : modalOverList()
           ? null
           : (closestMatching(document.activeElement, "[data-ask-card]") ?? answerHand());
   const pendingOptionAsk = () => {
@@ -2928,15 +2916,14 @@ function InboxBody({
       (mode === "columns" && focusInPane() && paneWayBack() !== null));
   /** The list's own keys. While the compose dialog is open every key is the dialog's: in the
    *  drawer this list's keys stand in the dialog scope beside the dialog's, where `j` or Escape
-   *  would act on the list under it, so the list lets its keys go until the dialog closes. In the
-   *  drawer they also stand down while a dialog the list holds is open. */
+   *  would act on the list under it, so the list lets its keys go until the dialog closes. */
   const listKeys = (bindings: readonly KeyBinding[]): KeyBinding[] =>
     composing
       ? []
       : keymapScope === DIALOG_SCOPE
         ? bindings.map((binding) => ({
             ...binding,
-            when: () => !inHeldDialog() && binding.when?.() !== false,
+            when: () => !modalOverList() && binding.when?.() !== false,
           }))
         : [...bindings];
   // The card's own `1`–`9` and Enter, which act on the card the reading column or the focused
@@ -2994,7 +2981,7 @@ function InboxBody({
               document.activeElement === document.body ||
               document.activeElement === paneScroller()) &&
             inAnswerHand("[data-ask-answer]") !== null
-          : !composing && !inHeldDialog() && inAnswerHand("[data-ask-answer]") !== null),
+          : !composing && !modalOverList() && inAnswerHand("[data-ask-answer]") !== null),
     },
   ];
   // The lead goes in with the card's other keys, in the help's order.
@@ -3984,7 +3971,14 @@ function InboxBody({
     // type too. In Done a refused read leaves the other's rows standing, but no general field
     // shows a partial count. Answered by counts only the answers read and can still count that.
     const answersCounted = threads.answered && threads.answersError === undefined;
-    const counted = !threads.rowsRead.failed && !threads.rowsRead.reading;
+    // No count either while a new Assignee choice's asks read is out: the rows on screen are the
+    // last choice's (`inbox.isPlaceholderData`).
+    const counted =
+      !threads.rowsRead.failed && !threads.rowsRead.reading && !inbox.isPlaceholderData;
+    // Done lists the reader's own records whoever they wait on, so it counts every person;
+    // elsewhere a person is counted only where the list's read holds their asks.
+    const countsAssignee = (value: string): boolean =>
+      done || listHoldsAsksOf(waitingOn, value, viewer);
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -4037,7 +4031,8 @@ function InboxBody({
             first. Unassigned lists what the server resolved no person for, and every project
             naming a default assignee leaves nothing: it reads 0 and lists nothing, which is
             what the filter saying so is for. A person's count counts asks and threads, so it is
-            drawn only once the thread read has answered, as every field's above is. */}
+            drawn only once the thread read has answered, as every field's above is, and only
+            for a person whose asks the list's read holds (`countsAssignee`). */}
         <PeoplePicker
           {...filterPanel("assignee")}
           emptyMessage="No matching person."
@@ -4045,12 +4040,12 @@ function InboxBody({
           onChange={chooseAssignees}
           optionDetail={(value) => {
             const you = value === viewer;
-            if (!counted) return you ? "you" : undefined;
+            if (!counted || !countsAssignee(value)) return you ? "you" : undefined;
             return `${you ? "you · " : ""}${assigneeCounts.get(value) ?? 0}`;
           }}
           optionDetailLabel={(value) => {
             // While the thread read is out, the detail as drawn names the row: "you" or none.
-            if (!counted) return undefined;
+            if (!counted || !countsAssignee(value)) return undefined;
             return `${value === viewer ? "you, " : ""}${assigneeCounts.get(value) ?? 0} rows`;
           }}
           optionLabel={(value) => (value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value)}
@@ -4162,8 +4157,15 @@ function InboxBody({
   // an unread list as empty would be no number of the reader's. No switch is drawn beside an
   // agent narrowing or in the Dismissed view, where a count over the whole inbox would
   // contradict the list under it.
-  const waiting = needsYou(adoptedInbox ?? [], credentials.requests, viewer, plansWaiting ?? []);
-  const waitingCounted = credentials.status === "listed" && waiting.count > 0;
+  const counted = blockedOnYouCount({
+    asksWaiting: askCounts?.asks_waiting,
+    credentials,
+    list: adoptedInbox ?? [],
+    ownAsks: ownAsks ?? [],
+    plans: plansWaiting ?? [],
+    viewer,
+    waitingOn,
+  });
   const blockedOnYou = filter.section === "needs-you";
   const inboxSwitch: SegmentedControlProps | undefined =
     agent !== undefined || done
@@ -4196,10 +4198,10 @@ function InboxBody({
           parts: [
             { label: "All", value: "all" },
             {
-              count: waitingCounted ? waiting.count : undefined,
+              count: counted?.count,
               label: "Blocked on you",
               short: "You",
-              title: blockedOnYouText(waitingCounted ? waiting : undefined),
+              title: blockedOnYouText(counted),
               value: "needs-you",
             },
           ],
@@ -4646,7 +4648,7 @@ function InboxBody({
       threads.rows.some(
         (row) => row.kind === "answered" && row.answered.id === subject.answered.id
       );
-    const someLeft = cardsLeft !== undefined || (subjectLeft && !askStillListed);
+    const someLeft = subjectLeft && !askStillListed;
     // The row's reading pane: the same one beside the list and in the reading view. Its head's
     // approval chip tells this list of a review from its press (`reviewedHere`).
     const readingPane =
@@ -4845,11 +4847,14 @@ function InboxBody({
     // starts only once the sign-in read has answered, so it can answer after the asks read, and
     // saying that nothing needs the reader before it does is a statement the next commit takes
     // back. A list that can hold none says it is empty at once, rather than waiting for a read
-    // that a refusing server can keep out through two retries.
+    // that a refusing server can keep out through two retries. A list whose new Assignee choice's
+    // asks read is out (`inbox.isPlaceholderData`) holds the skeleton too: the rows it narrowed to
+    // nothing are the last choice's, and that read can bring the new choice's.
     //
     // Where the thread read was refused after its retries (`threads.refused`), the list says so
     // in place of the skeleton and the empty state, whatever that would have said: "Nothing needs
     // you" would tell a reader whose threads could not be read that nothing waits on them.
+    const rowsPending = threadRowsPending || inbox.isPlaceholderData;
     presented.current = [];
     presentedBands.current = { headings: [], layout, query: listQuery };
     const empty = (
@@ -4865,7 +4870,7 @@ function InboxBody({
       >
         {threads.refused && !done ? (
           <ThreadsRefused focus />
-        ) : threadRowsPending ? (
+        ) : rowsPending ? (
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
           <EmptyState
@@ -4896,7 +4901,7 @@ function InboxBody({
     // Only the supplementary section remains once every read has answered and no list content
     // or pane is drawn. A refusal replaces the empty state, but never a pending skeleton.
     const onlyCredentialSection =
-      !threadRowsPending &&
+      !rowsPending &&
       (threads.refused || emptyMessage === undefined) &&
       emptySubject === undefined &&
       credentials.status !== "loading";
@@ -4991,6 +4996,7 @@ function InboxBody({
         <InboxCardRow
           {...card}
           ask={row.ask}
+          drawerShow={show}
           key={id}
           onAnswered={answerDrawnRow}
           onMark={markShortRow}
@@ -5001,9 +5007,9 @@ function InboxBody({
       );
     }
     if (row.kind === "answered") {
-      return <AnsweredCardRow {...shared} answered={row.answered} key={id} />;
+      return <AnsweredCardRow {...shared} answered={row.answered} drawerShow={show} key={id} />;
     }
-    return <ThreadCardRow {...shared} key={id} thread={row.thread} />;
+    return <ThreadCardRow {...shared} drawerShow={show} key={id} thread={row.thread} />;
   };
 
   // One list, keyed by row id, with the band headings as items between the rows: a row that

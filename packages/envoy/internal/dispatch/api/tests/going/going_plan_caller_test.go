@@ -308,6 +308,7 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 		reason string
 	}{
 		{"a refusal that passes by itself", apicode.DocNewerContent, "a newer build wrote an element of the document"},
+		{"a busy issue", apicode.EditQueueFull, "the issue is busy"},
 		{"a fault of the server", apicode.InternalError, core.GoingRowUnwrittenWordsForTest},
 	} {
 		for _, behind := range []struct {

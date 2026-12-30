@@ -871,6 +871,34 @@ test("Escape in the empty box stops a working run and gives back the words that 
   }
 });
 
+test("a run whose stop at Escape never reached Dispatch comes back to the bar's kept runs, and can be stopped there", async () => {
+  const bar = openBar();
+  let reached = false;
+  bar.answers.set(`PUT ${stateOf("run-1")}`, () => {
+    if (!reached) throw new ApiError(503, { code: "UNAVAILABLE", error: "try later" });
+    return stoppedOf(bar, "run-1");
+  });
+  try {
+    await startRun(bar);
+    await bar.user.keyboard("{Escape}");
+    await tick(3000, 100);
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    await bar.user.clear(box());
+    await flush();
+    expect(keptLines()[0]?.textContent).toContain(ASKED);
+    reached = true;
+    await openKept(bar);
+    await bar.user.keyboard("{Escape}");
+    await tick(3000, 100);
+    await bar.user.clear(box());
+    await flush();
+    expect(runOf(bar, "run-1").state).toBe("stopped");
+    expect(keptLines()).toEqual([]);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("Escape in the empty box stops a run just started, before its first read comes back", async () => {
   const bar = openBar();
   try {

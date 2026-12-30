@@ -231,6 +231,12 @@ func (s *server) withinReviewLimit(ctx context.Context, limit time.Duration, rev
 }
 
 func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input goingReviewInput, lost bool) (*goingplan.Plan, error) {
+	return core.WithClaimHolders(ctx, s.Server, func(ctx context.Context, holders map[string]core.PlanHolder) (*goingplan.Plan, error) {
+		return s.keepGoingReviewOn(ctx, limit, id, person, signIn, input, lost, holders)
+	}, core.ErrPlanClaimContended)
+}
+
+func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input goingReviewInput, lost bool, holders map[string]core.PlanHolder) (*goingplan.Plan, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -275,6 +281,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err != nil {
 		return nil, err
 	}
+	reader.Holders = holders
 	if err := reader.ReleaseForAPI(ctx, plan); err != nil {
 		return nil, err
 	}
@@ -289,6 +296,9 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 		next.Version, err = goingplan.Version(next)
 	} else {
 		next, refreshed, err = goingplan.Review(ctx, *plan, input.Rows, reader)
+	}
+	if len(reader.Unjudged) != 0 {
+		return nil, core.PlanClaimsUnjudged{Claims: reader.Unjudged}
 	}
 	if err != nil {
 		return nil, err
