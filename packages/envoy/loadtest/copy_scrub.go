@@ -174,6 +174,9 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, kept copyKept,
 		if structuralJSONString(field, x) || (keep[path] && scrubIssueKeyRE.MatchString(x)) {
 			return x
 		}
+		if strings.HasSuffix(strings.ToLower(field), "sha256") && len(x) == 64 && scrubDigestRE.MatchString(x) {
+			return textSum(fmt.Sprintf("%d:%s", kept.seed, x))
+		}
 		*seed++
 		return replacePrivateString(x, *seed)
 	case []any:
@@ -261,7 +264,7 @@ func structuralJSONString(field, s string) bool {
 		return scrubUUIDRE.MatchString(s) || scrubIssueKeyRE.MatchString(s) || scrubNumberRE.MatchString(s)
 	case f == "key" || f == "issue" || strings.HasSuffix(f, "_key") || strings.HasSuffix(f, "_keys"):
 		return scrubIssueKeyRE.MatchString(s)
-	case strings.HasSuffix(f, "sha") || strings.HasSuffix(f, "sha256") || strings.HasSuffix(f, "commit"):
+	case strings.HasSuffix(f, "sha") || strings.HasSuffix(f, "commit"):
 		return scrubDigestRE.MatchString(s)
 	}
 	return false

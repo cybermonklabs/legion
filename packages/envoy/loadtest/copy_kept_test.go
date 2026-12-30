@@ -101,6 +101,8 @@ func TestEachServerWrittenKeptFieldIsKeptByItsOwnRuleAlone(t *testing.T) {
 		"legion_current.state":       "working",
 		"legion_observations.kind":   "gate",
 		"legion_observations.state":  "idle",
+
+		"events.content_sha256_source": "backfill",
 	}
 	none := copyKept{fields: copyRules["legion_event_parts"].KeptJSONFields, seed: 29}
 	for _, name := range slices.Sorted(maps.Keys(cases)) {
