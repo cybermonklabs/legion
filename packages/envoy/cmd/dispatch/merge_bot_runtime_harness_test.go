@@ -797,13 +797,8 @@ func (h *mergeBotRuntime) cli(args ...string) string {
 	return out
 }
 
-// runtimeInactiveStepLine is the line print mode adds after each bot step in an inactive-* case, so
-// that the case can wait for a step that writes nothing.
 var runtimeInactiveStepLine = runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"}
 
-// runtimeOverlayMutations are the mutations one component's build takes, in the order they apply:
-// print mode's step line in an inactive-* case, then the control's own, if it plants them in that
-// component.
 func runtimeOverlayMutations(component string, printInactive bool, control runtimeControl) []runtimeMutation {
 	var mutations []runtimeMutation
 	if component == "server" && printInactive {
@@ -815,11 +810,7 @@ func runtimeOverlayMutations(component string, printInactive bool, control runti
 	return mutations
 }
 
-// runtimePatched applies the mutations in order to the files they name under root. Each applies to
-// the text the mutations before it left, and fill rewrites each planted text first. It gives the
-// patched text of each file by its path, or an error at the first anchor that does not occur
-// exactly once.
-func runtimePatched(root string, mutations []runtimeMutation, fill func(string) string) (map[string]string, error) {
+func runtimePatched(root string, mutations []runtimeMutation) (map[string]string, error) {
 	texts := map[string]string{}
 	for _, m := range mutations {
 		path := filepath.Join(root, m.File)
@@ -834,7 +825,7 @@ func runtimePatched(root string, mutations []runtimeMutation, fill func(string) 
 		if count := strings.Count(text, m.Old); count != 1 {
 			return nil, fmt.Errorf("%q occurs %d times in %s", m.Old, count, path)
 		}
-		texts[path] = strings.Replace(text, m.Old, fill(m.New), 1)
+		texts[path] = strings.Replace(text, m.Old, m.New, 1)
 	}
 	return texts, nil
 }
@@ -851,7 +842,11 @@ func (h *mergeBotRuntime) overlayFlags(component string) []string {
 	if len(mutations) == 0 {
 		return nil
 	}
-	texts, err := runtimePatched(runtimeSource(h.t), mutations, strings.NewReplacer("${BASE}", h.base, "${HEAD}", h.pulls[0].Head).Replace)
+	fill := strings.NewReplacer("${BASE}", h.base, "${HEAD}", h.pulls[0].Head)
+	for i := range mutations {
+		mutations[i].New = fill.Replace(mutations[i].New)
+	}
+	texts, err := runtimePatched(runtimeSource(h.t), mutations)
 	if err != nil {
 		h.t.Fatalf("control %s: %v", *mergeBotRuntimeControl, err)
 	}
