@@ -2297,6 +2297,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	committed := s.clock().Now()
 	if storedReceipt != "" {
 		w.Header().Set(docs.UpdateReceiptHeader, storedReceipt)
 	}
@@ -2308,7 +2309,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
+		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
 			func(ctx context.Context) (model.Viewer, error) { return s.callerViewer(r.WithContext(ctx)) }),
 	}
 	if artifact.IssueKey == nil || advice == nil {

@@ -1351,7 +1351,6 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "SHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
-	RefreshEverySearchTermStats(context.Background(), database.Pool)
 	logged := captureLog(t)
 
 	for _, shape := range []struct {
@@ -1493,7 +1492,8 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}, refused: degradedQuery}
 	logged, logger := serverLog()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), logger: logger})
+	held := clocktest.Held()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: held, logger: logger})
 	issue := createInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)

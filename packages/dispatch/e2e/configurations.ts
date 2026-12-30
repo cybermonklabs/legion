@@ -138,6 +138,7 @@ const clockSpecNames: readonly string[] = [
   "model-aid-latency",
   "nested-directive",
   "textarea-list-newline-timing",
+  "threads-large",
 ];
 
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts$`);
