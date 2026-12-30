@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -162,9 +161,11 @@ func runCopyKeywordFill(t *testing.T, ctx context.Context, database *store.Store
 	close(serving)
 	fillCtx, stop := context.WithCancel(ctx)
 	stopped := make(chan error, 1)
+	leases := storetest.RawLeases(t, database.Pool)
 	go func() {
 		stopped <- textversions.Run(fillCtx, textversions.Config{
-			Leases: storetest.RawLeases(t, database.Pool), Horizon: events.NewHorizon(database.Pool), Latency: sessionanswers.NewLatency(time.Now), Serving: serving,
+			Leases: leases, Horizon: events.NewHorizon(database.Pool), Serving: serving,
+			LoadSignal: textversions.NewLoadSignal(leases), PauseBackends: textversions.DefaultPauseBackends,
 		})
 	}()
 	settled := awaitCopyWorkSettled(t, ctx, database, "search_text_versions_fill")

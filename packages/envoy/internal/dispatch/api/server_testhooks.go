@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,5 +21,11 @@ func (s *server) wireDeliveryCommitHook() {
 		s.BeforeDeliveryCommit = func(ctx context.Context, _ pgx.Tx, write core.DeliveryWrite) error {
 			return hook(ctx, write.PostKind, write.PostID)
 		}
+	}
+}
+
+func (s *server) refuseUnmountedTestRouteHooks(routes []core.ApiRoute) {
+	if unmounted := core.UnmountedTestRouteHooks(s.Deps.TestHooks.Routes, routes); len(unmounted) > 0 {
+		panic("api.Register: a test route hook names a route the table does not mount: " + strings.Join(unmounted, "; "))
 	}
 }
