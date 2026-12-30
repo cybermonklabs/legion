@@ -11951,7 +11951,7 @@ grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts" | grep -qF 'loadgen seed-
 awk '/^---$/ { fill = 0 } /name: dispatch-fill$/ { fill = 1 } fill && /value: https:\/\/stub-embed\.[a-z0-9-]+\.svc$/ { found = 1 } END { exit !found }' "$fake/applied.yaml" ||
   fail "dispatch-fill, which fills the seed's vectors, was applied without the stand-in embedder"
 embedder_waits "prepare on a seed" dispatch-fill dispatch-m1 dispatch-rank dispatch
-in_order "server=$(kline 'scale deployment dispatch --replicas 1')" "finish=$(kline '# copy-seed-finish')" "graphs=$(kline 'with parts as (' last)" \
+in_order "server=$(kline 'scale deployment dispatch --replicas 1')" "finish=$(kline '# copy-seed-finish')" "graphs=$(kline 'with rule as (' last)" \
   "read=$(kline 'with missing as (' last)" "rank=$(kline '# copy-rank-copy')"
 in_order "quota=$(kline 'set env deployment/dispatch-fill DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000000')" "start=$(kline 'scale deployment dispatch-fill --replicas 1')"
 pass "prepare --seed-manifest moves a seed's older id map under the names loadgen reads, after the fixture preparation and before the head's migrate Job, and ranks the copy only once its Dispatch, given the stand-in embedder, has read the copy's meaning graphs"
