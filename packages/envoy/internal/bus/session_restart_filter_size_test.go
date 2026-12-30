@@ -297,6 +297,7 @@ func TestAnUpdateOfAConsumerIsWithinItsCreateItsNameAndTheRoomForIt(t *testing.T
 			}
 			update, _ := rig.consumers.updated(consumerInfo(t, rig.consumers, longListSession).Config, wholeFilters(follows))
 			update.OptStartSeq = math.MaxUint64
+			update.Description = filterUpdateMark + strings.Repeat("A", 22)
 			bytesOf := func(config jetstream.ConsumerConfig, action string) int64 {
 				t.Helper()
 				size, err := upsertBytes(config, action)

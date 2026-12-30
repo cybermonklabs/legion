@@ -61,7 +61,7 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 	for _, want := range []string{
 		"HOME=/home/legion", "CLAUDE_CODE_EXECUTABLE=/opt/claude/bin/claude", "CLAUDE_CONFIG_DIR=" + settings.ConfigDir,
-		"CLAUDE_CODE_DISABLE_CRON=1", "CLAUDE_CODE_THINKING_DISPLAY=summarized", "CLAUDE_CODE_TMPDIR=/tmp/a7",
+		"CLAUDE_CODE_DISABLE_CRON=1", "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=65536", "CLAUDE_CODE_THINKING_DISPLAY=summarized", "CLAUDE_CODE_TMPDIR=/tmp/a7",
 		"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1", "ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
 	} {
 		if !slices.Contains(command.Environment, want) {
