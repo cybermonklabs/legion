@@ -3047,7 +3047,7 @@ token request. After the body, it reads the grant's values again and sends the r
 values of that read. It refuses the request if the grant has expired (`407 GRANT_NOT_LIVE`), a
 refresh refuses the grant, the refresh no longer releases the request's slot
 (`403 NO_VALUE_RELEASED`), the refreshed channel list no longer allows the Slack post, or the
-refreshed values changed type, GitHub value or restrictions (`503 GRANT_UNREADABLE`, so the command
+refreshed values changed type or GitHub value, or added restrictions (`503 GRANT_UNREADABLE`, so the command
 can send the request again). AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
 stream and are checked by the watch.
 
