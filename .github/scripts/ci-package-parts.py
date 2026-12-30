@@ -81,7 +81,7 @@ def plan(packages):
     return parts + ['other'] if parts else []
 
 
-def assign(label, parts, *, separate_listener):
+def assign(label, parts, *, separate_listener, share_tools):
     package = label[2:].partition(':')[0]
     if separate_listener and package == PROGRAMS + '/listener':
         return 'api'
@@ -99,6 +99,13 @@ def assign(label, parts, *, separate_listener):
     if not inside(package, ENVOY):
         if 'plugins' in parts and inside(package, 'packages'):
             return 'plugins'
+        if share_tools:
+            if package in {'packages/design', 'packages/proof-editor'}:
+                return 'layout'
+            if inside(package, 'scripts'):
+                return 'scripts'
+            if package == 'tests/models':
+                return 'other'
         if 'tools' in parts:
             return 'tools'
     return 'other'
@@ -112,12 +119,15 @@ def divide(labels, parts):
     separate_listener = ('programs' in parts and 'api' in parts and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
     buckets = {name: [] for name in parts}
+    share_tools = (set(parts) == {'layout', 'web', 'scripts', 'tools', 'other'} and
+                   any(label.startswith('//tests/models:') for label in labels))
     for label in labels:
         match = re.fullmatch(r'//([a-zA-Z0-9_./+-]*):([^\s:*]+)', label)
         if (not match or '...' in match[1] or match[2] in ('all', 'all-targets') or
                 any(segment in ('', '.', '..') for segment in match[1].split('/') if match[1])):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
-        buckets[assign(label, parts, separate_listener=separate_listener)].append(label)
+        part = assign(label, parts, separate_listener=separate_listener, share_tools=share_tools)
+        buckets[part].append(label)
     return buckets
 
 
