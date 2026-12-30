@@ -85,14 +85,15 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 
 	var database *store.Store
 	if existing := target.existingStore(); existing != nil {
-		database = existing
+		database, err = quietSearchWrites(ctx, existing)
 	} else if opts.Probe == nil {
-		opened, err := store.Open(ctx, dsnWithSetting(target.targetDSN(), copySessionSetting))
-		if err != nil {
-			return nil, fmt.Errorf("open target database: %w", err)
-		}
-		database = opened
-		defer opened.Pool.Close()
+		database, err = openCopyStore(ctx, target.targetDSN())
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open target database: %w", err)
+	}
+	if database != nil {
+		defer database.Pool.Close()
 	}
 
 	probe := opts.Probe
