@@ -1,0 +1,51 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "authored_question": {
+      "description": "Refused, as question is.",
+      "type": "string"
+    },
+    "multiple": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "options": {
+      "items": {
+        "$ref": "#/components/schemas/AskOption"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "question": {
+      "description": "Refused. This route keeps the question; reword it with PATCH /api/v1/asks/{id}.",
+      "type": "string"
+    },
+    "ref": {
+      "description": "Send a Dispatch reference to replace the attached reference, or an empty string to clear it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "urgency": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "type": "object"
+}
