@@ -217,6 +217,10 @@ def call(name, args):
         if isinstance(args[0], list):
             return any(equal(item, args[1]) for item in args[0])
         return text(args[1]).lower() in text(args[0]).lower()
+    if name == "endsWith":
+        if args[0] is None:
+            raise ValueError("endsWith of an unknown value is not modelled")
+        return text(args[0]).lower().endswith(text(args[1]).lower())
     if name in ("success", "always"):
         return True
     if name in ("cancelled", "failure"):
@@ -452,7 +456,7 @@ class ExpressionTest(unittest.TestCase):
             "pull_request": {"number": 7, "draft": False, "title": "Release-Lane: urgent",
                              "body": "fix (#8)\n\nRelease-Lane: urgent only during incidents"},
             "head_commit": {"message": "fix (#7)\n\nRelease-Lane: Urgent"}}}}
-        urgent_line = "contains(format(fromJSON('\"{0}\\n\"'), %s), fromJSON('\"\\nRelease-Lane: urgent\\n\"'))"
+        urgent_line = "endsWith(%s, fromJSON('\"\\nRelease-Lane: urgent\"'))"
         cases = {
             "github.run_attempt != '1' && 'rerun' || 'first'": "first",
             "github.event.pull_request.draft && 'draft' || 'ready'": "ready",
@@ -463,6 +467,8 @@ class ExpressionTest(unittest.TestCase):
             urgent_line % "github.event.head_commit.message": True,
             urgent_line % "github.event.pull_request.title": False,
             urgent_line % "github.event.pull_request.body": False,
+            "endsWith('fix (#7)', '(#7)')": True,
+            "endsWith('fix (#7)', 'FIX')": False,
             "contains(fromJSON('[\"a\", \"B\"]'), 'b')": True,
         }
         for expression, expected in cases.items():
@@ -634,25 +640,63 @@ class ReplacedHeadTest(unittest.TestCase):
         self.assertEqual("cancelled", repo.state(started["a.yaml"]))
         self.assertEqual("skipped", repo.state(started["b.yaml"]))
 
-    def test_only_a_whole_release_lane_line_puts_a_main_push_in_the_urgent_release_group(self):
+    def release_group_of(self, workflows, message):
+        repo = Repository(workflows)
+        run = repo.push("refs/heads/main", MAIN_SHA, message=message)["release.yaml"]
+        return [entry["group"] for entry in repo.entries
+                if entry["run"] == run and entry["group"].startswith("release-packages-")]
+
+    def test_only_a_last_release_lane_line_puts_a_main_push_in_the_urgent_release_group(self):
         workflows = current_workflows()
         member = "Train-Run: 1\nTrain-Member: #1 " + "a" * 40
+        crlf = "fix: a change (#1)\r\n\r\nTrain-Run: 1\r\nTrain-Member: #1 " + "a" * 40 + "\r\nRelease-Lane: urgent"
         cases = {
             "fix: a change (#1)": "release-packages-main",
             "fix: a change (#1)\n\nRelease-Lane: urgent": "release-packages-main-urgent",
-            "fix: a change (#1)\n\nRelease-Lane: urgent\n" + member: "release-packages-main-urgent",
+            "fix: a change (#1)\n\n" + member + "\nRelease-Lane: urgent": "release-packages-main-urgent",
+            "fix: a change (#1)\n\n" + member + "\nRelease-Lane: urgent\n": "release-packages-main-urgent",
+            "fix: a change (#1)\n\n" + member + "\nrelease-lane: URGENT": "release-packages-main-urgent",
+            crlf: "release-packages-main-urgent",
+            crlf + "\r\n": "release-packages-main-urgent",
+            crlf + "\r": "release-packages-main-urgent",
+            "fix: a change (#1)\n\nRelease-Lane: urgent\n" + member: "release-packages-main",
+            "fix: a change (#1)\n\n" + member + "\nRelease-Lane: urgent\n\n": "release-packages-main",
             "fix: a change (#1)\n\nRelease-Lane: urgent only during incidents": "release-packages-main",
-            "fix: a change (#1)\n\nRelease-Lane: urgent only during incidents\n" + member: "release-packages-main",
             "fix: a change (#1)\n\nRelease-Lane: urgently": "release-packages-main",
+            "fix: a change (#1)\n\nXRelease-Lane: urgent": "release-packages-main",
+            "fix: a change (#1)\n\n> Release-Lane: urgent": "release-packages-main",
             "Release-Lane: urgent": "release-packages-main",
         }
         for message, group in cases.items():
             with self.subTest(message=message):
-                repo = Repository(workflows)
-                run = repo.push("refs/heads/main", MAIN_SHA, message=message)["release.yaml"]
-                held = [entry["group"] for entry in repo.entries
-                        if entry["run"] == run and entry["group"].startswith("release-packages-")]
-                self.assertEqual([group], held)
+                self.assertEqual([group], self.release_group_of(workflows, message))
+
+    def pull_request_text_takes_no_urgent_slot(self, workflows, target_first):
+        bot = "\n\nTrain-Run: 41\nTrain-Member: #{0} " + "a" * 40 + "{1}"
+        fenced = ("docs(release): explain the urgent lane (#9)\n\n## Change\n\nThe merge bot ends the message with\n\n"
+                  "```\nRelease-Lane: urgent\n```\n\nfor a pull request with the label urgent-release.")
+        bot_squash_without_run = "fix: b (#10)\n\nTrain-Member: #10 " + "b" * 40
+        repo = Repository(workflows)
+
+        def main(sha, message):
+            return repo.push("refs/heads/main", sha, message=message)["release.yaml"]
+        running = main("1" * 40, "fix(daemon): repair production (#7)" + bot.format(7, "\nRelease-Lane: urgent"))
+        waiting = main("2" * 40, "fix(daemon): repair production again (#8)" + bot.format(8, "\nRelease-Lane: urgent"))
+        copied = main("3" * 40, fenced)
+        landed = main("4" * 40, bot_squash_without_run)
+        self.assertEqual("pending", repo.state(waiting))
+        self.assertNotEqual("cancelled", repo.state(running))
+        for run in (copied, landed):
+            held = [entry["group"] for entry in repo.entries
+                    if entry["run"] == run and entry["group"].startswith("release-packages-")]
+            self.assertEqual(["release-packages-main"], held)
+
+    def test_pull_request_text_in_a_squash_message_neither_takes_nor_replaces_an_urgent_slot(self):
+        self.pull_request_text_takes_no_urgent_slot(current_workflows(), False)
+
+    def test_known_limit_a_merger_who_copies_a_body_that_ends_with_the_marker_copies_the_lane(self):
+        message = "fix: b (#10)\n\nThe body ends with the marker.\n\nRelease-Lane: urgent"
+        self.assertEqual(["release-packages-main-urgent"], self.release_group_of(current_workflows(), message))
 
     def test_a_staging_push_cancels_no_other_staging_run(self):
         repo = Repository(current_workflows())
@@ -756,6 +800,12 @@ class MutationTest(unittest.TestCase):
         self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
             "ci.yaml": [("types: [opened, synchronize, reopened, ready_for_review]", "types: [opened, synchronize, reopened]")],
             "ci-full.yaml": [("types: [opened, reopened, ready_for_review]", "types: [opened, reopened]")],
+        })
+
+    def test_a_marker_line_anywhere_in_the_message_lets_copied_text_replace_the_waiting_urgent_run(self):
+        self.fails(ReplacedHeadTest.pull_request_text_takes_no_urgent_slot, {
+            "release.yaml": [("endsWith(github.event.head_commit.message, fromJSON('\"\\nRelease-Lane: urgent\"'))",
+                              "contains(github.event.head_commit.message, fromJSON('\"\\nRelease-Lane: urgent\\n\"'))")],
         })
 
 

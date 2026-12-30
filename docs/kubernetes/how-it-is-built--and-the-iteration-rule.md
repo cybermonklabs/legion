@@ -2,7 +2,7 @@
 
 Production builds run in `release.yaml` on pushes to `main`.
 A push run is in one of two concurrency groups, both with `cancel-in-progress: false` and no `queue: max`.
-A push whose squash commit message has a line that is exactly `Release-Lane: urgent` runs in `release-packages-main-urgent`, and every other push runs in `release-packages-main`.
+A push whose squash commit message ends with the line `Release-Lane: urgent` runs in `release-packages-main-urgent`, and every other push runs in `release-packages-main`.
 So a newer push never stops a run that has started, and in each group one whole run finishes, publication included, before the next one starts.
 Only one run waits in each group: GitHub keeps the one that arrived last and cancels the one it replaces before any of its jobs starts.
 A waiting run at a newer commit carries the changes of the runs that it replaced, so those need no retry.
@@ -10,8 +10,11 @@ It can also be at an older commit, since two pushes can arrive out of order and 
 Then the newer changes are released with the next push, or sooner if you rerun the newest push run with `gh run rerun <run-id>`.
 The price is time: the releases of a group go one after another, and a change waits for the whole run under way before its own release starts.
 An urgent repair need not wait for it.
-The merge bot writes the line `Release-Lane: urgent` when the pull request has the label `urgent-release`; whoever merges by hand writes it in the squash message.
-Only a whole line counts, in any capitals: the title, a line with more words such as `Release-Lane: urgent only during incidents`, or the words inside a sentence do not make a push urgent.
+The merge bot ends its squash message with the line `Release-Lane: urgent` when the pull request has the label `urgent-release`.
+The bot always sends its own message, so no pull request text reaches a squash it makes.
+Whoever merges by hand writes that line as the last line of the squash message, after any copied pull request text.
+Only the last line counts, in any capitals, with or without LF, CR or CRLF after it: the title, a line with more words such as `Release-Lane: urgent only during incidents`, the words inside a sentence, and a marker line that other lines follow, such as one inside a fenced example, do not make a push urgent.
+A merger who copies a pull request description as the end of the message copies its last line too, so a description that ends with that exact line takes the urgent lane; the bot never copies one.
 An urgent run starts beside the run under way in the other group.
 Both groups plan and reserve tags in one queue, `release-production`.
 Each signer publishes in a queue of its own, and the worker's `publish_worker` job, which reads the Legion source check again and then publishes the Legion version tag and release, holds `release-publish-legion`, so the runs of both groups publish Legion one at a time.

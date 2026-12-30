@@ -178,6 +178,8 @@ def evaluate(node, context, successful, cancelled):
         if isinstance(haystack, list):
             return any(string(item).lower() == string(needle).lower() for item in haystack)
         return string(needle).lower() in string(haystack).lower()
+    if name == "endswith":
+        return string(args[0]).lower().endswith(string(args[1]).lower())
     raise ValueError(f"Unsupported workflow function: {name}")
 
 
@@ -1937,13 +1939,14 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         })
 
     def test_an_urgent_push_starts_beside_the_push_under_way_and_only_the_newest_urgent_one_waits(self):
-        urgent = "fix(daemon): repair production (#7)\n\nRelease-Lane: urgent"
+        urgent = "fix(daemon): repair production (#7)\n\nTrain-Run: 41\nTrain-Member: #7 " + "a" * 40 + "\nRelease-Lane: urgent"
         self.assertEqual(release_runs([
             ("100", "push"), ("101", "push", urgent), ("102", "push"),
-            ("103", "push", "fix: a (#8)\n\nRelease-Lane: urgent\nCo-authored-by: A <a@example.invalid>"),
+            ("103", "push", "fix: a (#8)\r\n\r\nTrain-Member: #8 " + "b" * 40 + "\r\nRelease-Lane: urgent\r\n"),
             ("104", "workflow_dispatch"), ("105", "push", "docs: name Release-Lane: urgent in a sentence (#9)"),
-            ("106", "push", "Release-Lane: urgent"), ("107", "push", "fix: b (#10)\n\nrelease-lane: URGENT"),
-            ("108", "push", "fix: c (#11)\n\nRelease-Lane: urgent only during incidents"),
+            ("106", "push", "docs: copy a description (#12)\n\n```\nRelease-Lane: urgent\n```"),
+            ("107", "push", "fix: b (#10)\n\nrelease-lane: URGENT"),
+            ("108", "push", "fix: c (#11)\n\nRelease-Lane: urgent\nCo-authored-by: A <a@example.invalid>"),
         ]), {
             "release-packages-main": (["100", "108"], ["102", "105", "106"]),
             "release-packages-main-urgent": (["101", "107"], ["103"]),

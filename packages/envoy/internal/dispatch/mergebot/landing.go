@@ -205,8 +205,8 @@ func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
 
 func (b *Bot) noteMissingTrailers(s Staging, layers []MergeLayer, commits []Commit) {
 	for i, layer := range layers {
-		want := landMessage(s, Member{Number: layer.Number, Head: layer.Head}, false)
-		if want != "" && strings.HasSuffix(strings.TrimRight(commits[i].Message, "\n"), "\n"+want) {
+		message := strings.TrimSuffix(strings.TrimRight(commits[i].Message, "\n"), "\n"+releaseLaneTrailer)
+		if lastRun(s) != 0 && strings.HasSuffix(message, "\n"+landMessage(s, Member{Number: layer.Number, Head: layer.Head}, false)) {
 			continue
 		}
 		b.log().Info("dispatch: merge bot: a pull request landed with no Train-Run or Train-Member trailer",
@@ -402,7 +402,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	message := landMessage(l.s, top, urgentRelease(prs[top.Number]))
 	if lastRun(l.s) == 0 {
-		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run",
+		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run trailer, since the staging's last push has no run",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "head", top.Head)
 	}
 	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, message, workflows)
@@ -439,11 +439,12 @@ func urgentRelease(pr mergewindow.PullRequest) bool {
 
 func landMessage(s Staging, m Member, urgent bool) string {
 	var lines []string
+	if run := lastRun(s); run != 0 {
+		lines = append(lines, fmt.Sprintf("Train-Run: %d", run))
+	}
+	lines = append(lines, fmt.Sprintf("Train-Member: #%d %s", m.Number, m.Head))
 	if urgent {
 		lines = append(lines, releaseLaneTrailer)
-	}
-	if run := lastRun(s); run != 0 {
-		lines = append(lines, fmt.Sprintf("Train-Run: %d\nTrain-Member: #%d %s", run, m.Number, m.Head))
 	}
 	return strings.Join(lines, "\n")
 }

@@ -77,7 +77,7 @@ on:
         type: string
 concurrency:
   group: >-
-    release-packages-${{ github.event_name == 'push' && (contains(format(fromJSON('"{0}\n"'), github.event.head_commit.message), fromJSON('"\nRelease-Lane: urgent\n"')) && 'main-urgent' || 'main') || github.run_id }}
+    release-packages-${{ github.event_name == 'push' && ((endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\n"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r\n"'))) && 'main-urgent' || 'main') || github.run_id }}
   cancel-in-progress: false
 permissions: {}
 jobs:
@@ -2356,8 +2356,8 @@ refuses "$RELEASE" planning-caller-actions-read $'    uses: ./'"$BACKFILL"$'\n'"
   "job 'plan_and_reserve' must call planning with contents: write only"
 
 echo "case: push runs share one group, urgent push runs a second, neither cancels its running run, and each manual run has a group of its own"
-release_group=$'concurrency:\n  group: >-\n    release-packages-${{ github.event_name == \'push\' && (contains(format(fromJSON(\'"{0}\\n"\'), github.event.head_commit.message), fromJSON(\'"\\nRelease-Lane: urgent\\n"\')) && \'main-urgent\' || \'main\') || github.run_id }}\n  cancel-in-progress: false\n'
-release_rule="release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit message has the whole line Release-Lane: urgent"
+release_group=$'concurrency:\n  group: >-\n    release-packages-${{ github.event_name == \'push\' && ((endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\n"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r\\n"\'))) && \'main-urgent\' || \'main\') || github.run_id }}\n  cancel-in-progress: false\n'
+release_rule="release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit message ends with the line Release-Lane: urgent"
 refuses "$RELEASE" group-missing "$release_group" '' "$release_rule"
 refuses "$RELEASE" group-cancels "$release_group" "${release_group/false/true}" "$release_rule"
 refuses "$RELEASE" group-cancels-pushes "$release_group" \
@@ -2366,11 +2366,11 @@ refuses "$RELEASE" group-keeps-every-push "$release_group" "$release_group"$'  q
 refuses "$RELEASE" group-push-by-commit "|| 'main') ||" '|| github.sha) ||' "$release_rule"
 refuses "$RELEASE" group-urgent-by-commit "&& 'main-urgent' ||" '&& github.sha ||' "$release_rule"
 refuses "$RELEASE" group-urgent-shares-main "&& 'main-urgent' ||" "&& 'main' ||" "$release_rule"
-refuses "$RELEASE" group-urgent-anywhere-in-message $'fromJSON(\'"\\nRelease-Lane: urgent\\n"\')' "'Release-Lane: urgent'" "$release_rule"
-refuses "$RELEASE" group-urgent-line-start-only $'fromJSON(\'"\\nRelease-Lane: urgent\\n"\')' \
-  $'fromJSON(\'"\\nRelease-Lane: urgent"\')' "$release_rule"
-refuses "$RELEASE" group-urgent-last-line-missed $'format(fromJSON(\'"{0}\\n"\'), github.event.head_commit.message)' \
-  'github.event.head_commit.message' "$release_rule"
+refuses "$RELEASE" group-urgent-anywhere-in-message $'endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\'))' \
+  $'contains(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\'))' "$release_rule"
+refuses "$RELEASE" group-urgent-line-start-missed $'fromJSON(\'"\\nRelease-Lane: urgent"\')' "'Release-Lane: urgent'" "$release_rule"
+refuses "$RELEASE" group-urgent-final-lf-missed $' || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\n"\'))' '' "$release_rule"
+refuses "$RELEASE" group-urgent-crlf-missed $' || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r\\n"\'))' '' "$release_rule"
 refuses "$RELEASE" group-manual-with-pushes "|| 'main') || github.run_id" "|| 'main') || 'main'" "$release_rule"
 refuses "$RELEASE" group-manual-by-ref '|| github.run_id' '|| github.ref' "$release_rule"
 refuses "$RELEASE" group-held-by-job $'  image_source:\n' $'  image_source:\n    concurrency: release-packages-main\n' \

@@ -47,12 +47,13 @@
 #    and come after (worker) or before (Listener) the job 'publish'. The worker's runs even when a
 #    plugin publication failed; the Listener's job 'publish' runs only on the digest its indexes
 #    job pushed. No other job holds a signer's queue or release-publish-legion.
-#    release.yaml's own group covers a whole run. A push run whose commit message has the whole
-#    line `Release-Lane: urgent` is in one fixed group and every other push run in a second. Neither
-#    cancels its running run and, without queue: max, each keeps only its newest waiting one, so a
-#    run that has started always finishes. Each manual run is in a group of its own, by run id,
-#    and holds no other queue. No other workflow and no job holds that group: a job would wait for
-#    its own run. The publisher of manual builds reads archives without checking out their source.
+#    release.yaml's own group covers a whole run. A push run whose commit message ends with the
+#    line `Release-Lane: urgent` (then nothing, LF, CR or CRLF) is in one fixed group and every
+#    other push run in a second. Neither cancels its running run and, without queue: max, each
+#    keeps only its newest waiting one, so a run that has started always finishes. Each manual
+#    run is in a group of its own, by run id, and holds no other queue. No other workflow and no
+#    job holds that group: a job would wait for its own run. The publisher of manual builds reads
+#    archives without checking out their source.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -185,10 +186,11 @@ BACKFILL_QUEUE = {
 }
 RELEASE_GROUP = "release-packages-"
 URGENT_TRAILER = "Release-Lane: urgent"
+URGENT_LINE_ENDS = ("", "\\n", "\\r", "\\r\\n")
 RELEASE_QUEUE = {
-    "group": RELEASE_GROUP + "${{ github.event_name == 'push' && (contains(format(fromJSON('\"{0}\\n\"'), "
-             "github.event.head_commit.message), fromJSON('\"\\n" + URGENT_TRAILER + "\\n\"')) && 'main-urgent' || 'main') "
-             "|| github.run_id }}",
+    "group": RELEASE_GROUP + "${{ github.event_name == 'push' && ((" + " || ".join(
+        "endsWith(github.event.head_commit.message, fromJSON('\"\\n" + URGENT_TRAILER + end + "\"'))"
+        for end in URGENT_LINE_ENDS) + ") && 'main-urgent' || 'main') || github.run_id }}",
     "cancel-in-progress": False,
 }
 # Each signer's job 'publish' holds its own queue; the signers never wait for each other or for
@@ -1374,7 +1376,7 @@ def check_production() -> None:
         if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
             problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
         if doc.get("concurrency") != RELEASE_QUEUE:
-            problem(RELEASE, doc.lines.get("concurrency", 1), "release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit message has the whole line " + URGENT_TRAILER + ", neither of which cancels the running one and each keeping only the newest waiting one (cancel-in-progress: false, no queue), and a group by run id for each manual run")
+            problem(RELEASE, doc.lines.get("concurrency", 1), "release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit message ends with the line " + URGENT_TRAILER + ", neither of which cancels the running one and each keeping only the newest waiting one (cancel-in-progress: false, no queue), and a group by run id for each manual run")
         for name in ("plan_releases", "reserve_releases"):
             if name in jobs:
                 problem(RELEASE, jobs.lines.get(name, 1), f"job '{name}' must move into the single reusable planning workflow")
