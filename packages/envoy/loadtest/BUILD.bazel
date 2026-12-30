@@ -1075,6 +1075,7 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_branch_names_test.go
 # gazelle:exclude copy_dump_test.go
 # gazelle:exclude copy_private_ids_test.go
 # gazelle:exclude copy_private_regression_test.go
@@ -1085,6 +1086,7 @@ go_test(
     name = "loadtest_copy_private_test",
     size = "small",
     srcs = [
+        "copy_branch_names_test.go",
         "copy_dump_test.go",
         "copy_private_ids_test.go",
         "copy_private_regression_test.go",
