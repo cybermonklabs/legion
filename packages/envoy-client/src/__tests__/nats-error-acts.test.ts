@@ -6,11 +6,11 @@ import { connect } from "@nats-io/transport-node";
 import { connectNats, natsConnectionOptions } from "../nats-connection";
 import {
   type BrokerNatsCredential,
-  brokerTokenRefusals,
   keepNatsCredential,
   type NatsCredential,
 } from "../nats-credential";
 import { type FakeNatsBehaviour, type FakeNatsServer, startFakeNats } from "./fake-nats-server";
+import { standIn } from "./nats-keeper-stand-ins";
 
 const servers: FakeNatsServer[] = [];
 const connections: NatsConnection[] = [];
@@ -29,26 +29,12 @@ function serverOf(behaviour: (n: number) => FakeNatsBehaviour): FakeNatsServer {
 
 function liveToken(): { readonly credential: BrokerNatsCredential; counted(): number } {
   let counted = 0;
-  const token = {
-    ready: async () => {},
-    renew: async () => {},
-    authenticator: () => ({ auth_token: "token" }),
-    expiresAt: () => new Date(Date.now() + 3_600_000),
-    needsReconnect: () => false,
-    tokenGeneration: () => 1,
-    tokenSession: () => "ses_a",
-    asksAgain: () => false,
-    awaitsAdmission: () => false,
-    drop: () => {},
-    admitted: () => {},
-    admissions: () => ({ count: 0, dialedAt: undefined }),
-  };
-  const refusals = brokerTokenRefusals(token);
+  const token = standIn();
   return {
     credential: {
       ...token,
       refused: (error) => {
-        const refusal = refusals.refused(error);
+        const refusal = token.refused(error);
         if (refusal !== undefined) counted += 1;
         return refusal;
       },
@@ -269,7 +255,7 @@ describe("two different refusals, one after the other", () => {
   });
 });
 
-describe("one name with two addresses: the last address's failure decides on another dial, and each refusal counts", () => {
+describe("one name with two addresses: a failure that can pass decides on another dial, and each refusal counts", () => {
   const VIOLATION = { refusal: "Authorization Violation" };
   const LATE = { refusal: "Authentication Timeout" };
   const rows = [
@@ -283,7 +269,7 @@ describe("one name with two addresses: the last address's failure decides on ano
     {
       name: "an authentication timeout, then a violation",
       at: [LATE, VIOLATION],
-      none: "gives up",
+      none: "dials again",
       broker: "dials again on the backoff",
       counted: 1,
     },
@@ -322,6 +308,28 @@ describe("one name with two addresses: the last address's failure decides on ano
         lookup.mockRestore();
       }
     });
+  }
+});
+
+test("a name that cannot be looked up now, before a server without the TLS it is asked for: a first dial dials again, with a broker token too", async () => {
+  const lookup = spyOn(dns, "lookup").mockImplementation(((
+    name: string,
+    _options: object,
+    answer: (error: Error) => void
+  ) => {
+    answer(Object.assign(new Error(`getaddrinfo EAI_AGAIN ${name}`), { code: "EAI_AGAIN" }));
+  }) as typeof dns.lookup);
+  try {
+    const dialed = {
+      servers: ["nats://away.test:4222", serverOf(() => "serve").url],
+      noRandomize: true,
+      tls: {},
+    };
+    for (const kind of ["none", "broker"] as const) {
+      expect(await afterFirstDial(kind, dialed)).toEqual({ act: "dials again", counted: 0 });
+    }
+  } finally {
+    lookup.mockRestore();
   }
 });
 
