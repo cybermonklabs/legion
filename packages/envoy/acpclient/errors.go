@@ -40,6 +40,9 @@ var (
 	// ErrIdle answers Steer where no turn runs. The agent consumed nothing, so the caller can
 	// send the same blocks with Prompt.
 	ErrIdle = errors.New("acpclient: no turn is running")
+	// ErrNeverTaken answers Prompt and Steer where Legion's launcher refuses the message for good: a
+	// person took it back, or it would put the agent into plan mode. A repeat gets the same answer.
+	ErrNeverTaken = errors.New("acpclient: the message never goes into the conversation")
 	// ErrNoSteering answers Steer where the agent does not offer _session/steering.
 	ErrNoSteering = errors.New("acpclient: the agent does not offer steering")
 
@@ -95,8 +98,13 @@ const (
 //     and a caller puts a message into a running turn with Steer, never with a second Prompt.
 //   - reasonUnknownSession: automatalabs pi-acp 0.9.4 answers -32602 with
 //     {"errorKind":"unknown_session"} for a session it does not hold (dist/errors.js).
+//   - reasonTakenBack and reasonPlanMode: Legion's launcher answers -32600 with
+//     {"reason":"taken_back"} for a message that a person took back, and with
+//     {"reason":"plan_mode"} for one that begins with Codex's command /plan.
 const (
 	reasonBusy           = "session_busy"
+	reasonPlanMode       = "plan_mode"
+	reasonTakenBack      = "taken_back"
 	reasonUnknownSession = "unknown_session"
 )
 

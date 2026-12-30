@@ -43,6 +43,9 @@ func (s *Session) ID() acp.SessionId { return s.id }
 // digit, as a json.Number.
 func (s *Session) Meta() map[string]any { return s.meta }
 
+// Session is the session id that this connection has joined with Attach.
+func (c *Conn) Session(id acp.SessionId) *Session { return &Session{c: c, id: id} }
+
 // New opens a new session. Nothing else in this package does.
 func (c *Conn) New(ctx context.Context, r acp.NewSessionRequest) (*Session, error) {
 	resp, err := request(ctx, c, func(ctx context.Context) (acp.NewSessionResponse, error) { return c.csc.NewSession(ctx, r) })
@@ -138,11 +141,18 @@ func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptRe
 		return acp.PromptResponse{}, stopped(ctx, nil)
 	}
 	err := s.c.answer(context.WithoutCancel(ctx), a.err)
-	if hasReason(err, reasonBusy) {
+	switch {
+	case hasReason(err, reasonBusy):
 		err = named(ErrBusy, err)
+	case neverTaken(err):
+		err = named(ErrNeverTaken, err)
 	}
 	// A failed turn sent updates too, so the wait comes before either answer.
 	return a.value, errors.Join(err, s.c.settle(ctx))
+}
+
+func neverTaken(err error) bool {
+	return hasReason(err, reasonTakenBack) || hasReason(err, reasonPlanMode)
 }
 
 // Close sends session/close: the agent frees what it holds for the session, and the stored
@@ -192,6 +202,9 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 	if err != nil {
 		if isMethodNotFound(err) {
 			return named(ErrNoSteering, err)
+		}
+		if neverTaken(err) {
+			return named(ErrNeverTaken, err)
 		}
 		return err
 	}

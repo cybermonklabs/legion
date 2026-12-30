@@ -1,0 +1,246 @@
+package beside
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+const (
+	programName  = "envoy-agent"
+	callTimeout  = 30 * time.Second
+	longestReply = 16 << 20
+)
+
+// abilities is what a sender can ask of the agent: a message after its turn, and one into it. A side
+// question ("btw") is not a message to the conversation, so the program does not offer it.
+var abilities = []string{"aside", "steer"}
+
+// Settings is what the program knows before it joins the agent.
+type Settings struct {
+	Socket      string
+	ListenerURL string
+	NATSURLs    []string
+	DispatchURL string
+	Title       string
+	Dir         string
+	Version     string
+	// Login is the session's login at Envoy's listener and Dispatch, and at the hub.
+	Login func(session string) (http.RoundTripper, []bus.DialOption, error)
+	Log   *slog.Logger
+}
+
+// Run joins the agent and carries its messages until the agent's session or ctx ends.
+func Run(ctx context.Context, s Settings) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	conversation := NewConversation(func(ctx context.Context) (io.ReadWriteCloser, error) {
+		return new(net.Dialer).DialContext(ctx, "unix", s.Socket)
+	}, s.Log)
+	ended := make(chan error, 1)
+	go func() {
+		ended <- conversation.Run(ctx)
+		stop()
+	}()
+	session, err := conversation.Session(ctx)
+	if err != nil {
+		return <-ended
+	}
+	transport, options, err := s.Login(session)
+	if err != nil {
+		return err
+	}
+	l := &link{
+		Settings: s, session: session, instance: id.New(), changed: make(chan struct{}, 1),
+		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	}
+	l.mail = NewMail(MailConfig{
+		Session: session, Put: conversation.Put, Stored: l.stored, Log: s.Log,
+		Reply: func(subject, word string) {
+			if err := l.hub.Publish(subject, []byte(word)); err != nil {
+				s.Log.Warn("an answer to the listener was not sent", "error", err)
+			}
+		},
+	})
+	l.hub, err = bus.Dial(programName, s.NATSURLs, os.LookupEnv, append(options,
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(s.Log), bus.WithConnectionChanges(l.connection))...)
+	if err != nil {
+		return err
+	}
+	defer l.hub.Close()
+	if _, err := l.hub.Subscribe(bus.DeliverSubject(session), l.mail.Receive); err != nil {
+		return err
+	}
+	go l.mail.Run(ctx)
+	go l.keepRegistered(ctx)
+	return <-ended
+}
+
+// link is the session at Envoy's hub and listener, and at Dispatch.
+type link struct {
+	Settings
+	session  string
+	instance string
+	hub      *nats.Conn
+	http     *http.Client
+	mail     *Mail
+	changed  chan struct{}
+}
+
+func (l *link) connection(up bool, err error) {
+	if !up {
+		l.Log.Warn("the connection to the hub is down", "error", err)
+		return
+	}
+	l.mail.Reconnected()
+	select {
+	case l.changed <- struct{}{}:
+	default:
+	}
+}
+
+// keepRegistered registers the session once the hub's connection is up, after each new connection, and
+// at each heartbeat, so that the listener lists it as alive.
+func (l *link) keepRegistered(ctx context.Context) {
+	var next <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-l.changed:
+		case <-next:
+		}
+		wait := contracts.SessionHeartbeat
+		if err := l.register(ctx); err != nil {
+			// Every agent asks again after a fault of the listener, so not all at the same moment.
+			wait = 20*time.Second + rand.N(20*time.Second)
+			l.Log.Warn("the session is not registered", "error", err, "again_after", wait)
+		}
+		next = time.After(wait)
+	}
+}
+
+func (l *link) register(ctx context.Context) error {
+	// The listener sends as soon as it answers, so the hub must have the subscription before.
+	flushed, stop := context.WithTimeout(ctx, callTimeout)
+	defer stop()
+	if err := l.hub.FlushWithContext(flushed); err != nil {
+		return err
+	}
+	var answer listenerwire.SubscribeResponse
+	err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", listenerwire.SubscribeRequest{
+		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: []string{}, Capabilities: abilities,
+		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.instance, Delivery: l.mail.Registration(),
+	}, &answer)
+	if err != nil {
+		return err
+	}
+	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
+		return errors.New("the listener gives the session no consumer")
+	}
+	l.mail.Registered(answer.Delivery)
+	return nil
+}
+
+// stored asks Dispatch, with the agent's login, for a message to the agent. The route answers with the
+// whole thread that holds the message.
+func (l *link) stored(ctx context.Context, message string) (*StoredMessage, error) {
+	if l.DispatchURL == "" {
+		return nil, nil
+	}
+	var thread struct {
+		Message  StoredMessage   `json:"message"`
+		Replies  []StoredMessage `json:"replies"`
+		Replaced string          `json:"replaced_session"`
+	}
+	err := l.call(ctx, http.MethodGet, l.DispatchURL+"/api/v1/messages/"+url.PathEscape(message)+"?session="+url.QueryEscape(l.session), nil, &thread)
+	var refused *refusal
+	if errors.As(err, &refused) && refused.final() {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, each := range append(thread.Replies, thread.Message) {
+		if each.ID == message {
+			each.Replaced = thread.Replaced
+			if each.byPersonFor(l.session) {
+				each.Pictures = l.pictures(ctx, each.Body)
+			}
+			return &each, nil
+		}
+	}
+	return nil, nil
+}
+
+// refusal is an answer that is not 200.
+type refusal struct {
+	status int
+	body   string
+}
+
+func (r *refusal) Error() string { return fmt.Sprintf("status %d: %s", r.status, r.body) }
+
+// final reports an answer that another try does not change.
+func (r *refusal) final() bool {
+	switch r.status {
+	case http.StatusUnauthorized, http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return r.status >= 400 && r.status < 500
+}
+
+func (l *link) call(ctx context.Context, method, address string, body, into any) error {
+	raw, err := l.fetch(ctx, method, address, body)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
+}
+
+func (l *link) fetch(ctx context.Context, method, address string, body any) ([]byte, error) {
+	var sent io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		sent = bytes.NewReader(raw)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, address, sent)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := l.http.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, longestReply))
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, &refusal{status: response.StatusCode, body: string(raw[:min(len(raw), 500)])}
+	}
+	return raw, nil
+}

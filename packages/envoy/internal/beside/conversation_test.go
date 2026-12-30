@@ -1,0 +1,287 @@
+package beside
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/stretchr/testify/require"
+)
+
+type running struct {
+	*Conversation
+	t       testing.TB
+	settled testwait.Stream[string]
+	ended   chan error
+}
+
+func join(t *testing.T, h *hub) *running {
+	t.Helper()
+	r := &running{Conversation: NewConversation(h.dial, nil), t: t, ended: make(chan error, 1)}
+	ctx, stop := context.WithCancel(context.Background())
+	go func() { r.ended <- r.Run(ctx) }()
+	t.Cleanup(stop)
+	return r
+}
+
+func (r *running) put(ids ...string) {
+	for _, id := range ids {
+		r.Put(Message{ID: id, Writer: "agent:other", Blocks: []acp.ContentBlock{acp.TextBlock("text of " + id)}}, func() { r.settled.Add(id) })
+	}
+}
+
+func (r *running) wantSettled(ids ...string) {
+	r.t.Helper()
+	for _, id := range ids {
+		testwait.Next(r.t, id+" to be settled", &r.settled, func(got string) bool { return got == id })
+	}
+}
+
+// wantNotSettled reads that no message was settled while the hub says that it holds them unsaved.
+func (r *running) wantNotSettled() {
+	r.t.Helper()
+	testwait.Span(r.t, 50*time.Millisecond, "a settled message would come at once, and nothing else says that none does")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	require.NotEmpty(r.t, r.open, "a message was settled before it was saved")
+}
+
+func TestAMessageDuringATurnIsSettledOnlyWhenItIsSaved(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	r.wantNotSettled()
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, []string{"m1"}, h.said())
+	require.Equal(t, "text of m1", h.texts["m1"])
+}
+
+func TestAMessageWhileIdleStartsATurn(t *testing.T) {
+	h := startHub(t)
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	r.wantNotSettled()
+	h.save()
+	r.wantSettled("m1")
+	h.end(acp.StopReasonEndTurn)
+	r.put("m2")
+	h.waitFor("m1", "m2")
+	h.save()
+	r.wantSettled("m2")
+	require.Equal(t, 2, h.turns)
+}
+
+func TestATurnThatBeginsInBetween(t *testing.T) {
+	h := startHub(t)
+	h.idle = h.begin
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, 1, h.turns)
+}
+
+func TestMessagesKeepTheirOrder(t *testing.T) {
+	h := startHub(t)
+	var want []string
+	for i := range 30 {
+		want = append(want, fmt.Sprint("m", i))
+	}
+	r := join(t, h)
+	r.put(want...)
+	h.waitFor(want...)
+	h.save()
+	r.wantSettled(want...)
+	require.Equal(t, 1, h.turns)
+}
+
+func TestADroppedMessageWaitsForTheNextTurn(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	h.waitFor()
+	r.wantNotSettled()
+	require.Empty(t, h.turn, "a dropped message started a turn")
+	r.put("m2")
+	h.waitFor("m2", "m1")
+	h.save()
+	r.wantSettled("m2", "m1")
+	require.Equal(t, 2, h.turns)
+}
+
+func TestTheLauncherRestarts(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		stop func(h *hub)
+	}{
+		{"before the message is saved", (*hub).stop},
+		{"after it is saved and before it says so", (*hub).saveUnseen},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			r := join(t, h)
+			r.put("m1", "m2")
+			h.waitFor("m1", "m2")
+			row.stop(h)
+			r.wantNotSettled()
+			h.start()
+			h.waitFor("m1", "m2")
+			h.save()
+			r.wantSettled("m1", "m2")
+			require.Equal(t, []string{"m1", "m2"}, h.said())
+		})
+	}
+}
+
+func TestADroppedMessageAfterARestartDuringATurn(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	h.waitFor()
+	h.stop()
+	h.begin()
+	h.start()
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+}
+
+func TestAMessageThatIsNeverTakenIsSettled(t *testing.T) {
+	for _, reason := range []string{"taken_back", "plan_mode"} {
+		for _, turn := range []bool{false, true} {
+			t.Run(fmt.Sprint(reason, " turn=", turn), func(t *testing.T) {
+				h := startHub(t)
+				if turn {
+					h.begin()
+				}
+				h.never["m1"] = reason
+				r := join(t, h)
+				r.put("m1", "m2")
+				r.wantSettled("m1")
+				h.waitFor("m2")
+			})
+		}
+	}
+}
+
+func TestARefusedMessageHoldsUpNoOther(t *testing.T) {
+	h := startHub(t)
+	h.refuses["m1"] = true
+	r := join(t, h)
+	r.put("m1", "m2", "m3")
+	h.waitFor("m2", "m3")
+	h.save()
+	r.wantSettled("m2", "m3")
+	r.wantNotSettled()
+}
+
+func TestAProgramThatTakesNoMessageDuringATurn(t *testing.T) {
+	h := startHub(t)
+	h.noSteering = true
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	testwait.Eventually(t, "the message to be offered", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.asked > 0
+	})
+	h.end(acp.StopReasonEndTurn)
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+}
+
+func TestAnAgentThatTakesNoPicturesGetsTheTextAlone(t *testing.T) {
+	h := startHub(t)
+	h.noPictures = true
+	h.begin()
+	r := join(t, h)
+	r.Put(Message{ID: "m1", Blocks: []acp.ContentBlock{acp.TextBlock("look"), acp.ImageBlock("aGVsbG8=", "image/png")}}, func() {})
+	h.waitFor("m1")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	require.Equal(t, []acp.ContentBlock{acp.TextBlock("look")}, h.blocks["m1"])
+}
+
+func TestTheJoinNamesNoWriterAndEachMessageDoes(t *testing.T) {
+	h := startHub(t)
+	r := join(t, h)
+	r.Put(Message{ID: "m1", Writer: "person:ana@example.com", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func() {})
+	r.Put(Message{ID: "m2", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func() {})
+	h.waitFor("m1", "m2")
+	require.Equal(t, map[string]string{"m1": "person:ana@example.com", "m2": ""}, h.writers)
+	require.Len(t, h.joins, 1)
+	require.NotContains(t, h.joins[0].Meta, legionacp.KeyActingFor)
+	require.JSONEq(t, `"write"`, string(h.joins[0].Meta[legionacp.KeyAccess]))
+	require.Equal(t, legionacp.HistoryPendingOnly, h.joins[0].HistoryPolicy)
+}
+
+func TestARepeatOfAnOpenMessageIsPutOnce(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1", "m1")
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1", "m1")
+	require.Equal(t, []string{"m1"}, h.said())
+}
+
+func TestTheEndOfTheSessionEndsTheRun(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.sayEnded()
+	h.stop()
+	err := testwait.Receive(t, "the run to end", r.ended)
+	require.True(t, errors.Is(err, ErrSessionEnded), "the run ended with %v", err)
+	require.Empty(t, h.said())
+}
+
+func TestTheSessionIsTheOneOfTheJoin(t *testing.T) {
+	h := startHub(t)
+	h.stop()
+	r := join(t, h)
+	ended, stop := context.WithCancel(context.Background())
+	stop()
+	_, err := r.Session(ended)
+	require.ErrorIs(t, err, context.Canceled)
+	h.start()
+	session, err := r.Session(testwait.Context(t))
+	require.NoError(t, err)
+	require.Equal(t, hubSession, session)
+}
+
+func TestAnotherSessionGetsNoneOfTheMessages(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.stop()
+	h.startAs("conversation-2")
+	err := testwait.Receive(t, "the run to end", r.ended)
+	require.ErrorIs(t, err, ErrSessionEnded)
+	require.Empty(t, h.said())
+	require.Empty(t, h.waiting)
+}

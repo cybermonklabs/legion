@@ -58,6 +58,38 @@ func TestSteerReadsEveryOutcome(t *testing.T) {
 	}
 }
 
+// Legion's launcher refuses some messages for good. A caller that keeps a message until it is in the
+// conversation must be able to tell these from a refusal that another try can change.
+func TestARefusalForGoodHasAName(t *testing.T) {
+	t.Parallel()
+	for reason, want := range map[string]bool{"taken_back": true, "plan_mode": true, "session_busy": false, "shell_busy": false} {
+		for method, call := range map[string]func(*Session) error{
+			legionacp.MethodSteering: func(s *Session) error {
+				return s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("take this")}, nil)
+			},
+			acp.AgentMethodSessionPrompt: func(s *Session) error {
+				_, err := s.Prompt(t.Context(), acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("take this")}})
+				return err
+			},
+		} {
+			t.Run(method+" "+reason, func(t *testing.T) {
+				t.Parallel()
+				c, a := connect(t, resumeAndLoad, steeringMeta(t), newRecorder())
+				done := make(chan error, 1)
+				go func() { done <- call(c.Session("joined-1")) }()
+				m := a.next(method)
+				if !containsString(string(m.Params), `"sessionId":"joined-1"`) {
+					t.Errorf("the call names another session than the joined one: %s", m.Params)
+				}
+				a.replyError(m.ID, -32600, "refused", fmt.Sprintf(`{"reason":%q}`, reason))
+				if err := <-done; err == nil || errors.Is(err, ErrNeverTaken) != want {
+					t.Errorf("%s answered with the reason %s = %v, ErrNeverTaken: want %t", method, reason, err, want)
+				}
+			})
+		}
+	}
+}
+
 // A caller that stops its own call reads its own cause, not the SDK's stand-in error. The SDK
 // answers a request whose ctx ended with a *acp.RequestError of its own, so without this a caller
 // cannot tell its own cancellation from the agent's refusal.

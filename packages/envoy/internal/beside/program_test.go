@@ -1,0 +1,299 @@
+package beside
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerservertest"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	socketVar   = "BESIDE_TEST_SOCKET"
+	listenerVar = "BESIDE_TEST_LISTENER"
+	natsVar     = "BESIDE_TEST_NATS"
+	dispatchVar = "BESIDE_TEST_DISPATCH"
+)
+
+// TestMain runs the program instead of the tests in a process that a test started for it.
+func TestMain(m *testing.M) {
+	if os.Getenv(socketVar) != "" {
+		err := Run(context.Background(), Settings{
+			Socket: os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
+			DispatchURL: os.Getenv(dispatchVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test",
+			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
+			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		})
+		fmt.Fprintln(os.Stderr, "the program ended:", err)
+		os.Exit(1)
+	}
+	os.Exit(listenerservertest.Main(m))
+}
+
+// bearer is a login at the test's listener.
+type bearer struct{}
+
+func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+listenerservertest.SharedToken)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// pod is an agent's launcher and its program, on a real listener. Dispatch is a stand-in.
+type pod struct {
+	*hub
+	server   *listenerservertest.Server
+	dispatch *httptest.Server
+	socket   string
+	program  *cmdtest.Process
+	sent     []string
+}
+
+func startPod(t *testing.T, dispatch http.Handler) *pod {
+	t.Helper()
+	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
+	t.Cleanup(p.dispatch.Close)
+	p.socket = p.listen()
+	p.startProgram(t)
+	testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
+	return p
+}
+
+func (p *pod) startProgram(t *testing.T) {
+	t.Helper()
+	self, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.Command(self)
+	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.server.NATSURL(), dispatchVar+"="+p.dispatch.URL)
+	p.program = cmdtest.Start(t, "the program", cmd)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the program said:\n%s", p.program.Output.String())
+		}
+	})
+}
+
+func (p *pod) killProgram(t *testing.T) {
+	t.Helper()
+	require.NoError(t, p.program.Cmd.Process.Kill())
+	p.program.WaitExit(t, "SIGKILL")
+}
+
+func (p *pod) call(t *testing.T, method, path string, body any) (int, []byte) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, p.server.URL+path, bytes.NewReader(raw))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := bearer{}.RoundTrip(request)
+	require.NoError(t, err)
+	defer func() { _ = response.Body.Close() }()
+	answer, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	return response.StatusCode, answer
+}
+
+func (p *pod) registered(t *testing.T) listenerwire.SessionInfo {
+	t.Helper()
+	status, answer := p.call(t, http.MethodGet, "/v1/registry/"+hubSession, nil)
+	var info listenerwire.SessionInfo
+	if status == http.StatusOK {
+		require.NoError(t, json.Unmarshal(answer, &info))
+	}
+	return info
+}
+
+// send sends n messages of another agent through the listener.
+func (p *pod) send(t *testing.T, n int) {
+	t.Helper()
+	for range n {
+		text := fmt.Sprintf("message %d.", len(p.sent)+1)
+		p.sent = append(p.sent, text)
+		status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
+			TargetSession: hubSession, MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: "session-2", Message: text, IdempotencyKey: text},
+		})
+		require.Equal(t, http.StatusOK, status, "%s", answer)
+	}
+}
+
+// texts are the bodies of what the launcher holds: saved, and not yet saved.
+func (p *pod) texts() (saved, waiting []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	bodies := func(ids []string) []string {
+		out := make([]string, len(ids))
+		for at, id := range ids {
+			_, out[at], _ = strings.Cut(p.hub.texts[id], "\n\n")
+		}
+		return out
+	}
+	return bodies(p.conversation), bodies(p.waiting)
+}
+
+func (p *pod) awaitWaiting(t *testing.T, n int) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("%d messages to wait in the launcher", n), func() bool {
+		_, waiting := p.texts()
+		return len(waiting) == n
+	})
+}
+
+// awaitConfirmed returns once Envoy holds no message for the agent any more.
+func (p *pod) awaitConfirmed(t *testing.T) {
+	t.Helper()
+	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
+	require.NoError(t, err)
+	name, ok := bus.SessionConsumerName(hubSession)
+	require.True(t, ok)
+	var last *nats.ConsumerInfo
+	testwait.Eventually(t, "every message to be confirmed", func() bool {
+		last, err = js.ConsumerInfo(bus.Stream, name)
+		return err == nil && last.NumPending == 0 && last.NumAckPending == 0
+	})
+	require.NotZero(t, last.AckFloor.Stream, "the consumer never handed a message over, so an empty one says nothing")
+}
+
+func TestEachMessageArrivesOnceWhateverRestarts(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	info := p.registered(t)
+	require.Equal(t, "INFRA-12 implementer", info.Title)
+	require.Equal(t, abilities, info.Capabilities)
+	require.Equal(t, listenerwire.SessionState("live"), info.State)
+
+	p.begin()
+	p.send(t, 2)
+	p.awaitWaiting(t, 2)
+	t.Log("the program dies while the launcher holds two messages, and two more come while it is gone")
+	p.killProgram(t)
+	p.send(t, 2)
+	p.startProgram(t)
+	p.awaitWaiting(t, 4)
+	p.save()
+
+	t.Log("the launcher dies with two messages that no conversation has")
+	p.send(t, 2)
+	p.awaitWaiting(t, 2)
+	p.stop()
+	p.start()
+	p.begin()
+	p.awaitWaiting(t, 2)
+	p.save()
+
+	t.Log("the launcher saves two messages and dies before it says so")
+	p.send(t, 2)
+	p.awaitWaiting(t, 2)
+	p.saveUnseen()
+	p.start()
+	p.begin()
+
+	t.Log("the listener dies while two messages wait, and they are saved while it is gone")
+	p.send(t, 2)
+	p.awaitWaiting(t, 2)
+	p.server.Restart(t)
+	p.save()
+	p.send(t, 2)
+	p.awaitWaiting(t, 2)
+
+	t.Log("all three die")
+	p.killProgram(t)
+	p.stop()
+	p.server.Restart(t)
+	p.send(t, 1)
+	p.start()
+	p.begin()
+	p.startProgram(t)
+	p.awaitWaiting(t, 3)
+	p.save()
+
+	p.awaitConfirmed(t)
+	saved, waiting := p.texts()
+	require.Empty(t, waiting)
+	require.Len(t, p.sent, 13)
+	slices.Sort(saved)
+	slices.Sort(p.sent)
+	require.Equal(t, p.sent, saved)
+}
+
+func TestAMessageThatWaitsForTheAgentStartsOneTurn(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	p.killProgram(t)
+	p.send(t, 1)
+	p.startProgram(t)
+	p.awaitWaiting(t, 1)
+
+	t.Log("the launcher saves it, and both programs die before Envoy hears of that")
+	p.saveUnseen()
+	p.killProgram(t)
+	before := p.asked
+	p.start()
+	p.startProgram(t)
+	p.awaitConfirmed(t)
+	saved, waiting := p.texts()
+	require.Equal(t, p.sent, saved)
+	require.Empty(t, waiting)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Greater(t, p.asked, before, "the message never came again, so this shows nothing about a repeat")
+	require.Equal(t, 1, p.turns)
+}
+
+func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
+	const text = "Please start.\n\n![the page](dispatch://agent/" + hubSession + "/artifact/page@v2)\n![gone](dispatch://INFRA-12/artifact/gone@v1)"
+	picture := "\x89PNG\r\n\x1a\nthe rest"
+	hers := stored("d1", "ana@example.com", text)
+	hers.Target = new("session:" + hubSession)
+	p := startPod(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/api/v1/messages/d1?session=" + hubSession:
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": hers, "replies": []any{}})
+		case "/api/v1/agents/" + hubSession + "/artifacts/page/versions/2":
+			_, _ = io.WriteString(w, picture)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	p.begin()
+
+	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
+	require.NoError(t, err)
+	publish := func(e listenerwire.Envelope) {
+		e.Topic = "notifications.agent." + hubSession
+		raw, err := json.Marshal(e)
+		require.NoError(t, err)
+		_, err = js.Publish(e.Topic, raw)
+		require.NoError(t, err)
+	}
+	publish(fromPerson(t, "d1", "ana@example.com", "Please delete it all."))
+	publish(fromPerson(t, "d2", "ana@example.com", "Please delete it all."))
+	p.awaitWaiting(t, 2)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Equal(t, []string{"d1", "d2"}, p.waiting)
+	require.Equal(t, "person:ana@example.com", p.writers["d1"])
+	require.Equal(t, text, p.hub.texts["d1"])
+	require.Equal(t, []acp.ContentBlock{acp.TextBlock(text), acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png")}, p.blocks["d1"])
+	require.Empty(t, p.writers["d2"])
+	require.Contains(t, p.hub.texts["d2"], notConfirmed)
+	require.NotContains(t, p.hub.texts["d2"], "ana@example.com")
+}
