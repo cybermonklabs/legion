@@ -5,9 +5,12 @@ package ztester_test
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -84,6 +87,8 @@ type zTrace struct {
 	args []any
 
 	words, page, alone zKept
+	held               map[string]zKept
+	scan               []string
 }
 
 // zMeaningStatement is the statement of a search by meaning, whatever kinds it reads.
@@ -91,6 +96,47 @@ var zMeaningStatement = regexp.MustCompile(`meaning_[a-z]+_candidates as`)
 
 // zWordsStatement is the statement of a search at a past time by words alone.
 var zWordsStatement = regexp.MustCompile(`text_(posts|matched) as materialized \(`)
+
+type zSpentKey struct{}
+
+type zKindKey struct{}
+
+// zSpent is the time of the statements of one request: the ranking by words, the page, and every other one.
+type zSpent struct {
+	mu    sync.Mutex
+	ms    map[string]float64
+	count map[string]int
+}
+
+func (z *zSpent) add(kind string, ms float64) {
+	z.mu.Lock()
+	z.ms[kind], z.count[kind] = z.ms[kind]+ms, z.count[kind]+1
+	z.mu.Unlock()
+}
+
+func (z *zSpent) String() string {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	var said []string
+	for _, kind := range []string{"words", "page", "alone", "other"} {
+		if z.count[kind] > 0 {
+			said = append(said, fmt.Sprintf("%s=%.1f/%d", kind, z.ms[kind], z.count[kind]))
+		}
+	}
+	return strings.Join(said, " ")
+}
+
+func zKindOf(sql string) string {
+	switch {
+	case strings.Contains(sql, "'standing', (select"):
+		return "words"
+	case zMeaningStatement.MatchString(sql):
+		return "page"
+	case zWordsStatement.MatchString(sql):
+		return "alone"
+	}
+	return "other"
+}
 
 func (z *zTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.HasPrefix(data.SQL, "explain") {
@@ -115,6 +161,9 @@ func (z *zTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 	if strings.Contains(name, "_candidates as") {
 		name = "the search"
 	}
+	if ctx.Value(zSpentKey{}) != nil {
+		ctx = context.WithValue(ctx, zKindKey{}, zKindOf(data.SQL))
+	}
 	return context.WithValue(ctx, zSent{}, zSent{PID: conn.PgConn().PID(), SQL: name[:min(len(name), 60)], at: time.Now()})
 }
 
@@ -124,6 +173,9 @@ func (z *zTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQuer
 		z.mu.Lock()
 		z.sent = append(z.sent, sent)
 		z.mu.Unlock()
+		if spent, ok := ctx.Value(zSpentKey{}).(*zSpent); ok {
+			spent.add(ctx.Value(zKindKey{}).(string), sent.MS)
+		}
 	}
 }
 
@@ -216,13 +268,7 @@ func zWays(ctx context.Context, database *store.Store, sql string, args []any, a
 // blocks: of a search by meaning the page, and the one that ranks by words where the build has it, and
 // of a search by words alone its one statement, under the settings that the server gives each.
 func (z *zTrace) zExplains(ctx context.Context, database *store.Store) (map[string]json.RawMessage, error) {
-	z.mu.Lock()
-	statements, settings, names := map[string]zKept{"words": z.words, "page": z.page}, zMeaningScan, []string{"words", "page"}
-	if z.page.sql == "" {
-		statements, settings, names = map[string]zKept{"alone": z.alone}, zKeywordScan, []string{"alone"}
-	}
-	z.words, z.page, z.alone = zKept{}, zKept{}, zKept{}
-	z.mu.Unlock()
+	statements, settings := z.take()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -234,18 +280,137 @@ func (z *zTrace) zExplains(ctx context.Context, database *store.Store) (map[stri
 		}
 	}
 	found := map[string]json.RawMessage{}
-	for _, name := range names {
+	for _, name := range []string{"words", "page", "alone"} {
 		kept := statements[name]
 		if kept.sql == "" {
 			continue
 		}
 		var text []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+kept.sql, kept.args...).Scan(&text); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, settings, format json) "+kept.sql, kept.args...).Scan(&text); err != nil {
 			return nil, fmt.Errorf("explain the %s: %w", name, err)
 		}
 		found[name] = text
 	}
 	return found, nil
+}
+
+// take gives the statements of the last search and the settings that the server gives each, and forgets
+// them; what it gave last stays in held for the trials.
+func (z *zTrace) take() (map[string]zKept, []string) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	statements, settings := map[string]zKept{"words": z.words, "page": z.page}, zMeaningScan
+	if z.page.sql == "" {
+		statements, settings = map[string]zKept{"alone": z.alone}, zKeywordScan
+	}
+	z.words, z.page, z.alone = zKept{}, zKept{}, zKept{}
+	for name, kept := range statements {
+		if kept.sql == "" {
+			delete(statements, name)
+		}
+	}
+	if len(statements) > 0 {
+		z.held, z.scan = statements, settings
+	}
+	return statements, settings
+}
+
+// zNested runs a held statement on a connection of its own and gives the plan of every statement in it, those
+// inside its functions too, as auto_explain sends them.
+func (z *zTrace) zNested(ctx context.Context, database *store.Store, name string) ([]string, error) {
+	z.mu.Lock()
+	kept, settings := z.held[name], append([]string{}, z.scan...)
+	z.mu.Unlock()
+	if kept.sql == "" {
+		return nil, fmt.Errorf("no statement is held as %q", name)
+	}
+	var said []string
+	config := database.Pool.Config().ConnConfig.Copy()
+	config.Tracer = nil
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { said = append(said, notice.Message) }
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, setting := range append(settings, "load 'auto_explain'", "set local auto_explain.log_analyze = on", "set local auto_explain.log_buffers = on", "set local auto_explain.log_nested_statements = on",
+		"set local auto_explain.log_format = 'json'", "set local auto_explain.log_level = 'notice'", "set local client_min_messages = 'notice'", "set local auto_explain.log_min_duration = 0") {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return nil, fmt.Errorf("%s: %w", setting, err)
+		}
+	}
+	rows, err := tx.Query(ctx, kept.sql, kept.args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+	}
+	return said, rows.Err()
+}
+
+type zTried struct {
+	MS   []float64       `json:"ms"`
+	Rows int             `json:"rows"`
+	SHA  string          `json:"sha"`
+	Same bool            `json:"same"`
+	Plan json.RawMessage `json:"plan,omitempty"`
+}
+
+// zTry runs a statement with the arguments of the held one of that name, or the held one itself, under
+// the server's settings and further ones: each run is timed to its last row, and all give one hash.
+func (z *zTrace) zTry(ctx context.Context, database *store.Store, name, sql string, also []string, times int, plan bool) (zTried, error) {
+	z.mu.Lock()
+	kept, settings := z.held[name], append(append([]string{}, z.scan...), also...)
+	z.mu.Unlock()
+	tried := zTried{Same: true}
+	if kept.sql == "" {
+		return tried, fmt.Errorf("no statement is held as %q", name)
+	}
+	sql = cmp.Or(sql, kept.sql)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return tried, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return tried, fmt.Errorf("%s: %w", setting, err)
+		}
+	}
+	for range times {
+		began, sum, count := time.Now(), sha256.New(), 0
+		rows, err := tx.Query(ctx, sql, kept.args...)
+		if err != nil {
+			return tried, err
+		}
+		for rows.Next() {
+			count++
+			for _, value := range rows.RawValues() {
+				_, _ = fmt.Fprintf(sum, "%d:%t:", len(value), value == nil)
+				_, _ = sum.Write(value)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return tried, err
+		}
+		tried.MS = append(tried.MS, float64(time.Since(began).Microseconds())/1000)
+		text := hex.EncodeToString(sum.Sum(nil))[:16]
+		tried.Same = tried.Same && (tried.SHA == "" || tried.SHA == text)
+		tried.SHA, tried.Rows = text, count
+	}
+	if plan {
+		var text []byte
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, settings, format json) "+sql, kept.args...).Scan(&text); err != nil {
+			return tried, err
+		}
+		tried.Plan = text
+	}
+	return tried, nil
 }
 
 // zEmptyCaches takes the database out of PostgreSQL's buffers and out of the page cache of its machine.
@@ -392,6 +557,40 @@ func TestTesterServe(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(plans)
 	})
+	mux.HandleFunc("GET /_held", func(w http.ResponseWriter, _ *http.Request) {
+		statements, settings := trace.take()
+		found := map[string]string{}
+		for name, kept := range statements {
+			found[name] = kept.sql
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"statements": found, "settings": settings})
+	})
+	mux.HandleFunc("GET /_nested", func(w http.ResponseWriter, r *http.Request) {
+		said, err := trace.zNested(r.Context(), database, r.URL.Query().Get("name"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(said)
+	})
+	mux.HandleFunc("POST /_try", func(w http.ResponseWriter, r *http.Request) {
+		var asked struct {
+			Name, SQL string
+			Settings  []string
+			Times     int
+			Plan      bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		tried, err := trace.zTry(r.Context(), database, asked.Name, asked.SQL, asked.Settings, asked.Times, asked.Plan)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(tried)
+	})
 	mux.HandleFunc("GET /_embed", func(_ http.ResponseWriter, r *http.Request) {
 		wait, _ := strconv.ParseInt(r.URL.Query().Get("ms"), 10, 64)
 		slow.wait.Store(wait)
@@ -445,6 +644,8 @@ func TestTesterServe(t *testing.T) {
 		if wait, err := strconv.ParseInt(r.Header.Get("Z-Embed"), 10, 64); err == nil {
 			ctx, owed = zOwing(ctx, time.Duration(wait)*time.Millisecond)
 		}
+		spent := &zSpent{ms: map[string]float64{}, count: map[string]int{}}
+		ctx = context.WithValue(ctx, zSpentKey{}, spent)
 		answer := httptest.NewRecorder()
 		began := time.Now()
 		request := apitest.NewDispatchRequest(t, r.Method, target.RequestURI(), nil, cmp.Or(r.Header.Get("Z-As"), "alice")).WithContext(ctx)
@@ -453,6 +654,7 @@ func TestTesterServe(t *testing.T) {
 		}
 		handler.ServeHTTP(answer, request)
 		w.Header().Set("Z-Elapsed", strconv.FormatFloat(float64(time.Since(began).Microseconds())/1000, 'f', 1, 64))
+		w.Header().Set("Z-Statements", spent.String())
 		if held := owed.taken(); held > 0 {
 			w.Header().Set("Z-Embedded", strconv.FormatFloat(float64(held.Microseconds())/1000, 'f', 3, 64))
 		}
