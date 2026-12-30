@@ -87,6 +87,7 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 
 func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
+	machineID := "dispatch-" + id.New()
 	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
 	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(dedupeCache.Stop)
@@ -110,6 +111,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		deferredUnplaceable:    newUnplaceableDeferrals(dispatchRigAgentWait),
 		roleKeepDrains:         newRoleKeepGuards(),
 		followedWakes:          &followedWakeMemo{},
+		undecided:              newUndecidedMessages(&firstReadiness{}),
 		clock:                  d.delivery.clock,
 		now:                    time.Now,
 		publishDeadLetter:      d.client.PublishStoredAs,
@@ -137,13 +139,9 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	}
 	relays.setOwned(true)
 	d.consumers = delivery
-	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config), nil)
-	if err != nil {
-		t.Fatalf("bind the listener's durable consumer: %v", err)
-	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	d.consumer = durable
+	rig := startReceiverRigOnHeldLeaseClock(t, d.client.Conn.ConnectedUrl(), machineID, "pod-a", jetStreamDeliveryHandler(config), testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	d.receiver = rig.receiver
 	return logs
 }
 

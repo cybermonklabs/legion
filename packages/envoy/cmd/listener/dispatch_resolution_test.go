@@ -197,7 +197,6 @@ func (rig *listenerRig) agentWakesStored(t *testing.T, sessionID string) []bus.S
 }
 
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
-	t.Parallel()
 	rig := newListenerRig(t, nil)
 	const body, key = "Pick the release back up.", "5a660655-04ad-4ce0-8a9b-93dd03c412b7:steer"
 
@@ -240,7 +239,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 		})
 		ctx := testwait.Context(t)
 		testwait.Until(t, "the listener's durable to acknowledge the copy queued for "+tc.session, func() (string, bool) {
-			info, err := rig.warm.client.JS().ConsumerInfo(bus.Stream, rig.warm.consumer, natsgo.Context(ctx))
+			info, err := rig.warm.client.JS().ConsumerInfo(bus.Stream, rig.warm.receiver.consumer, natsgo.Context(ctx))
 			if err != nil {
 				return "consumer info: " + err.Error(), false
 			}

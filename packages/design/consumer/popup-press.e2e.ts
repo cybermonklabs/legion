@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { openPage } from "./rows";
+import { expectInsideTheWindow, openPage, windowOfThePage } from "./rows";
 
 type Press = "mouse" | "touch";
 
@@ -32,7 +32,9 @@ const POPUPS = {
 async function where(target: Locator) {
   const box = await target.boundingBox();
   if (box === null) throw new Error("the press target has no box");
-  return { x: box.x + Math.min(box.width / 2, 24), y: box.y + box.height / 2 };
+  const at = { x: box.x + Math.min(box.width / 2, 24), y: box.y + box.height / 2 };
+  await expectInsideTheWindow(target.page(), at, await target.innerText());
+  return at;
 }
 
 async function press(page: Page, how: Press, { x, y }: { x: number; y: number }) {
@@ -41,7 +43,14 @@ async function press(page: Page, how: Press, { x, y }: { x: number; y: number })
 }
 
 async function load(page: Page, how: Press, width = how === "mouse" ? 1440 : 390) {
-  await openPage(page, { hash: "popup-press", heading: "Popup presses", scheme: "light", width });
+  await openPage(page, {
+    hash: "popup-press",
+    heading: "Popup presses",
+    height: 1200,
+    scheme: "light",
+    width,
+  });
+  await windowOfThePage(page, width);
 }
 
 async function show(page: Page, how: Press, name: keyof typeof POPUPS) {

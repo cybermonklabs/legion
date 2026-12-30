@@ -336,11 +336,13 @@ type LauncherState struct {
 type LauncherStart struct {
 	ID               string                    `json:"id"`
 	Generation       uint64                    `json:"generation"`
+	Claim            string                    `json:"claim,omitempty"`
 	TaskScope        bool                      `json:"taskScope,omitempty"`
 	Argv             []string                  `json:"argv"`
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
 	ResumeFile       string                    `json:"resumeFile,omitempty"`
+	ResumeSessionID  string                    `json:"resumeSessionId,omitempty"`
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
@@ -443,11 +445,23 @@ type AgentStart struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-// AgentEnd is the end of a turn. TurnEnd is the shim's number of it, counted from 1 in each
-// shim process, which the daemon acknowledges with a TurnEndAck once it has recorded the end;
-// it is 0 from a shim that numbers no turn end.
+// AgentEnd is the end of a turn, or from the agent also an end it goes on from, which Continues
+// tells apart by the agent's own IsTerminal and Yielded; the shim sends the daemon only the end of
+// a turn, without the two. TurnEnd is the shim's number of it, counted from 1 in each shim
+// process, which the daemon acknowledges with a TurnEndAck once it has recorded the end; it is 0
+// from a shim that numbers no turn end.
 type AgentEnd struct {
-	TurnEnd uint64 `json:"turnEnd,omitempty"`
+	TurnEnd    uint64 `json:"turnEnd,omitempty"`
+	IsTerminal *bool  `json:"isTerminal,omitempty"`
+	Yielded    *bool  `json:"yielded,omitempty"`
+}
+
+// Continues reports whether the agent goes on with its own work after this end, as it does for a
+// retry or a switch to another model, so the end is no turn's. An agent that waits for a
+// background job, or has queued input to read, has yielded: that end is its turn's, although
+// isTerminal is false. An agent that sends no isTerminal ends its turn with each agent_end.
+func (f AgentEnd) Continues() bool {
+	return f.IsTerminal != nil && !*f.IsTerminal && (f.Yielded == nil || !*f.Yielded)
 }
 
 // TurnEndAck tells the shim that the daemon has recorded every turn end numbered TurnEnd or
@@ -456,7 +470,10 @@ type TurnEndAck struct {
 	TurnEnd uint64 `json:"turnEnd"`
 }
 
-const PromptStatusCompleted = "completed"
+const (
+	PromptStatusCompleted = "completed"
+	PromptStatusAborted   = "aborted"
+)
 
 type PromptResult struct {
 	ID           string       `json:"id"`
@@ -1073,6 +1090,8 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start carries no generation", ErrMalformedFrame)
 	case len(f.Argv) == 0:
 		return fmt.Errorf("%w: launcher_start carries no argv", ErrMalformedFrame)
+	case strings.ContainsAny(f.Claim, "/\x00"):
+		return fmt.Errorf("%w: launcher_start claim %q is not a single path element", ErrMalformedFrame, f.Claim)
 	}
 	for name := range f.Files {
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {

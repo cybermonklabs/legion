@@ -253,7 +253,8 @@ async function startParent(
   clock: PassClock,
   listener: MailListener,
   files: Files,
-  prior: readonly unknown[] = []
+  prior: readonly unknown[] = [],
+  saved = true
 ) {
   processes += 1;
   const { default: envoyExtension }: EnvoyModule = await import(
@@ -281,7 +282,7 @@ async function startParent(
     sessionManager: {
       ...topLevelSession,
       getSessionId: () => PARENT,
-      getSessionFile: () => files.parent,
+      getSessionFile: () => (saved ? files.parent : undefined),
       getBranch: entries,
       getEntries: entries,
     },
@@ -349,7 +350,7 @@ async function startParent(
         id: "Main",
         kind: "main",
         session: { sessionManager: { getSessionId: () => PARENT } },
-        sessionFile: files.parent,
+        sessionFile: saved ? files.parent : null,
       },
       scout
     );
@@ -426,9 +427,27 @@ async function startParent(
           discovery.close();
           link.close();
         },
+        end: (how: "parked" | "finished") => {
+          const roster = testAgentRoster();
+          const status = how === "parked" ? "parked" : "aborted";
+          roster.splice(roster.indexOf(scout), 1, { ...scout, session: null, status });
+          discovery.postMessage({
+            kind: "direct-close",
+            linkID,
+            childID: "ses_child",
+            sessionFile: files.child,
+            requestID: 3,
+          });
+        },
       };
     },
-    startChild: async (options: { readonly write?: () => Promise<void> } = {}) => {
+    startChild: async (
+      options: {
+        readonly write?: () => Promise<void>;
+        /** The entries of its session file, which takes each message though no event reports it. */
+        readonly session?: unknown[];
+      } = {}
+    ) => {
       const scout = enlistScout();
       const child = createPi();
       const got: string[] = [];
@@ -436,6 +455,11 @@ async function startParent(
         ...child.pi,
         sendMessage: (message: SentMessage) => {
           got.push(message.content);
+          if (options.session !== undefined) {
+            const { content, customType, display, details } = message;
+            options.session.push({ type: "custom_message", customType, content, display, details });
+            return Promise.resolve();
+          }
           return options.write?.().then(() =>
             child.handlers.get("message_end")?.(
               {
@@ -456,6 +480,7 @@ async function startParent(
           ...topLevelSession,
           getSessionId: () => "ses_child",
           getSessionFile: () => files.child,
+          getEntries: () => options.session ?? [],
         },
       };
       const stopChild = rowSessionShutdown(child, childContext);
@@ -534,6 +559,11 @@ const otherSession = (files: Files): SessionContext => ({
 
 const settledSeqs = (listener: MailListener): number[] =>
   listener.stored.filter(({ state }) => state === "done").map(({ seq }) => seq);
+
+const reply = (stopReason: string) => ({
+  type: "message",
+  message: { role: "assistant", stopReason },
+});
 
 describe("mail for a task subagent that has ended", () => {
   test(
@@ -685,13 +715,14 @@ describe("mail for a task subagent that has ended", () => {
         await clock.steps(5_000, 500);
         expect(back.got).toEqual([]);
 
+        // Oh My Pi closes the session of a failed revival before it answers.
+        await back.end("parked");
         parent.state.revival = undefined;
         revival.reject(new Error(REVIVAL_LOST));
         await clock.hold("the refusal", () => listener.events.includes("nak 1"));
         expect(back.got).toEqual([]);
         expect(settledSeqs(listener)).toEqual([]);
 
-        await back.end("finished");
         await clock.steps(180_000, 1_000);
         expect(back.got).toEqual([]);
         expect(parent.texts()).toEqual(["are you there?"]);
@@ -713,6 +744,145 @@ describe("mail for a task subagent that has ended", () => {
         await clock.hold(`message ${count}`, () => child.got.length === count);
       }
       expect(parent.wakes).toEqual([]);
+    })
+  );
+
+  test(
+    "a subagent at work is written to though the host does not name it live",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const child = await parent.startChild();
+      expect(await child.address()).toBe(ADDRESS);
+      parent.state.revival = Promise.reject(
+        new Error('Agent "Scout" is not visible to this session.')
+      );
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(60_000, 1_000);
+      expect(child.got).toHaveLength(1);
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(parent.cards).toEqual([]);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a parent that keeps no session file wakes its parked subagent for a message",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files, [], false);
+      const child = await parent.startChild();
+      expect(await child.address()).toBe(ADDRESS);
+      await child.end("parked");
+      let woken: Awaited<ReturnType<typeof parent.startChild>> | undefined;
+      parent.state.wake = async () => {
+        woken = await parent.startChild();
+      };
+      listener.send("ses_peer", "are you there?");
+      await clock.wait("the woken subagent's message", () => settledSeqs(listener).length === 1);
+      expect(woken?.got).toHaveLength(1);
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(parent.cards).toEqual([]);
+    })
+  );
+
+  for (const how of ["parked", "finished"] as const) {
+    test(
+      `messages that a subagent answered count as taken when it has ${how} before the host reported their entries`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await startParent(clock, listener, files);
+        const session: unknown[] = [];
+        const child = await parent.startChild({ session });
+        expect(await child.address()).toBe(ADDRESS);
+        for (const text of ["one", "two", "three"]) listener.send("ses_peer", text);
+        await clock.steps(1_000, 500);
+        expect(child.got).toHaveLength(3);
+        expect(settledSeqs(listener)).toEqual([]);
+        session.push(reply("stop"));
+
+        await child.end(how);
+        await clock.steps(180_000, 1_000);
+        expect(parent.cards).toEqual([]);
+        expect(parent.wakes).toEqual([]);
+        expect(settledSeqs(listener)).toEqual([1, 2, 3]);
+        expect(listener.registered()).toBe(how === "parked");
+      })
+    );
+  }
+
+  test(
+    "mail behind the messages that a finished subagent answered reaches its parent",
+    row(async (clock, files) => {
+      const listener = mailListener(EDGE_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const session: unknown[] = [];
+      const child = await parent.startChild({ session });
+      expect(await child.address()).toBe(ADDRESS);
+      const texts = Array.from({ length: EDGE_WINDOW + 4 }, (_, index) => `question ${index + 1}`);
+      for (const text of texts) listener.send("ses_peer", text);
+      await clock.steps(1_000, 500);
+      expect(child.got).toHaveLength(EDGE_WINDOW);
+      session.push(reply("stop"));
+
+      await child.end("finished");
+      await clock.steps(180_000, 1_000);
+      expect(parent.texts()).toEqual(texts.slice(EDGE_WINDOW));
+      expect(settledSeqs(listener)).toHaveLength(texts.length);
+      expect(listener.registered()).toBe(false);
+    })
+  );
+
+  for (const [left, stopReason, copies] of [
+    ["answered", "stop", 0],
+    ["did not answer", "aborted", 1],
+  ] as const) {
+    test(
+      `a message that stands in the session of a subagent that ${left} it is written ${copies} more times after a restart`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const first = await startParent(clock, listener, files);
+        const session: unknown[] = [];
+        const child = await first.startChild({ session });
+        expect(await child.address()).toBe(ADDRESS);
+        listener.send("ses_peer", "are you there?");
+        await clock.steps(1_000, 500);
+        expect(child.got).toHaveLength(1);
+        session.push(reply(stopReason));
+
+        const before = await first.end("killed");
+        testAgentRoster().splice(0);
+        const second = await startParent(clock, listener, files, before);
+        const back = await second.startChild({ session });
+        await clock.steps(10_000, 500);
+        expect(back.got).toHaveLength(copies);
+        session.push(reply("stop"));
+        await back.end("parked");
+        await clock.steps(180_000, 1_000);
+        expect(back.got).toHaveLength(copies);
+        expect(settledSeqs(listener)).toEqual([1]);
+        expect(second.cards).toEqual([]);
+      })
+    );
+  }
+
+  test(
+    "a message that a subagent never answered before it finished is told to the parent",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const session: unknown[] = [];
+      const child = await parent.startChild({ session });
+      expect(await child.address()).toBe(ADDRESS);
+      listener.send("ses_peer", "one last thing");
+      await clock.steps(1_000, 500);
+      expect(child.got).toHaveLength(1);
+      session.push(reply("aborted"));
+
+      await child.end("finished");
+      await clock.steps(180_000, 1_000);
+      expect(parent.texts()).toEqual(["one last thing"]);
+      expect(settledSeqs(listener)).toEqual([1]);
     })
   );
 
@@ -1225,6 +1395,56 @@ describe("mail for a task subagent that has ended", () => {
       })
     );
   }
+
+  for (const how of ["parked", "finished"] as const) {
+    test(
+      `a message that a subagent on a worker thread wrote after 24 s is not told to the parent when the subagent has ${how} before the next try`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await startParent(clock, listener, files);
+        const worker = await parent.startWorker(24_000);
+        try {
+          listener.send("ses_peer", "are you there?");
+          await clock.steps(28_000, 500);
+          expect(worker.written()).toBe(true);
+          expect(settledSeqs(listener)).toEqual([]);
+          worker.end(how);
+          await clock.steps(180_000, 500);
+          expect(parent.cards).toEqual([]);
+          expect(parent.wakes).toEqual([]);
+          expect(settledSeqs(listener)).toEqual([1]);
+          expect(listener.registered()).toBe(how === "parked");
+        } finally {
+          worker.close();
+        }
+      })
+    );
+  }
+
+  test(
+    "a message that a subagent on a worker thread wrote after 24 s, during a session switch, is not told to the parent later",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const worker = await parent.startWorker(24_000);
+      try {
+        listener.send("ses_peer", "are you there?");
+        await clock.steps(10_000, 500);
+        await parent.switchTo(otherSession(files), "new");
+        await clock.steps(20_000, 500);
+        expect(worker.written()).toBe(true);
+        worker.end("finished");
+        await clock.steps(1_000, 500);
+
+        await parent.switchTo(parent.context, "resume");
+        await clock.steps(180_000, 500);
+        expect(parent.cards).toEqual([]);
+        expect(settledSeqs(listener)).toEqual([1]);
+      } finally {
+        worker.close();
+      }
+    })
+  );
 
   test(
     "mail for a worker that ended without a word is told to the parent after a session switch and back",
