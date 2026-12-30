@@ -257,7 +257,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		if err := ended.end(rig.ctx, cfg); err != nil {
 			t.Fatalf("the dead letter of a copy too large with its origin was not acknowledged: %v", err)
 		}
-		notificationsTTLStored(t, client, "too-large origin dead letter", contracts.LegacyAgentSubject(tooLarge.SourceSession), func(raw *nats.RawStreamMsg) bool {
+		notificationsTTLStored(t, client, "too-large origin dead letter", noticeLane(tooLarge.SourceSession), func(raw *nats.RawStreamMsg) bool {
 			var letter contracts.Envelope
 			return json.Unmarshal(raw.Data, &letter) == nil && letter.Source == "envoy" && letter.SourceEventID == tooLarge.EventID
 		})
