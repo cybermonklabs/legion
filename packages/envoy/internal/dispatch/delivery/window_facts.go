@@ -271,7 +271,13 @@ func RecordWindowEnvelopeAt(ctx context.Context, pool *store.Pool, repos []strin
 	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
 		return false, err
 	}
-	return recordWindowFields(withWindowReadAt(ctx, now), pool, repos, flatPayload(fields), fields)
+	var wrote bool
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		wrote, err = recordWindowFields(withWindowReadAt(ctx, now), tx, repos, flatPayload(fields), fields)
+		return err
+	})
+	return wrote, err
 }
 
 type windowEnvelope struct {
@@ -288,7 +294,7 @@ func (e windowEnvelope) number() (int, error) {
 	return number, nil
 }
 
-func recordWindowFields(ctx context.Context, db windowDB, repos []string, p map[string]string, fields map[string]json.RawMessage, approval ...mergewindow.ApprovalCheck) (bool, error) {
+func recordWindowFields(ctx context.Context, tx pgx.Tx, repos []string, p map[string]string, fields map[string]json.RawMessage, approval ...mergewindow.ApprovalCheck) (bool, error) {
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
 		return false, nil
@@ -296,19 +302,19 @@ func recordWindowFields(ctx context.Context, db windowDB, repos []string, p map[
 	e := windowEnvelope{repo: repos[i], p: p, fields: fields}
 	switch p["kind"] {
 	case "pr":
-		return recordWindowPullRequestEvent(ctx, db, e)
+		return recordWindowPullRequestEvent(ctx, tx, e)
 	case "review":
-		return recordWindowReview(ctx, db, e)
+		return recordWindowReview(ctx, tx, e)
 	case "checks":
 		var check mergewindow.ApprovalCheck
 		if len(approval) != 0 {
 			check = approval[0]
 		}
-		return recordLegacyWindowChecks(ctx, db, e, check)
+		return recordLegacyWindowChecks(ctx, tx, e, check)
 	case "merge_group":
-		return recordWindowMergeGroup(ctx, db, e)
+		return recordWindowMergeGroup(ctx, tx, e)
 	case "push":
-		return recordWindowPush(ctx, db, e)
+		return recordWindowPush(ctx, tx, e)
 	}
 	return false, nil
 }
@@ -519,24 +525,24 @@ func recordWindowMergeGroup(ctx context.Context, db windowDB, e windowEnvelope) 
 
 var errWindowBasePushNotRecorded = errors.New("merge window base branch move was not recorded")
 
-func recordWindowPush(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
+func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, error) {
 	ref, before, after := e.p["ref"], e.p["before"], e.p["after"]
 	var invalidated bool
 	var invalidationErr error
 	if branch, moved := windowPushMovesBase(e.p); moved {
-		invalidated, invalidationErr = markWindowBaseForcePush(ctx, db, e.repo, branch, envelopeTime(e.p["pushed_at"]), windowPushMoveUncertain(e.p))
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e.repo, branch, envelopeTime(e.p["pushed_at"]), windowPushMoveUncertain(e.p))
 		if invalidationErr != nil {
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
 	}
 	if e.p["code_owners_owed"] != "false" {
-		if _, err := db.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			update merge_window_repositories set code_owners_owed = true
 			where repo = $1 and 'refs/heads/' || default_branch = $2 and not code_owners_owed`, e.repo, ref); err != nil {
 			return invalidated, errors.Join(invalidationErr, err)
 		}
 	}
-	tag, err := db.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
 		e.repo, ref, after, before)
@@ -559,17 +565,17 @@ func windowBaseLockKey(repo string) string {
 	return "merge_window_base:" + repo
 }
 
-func lockWindowBase(ctx context.Context, q store.LockWaiter, repo string) error {
-	return store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
+func lockWindowBase(ctx context.Context, tx pgx.Tx, repo string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
 }
 
-func markWindowBaseForcePush(ctx context.Context, db windowDB, repo, branch string, pushedAt *time.Time, uncertain bool) (bool, error) {
-	if err := lockWindowBase(ctx, db, repo); err != nil {
+func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string, pushedAt *time.Time, uncertain bool) (bool, error) {
+	if err := lockWindowBase(ctx, tx, repo); err != nil {
 		return false, err
 	}
 	const fresh = `($3::timestamptz is null or excluded.pushed_at >= kept.pushed_at)`
 	var wrote bool
-	err := appliedOnce(ctx, db, "merge_window_base_force_push", func(q dbWriter) error {
+	err := appliedOnce(ctx, tx, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
 		with clock as (select clock_timestamp() as marked_at), marked as (
 			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain, rewritten_at)
