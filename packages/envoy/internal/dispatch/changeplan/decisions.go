@@ -44,7 +44,7 @@ type operation struct {
 }
 
 var operations = []operation{
-	{"create", "Does `request` ask for one or more new issues to be created, filed, opened, logged, made or added, such as a new bug, task, follow-up or sub-issue, or for an issue to be split into new ones?", "", nil},
+	{"create", "Does `request` ask for one or more new issues to be created, filed, opened, logged, recorded, tracked, noted, captured, jotted down or added, such as a new bug, task, follow-up or sub-issue, or for an issue to be split into new ones? Answer no when it only asks to change issues that exist already, such as: make A-1 P1, make A-2 a sub-issue of A-1.", "", nil},
 	{"status", "Does `request` ask to change the status of an issue, such as to move it to a named status, start it, close it, finish it or reopen it?", "the status", []string{"status"}},
 	{"priority", "Does `request` ask to set, raise, lower or clear the priority of an existing issue?", "the priority", []string{"priority"}},
 	{"assignee", "Does `request` ask to assign, give or hand an existing issue to a person, or to take a person off it?", "the assignee", []string{"assignee"}},
@@ -65,6 +65,7 @@ type intent struct {
 	this, children, described, all bool
 	relies, beyond                 bool
 	perhapsDescribed, mixed        bool
+	titled                         bool
 	strongly                       map[string]bool
 }
 
@@ -78,6 +79,7 @@ func (p *planner) intent() (intent, error) {
 		"beyond":    noul("Does `request` ask, beside or instead of changes to the fields of issues, to post a comment or a message, to write or edit a spec or another text, to delete something, or to run something?"),
 		"relies":    noul("Must someone read an issue's spec, description or comments to learn which value or which parts `request` asks for, because the request does not state them?"),
 		"mixed":     noul("Does `request` ask for one change to some of the existing issues it describes and a different change to others, such as closing one kind and setting the priority of another kind? Answer no when every issue it describes gets the same change or the same changes."),
+		"titled":    noul("Does `request` name an existing issue by its title or subject, and not by its key, in one of these roles: an issue that blocks or waits for another; the parent that issues or a new issue are to go under or become sub-issues of; the issue to split? Words such as this or it name no issue."),
 	}
 	if p.request.Issue == "" {
 		questions["this"] = noul("Does `request` say which existing issue it means only with a word such as this, it, that, these or them, and with no key, title, subject, status, label or person that would tell the issue apart? Answer no when it means every issue of the project, such as everything here.")
@@ -104,7 +106,7 @@ func (p *planner) intent() (intent, error) {
 		create: found.yes("op:create") || fileSaid.MatchString(p.said), fields: map[string]bool{}, this: found.yes("this"),
 		children: found.yes("children"), described: found.yes("described"),
 		relies: found["relies"].Noul > sure, beyond: found["beyond"].Noul > sure,
-		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), strongly: map[string]bool{},
+		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), titled: found.yes("titled"), strongly: map[string]bool{},
 	}
 	if p.request.Issue == "" && asked.this && found["this"].Noul > found["described"].Noul {
 		asked.described = false
@@ -122,6 +124,9 @@ func (p *planner) intent() (intent, error) {
 	}
 	if newSaid.MatchString(p.said) && found["op:create"].Noul > perhaps {
 		asked.create = true
+	}
+	if asked.create && len(asked.fields) != 0 && (len(p.named) != 0 || asked.this && p.request.Issue != "") && !fileSaid.MatchString(p.said) && !asksForNew(p.said) {
+		asked.create = false
 	}
 	if (nearWord(p.said, "sub-issue") || nearWord(p.said, "children")) && found["children"].Noul > perhaps {
 		asked.children = true
@@ -147,22 +152,28 @@ func (p *planner) target(asked intent) error {
 	if len(asked.fields) == 0 {
 		return nil
 	}
-	if asked.perhapsDescribed && len(p.targets) != 0 {
-		var err error
-		if asked.described, err = p.settleTargets(); err != nil {
+	settling := p.targets
+	if len(settling) == 0 && asked.children && p.issues[p.request.Issue] != nil {
+		settling = []string{p.request.Issue}
+	}
+	settled := (asked.perhapsDescribed || asked.children) && len(settling) != 0
+	if settled {
+		others, parent, err := p.settleTargets(settling)
+		if err != nil {
 			return err
 		}
+		asked.described, asked.children = others, asked.children || parent
 	}
 	pointed := len(p.targets) != 0
 	if len(p.named) == 0 && p.request.Issue == "" {
 		asked.children = false
 	}
 	if !pointed && !asked.children && !asked.described {
-		if p.request.Issue != "" {
+		if p.request.Issue != "" && !settled {
 			add(p.request.Issue)
 			return nil
 		}
-		if asked.this && p.request.Project != "" {
+		if asked.this && p.request.Project != "" && !settled {
 			return ask("Which issue do you mean? Give its key, or ask from its page.")
 		}
 		asked.described = !asked.create
@@ -177,20 +188,26 @@ func (p *planner) target(asked intent) error {
 			if err != nil {
 				return err
 			}
+			kept := 0
 			if err := p.keepMatching(children, func(key string) {
 				p.children[key] = !slices.Contains(p.targets, key)
 				add(key)
+				kept++
 			}); err != nil {
 				return err
 			}
 			if err := p.source.Note(p.ctx, "Read the sub-issues of "+parent); err != nil {
 				return err
 			}
+			switch {
+			case kept != 0 || p.notParent[parent]:
+			case len(children) == 0:
+				p.empty = append(p.empty, parent+" has no sub-issues.")
+			default:
+				p.empty = append(p.empty, parent+" has no sub-issue that fits.")
+			}
 		}
 		p.grouped = !pointed && !asked.mixed
-		if !pointed && len(p.targets) != 0 {
-			return nil
-		}
 	}
 	if !asked.described {
 		return nil
@@ -203,35 +220,72 @@ func (p *planner) target(asked intent) error {
 	if err != nil {
 		return err
 	}
-	if err := p.keepMatching(candidates, add); err != nil {
+	kept := 0
+	var shared []string
+	if err := p.keepMatching(candidates, func(key string) {
+		if _, child := p.children[key]; child {
+			shared = append(shared, key)
+		} else {
+			kept++
+		}
+		add(key)
+	}); err != nil {
 		return err
 	}
+	empty := strings.Join(append(slices.Clone(p.empty), ""), " ")
 	if len(p.targets) == 0 && !asked.create && all > len(candidates) {
-		return ask("I looked at the %d issues closest to your words, out of %d in %s, and none fits. Which issue do you mean? A label, a status or a person narrows it.", len(candidates), all, filter.Project)
+		return ask("%sI looked at the %d issues closest to your words, out of %d in %s, and none fits. Which issue do you mean? A label, a status or a person narrows it.", empty, len(candidates), all, filter.Project)
 	}
 	if len(p.targets) == 0 && !asked.create {
-		return ask("I found no issue in %s that fits. Which issues do you mean?", filter.Project)
+		return ask("%sI found no issue in %s that fits. Which issues do you mean?", empty, filter.Project)
+	}
+	if kept == 0 {
+		also, err := p.alsoDescribed(shared)
+		if err != nil {
+			return err
+		}
+		if !also {
+			p.empty = append(p.empty, "I found no issue in "+filter.Project+" that fits the issues you describe.")
+		}
 	}
 	p.grouped = !pointed && !asked.mixed
 	return nil
 }
 
-func (p *planner) settleTargets() (others bool, err error) {
+func (p *planner) alsoDescribed(keys []string) (bool, error) {
+	if len(keys) == 0 {
+		return false, nil
+	}
+	questions := map[string]agentloop.Question{}
+	for _, key := range keys {
+		questions["also:"+key] = noul("Leave aside that issue `issues.%s` is a sub-issue that `request` asks to change. Is it also one of the further issues that `request` describes in words, such as by a label, a kind, a subject, a status, a priority or an assignee? Compare its labels, title, status, priority and assignee as they are now.", key)
+	}
+	found, err := p.decide(map[string]any{"issues": p.shown(keys)}, questions)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(keys, func(key string) bool { return found["also:"+key].Noul > clearly }), nil
+}
+
+func (p *planner) settleTargets(shown []string) (others, parent bool, err error) {
 	questions := map[string]agentloop.Question{
 		"others": noul("Does `request` ask to change further existing issues, beside those in `issues` and their sub-issues, which it describes in words and not by key, such as every open bug, the triage issues or the login bugs? Words such as this, it or here mean the open page's issue."),
 	}
 	for _, key := range p.targets {
 		questions[key] = noul("Does `request` ask to change issue `issues.%s` itself? Answer no when it only names it as the parent, the place or the blocker of the issues it asks to change.", key)
+		questions["children:"+key] = noul("Does `request` ask to change the sub-issues or children that issue `issues.%s` has now, as a group or by a description such as the open ones under it? Answer no when it only asks to put issues under it.", key)
 	}
-	found, err := p.decide(map[string]any{"issues": p.shown(p.targets)}, questions)
+	found, err := p.decide(map[string]any{"issues": p.shown(shown)}, questions)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	others = found.yes("others")
-	if others {
-		p.targets = slices.DeleteFunc(p.targets, func(key string) bool { return !found.yes(key) })
+	p.notParent = map[string]bool{}
+	for _, key := range p.targets {
+		p.notParent[key] = !found.yes("children:" + key)
+		parent = parent || found.yes("children:"+key)
 	}
-	return others, nil
+	p.targets = slices.DeleteFunc(p.targets, func(key string) bool { return !found.yes(key) })
+	return found.yes("others"), parent, nil
 }
 
 func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all int, err error) {
@@ -327,19 +381,64 @@ func (p *planner) filter() (Filter, string, error) {
 }
 
 func (p *planner) keepMatching(candidates []Issue, add func(string)) error {
+	return p.match(candidates, "", "Is issue `issues.%s` one of the issues that `request` describes and asks to change? Compare its labels, title, status, priority, assignee and parent as they are now with the description. A parent that `request` asks it to get is part of the change, not of the description. Every status but done is open. A label can name the kind or the subject.", add)
+}
+
+func (p *planner) mention(asked intent) error {
+	ties := asked.fields["block"] || asked.fields["unblock"] || asked.fields["parent"]
+	given := len(p.named)
+	if asked.this && p.request.Issue != "" && !slices.Contains(p.named, p.request.Issue) {
+		given++
+	}
+	if !(asked.titled && (ties || asked.create) || ties && !asked.create && given < 2) {
+		return nil
+	}
+	projects := p.projectOptions()
+	var candidates []Issue
+	for _, project := range slices.Sorted(maps.Keys(projects)) {
+		found, _, err := p.candidates(Filter{Project: project}, anyone)
+		if err != nil {
+			return err
+		}
+		candidates = append(candidates, found...)
+	}
+	candidates = slices.DeleteFunc(candidates, func(issue Issue) bool { return slices.Contains(p.named, issue.Key) })
+	slices.SortStableFunc(candidates, func(a, b Issue) int { return sharedWords(p.said, b.Title) - sharedWords(p.said, a.Title) })
+	candidates = candidates[:min(len(candidates), batchSize)]
+	found := 0
+	if err := p.match(candidates, "titled:", "Is issue `issues.%s` an existing issue that `request` names by its title or subject, and not by its key, in one of these roles: an issue that blocks or waits for another; the parent that issues or a new issue are to go under or become sub-issues of; the issue to split? Compare its title with the words of `request`.", func(key string) {
+		p.named = append(p.named, key)
+		found++
+	}); err != nil {
+		return err
+	}
+	if asked.create {
+		given++
+	}
+	switch {
+	case !asked.titled || found != 0 || given >= 2:
+		return nil
+	case len(projects) == 0:
+		return ask("Which issue do you mean? Give its key, or the project to look in.")
+	default:
+		return ask("I found no issue by that title. Which issue do you mean? Give its key.")
+	}
+}
+
+func (p *planner) match(candidates []Issue, prefix, question string, add func(string)) error {
 	for batch := range slices.Chunk(candidates, batchSize) {
 		listed := make(map[string]Issue, len(batch))
 		questions := make(map[string]agentloop.Question, len(batch))
 		for _, issue := range batch {
 			listed[issue.Key] = issue
-			questions[issue.Key] = noul("Is issue `issues.%s` one of the issues that `request` describes and asks to change? Compare its labels, title, status, priority and assignee as they are now with the description. Every status but done is open. A label can name the kind or the subject.", issue.Key)
+			questions[prefix+issue.Key] = noul(question, issue.Key)
 		}
 		found, err := p.decide(map[string]any{"issues": listed}, questions)
 		if err != nil {
 			return err
 		}
 		for _, issue := range batch {
-			if found.yes(issue.Key) {
+			if found.yes(prefix + issue.Key) {
 				p.issues[issue.Key] = &issue
 				add(issue.Key)
 			}
@@ -605,6 +704,7 @@ func (p *planner) blocks(asked intent) error {
 	questions := map[string]agentloop.Question{}
 	for _, key := range about {
 		if issue := p.issues[key]; issue != nil {
+			questions["unblocked:"+key] = noul("Does `request` ask to unblock issue `issues.%s` or to remove blockers from it, whether or not it has any blockers now? Answer no when it asks only for other changes to that issue, or names it only as an issue that blocks another.", key)
 			for _, other := range issue.BlockedBy {
 				questions["unblock:"+key+":"+other] = noul("Does `request` ask to remove %s from the blockers of %s?", other, key)
 			}
@@ -617,14 +717,26 @@ func (p *planner) blocks(asked intent) error {
 	if err != nil {
 		return err
 	}
+	var bare []string
 	for _, key := range about {
-		if issue := p.issues[key]; issue != nil {
-			for _, other := range issue.BlockedBy {
-				if found.yes("unblock:" + key + ":" + other) {
-					p.freed[key] = append(p.freed[key], other)
-				}
+		issue := p.issues[key]
+		if issue == nil || !found.yes("unblocked:"+key) {
+			continue
+		}
+		if len(issue.BlockedBy) == 0 {
+			bare = append(bare, key)
+		}
+		for _, other := range issue.BlockedBy {
+			if found.yes("unblock:" + key + ":" + other) {
+				p.freed[key] = append(p.freed[key], other)
 			}
 		}
+	}
+	switch {
+	case len(bare) == 1:
+		p.empty = append(p.empty, bare[0]+" has no blockers.")
+	case len(bare) > 1:
+		p.empty = append(p.empty, listed(bare)+" have no blockers.")
 	}
 	return nil
 }

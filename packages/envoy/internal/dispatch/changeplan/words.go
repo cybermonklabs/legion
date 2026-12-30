@@ -28,7 +28,56 @@ var (
 	relativeSpan  = regexp.MustCompile(`(?i)\bin (a|an|one|two|three|four|[0-9]{1,3}) (day|week|month)s?\b`)
 	spelledNumber = map[string]int{"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4}
 	monthNames    = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
+	issueNoun     = regexp.MustCompile(`^(?:sub-?issues?|issues?|bugs?|tasks?|tickets?|follow-?ups?|child|children|stor(?:y|ies)|epics?|chores?|parts?)$`)
+	childrenNoun  = regexp.MustCompile(`^(?:sub-?issues|children)$`)
+	creating      = []string{"create", "file", "log", "open", "add", "raise", "write", "report", "make", "draft", "record", "track", "note", "capture", "jot"}
+	counting      = []string{"a", "an", "another", "one", "two", "three", "four", "five", "some"}
+	pointing      = []string{"this", "it", "that", "them", "these", "those", "here"}
+	recasting     = []string{"make", "mark", "turn", "set", "call"}
 )
+
+func asksForNew(words string) bool {
+	var tokens []string
+	for _, token := range strings.FieldsFunc(strings.ToLower(words), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-'’", r)
+	}) {
+		if token = strings.Trim(token, "'’"); token != "" {
+			tokens = append(tokens, token)
+		}
+	}
+	key := func(token string) bool { return keyPattern.FindString(token) == token }
+	owner := func(token string) (string, bool) {
+		for _, mark := range []string{"'s", "’s"} {
+			if named, owns := strings.CutSuffix(token, mark); owns && key(named) {
+				return named, true
+			}
+		}
+		return token, false
+	}
+	refers := func(at int) bool {
+		if at < 0 || at >= len(tokens) {
+			return false
+		}
+		token, _ := owner(tokens[at])
+		return key(token) || slices.Contains(pointing, token)
+	}
+	noun := func(at int, pattern *regexp.Regexp) bool {
+		return slices.ContainsFunc(tokens[at+1:min(len(tokens), at+4)], pattern.MatchString)
+	}
+	for at, token := range tokens {
+		switch {
+		case token == "new", strings.HasPrefix(token, "split"):
+			return true
+		case slices.Contains(creating, token) && at+1 < len(tokens):
+			if _, owns := owner(tokens[at+1]); !refers(at+1) || owns && noun(at+1, issueNoun) && !(slices.Contains(recasting, token) && noun(at+1, childrenNoun)) {
+				return true
+			}
+		case slices.Contains(counting, token) && !(refers(at-1) && at >= 2 && slices.Contains(recasting, tokens[at-2])) && noun(at, issueNoun):
+			return true
+		}
+	}
+	return false
+}
 
 func sharedWords(asked, held string) int {
 	stems := func(words string) map[string]bool {
