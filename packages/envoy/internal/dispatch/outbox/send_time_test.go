@@ -508,7 +508,7 @@ func timeAPassOverStoredEvents(t *testing.T) {
 	alice, daemon := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: "legion-daemon:TT"}
 	guide := seedDocument(t, database, nil, "guide", alice)
 	message := func() model.Event {
-		return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: alice, Payload: map[string]any{"id": uuid.NewString()}}
+		return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: alice, Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString()}}}
 	}
 	written := appendEvents(t, database, rig.broker,
 		message(),
