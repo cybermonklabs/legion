@@ -10,7 +10,8 @@ import (
 )
 
 // TokenScopes reads the scopes that a person's own tokens hold now, by their ids. A token that is gone,
-// or that is another person's, has no entry.
+// or that is another person's, has no entry. The route of the request declares
+// store.OwnerReadsOwnAnswerTokenScopes.
 func TokenScopes(ctx context.Context, q store.Queryer, login string, ids []string) (map[string][]string, error) {
 	held := map[string][]string{}
 	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsOwnAnswerTokenScopes, func(q store.Queryer) error {
@@ -36,7 +37,8 @@ func TokenScopes(ctx context.Context, q store.Queryer, login string, ids []strin
 }
 
 // TokenNames reads the names of a person's own tokens, by their ids. A token that is gone, or that is
-// another person's, has no entry.
+// another person's, has no entry. The route of the request declares
+// store.OwnerReadsOwnAgreementTokenNames.
 func TokenNames(ctx context.Context, q store.Queryer, login string, ids []string) (map[string]string, error) {
 	names := map[string]string{}
 	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsOwnAgreementTokenNames, func(q store.Queryer) error {
