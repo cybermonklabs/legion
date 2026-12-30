@@ -274,7 +274,7 @@ html[data-issue-page-drawn] {
 
   .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
     top: calc(50% + 4px);
-    z-index: 1;
+    z-index: var(--layer-rail-overlap);
   }
 
   .ds-press-down [data-byline-badge] > button {
