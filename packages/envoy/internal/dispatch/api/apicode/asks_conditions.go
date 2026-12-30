@@ -9,6 +9,15 @@ var (
 	AskKindRefused = Condition{"ask kind refused"}
 	// AskInvalid is an ask's question, options or urgency the write refuses.
 	AskInvalid = Condition{"ask input invalid"}
+	// UnderNamesNoNode is an ask's or a comment's under that names no node of its issue's
+	// conversation tree the writer may write under, and a comment's under that names a message.
+	UnderNamesNoNode = Condition{"under names no node"}
+	// AfterNamesNoSibling is an after that names neither the node the write's under names nor a
+	// node that stands right under it that the writer can read.
+	AfterNamesNoSibling = Condition{"after names no node under under"}
+	// RespondsToNamesNoSibling is an ask's or a comment's responds_to that names no comment or ask of
+	// its issue the writer can read, or one that stands under another node than the write's under.
+	RespondsToNamesNoSibling = Condition{"responds_to names no sibling"}
 )
 
 var (

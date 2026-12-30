@@ -891,8 +891,9 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 
 // Across builds, a /api/v2 refusal that this build answers as an RFC 9457 problem reads as the
 // previous release's application/json refusal of the same code and words, the problem's own members
-// named as additions. Between two readings of one build the type differs, and so does a /api/v1
-// refusal answered as a problem, a /api/v2 success answered as one, or a problem whose code changed.
+// named as additions and its Vary the caller's fields. Between two readings of one build the type
+// differs, and so does a /api/v1 refusal answered as a problem, a /api/v2 success answered as one,
+// or a problem whose code changed.
 func TestAV2RefusalAnsweredAsAProblemReadsAsThePreviousReleasesRefusal(t *testing.T) {
 	t.Parallel()
 	v2 := versionRead{subject: "plan.md at the cut", route: "GET /api/v2/artifacts/{id}/versions", target: "/api/v2/artifacts/a1/versions?as_of=2026-12-04T05%3A00%3A00Z"}
@@ -901,15 +902,20 @@ func TestAV2RefusalAnsweredAsAProblemReadsAsThePreviousReleasesRefusal(t *testin
 		return versionAnswer{status: status, header: http.Header{"Content-Type": {contentType}}, body: []byte(body)}
 	}
 	refusal := answer(http.StatusBadRequest, "application/json", `{"code":"AS_OF_NOT_SERVED","error":"this route reads no cut"}`)
-	problem := answer(http.StatusBadRequest, "application/problem+json",
-		`{"type":"https://example.com/problems/#as_of_not_served","title":"Bad Request","status":400,"detail":"this route reads no cut","code":"AS_OF_NOT_SERVED","error":"this route reads no cut"}`)
+	varied := func(a versionAnswer) versionAnswer {
+		a.header = a.header.Clone()
+		a.header["Vary"] = slices.Clone(callerVaryFields)
+		return a
+	}
+	problem := varied(answer(http.StatusBadRequest, "application/problem+json",
+		`{"type":"https://example.com/problems/#as_of_not_served","title":"Bad Request","status":400,"detail":"this route reads no cut","code":"AS_OF_NOT_SERVED","error":"this route reads no cut"}`))
 	reads := []versionRead{v2, v1}
 	manifest := readEvery(reads, func(versionRead) versionAnswer { return refusal })
 	current := readEvery(reads, func(r versionRead) versionAnswer {
 		if r == v2 {
 			return problem
 		}
-		return refusal
+		return varied(refusal)
 	})
 	var wantAdditions []string
 	for _, member := range []string{"detail", "status", "title", "type"} {
@@ -930,7 +936,8 @@ func TestAV2RefusalAnsweredAsAProblemReadsAsThePreviousReleasesRefusal(t *testin
 		manifest versionManifest
 		reading  versionManifest
 	}{
-		{"two readings of one build, the later a problem", v2, oneBuild, manifest, current},
+		{"two readings of one build, the later a problem", v2, oneBuild,
+			current.withAnswer(v2, func(a *versionAnswer) { *a = varied(refusal) }), current},
 		{"a /api/v1 refusal answered as a problem", v1, acrossBuilds, manifest,
 			current.withAnswer(v1, func(a *versionAnswer) { *a = problem })},
 		{"a /api/v2 success answered as a problem", v2, acrossBuilds, success,

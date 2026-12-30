@@ -49,6 +49,7 @@ go_test(
         "metrics_horizon_test.go",
         "metrics_sockets_test.go",
         "no_reach_test.go",
+        "openapi_closed_sets_test.go",
         "openapi_layer_codes_test.go",
         "openapi_problems_test.go",
         "openapi_serve_test.go",
@@ -200,7 +201,7 @@ go_test(
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",

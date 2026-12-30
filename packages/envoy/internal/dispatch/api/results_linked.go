@@ -60,7 +60,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	unread := err != nil
 	if unread {
 		slog.Info("dispatch: GitHub could not say whether a recorded result's commit is held",
-			append([]any{"operation", core.RouteName(ctx), "repo", *repo, "commit", sha}, apirefusal.LogFields(err)...)...)
+			append([]any{"repo", *repo, "commit", sha, "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 	}
 	checked := []string{*repo}
 	asked := []string{*repo}
@@ -70,7 +70,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether the repository of a pull request of the issue holds a recorded result's commit",
-				append([]any{"operation", core.RouteName(ctx), "issue", issueKey, "repo", other, "commit", sha}, apirefusal.LogFields(err)...)...)
+				append([]any{"issue", issueKey, "repo", other, "commit", sha, "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 			unread = true
 		case held:
 			return &other, nil

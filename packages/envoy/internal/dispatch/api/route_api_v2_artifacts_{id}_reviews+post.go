@@ -39,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.ValuePastBoundRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
 			core.ReasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
-			core.SpecFormBrokenRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
+			core.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 		}...),
 	}
 })
