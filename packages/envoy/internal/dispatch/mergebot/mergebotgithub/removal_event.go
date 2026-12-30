@@ -19,6 +19,13 @@ const removalTimelineQuery = `query MergeBotRemoval($owner:String!,$repo:String!
  }}
 }`
 
+type removalTimelineVariables struct {
+	After  *string `json:"after"`
+	Number int     `json:"number"`
+	Owner  string  `json:"owner"`
+	Repo   string  `json:"repo"`
+}
+
 type removalTimelinePage struct {
 	Nodes []struct {
 		Type         string    `json:"__typename"`
@@ -52,7 +59,7 @@ func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupS
 	matches := 0
 	var event mergebot.RemovalEvent
 	for range 10 {
-		body, status, _, err := r.client.GraphQL(ctx, token, removalTimelineQuery, map[string]any{"owner": owner, "repo": name, "number": number, "after": after})
+		body, status, _, err := r.client.GraphQL(ctx, token, removalTimelineQuery, removalTimelineVariables{After: after, Number: number, Owner: owner, Repo: name})
 		if err != nil {
 			return mergebot.RemovalEvent{}, false, err
 		}
