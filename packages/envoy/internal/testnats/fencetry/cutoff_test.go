@@ -702,7 +702,7 @@ func TestQ3Stopped(t *testing.T) {
 			name        string
 			rate, burst int
 			reads       bool
-		}{{"steady 10/s", 10, 0, false}, {"steady 50/s", 50, 0, false}, {"burst 50", 0, 50, false}} {
+		}{{"steady 10/s", 10, 0, false}, {"steady 50/s", 50, 0, false}, {"burst 10", 0, 10, false}, {"burst 50", 0, 50, false}} {
 			for _, c := range []struct {
 				variant
 				renew bool
@@ -757,16 +757,19 @@ func TestQ3Stopped(t *testing.T) {
 	}
 }
 
-func TestQ3Slow(t *testing.T) {
+func TestQ3SlowLog(t *testing.T)     { slow(t, logConfig()) }
+func TestQ3SlowMailbox(t *testing.T) { slow(t, mailConfig()) }
+
+func slow(t *testing.T, config *nats.StreamConfig) {
 	h := startHub(t, 0)
 	const bar = time.Second
-	for _, who := range []string{"no server", "a follower", "the leader"} {
-		for _, shape := range []struct {
-			name              string
-			rate, burst, full int
-		}{{"steady 10/s", 10, 0, 1}, {"steady 50/s", 50, 0, 1}, {"burst 10", 0, 10, 30}, {"burst 50", 0, 50, 20}} {
-			for _, v := range []variant{bare, oneRandom} {
-				h.fresh(t, logConfig())
+	for _, shape := range []struct {
+		name              string
+		rate, burst, full int
+	}{{"burst 10", 0, 10, 60}, {"burst 50", 0, 50, 20}, {"steady 10/s", 10, 0, 1}} {
+		for _, who := range []string{"no server", "a follower", "the leader"} {
+			for _, v := range []variant{bare, oneRandom, {"4 cutoffs, 1-5 ms", 4, random}, {"16 cutoffs, 1-5 ms", 16, random}} {
+				h.fresh(t, config)
 				l := v.load(h, t, "")
 				l.readFirst = v.split > 0
 				down := h.victim(t, who == "the leader", 0)
@@ -790,25 +793,25 @@ func TestQ3Slow(t *testing.T) {
 				var sent outcomes
 				if shape.rate > 0 {
 					l.label = "slow"
-					sent, _ = h.steady(shape.rate, time.Duration(scaled(30, 3))*time.Second, l)
+					sent, _ = h.steady(shape.rate, time.Duration(scaled(20, 2))*time.Second, l)
 				} else {
 					for i := range scaled(shape.full, 2) {
 						l.label = fmt.Sprintf("slow%d", i)
 						out, _ := h.burst(shape.burst, l)
 						sent = append(sent, out...)
-						time.Sleep(100 * time.Millisecond)
+						time.Sleep(rand.N(100 * time.Millisecond))
 					}
 				}
 				close(done)
 				<-ended
-				var took []time.Duration
-				for _, o := range sent {
-					took = append(took, o.took)
+				took := make([]time.Duration, len(sent))
+				for i, o := range sent {
+					took[i] = o.took
 				}
 				slices.Sort(took)
 				p99 := quantile(took, .99)
-				row("q3 %s slow (stopped 80 ms of each 100) | %s | %s, with a read of the cutoff before the send: %t | bar p99<=1000ms: %t | leader moved: %t | %s", who, shape.name, v.name, l.readFirst, p99 <= bar, h.leader(t) != before, sent)
-				h.audit(t, fmt.Sprintf("q3 slow %s, %s, %s", who, shape.name, v.name), sent, l.cutoffs, false)
+				row("q3 slow | %s | %s slow | %s | %s | read of the cutoff in it: %t | p99=%sms bar 1000ms met: %t | leader moved: %t | %s", config.Name, who, shape.name, v.name, l.readFirst, ms(p99), p99 <= bar, h.leader(t) != before, sent)
+				h.audit(t, fmt.Sprintf("q3 slow %s, %s, %s, %s", config.Name, who, shape.name, v.name), sent, l.cutoffs, false)
 			}
 		}
 	}

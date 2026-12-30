@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -328,6 +329,18 @@ func (h *hub) describe(t *testing.T, dir string) {
 	var fs syscall.Statfs_t
 	_ = syscall.Statfs(dir, &fs)
 	row("machine cpu=%q GOMAXPROCS=%d NumCPU=%d kernel=%.60q store=%s fstype=0x%x", model, runtime.GOMAXPROCS(0), runtime.NumCPU(), kernel, dir, fs.Type)
+	module := "not in the build information"
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == "github.com/nats-io/nats-server/v2" {
+				module = dep.Path + " " + dep.Version
+				if dep.Replace != nil {
+					module += " => " + dep.Replace.Path + " " + dep.Replace.Version
+				}
+			}
+		}
+	}
+	row("server module %s", module)
 	row("servers version=%s processes=%d,%d,%d added-route-round-trip=%s", h.conns[0].ConnectedServerVersion(),
 		h.members[0].cmd.Process.Pid, h.members[1].cmd.Process.Pid, h.members[2].cmd.Process.Pid, h.rtt)
 }
