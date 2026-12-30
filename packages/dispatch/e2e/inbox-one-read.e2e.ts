@@ -11,6 +11,8 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
+import { resizeTo } from "./frames";
+import { readingView } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -348,5 +350,76 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
     expect(traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))).toEqual([]);
   } finally {
     await context.close();
+  }
+});
+
+const FOLDING_PHONE = {
+  folded: { height: 844, width: 390 },
+  unfolded: { height: 1000, width: 820 },
+} as const;
+
+test("on a folding phone the Inbox opens with the one read unfolded and folded, and folding or unfolding keeps the opened item with no failed read @phone", async ({
+  browser,
+}) => {
+  const seeded = await seed();
+  const phone = test.info().project.name === "iphone";
+  const sizes = phone ? (["folded", "unfolded"] as const) : (["unfolded", "folded"] as const);
+  for (const [opened, moved] of [sizes, [sizes[1], sizes[0]]] as const) {
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const failed: string[] = [];
+      page.on("response", (response) => {
+        if (new URL(response.url()).pathname.startsWith("/api/") && response.status() >= 400) {
+          failed.push(`${response.status()} ${response.url()}`);
+        }
+      });
+      page.on("requestfailed", (request) => {
+        if (new URL(request.url()).pathname.startsWith("/api/")) {
+          failed.push(`${request.failure()?.errorText} ${request.url()}`);
+        }
+      });
+      await page.setViewportSize(FOLDING_PHONE[opened]);
+      await holdReadMarks(page);
+      const traffic = watchTraffic(page);
+      await page.goto("/");
+      const row = rowOf(page, seeded.question);
+      await expect(row, `${opened}: the list`).toBeVisible();
+      await expect(page.locator("[data-inbox-phone-bar] h1"), `${opened}: the number`).toHaveText(
+        "Inbox 7"
+      );
+      await expectLoadSettled(traffic);
+      expect(
+        traffic.gets.filter((path) => ONE_READ.test(path)),
+        `${opened}: the cold load's reads of the Inbox`
+      ).toEqual([expect.not.stringMatching(/shape=counts/)]);
+      expect(
+        traffic.gets.filter((path) => REPLACED.some((replaced) => replaced.test(path)))
+      ).toEqual([]);
+
+      const age = row.locator("time").first();
+      await (phone ? age.tap() : age.click());
+      const card = page.getByTestId(`ask-${seeded.question}`);
+      for (const size of [opened, moved, opened]) {
+        await resizeTo(page, FOLDING_PHONE[size]);
+        await expect(readingView(page), `${size}: the opened item`).toHaveAttribute(
+          "data-inbox-reading-row",
+          seeded.question
+        );
+        await expect(
+          card.getByText("Which rollout flag?"),
+          `${size}: the opened item's question`
+        ).toBeVisible();
+        await expect
+          .poll(() => new URL(page.url()).searchParams.get("item"), {
+            message: `${size}: the address`,
+          })
+          .toBe(seeded.question);
+      }
+      await expectLoadSettled(traffic);
+      expect(failed, `${opened}, then ${moved} and back: the failed reads`).toEqual([]);
+    } finally {
+      await context.close();
+    }
   }
 });
