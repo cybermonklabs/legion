@@ -117,7 +117,7 @@ export type EnvoyInbound =
       readonly natsCredential: NatsCredential;
     }
   | { readonly relaySetting: string; readonly relayCredential: RequestCredential }
-  | { readonly off: string; readonly noSessionNamed?: true };
+  | { readonly off: string; readonly noSessionNamed?: true; readonly chosen?: true };
 
 export interface EnabledEnvoySettings {
   readonly enabled: true;
@@ -364,8 +364,13 @@ export async function envoySettings(
   const natsUrls = namedNatsUrls.length > 0 ? namedNatsUrls : (section.natsUrls ?? []);
   let inbound: EnvoyInbound;
   if (options.nats === false) inbound = { off: NO_NATS_CONNECTION };
-  else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
-    inbound = { off: `${choice.source} is neither nats nor listener` };
+  else if (choice?.value === "off") {
+    inbound = {
+      off: `${choice.source} is off: Envoy's program beside the agent receives them, and the envoy command follows topics and shows the inbox`,
+      chosen: true,
+    };
+  } else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
+    inbound = { off: `${choice.source} is neither nats, listener nor off` };
   } else if (choice?.value === "listener") {
     inbound = listenerInbound(choice.source, natsSetting, credential ?? { noBrokerRoute }, session);
   } else if (natsSetting === undefined) inbound = { off: NO_NATS_SERVER };

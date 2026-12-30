@@ -816,7 +816,12 @@ var agentAdapterArgv = []string{"/usr/local/bin/node",
 const (
 	skillInstaller = "/opt/legion/bin/activate-role"
 	agentNewTries  = 6
+	envoyProgram   = "/opt/legion/bin/envoy-agent"
 )
+
+// runsEnvoyProgram reports whether Envoy's own program runs beside an agent of the new way. It delivers
+// the agent's messages then, and Claude Code's plugin must not: each message would come twice.
+func (r *Runtime) runsEnvoyProgram() bool { return r.envoyURL != "" && len(r.natsURLs) > 0 }
 
 func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	slot := l.slot()
@@ -835,8 +840,15 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	}
 	for _, name := range slices.Sorted(maps.Keys(l.claude.servers)) {
 		server := l.claude.servers[name]
+		env := maps.Clone(server.Env)
+		if r.runsEnvoyProgram() {
+			env["ENVOY_INBOUND"] = "off"
+		}
 		order.ToolServers = append(order.ToolServers,
-			shimwire.LauncherToolServer{Name: name, Command: server.Command, Args: server.Args, Env: server.Env})
+			shimwire.LauncherToolServer{Name: name, Command: server.Command, Args: server.Args, Env: env})
+	}
+	if r.runsEnvoyProgram() {
+		order.Beside = [][]string{{envoyProgram}}
 	}
 	return &order
 }
@@ -908,6 +920,10 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if l.spec.AgentProgram != "" {
 		command.Argv = agentArgv
 		command.Agent = agentOrder(l, r)
+		if r.runsEnvoyProgram() {
+			// The launcher makes this directory for the programs beside the agent.
+			command.Env = append(command.Env, "ENVOY_AGENT_SOCKET="+stateHome+"/agent/beside/envoy.sock")
+		}
 		return command
 	}
 	if !l.runsCodex() {

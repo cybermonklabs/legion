@@ -4458,7 +4458,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   try {
     const { inbound } = envoy
     if ("off" in inbound) {
-      if (pane !== undefined) {
+      if (pane !== undefined && inbound.chosen !== true) {
         stopPane(
           `a Legion pane's task reaches it over NATS, and inbound messages are off: ${inbound.off}`,
           paneServer,

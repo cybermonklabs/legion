@@ -74,6 +74,41 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 	}
 }
 
+func TestEnvoysProgramRunsBesideTheAgentAndItsPluginReceivesNothing(t *testing.T) {
+	t.Parallel()
+	for _, envoy := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a deployment with Envoy", false: "a deployment without Envoy"}[envoy], func(t *testing.T) {
+			t.Parallel()
+			opts := goldenOptions()
+			if !envoy {
+				opts.EnvoyURL, opts.NATSURLs = "", nil
+			}
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := agentOrderSpec(t)
+			slot, _ := spec.Claim.Slot()
+			start := launcherCommand(launchOf(t, r, spec), r)
+			var beside [][]string
+			inbound, socket := "", ""
+			if envoy {
+				beside, inbound = [][]string{{envoyProgram}}, "off"
+				socket = roleStateHome(slot) + "/agent/beside/envoy.sock"
+			}
+			if got := start.Agent.Beside; !slices.EqualFunc(got, beside, slices.Equal) {
+				t.Errorf("beside the agent run %q, want %q", got, beside)
+			}
+			if got := start.Agent.ToolServers[0].Env["ENVOY_INBOUND"]; got != inbound {
+				t.Errorf("the plugin's server has ENVOY_INBOUND=%q, want %q", got, inbound)
+			}
+			if got := shimwire.EnvValue(start.Env, "ENVOY_AGENT_SOCKET"); got != socket {
+				t.Errorf("the envoy command of the agent finds the program at %q, want %q", got, socket)
+			}
+		})
+	}
+}
+
 func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
