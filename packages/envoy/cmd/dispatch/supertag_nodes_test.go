@@ -211,7 +211,7 @@ const (
 
 func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openAtTheBackfill(t)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -239,7 +239,7 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 
 func TestTheLinkedImagesMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(t *testing.T) {
 	t.Parallel()
-	database := openAtTheBackfill(t)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
