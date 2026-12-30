@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const rankMoveAttempts = 3
@@ -63,20 +64,23 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 
 func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
-	if move == nil {
+	mutation := goingMutation(ctx)
+	if move == nil && (mutation == nil || mutation.rank == nil) {
 		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 	}
-	for _, neighbour := range []*string{move.After, move.Before} {
-		if neighbour != nil {
-			*neighbour = strings.TrimSpace(*neighbour)
+	if move != nil {
+		for _, neighbour := range []*string{move.After, move.Before} {
+			if neighbour != nil {
+				*neighbour = strings.TrimSpace(*neighbour)
+			}
 		}
-	}
-	if move.After != nil || move.Before != nil {
-		viewer, err := s.viewerAt(ctx, call.writer.caller)
-		if err != nil {
-			return issueWriteResult{}, err
+		if move.After != nil || move.Before != nil {
+			viewer, err := s.viewerAt(ctx, call.writer.caller)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			call.rankVisibility = access.VisibilityArgument(viewer)
 		}
-		call.rankVisibility = access.VisibilityArgument(viewer)
 	}
 	pool, err := s.readyPool()
 	if err != nil {
@@ -85,12 +89,14 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 	changed := 0
 	for {
 		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
-		var contended *boardrank.Contended
-		switch {
-		case errors.As(err, &contended):
-			if err := boardrank.WaitKey(ctx, pool, contended); err != nil {
-				return issueWriteResult{}, err
+		waiting, waitErr := waitRankWriteLocks(ctx, pool, err)
+		if waiting {
+			if waitErr != nil {
+				return issueWriteResult{}, waitErr
 			}
+			continue
+		}
+		switch {
 		case errors.Is(err, boardrank.ErrPlanChanged):
 			if changed++; changed == rankMoveAttempts {
 				return issueWriteResult{}, rankPlacementChanged()
@@ -98,6 +104,65 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 		default:
 			return written, err
 		}
+	}
+}
+
+type rankOwnersContended struct {
+	owners []store.Owner
+}
+
+func (c *rankOwnersContended) Error() string {
+	return "owners of a board rank write are held"
+}
+
+func (s *server) lockRankWriteOwners(ctx context.Context, tx pgx.Tx, rankHeld bool, owners ...model.Event) error {
+	if !rankHeld {
+		return s.deps.Events.LockOwners(ctx, tx, owners...)
+	}
+	locks := make([]store.Owner, 0, len(owners))
+	for _, event := range owners {
+		owner := store.OwnerOf(event.IssueKey, event.ArtifactID)
+		if owner == nil {
+			locks = append(locks, store.ProjectOwner(*event.ProjectKey))
+		} else {
+			locks = append(locks, *owner)
+		}
+	}
+	held, err := store.TryLockOwners(ctx, tx, locks...)
+	if err != nil {
+		return err
+	}
+	taken := make(map[store.Owner]bool, len(held))
+	for _, owner := range held {
+		taken[owner] = true
+	}
+	var missing []store.Owner
+	for _, owner := range locks {
+		if !taken[owner] {
+			missing = append(missing, owner)
+		}
+	}
+	if len(missing) != 0 {
+		return &rankOwnersContended{owners: missing}
+	}
+	return nil
+}
+
+func waitRankWriteLocks(ctx context.Context, pool *store.Pool, err error) (bool, error) {
+	var rank *boardrank.Contended
+	var owners *rankOwnersContended
+	switch {
+	case errors.As(err, &rank):
+		return true, boardrank.WaitKey(ctx, pool, rank)
+	case errors.As(err, &owners):
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return true, err
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		return true, store.LockOwners(ctx, tx, owners.owners...)
+	default:
+		return false, err
 	}
 }
 
