@@ -48,6 +48,10 @@ func TestAShortPrivateWordGetsALongerOneWhereRowsHoldEachWordOfItsLength(t *test
 				t.Fatalf("%s: %v", sql, err)
 			}
 		}
+		// The scrub lets each count have parallel workers, and to start them for hundreds of empty tables in each round
+		// takes far longer than the counts.
+		exec(`do $$ begin execute format('alter database %I set max_parallel_workers = 0', current_database()); end $$`)
+		database.Pool.Reset()
 		exec(`insert into dashboard_assets (path, content, size, sha256) values ('assets/code.js', $1, $2, $3)`, []byte(code.String()), code.Len(), hash[:])
 		for _, id := range slices.Sorted(maps.Keys(lengths)) {
 			question := marker + strings.Repeat(" "+marker, 5)

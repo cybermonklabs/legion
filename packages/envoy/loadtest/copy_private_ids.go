@@ -799,7 +799,7 @@ func (x *copyPrivateIDs) projectKeyImage(key string) (string, error) {
 const copyRedrawnLetters = 6
 
 func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copyIDTable) error {
-	for round := range 8 {
+	for range 8 {
 		images := map[string]string{}
 		for word, image := range x.words {
 			images[image] = word
@@ -837,7 +837,7 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 				}
 				x.keys[word] = replacement
 			} else {
-				replacement, err := x.image(word, copyRedrawnLetters+round)
+				replacement, err := x.image(word, 0)
 				if err != nil {
 					return err
 				}
