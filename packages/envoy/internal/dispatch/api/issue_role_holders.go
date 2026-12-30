@@ -106,6 +106,21 @@ func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, session s
 		"the credential does not prove the daemon session %s required to publish role holders", session))
 }
 
+// roleHolderPublisher is the writer of the role-holder routes: a credential that proves the daemon
+// session it names, whatever the project's proven_sessions (writeRoleHoldersNotProven).
+func (s *server) roleHolderPublisher(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (core.IssueWriter, bool) {
+	writer, err := s.RequestWriter(r, supplied)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return core.IssueWriter{}, false
+	}
+	if !writer.Actor.Proven {
+		writeRoleHoldersNotProven(w, r, writer.Actor.ID)
+		return core.IssueWriter{}, false
+	}
+	return writer, true
+}
+
 const maxRoleHolderSessionBytes = 256
 
 func v1RoleHoldersAnswer(issue string, revision int64, storedV1 []issueRoleHolderRecord, _ []core.IssueRoleHolderSetRecord) issueRoleHolders {
@@ -168,16 +183,11 @@ func putIssueRoleHoldersFrom[A any](
 	shape roleHolderShape[A],
 	checkUnchanged bool,
 ) {
-	writer, err := s.RequestWriter(r, input.Actor)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	writer, ok := s.roleHolderPublisher(w, r, input.Actor)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if !writer.Actor.Proven {
-		writeRoleHoldersNotProven(w, r, writer.Actor.ID)
-		return
-	}
 	if input.Holders == nil {
 		core.WriteError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 			"holders is required: the session of each role of %s, or [] when no session holds a role.", key))

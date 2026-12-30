@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -118,11 +119,8 @@ func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepWriteInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, assignee, ok := s.stepWriter(w, r, input.Actor)
+	actor, assignee, ok := s.provenStepWriter(w, r, input.Actor)
 	if !ok {
-		return
-	}
-	if !assignee && !requireDaemonStepProof(w, r, actor) {
 		return
 	}
 	write := input.write()
@@ -171,14 +169,11 @@ func (s *server) putIssueStepExperiment(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Request, input stepExperimentInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, ok := s.RequireActor(w, r, input.Actor)
+	actor, ok := s.provenDaemonStepWriter(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if !requireDaemonStepProof(w, r, actor) {
-		return
-	}
 	if input.Experiment == nil && input.Variant == nil {
 		core.WriteError(w, r, apicode.StepInput,
 			"experiment and variant are required: the experiment route writes the experiment and the variant of the run's issue")
@@ -201,11 +196,8 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := core.V2Body[stepCommitsInput](r)
-	actor, assignee, ok := s.stepWriter(w, r, input.Actor)
+	actor, assignee, ok := s.provenStepWriter(w, r, input.Actor)
 	if !ok {
-		return
-	}
-	if !assignee && !requireDaemonStepProof(w, r, actor) {
 		return
 	}
 	if input.FixCheck != nil {
@@ -346,6 +338,71 @@ func (s *server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	}
 	actor, ok = s.RequireActor(w, r, supplied)
 	return actor, false, ok
+}
+
+// provenStepWriter is the writer of the step and commit-set routes: a credential that holds person
+// writes as that person, an assignee's acceptance alone (stepWriter), and every other writer must
+// prove the daemon session it names (requireDaemonStepProof).
+func (s *server) provenStepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, assignee, ok bool) {
+	actor, assignee, ok = s.stepWriter(w, r, supplied)
+	if ok && !assignee {
+		ok = requireDaemonStepProof(w, r, actor)
+	}
+	return actor, assignee, ok
+}
+
+// provenDaemonStepWriter is the writer of the experiment route: a credential that proves the daemon
+// session it names, and no other.
+func (s *server) provenDaemonStepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	actor, ok := s.RequireActor(w, r, supplied)
+	return actor, ok && requireDaemonStepProof(w, r, actor)
+}
+
+// The AuthorizeStoredSuccess hooks of the v2 step, commit-set and experiment rows. A key's answers
+// are kept per person (requestKeyLogin), so a daemon's broker token and its owner's own credentials
+// reach the stored answer of one key, and the keyed layer replays that answer before the handler
+// runs. Each hook asks of the credential that replays what its handler asks of a writer, so a stored
+// 200 reaches only a credential the write would be taken from.
+func (s *server) authorizeStoredStep(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	return s.authorizeStoredStepRun(w, r, stored, core.V2Body[stepWriteInput](r).Actor)
+}
+
+func (s *server) authorizeStoredStepCommits(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	return s.authorizeStoredStepRun(w, r, stored, core.V2Body[stepCommitsInput](r).Actor)
+}
+
+func (s *server) authorizeStoredStepExperiment(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	_, ok := s.provenDaemonStepWriter(w, r, core.V2Body[stepExperimentInput](r).Actor)
+	return ok
+}
+
+// authorizeStoredStepRun replays a stored answer of the step or commit-set route to a person only
+// where the run it holds is one that person made: a person writes only an acceptance it made itself
+// (workflowstore.PutOwnAcceptance), and a run its daemon made is not one.
+func (s *server) authorizeStoredStepRun(w http.ResponseWriter, r *http.Request, stored []byte, supplied *model.Actor) bool {
+	actor, assignee, ok := s.provenStepWriter(w, r, supplied)
+	if !ok || !assignee {
+		return ok
+	}
+	var record model.StepRecord
+	if err := json.Unmarshal(stored, &record); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("decode the stored answer of a step write: %w", err))
+		return false
+	}
+	key := r.PathValue("key")
+	steps, err := workflowstore.IssueSteps(r.Context(), s.Deps.Store.Pool, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == record.ID })
+	if index < 0 || !steps[index].MadeBy.SameAs(actor) {
+		core.WriteError(w, r, apicode.StepWriter, fmt.Sprintf(
+			"%s: step %s was made by another writer, and a person is answered only for an acceptance it made itself. The daemon session for %s is %s.",
+			workflowstore.ErrStepOtherWriter, record.ID, key, core.LegionDaemonSessionOf(key)))
+		return false
+	}
+	return true
 }
 
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {

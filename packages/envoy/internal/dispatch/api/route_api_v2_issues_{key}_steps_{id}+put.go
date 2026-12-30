@@ -31,8 +31,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"holds as sent answers the record and writes nothing. A value outside its form is 400 STEP_INPUT naming " +
 			"the field, an id whose record is a run of another issue 409 STEP_OTHER_ISSUE, and a write that names no " +
 			"identity to an id no record has 404 STEP_NOT_FOUND; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
-		Handler:  (&server{Server: s}).putIssueStepV2,
-		Resource: "steps", Kind: core.KindItemForAPI, Key: "{id}",
+		Handler:                (&server{Server: s}).putIssueStepV2,
+		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredStep,
+		Resource:               "steps", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: stepWriteInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,

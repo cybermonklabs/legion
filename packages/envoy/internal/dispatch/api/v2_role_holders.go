@@ -35,6 +35,21 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	putIssueRoleHoldersFrom(s, w, r, body, nil, sessionRoleHolderShape, true)
 }
 
+// authorizeStoredRoleHolders and authorizeStoredRoleHolderSessions are the AuthorizeStoredSuccess
+// hooks of the two v2 role-holder rows. A key's answers are kept per person (requestKeyLogin), and
+// the keyed layer replays a stored answer before the handler runs, so each hook asks of the
+// credential that replays what the write asks (roleHolderPublisher): a stored 200 reaches only a
+// credential that proves the daemon session, as the routes promise even on replay.
+func (s *server) authorizeStoredRoleHolders(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	_, ok := s.roleHolderPublisher(w, r, core.V2Body[issueRoleHoldersInput](r).Actor)
+	return ok
+}
+
+func (s *server) authorizeStoredRoleHolderSessions(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	_, ok := s.roleHolderPublisher(w, r, core.V2Body[core.IssueRoleHolderSetInput](r).Actor)
+	return ok
+}
+
 func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent core.IssueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
 	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})

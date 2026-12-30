@@ -27,8 +27,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"one alone, and a name outside its form are 400 STEP_INPUT naming the field, an id whose record is a run " +
 			"of another issue 409 STEP_OTHER_ISSUE, and a write that names no identity to an id no record has 404 " +
 			"STEP_NOT_FOUND; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
-		Handler:  (&server{Server: s}).putIssueStepExperimentV2,
-		Resource: "experiment", Kind: core.KindSingletonForAPI,
+		Handler:                (&server{Server: s}).putIssueStepExperimentV2,
+		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredStepExperiment,
+		Resource:               "experiment", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: stepExperimentInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,

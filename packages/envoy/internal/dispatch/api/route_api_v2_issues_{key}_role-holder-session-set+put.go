@@ -39,8 +39,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and works_step with no claim are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
 			"its role until the daemon's next publication lands, and its process can still run in that window. 404 "+
 			"ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
-		Handler:  (&server{Server: s}).putIssueRoleHolderSessionSet,
-		Resource: "role-holder-session-set", Kind: core.KindSingletonForAPI,
+		Handler:                (&server{Server: s}).putIssueRoleHolderSessionSet,
+		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredRoleHolderSessions,
+		Resource:               "role-holder-session-set", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueRoleHolderSetInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.IssueRoleHolderSet{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
