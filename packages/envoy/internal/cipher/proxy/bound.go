@@ -835,8 +835,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// stops this post, as it stops the next one; and no check of a restriction this read no
 			// longer holds.
 			post = ""
-			if secret.Limited || secret.ChannelsOnly {
-				checked := slackChecks(r, info.host, *secret)
+			// MUTANT: the Legion Slack bot token's checks the call started with are made.
+			checks := *secret
+			checks.ChannelsOnly = started.ChannelsOnly
+			if checks.Limited || checks.ChannelsOnly {
+				checked := slackChecks(r, info.host, checks)
 				if checked.why != "" {
 					refuse(http.StatusForbidden, checked.code, checked.why)
 					return
