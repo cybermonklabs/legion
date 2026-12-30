@@ -9,6 +9,7 @@ import {
 } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
+import { renewedApprovalSummary } from "./advice";
 import { orLeftOut, type Reading } from "./as-of";
 import { ownerConflictProblems, resolveOwnerArguments } from "./check";
 import {
@@ -595,7 +596,7 @@ export function approvalLine(
       if (approval.kind === "parent_owner") {
         return `${changed} - the parent architect can approve the new version if it divides approved work and keeps each approved check unchanged${content}`;
       }
-      return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
+      return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary that says ${renewedApprovalSummary(`v${approval.version}`)}${content}`;
     }
     case "changes_requested":
       return `Approval: changes requested on v${approval.version} by ${by}: ${approval.reason ?? ""}${content}`;

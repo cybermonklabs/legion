@@ -9,9 +9,12 @@ body: |-
   The writer searches earlier decisions before asking and does not list them in the ask.
   `dispatch-writing-specs` sends ask writing to the guide, and keeps the rules for a check's
   `ci_check`, `negative_control` and `branches` fields in `references/check-fields.md`.
-  The summary of a new approval request after an earlier approval says what changed, why, what it
-  improves and what it costs, in short sentences and no longer in one: the guide, the help of
-  `dispatch request-approval` and its refusal over an open ask block say so.
+  The help of `dispatch request-approval` asks for a summary in short sentences, and no longer for
+  one to three. After an earlier approval, the summary says what changed, why, what it improves and
+  what it costs. The guide and the help ask for that, and so do the answers of
+  `dispatch request-approval` and its refusal over an open ask block, the approval line of a
+  document, and the advice after a write that moves an open request. The help and that refusal no
+  longer ask for one sentence there.
 time: 2026-12-29T04:48:25Z
 custom:
     Issue: INFRA-9603

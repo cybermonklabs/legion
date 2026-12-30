@@ -13,6 +13,10 @@ export function adviceMemory(): Set<string> {
   return triageAdviceShown;
 }
 
+export function renewedApprovalSummary(since?: string): string {
+  return `what changed${since === undefined ? "" : ` since ${since}`}, why, what it improves and what it costs`;
+}
+
 export function handBackApprovalCommand(request: {
   owner: { kind: "issue" | "project"; key: string };
   artifactID: string;
@@ -32,7 +36,7 @@ export function handBackApprovalCommand(request: {
       : "";
   return (
     `dispatch request-approval ${owner}${verification} ` +
-    `--summary '<what changed since version ${request.summaryVersion}>'`
+    `--summary '<${renewedApprovalSummary(`version ${request.summaryVersion}`)}>'`
   );
 }
 

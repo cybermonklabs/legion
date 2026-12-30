@@ -12929,7 +12929,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toBe(
-      "# Spec\n\nApproval: approved v2 by sjawhar, changed since (now v4) - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v2"
+      "# Spec\n\nApproval: approved v2 by sjawhar, changed since (now v4) - request approval again once the human has agreed to every point in this version, with a --summary that says what changed since v2, why, what it improves and what it costs"
     );
   });
 
@@ -17633,7 +17633,7 @@ describe("executeDispatchTool", () => {
         "The reply did not hand the ask to the human: it is an open approval request, and " +
           "spec.md asked about version 36 and is now version 37. No reply hands a moved " +
           "approval request back. Once the human has agreed to every point in it, run: " +
-          "dispatch request-approval --issue DSP-42 --summary '<what changed since version 36>'",
+          "dispatch request-approval --issue DSP-42 --summary '<what changed since version 36, why, what it improves and what it costs>'",
       ].join("\n")
     );
     expect(result.details).toMatchObject({ ask_waiting_on: "agent" });
@@ -17724,7 +17724,7 @@ describe("executeDispatchTool", () => {
           "verification.md asked about version 16 and is now version 17. No reply hands a moved " +
           "approval request back. Once the human has agreed to every point in it, run: " +
           "dispatch request-approval --issue DSP-42 --include-verification " +
-          "--summary '<what changed since version 16>'",
+          "--summary '<what changed since version 16, why, what it improves and what it costs>'",
       ].join("\n")
     );
   });

@@ -1771,7 +1771,7 @@ describe("a document write that moved an open approval request", () => {
   const verificationMoved = movedLine(
     "verification.md asked about version 16 and is now version 17",
     "dispatch request-approval --issue DSP-42 --include-verification " +
-      "--summary '<what changed since version 16>'"
+      "--summary '<what changed since version 16, why, what it improves and what it costs>'"
   );
 
   test.each([
@@ -1797,7 +1797,7 @@ describe("a document write that moved an open approval request", () => {
         "spec.md asked about version 9 and is now version 10; " +
           "verification.md asked about version 16 and is now version 17",
         "dispatch request-approval --issue DSP-42 --include-verification " +
-          "--summary '<what changed since version 9>'"
+          "--summary '<what changed since version 9, why, what it improves and what it costs>'"
       ),
     ]);
   });
@@ -1808,7 +1808,7 @@ describe("a document write that moved an open approval request", () => {
       "dispatch_doc_edit",
       editArgs,
       movedAdvice(request({ documents: [{ ...specDocument, version: 10 }] })),
-      "dispatch request-approval --issue DSP-42 --summary '<what changed since version 9>'",
+      "dispatch request-approval --issue DSP-42 --summary '<what changed since version 9, why, what it improves and what it costs>'",
     ],
     [
       "another document of the issue",
@@ -1816,7 +1816,7 @@ describe("a document write that moved an open approval request", () => {
       editArgs,
       movedAdvice(request({ documents: [notesDocument] })),
       "dispatch request-approval --issue DSP-42 --artifact artifact-91 " +
-        "--summary '<what changed since version 3>'",
+        "--summary '<what changed since version 3, why, what it improves and what it costs>'",
     ],
     [
       "a project document",
@@ -1832,7 +1832,7 @@ describe("a document write that moved an open approval request", () => {
         },
       } satisfies DocumentWriteAdvice,
       "dispatch request-approval --project DSP --artifact artifact-91 " +
-        "--summary '<what changed since version 3>'",
+        "--summary '<what changed since version 3, why, what it improves and what it costs>'",
     ],
   ])(
     "a request whose first document is %s names it that way in the call",
@@ -1856,7 +1856,7 @@ describe("a document write that moved an open approval request", () => {
       movedLine(
         "verification.md asked about version 16 and is now version 17",
         "dispatch request-approval --issue DSP-42 --artifact artifact-77 " +
-          "--summary '<what changed since version 16>'"
+          "--summary '<what changed since version 16, why, what it improves and what it costs>'"
       ),
     ]);
   });

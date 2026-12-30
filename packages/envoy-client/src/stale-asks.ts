@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
+import { renewedApprovalSummary } from "./dispatch-commands/advice";
 import { linkFor } from "./dispatch-commands/links";
 import { openAskAge } from "./dispatch-commands/render-item";
 import { ownerTitle } from "./dispatch-owner";
@@ -106,7 +107,7 @@ const CASE_INSTRUCTIONS: Readonly<Record<StaleAskCase, string>> = {
     "it is. Check the version of each document it names against the version the person was asked " +
     "to approve, and change a document only where it needs it, with `dispatch doc-edit`; a change " +
     "moves the request to you. A request that waits on you goes back to the person only through " +
-    "`dispatch request-approval --summary '<what changed>'` for the same document set, once the " +
+    `\`dispatch request-approval --summary '<${renewedApprovalSummary()}>'\` for the same document set, once the ` +
     "person has agreed to every point: `--issue <KEY>` for an issue's spec, with " +
     "`--include-verification` where the request carried the Verification document; `--issue <KEY> " +
     "--artifact <document>` for another document of the issue; `--project <PROJECT> --artifact " +
