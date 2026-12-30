@@ -337,14 +337,15 @@ export const itemRules: readonly Rule[] = [
     shape: "/total/sessions",
     kind: "number",
     pageShape: ["/total/sessions"],
-    // The API sends null, never 0: a read with no eligible tie has no session count.
-    page: (page) => ({ value: page.total.sessions === 0 ? null : page.total.sessions }),
+    // Both servers count a window with no session of the experiment 0: the API once membership is
+    // proved, and then with no reason beside it.
+    page: (page) => ({ value: page.total.sessions }),
   },
   {
     shape: "/total/sessions_unknown",
     kind: "reason",
     pageShape: [],
-    page: (page) => ({ value: page.total.sessions === 0 ? "a reason" : null }),
+    page: () => ({ value: null }),
   },
   {
     shape: "/total/parts/{part}",

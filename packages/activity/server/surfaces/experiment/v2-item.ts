@@ -277,7 +277,10 @@ function sessionRow(facts: SessionFacts, window: ExactWindow): SessionRow {
   };
 }
 
-/** The `total` of a sessions read; a failed read, or one with no session, gives null counts. */
+/**
+ * The `total` of a sessions read: a failed read gives null counts, and one with no session counts
+ * 0, which `itemAnswer` sends only once membership is proved.
+ */
 function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"] {
   if ("reason" in read)
     return {
@@ -311,7 +314,7 @@ function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"]
           unmeasured: null,
         }
       : sessions === 0
-        ? { sessions: null, sessions_unknown: noTie, ...hours, unmeasured: null }
+        ? { sessions: 0, sessions_unknown: null, hours: 0, hours_unknown: null, unmeasured: 0 }
         : { sessions, sessions_unknown: null, ...hours, unmeasured }),
     open_ms: open_ms.value,
     open_ms_unknown: open_ms.reason,
@@ -321,8 +324,8 @@ function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"]
 
 /**
  * `total` while membership is not proved: each count over the sessions is null with `notProved`.
- * A count already null keeps its own reason, but for `noTie`, which claims that no session is in
- * the window, while a session the read does not hold may be.
+ * A count already null keeps its own reason, but for `noTie`: like a count of 0, it claims that no
+ * session is in the window, while a session the read does not hold may be.
  */
 function unprovedTotal(total: Item["total"], notProved: string): Item["total"] {
   const own = (reason: string | null) => (reason === null || reason === noTie ? notProved : reason);
@@ -352,8 +355,14 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
   const { read, cost, others, delivered, window, notices = {}, notProved } = facts;
   const rows = "reason" in read ? [] : read.sessions.map((session) => sessionRow(session, window));
   const counted = totalOf(read, rows);
-  const tieless = counted.sessions_unknown === noTie;
-  const total = notProved === undefined ? counted : unprovedTotal(counted, notProved);
+  const tieless = counted.sessions === 0;
+  const gated = notProved === undefined ? counted : unprovedTotal(counted, notProved);
+  // A notice says that the source of the sessions may hold more than the read, so beside it a
+  // count of none is not proved.
+  const total =
+    gated.sessions === 0 && notices.sessions !== undefined
+      ? { ...gated, sessions: null, unmeasured: null, hours: null, hours_unknown: notices.sessions }
+      : gated;
   const roles: RoleRow[] =
     "reason" in read || tieless
       ? []
@@ -389,7 +398,8 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
       ? { value: null, reason: delivered.reason ?? "the merges are not known" }
       : { value: delivered.proofs, reason: null };
   // API design: "If an authorized read returns no eligible tie, the item gives null total
-  // sessions, hours and calls, with reasons."
+  // sessions, hours and calls, with reasons." Once membership is proved a count of none is known,
+  // so the total's sessions and hours are 0; the calls keep the design's null.
   const calls = tieless && cost.calls.reason === null ? { reason: noTie } : cost.calls;
   // A reason passes through as its reader words it, so a notice of a member that already has a
   // reason stands among the notes instead.

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Model } from "../server/model";
+import type { Experiment } from "../server/surfaces/experiment/contract";
 import {
   experimentModel,
   fixtureProject,
@@ -291,22 +292,28 @@ test("a dollar amount under the sixth place passes the run, and one at it fails"
   expect(apart.report).toContain("per_proof.usd");
 });
 
-test("a page that counts no session equals a null count only when the answer sends a reason", async () => {
+test("a page that counts no session equals an answer of 0 with no reason, and a null count needs a reason", async () => {
+  const none = (answer: Experiment) => ({
+    ...answer,
+    total: { ...answer.total, sessions: 0, unmeasured: 0 },
+  });
+  const proved = await report({
+    page: none,
+    item: (answer) =>
+      withMember(answer, "total", { sessions: 0, sessions_unknown: null, unmeasured: 0 }),
+  });
+  expect(proved.ok).toBe(true);
+  expect(proved.report).toContain("equal        total.sessions = 0\n");
+  expect(proved.report).toContain("equal        total.sessions_unknown = null\n");
   const silent = await report({
-    page: (answer) => ({ ...answer, total: { ...answer.total, sessions: 0 } }),
-    item: (answer) => withMember(answer, "total", { sessions: null, sessions_unknown: null }),
+    page: none,
+    item: (answer) =>
+      withMember(answer, "total", { sessions: null, sessions_unknown: null, unmeasured: null }),
   });
   expect(silent.ok).toBe(false);
-  expect(silent.report).toContain("total.sessions_unknown");
-  const spoken = await report({
-    page: (answer) => ({ ...answer, total: { ...answer.total, sessions: 0 } }),
-    item: (answer) =>
-      withMember(answer, "total", {
-        sessions: null,
-        sessions_unknown: "no session of this data set",
-      }),
-  });
-  expect(spoken.ok).toBe(true);
+  expect(silent.report).toContain(
+    "DIFFERENT    total.sessions: the API answers null and sends no reason beside it"
+  );
 });
 
 test("a number the answer does not hold reads as unknown with its own reason, in each form it writes it", async () => {

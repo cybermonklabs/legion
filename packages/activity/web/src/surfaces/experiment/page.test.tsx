@@ -1459,12 +1459,32 @@ test("while membership is not proved, an experiment with sessions in the day sho
   ]);
 });
 
-test("membership proved, a project with no experiment in the day shows that no experiment has sessions in this window", async () => {
+test("membership proved, an experiment with no session in the day shows 0 sessions, and the chooser that no experiment has sessions in this window", async () => {
   using model = emptyDay();
   proveMembership(model);
   using served = serveModel(model);
+  const answer = experimentItemSchema.parse(
+    await (await fetch(`/api/v2/activity/experiments/exp-c?${new URLSearchParams(theDay)}`)).json()
+  );
+  const item = await itemShown({ kind: "experiments", ids: ["exp-c"] });
   const chooser = await chooserShown();
+  const { sessions, sessions_unknown, unmeasured, hours, hours_unknown } = answer.total;
+  // The page shows no hours of the total, so the answer is where they are not called unknown.
+  expect({ sessions, sessions_unknown, unmeasured, hours, hours_unknown }).toEqual({
+    sessions: 0,
+    sessions_unknown: null,
+    unmeasured: 0,
+    hours: 0,
+    hours_unknown: null,
+  });
+  expect(item.sessions).toBe("0 sessions; waiting unknown");
+  expect(item.figure).not.toContain("Sessions unknown");
+  expect(item.page).not.toContain(notProved);
   expect(chooser.page).toContain("No experiment has sessions in this window.");
   expect(chooser.page).not.toContain(notProved);
-  expect(served.asked).toHaveLength(1);
+  expect(served.asked.map(({ pathname }) => pathname)).toEqual([
+    "/api/v2/activity/experiments/exp-c",
+    "/api/v2/activity/experiments/exp-c",
+    "/api/v2/projects/ACME/activity/experiments",
+  ]);
 });

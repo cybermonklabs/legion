@@ -164,17 +164,32 @@ test("a failed read of the sessions gives null counts with its reason, no roles,
   });
 });
 
-test("a read with no session gives null counts with a reason, never 0, and no roles", () => {
+test("a proved read with no session counts 0 sessions, hours and unmeasured sessions with no reason, and no roles", () => {
   const read = facts([session("s1", "prover", 10, [nineteen])]);
   if ("sessions" in read.read) read.read.sessions = [];
   const answer = parsed(itemAnswer(read, []));
   expect(answer.total).toMatchObject({
-    sessions: null,
-    sessions_unknown: "no session of the experiment is in the window",
-    hours: null,
-    unmeasured: null,
+    sessions: 0,
+    sessions_unknown: null,
+    hours: 0,
+    hours_unknown: null,
+    unmeasured: 0,
   });
   expect(answer.roles).toEqual([]);
+});
+
+test("while membership is not proved, a read with no session gives null counts and hours with the gate's reason, never 0", () => {
+  const notProved = "fixture cause: the membership records are not shown complete";
+  const read = { ...facts([session("s1", "prover", 10, [nineteen])]), notProved };
+  if ("sessions" in read.read) read.read.sessions = [];
+  const answer = parsed(itemAnswer(read, []));
+  expect(answer.total).toMatchObject({
+    sessions: null,
+    sessions_unknown: notProved,
+    hours: null,
+    hours_unknown: notProved,
+    unmeasured: null,
+  });
 });
 
 test("a role whose count depends on an uncertain session keeps its row, with a null count and the reason", () => {

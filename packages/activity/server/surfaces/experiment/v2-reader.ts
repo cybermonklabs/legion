@@ -170,11 +170,12 @@ export interface CollectionFacts {
  * a data set without a membership read.
  *
  * The reader lists every label the data set holds. A label with no session in the window, which
- * the reader counts 0, has a null count with the item's reason (API design: "A label with no
- * returned tie has a null session count with a reason"). This read model knows a label only by the
- * writer's rows, which it keeps for a label with a tie in the data set's window; a label with no
- * tie there is unknown, and its item is NOT_FOUND too. A stored label whose ID breaks LINUX-3995's
- * rule names no experiment, so the reader leaves it out, and the list is complete without it.
+ * the reader counts 0, has a null count with `noTie` (API design: "A label with no returned tie
+ * has a null session count with a reason"), though its proved item counts 0. This read model knows
+ * a label only by the writer's rows, which it keeps for a label with a tie in the data set's
+ * window; a label with no tie there is unknown, and its item is NOT_FOUND too. A stored label whose
+ * ID breaks LINUX-3995's rule names no experiment, so the reader leaves it out, and the list is
+ * complete without it.
  */
 export function readCollectionFromExperimentReader(
   model: ReadModel,

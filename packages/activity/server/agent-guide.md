@@ -137,7 +137,7 @@ A refusal is an RFC 9457 problem with `code` and `detail`, and for some refusals
 - 400 `INVALID_LIMIT` or `INVALID_OFFSET`, from the collection: `limit` or `offset` is not one integer in its range.
 - 400 `INVALID_PROJECT`, from the collection and the label route: `{key}` is not a project key, which is upper-case letters and digits, such as `ACME`.
 - 404 `PROJECT_NOT_FOUND`, from the collection, the label route and the comparison: no issue in the current snapshot has that project. Check the key.
-- 404 `NOT_FOUND`, from both item routes and the comparison: no session in the snapshot has the experiment ID, or the project's label, in any window. An experiment whose sessions are all outside your window answers 200, and `total.sessions` is null with the reason.
+- 404 `NOT_FOUND`, from both item routes and the comparison: no session in the snapshot has the experiment ID, or the project's label, in any window. An experiment whose sessions are all outside your window answers 200. Its `total.sessions`, `total.unmeasured` and `total.hours` are 0 once the store shows its membership records complete, and null with the reason until then.
 - 503 `MODEL_BUILDING`: Activity is preparing its first snapshot. 503 `MODEL_UNAVAILABLE`: a refresh failed before any snapshot was ready, and `detail` gives the reason. Both come before `PROJECT_NOT_FOUND` and `NOT_FOUND`, so neither means that the project or the experiment is missing.
 
 ## Ask a question

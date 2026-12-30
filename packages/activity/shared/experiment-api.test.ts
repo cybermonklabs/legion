@@ -1040,9 +1040,22 @@ describe("the item's answer", () => {
     expect(accepts(experimentItemSchema, hoursKnown)).toBe(false);
   });
 
-  test("total.sessions is never 0: a read with no eligible tie gives null with the reason", () => {
-    const zero = changed(item(), ({ total }) => total, { sessions: 0 });
-    expect(accepts(experimentItemSchema, zero)).toBe(false);
+  test("a total of 0 sessions and 0 hours has no reason beside it, and a null total has its reason", () => {
+    const why = "the store does not show the experiment's membership records complete";
+    const total = (members: object) =>
+      accepts(
+        experimentItemSchema,
+        changed({ ...item(), roles: [] }, ({ total }) => total, members)
+      );
+    const none = { sessions: 0, unmeasured: 0, hours: 0, hours_unknown: null };
+    const unknown = { sessions: null, unmeasured: null, hours: null, hours_unknown: why };
+    expect(total({ ...none, sessions_unknown: null })).toBe(true);
+    expect(total({ ...none, sessions_unknown: why })).toBe(false);
+    expect(total({ ...none, sessions_unknown: null, hours_unknown: why })).toBe(false);
+    expect(total({ ...none, sessions_unknown: null, unmeasured: 1 })).toBe(false);
+    expect(total({ ...unknown, sessions_unknown: why })).toBe(true);
+    expect(total({ ...unknown, sessions_unknown: null })).toBe(false);
+    expect(total({ ...none, sessions_unknown: null, hours: null })).toBe(false);
   });
 
   test("a day's null count needs delivered's reason, as delivered's own counts do", () => {

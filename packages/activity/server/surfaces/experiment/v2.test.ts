@@ -535,7 +535,7 @@ test("include takes sessions and no other value", async () => {
   expect(accepted.body.code).not.toBe("INVALID_QUERY");
 });
 
-test("an experiment with no membership in the data set is NOT_FOUND; one with no session in the window answers 200 with null counts", async () => {
+test("an experiment with no membership in the data set is NOT_FOUND; one with no session in the window answers 200 with a proved count of 0", async () => {
   using model = provedExperimentModel();
   withProject(model);
   const missing = await get(model, itemPath, window);
@@ -547,10 +547,13 @@ test("an experiment with no membership in the data set is NOT_FOUND; one with no
   );
   const quiet = await get(model, itemPath, window);
   expect(quiet.status).toBe(200);
-  expect([quiet.body.total.sessions, quiet.body.total.sessions_unknown]).toEqual([
-    null,
-    "no session of the experiment is in the window",
-  ]);
+  expect([
+    quiet.body.total.sessions,
+    quiet.body.total.sessions_unknown,
+    quiet.body.total.hours,
+    quiet.body.total.hours_unknown,
+    quiet.body.total.unmeasured,
+  ]).toEqual([0, null, 0, null, 0]);
 });
 
 const comparison = {
@@ -2211,13 +2214,15 @@ test.each([
   [
     "transcripts.sessions",
     "sessions_unknown",
-    // The label's tie ends before the window, so the reader has no session of it there.
+    // An ID kept only from a repository's folder maps to no session, and the reader says why.
     (model: Model): string => {
-      withProject(model);
-      labelTies(model, measured, [{ from: day.from - 2 * hour, to: day.from - hour }]);
-      return liveItem;
+      model.db.run(
+        `INSERT INTO experiment_memberships VALUES ('exp-c', 'box-3', 'elsewhere', NULL, 'prover', ?, NULL, '["experiment_repository"]')`,
+        [day.from]
+      );
+      return "/api/v2/activity/experiments/exp-c";
     },
-    "no session of the experiment is in the window",
+    "no session of the data set has this ID's launcher transcript path, and the pipeline gives no mapping yet of an earlier launch's repositories and agent hosts to its sessions",
   ],
   [
     "events.tool_call_days",
@@ -2247,6 +2252,33 @@ test.each([
     );
   }
 );
+
+test("a notice of the sessions' source beside a read with no session in the window leaves the count null with the notice, never 0", async () => {
+  using model = provedMeasuredDay();
+  withProject(model);
+  // The label's tie ends before the window, so the reader has no session of it there.
+  labelTies(model, measured, [{ from: day.from - 2 * hour, to: day.from - hour }]);
+  const quiet = await get(model, liveItem, window);
+  model.db.run(
+    "INSERT INTO coverage VALUES ('transcripts.sessions', NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)"
+  );
+  const served = await get(model, liveItem, window);
+  const notice = "transcripts.sessions. Replica status unavailable. Results may be incomplete.";
+  expect([quiet.status, quiet.body.total.sessions, quiet.body.total.sessions_unknown]).toEqual([
+    200,
+    0,
+    null,
+  ]);
+  expect(served.status).toBe(200);
+  expect(served.body.total).toMatchObject({
+    sessions: null,
+    sessions_unknown: notice,
+    unmeasured: null,
+    hours: null,
+    hours_unknown: notice,
+  });
+  expect((await itemSchema(model)).safeParse(served.body).success).toBe(true);
+});
 
 // The fixture's generation is published 5 minutes after the day it holds, and `provedMeasuredDay`
 // reads the calls at the day's end.
@@ -2768,7 +2800,7 @@ test("a listed collection item always names its experiment", async () => {
   ).toBe(false);
 });
 
-test("the collection lists a label with no tie in the window, with a null count and the item's reason", async () => {
+test("the collection lists a label with no tie in the window with a null count and the reason, whose proved item counts 0", async () => {
   using model = provedExperimentModel();
   withProject(model);
   const before = await get(model, collectionPath, window);
@@ -2791,8 +2823,8 @@ test("the collection lists a label with no tie in the window, with a null count 
   );
   expect([item.status, item.body.total.sessions, item.body.total.sessions_unknown]).toEqual([
     200,
+    0,
     null,
-    noTie,
   ]);
   const after = await get(model, collectionPath, window);
   expect([after.status, after.body.total, after.body.total_unknown]).toEqual([
@@ -3173,7 +3205,7 @@ test("a label's tie with no published hour counts in its role's and the total's 
   ]);
 });
 
-test("an item with no tie in the window sends its call counts null with the reason, though the calls were read", async () => {
+test("a proved item with no tie in the window counts 0 sessions, and sends its call counts null with the reason, though the calls were read", async () => {
   using model = provedMeasuredDay();
   withProject(model);
   labelTies(model, measured, [{ from: day.from - 2 * hour, to: day.from - hour }]);
@@ -3181,7 +3213,7 @@ test("an item with no tie in the window sends its call counts null with the reas
   expect(served.status).toBe(200);
   const noTie = "no session of the experiment is in the window";
   const { total, cost } = served.body;
-  expect([total.sessions, total.sessions_unknown]).toEqual([null, noTie]);
+  expect([total.sessions, total.sessions_unknown]).toEqual([0, null]);
   expect([cost.model_calls, cost.unpriced, cost.uncosted, cost.calls_unknown]).toEqual([
     null,
     null,

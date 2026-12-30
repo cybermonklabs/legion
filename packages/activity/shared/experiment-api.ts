@@ -477,8 +477,12 @@ const itemMembers = z.strictObject({
   window: windowSchema,
   total: withReasons(
     z.strictObject({
-      /** Never 0: a read that returns no eligible tie gives null, with the reason. */
-      sessions: z.int().positive().nullable(),
+      /**
+       * 0 once the membership gate proves that no session of the experiment is in the window: no
+       * record of a session is then missing. Before that, a read with no eligible tie gives null,
+       * with the reason.
+       */
+      sessions: count.nullable(),
       sessions_unknown: reason,
       hours: count.nullable(),
       hours_unknown: reason,
@@ -497,7 +501,24 @@ const itemMembers = z.strictObject({
       { reason: "hours_unknown", numbers: ["hours"], exactly: true },
       { reason: "open_ms_unknown", numbers: ["open_ms"] },
     ]
-  ),
+  ).superRefine((total, ctx) => {
+    // A reason beside a known count says what it may miss, and a count of none that may miss a
+    // session is not known: shown as 0, it would show an unknown as 0. `exactly` already holds
+    // `hours` to the same rule.
+    if (total.sessions !== 0) return;
+    if (total.sessions_unknown !== null)
+      ctx.addIssue({
+        code: "custom",
+        path: ["sessions_unknown"],
+        message: "0 sessions is a proved count, so sessions_unknown is null beside it",
+      });
+    if (total.unmeasured !== 0)
+      ctx.addIssue({
+        code: "custom",
+        path: ["unmeasured"],
+        message: "no session is in the window, so none of them is unmeasured",
+      });
+  }),
   roles: z.array(roleSchema),
   sessions: z.array(sessionSchema).optional(),
   cost: withReasons(
@@ -659,10 +680,10 @@ export const experimentItemSchema = itemMembers
   .superRefine((item, ctx) => {
     const refuse = (path: (string | number)[], message: string) =>
       ctx.addIssue({ code: "custom", path, message });
-    // A failed read of the sessions, or one with no eligible tie, gives no hours and no known
-    // role. A read whose roles are known keeps their published hours, though a role's session
-    // count is unknown (API design, `total`: `total.hours` is null when the read of the sessions
-    // fails).
+    // A failed read of the sessions, or one with no eligible tie while membership is not proved,
+    // gives no hours and no known role. A read whose roles are known keeps their published hours,
+    // though a role's session count is unknown (API design, `total`: `total.hours` is null when
+    // the read of the sessions fails).
     if (
       item.total.sessions === null &&
       item.total.hours !== null &&
