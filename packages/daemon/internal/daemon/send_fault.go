@@ -87,6 +87,9 @@ func (r *outbox) watchSendFaults(ctx context.Context) {
 		alert, _ := sendFaultAlert(fault)
 		r.sendAlerts.Close(alert, "")
 	}
+	if !r.notices.WaitsForAnswer() {
+		return
+	}
 	waiting, err := store.ReadOnly(ctx, r.pool, "read the faults that role messages wait for", func(ctx context.Context, tx pgx.Tx) ([]record.WaitingFault, error) {
 		return r.records.SendFaults(ctx, tx, r.dispatchProject)
 	})
