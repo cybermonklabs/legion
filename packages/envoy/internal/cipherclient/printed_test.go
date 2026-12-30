@@ -592,7 +592,10 @@ func TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting(t *testing.T)
 			t.Fatal("Write held a directory whose mode cannot change to this user")
 		}
 		holdsNoSecret(t, "the refused chmod", err.Error())
-		namesAll(t, "the refused chmod", err.Error(), SignInDirVar, "chmod: operation not permitted")
+		namesAll(t, "the refused chmod", err.Error(), SignInDirVar)
+		if !errors.Is(err, os.ErrPermission) {
+			t.Errorf("Write returned %v, want a permission error", err)
+		}
 	})
 	t.Run("a directory where the record goes", func(t *testing.T) {
 		store := SignInStore{Dir: filepath.Join(t.TempDir(), printedSecret, "signins")}
@@ -604,7 +607,10 @@ func TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting(t *testing.T)
 			t.Fatal("Write put a record in place over a directory")
 		}
 		holdsNoSecret(t, "the refused rename", err.Error())
-		namesAll(t, "the refused rename", err.Error(), SignInDirVar, "rename: file exists")
+		namesAll(t, "the refused rename", err.Error(), SignInDirVar)
+		if info, err := os.Stat(store.Path(ada.Person)); err != nil || !info.IsDir() {
+			t.Fatalf("the refused write did not preserve the directory: %v", err)
+		}
 
 		if err := os.Remove(store.Path(ada.Person)); err != nil {
 			t.Fatal(err)
