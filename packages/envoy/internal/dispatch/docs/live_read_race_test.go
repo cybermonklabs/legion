@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -151,9 +152,26 @@ func peerApplied(service *Service, artifactID string, peer crdt.ClientID) uint64
 	return room.StateVector().Clock(peer)
 }
 
+// peeredDocument is the template of each peered service's database: Open's, with the "# First"
+// document newTestService writes. Each caller still gets a new database of its own, cloned from
+// it, and seeds it. The clone spares each caller that document's first write, which on the new
+// database's first backend runs the issue triggers' first plans, about a quarter of a second under
+// the race detector, and which no reader here exercises.
+var peeredDocument = storetest.Filled{Key: "peered document", Fill: func(ctx context.Context, database *store.Store) error {
+	_, err := writeIssueDocument(ctx, database, 1, "# First", peeredDocumentSlug)
+	return err
+}}
+
+const peeredDocumentSlug = "document-peered"
+
 func newPeeredService(t *testing.T, markdown string) (*Service, string, string) {
 	t.Helper()
-	service, artifactID := newTestService(t)
+	database := storetest.OpenFilled(t, peeredDocument)
+	var artifactID string
+	if err := database.Pool.QueryRow(t.Context(), `select id::text from artifacts where slug = $1`, peeredDocumentSlug).Scan(&artifactID); err != nil {
+		t.Fatalf("read the template's document: %v", err)
+	}
+	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, markdown)
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
