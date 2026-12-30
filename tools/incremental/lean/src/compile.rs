@@ -1486,21 +1486,21 @@ mod tests {
         Json::Arr(texts.iter().map(|text| Json::Str((*text).to_owned())).collect())
     }
 
-    /// It would read an empty source, and write what that gives.
+    /// It would read an empty source, and write what that gives. A compiler that is not there shows which of the two came first.
     #[test]
     fn no_compile_begins_where_nobody_can_write_its_source() {
-        let at = std::env::temp_dir().join(format!("leanplug-source-{}", std::process::id()));
         let mut project = Project::of(Vec::new());
-        project.lean = "/bin/sh".into();
         let lib = Lib { package_dir: std::env::temp_dir(), ..Lib::default() };
-        let args = ["-c".to_owned(), format!("/bin/cat; : > '{}'", at.display())];
-        let runs = |many| crate::refused_threads::refused(0, many, || run(&project, &lib, &args, b"-- one\n".to_vec()));
-        let (refused, _) = runs(1);
-        let why = refused.err().expect("no thread writes the source").to_string();
+        project.lean = "/none/lean".into();
+        let runs = |project: &Project, many| {
+            crate::refused_threads::refused(0, many, || run(project, &lib, &["-".to_owned()], b"-- one\n".to_vec())).0
+        };
+        let why = runs(&project, 1).err().expect("no thread writes the source").to_string();
         assert!(why.contains("the thread that writes the source"), "{why}");
-        assert!(!at.exists(), "it was started");
-        assert_eq!(runs(0).0.unwrap().stdout, "-- one\n");
-        std::fs::remove_file(&at).unwrap();
+        let why = runs(&project, 0).err().expect("no compiler is there").to_string();
+        assert!(why.contains("/none/lean"), "{why}");
+        project.lean = "/bin/cat".into();
+        assert_eq!(runs(&project, 0).unwrap().stdout, "-- one\n");
     }
 
     #[test]
