@@ -53,7 +53,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
-			apptest.RegisterModules(mux, t.Context(), core.Deps{TestHooksEnabled: hooks, Docs: callerDocumentService{}})
+			apptest.RegisterModules(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, Docs: callerDocumentService{}})
 			mounted := map[string]bool{}
 			for _, mount := range mux.Mounts {
 				mounted[mount.Pattern] = true

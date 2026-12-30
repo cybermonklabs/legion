@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // v2CreatesBesidePosts names the /api/v2 writes that are no POST and can still create a row, apart
@@ -135,6 +136,21 @@ var v2CreateCalls = map[string]createCall{
 			rig.Handler.ServeHTTP(response, request.As.Broker.Presenting(t, method, path, request.As.Token, request.Body))
 			apitest.RequireTaken(t, "record a new parent approval", response, http.StatusCreated)
 			return response
+		},
+	},
+	"POST /api/v2/issues/{key}/node-operations": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			source := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+fixture.issue+"/messages",
+				map[string]any{"body": "Every write keeps its order."}, "alice")
+			apitest.RequireTaken(t, "write the requirement's source", source, http.StatusCreated)
+			return apitest.DispatchRequest(t, rig.Handler, method, strings.Replace(pattern, "{key}", fixture.issue, 1), map[string]any{
+				"ops": []map[string]any{{
+					"op": "create", "kind": "requirement", "text": "Writes keep their order.",
+					"under": "dispatch://" + fixture.issue + "/message/" + apitest.DecodeBody[model.Message](t, source).ID,
+				}},
+			}, "alice")
 		},
 	},
 	"POST /api/v2/artifacts/{id}/restores":                             {postCall: noObject},

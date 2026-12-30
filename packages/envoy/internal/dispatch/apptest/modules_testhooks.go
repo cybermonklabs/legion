@@ -24,7 +24,7 @@ func RegisterModules(mux api.RouteMux, lifetime context.Context, deps core.Deps)
 }
 
 func composedOver(hooks bool) []app.ComposedRoute {
-	composed, faults := app.Compose(app.Modules(), core.Deps{TestHooksEnabled: hooks})
+	composed, faults := app.Compose(app.Modules(), core.Deps{TestHooks: testHooks(hooks)})
 	if len(faults) > 0 {
 		panic("the composition refused the module list: " + strings.Join(faults, "; "))
 	}
@@ -47,7 +47,7 @@ func Table(hooks bool) []core.ApiRouteForTest {
 // does not hold.
 func ReadOnlyTable() []core.ApiRouteForTest {
 	own := map[string]int{}
-	for index, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})) {
+	for index, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: testHooks(true)}})) {
 		own[RouteName(route)] = index
 	}
 	position := func(route core.ApiRouteForTest) int {

@@ -206,13 +206,10 @@ func runCopy(t *testing.T, test string, timeout time.Duration) (string, error) {
 
 func setTimeoutFlag(t *testing.T, timeout time.Duration) {
 	t.Helper()
-	given := flag.Lookup("test.timeout").Value.String()
-	t.Cleanup(func() {
-		if err := flag.Set("test.timeout", given); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := flag.Set("test.timeout", timeout.String()); err != nil {
-		t.Fatal(err)
-	}
+	var fixture flag.FlagSet
+	fixture.Duration("test.timeout", timeout, "")
+	actual := flag.Lookup("test.timeout")
+	given := actual.Value
+	t.Cleanup(func() { actual.Value = given })
+	actual.Value = fixture.Lookup("test.timeout").Value
 }
