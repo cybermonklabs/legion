@@ -1189,3 +1189,100 @@ func TestLegionTestPGRefusesNonLoopbackAndForeignSocketHost(t *testing.T) {
 		}
 	}
 }
+
+func TestPGDiskAResetReclaimsTheTargetOfTheDataSymlink(t *testing.T) {
+	r := newStoppedPGDiskRig(t)
+	r.unpackCluster(t, r.dir)
+	data := filepath.Join(r.dir, "data")
+	if !pgDiskExists(t, filepath.Join(data, "PG_VERSION")) {
+		r.start(t, 5432)
+		r.script(t, "stop")
+	}
+	physicalDir, err := filepath.EvalSymlinks(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	physical := filepath.Join(physicalDir, "physical")
+	if err := os.Rename(data, physical); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(physical, data); err != nil {
+		t.Fatal(err)
+	}
+	r.start(t, 5432)
+	r.makeDatabases(t, "tpg_one", "tpg_two")
+	if made := r.made(t); !slices.Equal(made, []string{"tpg_one", "tpg_two"}) {
+		t.Fatalf("the original cluster holds %v", made)
+	}
+
+	const markerContents = "original physical cluster\n"
+	marker := filepath.Join(physical, "lc5-marker")
+	if err := os.WriteFile(marker, []byte(markerContents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.Open(physical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	original, err := old.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalID := original.Sys().(*syscall.Stat_t)
+	served, err := r.psql("show data_directory", r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live, err := os.Stat(served); err != nil || !os.SameFile(original, live) {
+		t.Fatalf("the original server names %q (%v), want the inode of %s", served, err, physical)
+	}
+	t.Logf("LC5 SYMLINK before alias=%s target=%s device=%d inode=%d marker=%s databases=tpg_one,tpg_two",
+		data, physical, originalID.Dev, originalID.Ino, marker)
+
+	resetErr := runTestPG(testwait.Context(t), r.cfg, r.roleLog(), &pidGuard{}, resetRun(pgDiskUnder, pgDiskSize))
+	current, currentErr := os.Stat(physical)
+	gotMarker, markerErr := os.ReadFile(marker)
+	if currentErr == nil && os.SameFile(original, current) && markerErr == nil && string(gotMarker) == markerContents {
+		t.Fatalf("LC5 SYMLINK: reset leaked the original physical cluster at %s (device=%d inode=%d marker=%s reset_error=%v)\n%s",
+			physical, originalID.Dev, originalID.Ino, marker, resetErr, r.log)
+	}
+	if resetErr != nil {
+		t.Fatalf("reset through %s: %v\n%s", data, resetErr, r.log)
+	}
+	if currentErr != nil {
+		t.Fatal(currentErr)
+	}
+	if markerErr == nil || !errors.Is(markerErr, os.ErrNotExist) {
+		t.Fatalf("the old marker at %s is still readable or its absence could not be checked: %q (%v)", marker, gotMarker, markerErr)
+	}
+	unlinked, err := old.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(original, current) || unlinked.Sys().(*syscall.Stat_t).Nlink != 0 {
+		t.Fatalf("the reset left the original target directory linked (device=%d inode=%d links=%d)",
+			originalID.Dev, originalID.Ino, unlinked.Sys().(*syscall.Stat_t).Nlink)
+	}
+	if target, err := os.Readlink(data); err != nil || target != physical {
+		t.Fatalf("%s links to %q (%v), want its original target %q", data, target, err, physical)
+	}
+	served, err = r.psql("show data_directory", r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live, err := os.Stat(served); err != nil || !os.SameFile(current, live) {
+		t.Fatalf("the replacement server names %q (%v), want the new inode of %s", served, err, physical)
+	}
+	if made := r.made(t); len(made) != 0 {
+		t.Fatalf("the replacement cluster still holds %v", made)
+	}
+	r.answers(t)
+	lines := r.resetLines()
+	if len(lines) != 1 {
+		t.Fatalf("the log holds %d reset lines, want one:\n%s", len(lines), r.log)
+	}
+	assertHeld(t, lines[0], "tpg_one", "tpg_two", "legion_test")
+	replacement := current.Sys().(*syscall.Stat_t)
+	t.Logf("LC5 SYMLINK reclaimed old_inode=%d new_inode=%d alias=%s", originalID.Ino, replacement.Ino, data)
+}
