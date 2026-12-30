@@ -96,7 +96,7 @@ func TestReadKeptRoleCursorAnswersTheCursorTheStreamHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the cursor of a lane no walk has drained: %v", err)
 	}
-	if unwritten != (bus.StoredKeptRoleCursor{}) {
+	if !unwritten.Cursor.Equal(bus.KeptRoleCursor{}) || unwritten.Sequence != 0 || !unwritten.Written.IsZero() {
 		t.Fatalf("the cursor of a lane no walk has drained is %+v, want the zero cursor", unwritten)
 	}
 
