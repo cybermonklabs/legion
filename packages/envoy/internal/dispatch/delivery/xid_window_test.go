@@ -105,8 +105,8 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(13,
-		"the delivery's claim, the row's advisory lock, the read of the commit's holds, their delete, "+
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(14,
+		"the delivery's claim, the repository's shared lock, the row's advisory lock, the read of the commit's holds, their delete, "+
 			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
 			"the write of the row's read inputs, the attribution's claim, the lock of both issues' owners, "+
 			"one batch appending both issue.pull_request_attribution_changed events and unparking the owed link read, "+
