@@ -197,6 +197,12 @@ func (t *RepairTicket) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, repairTicketKey{}, t)
 }
 
+// RepairReserved reports whether the request uses an admission against a rate reading.
+func RepairReserved(ctx context.Context) bool {
+	ticket, _ := ctx.Value(repairTicketKey{}).(*RepairTicket)
+	return ticket != nil
+}
+
 // Cancel releases an admission when a later local check refuses to send the request.
 func (t *RepairTicket) Cancel() {
 	if t == nil {
@@ -607,7 +613,7 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 }
 
 func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) int {
-	counts, accepted := c.observe(installation, resource, answer, now)
+	counts, accepted := c.observe(installation, resource, answer, now, false)
 	if !accepted || counts == nil {
 		return 0
 	}
@@ -644,9 +650,9 @@ func statusClass(status int) string {
 	return "2xx"
 }
 
-func (c *Counter) observe(installation, resource string, bucket Bucket, now time.Time) (*counted, bool) {
+func (c *Counter) observe(installation, resource string, bucket Bucket, now time.Time, sampled bool) (*counted, bool) {
 	key := window{installation: installation, counter: resource}
-	c.record(key, bucket, now)
+	c.record(key, bucket, now, sampled)
 	counts := c.counts[key]
 	if bucket.Used == 0 {
 		if counts != nil && now.Before(counts.reset) {
@@ -679,10 +685,10 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 	return counts, true
 }
 
-// record keeps, for each reset GitHub named, the largest used count it named for that reset, and
-// drops every reset that has passed. GitHub names one counter's reset a second apart across
-// answers, so a reader groups resets; merging them here would let arrival order decide a count.
-func (c *Counter) record(key window, answer Bucket, now time.Time) {
+// record keeps the largest used count for each reset and drops resets that have passed. GitHub
+// can name one counter's reset a second apart across answers, so these counts keep each reset.
+// A sampler can report an idle reset. An idle response to a call does not establish a reading.
+func (c *Counter) record(key window, answer Bucket, now time.Time, sampled bool) {
 	for k, held := range c.resets {
 		if held = slices.DeleteFunc(held, func(r *resetUsed) bool { return !now.Before(r.reset) }); len(held) == 0 {
 			delete(c.resets, k)
@@ -690,7 +696,7 @@ func (c *Counter) record(key window, answer Bucket, now time.Time) {
 			c.resets[k] = held
 		}
 	}
-	if answer.Used <= 0 || !now.Before(answer.Reset) {
+	if answer.Used < 0 || (answer.Used == 0 && (!sampled || answer.Limit <= 0)) || !now.Before(answer.Reset) {
 		return
 	}
 	r := ownReset(c.resets[key], answer.Reset)
@@ -713,10 +719,9 @@ func ownReset(held []*resetUsed, reset time.Time) *resetUsed {
 
 // Observe records GitHub's answer on resource and returns the reading to publish for it: the
 // answer's reset, or the established window's when the answer is idle or conflicts with it, with
-// the largest used count and the limit GitHub named for that exact reset alone. The counter keeps
-// no count of a reset that has passed (record), nor of a reset no answer named a used count above 0
-// for, so when the reading names the reset of GitHub's answer and the counter holds no count of it, the
-// reading carries the answer's own used count and limit, used 0 too. A bucket with a limit of 0 or
+// the largest used count and the limit GitHub named for that exact reset alone. The counter drops
+// passed resets. If the reading returns GitHub's own reset without a retained count, it carries
+// that answer's used count and limit, including zero usage. A bucket with a limit of 0 or
 // a used count below 0 (answerBucket's mark of a missing header) is no answer and carries nothing.
 // When no answer GitHub gave names a count for the reading's reset, Used and Limit are 0: GitHub
 // never names a limit of 0 (CoreBucket, GraphQLBucket), so a limit of 0 says the reading has no
@@ -724,7 +729,7 @@ func ownReset(held []*resetUsed, reset time.Time) *resetUsed {
 func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	counts, accepted := c.observe(installation, resource, bucket, c.now())
+	counts, accepted := c.observe(installation, resource, bucket, c.now(), true)
 	if counts == nil {
 		return bucket, nil
 	}

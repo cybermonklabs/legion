@@ -703,11 +703,6 @@ func (c *Client) configureREST(options []Option) error {
 	if c.http == nil {
 		c.http = &http.Client{Transport: ownTransport()}
 	}
-	if c.userAgent != "" {
-		marked := *c.http
-		marked.Transport = userAgentTransport{agent: c.userAgent, base: marked.Transport}
-		c.http = &marked
-	}
 	if err := c.buildREST(); err != nil {
 		return fmt.Errorf("configure GitHub REST client: %w", err)
 	}

@@ -156,9 +156,35 @@ type restTransport func(*http.Request) (*http.Response, error)
 
 func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { return t(req) }
 
+func guardedRepairTransport(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	pooled, ok := base.(*http.Transport)
+	if !ok {
+		return base
+	}
+	singleUse := pooled.Clone()
+	// Go can replay a sent GET after losing the response on a reused HTTP/1 connection.
+	singleUse.DisableKeepAlives = true
+	return restTransport(func(req *http.Request) (*http.Response, error) {
+		if githubrate.RepairReserved(req.Context()) {
+			return singleUse.RoundTrip(req)
+		}
+		return pooled.RoundTrip(req)
+	})
+}
+
 func (c *Client) buildREST() error {
 	httpClient := *c.http
-	base := accesslog.GitHubTransport(httpClient.Transport)
+	transport := httpClient.Transport
+	if c.rate != nil {
+		transport = guardedRepairTransport(transport)
+	}
+	if c.userAgent != "" {
+		transport = userAgentTransport{agent: c.userAgent, base: transport}
+	}
+	base := accesslog.GitHubTransport(transport)
 	apiBase := c.base + "/"
 	origin, err := url.Parse(apiBase)
 	if err != nil {
