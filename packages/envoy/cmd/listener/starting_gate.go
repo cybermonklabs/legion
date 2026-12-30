@@ -82,15 +82,18 @@ func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
 
 // readyzHandler answers a probe, not a request it refuses, so its 503 names no code.
 func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {
+	var servedOnce atomic.Bool
 	return func(w http.ResponseWriter, r *http.Request) {
 		d := served.Load()
 		if gate.mux.Load() == nil || d == nil {
 			encodeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
 			return
 		}
-		if d.ciStore != nil && !d.ciStore.CacheServable() {
-			encodeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": "ci cache refilling"})
-			return
+		if !servedOnce.Load() {
+			if refilling := startingRefill(d); refilling != "" {
+				encodeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": refilling})
+				return
+			}
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
 		defer cancel()
@@ -98,6 +101,23 @@ func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) htt
 			encodeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "nats unavailable"})
 			return
 		}
+		if !servedOnce.Load() {
+			if refilling := startingRefill(d); refilling != "" {
+				encodeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": refilling})
+				return
+			}
+			servedOnce.Store(true)
+		}
 		encodeJSON(w, http.StatusOK, map[string]string{"status": "serving"})
 	}
+}
+
+func startingRefill(d *listenerDeps) string {
+	switch {
+	case d.ciStore != nil && !d.ciStore.CacheServable():
+		return "ci cache refilling"
+	case (d.registry != nil && d.registry.Servable() != nil) || (d.sessions != nil && d.sessions.Servable() != nil):
+		return "session list refilling"
+	}
+	return ""
 }

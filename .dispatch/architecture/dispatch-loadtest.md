@@ -8,6 +8,7 @@ depends_on:
   dispatch-corpora: build
   dispatch-docs: build
   dispatch-documents: build
+  dispatch-duty: build
   dispatch-graph: build
   dispatch-identity: build
   dispatch-lib: build
@@ -17,6 +18,7 @@ depends_on:
   dispatch-projects: build
   dispatch-refs: build
   dispatch-text: build
+  dispatch-usecases: build
   dispatch-versions: build
   envoy: build
   envoy-listener: build
