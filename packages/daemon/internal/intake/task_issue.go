@@ -549,7 +549,10 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 }
 
 // TaskReopenRecovery holds the stored authorized event and the failures in its preceding verified closed period.
+// Earlier is the closed period before it, where the history holds a later verified close, Close.
 type TaskReopenRecovery struct {
+	Earlier       *TaskReopenRecovery
+	Close         TaskCloseObservation
 	Hint          IssueHint
 	Issue         DispatchIssue
 	Change        TaskIssueLifecycle
@@ -650,13 +653,22 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 			}
 			switch {
 			case event.Type == "issue.closed":
-				return TaskReopenRecovery{}, fmt.Errorf("a later close of %s at revision %d supersedes its recorded close", issue, event.Seq)
+				fact, err := taskCloseFactOf(event)
+				if err != nil {
+					return TaskReopenRecovery{}, err
+				}
+				recovered.Hint, recovered.Issue, recovered.Change = IssueHint{}, DispatchIssue{}, TaskIssueLifecycle{}
+				if close := fact.(DispatchIssue); close.VerifiedCloseAt != nil {
+					earlier := recovered
+					recovered = TaskReopenRecovery{Earlier: &earlier, Close: TaskCloseObservation{Event: event.ID, Fact: close},
+						CloseRevision: event.Seq, ClosedAt: *close.VerifiedCloseAt}
+				}
 			case event.Type == "issue.updated":
 				change, fact, err := decodeTaskIssueLifecycle(event)
 				if err != nil {
 					return TaskReopenRecovery{}, err
 				}
-				if change.Parked || change.RemovedLabel {
+				if change.RemovedLabel || fact.StatusChanged {
 					recovered.Hint, recovered.Issue, recovered.Change = IssueHint{}, DispatchIssue{}, TaskIssueLifecycle{}
 				}
 				if !fact.StatusChanged {
@@ -668,17 +680,13 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 					if err != nil {
 						return TaskReopenRecovery{}, err
 					}
-					authorized := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
-					clearsClose := change.Reopened || authorized && taskIssueParked(payload.Status) && slices.Contains(payload.Changed, "closed_at")
-					if !clearsClose {
-						return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not authorize reopening its verified close", event.Seq, issue)
+					if !slices.Contains(payload.Changed, "closed_at") {
+						return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not clear its verified close", event.Seq, issue)
 					}
 					recovered.Reopen = hint
 				}
 				if change.Resumed && fact.HandedOver {
 					recovered.Hint, recovered.Issue, recovered.Change = hint, fact, change
-				} else if !change.Parked && !change.RemovedLabel {
-					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized reopen", event.Seq, issue)
 				}
 			case event.Type == "result.retracted":
 				observed, err := taskRetractionOf(event)
@@ -790,11 +798,8 @@ func readTaskResultRetraction(ctx context.Context, read func(context.Context, st
 func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
 	var verified TaskCloseObservation
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
-		if event.Type != "issue.closed" {
+		if event.Type != "issue.closed" || verified.Event != 0 {
 			return nil
-		}
-		if verified.Event != 0 {
-			return fmt.Errorf("a second close of %s at revision %d supersedes an unobserved verified close", issue, event.Seq)
 		}
 		fact, err := taskCloseFactOf(event)
 		if err != nil {
