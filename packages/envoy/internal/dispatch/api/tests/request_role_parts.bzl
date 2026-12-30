@@ -4,6 +4,7 @@ REQUEST_ROLE_PARTS = [
     "issue_admitted_reads_test",
     "issue_ancestor_events_test",
     "issue_asks_and_inbox_test",
+    "issue_capability_checks_test",
     "issue_create_replay_test",
     "issue_every_blocker_test",
     "issue_every_holder_test",

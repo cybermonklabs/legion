@@ -117,20 +117,25 @@ func TestACheckByATokenForAProjectItsPersonDoesNotReadAnswersAsItsCall(t *testin
 	comments := func(issue, body string) commandRequest {
 		return commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + issue + "/comments", body: map[string]any{"body": body}}
 	}
+	filed := map[string]any{"project": apitest.PrivateTestProject, "title": "Filed by its project's token", "force": true}
+	title := map[string]any{"title": "Renamed by its project's token"}
+	renamed := wantTargetWritable()
+	renamed.Status = http.StatusOK
 	requireCommandFormsJudged(t, rig, []commandForm{
 		{name: "a title in the project it names", command: "dispatch_issue_update", class: hidden,
-			targets: map[string]string{"issue": named}, policy: map[string]any{"title": "Renamed by its project's token"},
-			want: apitest.WantAllowed(),
-			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + named, body: map[string]any{"title": "Renamed by its project's token"}}},
+			targets: map[string]string{"issue": named}, policy: title, want: renamed,
+			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + named, body: title}},
 		{name: "a comment in the project it names", command: "dispatch_comment", class: hidden,
 			targets: map[string]string{"issue": named}, policy: map[string]any{"body": "By its project's token."},
-			want: apitest.WantAllowed(), sent: comments(named, "By its project's token.")},
+			want: apitest.WantDenied("PROJECT_SCOPE"), sent: comments(named, "By its project's token.")},
 		{name: "a reply in the project it names, to an ask the check cannot resolve", command: "dispatch_comment", class: hidden,
 			targets: map[string]string{"issue": named}, policy: map[string]any{"body": "To an ask.", "reply_to_ask": "deadbeef"},
-			want: wantInputNotResolved("reply_to_ask"), sent: comments(named, "To an ask.")},
+			want: apitest.WantDenied("PROJECT_SCOPE"), sent: comments(named, "To an ask.")},
 		{name: "a reply in another project, to an ask the check cannot resolve", command: "dispatch_comment", class: hidden,
 			targets: map[string]string{"issue": elsewhere}, policy: map[string]any{"body": "To an ask.", "reply_to_ask": "deadbeef"},
-			want: apitest.WantDenied("PROJECT_SCOPE"), sent: comments(elsewhere, "To an ask.")},
+			want: wantInputNotResolved("reply_to_ask"), sent: comments(elsewhere, "To an ask.")},
+		{name: "an issue in the project it names", command: "dispatch_issue", class: hidden, policy: filed, want: wantTargetNotReadable(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues", body: filed}},
 	})
 }
 
