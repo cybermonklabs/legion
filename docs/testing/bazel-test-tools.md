@@ -20,13 +20,14 @@ When `data` is omitted, a part takes the data of its base Go test.
 Explicit `data` replaces the base's data for a non-shared part or tagged test.
 A shared part runs the base's executable and can add to its runfiles, not replace them.
 Tool activation is per target; each part runs only the tools it names.
-`go_test_by_hand(name, of, tests)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read a database or a server that the shell's environment names, which no input of a test target declares.
+`go_test_by_hand(name, of, tests, tools)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read a database or a server that the shell's environment names, which no input of a test target declares.
 It declares no test target: `<name>_binary` is a `go_test_binary` built from the sources, dependencies, data, `x_defs`, `gc_goopts` and `gotags` of `of`, or of `<of>_inner` where `of` is an `sh_test`, `service_test` or `timed_service_test` whose inner is tagged `ci-inner`, and `name` is an `sh_binary` that runs it with `-test.paniconexit0 -test.v -test.run` and `anchored(tests)`.
 Neither target carries a `manual`, `ci-excluded` or `ci-inner` tag: `bazel test` runs no target that is not a test, and `bazel run` gives the binary the shell's environment.
 The `sh_binary` runs `bazel/go/by-hand.sh`, which sets `TEST_SRCDIR`, `TEST_WORKSPACE` and `GO_TEST_RUN_FROM_BAZEL`, so the binary runs from its package's directory as it does under `bazel test`.
+With `tools`, names from `TOOLS` in `bazel/tools/defs.bzl`, the `sh_binary` holds their runfiles and `tool_attributes` env, names the binary in `LEGION_WRAPPED_TEST` instead of its args, and `by-hand.sh` runs it through `with-tools.sh`, as a test target that names those tools runs; `//tools/models/internal/runner:runner_apalache_catalog` names `model_tools` this way.
 The base test target `of` leaves those tests out with its `-test.skip`, as `refs_test` does with `anchored(MEASUREMENTS)`.
 `bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so the base target's `-test.skip` of them names no test without an owner, and the daemon Go Job prints `NOT RUN BY CI` with `name` for each of them that a step runs.
-`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/envoy/internal/dispatch` alone; a package elsewhere first widens it.
+`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/envoy/internal/dispatch` and to `tools/models/internal/runner` alone; a package elsewhere first widens it.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.

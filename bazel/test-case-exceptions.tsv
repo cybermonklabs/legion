@@ -26875,7 +26875,6 @@ public_target	runner	case_id	cap_seconds	from
 //tools/models/internal/runner:runner_test	go	["TestModelLimitsAreIndependent"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestNoopFixtureFaultEscapesAtCI"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestNotRunSearchHasNoTimeAndExitsThree"]	120	-
-//tools/models/internal/runner:runner_test	go	["TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestOnlySameEntrySimulationBacksTLC"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestPostgresCheckNeedsDSNBeforeRunningGo"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestPostgresFuzzWithoutDSNDoesNotStartGo"]	120	-

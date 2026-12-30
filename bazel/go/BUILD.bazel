@@ -19,7 +19,10 @@ all_files()
 
 exports_files(
     ["by-hand.sh"],
-    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch:__subpackages__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )
 
 # keep

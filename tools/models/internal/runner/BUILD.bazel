@@ -1,3 +1,4 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
@@ -65,6 +66,13 @@ MODEL_RUN_PARTS = {
 
 MODEL_RUN_TESTS = [test for part in MODEL_RUN_PARTS.values() for test in part]  # keep
 
+# The comparison of the run's one Apalache server with a server per transpile: CI runs it on
+# testdata/apalache-bytes in runner_apalache_bytes_test, and runner_apalache_catalog runs it on
+# the whole catalog by hand. Both need the declared model tools, which runner_test does not hold.
+APALACHE_BYTES_FIXTURE = "TestOneApalacheServerTranspilesTheFixtureBytesOfAServerPerTranspile"  # keep
+
+APALACHE_BYTES_CATALOG = "TestOneApalacheServerTranspilesTheCatalogBytesOfAServerPerTranspile"  # keep
+
 go_test(
     name = "runner_test",
     size = "medium",  # keep
@@ -109,7 +117,10 @@ go_test(
             "TestLeanGoCheckCompilesAgainstLakeOutput",
             "TestLinkedLeanBuildGoLinksTheLakeOutput",
             "TestLinkedLeanFaultsStayWithinTheirInputs",
-        ] + MODEL_RUN_TESTS),
+        ] + MODEL_RUN_TESTS + [
+            APALACHE_BYTES_CATALOG,
+            APALACHE_BYTES_FIXTURE,
+        ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -248,4 +259,35 @@ go_test_part(
         "go",
         "go_stdlib_cgo",
     ],
+)
+
+# keep
+go_test_part(
+    name = "runner_apalache_bytes_test",
+    size = "small",
+    timeout = "short",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored([APALACHE_BYTES_FIXTURE]),
+    ],
+    deadline = 59,
+    shared = True,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = ["model_tools"],
+)
+
+# On demand: the catalog comparison transpiles every exhaustive entry of the catalog three
+# times, minutes in all, and reads the checkout that `bazel run` names, so it is no test target.
+# Run it when the Apalache or Quint pin changes:
+# bazel run //tools/models/internal/runner:runner_apalache_catalog
+# keep
+go_test_by_hand(
+    name = "runner_apalache_catalog",
+    of = "runner_test",
+    tests = [APALACHE_BYTES_CATALOG],
+    tools = ["model_tools"],
 )

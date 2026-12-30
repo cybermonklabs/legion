@@ -640,20 +640,58 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 	}
 }
 
-func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) {
-	if os.Getenv("MODELS_JAVA") != "1" {
-		t.Skip("needs MODELS_JAVA=1 and the declared Bazel model tools")
+// The shared server's transpiles of testdata/apalache-bytes, two instances of one small model,
+// the second a temporal module, must give the bytes of a server per transpile.
+// runner_apalache_bytes_test runs it with the declared model tools, which runner_test does not hold.
+func TestOneApalacheServerTranspilesTheFixtureBytesOfAServerPerTranspile(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("testdata", "apalache-bytes"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	m, err := manifest.ModelOf([]byte(`{
+		"id":"apalache-bytes", "kind":"quint", "dir":"model",
+		"quint":{"main":"lock_checks.qnt","module":"lock_ci"},
+		"properties":[
+			{"name":"mutex","kind":"hold"},
+			{"name":"released","kind":"hold","temporal":true}
+		],
+		"depths":{"ci":{"exhaustive":{"temporal_module":"lock_ci_liveness"}}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oneApalacheServerBytes(t, root, []manifest.Model{m}, 2)
+}
+
+// The same comparison for every exhaustive entry of the catalog at ci, in the checkout that
+// `bazel run` names. Each entry takes three transpiles, minutes in all, so no test target runs
+// it: run `bazel run //tools/models/internal/runner:runner_apalache_catalog` when the Apalache
+// or Quint pin changes.
+func TestOneApalacheServerTranspilesTheCatalogBytesOfAServerPerTranspile(t *testing.T) {
+	checkout := os.Getenv("BUILD_WORKSPACE_DIRECTORY")
+	if checkout == "" {
+		t.Fatal("run it with bazel run //tools/models/internal/runner:runner_apalache_catalog, which names the checkout in BUILD_WORKSPACE_DIRECTORY")
+	}
+	root, err := manifest.Root(checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := manifest.Load(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oneApalacheServerBytes(t, root, catalog.Models(), 1)
+}
+
+// oneApalacheServerBytes transpiles each distinct exhaustive entry at ci of the models under
+// root, first on a server of its own, which Quint starts for a port nothing listens on, then on
+// the session's one server, one at a time and then all at once. Each of the session's transpiles
+// must give the bytes of the entry's own server, and the session must start one server for all
+// of them. The models must give at least want entries.
+func oneApalacheServerBytes(t *testing.T, root string, models []manifest.Model, want int) {
+	t.Helper()
 	ctx := t.Context()
-	root, err := manifest.Root(".")
-	if err != nil {
-		t.Fatal(err)
-	}
 	settings, err := modeltools.Tools(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalog, err := manifest.Load(ctx, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +711,7 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 		own             string
 	}
 	var entries []entry
-	for _, m := range catalog.Models() {
+	for _, m := range models {
 		d := m.Depths["ci"]
 		if m.Kind != "quint" || d.Exhaustive == nil {
 			continue
@@ -700,8 +738,8 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 			entries = append(entries, entry{q: e, name: m.ID + " " + e.module, dir: dir, file: filepath.Join(dir, e.file)})
 		}
 	}
-	if len(entries) == 0 {
-		t.Fatal("UNKNOWN: the manifest gave no exhaustive entry at ci to compare")
+	if len(entries) < want {
+		t.Fatalf("UNKNOWN: the models gave %d exhaustive entries at ci to compare, want at least %d", len(entries), want)
 	}
 	for i, e := range entries {
 		listener, err := net.Listen("tcp", "localhost:0")
