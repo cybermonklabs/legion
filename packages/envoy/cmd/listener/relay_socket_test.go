@@ -1208,6 +1208,9 @@ func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing
 	}
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
+	for range 2 {
+		client.pub(nextMsgFrame(t, client).Reply, bus.RelayReplyReceived)
+	}
 	awaitAckState(t, rig.owner.consumers, session, relayEdgeInFlight, 0)
 	awaitSessionConsumerStored(t, rig.owner.harness.client.Conn, session)
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-2"))

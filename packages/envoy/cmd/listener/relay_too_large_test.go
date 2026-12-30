@@ -251,10 +251,10 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		notice := noticeEventOf(t, rig, bandSeq)
 		first := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{first}, notice)
+		standIn.reply(first, bus.RelayReplyReceived)
 		fence, fenceSeq := rig.storeEvent(t, agent)
 		fenceFrame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{fenceFrame}, fence)
-		standIn.reply(first, bus.RelayReplyReceived)
 		standIn.reply(fenceFrame, bus.RelayReplyReceived)
 		standIn.reply(fenceFrame, bus.RelayReplyDone)
 		requireUnsettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
@@ -303,10 +303,10 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 
 			sent := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{sent}, notice)
+			standIn.reply(sent, bus.RelayReplyReceived)
 			fence, fenceSeq := rig.storeEvent(t, agent)
 			fenceFrame := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{fenceFrame}, fence)
-			standIn.reply(sent, bus.RelayReplyReceived)
 			standIn.reply(fenceFrame, bus.RelayReplyReceived)
 			standIn.reply(fenceFrame, bus.RelayReplyDone)
 			requireUnsettledBefore(t, rig.consumers, row.sessionID, bandSeq, fenceSeq)

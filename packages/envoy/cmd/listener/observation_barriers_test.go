@@ -409,7 +409,11 @@ func awaitRelaying(t *testing.T, listener *listenertest.Listener, want []bool) {
 	})
 }
 
-type pullTap struct{ sub *natsgo.Subscription }
+type pullTap struct {
+	conn    *natsgo.Conn
+	sub     *natsgo.Subscription
+	batches []int
+}
 
 func tapPullRequests(t *testing.T, uri, consumer string) *pullTap {
 	t.Helper()
@@ -421,7 +425,7 @@ func tapPullRequests(t *testing.T, uri, consumer string) *pullTap {
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the tap of %s: %v", consumer, err)
 	}
-	return &pullTap{sub: sub}
+	return &pullTap{conn: conn, sub: sub}
 }
 
 func (tap *pullTap) next(t *testing.T, what string) *natsgo.Msg {

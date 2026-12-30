@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The listener asks the server for one message of a session, or for those that a restart put back,
+  until the session answers. A session that answers nothing no longer sets off a search of the
+  stream past its first unread message, which held up other requests for that session's consumer.
+time: 2026-12-30T07:10:00Z
+custom:
+    Issue: INFRA-8286

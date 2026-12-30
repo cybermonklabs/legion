@@ -223,12 +223,12 @@ func streamIDOf(t *testing.T, consumers *SessionConsumers) string {
 	return id
 }
 
-func pullSession(t *testing.T, consumers *SessionConsumers, sessionID string) *SessionPull {
+func pullSession(t *testing.T, consumers *SessionConsumers, sessionID string, options ...PullOption) *SessionPull {
 	t.Helper()
 	ctx := testwait.Context(t)
 	var pull *SessionPull
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		pull, err = consumers.Pull(ctx, sessionID, fixedName(t, sessionID))
+		pull, err = consumers.Pull(ctx, sessionID, fixedName(t, sessionID), options...)
 		return err
 	}); err != nil {
 		t.Fatalf("pull %s: %v", sessionID, err)
@@ -793,7 +793,7 @@ func TestAPullHandsOnReturnedMessagesInStreamOrderWhateverOrderTheyReachedTheQue
 		t.Fatalf("RestartAtFloor = %+v, %v; want %d messages put back", start, err, len(stored))
 	}
 	stored = append(stored, publishStored(t, owner, filters[0], "later"))
-	again := pullSession(t, consumers, session)
+	again := pullSession(t, consumers, session, PullRequeued(start.Requeued))
 	if came, err := again.AwaitRequeued(ctx, start); err != nil || came != start.Requeued {
 		t.Fatalf("AwaitRequeued = %d, %v; want the %d that the restart had put back", came, err, start.Requeued)
 	}
@@ -1118,7 +1118,7 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	consumers.pullExpires, consumers.pullHeartbeat = time.Second, 400*time.Millisecond
 	consumers.pullClock = clocktest.New(time.Now())
 	var want []uint64
-	for i := range sessionPullBatch + 76 {
+	for i := range SessionConsumerMaxAckPending + 76 {
 		want = append(want, publishStored(t, owner, agent, strconv.Itoa(i)))
 	}
 	pull := pullSession(t, consumers, session)
@@ -1131,7 +1131,7 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 		}
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("a pull across two batches delivered %d messages out of order or not each once", len(got))
+		t.Fatalf("a pull across several batches delivered %d messages out of order or not each once", len(got))
 	}
 	testwait.Until(t, "the server to answer the pull request in flight expired", func() (string, bool) {
 		pull.mu.Lock()
@@ -1430,7 +1430,7 @@ func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	for i := range 3 {
 		stored = append(stored, publishStored(t, owner, agent, strconv.Itoa(i)))
 	}
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(3))
 	first := next(t, pull)
 	if first.StreamSeq != stored[0] {
 		t.Fatalf("the first message is %d, want %d", first.StreamSeq, stored[0])
@@ -1493,7 +1493,7 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 	t.Cleanup(mine.Close)
 	var pull *SessionPull
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		pull, err = mine.Pull(ctx, session, fixedName(t, session))
+		pull, err = mine.Pull(ctx, session, fixedName(t, session), PullRequeued(3))
 		return err
 	}); err != nil {
 		t.Fatalf("pull %s: %v", session, err)
@@ -1549,7 +1549,7 @@ func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) 
 	for i := range 2 {
 		publishStored(t, owner, agent, strconv.Itoa(i))
 	}
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(2))
 	waitForQueued(t, pull, 2)
 	t.Cleanup(srv.Freeze(t))
 
@@ -1622,7 +1622,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 	for i := range 2 {
 		stored = append(stored, publishStored(t, owner, agent, strconv.Itoa(i)))
 	}
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(2))
 	waitForQueued(t, pull, 2)
 	waitForAckPending(t, consumers, session, 2)
 	thaw := srv.Freeze(t)
@@ -1694,7 +1694,7 @@ func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *tes
 		t.Fatalf("ensure: %v", err)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(2))
 	pull.mu.Lock()
 	letReceiveGo := sync.OnceFunc(pull.mu.Unlock)
 	t.Cleanup(letReceiveGo)
