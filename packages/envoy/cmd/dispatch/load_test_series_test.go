@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -78,8 +79,12 @@ func TestTheFinalMetricsLogSettingTurnsOnTheFinalLines(t *testing.T) {
 	accesslog.NewObserver(registry, nil)
 	step(true)
 	lines, end := finalLines(t, logged)
-	if len(lines) != 2 || end["lines"] != float64(2) || end["complete"] != true {
-		t.Fatalf("the final lines are %q and the end line %v, want the request series' HELP and TYPE and lines=2 complete=true", lines, end)
+	want := []string{
+		"# HELP " + accesslog.RequestDurationMetric + " ", "# TYPE " + accesslog.RequestDurationMetric + " histogram",
+		"# HELP " + accesslog.PrioritiesRequestDurationMetric + " ", "# TYPE " + accesslog.PrioritiesRequestDurationMetric + " histogram",
+	}
+	if !slices.EqualFunc(lines, want, strings.HasPrefix) || end["lines"] != float64(len(want)) || end["complete"] != true {
+		t.Fatalf("the final lines are %q and the end line %v, want lines that start with %q, lines=%d and complete=true", lines, end, want, len(want))
 	}
 }
 
