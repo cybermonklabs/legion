@@ -568,9 +568,9 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						t.Parallel()
 						var world *callerWorld
 						if reads {
-							world = newCallerReads(t, server, service, iap)
+							world = newCallerReads(t, server, service, iap, callerQuiet)
 						} else {
-							world = newCallerWrites(t, server, service, iap)
+							world = newCallerWrites(t, server, service, iap, callerQuiet)
 						}
 						for at := lane; at < len(sent); at += lanes {
 							mount := sent[at]

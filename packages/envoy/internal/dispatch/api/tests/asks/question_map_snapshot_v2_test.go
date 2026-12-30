@@ -24,14 +24,14 @@ import (
 )
 
 type questionMapSnapshotHarness struct {
-	srv   conditionalQuestionMapServer
+	srv   testserver.ConditionalQuestionMapServer
 	hooks *refs.QuestionHooks
 }
 
 func newQuestionMapSnapshotHarness(t *testing.T) questionMapSnapshotHarness {
 	t.Helper()
 	hooks := &refs.QuestionHooks{}
-	return questionMapSnapshotHarness{hooks: hooks, srv: newConditionalQuestionMapServer(t, testserver.TestServerOptions{
+	return questionMapSnapshotHarness{hooks: hooks, srv: testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{
 		QuestionBlocksCache: refs.NewQuestionBlocksCache(),
 		QuestionMapHooks:    hooks,
 	})}
@@ -59,7 +59,7 @@ func (questionMapSnapshotHarness) pause(t *testing.T, hook *func(), read func() 
 
 func (h questionMapSnapshotHarness) askList(t *testing.T, login, kind, id string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, h.srv.handler, http.MethodGet, "/api/v2/asks?source="+url.QueryEscape(kind+":"+id), nil, login)
+	return apitest.DispatchRequest(t, h.srv.Handler, http.MethodGet, "/api/v2/asks?source="+url.QueryEscape(kind+":"+id), nil, login)
 }
 
 func requireAskListMap(t *testing.T, response *httptest.ResponseRecorder, want questionMapAnswer, what string) {
@@ -104,18 +104,18 @@ func seedMapMessage(t *testing.T, database *store.Store, issueKey string) string
 func TestTheAskListOfASourceReadsItsQuestionMapInOneSnapshot(t *testing.T) {
 	t.Parallel()
 	harness := newQuestionMapSnapshotHarness(t)
-	handler, db := harness.srv.handler, harness.srv.database
+	handler, db := harness.srv.Handler, harness.srv.Database
 
 	t.Run("between scope and map: new version of document", func(t *testing.T) {
-		issue := qmCreateIssue(t, handler, db, "SNAP2", "New version", "# Spec")
+		issue := testserver.QmCreateIssue(t, handler, db, "SNAP2", "New version", "# Spec")
 		spec := issue.PrimaryArtifactID
-		qmInsertVersion(t, db, spec, "# V1\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
+		apitest.QmInsertVersion(t, db, spec, "# V1\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
 		q1, q2 := seedMapAsk(t, db, issue.Key, spec, "q1"), seedMapAsk(t, db, issue.Key, spec, "q2")
 		message := seedMapMessage(t, db, issue.Key)
 		read := func() *httptest.ResponseRecorder { return harness.askList(t, "alice", "message", message) }
 
 		paused := harness.pause(t, &harness.hooks.AfterScope, read, func() {
-			qmInsertVersion(t, db, spec, "# V2\n\n"+apitest.QuestionBlockText("q1", "Q1?")+"\n"+apitest.QuestionBlockText("q2", "Q2?"))
+			apitest.QmInsertVersion(t, db, spec, "# V2\n\n"+apitest.QuestionBlockText("q1", "Q1?")+"\n"+apitest.QuestionBlockText("q2", "Q2?"))
 		})
 		requireAskListMap(t, paused, qmIssueMap(spec, issue.Key, "q1", q1), "paused before the new version")
 		requireAskListMap(t, read(), qmIssueMap(spec, issue.Key, "q1", q1, "q2", q2), "after the new version")
@@ -123,9 +123,9 @@ func TestTheAskListOfASourceReadsItsQuestionMapInOneSnapshot(t *testing.T) {
 
 	for _, kind := range []string{"ask", "comment", "message"} {
 		t.Run("between scope and map: document reserved under "+kind, func(t *testing.T) {
-			issue := qmCreateIssue(t, handler, db, "SNAP2", "Reserved under "+kind, "# Spec")
+			issue := testserver.QmCreateIssue(t, handler, db, "SNAP2", "Reserved under "+kind, "# Spec")
 			spec := issue.PrimaryArtifactID
-			qmInsertVersion(t, db, spec, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
+			apitest.QmInsertVersion(t, db, spec, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
 			q1 := seedMapAsk(t, db, issue.Key, spec, "q1")
 			sources := map[string]string{
 				"ask": q1, "comment": replyChain(t, db, issue.Key, "", 0)[0], "message": seedMapMessage(t, db, issue.Key),
@@ -145,10 +145,10 @@ func TestTheAskListOfASourceReadsItsQuestionMapInOneSnapshot(t *testing.T) {
 	}
 
 	t.Run("between scope and map: reply moved to another thread", func(t *testing.T) {
-		issue := qmCreateIssue(t, handler, db, "SNAP2", "Moved reply", "# Spec")
+		issue := testserver.QmCreateIssue(t, handler, db, "SNAP2", "Moved reply", "# Spec")
 		spec, other := issue.PrimaryArtifactID, qmNewDocument(t, handler, db, issue.Key, "other")
-		qmInsertVersion(t, db, spec, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
-		qmInsertVersion(t, db, other, "# Other\n\n"+apitest.QuestionBlockText("o1", "O1?"))
+		apitest.QmInsertVersion(t, db, spec, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
+		apitest.QmInsertVersion(t, db, other, "# Other\n\n"+apitest.QuestionBlockText("o1", "O1?"))
 		q1, o1 := seedMapAsk(t, db, issue.Key, spec, "q1"), seedMapAsk(t, db, issue.Key, other, "o1")
 		reply := replyChain(t, db, issue.Key, "", 1)[1]
 		otherRoot := replyChain(t, db, issue.Key, other, 0)[0]
@@ -163,10 +163,10 @@ func TestTheAskListOfASourceReadsItsQuestionMapInOneSnapshot(t *testing.T) {
 	})
 
 	t.Run("between map and copy: source ask reserved", func(t *testing.T) {
-		issue := qmCreateIssue(t, handler, db, "SNAP2", "Reserved copy", "# Spec")
+		issue := testserver.QmCreateIssue(t, handler, db, "SNAP2", "Reserved copy", "# Spec")
 		spec, copied := issue.PrimaryArtifactID, qmNewDocument(t, handler, db, issue.Key, "copy")
-		qmInsertVersion(t, db, spec, "# Spec\n\n"+apitest.QuestionBlockText("s1", "S1?"))
-		qmInsertVersion(t, db, copied, "# Copy\n\n"+apitest.QuestionBlockText("c1", "S1?")+"\n"+apitest.QuestionBlockText("c2", "S1?")+"\n"+apitest.QuestionBlockText("k1", "K1?"))
+		apitest.QmInsertVersion(t, db, spec, "# Spec\n\n"+apitest.QuestionBlockText("s1", "S1?"))
+		apitest.QmInsertVersion(t, db, copied, "# Copy\n\n"+apitest.QuestionBlockText("c1", "S1?")+"\n"+apitest.QuestionBlockText("c2", "S1?")+"\n"+apitest.QuestionBlockText("k1", "K1?"))
 		source, own := seedMapAsk(t, db, issue.Key, spec, "s1"), seedMapAsk(t, db, issue.Key, copied, "k1")
 		refKey := apitest.QmArtifactRefKey(t, db, copied)
 		for _, block := range []string{"c1", "c2"} {
@@ -182,9 +182,9 @@ func TestTheAskListOfASourceReadsItsQuestionMapInOneSnapshot(t *testing.T) {
 	})
 
 	t.Run("between scope and map: same-number rewrite with a concurrent cache reader", func(t *testing.T) {
-		issue := qmCreateIssue(t, handler, db, "SNAP2", "Same number", "# Spec")
+		issue := testserver.QmCreateIssue(t, handler, db, "SNAP2", "Same number", "# Spec")
 		spec := issue.PrimaryArtifactID
-		number := qmInsertVersion(t, db, spec, "# V\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
+		number := apitest.QmInsertVersion(t, db, spec, "# V\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
 		q1, q2 := seedMapAsk(t, db, issue.Key, spec, "q1"), seedMapAsk(t, db, issue.Key, spec, "q2")
 		comment := replyChain(t, db, issue.Key, "", 0)[0]
 		read := func() *httptest.ResponseRecorder { return harness.askList(t, "alice", "comment", comment) }
