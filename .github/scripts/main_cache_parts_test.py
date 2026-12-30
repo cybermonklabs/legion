@@ -4,6 +4,7 @@ import json
 import os
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,18 +39,42 @@ class MainGroupsTest(unittest.TestCase):
             'packages/daemon/internal/agentsession/e2e': 'sessions',
             'packages/envoy': 'envoy',
             'packages/envoy/internal/bus': 'libraries',
-            'packages/envoy/internal/dispatch/api': 'dispatch',
+            'packages/envoy/internal/dispatch/api': 'api',
+            'packages/envoy/internal/dispatch/api/tests/issues': 'api',
+            'packages/envoy/internal/dispatch/apirefusal': 'dispatch',
+            'packages/envoy/internal/dispatch/store': 'api',
+            'packages/envoy/internal/dispatch/store/testdata': 'api',
+            'packages/envoy/internal/dispatch/storetest': 'dispatch',
+            'packages/envoy/internal/dispatch/delivery': 'dispatch',
+            'packages/envoy/internal/dispatch/telemetry': 'telemetry',
+            'packages/envoy/internal/dispatch/telemetry/reader': 'telemetry',
+            'packages/envoy/internal/dispatch/telemetrytools': 'dispatch',
+            'packages/envoy/loadtest': 'scenarios',
+            'packages/envoy/loadtest/listenerclient': 'scenarios',
+            'packages/envoy/loadtestdata': 'envoy',
             'packages/envoy/scripts': 'scenarios',
             'packages/envoy/cmd/dispatch': 'server',
             'packages/envoy/cmd/dispatch-seed': 'programs',
+            'packages/envoy/cmd/cipherd': 'programs',
+            'packages/envoy/cmd/listener': 'listener',
+            'packages/envoy/cmd/listener/internal/x': 'listener',
+            'packages/envoy/cmd/listener-extra': 'programs',
+            'packages/envoy/cmd/event-jobs': 'events',
+            'packages/envoy/cmd/event-jobs/leanreader': 'events',
+            'packages/envoy/cmd/event-jobs-extra': 'programs',
             'packages/envoy/infra/gcp': 'infra',
             'tools/moves/cmd/legion-carry': 'infra',
             'packages/pi-legion': 'clients',
+            'packages/design': 'layout',
+            'packages/envoy-client': 'layout',
+            'packages/proof-editor': 'layout',
             'packages/dispatch': 'web',
             'bazel/tools': 'rest',
         }
         for package, group in packages.items():
-            self.assertEqual(MODULE['part_of'](f'@@//{package}:test'), group, package)
+            for prefix in ('', '@', '@@'):
+                label = f'{prefix}//{package}:test'
+                self.assertEqual(MODULE['part_of'](label), group, label)
 
     def test_layout_and_its_shards_stay_together_without_expanding_individual_labels(self):
         for prefix in ('', '@', '@@'):
@@ -73,6 +98,46 @@ class MainGroupsTest(unittest.TestCase):
             self.assertEqual((parts / 'layout.txt').read_text().split(), [web + 'e2e_layout', web + 'e2e_layout_shard_1'])
             self.assertEqual((parts / 'web.txt').read_text().split(), [web + 'build', web + 'regular'])
             self.assertEqual((parts / 'rest.txt').read_text().split(), ['//other:test'])
+
+    def test_the_browser_suite_cannot_send_layout_shards_to_web(self):
+        web = MODULE['WEB']
+        suite = web + 'e2e_all'
+        shard = web + 'e2e_layout_shard_1'
+        browser = web + 'e2e_chromium_bus'
+        rules = '\n'.join(json.dumps({'rule': {'name': label}}) for label in (suite, shard, web + 'build'))
+        for labels in ([web + 'all'], ['@@' + suite, '@' + shard, web + 'build'], [suite]):
+            with self.subTest(labels=labels), tempfile.TemporaryDirectory() as directory:
+                selection = Path(directory, 'selection')
+                selection.write_text('\n'.join(labels))
+                parts = Path(directory, 'parts')
+                queries = {web + 'all': rules, f'tests({suite})': f'{shard}\n{browser}\n'}
+                with patch.object(subprocess, 'check_output', side_effect=lambda args, **kwargs: queries[args[-1]]):
+                    MODULE['divide'](selection, parts)
+                self.assertEqual((parts / 'layout.txt').read_text().split(), [shard])
+                expected = [browser] if labels == [suite] else [web + 'build', browser]
+                self.assertEqual((parts / 'web.txt').read_text().split(), expected)
+
+    def test_a_non_test_in_the_browser_suite_stops_selection(self):
+        def query(args, **kwargs):
+            if '--strict_test_suite' in args:
+                raise subprocess.CalledProcessError(1, args)
+            return MODULE['WEB'] + 'e2e_chromium_bus\n'
+
+        with tempfile.TemporaryDirectory() as directory:
+            selection = Path(directory, 'selection')
+            selection.write_text(MODULE['WEB'] + 'e2e_all\n')
+            with patch.object(subprocess, 'check_output', side_effect=query):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    MODULE['divide'](selection, Path(directory, 'parts'))
+
+    def test_the_browser_suite_must_return_local_tests(self):
+        suite = MODULE['WEB'] + 'e2e_all'
+        for result in ('', '//elsewhere:test', suite, MODULE['WEB'] + 'all', MODULE['WEB'] + '*'):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                selection = Path(directory, 'selection')
+                selection.write_text(suite)
+                with patch.object(subprocess, 'check_output', return_value=result), self.assertRaises(SystemExit):
+                    MODULE['targets'](selection)
 
     def test_only_the_control_inventory_joins_the_sessions(self):
         inventory = '//scripts:e2e_control_runs'
@@ -104,6 +169,61 @@ class MainGroupsTest(unittest.TestCase):
             with patch.object(subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'bazel')):
                 with self.assertRaises(subprocess.CalledProcessError):
                     MODULE['package_rules'](package)
+
+    def test_runner_bound_shards_get_parts_of_their_own_at_most_14_to_a_part(self):
+        test = '//packages/daemon/internal/daemon:daemon_test'
+        shards = [test] + [f'{test}_shard_{n}' for n in range(2, 113)]
+        others = ['//packages/daemon/internal/daemon:daemon_kept_property_test', '//packages/daemon/cmd/legion:legion_test',
+                  f'{test}_shards_test']
+        with tempfile.TemporaryDirectory() as directory:
+            selection = Path(directory, 'selection')
+            selection.write_text(''.join(f'{label}\n' for label in reversed(shards + others)))
+            parts = Path(directory, 'parts')
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+                MODULE['divide'](selection, parts)
+            names = [f'runner-bound-{n}' for n in range(1, 9)]
+            self.assertEqual(sorted(['daemon', *names]), json.loads(printed.getvalue()))
+            self.assertEqual(sorted(others), (parts / 'daemon.txt').read_text().split())
+            for index, name in enumerate(names):
+                self.assertEqual(sorted(shards)[index::8], (parts / f'{name}.txt').read_text().split())
+
+    def test_build_parts_keeps_the_runner_bound_shards_in_one_part(self):
+        test = '//packages/daemon/internal/daemon:daemon_test'
+        shards = [test] + [f'{test}_shard_{n}' for n in range(2, 113)]
+        with tempfile.TemporaryDirectory() as directory:
+            selection = Path(directory, 'selection')
+            selection.write_text(''.join(f'{label}\n' for label in reversed(shards + ['//packages/daemon/cmd/legion:legion_test'])))
+            ran = subprocess.run([sys.executable, '-I', str(SCRIPT), 'build-parts', str(selection), str(Path(directory, 'parts'))],
+                                 capture_output=True, text=True, check=True)
+            self.assertEqual(['daemon', 'runner-bound-1'], json.loads(ran.stdout))
+            self.assertEqual(sorted(shards), Path(directory, 'parts/runner-bound-1.txt').read_text().split())
+
+    def test_a_full_selection_names_the_runner_bound_shards_of_their_package(self):
+        package = '//packages/daemon/internal/daemon:'
+        names = ('daemon', 'daemon_test', 'daemon_test_shard_2', 'daemon_test_shards_test')
+        rows = '\n'.join(json.dumps({'rule': {'name': package + name}}) for name in names)
+        with tempfile.TemporaryDirectory() as directory:
+            selection = Path(directory, 'selection')
+            selection.write_text(f'@@{package}all\n{package}daemon_test\n//other:x\n')
+            parts = Path(directory, 'parts')
+            with patch.object(subprocess, 'check_output', return_value=rows) as query, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                MODULE['divide'](selection, parts)
+            query.assert_called_once()
+            self.assertEqual(package + 'all', query.call_args.args[0][-1])
+            self.assertEqual([package + 'daemon_test', package + 'daemon_test_shard_2'], (parts / 'runner-bound-1.txt').read_text().split())
+            self.assertEqual([package + 'daemon', package + 'daemon_test_shards_test'], (parts / 'daemon.txt').read_text().split())
+            self.assertEqual(['//other:x'], (parts / 'rest.txt').read_text().split())
+
+    def test_a_full_selection_stops_when_the_package_lost_its_runner_bound_test(self):
+        package = '//packages/daemon/internal/daemon:'
+        rows = json.dumps({'rule': {'name': package + 'daemon'}})
+        with tempfile.TemporaryDirectory() as directory, patch.object(subprocess, 'check_output', return_value=rows):
+            selection = Path(directory, 'selection')
+            selection.write_text(package + 'all\n')
+            with self.assertRaisesRegex(SystemExit, r"has no \['//packages/daemon/internal/daemon:daemon_test'\]: correct RUNNER_BOUND"):
+                MODULE['targets'](selection)
 
 
 class MainCachePartsTest(unittest.TestCase):
@@ -283,7 +403,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
             (origin / path).mkdir(parents=True)
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
-        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-failed-targets.py", "ci-oom-kills.sh"):
+        for name in ("main-cache-parts.py", "ci-larger-parts.py", "build-service.sh", "ci-build-and-test.sh", "ci-disk-floor.py",
+                     "ci-failed-targets.py", "ci-oom-kills.sh"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -347,6 +468,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
             GITHUB_RUN_ATTEMPT="1",
             GITHUB_JOB=name,
             BAZEL_SAW=str(self.saw),
+            CI_DISK_FLOOR_BYTES="0",
+            CI_DISK_FLOOR_INODES_PERCENT="0",
             BAZEL_FAILED=failed_test("//:small"),
             BAZEL_BROKEN="\n".join(
                 json.dumps(event)
@@ -392,7 +515,9 @@ class MainCacheWorkflowTest(unittest.TestCase):
         exits = dict(BAZEL_TEST_EXIT=str(test_exit), BAZEL_BUILD_EXIT=str(build_exit), BAZEL_TEST_BUILD_EXIT=str(test_build_exit), GITHUB_EVENT_NAME=event)
         if event is None:
             del exits["GITHUB_EVENT_NAME"]
-        machine = self.machine(f"{part}-{test_build_exit}-{test_exit}-{build_exit}-{event}", PART=part, **exits, **JOBS["main-cache"]["env"])
+        settings = {key: value.replace("${{ matrix.part }}", part) for key, value in JOBS["main-cache"]["env"].items()}
+        machine = self.machine(f"{part}-{test_build_exit}-{test_exit}-{build_exit}-{event}", PART=part, **exits, **settings)
+        machine["GITHUB_JOB"] = "main-cache"
         (Path(machine["RUNNER_TEMP"]) / "selection").symlink_to(selection)
         return self.step("main-cache", "Take this part of the selection", machine), machine
 
@@ -401,13 +526,22 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(taken.returncode, 0, taken.stderr)
         self.assertEqual(machine["LEGION_BASE_SHA"], self.commits[0])
         self.assertEqual(self.git(self.tree, "rev-parse", "refs/remotes/origin/main^"), self.commits[0])
-        return self.step("main-cache", "Build and test", machine).returncode
+        return self.step("main-cache", "Build and test", machine).returncode, machine
 
     def test_the_parts_build_and_test_each_selected_target_once(self):
         selection, parts = self.select("//...")
         self.assertGreater(len(parts), 1)
+        upload = JOBS["main-cache"]["steps"][-1]["with"]["name"]
         for part in parts:
-            self.assertEqual(self.build(selection, part), 0)
+            with self.subTest(part=part):
+                self.assertEqual(upload.replace("${{ matrix.part }}", part), f"bazel-bep-{part}")
+                status, machine = self.build(selection, part)
+                self.assertEqual(status, 0)
+                ran = self.step("main-cache", "Record failed targets and how Bazel ended", machine)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                for file in ("ci-failed-targets-build.json", "ci-failed-targets.json"):
+                    report = json.loads(Path(machine["RUNNER_TEMP"], "bazel-bep", file).read_text())
+                    self.assertEqual(report["run_id"], f"owner/repository/1/1/main-cache-{part}")
         for command in ("build", "test"):
             seen = [label for file in self.saw.glob(f"*.{command}") for label in file.read_text().split()]
             self.assertEqual(sorted(seen), ["//:all", "//lint:all", "//packages/daemon:all"])
@@ -417,8 +551,33 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(parts, ["rest"])
         for test_exit, want in ((4, 0), (0, 0), (3, 3)):
             with self.subTest(test_exit=test_exit):
-                self.assertEqual(self.build(selection, "rest", test_exit), want)
+                status, _ = self.build(selection, "rest", test_exit)
+                self.assertEqual(status, want)
                 self.assertEqual((self.saw / "rest.test").read_text(), "")
+
+    def test_runner_bound_parts_test_every_size_and_the_others_only_small_tests(self):
+        test = "//packages/daemon/internal/daemon:daemon_test"
+        selection, parts = self.select(test, f"{test}_shard_2", "//packages/daemon:x")
+        self.assertEqual(["daemon", "runner-bound-1"], parts)
+        for part, sizes, labels in (("runner-bound-1", "small,medium,large,enormous", [test, f"{test}_shard_2"]),
+                                    ("daemon", "small", ["//packages/daemon:x"])):
+            with self.subTest(part=part):
+                status, _ = self.build(selection, part)
+                self.assertEqual(0, status)
+                calls = (self.saw / "calls").read_text().splitlines()
+                (self.saw / "calls").unlink()
+                self.assertEqual(["build  100 keep_going=1", f"test {sizes} 8 keep_going=default"], calls)
+                self.assertEqual(labels, (self.saw / f"{part}.test").read_text().split())
+
+    def test_a_runner_bound_part_that_judged_no_test_fails(self):
+        test = "//packages/daemon/internal/daemon:daemon_test"
+        selection, parts = self.select(test, "//packages/daemon:x")
+        self.assertEqual(["daemon", "runner-bound-1"], parts)
+        # Bazel exits 4 when no selected target is an eligible test. The other parts accept that.
+        for part, want in (("runner-bound-1", 4), ("daemon", 0)):
+            with self.subTest(part=part):
+                status, _ = self.build(selection, part, test_exit=4)
+                self.assertEqual(want, status)
 
     def test_a_pull_request_runs_its_small_tests_between_two_builds(self):
         selection, _ = self.select()
@@ -490,6 +649,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 saved = self.saw / "saved-before-build.json"
                 if event == "pull_request" and tests[0] == "exited":
                     record = json.loads(saved.read_text())
+                    self.assertEqual(record["run_id"], "owner/repository/1/1/main-cache-rest")
                     self.assertEqual((record["command"], record["termination"], record["exit_code"]), ("test", *tests))
                 saved.unlink(missing_ok=True)
 
@@ -529,6 +689,36 @@ class MainCacheWorkflowTest(unittest.TestCase):
         record = json.loads((records / "ci-failed-targets.json").read_text())
         self.assertEqual((record["termination"], record["event_file"], record["events_read"]), ("interrupted", "incomplete", True))
         self.assertEqual([(row["phase"], row["label"], row["status"]) for row in record["failed_targets"]], [("test", "//:small", "FAILED")])
+
+    def test_a_run_stopped_with_its_events_still_private_names_what_failed_before_its_clean_up(self):
+        # The test command stopped before build-service.sh published its event file. Bazel then wrote a
+        # failure after the size snapshot.
+        machine = self.machine("private", TESTED_SHA=self.commits[1])
+        temp = Path(machine["RUNNER_TEMP"])
+        state, records, private = temp / "ci-build-and-test", temp / "bazel-bep", temp / "build-service"
+        for directory in (state, records, private / "raw"):
+            directory.mkdir(parents=True)
+        (temp / "testlogs-path").write_text(f"{temp}/out/testlogs\n")
+        (private / "redact").write_text("buildbarn.private.test\n")
+        stream = "".join(line + "\n" for line in (
+            json.dumps({"id": {"started": {}}, "started": {"command": "test"}}),
+            json.dumps({"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": ["--remote_executor=grpcs://buildbarn.private.test"]}}),
+            failed_test("//:small"),
+        ))
+        (private / "raw/bep.json").write_text(stream)
+        (state / "command").write_text("test\n")
+        (state / "test.timeout").touch()
+        self.assertEqual(self.step("main-cache", "Release report disk reserve", machine).returncode, 0)
+        with (private / "raw/bep.json").open("a") as events:
+            events.write(failed_test("//:clean-up") + "\n")
+        for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
+            ran = self.step("main-cache", step, machine)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
+        record = json.loads((records / "ci-failed-targets.json").read_text())
+        self.assertEqual((record["termination"], record["events_read"], record["stopped_at"]), ("interrupted", True, len(stream)))
+        self.assertEqual([(row["phase"], row["label"], row["status"]) for row in record["failed_targets"]], [("test", "//:small", "FAILED")])
+        self.assertNotIn(b"private.test", b"".join(path.read_bytes() for path in records.rglob("*") if path.is_file()))
 
     def test_reports_come_from_the_folder_of_the_test_in_any_configuration(self):
         machine = self.machine("reports")

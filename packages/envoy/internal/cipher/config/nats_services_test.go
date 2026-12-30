@@ -653,6 +653,19 @@ func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUs
 	}
 }
 
+func TestTwoEdgeEntriesShareNoMachineID(t *testing.T) {
+	t.Parallel()
+	const first = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:edge-one"
+	const second = "edge-listener/edge-a/OTHER=system:serviceaccount:example-ns:edge-two"
+	_, err := ParseNATSServices(first+" "+second, noIssuers)
+	require.ErrorContains(t, err, fmt.Sprintf("gives the machine id edge-a to both %q and %q", first, second))
+	for _, other := range []string{strings.Replace(second, "edge-a", "edge-b", 1), strings.Replace(second, "edge-listener/edge-a/OTHER", "listener/edge-a/*", 1)} {
+		services, err := ParseNATSServices(first+" "+other, noIssuers)
+		require.NoError(t, err)
+		require.Len(t, services, 2)
+	}
+}
+
 func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	t.Parallel()
 	const operator = "system:serviceaccount:envoy-operator:envoy-operator"

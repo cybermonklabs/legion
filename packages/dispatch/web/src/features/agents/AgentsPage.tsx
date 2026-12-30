@@ -1,4 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -38,7 +39,7 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
@@ -60,10 +61,6 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedHoverToSecondary,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -122,6 +119,7 @@ import { compositionDelivery, useBroadcastComposition } from "./broadcast-compos
 import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
+import { KeptSelection } from "./KeptSelection";
 import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
@@ -473,37 +471,39 @@ function AgentMessageList({
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {clearedBefore === undefined || unread.length === all.length ? null : (
-          <p className={`flex flex-wrap items-center gap-x-1 text-sm ${textMutedOnCanvas}`}>
+          <p
+            className={`flex flex-wrap items-center gap-x-1 text-sm xl:any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}
+          >
             <span>
               Cleared <Timestamp at={clearedBefore} />
             </span>
             <span aria-hidden>·</span>
-            <button
+            <Button
               aria-pressed={showCleared}
-              className={`inline-flex min-h-11 items-center underline-offset-2 hover:underline md:min-h-8 ${textMutedHoverToSecondary}`}
               onClick={() => setShowCleared((open) => !open)}
-              type="button"
+              variant="link"
             >
               {showCleared ? "Hide again" : "Show anyway"}
-            </button>
+            </Button>
           </p>
         )}
-        {/* Held while its write is out (`heldPress`), not disabled: the button keeps the focus
-            the reader's press left on it, and a press of it then sends nothing. */}
         {visible.length === 0 ? null : (
-          <button
-            className={`ml-auto inline-flex min-h-11 items-center text-sm md:min-h-8 ${textMutedHoverToSecondary}`}
-            {...heldPress(clear.isPending, () =>
-              clear.mutate(
-                visible
-                  .map(exchangeActivityAt)
-                  .reduce((latest, at) => (compareTimestamps(at, latest) > 0 ? at : latest))
-              )
-            )}
-            type="button"
-          >
-            Clear conversation
-          </button>
+          <div className="ml-auto flex items-center xl:any-pointer-coarse:min-h-11">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                clear.mutate(
+                  visible
+                    .map(exchangeActivityAt)
+                    .reduce((latest, at) => (compareTimestamps(at, latest) > 0 ? at : latest))
+                );
+              }}
+              pending={clear.isPending}
+              variant="ghost"
+            >
+              Clear conversation
+            </Button>
+          </div>
         )}
       </div>
     </div>
@@ -1154,13 +1154,9 @@ function SelectionHeader({
         {selectionSummary(selection)}
       </span>
       {selected.size === 0 ? null : (
-        <button
-          className={`min-h-11 shrink-0 rounded-lg border px-2 text-xs font-medium md:min-h-7 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-          onClick={onClear}
-          type="button"
-        >
+        <Button onClick={onClear} variant="secondary-compact">
           Clear selection
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -1911,7 +1907,9 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+          <KeptSelection within="[data-agents-list]">
+            <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+          </KeptSelection>
         </>
       )}
       {/* The sends sit outside the composer and outside the list, so a send's row outlives both:

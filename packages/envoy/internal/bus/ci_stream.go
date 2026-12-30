@@ -35,7 +35,13 @@ func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
 // that was deleted and created again, and nats-server lets it answer STREAM.INFO while its group
 // has no leader, with the old creation time. So only the leader's answer gives an epoch.
 func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) (int64, error) {
-	reply, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+	subject := jsAPI("STREAM.INFO", stream)
+	reads := refusalReads{owner: clientOwning(conn), conn: conn}
+	reply, err := refusalCall(reads, ctx, func(reads refusalReads) (*nats.Msg, error) {
+		return refusedByContext(reads.owner, ctx, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
+			return conn.RequestWithContext(ctx, subject, nil)
+		})
+	})
 	if err != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
@@ -50,6 +56,7 @@ func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) 
 func streamEpochAnswer(stream string, data []byte) (int64, error) {
 	var answer struct {
 		Created time.Time              `json:"created"`
+		Config  jetstream.StreamConfig `json:"config"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Error   *jetstream.APIError    `json:"error"`
 	}
@@ -59,7 +66,7 @@ func streamEpochAnswer(stream string, data []byte) (int64, error) {
 	if answer.Error != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, answer.Error)
 	}
-	if err := answeredByLeader(answer.Cluster); err != nil {
+	if err := answeredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
 	if epoch := StreamEpoch(answer.Created); epoch > 0 {

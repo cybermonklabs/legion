@@ -30,19 +30,42 @@ def plan(packages):
         return any(inside(package, root) for package in packages)
 
     dispatch = PROGRAMS + '/dispatch' in packages
+    if dispatch and touches(API):
+        packages = packages | {API}
     if WEB in packages and not touches(ENVOY):
+        if any(not inside(package, WEB) for package in packages):
+            return ['layout', 'web', 'other']
         return ['layout', 'other']
     plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
-    if not (WEB in packages or SCRIPTS in packages or mixed_scripts or
-            (dispatch and (touches(INFRA) or API in packages))):
+    infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
+    mixed_listener = PROGRAMS + '/listener' in packages and (
+        CLIENT in packages and (infra_subpackage or plugins) or infra_subpackage and '' not in packages)
+    if not (WEB in packages or SCRIPTS in packages or mixed_scripts or mixed_listener or
+            (dispatch and ('' in packages or touches(INFRA) or API in packages))):
+        if '' in packages and PROGRAMS + '/listener' in packages:
+            return ['tools', 'programs', 'other']
+        if {'', 'scripts', API} <= packages:
+            return ['tools', 'other']
+        cipher_daemon = PROGRAMS + '/cipherd' in packages and touches('packages/daemon')
+        if (dispatch and not cipher_daemon and PROGRAMS + '/listener' not in packages and
+                {ENVOY, ENVOY + '/internal/dispatch/delivery'} <= packages):
+            return ['programs', 'vets', 'other']
+        if cipher_daemon:
+            return ['tools', 'other']
+        if {PROGRAMS + '/listener', CLIENT, BUS} <= packages:
+            return ['tools', 'other']
+        if dispatch and {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/delivery'} <= packages:
+            return ['programs', 'api', 'other']
+        if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
+            return ['programs', 'other']
         return []
     parts = []
     if WEB in packages:
         parts.extend(['layout', 'web'])
     if SCRIPTS in packages:
         parts.append('scripts')
-    if any(package.startswith(INFRA + '/') for package in packages):
+    if infra_subpackage:
         parts.append('infra')
     if touches(HOLD) and any(inside(package, INFRA) and not inside(package, HOLD) for package in packages):
         parts.append('writer')
@@ -50,12 +73,14 @@ def plan(packages):
         parts.append('client')
     if '' in packages or 'scripts' in packages or (dispatch and touches('packages/daemon')):
         parts.append('tools')
-        if plugins:
-            parts.append('plugins')
+    if plugins and ('tools' in parts or mixed_listener):
+        parts.append('plugins')
     server = dispatch and (API in packages or ('infra' in parts and ENVOY in packages))
-    if server or ('tools' in parts and touches(PROGRAMS)):
+    if (server or mixed_listener or (dispatch and {SCRIPTS, BUS} <= packages) or
+            ('tools' in parts and touches(PROGRAMS))):
         parts.append('programs')
-    if API in packages and packages.intersection({SCRIPTS, BUS, TELEMETRY}):
+    three_commands = dispatch and {PROGRAMS + '/cipherd', PROGRAMS + '/listener'} <= packages
+    if API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY})):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')
@@ -64,9 +89,16 @@ def plan(packages):
     return parts + ['other'] if parts else []
 
 
-def assign(label, parts):
+def assign(label, parts, *, separate_listener, share_tools):
     package = label[2:].partition(':')[0]
-    if 'layout' in parts and label.startswith('//packages/dispatch:e2e_layout_shard_'):
+    if separate_listener and package == PROGRAMS + '/listener':
+        return 'api' if 'api' in parts else 'vets'
+    if package in {'', 'scripts'} and set(parts) == {
+        'layout', 'web', 'scripts', 'infra', 'tools', 'programs', 'api', 'events', 'vets', 'other',
+    }:
+        return 'vets'
+    if 'layout' in parts and label.startswith(('//packages/dispatch:e2e_layout_shard_',
+                                               '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
     if 'vets' in parts and label.startswith(('//packages/envoy:go_vet_', '//packages/envoy:code_rules_vet')):
         return 'vets'
@@ -76,10 +108,18 @@ def assign(label, parts):
                        ('client', CLIENT), ('programs', PROGRAMS), ('api', API)]:
         if name in parts and inside(package, root):
             return name
-    if 'tools' in parts and not inside(package, ENVOY):
+    if not inside(package, ENVOY):
         if 'plugins' in parts and inside(package, 'packages'):
             return 'plugins'
-        return 'tools'
+        if share_tools:
+            if package in {'packages/design', 'packages/proof-editor'}:
+                return 'layout'
+            if inside(package, 'scripts'):
+                return 'scripts'
+            if package == 'tests/models':
+                return 'other'
+        if 'tools' in parts:
+            return 'tools'
     return 'other'
 
 
@@ -88,13 +128,18 @@ def divide(labels, parts):
         sys.exit('Expected distinct parts and a part for the remaining tests.')
     if len(set(labels)) != len(labels):
         sys.exit('Duplicate target in the required selection.')
+    separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
+                         any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
     buckets = {name: [] for name in parts}
+    share_tools = (set(parts) == {'layout', 'web', 'scripts', 'tools', 'other'} and
+                   any(label.startswith('//tests/models:') for label in labels))
     for label in labels:
         match = re.fullmatch(r'//([a-zA-Z0-9_./+-]*):([^\s:*]+)', label)
         if (not match or '...' in match[1] or match[2] in ('all', 'all-targets') or
                 any(segment in ('', '.', '..') for segment in match[1].split('/') if match[1])):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
-        buckets[assign(label, parts)].append(label)
+        part = assign(label, parts, separate_listener=separate_listener, share_tools=share_tools)
+        buckets[part].append(label)
     return buckets
 
 
@@ -132,6 +177,10 @@ def main():
         if parts:
             print(json.dumps(parts, separators=(',', ':')))
         return
+    if command == 'inventory':
+        first = (json.loads(os.environ.get('LEGION_PACKAGE_PARTS') or '[]') or [''])[0]
+        mode, part = os.environ.get('LEGION_PACKAGE_TESTS'), os.environ.get('LEGION_PACKAGE_PART', '')
+        sys.exit(mode != 'required' or part != first)
     selected = Path(os.environ['RUNNER_TEMP']) / 'affected-targets.txt'
     labels = selected.read_text().splitlines()
     planned = planned_parts(os.environ['LEGION_BASE_SHA'], os.environ['TESTED_SHA'])
@@ -148,7 +197,7 @@ def main():
     elif command == 'check':
         check(parts, selected.parent / 'package-results')
     else:
-        sys.exit('Expected plan, take or check.')
+        sys.exit('Expected plan, inventory, take or check.')
 
 
 if __name__ == '__main__':

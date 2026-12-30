@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -36,6 +37,7 @@ func accessAccountsHeld(t *testing.T, boot bootConfig, subject string) *httptest
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_ADMINS": func(t *testing.T) {
+		t.Parallel()
 		boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{
 			"DISPATCH_ADMINS": " admin@example.com, ,admin@example.com,other@example.com ",
 		})))
@@ -65,7 +67,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_ACCESS_ACCOUNTS": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{"DISPATCH_ACCESS_ACCOUNTS": " system:serviceaccount:secrets:broker ,, other "})
-		if !slices.Equal(boot.AccessAccounts, []api.ServiceSubject{{Subject: "system:serviceaccount:secrets:broker"}, {Subject: "other"}}) {
+		if !slices.Equal(boot.AccessAccounts, []core.ServiceSubject{{Subject: "system:serviceaccount:secrets:broker"}, {Subject: "other"}}) {
 			t.Errorf("AccessAccounts = %v, want each comma-separated subject, of no named issuer", boot.AccessAccounts)
 		}
 		if unset := resolveWith(t, nil); unset.AccessAccounts != nil {
@@ -75,7 +77,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		withIssuers := func(accounts string) map[string]string {
 			return map[string]string{"DISPATCH_OIDC_ISSUER": named, "DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_ACCESS_ACCOUNTS": accounts}
 		}
-		if boot := resolveWith(t, withIssuers(broker+"=cipher, other=dispatch")); !slices.Equal(boot.AccessAccounts, []api.ServiceSubject{{Issuer: "cipher", Subject: broker}, {Issuer: "dispatch", Subject: "other"}}) {
+		if boot := resolveWith(t, withIssuers(broker+"=cipher, other=dispatch")); !slices.Equal(boot.AccessAccounts, []core.ServiceSubject{{Issuer: "cipher", Subject: broker}, {Issuer: "dispatch", Subject: "other"}}) {
 			t.Errorf("entries naming their issuers: AccessAccounts = %v, want each subject with its issuer", boot.AccessAccounts)
 		}
 		refusedWith(t, withIssuers(broker), `DISPATCH_ACCESS_ACCOUNTS gives the entry "`+broker+`" no issuer, but DISPATCH_OIDC_ISSUER names its issuers, cipher, dispatch`)
@@ -89,6 +91,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_PRIVACY_STORES": func(t *testing.T) {
+		t.Parallel()
 		const subject = "system:serviceaccount:stores:archive"
 		first, second := oidctest.New(t), oidctest.New(t)
 		settings := map[string]string{
@@ -151,6 +154,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_SPEC_ROOTS": func(t *testing.T) {
+		t.Parallel()
 		if boot := resolveWith(t, map[string]string{"DISPATCH_SPEC_ROOTS": " ACME-1 "}); boot.SpecRoots != "ACME-1" {
 			t.Errorf("SpecRoots = %q", boot.SpecRoots)
 		}

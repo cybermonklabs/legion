@@ -202,5 +202,6 @@ exports_files(
     ],
     visibility = [
         "//packages/cipher-client:__pkg__",
+        "//packages/envoy/internal/redact:__pkg__",
     ],
 )

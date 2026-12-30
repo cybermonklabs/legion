@@ -4,9 +4,9 @@
 # must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut/the_operator_while_nothing_answers
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -488,7 +488,7 @@
- 	if issued.IsZero() {
- 		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+@@ -494,7 +494,7 @@
+ 		}
+ 		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
  	}
 -	if decision.EndUnread {
 +	if false && decision.EndUnread {

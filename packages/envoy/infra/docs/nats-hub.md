@@ -60,7 +60,7 @@ and `instanceGroup`, the group's name.
 | Input | Default | What it is |
 | --- | --- | --- |
 | `users` | none | The NATS server's nkey users. See [The hub's users](#the-hubs-users). At least one is required unless the hub has a `listener`. |
-| `protectedConsumers` | required with a consumer-naming user | `{projects, listenerMachineIds}`, two nonempty lists used to deny protected consumer calls that a static user's owner does not keep. Required beside a `listenerMachineId` user, a `daemon` user or the hub's own seeded listener. Where present, every listener and dispatch machine id, including the hub's own listener, must be listed; a host's `machineId` user is exempt. An invalid or repeated entry is refused. The denies grow with each project and listener machine id, and this hub carries its configuration in one instance metadata value, of which Compute Engine takes at most 256 KB; a hub that would pass that limit uses [`gcp:ClusteredNatsHub`](clustered-nats-hub.md). |
+| `protectedConsumers` | required with a consumer-naming user | `{projects, listenerMachineIds}`, two nonempty lists used to deny protected consumer calls that a static user's owner does not keep. Required beside a `listenerMachineId` user, a `daemon` user or the hub's own seeded listener. Where present, every listener and dispatch machine id, including the hub's own listener, must be listed; a host's `machineId` user is exempt. An invalid or repeated entry is refused. The denies grow with each project and listener machine id, and this hub carries its configuration in one instance metadata value, of which Compute Engine takes at most 256 KB; a hub that would pass that limit uses `gcp:ClusteredNatsHub`. |
 | `tailnetAuthKey` | required | A secret: the Tailscale auth key the VM joins the tailnet with. Use a single-use, pre-approved key: the hub's service account can read it for as long as the hub exists, and so can root on the VM, the NATS container included, until the node has joined, so a reusable key would let either add devices with the hub's tags. The tailnet must let it advertise `tags`. May come from another resource or stack. |
 | `hostname` | required | The VM's name on the tailnet and `natsUrl`'s host: 2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen (`^[a-z][a-z0-9-]{0,24}[a-z0-9]$`). It also names every child. |
 | `tags` | required | The tailnet tags the VM advertises when it joins, each `tag:<name>`. At least one. |
@@ -157,7 +157,7 @@ It refuses:
   argument, which a space would split, and the listener trims what it reads, so a value that is
   whitespace alone is no value at all there;
 - a `sessionUser` whose `nkey` is empty;
-- a missing provider (see [Providers](../README.md#providers)).
+- a missing provider.
 
 ## The hub's users
 
@@ -165,7 +165,7 @@ It refuses:
 `users` is `name`, `nkey` and exactly one of:
 
 - `machineId`: the user of one host, whose listener and sessions all connect as it, granted
-  `HostPermissions(machineId)` (see [Permission sets](../README.md#permission-sets)). Give it the
+  `HostPermissions(machineId)`. Give it the
   listener's own `machineId`: the set names that machine's durable consumer and queue group. The set
   holds no stream's create or update, so that listener (`ENVOY_LISTENER_ROLE=host`) creates and
   raises no stream or bucket: a listener of a user of its own (`listener` or `listenerMachineId`)
@@ -189,9 +189,8 @@ It refuses:
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
   user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
   broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
-  ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
-- `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
-  [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
+  (`gcp:Dispatch`'s inputs).
+- `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()`. Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
   consumer its earlier releases made,
   `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`: the server
@@ -204,7 +203,7 @@ It refuses:
 
   The set holds nothing of the task bucket `legion_tasks`.
 - `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted
-  `ClickHousePermissions()` (see [Permission sets](../README.md#permission-sets)): the info, pull
+  `ClickHousePermissions()`: the info, pull
   and acknowledgements of ClickHouse's durables, `clickhouse-notifications` on
   `ENVOY_NOTIFICATIONS` and `clickhouse-ci` on `ENVOY_CI_EVENTS`, and every reply inbox,
   `_INBOX.>`, the same grant the auth service answers the reader's broker-minted credential with.
@@ -232,8 +231,7 @@ service of the auth service ([The auth service](#the-auth-service)), so the hub 
 for it. On a hub with no auth callout it is a `permissions` user whose rules are a copy of
 `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates
 the declared streams and their declared consumers by name, and a create or update carries a
-configuration of its holder's choosing ([Permission sets](../README.md#permission-sets) says what
-that reaches).
+configuration of its holder's choosing.
 
 `ListenerPermissions`, and through it `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
 `EdgePermissions`, `HostPermissions` and `DispatchPermissions`, holds the notification stream's
@@ -257,10 +255,9 @@ The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_
 `DispatchPermissions` alone.
 `ListenerPermissions`, and the sets built on it, also hold `$JS.API.STREAM.PURGE.KV_envoy_merge_state`,
 which retires one merge-state key's old generation.
-Each is granted to every one of these users, and
-[Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
+Each is granted to every one of these users.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
-until the grant reaches it ([Permission sets](../README.md#permission-sets)).
+until the grant reaches it.
 
 `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which hold
 the session consumers' calls, and `DispatchPermissions` beside them, hold the read of a page of
@@ -283,18 +280,16 @@ on a reply subject that names the session, `<reply inbox>.<session id>.<random t
 bits). Each relay frame's reply subject has the same shape under the relay's one reply inbox. The
 probe waits only on the subject it made for that session, and the relay moves a frame only on a
 reply whose subject names the session the frame was sent to.
-It needs no rule of its own; [Permission sets](../README.md#permission-sets) names the entries
-that carry it.
+It needs no rule of its own.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the task bucket `legion_tasks`.
-The topology service keeps its declared store's provisioning calls
-([Permission sets](../README.md#permission-sets)).
+The topology service keeps its declared store's provisioning calls.
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
-store it wrote (see [NATS seeds](../README.md#nats-seeds)): a host's listener reads it from there
+store it wrote: a host's listener reads it from there
 into its `seed` with the hub's `natsUrl` as its `natsUrls`, and a Legion daemon reads its own. In the authorization `core`
-renders (see [NATS authorization](../README.md#nats-authorization)), each of `users` is a keyed
+renders (see NATS authorization), each of `users` is a keyed
 user with `HasSeed` set. The listener's user follows them, named `<h>`, with `listener.nkey` and
 `ListenerPermissions(<h>)` and `HasSeed` set. `sessionUser` comes last, with
 `SessionPermissions()` and no seed, as the authorization's `noAuthUser`: a client that presents no
@@ -334,8 +329,10 @@ is `listener-ci-repairs`, which the CI repair reader owns; and an id whose durab
 The listener refuses the same reserved durable, `%` and length at start.
 The refusal names the field itself, as
 `users[1].dispatchMachineId holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names`. Two ids that give one durable name, of any kind
-(`a b` and `a-b` collide), or one giving the hub's own listener's (the `hostname`'s), would put
-two listeners on one durable and queue group, so the later one is refused, as
+(`a b` and `a-b` collide), or one giving the hub's own listener's (the `hostname`'s), would make
+two machines one: their listeners would share one durable, one queue group and one delivery lease
+(`lease.listener-<id>` in the `envoy_listener` bucket), so one listener would silently become the
+other's standby rather than deliver for its own machine. The later one is refused, as
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
 `… as the hub's own listener`.
 Every `dispatchMachineId` user also reserves Dispatch's fixed durables
@@ -345,12 +342,12 @@ way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dis
 Dispatch creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` itself and binds the
 `dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant permits deleting neither.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
-a new secret, empty (see [Making a seed](../README.md#making-a-seed)); `envoy-infra seed generate`
+a new secret, empty; `envoy-infra seed generate`
 writes the new seed into it (it refuses a secret that does not exist or already holds a version);
 the entry's `nkey` becomes the key it printed; and the client is pointed at the new secret and
 restarted. A change to the hub's users rewrites its user data, which replaces the VM, and from the
 `nkey` change until its own restart the client is refused. A user is refused too for each of the
-authorization's own refusals under [NATS authorization](../README.md#nats-authorization), named as
+authorization's own refusals under NATS authorization, named as
 `users[<index>] "<name>"`: a name of another form or one two users share, an `nkey` that is not a
 user public key (a seed included), or an empty `allow`. The authorization refuses a seed in a
 user's name or a rule entry before any of those, naming the path and not the value, as
@@ -376,13 +373,13 @@ reload leaves a server on, refuses all four to every static user. No hub refuses
 three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
 `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, which the held
 operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a user that admits one
-([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+(`envoy-infra barrier-read` and `step-read`).
 
 ### The auth service
 
 With `authCallout`, the server admits every client that is not one of its users through the auth
 service, which reads the client's token and answers with that connection's
-grant, as [NATS authorization](../README.md#nats-authorization) renders it: one `auth_callout`
+grant, as NATS authorization renders it: one `auth_callout`
 block inside the authorization block, whose `auth_users` is the key of every user above, the
 hub's own seeded listener's and the session user's included; a `gcp:ClusteredNatsHub` listener
 given `natsAudience` has no key there (below), and a `loginLevel` adds the level's name. After the
@@ -395,12 +392,13 @@ The auth service must answer within 1.5 s.
 Older Go clients (nats.go) fail at about 2 s even with a longer timeout, since the server sends its first
 PING after 2 s plus up to 20% (nats-server's server/client.go `setFirstPingTimer`) even while its
 CONNECT still waits for the callout, and nats.go reads that PING as an error (the README's
-[NATS authorization](../README.md#nats-authorization) gives the measurement). `authCallout.xkey`
+NATS authorization gives the measurement). `authCallout.xkey`
 is required: without it nats-server sends each connecting client's token to the auth service
 unsealed, on `$SYS.REQ.USER.AUTH`. The service connects as `authCallout.serviceUser`, an entry of
 `users` granted, as `permissions`, publish `$SYS._INBOX.>` and subscribe `$SYS.REQ.USER.AUTH`, alone or
 with the queue `envoy-auth`; with `privateProjects` the hub enforces it, refusing a service user of any
-other kind and one granted more (below). There is no `accounts` block: the service places each client in the global
+other kind and one granted more (below), and with `streamsOperatorMade` it refuses one granted more.
+There is no `accounts` block: the service places each client in the global
 account, beside the static users, so turning the callout on moves no stream.
 
 A hub with `authCallout` keeps its own session listener (`listener`, or `gcp:ClusteredNatsHub`'s
@@ -416,14 +414,100 @@ broker's `BROKER_NATS_SERVICES` entry
 `listener/<machine id>/*=system:serviceaccount:<namespace>:<n>-listener` as
 `listener/<machine id>`, with the listener grant of that machine id (the same file,
 `TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout`, against a stand-in auth service).
-[The session listener](../README.md#the-session-listener) says what that mode needs: the entry,
-the audience, the broker's issuer, the image and the order of the switch.
+The listener is declared once, as `listener`
+or as `tailnet.listener`; `<l>`
+stands for the path it is declared at.
+The auth service admits the listener as
+`listener/<l.machineId>`, with the listener's grant for that machine id, only where four things
+hold:
+
+- the broker's `BROKER_NATS_SERVICES` lists the listener's account as a listener of that machine
+  id, with `*`: `listener/<l.machineId>/*=system:serviceaccount:<namespace>:<n>-listener`. With
+  `-` in place of `*` the auth service refuses the connection, since it cannot hold a listener's
+  grant to projects. The grant it answers is the whole listener grant, held to no project, as the
+  seeded listener's user is;
+- `<l>.natsAudience` is the broker's `BROKER_NATS_K8S_AUDIENCE`. The component cannot read the
+  broker's setting. It refuses an audience holding whitespace or a control character anywhere, as
+  it refuses one in `<l>.oidcAudience`: the broker trims its own audience, so one with leading or
+  trailing whitespace would never verify. It refuses one equal to `<l>.oidcAudience`, since the
+  listener receives its callers' tokens for that audience and the auth service admits a token by
+  its account alone, and one equal to `<l>.oidcIssuer`, since on GKE the cluster's API server takes
+  its issuer's URL as an audience, so the NATS token would be spendable there and a token minted
+  for the API server would be a bearer the auth service admits. The component does not compare
+  `<l>.natsAudience` with the hub cluster's own issuer, which is not an input, unless
+  `<l>.oidcIssuer` is that issuer, and a `tailnet.listener` with no `clientNamespaces` takes no
+  `<l>.oidcIssuer`: do not give the cluster's own issuer as `<l>.natsAudience` either, since on GKE
+  its API server takes that URL as an audience too;
+- the broker's `BROKER_K8S_OIDC_ISSUER` is the issuer of the cluster the hub runs in, which GKE
+  gives as `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster name>`.
+  The auth service picks the verifier of a token by the token's own `iss`, and its one Kubernetes
+  issuer is that setting, so it refuses a token of any other cluster. The component cannot read
+  this setting either. On a broker of another issuer the update below leaves the listener off
+  NATS until it is rolled back: the auth service refuses the new pod's token, and the same update
+  has taken the seeded listener's key out of `auth_users`, so the old pod's seed no longer admits
+  it either;
+- `<l>.image` is `legion-envoy-v32.9.0` or later, the first release whose listener reads
+  `NATS_SERVICE_TOKEN_FILE`. An older listener ignores the variable and connects with no
+  credential, which a hub with a `sessionUser` admits as that user, with a session's grant, and
+  whose connection the auth service refuses on a hub without one. The component cannot refuse an
+  older image, for the reason above.
+
+Move a running listener to `<l>.natsAudience` in this order. First add its entry to the broker's
+`BROKER_NATS_SERVICES` and let the broker roll out with it, so the entry is live before any
+listener presents a token. Then, in one update, set `<l>.natsAudience` and unset `<l>.nkey`,
+`<l>.seedSecretName` and `<l>.seedSecretKey`. That update rolls the listener pod onto the token,
+and, since `auth_users` loses the listener's key, it changes the hub pods' callout annotation and
+restarts them one at a time as well. With `privateProjects` a
+listener with `<l>.natsAudience` is taken only where it requires a credential on `/v1`, the hub's
+own `listener` or a `tailnet.listener` with `clientNamespaces`; a `tailnet.listener` with no
+`clientNamespaces` is refused, naming `tailnet.listener`, since its `/v1` would answer every
+project's sessions and messages, a private project's among them, to every caller the tailnet hosts
+forward.
 
 The provisioning Job that runs `envoy-infra topology apply` is admitted the same way, by its
 service identity: the broker's entry `topology/-/*=system:serviceaccount:<namespace>:<name>`
 answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
+While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
+whole, and of the logins that the auth service answers, only it and the operator can create or update
+a stream: this service only the streams of the topology table, by name, and it can delete none. A
+static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
+input true, the render takes the stream calls out of every static user's rules but the auth service's
+own. So on such a hub, run the Job with its service identity. The auth service's own user renders as
+given, so with that input true the hub refuses it a wider grant than the auth service's, as
+`streamsOperatorMade: callout.serviceUser "<name>": <publish|subscribe>.allow[<i>] "<entry>" is wider
+than the auth service's grant, …`.
+
+The two settings take effect apart. A login that the auth service answered keeps its grant until it
+ends, after 15 minutes at most, and a broker replica that still runs without the setting still
+answers with the four stream calls. A static user never asks the auth service: it keeps those calls
+until the hub's `streamsOperatorMade` is true and each server has loaded the new rules. So the hub is
+closed to every other login once each server has loaded the new rules and 15 minutes have passed
+since the last broker replica without the setting stopped.
+
+**The stores that the Job does not make.** With both settings `true`, no other login can make a store
+outside the writer hold: the operator's grant holds a stream create or update only while the hold is
+held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
+`envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
+`envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
+make them. Before you set them to `true`, the hub must hold every store that a running program
+needs. When one of these stores except `envoy_session_consumers` is missing later:
+
+1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
+2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
+   hub's session listener makes the others, and with the input `false` it runs without
+   `ENVOY_STREAMS_OPERATOR_MADE`.
+3. Set both to `true` again.
+
+These steps are for a hub before the layout step `containment`
+([The account layout](#the-account-layout)). At that step the account `CLIENTS` imports no stream
+create or update, so neither the listener nor `buckets create` can make a store in it, with the
+settings on or off.
+
+No program's start makes `envoy_session_consumers`, with the settings on or off: only the operator's
+grant holds its create, and only while the hold is held. A listener needs that bucket only with
+`ENVOY_CONSUMER_NAMES=fresh`.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -486,7 +570,7 @@ nothing to refuse.
 
 `privateProjects` is checked when the hub is planned, and renders one thing itself: the server tag
 `server_tags: ["envoy-private-projects"]` after the ping lines (the README's
-[NATS authorization](../README.md#nats-authorization)). nats-server copies it into every
+NATS authorization). nats-server copies it into every
 authorization request. The auth service does not read it yet: its private-hub admission, later
 work, is to admit Dispatch's hub-admission proof only on a request that carries it, and there to
 admit a listener only in required privacy mode. A change that brings
@@ -524,7 +608,7 @@ comes.
 ### The cut of a connection
 
 The hub closes a connection when its login ends, 10 to 15 minutes after it began.
-To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account ([its rights](nats-permissions.md#connection-cut)).
+To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A right ends when a session's mail path changes or gets a new link, and when the operator ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
 The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
@@ -663,7 +747,7 @@ Four settings of the broker, all of them optional:
 | `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
 
 A copy of the broker without `BROKER_NATS_URLS` takes the four settings too, for the tokens that it gives out.
-Each copy that gives out tokens needs the same four values and the same `BROKER_NATS_LOGIN_DATABASE_URL`.
+Each copy that gives out tokens needs the same four values, the same `BROKER_NATS_LOGIN_DATABASE_URL` and the same entries in `BROKER_EXCHANGE_INTROSPECTORS`, the word `nats` in them included.
 Otherwise two copies tell one session different paths, and a copy at the hub that offers `native` refuses an actor that was told `legacy`.
 A copy without `BROKER_NATS_URLS` that a listener asks also needs `BROKER_NATS_ACCESS_LIST_KEYS`, with the two `BROKER_PROJECT_ACCESS_*` settings.
 Without them it lets a listener serve somebody whom Dispatch's list refuses.
@@ -763,7 +847,7 @@ and for secrets.
    From then on the broker is never rolled back below it: an older one lets a second list in.
    Each program that says it can run `native` then has the client of that release.
    An older client ends its own running connection when its token names `another_list`.
-7. Before the first agent that is not a test session, and before new sessions get `native`, the release that takes a listener's word runs on every auth pod and each copy without `BROKER_NATS_URLS` that a listener asks.
+7. Before the first agent that is not a test session, and before new sessions get `native`, the release that takes a listener's word runs on every auth pod and each copy without `BROKER_NATS_URLS` that gives out tokens or that a listener asks.
    Every replica of each listener then says which session it serves.
    Then point 3's request has been sent once more for each session without a path.
    From then on the broker is never rolled back below that release, and no listener below the one that says it.
@@ -896,16 +980,16 @@ an address left out of both is answered 421 from the moment the new VM boots.
 The listener connects as the listener's user (see [The hub's users](#the-hubs-users)) with the
 seed `listener.seedSecret` holds. The hub's service account gets
 `roles/secretmanager.secretAccessor` on that secret and nothing more; the consumer declares the
-secret and writes the seed with `envoy-infra seed generate`, whose printed key is `listener.nkey`
-(see [Making a seed](../README.md#making-a-seed)). The seed reaches the listener's environment as
+secret and writes the seed with `envoy-infra seed generate`, whose printed key is `listener.nkey`. The seed reaches the listener's environment as
 `NATS_NKEY_SEED` through `docker run --env-file`, which Docker reads as root, since the listener's
 image runs as an unprivileged user.
 
+The hub runs one listener for machine `<h>`, so `<h>` has no standby: while the listener restarts, or while a new VM boots, `<h>`'s durable holds its deliveries until the listener is back.
 The listener's user holds a grant on the `envoy_listener` bucket (`ListenerPermissions`),
 which is for a machine's delivery lease, the hand-back marks of its stopping pods
 and its delivery ledger.
-No listener opens the bucket yet:
-the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will.
+The listener opens the bucket for its delivery lease alone;
+the hand-back mark and ledger keys are reserved.
 By a key write, each user may write only its own machine's keys there:
 `lease.listener-<machine id>` (the lease),
 `handback.listener-<machine id>.*` (the lease's hand-back marks)
@@ -913,20 +997,23 @@ and `delivery.listener-<machine id>.*.*` (the delivery ledger)
 (`natsgrant.ListenerState`),
 with the machine id spelled as in the bucket's keys (`bus.ListenerLeaseKey`).
 [Updating a hub](#updating-a-hub) says what the release that adds this grant does to each hub.
+The users of a hub that an earlier envoy-infra rendered lack this grant: a listener image that uses it then logs
+`listener lease unavailable: the NATS user lacks the grant for KV bucket envoy_listener; delivering without a lease`
+at ERROR once and delivers without a lease, as the machine's only deliverer.
+A listener elsewhere started with `ENVOY_MACHINE_ID=<h>` would share the hub listener's lease and become its standby, or its deliverer, so no other listener takes the hub's `hostname` as its id.
 
 The listener's user also holds a grant on the `envoy_last_seen` bucket,
 which is for every session's last-seen record, `seen.*`.
-No listener opens this bucket yet either; the same later listener will.
+No listener opens this bucket yet: its grant is reserved, as the hand-back mark and ledger keys are.
 Each user may write and read every session's record there (`natsgrant.LastSeen`),
 because a role claim names its holder session and no machine,
-so that listener will read a record across machines.
+so a record is to be read across machines.
 A grant acts on subjects alone, so every listener user can still purge either bucket
 with a `Nats-Rollup: all` write to a key it may write
-and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
-(see [Permission sets](../README.md#permission-sets)).
+and change either bucket's configuration through `$JS.API.STREAM.UPDATE`.
 The same release adds this grant ([Updating a hub](#updating-a-hub)).
 
-The listener's user also has the [refusal-history grant](nats-permissions.md#listener-grant).
+The listener's user also has the refusal-history grant of the listener's user.
 It can request a read or write of its own machine's refusal records by key. A shared host
 user cannot create or update the bucket, and an edge listener has no access to it. The grant
 does not open the bucket or change which subjects the notification stream stores.
@@ -968,12 +1055,14 @@ and unset it sets no limit. The burst is at least 1 and only with a rate, and un
 rate.
 
 The listener keeps one count for each sending session. The count starts at the burst and gains
-one message every 60 seconds divided by the rate, up to the burst. The counts are the listener
-process's own, so a restart of the listener, or a new VM, fills each count again. The sender is
-the session that a secrets-broker token proves, else the request's `source_session`. A message
-with another `source`, such as `dispatch` or `envoy`, is not counted, with a secrets-broker token
-or without one. Neither is a message with no sender, which is how the Legion daemon sends its
-notices.
+one message every 60 seconds divided by the rate, up to the burst.
+The limit is each listener pod's own: what that lets a session send with more than one pod, and
+when a pod's counts are full again, is stated on the docs site's Envoy page ("The sender limit").
+The sender is the session that a secrets-broker token proves, else the request's
+`source_session`.
+A message with another `source`, such as `dispatch` or `envoy`, is not counted, with a
+secrets-broker token or without one.
+Neither is a message with no sender, which is how the Legion daemon sends its notices.
 
 A message that finds its sender's count at 0 is answered HTTP `429`. The listener does not store
 it, keep it for a later holder of a role or report a wake for it. `Retry-After` gives the whole
@@ -1002,17 +1091,17 @@ landed, or one for a role send that the listener forwards to a live holder again
 send's `504` costs one whether or not a forward went out, also when the window ended before the
 first forward. A refusal before any store or wake report, such as a `400`, `403`, `413` or
 a `503` before the listener sent anything (one while it waits for NATS to reconnect), costs
-nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer to
-a send or a topic publish, a repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
-made in the last 10 minutes. So does an echo, a role message from the session that holds the role.
-A `duplicate` that answers the listener's own second send, the bus's resend after the connection's
-loss took the first send's answer or a publish made again after an unanswered send was refused as
-still in process, costs one, since the first may have stored the message. A role send's
+nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer to a send or a topic publish, a
+repeat of a role message kept for the role's next holder, and a repeat of a role forward the same
+pod's route made in the last 10 minutes. So does an echo, a role message from the session that holds
+the role. A `duplicate` that answers the listener's own second send, the bus's resend after the
+connection's loss took the first send's answer or a publish made again after an unanswered send was
+refused as still in process, costs one, since the first may have stored the message. A role send's
 echo, repeat or `403` costs nothing only while the send has made no forward, since an earlier
 forward may have stored the message. A repeat that finds the count at 0 is refused as a new
 message is. The clients show the sentence and do not send the message again by themselves, except
 the Legion stall notice, whose sender waits the seconds and sends it again at most 3 times
-([The listener's sender limit](../README.md#the-listeners-sender-limit)).
+(The listener's sender limit).
 
 ## What the hub's VM runs
 
@@ -1311,7 +1400,7 @@ The release that limits Dispatch's lane and GitHub's lane adds a publish deny to
 on the listener grant: `notifications.dispatch.>` and `notifications.github.>` to
 `ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, and
 `notifications.github.>` with the listener's resume lane, `notifications.envoy.resume.>`, to
-`DispatchPermissions` (see [Permission sets](../README.md#permission-sets)). That changes the
+`DispatchPermissions`. That changes the
 rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a
 `dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with none of them keeps its VM. A clustered hub reloads its users instead
@@ -1327,8 +1416,7 @@ webhook through it as a `webhook-listener` entry, whose grant publishes that lan
 The release that adds the CI lane adds `notifications.ci.>` to the publish deny of
 `ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, a subscribe deny of it to
 `HostPermissions`, and the `ENVOY_CI_EVENTS` stream's info and create to
-`WebhookListenerHostPermissions`; `DispatchPermissions` keeps the lane open (see
-[Permission sets](../README.md#permission-sets)). That changes the rendered users of every hub with
+`WebhookListenerHostPermissions`; `DispatchPermissions` keeps the lane open. That changes the rendered users of every hub with
 a `listener`, a `machineId` or a `listenerMachineId` user: upgrading such a hub to it replaces its
 VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
@@ -1339,6 +1427,14 @@ a hub with none keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). The same calls join
 `natsgrant.Topology()`, so a topology `permissions` user that holds a copy of the earlier grant is
 refused the durable's info and create until its copy is taken again.
+The release that takes the reports of failed role messages out of `DaemonPermissions()`
+(`notifications.envoy.exceptions.notifications.role.>`) changes the rendered user of every hub with
+a `daemon: true` user: upgrading such a hub to it replaces its VM once, with the outage below, and a
+hub with none keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). The daemon's release and the hub's can
+come in any order: an earlier daemon under the new user logs one refusal at each sign-in and works
+on. A user with a `permissions` list of its own keeps the right until that list changes: take the
+subject out of it before the first project turns private.
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
@@ -1349,7 +1445,7 @@ The release that adds `listener.senderMessagesPerMinute` and `listener.senderMes
 neither variable for a hub that sets neither input, so such a hub keeps its VM. Setting, changing
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
 replaces the VM once, with the outage below, and the new VM's listener starts with every sender's
-count full.
+count full (the docs site's Envoy page, "The sender limit").
 The release that removes the task bucket's reads from `ListenerPermissions` also removes them
 from `ListenerHostPermissions` and `WebhookListenerHostPermissions`.
 This changes the rendered users of every hub with a `listener` or a `listenerMachineId` user.
@@ -1394,6 +1490,16 @@ The release that grants Dispatch its reply prefix adds the subscribe
 alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
 a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that adds the session-access service
+adds the leader read of `envoy_privacy_answer` to every set built on the listener grant, the
+request and its replies to `ListenerPermissions`, `ListenerHostPermissions`,
+`WebhookListenerHostPermissions` and `EdgePermissions`, both ends and the bucket's key write to
+`DispatchPermissions`, and the addresses of the server's answers about that bucket to each of these
+but `EdgePermissions`, while `SessionPermissions` and `DaemonPermissions` gain nothing; it changes
+the rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a
+`dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
+and a hub with none of them keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1470,10 +1576,31 @@ A standalone server cannot tell the two successful creates apart, so the run pri
 
 An operator who holds no such user's seed creates each missing bucket with
 `envoy-infra buckets create --break-glass` instead, until the auth service's cutover gives the
-operator an identity the auth service admits
-([the module README](../README.md#until-the-cutover-create---break-glass) has the command). It
-runs as the NATS user of a listener of the same hub, with one `--bucket` for each bucket. Read that
-user's seed for that run alone, through a pipe, and never write it to disk. It is the same create:
+operator an identity the auth service admits. It
+runs as the NATS user of a listener of the same hub, with one `--bucket` for each bucket.
+Read the seed of that hub's listener `<listener>` from its secret, `<listener-seed-secret>`, for
+that run alone, through a pipe, and never write it to disk.
+Use that hub's address for `<hub>` below:
+
+```sh
+NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-seed-secret> \
+    --project=<the deployment's project>) \
+  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_sessions \
+  --nats nats://<hub>:4222
+```
+
+It is `create` with another credential: each `--bucket` is judged and made as `create` does, at
+`--replicas` or `ENVOY_NATS_REPLICAS` copies (set it to the deployment's count, 3 on a clustered
+hub), present when it is there with its own configuration and refused naming each difference when
+it is there with another, and nothing is updated or deleted. Besides:
+
+- it takes its replies on the default `_INBOX.` prefix, which a listener's user may receive on;
+- it logs one line to standard error before each create, naming the operator (`--operator`,
+  required), the hub, the bucket and `break-glass`;
+- it is refused with `check`, beside `--inbox-prefix` (it takes `_INBOX.` already), and without a
+  `--bucket`.
+
+It is the same create:
 it makes only an absent bucket, leaves a bucket that is there as it is, and needs no listener
 stopped. The pull request that
 removes the listener users' create grant at the cutover deletes the flag and this paragraph.
@@ -1482,8 +1609,8 @@ removes the listener users' create grant at the cutover deletes the flag and thi
 
 The release that adds `protectedConsumers` denies each static user that the hub builds from
 `natsgrant` the consumer calls that belong to another owner, and denies the users built on the
-listener grant the subject families that only named writers publish
-([Permission sets](nats-permissions.md)). The upgrade restarts the pods of a clustered hub that has such a
+listener grant the subject families that only named writers publish.
+The upgrade restarts the pods of a clustered hub that has such a
 user once, one after another, since a render that adds a deny changes the annotation
 `envoy-infra.sjawhar.dev/deny-render` ([A reload, not a replacement](#a-reload-not-a-replacement)).
 It replaces the VM of a `gcp:NatsHub` that has such a user once, with the outage above. A later
@@ -1503,7 +1630,7 @@ The upgrade:
 
 Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
-`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+`envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
 
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
 They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
@@ -1700,7 +1827,7 @@ its first `pulumi up`:
   that is `DISABLED` or `DESTROYED`, that `GetSecretVersion` on `latest` answers `NOT_FOUND` for a
   secret with no version, that `ListSecretVersions` with no filter lists `DESTROYED` versions, and
   that `GetSecret` answers `expire_time` for a secret given a `ttl` or an `expireTime`. The store's
-  lines under [What `check` and `verify` print](../README.md#what-check-and-verify-print) rest on
+  lines under What `check` and `verify` print rest on
   these. Also that `AccessSecretVersion` on `versions/1` answers `NOT_FOUND` for a secret with no
   version and `FAILED_PRECONDITION` for a disabled or destroyed version 1, which `generate`'s check
   before the write rests on; that, after `generate`'s write, `AccessSecretVersion` on a `latest`
@@ -1716,7 +1843,7 @@ its first `pulumi up`:
 The whole `Pulumi.yaml` of a project with one hub in the project `example-project`, reading the
 tailnet auth key from a secret config value. `example-hub`, `example-project`, the
 `example.invalid` images and each `<...>` are placeholders for your own values. Its users are
-`example-host-a`, the host whose listener [the module's YAML example](../README.md#yaml)
+`example-host-a`, the host whose listener the module's YAML example
 runs; `example-operator`, a client with permissions of its own, which publishes every subject but
 those its seven denies name: the two stream barriers and both flow-control forms of the context records, each of which
 the hub refuses every static user unless it denies them explicitly, and the three role-lease keys,
@@ -1967,7 +2094,7 @@ changes `auth_callout`, logging `config reload not supported for AuthCallout` (`
 control that reloads), and `auth_users` lists every user's key, so adding or removing a user changes
 it too, as does a clustered listener's move between a seed and `natsAudience`, which adds or removes
 its key. The ping lines that follow the authorization block beside a callout (the README's
-[NATS authorization](../README.md#nats-authorization)) come and go only with that block, so the one
+NATS authorization) come and go only with that block, so the one
 reload of them the server would take is an edit of their value (`server/reload.go:2419-2422`).
 `pingIntervalOption.Apply` only logs (`server/reload.go:1171-1173`), and `setPingTimer` reads the
 interval when it re-arms (`client.go:6280-6300`), so each connection would take such an edit at
@@ -2008,7 +2135,7 @@ account, no step and no held marker: the step rides the callout annotation (abov
 marker its own (below), so a step's render, which moves the users into accounts, or the held marker
 alone leaves it unchanged. `envoy-infra barrier-read` holds every pod to the template
 of the StatefulSet's update revision, and that template to this digest of the `auth.conf` the
-ConfigMap holds ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+ConfigMap holds (`envoy-infra barrier-read` and `step-read`).
 
 The held render is the fifth exception. The hub writes the annotation
 `envoy-infra.sjawhar.dev/held-render` only on a render whose `auth.conf` holds the held render's
@@ -2017,11 +2144,33 @@ release render after it each roll the pods, by the same depends-on order, also w
 grants change no deny: a reload proves neither that every server took the held grants nor that it
 gave them back.
 
+`syncAlways` is the sixth exception.
+nats-server 2.15.4 refuses a whole reload that adds or removes `sync_interval: always`, logging `config reload not supported for SyncAlways` (`server/reload.go:2680-2689`).
+The hub therefore writes the annotation `envoy-infra.sjawhar.dev/sync-interval: always` on its pods only while the input is true, so turning it on or off rolls the pods, by the same depends-on order as the session user's roll ([Synced writes](#synced-writes)).
+
 A change of a user's allow alone, or of the name of a user with no deny, leaves the lines, the
 digest and the pods as they were, and the reloader applies it. A
 `gcp:NatsHub` needs none of this: its configuration is the instance template's `user-data`
 (`gcp/natshub.go:807`), and the group replaces its VM on a new template (`PROACTIVE`, `REPLACE`,
 `RECREATE`: `gcp/natshub.go:834-840`), so any configuration change restarts its server already.
+
+### Synced writes
+
+`syncAlways: true` sets JetStream's `sync_interval: always` on every server of the hub.
+Unset or `false`, the hub renders no `sync_interval`, and nats-server syncs its files to disk every 2 minutes.
+
+- Without it, an acknowledged write survives the crash of a server's process.
+  A server whose machine fails can lose what it wrote since its last sync.
+- With it, a server syncs each write of a replicated store's Raft log to disk: the leader before it sends the write, a follower before it answers.
+  So an acknowledged write to a store of three copies is on disk on two of the three servers, and survives the failure of one server's machine.
+- It makes every write slower.
+- On a hub with more than one server, no nats-server build released so far may have it on: neither the official 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`).
+  With this setting, a server that was killed cuts each replicated stream back at its next start, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
+  Turn it on only with a later release of `sjawhar/nats-server` whose notes say that it repairs this.
+  All these builds report version `2.15.4`.
+  The commit tells them apart: `git_commit` in the server's `/varz`, or `Git:` in its log at the start.
+
+A change of the input restarts the hub's pods one at a time ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 ### The account layout
 
@@ -2035,7 +2184,8 @@ A step also refuses, naming the user, a static user whose publish rules admit ca
 So before the first hold, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires; a hub with no step asks for no such deny.
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
-From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, and the consumer create of each listing of it.
+From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, the `STREAM.INFO` and `STREAM.MSG.GET` calls of each listing of it, and the create and delete of the consumer that a listing makes where the stream's leader cannot read a key.
+From `STORE`, where the containment cut puts `envoy_privacy_answer`, `CLIENTS` imports that bucket's key write, which Dispatch makes, and its leader reads, which Dispatch and every listener make.
 The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
@@ -2052,7 +2202,7 @@ At the containment cut each inbox export carries the exporting account's word: `
 `JETSTREAM` exports `_INBOX.notifications.>`, `_INBOX_envoy.notifications.>` and `_INBOX_envoy_edge_<machine id>.notifications.>`.
 Every store account exports the listeners' prefix under its word, `_INBOX_envoy.listener.<listener id>.<word>.>`.
 Each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets the edge listener watches.
-`CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the listings of `envoy_private_projects` that Dispatch's writer and every listener but an edge listener make.
+`CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the watch of `envoy_private_projects` that a listing of Dispatch's writer or of a listener other than an edge listener makes where the stream's leader cannot read a key.
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
 So a consumer of `ENVOY_NOTIFICATIONS` that delivers to `_INBOX.notifications.<nuid>` reaches its client, and one that delivers to `_INBOX.<nuid>` reaches none: the server keeps its messages pending.
 A request's reply comes back through its service import's response under either prefix.
@@ -2066,7 +2216,7 @@ With a step, an id that is empty or holds a wildcard, a space or a control chara
 Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the text, read back with nats-server's parser: its imports, and a name of its accounts, exports or imports that nats-server would read as a wildcard; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
 At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
 The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
-`envoy-infra step-read` runs first in each step's apply ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+`envoy-infra step-read` runs first in each step's apply (`envoy-infra barrier-read` and `step-read`).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
 
 ### The held render
@@ -2091,6 +2241,58 @@ Without `heldRender` the hub writes the release render: no marker line, and ever
 It refuses a user whose kind it does not know, naming `heldRender` and the user, since it cannot tell whether that user has a stop path; every user the hub builds carries its kind.
 With a layout step, the verifier judges the held grants.
 
+### The file that each server runs
+
+A clustered hub's `auth.conf` names itself where it has a login level or a layout step.
+Its `server_metadata` line then holds the entry `envoy-file`: the name of the ConfigMap that holds the file, and the SHA-256 of the file without the entry.
+Each server reports the entry at `/varz`, as `metadata."envoy-file"`, and in its answers to the system account.
+So a server that has not taken the file of now names another one.
+The entry changes with every change of the file and rolls no pod.
+A program that changes the text of the file writes the entry anew with `natslayout.RenewFileEntry`, which keeps the name.
+
+**Before the component writes the entry on a stack,** run a release that knows it everywhere the hub's file is read: `barrier-read`, `step-read` and the legacy-subjects gate.
+An older release refuses a file with the entry.
+
+**To show that every server runs the accounts of the file,** a program calls `natsproof.Compare`, or `natsproof.Prove` to keep the result.
+`Prove` keeps it in the ConfigMap `envoy-deny-proofs`, under the key `layout`: the digest of the file's accounts.
+The key stands only while the last comparison passed.
+A refusal names each server, each account and the kind of what differs:
+
+- A server that names another file until the caller's time ends has not taken the file.
+  Read its log for the refused reload.
+  The refusal names it also while another server does not answer.
+- A server that names the file and runs other accounts met an error while it took them in.
+  Restart it.
+  nats-server also keeps the top-level `mappings` of a file on the server when the next file has no such block.
+- A server that "took the hub's file while it was read" named another file before its first answer.
+  Run the comparison again.
+- "No second reading shows again" says that the caller's time ended while only one reading had shown a difference.
+  Run the comparison again with more time.
+- "The comparison takes no file with" names each form of the file that the comparison does not take.
+  Another run does not help: change the file.
+  It takes what the component renders, and mappings:
+  - In an account: `exports`, `imports`, `users`, `mappings` and `jetstream: enabled`.
+    `$SYS` may have `users` alone.
+    The name of another account is `$G`, or has only the letters `A` to `Z` and `a` to `z`, digits, `_` and `-`.
+  - In an export: one subject, and `accounts` with at least one name, each of an account in the file.
+    An account exports a subject once as a service and once as a stream at the most.
+    An export of a service may have a `response_type` of `singleton` or `stream`, and a `response_threshold`.
+  - In an import: an account and exactly the subject of one of its exports, of the same kind.
+    Where that subject has no wildcard, the import may have a `to` without one.
+    An account may import one subject more than once only under different names.
+  - In a subject: words between dots, `*` for one word, and `>` at the end.
+    A word is `$` with capital letters, such as `$JS`, or plain text.
+    In plain text, a `%` has two hex digits after it, as in `%2E`.
+    Plain text has no byte that is not UTF-8, and no U+FFFD, since a server shows each such byte as that character.
+    So the name of a machine cannot have `$`, `{`, `}`, `"`, U+FFFD or an invisible character here, though the component takes it.
+  - In a mapping: one target, or a list of targets with a whole number as the `weight` of each.
+    A target may have `$1` as a word, for what the first wildcard of its source took, and so on.
+    No two mappings of one account overlap.
+  - Beside the accounts: `leafnodes`, `mappings`, and the settings that the digest leaves out, such as `authorization`.
+    A file with `mappings` there declares no account `$G`, since nats-server makes that account from them.
+- No server reports an export's `response_threshold`, the `leafnodes` block, the users, or what it kept of an earlier file at a reload, such as a limit of `$SYS`.
+  For these, only the entry `envoy-file` speaks.
+
 ### The login level
 
 `loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this
@@ -2107,13 +2309,15 @@ queue of each level that it offers, and keeps the one that the hub accepts.
 
 **Before you raise the level,** check these:
 
-- The pin of `envoy-infra` holds the record of the new level. The component refuses a level that its own
-  release has no record of.
-- `envoy-infra barrier-read` reads the level in that release. Today it does not, so set no level on a hub
-  that serves clients.
-- You can stay at the new level. **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is
-  one-way.** That stream already captures subject families whose deny level 0 does not promise, so the
-  hub never goes back to level 0.
+- The pin of `envoy-infra` holds the record of the new level.
+  The component refuses a level that its own release has no record of.
+
+- `envoy-infra barrier-read` and the census parser read the level in that release, and the deployed census prints `census-files-v1`.
+  A stack without the census or that line cannot pass the deployed-grant check.
+
+- You can stay at the new level.
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is one-way.**
+  That stream already captures subject families whose deny level 0 does not promise, so the hub never goes back to level 0.
 
 **To raise the level:**
 
@@ -2709,12 +2913,22 @@ seconds of it.
 ### The session listener
 
 The session listener runs in a workload of its own, the Deployment `<n>-listener`, and in no host
-pod. One pod runs it, as its `machineId`, and no input changes that count.
-Two copies would contend for the one durable `listener-<machine id>`: the second waits 135
-seconds for it (`cmd/listener/durable.go`, `durableBindDeadline`), then exits, and is restarted
-again and again. That holds until cybermonklabs/legion#2404 gives the listener a delivery lease.
-The module's README lists the five objects the listener's name carries
-([The session listener](../README.md#the-session-listener)).
+pod. The Deployment has one replica, which runs as its `machineId`, and no input changes that
+count. A rolling update runs a second pod beside it for a short time.
+The count stays at one until the listener's image meets every condition for more than one pod
+([Replicas and graceful shutdown](gcp-dispatch-inputs.md#replicas-and-graceful-shutdown)). One that
+no build meets yet: with a second pod, the next message of an idle session can come about 60 seconds
+late, and behind later ones, after the active pod loses its node or its network.
+Two copies share the one durable `listener-<machine id>`: the second stands by and
+takes the durable over within seconds of the first pod's stop (the delivery lease,
+`cmd/listener/README.md`). With a listener build without the delivery lease, whose `/healthz`
+carries no `role`, the second instead waits 135 seconds to bind the durable, then exits, and is
+restarted again and again.
+The durable sets no limit on the deliveries of a message (`MaxDeliver` is -1). The listener makes the
+20th delivery, or a later one, the last try once its receive term is five minutes old
+(`cmd/listener/README.md`, "The delivery lease").
+Five objects carry the listener's name `<n>-listener`: its ServiceAccount, Deployment, Service,
+NetworkPolicy and PodDisruptionBudget (`gcp/clusteredhub_listener.go`).
 
 How it is reached. Each host forwards the Tailscale Service's port 9020 to the Service
 `<n>-listener` in the hub's namespace, and the pods of `clientNamespaces` dial that Service at
@@ -2750,52 +2964,72 @@ The hub's own NetworkPolicy `<n>` admits this pod to NATS's 4222 beside the host
 How it is updated. With the listener's `replaceUnderHold` unset or false, a change of the
 listener's image, size or environment rolls the one pod with `maxUnavailable: 0` and
 `maxSurge: 1`, so the new pod starts before the old one stops. The new pod is Ready only once its
-`/v1` serves, since its startup probe passes only then (below), and `/v1`
-opens without waiting for the durable, which the old pod holds until it stops, so the new pod's
-`/v1` cannot wait on the old pod. The new pod's listener starts its bind of the durable right
-after its `/v1` opens, and the old pod is sent SIGTERM only once the new pod is Ready, at most one
-10-second period of the startup probe after that open. The old pod's stop then takes 33 seconds
-in all: it keeps answering for 5 seconds, the time its removal from the Service's endpoints takes
-to reach every node's proxy, and then stops in 28 seconds, inside its grace period of 40. That is
-a margin of 7 seconds (`listenerGraceMargin`), which covers the kubelet's own latency between the
-preStop hook's return and SIGTERM, the container's teardown and a late tick on a loaded node. It
-does not cover a listener that runs over its own deadlines. What has to fit under the new pod's
-135-second bind deadline (`durableBindDeadline`), counted from its `/v1` open, is the startup
-probe's lag behind that open plus the old pod's stop. A hung old pod holds its durable for all 40
-seconds, so that lag may be up to 95 seconds, and the probe's period keeps it at most 10. A new
-pod that never becomes Ready leaves the old one serving: nothing stops it, and the new one restarts
-on its bind deadline, or on its startup probe when its `/v1` never opens. The Tailscale Service's
-port 9020 refuses connections while no listener pod is ready, and its port 4222 serves through
-it. Setting, changing or removing the listener's `senderMessagesPerMinute` or `senderMessageBurst`
-is a change of the listener's environment, so it rolls the pod the same way. The new pod's listener
-starts with every sender's count full, as any restart of the listener does.
+readiness probe passes: its `/v1` serves, its interest and session copies have each completed a
+first read, and it has held the delivery lease once or seen the record of the old pod's lease
+advance (below). `/v1` opens without waiting for the delivery lease or the durable, which the old
+pod holds until it stops, so the new pod's `/v1` cannot wait on the old pod: the new pod is ready
+as a standby while the old pod holds the lease, and the rolling update never waits for the old pod
+to give the lease up. The old pod is sent
+SIGTERM only once the new pod is Ready, and its stop then takes 33 seconds in all: it keeps
+answering for 5 seconds, the time its removal from the Service's endpoints takes to reach every
+node's proxy, and then stops in 28 seconds, inside its grace period of 40. That is a margin of 7
+seconds (`listenerGraceMargin`), which covers the kubelet's own latency between the preStop hook's
+return and SIGTERM, the container's teardown and a late tick on a loaded node. It does not cover a
+listener that runs over its own deadlines. No deadline of the new pod's own bounds that stop: it
+stands by for the machine's delivery lease for as long as it runs
+(`packages/envoy/cmd/listener/lease.go`), so a hung old pod that holds its durable for all 40
+seconds delays the new pod's take-over and fails nothing, and what bounds the grace is the old
+pod's stop alone. The listener's 135-second `durableTakeoverAlarmAfter` (`cmd/listener/receive.go`)
+bounds no stop either: it times how long a listener has waited on a binding that a listener from
+before the lease holds, during the first roll onto the lease, and how long its reads, creations,
+policy corrections or subscribes of the durable have failed, after which a lease holder gives the
+lease up, unless the NATS grant refuses the call: then it keeps the lease and tries again, and only
+a repaired grant ends it. A new pod that never becomes Ready leaves the old one serving: nothing stops it, and the
+new one stays up and not ready for as long as what holds its start lasts (below). The Tailscale
+Service's port 9020 refuses connections while no listener pod is ready, and its port 4222 serves
+through it. Setting, changing or removing the listener's `senderMessagesPerMinute` or
+`senderMessageBurst` is a change of the listener's environment, so it rolls the pod the same way.
+The new pod's listener starts with every sender's count full (the docs site's Envoy page, "The
+sender limit").
 
 With the listener's `replaceUnderHold: true` the Deployment is recreated instead, with no
 `rollingUpdate` block: the old pod stops before the new one starts, and the apply does not wait for
 the new pod, which the hold keeps from connecting to NATS
-([The consumer-name mode and the writer hold's update rule](../README.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
+(The consumer-name mode and the writer hold's update rule).
 
-What is watched. The startup probe runs `/bin/sh -c` of
-`curl -fsS --max-time 5 http://127.0.0.1:9020/metrics | grep -q '^envoy_active_interests '` every
-10 seconds, with a 6-second timeout and 60 failures allowed: ten minutes for `/v1` to open, after
-which the kubelet restarts the container. `/metrics` takes no credential, and the listener writes
-the sample line `envoy_active_interests <n>` there only once its `/v1` gate is open and its
-interest list can be served; the pattern never matches the gauge's `# HELP` or `# TYPE` line,
-which every scrape carries. The kubelet runs neither of the other two probes, and the pod is not
-Ready, until this one has passed. A listener older than `legion-envoy-v29.15.0` writes the sample
-from its first answer, so there the probe passes at that answer. Readiness and liveness read
-`/livez` with `curl -sS`, which the listener answers 204 without reading the bus, and which exits
-0 whatever the HTTP status, so both are status-blind: a NATS outage or any other fault of the
-hub, which every pod shares, neither takes the one pod out of the Service nor restarts it. Only
-30 seconds of no answer at all takes the pod out of the Service (readiness, every 10 seconds, 3
-failures allowed), and a minute of it restarts the container (liveness, every 10 seconds, 6
-failures allowed). No probe reads `/healthz`, whose status does not say whether `/v1` serves: the
-listener answers it `503` `waiting`, naming the bucket in `missing_buckets`, while its start waits
-for a required copied bucket; otherwise 200 `starting` from its first answer, before its `/v1`
-opens, or, with `ENVOY_CONSUMER_NAMES=fresh`, `503` `not_ready` while the selection bucket refuses
-every consumer call (`startingSelectionHealth` in `cmd/listener`).
+What is watched.
+The startup and liveness probes read `/livez` with `curl -sS`, which the listener answers 204 from
+its first answer without reading the bus, and which exits 0 whatever the HTTP status, so a NATS
+outage or a cache warm-up restarts nothing.
+The listener gets two minutes for its first answer, and a minute of no answer at all restarts the container.
+A listener whose NATS does not answer, answers from its cluster's state or refuses a grant at its
+start stays up and not ready for as long as that lasts (the start rule, `cmd/listener/README.md`),
+and no probe restarts it, so no restart backoff delays it once its NATS lets it start.
+Only the readiness probe reads `/healthz`, whose HTTP status is what tells a starting pod from a serving one.
+While the start waits for a required copied bucket, it answers 503 `waiting`, naming the bucket
+in `missing_buckets` (`waitingForBuckets` in `cmd/listener`).
+Otherwise it answers 503 `starting` until its routes are open, its receive loop has started, its
+interest and session copies have each completed a first read, and it has held the delivery lease
+once or seen another holder's record advance (`firstReadiness` in `cmd/listener`).
+`/v1` does not wait for those reads once the start's 30-second wait for each has run out.
+With `ENVOY_CONSUMER_NAMES=fresh` the pod also waits for an admitted selection, and answers 503
+`not_ready` in place of `starting` while the selection bucket refuses every session consumer call.
+It answers 200 to the active pod and to a standby; and 503 while its NATS is down, which takes the
+pod out of the Service. No probe restarts it then, and it does not end itself: it reconnects without
+a limit and keeps its own reports meanwhile (`docs/architecture.md`, "Kept reports").
+A pod that has been ready also answers 503 while its role lane has no valid subscription, while a
+watcher of a copied bucket has stopped, and while the NATS grant refuses its durable. The active pod
+answers 503 too while its subscription is not valid, or the durable is gone or not bound to it
+(`cmd/listener/README.md`, "Readiness: `/healthz`").
+Only the first reads gate: a later read of a copy, after a reconnect, keeps a pod that has been
+ready in the Service while `GET /v1/sessions` and `GET /v1/interests/` answer their own 503
+`refilling`.
+A listener build without the delivery lease answers `/healthz` 200 `starting`, with no `role`, from
+its first answer, before its `/v1` opens, so its pod is Ready before it serves.
+So put out the listener's image before, or together with, the envoy-infra version that has these
+probes, and take them back together.
 The PodDisruptionBudget `<n>-listener` allows no eviction of the pod, so emptying its node
-[waits for it](clustered-nats-hub.md#the-session-listener). The pod-down alert below names this pod
+waits for it. The pod-down alert below names this pod
 and its container.
 
 ### Metrics and alerts
@@ -2867,7 +3101,7 @@ A key-value bucket a listener copies that is missing has no series either, while
 no listener creates one, so every write that needs it answers 503 until
 the operator creates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets), with
 `--break-glass` until the auth service's cutover, as
-[its runbook line](../README.md#until-the-cutover-create---break-glass) says).
+its runbook line says).
 Alert on each bucket's absence, with a `for` of a few scrapes and the pod-down alert's silence
 while a pod is down:
 

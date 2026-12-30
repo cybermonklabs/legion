@@ -88,10 +88,12 @@ go_library(
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stagefault",
+        "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/taskway",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
@@ -110,11 +112,11 @@ go_library(
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/launcherwire",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
         "//packages/envoy/pgdsn",
-        "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",
@@ -173,8 +175,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
-    "//packages/daemon/internal/workflow:all_files",  # keep
-    "//packages/envoy/githubrate:all_files",  # keep
+    "//packages/envoy/githubreceipts:all_files",  # keep
     "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
 ] + _DAEMON_TEST_BINARIES
 
@@ -199,8 +200,8 @@ go_test(
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:10",
+        "resources:memory:2560",
         "x86_64",
     ],  # keep
     tools = [
@@ -209,6 +210,10 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/agentruntest",
+        "//packages/daemon/internal/agentrun/claudecode",
+        "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/apifixture",
@@ -282,6 +287,7 @@ go_test(
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
@@ -289,6 +295,7 @@ go_test(
         "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
+        "//packages/daemon/internal/taskway",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testenvoy",
@@ -320,6 +327,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
@@ -332,12 +340,15 @@ go_test(
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
+        "//packages/envoy/githubreceipts",
         "//packages/envoy/hosttool",
+        "//packages/envoy/launcherwire",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/modelreplay",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/procchildren",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
@@ -416,6 +427,59 @@ go_tagged_test(
     tools = [
         "jj",
         "quint",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "step_records_writer_live_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(["TestStepRecordsWriterLive"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = _DAEMON_TEST_ENV,
+    gotags = ["e2e"],
+    images = [],
+    race = "off",
+    services = ["postgres_dispatch"],
+    shared_inner = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "step_records_read_live_test",
+    size = "small",
+    timeout = "short",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestStepRecordsReadLive"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA + ["//packages/dispatch-client:dispatch_js"],
+    deadline = 60,
+    env = dict(
+        _DAEMON_TEST_ENV,
+        LEGION_TEST_STEP_RECORDS_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_js)/dispatch.js",
+    ),
+    images = [],
+    services = ["postgres_dispatch"],
+    shared = True,
+    tools = [
+        "bun",
+        "git",
+        "jj",
+        "tmux",
     ],
 )
 

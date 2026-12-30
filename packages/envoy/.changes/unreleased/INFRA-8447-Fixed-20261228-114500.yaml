@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The nats-server 2.10.29 that the forced-order tests build now stores its system account before it starts its Raft send queue.
+  Before, a cluster member whose queue started first sent its Raft messages nowhere, so no other member heard it. The cluster's start then waited 15 s and restarted that member, up to three times, which could take `forced_order_v2_10_29_test` past its 60 s limit.
+  `testnats` no longer restarts a member that no other member hears.
+  Only tests change.
+time: 2026-12-28T11:45:00Z
+custom:
+    Issue: INFRA-8447

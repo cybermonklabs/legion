@@ -36,9 +36,21 @@ import (
 // oldest comment of the comment page where older comments remain, null where none does: the read
 // with `comments_before=<made_at>,<id>` answers the next comment page, the comments older than it and
 // no other node of the tree.
+//
+// View is conversation on a read of the issue's exchange (view=conversation): Nodes is then a flat
+// list in pre-order of the asks, the root comments and messages and the constraints under the
+// issue, by when each was made, each followed by its replies and then its requirement and check
+// nodes, at most 200 nodes a page. A root comment or message stands there only where a person
+// wrote it or a reply under it, or a requirement or check stands under it; a root comment on a
+// document's text only where a requirement or check stands under it. AgentThreads counts the root
+// threads the reader sees that this leaves out, but those on a document's text, the same on every
+// page. MayWrite is whether
+// the issue is open and the reader's credential would be admitted by a write of the issue's
+// project; MaySettle is MayWrite and the credential holds approve. The three are absent on every
+// other read.
 type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
-	View           string                  `json:"view,omitempty" enum:"plan"`
+	View           string                  `json:"view,omitempty" enum:"plan,conversation"`
 	Converted      bool                    `json:"converted"`
 	Documents      *IssueTreeDocuments     `json:"documents"`
 	Nodes          []IssueTreeNode         `json:"nodes" nullable:"false"`
@@ -47,6 +59,9 @@ type IssueTreeRead struct {
 	Cursor         *string                 `json:"cursor"`
 	Remaining      *int                    `json:"remaining"`
 	CommentsBefore *string                 `json:"comments_before"`
+	AgentThreads   *int                    `json:"agent_threads,omitempty"`
+	MayWrite       *bool                   `json:"may_write,omitempty"`
+	MaySettle      *bool                   `json:"may_settle,omitempty"`
 }
 
 // IssueTreeDocuments is an issue's role documents by artifact id, each null where the issue holds
@@ -103,6 +118,13 @@ type IssueTreeDocumentNode struct {
 // Document is where a typed block stands. The branch reads the node's own text;
 // the ask and decisions reads supply the option and decision details.
 // Converted and Documents are the issue's, on the issue's own node alone.
+//
+// The conversation view adds, only where they apply: Answer on an answered ask; Revision on a
+// requirement or a check, the revision a write of the node names (graphstore.NodeRevision);
+// Serves on a check, the address of each requirement it serves; and On on a comment written on a
+// document's text. A requirement's or a check's
+// Attributes are its current values but its text, its rank and its node's state, visibility,
+// project and parties: a check's are its check fields.
 type IssueTreeNode struct {
 	ChildCount     int                 `json:"child_count"`
 	ChildrenCursor *string             `json:"children_cursor,omitempty"`
@@ -134,6 +156,31 @@ type IssueTreeNode struct {
 	PlanCycle      []string            `json:"plan_cycle,omitempty"`
 	Converted      *bool               `json:"converted,omitempty"`
 	Documents      *IssueTreeDocuments `json:"documents,omitempty"`
+	Answer         *IssueTreeAnswer    `json:"answer,omitempty"`
+	Revision       string              `json:"revision,omitempty"`
+	Serves         []string            `json:"serves,omitempty"`
+	On             *IssueTreeOn        `json:"on,omitempty"`
+}
+
+// IssueTreeOn is the place in a document's text a comment was written on: the document's address
+// (refs.ArtifactRef) and slug, and the words it quotes, at most 200 characters. Document and Slug
+// are absent where the reader may not see the document or it is retired or deleted; Quote is absent
+// where the reader may not see the document.
+type IssueTreeOn struct {
+	Document string `json:"document,omitempty"`
+	Slug     string `json:"slug,omitempty"`
+	Quote    string `json:"quote,omitempty"`
+}
+
+// IssueTreeAnswer is the current answer of an ask: the person who gave it, with the agent that
+// gave it for them in By's act, when, the labels of the options it chose, [] for none, and its
+// words, null for none. TextTree is the words' display tree under `Dispatch-Trees: 1`.
+type IssueTreeAnswer struct {
+	By       model.Actor `json:"by"`
+	At       time.Time   `json:"at"`
+	Selected []string    `json:"selected" nullable:"false"`
+	Text     *string     `json:"text"`
+	TextTree DisplayTree `json:"text_tree,omitempty"`
 }
 
 // IssueTreeParent is the node a node of a tree read stands under, named so a page can draw it in

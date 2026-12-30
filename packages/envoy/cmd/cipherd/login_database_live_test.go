@@ -526,8 +526,9 @@ func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testin
 	loginURL := storetest.DatabaseURL(t)
 	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
 	ownTables := config.NATSLoginDatabaseVariable + "=" + loginURL
-	s.start(t, []string{offersNative, startsOnNative, ownTables})
-	alone, atHub := s.startWithoutAHub(t, offersNative, startsOnNative, namesPrograms, ownTables), s.brokers[0]
+	namesTheHub := "BROKER_EXCHANGE_INTROSPECTORS=" + listedAccount + "=" + listenerAccount + "," + config.NATSAuthReaderWord
+	s.start(t, []string{offersNative, startsOnNative, ownTables, namesTheHub})
+	alone, atHub := s.startWithoutAHub(t, offersNative, startsOnNative, namesPrograms, ownTables, namesTheHub), s.brokers[0]
 
 	login, own := connectTo(t, loginURL), connectTo(t, s.databaseURL)
 	requireStored := func(t *testing.T, p pathSession, want, when string) {
@@ -577,6 +578,19 @@ func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testin
 		})
 	}
 
+	t.Run("whose-entry-names-the-hub", func(t *testing.T) {
+		p := s.sessionOf(t, listedAccount, "ses_whose_entry_names_the_hub")
+		token := p.requireToldAlike(t, "native", "", alone, atHub)
+		p.admitted(t, token, "native").Close()
+		requireStored(t, p, "native", "after the sign-in")
+	})
+	t.Run("that-a-listener-serves", func(t *testing.T) {
+		p := s.session(t, "ses_that_a_listener_serves")
+		if got, want := s.storedPathOf(t, alone, p.releasedToken(t, alone), oauthwire.FormServesLegacy), (storedPathAnswer{path: "legacy"}); got != want {
+			t.Errorf("the listener that serves the session is answered %+v, want %+v", got, want)
+		}
+		requireStored(t, p, "legacy", "after the listener's question")
+	})
 	t.Run("with-a-held-list", func(t *testing.T) {
 		p := s.session(t, "ses_with_a_held_list")
 		p.holdListForAnHour(t, login)
@@ -602,6 +616,11 @@ func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testin
 			t.Errorf("the listener asks for the stored path and is answered %+v, want %+v", got, want)
 		}
 	})
+	t.Run("not-offered", func(t *testing.T) {
+		if _, told, problem := s.session(t, "ses_new_without_an_offer").token(t, s.startWithoutAHub(t, ownTables)); told != "legacy" || problem != "" {
+			t.Errorf("a copy that offers one path gives a token with the path %q and the problem %q, want legacy and none", told, problem)
+		}
+	})
 }
 
 func TestDuringARestoreACopyWithoutAHubAnswersAsACopyAtTheHub(t *testing.T) {
@@ -615,7 +634,7 @@ func TestDuringARestoreACopyWithoutAHubAnswersAsACopyAtTheHub(t *testing.T) {
 		asked pathAsked
 	}{
 		{name: "new"},
-		{"with-a-stored-path", pathAsked{From: "any", To: "legacy"}},
+		{"with-a-stored-path", pathAsked{From: "any", To: "native"}},
 		{"moved", pathAsked{Transfer: moveID(1), From: "any", To: "native", Place: 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
