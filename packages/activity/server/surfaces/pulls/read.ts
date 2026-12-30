@@ -7,6 +7,7 @@ import {
   type PullEvent,
   type PullRow,
   type PullSort,
+  pullCreditCoverageReason,
   type pullDetailViewSchema,
   type pullOrderSchema,
   pullsCoverageSources,
@@ -369,9 +370,9 @@ function coverageRows(
     {
       source: pullsCoverageSources.credit,
       host: null,
-      through: iso(captured),
-      state: gaps.length === 0 ? "complete" : "partial",
-      detail: [census, ...gaps].join(" "),
+      through: credited.length === 0 ? null : iso(captured),
+      state: credited.length === 0 ? "unknown" : "partial",
+      detail: [census, pullCreditCoverageReason, ...gaps].join(" "),
     },
     ...sourceRows.map(([source, column, absent, kept]): Coverage => {
       let through: number | null = null;
@@ -624,7 +625,7 @@ export function detail(
     throw new HttpError(
       404,
       "pull_not_found",
-      "This pull request has no credit in the selected scope."
+      `No saved credit matches this pull request in the selected scope. ${pullCreditCoverageReason}`
     );
   const [issues] = issuesOf(db, read, [pull]);
   const events: EventRow[] = [];

@@ -353,9 +353,20 @@ function serveStore(read: () => ReadSql, lagging: () => boolean) {
         const text = sql.replaceAll("\r\n", "\n");
         if (text.includes("FROM events.activity_replica_status_v1")) throw new StoreRefusal("60");
         const body = text.includes("FROM system.replicas")
-          ? replicaStatusRows(text, () => ({ queue_size: lagging() ? 1 : 0 }), [
-              "events.github_deliveries",
-            ])
+          ? replicaStatusRows(
+              text,
+              (name) => ({
+                queue_size: name === "events.github_deliveries" && lagging() ? 1 : 0,
+              }),
+              [
+                "events.github_deliveries",
+                "events.ci_runs",
+                "events.ci_jobs",
+                "events.issue_timeline_rows",
+                "events.project_visibility",
+                "events.project_visibility_ranked",
+              ]
+            )
               .map((row) => JSON.stringify(row))
               .join("\n")
           : await read()(text, params);

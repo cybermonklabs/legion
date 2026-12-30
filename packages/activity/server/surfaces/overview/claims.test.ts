@@ -17,7 +17,7 @@ type States = Record<Figure, Coverage["state"]>;
 
 const every = (state: Coverage["state"]) =>
   Object.fromEntries(figures.map((figure) => [figure, state])) as States;
-const complete = every("complete");
+const complete = { ...every("complete"), production: "unknown" } as const;
 
 function claimsOf(overview: Overview, checkin: Checkin): Record<Figure, Coverage> {
   return { ...overview.claims, ...overview.work.claims, ...checkin.claims };
@@ -112,7 +112,10 @@ async function read(
   };
 }
 
-const allThrough = (at: string | null) => Object.fromEntries(figures.map((figure) => [figure, at]));
+const allThrough = (at: string | null) => ({
+  ...Object.fromEntries(figures.map((figure) => [figure, at])),
+  production: null,
+});
 
 async function withFixture(use: (f: Fixture) => Promise<void>) {
   const f = await overviewFixture();
@@ -121,7 +124,18 @@ async function withFixture(use: (f: Fixture) => Promise<void>) {
     expect(ready.states).toEqual(complete);
     expect(ready.values).toEqual(baseline);
     expect(ready.throughs).toEqual(allThrough(iso(to)));
-    for (const figure of figures) expect(ready.claims[figure]?.detail).toBeNull();
+    for (const figure of figures) {
+      if (figure === "production")
+        expect(ready.claims[figure].detail).toContain("could not verify the current deployments");
+      else expect(ready.claims[figure]?.detail).toBeNull();
+    }
+    expect(ready.checkin.production).toBeNull();
+    expect(ready.checkin.doneByIssue?.rows.flatMap(({ pulls }) => pulls)).toContainEqual(
+      expect.objectContaining({
+        number: 11,
+        production: { deployed: 2, affected: 2, reason: null, observedAt: iso(observedAt) },
+      })
+    );
     await use(f);
   } finally {
     f.close();
@@ -202,7 +216,7 @@ test("S3+S4 behind: every check-in and work figure is partial with the older dat
       sessions: "complete",
       hosts: "complete",
       merged: "complete",
-      production: "complete",
+      production: "unknown",
       agentHours: "complete",
     });
     expect(behind.values).toEqual({
@@ -221,7 +235,6 @@ test("S3+S4 behind: every check-in and work figure is partial with the older dat
       hosts: iso(to),
       agentHours: iso(to),
       merged: iso(to),
-      production: iso(to),
       openPulls: iso(to),
       doneThrough: iso(to),
       notMergedThrough: iso(to),
@@ -265,7 +278,6 @@ test("S3+S4 never prepared, with its earlier rows left in its tables: no check-i
       sessions: "complete",
       hosts: "complete",
       merged: "complete",
-      production: "complete",
       agentHours: "complete",
       openPulls: "partial",
       doneThrough: "partial",
@@ -351,7 +363,7 @@ test("S3+S4 still loading earlier days: every check-in and work figure is partia
       sessions: "complete",
       hosts: "complete",
       merged: "complete",
-      production: "complete",
+      production: "unknown",
       agentHours: "complete",
     });
     expect(loading.values).toEqual({ ...baseline, merged: [[11, null]], open: [[12, null]] });
@@ -446,18 +458,11 @@ test("S5 with rows the last read left behind: the Pulls figures and the Done and
     expect(behind.states).toEqual({
       ...complete,
       merged: "partial",
-      production: "partial",
       openPulls: "partial",
       doneThrough: "partial",
       notMergedThrough: "partial",
     });
-    for (const figure of [
-      "merged",
-      "production",
-      "openPulls",
-      "doneThrough",
-      "notMergedThrough",
-    ] as const) {
+    for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
       const detail = behind.claims[figure].detail ?? "";
       expect([figure, detail.includes("1 pull request")]).toEqual([figure, true]);
       expect([figure, detail.includes("20:15")]).toEqual([figure, true]);
@@ -480,7 +485,6 @@ test("S5 still loading earlier days: the Pulls figures are partial and keep thei
     expect(loading.states).toEqual({
       ...complete,
       merged: "partial",
-      production: "partial",
       openPulls: "partial",
       doneThrough: "partial",
       notMergedThrough: "partial",
@@ -513,26 +517,18 @@ test("S5 complete only from a day before the window (probe F): the open list and
     expect((await read(f, {}, "2026-12-21T12:00:00.000Z")).states).toEqual(complete);
   }));
 
-test("S5 complete from just before the window start with no merge since the checkpoint: production is a true zero, not unknown", () =>
+test("S5 with no recorded merge since the checkpoint leaves production unknown", () =>
   withFixture(async (f) => {
-    // The tester's case: the pull request data is complete from a moment before the window
-    // starts, every linked state is known, and the selection merged nothing since the
-    // checkpoint. The merge set covers the window, so the figure is a zero, never unknown.
     const completeFrom = Date.parse(fixtureQuery.from) - 60_000;
     const afterTheMerge = iso(to - 30 * minute);
     const restore = f.flip.pullsLoading(completeFrom);
     const covered = await read(f, {}, afterTheMerge);
     expect(covered.claims.merged.state).toBe("complete");
-    expect(covered.claims.production.state).toBe("complete");
-    expect(covered.checkin.production).not.toBeNull();
-    expect(covered.checkin.production).toMatchObject({
-      inProduction: 0,
-      partly: 0,
-      waiting: 0,
-      notKnown: 0,
-    });
+    expect(covered.claims.production.state).toBe("unknown");
+    expect(covered.claims.production.detail).toMatch(/verify.*every pull request credit/);
+    expect(covered.checkin.production).toBeNull();
     restore();
-    // A window whose earlier days are still loading has no zero to show: unknown with its reason.
+    // A window still loading also lacks a complete credit census.
     const inside = f.flip.pullsLoading(Date.parse("2026-12-23T12:00:00.000Z"));
     const loading = await read(f, {}, afterTheMerge);
     expect(loading.claims.production.state).toBe("unknown");
@@ -548,7 +544,6 @@ test("S5 complete only from a day after the cut: every Pulls figure is partial a
     expect(loading.states).toEqual({
       ...complete,
       merged: "partial",
-      production: "partial",
       openPulls: "partial",
       doneThrough: "partial",
       notMergedThrough: "partial",

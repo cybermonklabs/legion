@@ -101,6 +101,78 @@ const sessionId = "fixture-session";
 const signal = new AbortController().signal;
 const surfaceSql = "SELECT 1 AS fixture";
 
+test.each([
+  ["without cancellation", false],
+  ["cancelled in body cleanup", true],
+] as const)("the final replica proof %s", async (_scenario, abort) => {
+  const model = openModel(":memory:");
+  const reader = createReader({ TRANSCRIPT_STORE_URL: "http://fixture.invalid" });
+  const stop = new AbortController();
+  const reason = new Error("fixture cancelled the final replica proof during body cleanup");
+  let projections = 0;
+  let finalCleanups = 0;
+  const answer = async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (!(init?.body instanceof FormData)) throw new Error("Missing replica proof form.");
+    const sql = String(init.body.get("query"));
+    const projected = sql.includes("FROM events.activity_replica_status_v1");
+    const rows = projected ? [readyReplicaProjection] : replicaStatusRows(sql);
+    if (rows.length === 0) throw new Error(`Unexpected query in the replica proof fixture: ${sql}`);
+    const response = storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
+      headers: { "X-ClickHouse-Server-Display-Name": "fixture-replica" },
+    });
+    if (!projected || ++projections !== 2) return response;
+    const body = response.body;
+    if (!body) throw new Error("Missing projected replica proof body.");
+    const stream = body.getReader();
+    const cancel = stream.cancel.bind(stream);
+    stream.cancel = async () => {
+      finalCleanups++;
+      if (abort) stop.abort(reason);
+      await cancel();
+    };
+    Object.defineProperty(body, "getReader", { value: () => stream });
+    return response;
+  };
+  const fetchProof = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(answer, { preconnect: fetch.preconnect })
+  );
+  const input: Sources = {
+    async *issues() {},
+    async *memberships() {},
+    async *activity() {},
+    async *intervals() {},
+    async *markers() {},
+    async coverage() {
+      return [];
+    },
+    async transcript() {
+      return [];
+    },
+    proveReplica: reader.proveReplica,
+  };
+  try {
+    const [refresh] = await Promise.allSettled([model.refresh(input, firstCut, stop.signal)]);
+    expect(projections).toBe(2);
+    expect(finalCleanups).toBe(1);
+    expect(stop.signal.aborted).toBe(abort);
+    const generation = model.current();
+    if (abort) {
+      expect({ status: refresh.status, generation }).toEqual({
+        status: "rejected",
+        generation: null,
+      });
+      expect(refresh.status === "rejected" && refresh.reason).toBe(reason);
+    } else {
+      expect(generation).toMatchObject(firstCut);
+      if (refresh.status === "rejected") throw refresh.reason;
+      expect(generation).toEqual(refresh.value);
+    }
+  } finally {
+    fetchProof.mockRestore();
+    model.close();
+  }
+});
+
 const lagStates = [
   {
     name: "committed load and touch without the new session row",

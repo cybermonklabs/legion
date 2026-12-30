@@ -133,13 +133,13 @@ The partial surface whose last full turn was oldest fills first and keeps the wa
 A completion can leave time for the next surface.
 History reads in short statements against the committed cut and reads published core data through `context.generation`.
 Experiment and Pulls history check their own backend before and after fetching each part.
-An explicit unknown status in the Pulls projection makes the part provisional even when the raw counters look healthy.
+An explicit unknown status in the Pulls projection holds the history part even when the raw counters look healthy.
 Pulls uses raw counters when a missing projection response identifies the backend that answered the counters.
 The publisher commits the surface write, the checkpoint and any replica coverage together while the generation and previous checkpoint still match.
 A history checkpoint write revokes the owning surface's replica stamp and the generation's replica proof, even if it leaves the checkpoint at the same time.
 The transaction records an incomplete-history notice for that surface and leaves the core recovery stamp in place.
-A checked history part can carry forward the matching surface stamp and, when no sources are unavailable, an existing replica proof.
-If sources are unavailable, the writer keeps the source notices and leaves the generation's replica proof unset.
+A checked history part can carry forward the matching surface stamp and an existing replica proof.
+When a history source's coverage is unavailable, the writer records the notice, clears the generation's replica proof, and retries from the last certified checkpoint on a later turn.
 A later append cannot recover a lost stamp or clear an existing notice.
 A foreground publication carries the warning forward while the owning history remains in the read model.
 At upgrade, matching saved Pulls and Experiment replica stamps that predate this check require an owning replacement because those stamps cover both foreground-only data and data with appended history.

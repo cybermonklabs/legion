@@ -25,7 +25,6 @@ const timeoutReason = "the history read reached the next refresh";
 const noProgress = "no earlier part was ready";
 
 function keepUnknownReplicaCoverage(db: Database, surface: string, sources: readonly string[]) {
-  if (sources.length === 0) return;
   const insert = db.query(`INSERT INTO coverage (source, state, detail)
     SELECT ?1, 'unknown', ?2 WHERE NOT EXISTS (
       SELECT 1 FROM coverage WHERE source = ?1 AND detail = ?2
@@ -67,6 +66,11 @@ function publishHistory(
         throw new Error("A history checkpoint must move earlier or complete.");
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) return false;
+      const unavailable = typeof proof === "object" ? proof.unavailable : [];
+      if (unavailable.length > 0) {
+        keepUnknownReplicaCoverage(model.db, surface, unavailable);
+        return "unavailable" as const;
+      }
       const inherited =
         proof === undefined
           ? null
@@ -78,10 +82,8 @@ function publishHistory(
                    EXISTS (SELECT 1 FROM surface_history_unverified WHERE surface = ?1) AS unverified
                  FROM generation g LEFT JOIN surface_replica_reads r ON r.surface = ?1`)
               .get(surface);
-      const unavailable = typeof proof === "object" ? proof.unavailable : [];
       if (write(model.db, generation.id) !== undefined)
         throw new Error("A history step must write synchronously.");
-      keepUnknownReplicaCoverage(model.db, surface, unavailable);
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) throw new Error("The history write passed its budget.");
       model.db.run("UPDATE surface_preparations SET complete_from = ? WHERE surface = ?", [
@@ -100,7 +102,6 @@ function publishHistory(
             uncheckedSurfaceHistory,
           ]);
           if (
-            unavailable.length === 0 &&
             matchingSurface &&
             inherited.aggregate === `${replicaProofStampPrefix}${generation.id}`
           )
@@ -221,7 +222,20 @@ export async function fillSurfaceHistory(
         if (ready === null) break;
         const part = typeof ready === "function" ? { write: ready, completeFrom: null } : ready;
         try {
-          if (!publishHistory(model, generation, step.surface, last, part, stop, budgetEndsAt)) {
+          const result = publishHistory(
+            model,
+            generation,
+            step.surface,
+            last,
+            part,
+            stop,
+            budgetEndsAt
+          );
+          if (result === "unavailable") {
+            reason = replicaStatusUnavailable;
+            break;
+          }
+          if (!result) {
             reason =
               Date.now() >= budgetEndsAt
                 ? timeoutReason

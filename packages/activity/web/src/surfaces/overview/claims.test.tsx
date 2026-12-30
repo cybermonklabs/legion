@@ -133,7 +133,7 @@ const kpi = (container: HTMLElement, label: string) =>
 const times = (node: Element | null | undefined) =>
   [...(node?.querySelectorAll("time") ?? [])].map((time) => time.getAttribute("dateTime"));
 
-test("a ready page renders every figure through its claim, the session count only as data, with no word about certainty", () => {
+test("a ready page renders every figure through its claim and keeps the session count as data", () => {
   const container = show(pages.ready);
   expectClaimed(container, pages.ready);
   for (const figure of Object.keys(claimsOf(pages.ready)))
@@ -143,6 +143,18 @@ test("a ready page renders every figure through its claim, the session count onl
     String(pages.ready.overview.activity.linkedSessions)
   );
   expect(container.querySelector('[data-hold="dependency"]')).not.toBeNull();
+});
+
+test("the production card is unknown and the merge row dates its recorded build evidence", () => {
+  const container = show(pages.ready);
+  const card = kpi(container, "In production");
+  expect(card.querySelector('[data-figure="production"]')?.textContent).toMatch(
+    /Unknown.*current deployments/
+  );
+  expect(times(card)).toEqual([]);
+  const row = container.querySelector("[data-merged-pull]") ?? expect.unreachable();
+  expect(row.textContent).toContain("contain this merge for 2 of 2 affected programs in that read");
+  expect(times(row)).toContain(iso(fixtureCut.observedAt));
 });
 
 test("the state cards come first, whole, then the issue rows, then Done beside Not merged, Open work and the changes", () => {
@@ -406,9 +418,18 @@ test("a partial production claim says in its own card when its data is old and w
   // that would have renewed them failed.
   const detail =
     "The production data is from 26 Dec 01:58 UTC: its refresh failed: the read failed.";
+  const production = {
+    inProduction: 1,
+    partly: 0,
+    waiting: 0,
+    notKnown: 0,
+    reasons: [],
+    repositories: [],
+    newestDeployAt: null,
+  };
   const partial = (claim: typeof checkin.claims.production) => ({
     ...pages.ready,
-    checkin: { ...checkin, claims: { ...checkin.claims, production: claim } },
+    checkin: { ...checkin, production, claims: { ...checkin.claims, production: claim } },
   });
   const container = show(partial({ ...checkin.claims.production, state: "partial", detail }));
   const card = kpi(container, "In production");
@@ -425,6 +446,7 @@ test("a partial production claim says in its own card when its data is old and w
     ...pages.pullsLoading,
     checkin: {
       ...pages.pullsLoading.checkin,
+      production,
       claims: {
         ...pages.pullsLoading.checkin.claims,
         production: {

@@ -27,6 +27,8 @@ export const pullsCoverageSources = {
   jobs: "GitHub workflow jobs",
   unresolved: "Unresolved receipts",
 } as const;
+export const pullCreditCoverageReason =
+  "The store could not verify that it has every pull request credit.";
 const count = z.int().nonnegative();
 const coveredCount = count.nullable();
 const next = z.string().min(1).nullable();

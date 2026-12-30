@@ -3,14 +3,17 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { selectionFrom } from "../../../shared/contract";
 import { openModel } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import type { Params, StoreReader } from "../../sources/store";
-import type { ReadCut } from "../../sources/types";
+import type { ReadCut, Sources } from "../../sources/types";
 import { visibleRepositoriesSql } from "../../sources/visibility";
 import type { Git } from "../change-effect/mirror";
+import { routes as pullsRoutes } from "../pulls";
+import { pullsCoverageSources, pullsListSchema } from "../pulls/contract";
 import { migrations as pullsMigrations } from "../pulls/schema";
-import { queries as pullsQueries } from "../pulls/source";
+import { type Credit, queries as pullsQueries } from "../pulls/source";
 import { pullsStep } from "../pulls/storage";
 import {
   currentDeploysSql,
@@ -93,12 +96,15 @@ async function refresh(db: Database, world: World, cut: ReadCut, last: number | 
     },
   });
   db.run("DELETE FROM pulls_credit");
-  for (const row of world.merges)
+  const observedAt = cut.observedAt ?? cut.to;
+  for (const row of world.merges) {
+    if (world.hidden.has(row.repo) || row.receivedAt >= observedAt) continue;
     db.run("INSERT INTO pulls_credit VALUES (?, ?, ?, 'DEMO', 'merged', 0)", [
       row.repo,
       row.number,
       `DEMO-${row.number}`,
     ]);
+  }
   const write = await step.prepare(cut, new AbortController().signal, {
     db,
     generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
@@ -211,27 +217,30 @@ async function publishCredits(
   db: Database,
   cut: ReadCut,
   generation: string,
-  credit: number,
-  refusesCredits = false
+  credit: number | null,
+  {
+    refusesCredits = false,
+    omittedCredit,
+  }: { refusesCredits?: boolean; omittedCredit?: number } = {}
 ) {
   const world = { runs: everyRun, merges, hidden: new Set<string>() };
-  const row = {
+  const row: Omit<Credit, "number"> = {
     repo: widgets,
-    number: credit,
     project: "DEMO",
     issueKey: "DEMO-1",
     terminal: "merged",
     terminalAt: at("08:00:00"),
   };
-  const creditedNumbers = credit === 2 ? [1, credit] : [credit];
+  const authoritativeCredits: Credit[] = [];
+  if (credit === 2)
+    authoritativeCredits.push({ ...row, number: 1, terminal: "closed" }, { ...row, number: 1 });
+  if (credit !== null) authoritativeCredits.push({ ...row, number: credit });
+  const visibleCredits = authoritativeCredits.filter(({ number }) => number !== omittedCredit);
+  const creditedNumbers = new Set(visibleCredits.map(({ number }) => number));
   const pullStore: StoreReader = async function* (sql, params, decode) {
     if (sql === pullsQueries.credits) {
       if (refusesCredits) throw new Error("The fixture refused the credit read.");
-      if (credit === 2) {
-        yield decode({ ...row, number: 1, terminal: "closed" });
-        yield decode({ ...row, number: 1 });
-      }
-      yield decode(row);
+      for (const credit of visibleCredits) yield decode(credit);
     } else if (sql === pullsQueries.newest || sql === pullsQueries.newestListed) {
       for (const number of creditedNumbers) {
         if (
@@ -279,7 +288,7 @@ test("Overview places the Pulls credits that publish at the same observation", a
     expect(await publishCredits(cold.db, second, "cold", 2)).toHaveLength(2);
     const final = tables(kept.db);
     expect(mergedKeys(final.placed)).toEqual([`${widgets}#2`]);
-    expect(final.production?.get(`${widgets}#1`)?.reason).toMatch(/production data does not cover/);
+    expect(final.production?.get(`${widgets}#1`)?.reason).toMatch(/could not verify deployment/);
     expect(final.production?.get(`${widgets}#2`)?.reason).toMatch(/mirror holds no copy/);
     expect(final).toEqual(tables(cold.db));
   } finally {
@@ -298,7 +307,9 @@ test.each(["read", "write"])(
       if (failure === "write")
         model.db.run(`CREATE TRIGGER refuse_pull_publication BEFORE INSERT ON pulls_cut
           BEGIN SELECT RAISE(ABORT, 'The fixture refused the Pulls publication.'); END`);
-      expect(await publishCredits(model.db, second, "failed", 2, failure === "read")).toEqual([]);
+      expect(
+        await publishCredits(model.db, second, "failed", 2, { refusesCredits: failure === "read" })
+      ).toEqual([]);
       expect(tables(model.db)).toEqual(before);
       expect(
         model.db.query("SELECT number FROM pulls_credit WHERE terminal = 'merged'").all()
@@ -317,3 +328,64 @@ test.each(["read", "write"])(
     }
   }
 );
+
+test("a missed Pulls credit leaves the list's coverage unknown", async () => {
+  const sources: Sources = {
+    async *issues() {},
+    async *memberships() {},
+    async *activity() {},
+    async *intervals() {},
+    async *markers() {},
+    async coverage() {
+      return [];
+    },
+    async transcript() {
+      return [];
+    },
+  };
+  const url = new URL(
+    "http://localhost/api/pulls?from=2026-12-20T00:00:00.000Z&to=2026-12-20T23:00:00.000Z"
+  );
+  const selection = selectionFrom(url.searchParams);
+
+  async function readList(credit: number | null, omittedCredit?: number) {
+    const model = openModel(":memory:", deployedMigrations);
+    const request = new Request(url);
+    try {
+      const generation = await model.refresh(sources, first, request.signal);
+      await publishCredits(model.db, first, generation.id, credit, { omittedCredit });
+      const route = pullsRoutes({ model }).find(({ path }) => path === url.pathname);
+      if (route === undefined) throw new Error("The Pulls list route was not registered.");
+      const result = pullsListSchema.parse(
+        await route.handle({ url, request, signal: request.signal, caller: "fixture", selection })
+      );
+      return {
+        rows: result.rows,
+        creditCoverage: result.receipt.coverage.find(
+          ({ source }) => source === pullsCoverageSources.credit
+        ),
+      };
+    } finally {
+      model.close();
+    }
+  }
+
+  const full = await readList(1);
+  const omitted = await readList(1, 1);
+  const empty = await readList(null);
+
+  expect(full.rows.map(({ repo, number, issues }) => ({ repo, number, issues }))).toEqual([
+    { repo: widgets, number: 1, issues: ["DEMO-1"] },
+  ]);
+  expect(omitted.rows).toEqual([]);
+  expect(empty.rows).toEqual(omitted.rows);
+  expect(empty.creditCoverage?.state).toBe(omitted.creditCoverage?.state);
+  expect(omitted.creditCoverage).toMatchObject({
+    state: "unknown",
+    detail: expect.stringMatching(/\b(?:complete(?:ness)?|every|missing)\b/i),
+  });
+  expect(full.creditCoverage).toMatchObject({
+    state: "partial",
+    detail: expect.stringMatching(/\b(?:complete(?:ness)?|every|missing)\b/i),
+  });
+});

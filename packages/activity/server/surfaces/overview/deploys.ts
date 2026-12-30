@@ -6,6 +6,7 @@ import type { Migration, RefreshStep } from "../../model";
 import { type StoreReader, visibleSince } from "../../sources/store";
 import { visibleRepositories } from "../../sources/visibility";
 import { type Git, mirrorPath } from "../change-effect/mirror";
+import { pullCreditCoverageReason } from "../pulls/contract";
 
 /**
  * The surface name of the production step. It is its own surface, so a refresh that cannot read
@@ -75,7 +76,7 @@ export const pathReaderVersion = 1;
 
 /** Why one merge cannot be placed in the running builds. The reader shows these words. */
 export const notKnownReasons = {
-  noDeploys: "the repository has no deploy records",
+  noDeploys: "no deploy records were read for the repository",
   noMirror: "the mirror holds no copy of the repository",
   mirrorLacksMerge: "the mirror does not hold the merge commit",
   mirrorLacksBuild: "the mirror does not hold the running build of a program",
@@ -83,7 +84,9 @@ export const notKnownReasons = {
   foldersUnread: "the program folders could not be read at the deploy commit",
   outside: "a changed path lies outside every program folder",
   pathsUnread: "the changed paths of the merge are not read yet",
-  uncovered: "the production data does not cover this merge",
+  mergeDelivery: "the merge delivery for this credited pull request was not available",
+  mergeUnverified: "the store could not verify deployment evidence for this merge",
+  currentDeploys: "the store could not verify the current deployments",
 } as const;
 
 const observedParam = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
@@ -353,6 +356,15 @@ export function deploysStep({
         : db.query<{ repo: string; number: number }, []>(creditedMergesSql).all();
       signal.throwIfAborted();
       const keys = new Set(credited.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`));
+      const followedRepositories = new Set(repositories);
+      const deliveryGaps = new Set(
+        credited.flatMap(({ repo, number }) => {
+          const repository = repo.toLowerCase();
+          return followedRepositories.has(repository) && !merged.has(`${repository}#${number}`)
+            ? [repository]
+            : [];
+        })
+      );
       const merges = [...keys]
         .flatMap((key) => merged.get(key) ?? [])
         .sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.number - b.number));
@@ -498,11 +510,18 @@ export function deploysStep({
         );
         for (const merge of freshMerges)
           writeMerged.run(merge.repo, merge.number, merge.commit, merge.receivedAt);
-        db.run("DELETE FROM overview_deploy_read");
-        db.run("INSERT INTO overview_deploy_read VALUES (?,?)", [
-          observedAt,
-          JSON.stringify(repositories.filter((repo) => visible.has(repo))),
-        ]);
+        if (deliveryGaps.size === 0) {
+          db.run("DELETE FROM overview_deploy_read");
+          db.run("INSERT INTO overview_deploy_read VALUES (?,?)", [
+            observedAt,
+            JSON.stringify(repositories.filter((repo) => visible.has(repo))),
+          ]);
+        } else if (read !== null) {
+          const saved: string[] = JSON.parse(read.repositories);
+          db.run("UPDATE overview_deploy_read SET repositories = ?", [
+            JSON.stringify(saved.filter((repo) => !deliveryGaps.has(repo))),
+          ]);
+        }
         return undefined;
       };
     },
@@ -632,7 +651,7 @@ function keptFolders(db: Database, repositories: readonly string[]) {
   return kept;
 }
 
-/** How one merged pull request stands in the running builds of its repository's programs. */
+/** Placement in the builds returned by the saved deployment read. */
 export type MergeProduction = {
   /** The affected programs whose running build contains the merge; null when it is not known. */
   deployed: number | null;
@@ -653,8 +672,7 @@ export type Production = {
   repositories: { repository: string; programs: number; newestDeployAt: number }[];
   /** The newest deploy among those repositories' programs; null when none has one. */
   newestDeployAt: number | null;
-  /** When every merge of the selection is in a repository with no current deploy, the reason the
-   * whole figure is unknown rather than a shown zero; null when at least one merge could be read. */
+  /** Why current production is unknown for the selection. */
   unknownReason: string | null;
   /** When the step read the deploys, and the window start its merges cover. */
   readThrough: number;
@@ -664,15 +682,11 @@ export type Production = {
 export type ProductionReader = typeof readProduction;
 
 /**
- * How the merges of a check-in stand in the running builds, from the step's own tables; null when
- * no refresh has prepared them. A merge the tables do not cover is not known, never waiting.
- * `mergesComplete` says whether the selection's merge set itself is complete: with an incomplete
- * set and nothing placed, there is no zero to show, only an unknown figure with its reason.
+ * Placement in the deployments the store returned. Missing or unverified evidence is unknown.
  */
 export function readProduction(
   db: Database,
-  merges: readonly { repository: string; number: number }[],
-  mergesComplete = true
+  merges: readonly { repository: string; number: number }[]
 ): Production | null {
   const publication = db
     .query<{ observed: number; covers_from: number }, []>(
@@ -686,6 +700,9 @@ export function readProduction(
     )
     .all();
   const known = new Map(repositories.map((row) => [row.repo, row]));
+  const requested = JSON.stringify(
+    merges.map(({ repository, number }) => [repository.toLowerCase(), number])
+  );
   const placed = new Map(
     db
       .query<
@@ -702,10 +719,21 @@ export function readProduction(
          WHERE (repo, number) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
            FROM json_each(?))`
       )
-      .all(
-        JSON.stringify(merges.map(({ repository, number }) => [repository.toLowerCase(), number]))
-      )
+      .all(requested)
       .map((row) => [`${row.repo}#${row.number}`, row])
+  );
+  const missingDeliveries = new Set(
+    db
+      .query<{ repo: string; number: number }, [string]>(
+        `SELECT DISTINCT c.repo, c.number FROM pulls_credit c
+         WHERE c.terminal = 'merged'
+           AND (c.repo, c.number) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+             FROM json_each(?))
+           AND NOT EXISTS (SELECT 1 FROM overview_deploy_merged m
+             WHERE m.repo = c.repo AND m.number = c.number)`
+      )
+      .all(requested)
+      .map(({ repo, number }) => `${repo}#${number}`)
   );
   const rows = new Map<string, MergeProduction>();
   const counts = { inProduction: 0, partly: 0, waiting: 0, notKnown: 0 };
@@ -717,11 +745,15 @@ export function readProduction(
     const row = placed.get(key);
     const reason =
       row?.reason ??
-      (row === undefined
-        ? known.has(repo)
-          ? notKnownReasons.uncovered
-          : notKnownReasons.noDeploys
-        : null);
+      (row !== undefined
+        ? row.deployed === 0
+          ? notKnownReasons.currentDeploys
+          : null
+        : !known.has(repo)
+          ? notKnownReasons.noDeploys
+          : missingDeliveries.has(key)
+            ? notKnownReasons.mergeDelivery
+            : notKnownReasons.mergeUnverified);
     const production: MergeProduction =
       reason === null
         ? { deployed: row?.deployed ?? null, affected: row?.affected ?? null, reason: null }
@@ -732,8 +764,7 @@ export function readProduction(
       counts.notKnown++;
       reasons.set(production.reason ?? "", (reasons.get(production.reason ?? "") ?? 0) + 1);
     } else if (production.deployed === production.affected) counts.inProduction++;
-    else if ((production.deployed ?? 0) > 0) counts.partly++;
-    else counts.waiting++;
+    else counts.partly++;
   }
   const shown = repositories.filter(({ repo }) => used.has(repo));
   return {
@@ -748,16 +779,11 @@ export function readProduction(
       newestDeployAt: row.newest_deploy,
     })),
     unknownReason:
-      // Nothing placed and either some merge was named but none could be read, or the merge set
-      // itself is incomplete: an incomplete set with no placed merge is unknown, not a shown zero.
-      // A complete set with no merge at all is a true zero and keeps its complete 0/0/0.
-      counts.inProduction + counts.partly + counts.waiting === 0 &&
-      (merges.length > 0 || !mergesComplete)
-        ? merges.length > 0 &&
-          [...rows.values()].every(({ reason }) => reason === notKnownReasons.noDeploys)
-          ? notKnownReasons.noDeploys
-          : "none of this selection's merges could be placed in a running build"
-        : null,
+      merges.length === 0
+        ? pullCreditCoverageReason
+        : reasons.has(notKnownReasons.mergeDelivery)
+          ? notKnownReasons.mergeDelivery
+          : notKnownReasons.currentDeploys,
     newestDeployAt:
       shown.length > 0 ? Math.max(...shown.map(({ newest_deploy }) => newest_deploy)) : null,
     readThrough: publication.observed,

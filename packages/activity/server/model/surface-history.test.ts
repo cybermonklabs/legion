@@ -542,6 +542,7 @@ test.each([
     const snapshot = () => model.db.query("SELECT id FROM pulls_snapshot").values();
     const reviews = () =>
       model.db.query("SELECT id FROM pulls_event WHERE kind = 'review'").values();
+    const loaded = model.db.query("SELECT repo, number FROM pulls_load ORDER BY repo, number");
     const proof = model.db.query<{ stamp: string | null }, []>(
       "SELECT replica_proof_generation_id AS stamp FROM generation"
     );
@@ -561,6 +562,7 @@ test.each([
         stamp: rawRecovery ? null : expect.stringContaining(initial.id),
       });
       expect(snapshot()).toEqual([]);
+      expect(loaded.values()).toEqual([]);
 
       if (inherited)
         model.db.run(
@@ -570,8 +572,15 @@ test.each([
       else if (fault === "unknown" || projectionOnlyWarning) projection = "unknown";
       rawUnknown = rawRecovery;
       await model.fillHistory(Date.now() + 30_000, signal);
-      expect(surfacePreparation(model.db, "pulls")?.completeFrom).toBeNull();
-      expect(snapshot()).toEqual([["pull-opened"]]);
+      if (fault === "absent" || inherited || unchecked) {
+        expect(surfacePreparation(model.db, "pulls")?.completeFrom).toBeNull();
+        expect(snapshot()).toEqual([["pull-opened"]]);
+        expect(loaded.values()).toEqual([[pull.repo, pull.number]]);
+      } else {
+        expect(surfacePreparation(model.db, "pulls")?.completeFrom).toBe(reviewedAt + 1);
+        expect(snapshot()).toEqual([]);
+        expect(loaded.values()).toEqual([]);
+      }
       if (fault === "absent") {
         expect(reviews()).toEqual([["review:6021"]]);
         expect(warnings()).toEqual([]);
@@ -613,7 +622,7 @@ test.each([
           expect(fullNewestReads).toBe(2);
           expect(surfacePreparation(model.db, "pulls")).toMatchObject({
             generation: checkpoint?.generation,
-            completeFrom: null,
+            completeFrom: reviewedAt + 1,
           });
           expect(reviews()).toEqual([]);
           expect(historyNotices()).toEqual([["events.github_deliveries"]]);
@@ -632,6 +641,7 @@ test.each([
         generation: next.id,
         completeFrom: null,
       });
+      expect(loaded.values()).toEqual([[pull.repo, pull.number]]);
       expect(reviews()).toEqual([["review:6021"]]);
       if (rawRecovery || projectionOnlyWarning) {
         expect(historyNotices()).toEqual(projectionOnlyWarning ? [["events.ci_markers"]] : []);
@@ -658,7 +668,7 @@ test.each([
 );
 
 test.each(["experiment", "pulls"] as const)(
-  "%s history lets the publisher commit provisional data and coverage together",
+  "%s history keeps a refused part pending and publishes a verified retry atomically",
   async (surface) => {
     const day = 24 * hour;
     const window = { from: day, to: 3 * day + hour, observedAt: 3 * day + hour };
@@ -831,16 +841,13 @@ test.each(["experiment", "pulls"] as const)(
         ? `SELECT hour, ms FROM ${dataTable}`
         : `SELECT number, title FROM ${dataTable}`
     );
-    const expectedRows =
-      surface === "experiment" ? [[earlierHour, 2500]] : [[7, "Fixture pull request"]];
     const expectedNotices = [...unavailable].map((source) => [source, "unknown", notice]);
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
     try {
       const initial = await model.refresh(input, window, signal);
       const before = surfacePreparation(model.db, surface);
       expect(before?.completeFrom).toBeGreaterThan(window.from);
-      const initialStamps = stamps.get();
-      expect(initialStamps).toEqual({
+      expect(stamps.get()).toEqual({
         proof: expect.stringContaining(initial.id),
         readCheckpoint: initial.id,
       });
@@ -858,47 +865,18 @@ test.each(["experiment", "pulls"] as const)(
             BEGIN SELECT RAISE(ABORT, 'surface callback wrote ${table}'); END`);
         }
       }
-      model.db.run(`CREATE TEMP TRIGGER refuse_history_checkpoint
-        AFTER UPDATE OF complete_from ON main.surface_preparations
-        WHEN NEW.surface = '${surface}' AND NEW.complete_from IS NULL
-        BEGIN
-          SELECT CASE
-            WHEN NOT EXISTS (SELECT 1 FROM ${dataTable})
-              OR (SELECT count(*) FROM coverage WHERE state = 'unknown' AND detail = '${notice}')
-                <> ${unavailable.size}
-              OR (SELECT replica_proof_generation_id FROM generation) IS NOT NULL
-            THEN RAISE(ABORT, 'history results were missing at the checkpoint')
-            ELSE RAISE(ABORT, 'history fixture refused the completed checkpoint')
-          END;
-        END`);
-
       await model.fillHistory(Date.now() + 30_000, signal);
-      expect(errors.mock.calls.map(([, cause]) => cause)).toEqual([
-        expect.objectContaining({ message: "history fixture refused the completed checkpoint" }),
-      ]);
-      expect(
-        model.db
-          .query("SELECT failed_waits, reason FROM surface_history_status WHERE surface = ?")
-          .get(surface)
-      ).toMatchObject({ failed_waits: 1, reason: expect.any(String) });
-      expect(surfacePreparation(model.db, surface)).toEqual(before);
-      expect(data.values()).toEqual([]);
-      expect(notices.values(notice)).toEqual([]);
-      expect(stamps.get()).toEqual(initialStamps);
-
-      model.db.run("DROP TRIGGER refuse_history_checkpoint");
-      errors.mockClear();
-      await model.fillHistory(Date.now() + 30_000, signal);
-      expect(errors.mock.calls).toEqual([]);
       expect(surfacePreparation(model.db, surface)).toMatchObject({
         generation: initial.id,
-        completeFrom: null,
+        observedAt: window.observedAt,
+        completeFrom: before?.completeFrom,
       });
-      expect(data.values()).toEqual(expectedRows);
+      expect(data.values()).toEqual([]);
       expect(notices.values(notice)).toEqual(expectedNotices);
       expect(stamps.get()).toEqual({ proof: null, readCheckpoint: initial.id });
 
       filling = false;
+      errors.mockClear();
       const next = { ...window, to: window.to + 60_000, observedAt: window.observedAt + 60_000 };
       model.db.run(`CREATE TEMP TRIGGER refuse_replacement
         BEFORE UPDATE ON main.surface_preparations
@@ -906,24 +884,22 @@ test.each(["experiment", "pulls"] as const)(
         BEGIN SELECT RAISE(ABORT, 'history replacement write refused'); END`);
       replacing = true;
       const refreshed = await model.refresh(input, next, signal);
-      expect(data.values()).toEqual(expectedRows);
+      expect(data.values()).toEqual([]);
       expect(notices.values(notice)).toEqual(expectedNotices);
       expect(stamps.get()).toEqual({ proof: null, readCheckpoint: refreshed.id });
       if (surface === "experiment") {
-        expect(model.db.query("SELECT hour, usd FROM experiment_cost_hours").values()).toEqual([
-          [earlierHour, 2.5],
-        ]);
-        expect(model.db.query("SELECT hour, slices FROM experiment_tool_slices").values()).toEqual([
-          [earlierHour, "[[0,2500,1]]"],
-        ]);
-        expect(model.db.query("SELECT hour, points FROM experiment_cost_points").values()).toEqual([
-          [earlierHour, "[[0,2.5]]"],
-        ]);
+        expect(model.db.query("SELECT hour, usd FROM experiment_cost_hours").values()).toEqual([]);
+        expect(model.db.query("SELECT hour, slices FROM experiment_tool_slices").values()).toEqual(
+          []
+        );
+        expect(model.db.query("SELECT hour, points FROM experiment_cost_points").values()).toEqual(
+          []
+        );
       }
       expect(surfacePreparation(model.db, surface)).toMatchObject({
         generation: initial.id,
         observedAt: window.observedAt,
-        completeFrom: null,
+        completeFrom: before?.completeFrom,
         failedAt: next.observedAt,
       });
       expect(healthyCheckpoints).toEqual([null, window.observedAt]);
@@ -934,13 +910,52 @@ test.each(["experiment", "pulls"] as const)(
       model.db.run("DROP TRIGGER refuse_replacement");
       const rebuilt = await model.refresh(input, next, signal);
       expect(healthyCheckpoints).toEqual([null, window.observedAt, next.observedAt]);
-      expect(surfacePreparation(model.db, surface)).toMatchObject({
+      const rebuiltCheckpoint = {
         generation: rebuilt.id,
         observedAt: next.observedAt,
         completeFrom: surface === "experiment" ? 2 * day : earlierHour + 1,
         failedAt: null,
-      });
+      };
+      expect(surfacePreparation(model.db, surface)).toMatchObject(rebuiltCheckpoint);
       expect(notices.values(notice)).toEqual([]);
+
+      const beforeHistoryRows = data.values();
+      const beforeHistoryStamps = stamps.get();
+      const historyStatus = model.db.query<
+        { failed_waits: number; reason: string | null },
+        [string]
+      >("SELECT failed_waits, reason FROM surface_history_status WHERE surface = ?");
+      const failedWaits = historyStatus.get(surface)?.failed_waits ?? 0;
+      const earlierRow =
+        surface === "experiment"
+          ? `hour = ${earlierHour} AND ms = 1500`
+          : `number = ${pull.number} AND title = 'Fixture pull request'`;
+      model.db.run(`CREATE TEMP TRIGGER refuse_history_checkpoint
+        AFTER UPDATE OF complete_from ON main.surface_preparations
+        WHEN NEW.surface = '${surface}' AND NEW.complete_from IS NULL
+        BEGIN
+          SELECT CASE
+            WHEN NOT EXISTS (SELECT 1 FROM ${dataTable} WHERE ${earlierRow})
+            THEN RAISE(ABORT, 'history results were missing at the checkpoint')
+            ELSE RAISE(ABORT, 'history fixture refused the completed checkpoint')
+          END;
+        END`);
+      errors.mockClear();
+      await model.fillHistory(Date.now() + 30_000, signal);
+      expect(errors.mock.calls.map(([, cause]) => cause)).toEqual([
+        expect.objectContaining({ message: "history fixture refused the completed checkpoint" }),
+      ]);
+      expect(historyStatus.get(surface)).toMatchObject({
+        failed_waits: failedWaits + 1,
+        reason: expect.any(String),
+      });
+      expect(surfacePreparation(model.db, surface)).toMatchObject(rebuiltCheckpoint);
+      expect(data.values()).toEqual(beforeHistoryRows);
+      expect(notices.values(notice)).toEqual([]);
+      expect(stamps.get()).toEqual(beforeHistoryStamps);
+
+      model.db.run("DROP TRIGGER refuse_history_checkpoint");
+      errors.mockClear();
       if (surface === "experiment") {
         const costs = model.db.query("SELECT hour, usd FROM experiment_cost_hours ORDER BY hour");
         const slices = model.db.query(
@@ -973,8 +988,9 @@ test.each(["experiment", "pulls"] as const)(
       } else {
         expect(data.values()).toEqual([]);
         await model.fillHistory(Date.now() + 30_000, signal);
-        expect(data.values()).toEqual(expectedRows);
+        expect(data.values()).toEqual([[7, "Fixture pull request"]]);
       }
+      expect(errors.mock.calls).toEqual([]);
       expect(surfacePreparation(model.db, surface)?.completeFrom).toBeNull();
       expect(stamps.get()).toEqual({
         proof: expect.stringContaining(rebuilt.id),
@@ -984,6 +1000,94 @@ test.each(["experiment", "pulls"] as const)(
       errors.mockRestore();
       model.close();
       await upstream.stop(true);
+    }
+  }
+);
+
+test.each([
+  ["an earlier frontier", hour],
+  ["completion", null],
+] as const)(
+  "history with unavailable replica proof keeps the certified frontier when it proposes %s",
+  async (_case, proposedFrontier) => {
+    const path = join(await directories(), "unavailable-history.sqlite");
+    const source = "events.github_deliveries";
+    const checkpoints: (number | null | undefined)[] = [];
+    let ready = false;
+    const step: RefreshStep = {
+      surface: "probe",
+      async prepare() {
+        return initialPart();
+      },
+      async prepareHistory(_cut, _signal, { db, last }) {
+        checkpoints.push(last?.completeFrom);
+        if (!ready && checkpoints.length > 1) return null;
+        if (db.query("SELECT at FROM probe_pending").get() === null) return null;
+        return {
+          completeFrom: proposedFrontier,
+          proof: { unavailable: ready ? [] : [source] },
+          write(db) {
+            db.run("DELETE FROM probe_pending WHERE at = ?", [hour]);
+            db.run("INSERT INTO probe_parts VALUES (?)", [hour]);
+            return undefined;
+          },
+        };
+      },
+    };
+    const model = writer(path, [step]);
+    const reader = openReadModel(path, { preload: false });
+    const checkpoint = () => surfacePreparation(reader.db, "probe");
+    const pending = () => reader.db.query("SELECT at FROM probe_pending").values();
+    const warning = () =>
+      withSelection(reader, { scope: { kind: "all" }, window: { hours: 24 } }, ({ receipt }) =>
+        receipt.coverage.find((row) => row.source === source)
+      );
+    const proof = reader.db.query<{ stamp: string | null }, []>(
+      "SELECT replica_proof_generation_id AS stamp FROM generation"
+    );
+    try {
+      model.db.run("CREATE TABLE probe_pending (at INTEGER PRIMARY KEY) STRICT");
+      model.db.run("INSERT INTO probe_pending VALUES (?)", [hour]);
+      const initial = await model.refresh({ ...sources, async proveReplica() {} }, range, signal);
+      expect(checkpoint()).toMatchObject({ generation: initial.id, completeFrom: 2 * hour });
+      expect(parts(reader.db)).toEqual([2 * hour]);
+      expect(pending()).toEqual([[hour]]);
+      expect(warning()).toBeUndefined();
+      expect(proof.get()?.stamp).toEqual(expect.stringContaining(initial.id));
+
+      await model.fillHistory(Date.now() + 30_000, signal);
+      expect({
+        frontier: checkpoint()?.completeFrom,
+        parts: parts(reader.db),
+        pending: pending(),
+        attempts: checkpoints,
+      }).toEqual({
+        frontier: 2 * hour,
+        parts: [2 * hour],
+        pending: [[hour]],
+        attempts: [2 * hour],
+      });
+      expect(reader.current()).toEqual(initial);
+      expect(warning()).toMatchObject({ state: "unknown", detail: replicaStatusUnavailable });
+      expect(proof.get()?.stamp).toBeNull();
+
+      ready = true;
+      await model.fillHistory(Date.now() + 30_000, signal);
+      expect(checkpoints).toEqual(
+        proposedFrontier === null ? [2 * hour, 2 * hour] : [2 * hour, 2 * hour, hour]
+      );
+      expect(checkpoint()).toMatchObject({
+        generation: initial.id,
+        completeFrom: proposedFrontier,
+      });
+      expect(parts(reader.db)).toEqual([hour, 2 * hour]);
+      expect(pending()).toEqual([]);
+      expect(reader.current()).toEqual(initial);
+      expect(warning()).toMatchObject({ state: "unknown", detail: replicaStatusUnavailable });
+      expect(proof.get()?.stamp).toBeNull();
+    } finally {
+      reader.close();
+      model.close();
     }
   }
 );

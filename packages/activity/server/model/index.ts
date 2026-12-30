@@ -2960,6 +2960,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           await sources.proveReplica(signal);
           unavailable = new Set(unavailableReplicaStatus());
         }
+        signal.throwIfAborted();
         requireReplicaScope();
         operation = stage("publishing the generation");
         const started = performance.now();
