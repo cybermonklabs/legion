@@ -129,7 +129,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
-  Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
+  A private API edit and its events are published only after a successful commit, by the caller of `Commit` and not by the queue.
+  A commit proven unsent releases that private edit without failing the shared room or consuming another editor's pending update and author credit; an unknown outcome fails and reloads the room.
+  Settlement can expose a repair before its commit, so a repair not stored still requires failure and reload even when COMMIT was unsent.
 
 - `internal/dispatch/asks` alone writes an ask, but for the restore of the decisions step (`internal/dispatch/docs/decision_restore.go`), and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
@@ -913,7 +915,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the calls of session mail, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
-  `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+  `presence` writes presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
   `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.
