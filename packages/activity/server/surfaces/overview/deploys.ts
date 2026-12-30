@@ -3,7 +3,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Migration, RefreshStep } from "../../model";
-import { type StoreReader, visibleSince } from "../../sources/store";
+import {
+  type Params,
+  partsWithinFieldLimit,
+  type StoreReader,
+  visibleSince,
+} from "../../sources/store";
 import { visibleRepositories } from "../../sources/visibility";
 import { type Git, mirrorPath } from "../change-effect/mirror";
 import { pullCreditCoverageReason } from "../pulls/contract";
@@ -65,6 +70,10 @@ export const deploysMigrations: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    id: "overview.deploys.004",
+    sql: "CREATE TABLE overview_deploy_retry (repo TEXT PRIMARY KEY) STRICT;",
+  },
 ];
 
 /**
@@ -104,21 +113,32 @@ FROM events.project_deploys_public
 WHERE current = 1 AND commit_sha != '' AND written_at < ${observedParam}
 GROUP BY repo, program`;
 
+const mergeDeliveryRows = `SELECT lower(repository) AS repo, number,
+  argMax(JSONExtractString(payload, 'merge_commit_sha'), received_at) AS commit,
+  toUnixTimestamp64Milli(max(received_at)) AS receivedAt
+FROM events.github_deliveries_public
+WHERE kind = 'pr' AND action = 'closed' AND JSONExtractString(payload, 'merged') = 'true'`;
+
+const observedMergeDelivery = `AND JSONExtractString(payload, 'merge_commit_sha') != ''
+  AND received_at < ${observedParam}`;
+
 /**
  * The merge commit of each merged pull request of `repositories` that a delivery the store wrote
  * from `lower` until the observation closed. The Pull requests surface keeps the head commit, not
  * the merge commit, so it comes from the delivery that closed the pull request.
  */
 export const mergeCommitsSql = `/* overview: merge commits */
-SELECT lower(repository) AS repo, number,
-  argMax(JSONExtractString(payload, 'merge_commit_sha'), received_at) AS commit,
-  toUnixTimestamp64Milli(max(received_at)) AS receivedAt
-FROM events.github_deliveries_public
-WHERE kind = 'pr' AND action = 'closed' AND JSONExtractString(payload, 'merged') = 'true'
+${mergeDeliveryRows}
   AND lower(repository) IN {repositories:Array(String)}
-  AND JSONExtractString(payload, 'merge_commit_sha') != ''
-  AND received_at < ${observedParam}
+  ${observedMergeDelivery}
   AND written_at >= fromUnixTimestamp64Milli({lower:Int64}, 'UTC') AND written_at < ${observedParam}
+GROUP BY repo, number`;
+
+export const mergeCommitsByNumberSql = `/* overview: merge commits by number */
+${mergeDeliveryRows}
+  AND lower(repository) = {repository:String} AND number IN {numbers:Array(UInt64)}
+  ${observedMergeDelivery}
+  AND written_at < ${observedParam}
 GROUP BY repo, number`;
 
 /** The credited merged pull requests the Pull requests surface prepared, which the Done lists show. */
@@ -290,15 +310,12 @@ export const pathReadMarginMs = 20_000;
  * each deploy commit's program folders by commit, permanently, because neither ever changes, so a
  * later reader of the same tree pays nothing.
  *
- * The step keeps the merge commit of every merged pull request of the repositories with deploys,
- * so a merge credited later needs no read. After a read it kept (`overview_deploy_read`, written
- * with the step's kept preparation, `context.last`), a refresh reads only the merge deliveries the
- * store wrote since for each repository that read covered and the store shows now
- * (`visibleRepositories`), and reads whole every other repository: the store's views hide the
- * deliveries of a repository that a project not marked public names, and write no row when that
- * changes, so a repository made private loses its kept merges and one made public gains its older
- * ones. A read covers only the repositories the store showed at it. A repository read whole
- * replaces its kept merges, and one with no deploy any more drops them.
+ * The cache holds observed deliveries. The stock views cannot verify that the credit census or
+ * the set of current builds is complete, so the step does not advance `overview_deploy_read`.
+ * Recent discovery fills the cache, and credited numbers still missing get a direct read.
+ * Only a repository with a known missing delivery can need a whole read on retry. A retry may
+ * return an incomplete set, so observed deliveries stay cached while the repository is followed
+ * and visible. Other visible repositories can reuse any held bound.
  */
 export function deploysStep({
   store,
@@ -318,54 +335,87 @@ export function deploysStep({
       );
       const repositories = [...new Set(deploys.map(({ repo }) => repo.toLowerCase()))].sort();
       const visible = await visibleRepositories(store, repositories, signal);
-      const read = db
-        .query<{ observed: number; repositories: string }, []>(
-          "SELECT observed, repositories FROM overview_deploy_read"
-        )
-        .get();
-      const since =
-        last?.observedAt != null && read?.observed === last.observedAt
-          ? visibleSince(last.observedAt)
-          : null;
-      const readBefore: string[] =
-        since === null || read === null ? [] : JSON.parse(read.repositories);
-      const covered = repositories.filter((repo) => visible.has(repo) && readBefore.includes(repo));
-      const whole = repositories.filter((repo) => !covered.includes(repo));
-      const readMerges = async (repositories: string[], lower: number) =>
-        repositories.length === 0
-          ? []
-          : collect(
-              store(
-                mergeCommitsSql,
-                { repositories, lower, observedAt },
-                (raw) => mergeRow.parse(raw),
-                signal,
-                30
-              )
-            );
-      const freshMerges = (
-        await Promise.all([readMerges(whole, 0), readMerges(covered, since ?? 0)])
-      ).flat();
-      const merged = keptMerges(db, covered);
-      for (const merge of freshMerges) {
-        const key = `${merge.repo}#${merge.number}`;
-        if (merge.receivedAt >= (merged.get(key)?.receivedAt ?? 0)) merged.set(key, merge);
-      }
       const credited = pullCredits
         ? await pullCredits
         : db.query<{ repo: string; number: number }, []>(creditedMergesSql).all();
       signal.throwIfAborted();
-      const keys = new Set(credited.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`));
-      const followedRepositories = new Set(repositories);
-      const deliveryGaps = new Set(
-        credited.flatMap(({ repo, number }) => {
+      const keys = new Map(
+        credited.map(({ repo, number }) => {
           const repository = repo.toLowerCase();
-          return followedRepositories.has(repository) && !merged.has(`${repository}#${number}`)
-            ? [repository]
-            : [];
+          return [`${repository}#${number}`, { repository, number }];
         })
       );
-      const merges = [...keys]
+      const creditedRepositories = new Set([...keys.values()].map(({ repository }) => repository));
+      const previousGaps = new Set(
+        db
+          .query<{ repo: string }, []>("SELECT repo FROM overview_deploy_retry")
+          .all()
+          .map(({ repo }) => repo)
+      );
+      const whole = repositories.filter(
+        (repo) => previousGaps.has(repo) && creditedRepositories.has(repo)
+      );
+      const wholeSet = new Set(whole);
+      const incremental = repositories.filter((repo) => !wholeSet.has(repo));
+      const keptRepositories =
+        last === null ? [] : repositories.filter((repo) => visible.has(repo));
+      const read =
+        whole.length > 0
+          ? db
+              .query<{ observed: number; repositories: string }, []>(
+                "SELECT observed, repositories FROM overview_deploy_read"
+              )
+              .get()
+          : null;
+      const held = new Set<string>(read === null ? [] : JSON.parse(read.repositories));
+      const fromHeld = keptRepositories.filter((repo) => !wholeSet.has(repo) && held.has(repo));
+      const fromHeldSet = new Set(fromHeld);
+      const recent = incremental.filter((repo) => !fromHeldSet.has(repo));
+      const since = visibleSince(last?.observedAt ?? observedAt);
+      const readMerges = (sql: string, params: Params) =>
+        collect(store(sql, params, (raw) => mergeRow.parse(raw), signal, 30));
+      const discover = (repositories: string[], lower: number) =>
+        repositories.length === 0
+          ? []
+          : readMerges(mergeCommitsSql, { repositories, lower, observedAt });
+      const freshMerges = (
+        await Promise.all([
+          discover(whole, 0),
+          discover(fromHeld, read === null ? since : visibleSince(read.observed)),
+          discover(recent, since),
+        ])
+      ).flat();
+      const merged = keptMerges(db, keptRepositories);
+      const keep = (merge: MergeCommit) => {
+        const key = `${merge.repo}#${merge.number}`;
+        if (merge.receivedAt >= (merged.get(key)?.receivedAt ?? 0)) merged.set(key, merge);
+      };
+      for (const merge of freshMerges) keep(merge);
+      const followedRepositories = new Set(repositories);
+      const unresolved = new Map<string, number[]>();
+      for (const [key, { repository, number }] of keys) {
+        if (!followedRepositories.has(repository) || wholeSet.has(repository) || merged.has(key))
+          continue;
+        const numbers = unresolved.get(repository) ?? [];
+        numbers.push(number);
+        unresolved.set(repository, numbers);
+      }
+      for (const [repository, missing] of unresolved)
+        for (const numbers of partsWithinFieldLimit(missing, (number) => number)) {
+          const recovered = await readMerges(mergeCommitsByNumberSql, {
+            repository,
+            numbers,
+            observedAt,
+          });
+          for (const merge of recovered) {
+            keep(merge);
+            freshMerges.push(merge);
+          }
+        }
+      const deliveryGaps = new Set<string>();
+      for (const [key, { repository }] of keys)
+        if (followedRepositories.has(repository) && !merged.has(key)) deliveryGaps.add(repository);
+      const merges = [...keys.keys()]
         .flatMap((key) => merged.get(key) ?? [])
         .sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.number - b.number));
       const known = keptPaths(db, repositories);
@@ -501,7 +551,7 @@ export function deploysStep({
         ]);
         db.query(
           "DELETE FROM overview_deploy_merged WHERE repo NOT IN (SELECT value FROM json_each(?))"
-        ).run(JSON.stringify(covered));
+        ).run(JSON.stringify(keptRepositories));
         const writeMerged = db.query(
           `INSERT INTO overview_deploy_merged (repo, number, commit_sha, received_at) VALUES (?,?,?,?)
            ON CONFLICT(repo, number) DO UPDATE SET commit_sha = excluded.commit_sha,
@@ -510,18 +560,9 @@ export function deploysStep({
         );
         for (const merge of freshMerges)
           writeMerged.run(merge.repo, merge.number, merge.commit, merge.receivedAt);
-        if (deliveryGaps.size === 0) {
-          db.run("DELETE FROM overview_deploy_read");
-          db.run("INSERT INTO overview_deploy_read VALUES (?,?)", [
-            observedAt,
-            JSON.stringify(repositories.filter((repo) => visible.has(repo))),
-          ]);
-        } else if (read !== null) {
-          const saved: string[] = JSON.parse(read.repositories);
-          db.run("UPDATE overview_deploy_read SET repositories = ?", [
-            JSON.stringify(saved.filter((repo) => !deliveryGaps.has(repo))),
-          ]);
-        }
+        db.run("DELETE FROM overview_deploy_retry");
+        const retry = db.query("INSERT INTO overview_deploy_retry VALUES (?)");
+        for (const repo of deliveryGaps) retry.run(repo);
         return undefined;
       };
     },

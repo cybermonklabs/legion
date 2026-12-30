@@ -5,8 +5,8 @@ import {
   recordSql,
   replaySql,
 } from "../../sources/sql-workload";
-import type { Param, StoreReader } from "../../sources/store";
-import { mergeCommitsSql } from "./deploys";
+import type { Param, Params, StoreReader } from "../../sources/store";
+import { mergeCommitsByNumberSql, mergeCommitsSql } from "./deploys";
 
 function literal(value: Param): string {
   if (typeof value === "number") return String(value);
@@ -112,11 +112,10 @@ afterAll(async () => {
   }
 });
 
-async function merges(lower: number) {
+async function mergeRows(sql: string, params: Params) {
   const rows: { repo: string; number: number; commit: string; receivedAt: number }[] = [];
-  const params = { repositories: [widgets], lower, observedAt };
   const decode = (raw: unknown) => raw as Record<string, unknown>;
-  for await (const row of store(mergeCommitsSql, params, decode, new AbortController().signal))
+  for await (const row of store(sql, params, decode, new AbortController().signal))
     rows.push({
       repo: String(row.repo),
       number: Number(row.number),
@@ -124,6 +123,10 @@ async function merges(lower: number) {
       receivedAt: Number(row.receivedAt),
     });
   return rows.toSorted((a, b) => a.number - b.number);
+}
+
+function merges(lower: number) {
+  return mergeRows(mergeCommitsSql, { repositories: [widgets], lower, observedAt });
 }
 
 sqlTest(
@@ -139,5 +142,21 @@ sqlTest(
   "a read of the merge commits written since a kept read has no delivery written after the observation",
   async () => {
     expect(await merges(at("23:00:00"))).toEqual([]);
+  }
+);
+
+sqlTest(
+  "a named lookup returns only its credited repository and numbers through the cut",
+  async () => {
+    expect(
+      await mergeRows(mergeCommitsByNumberSql, {
+        repository: widgets,
+        numbers: [1, 2, 3, 4, 5],
+        observedAt,
+      })
+    ).toEqual([{ repo: widgets, number: 1, commit: sha(1), receivedAt: at("08:00:00") }]);
+    expect(
+      await mergeRows(mergeCommitsByNumberSql, { repository: widgets, numbers: [5], observedAt })
+    ).toEqual([]);
   }
 );

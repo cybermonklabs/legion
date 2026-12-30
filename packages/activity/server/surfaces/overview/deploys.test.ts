@@ -32,6 +32,7 @@ import {
   deploysStep,
   deploysSurface,
   inFolder,
+  mergeCommitsByNumberSql,
   mergeCommitsSql,
   type RepositoryReader,
   readProduction,
@@ -169,18 +170,22 @@ function storeOf(
     const read: Read = { sql, params };
     reads.push(read);
     const lower = Number(params.lower ?? 0);
-    const repositories = (params.repositories ?? []) as readonly string[];
+    const keyed = sql === mergeCommitsByNumberSql;
+    const repositories = (params.repositories ??
+      (keyed ? [params.repository] : [])) as readonly string[];
+    const numbers = params.numbers as readonly number[] | undefined;
     const written = merges.filter(
       (row) =>
         repositories.includes(row.repo) &&
+        (numbers === undefined || numbers.includes(row.number)) &&
         (row.written ?? row.receivedAt) >= lower &&
         (row.visible ?? row.written ?? row.receivedAt) <= Number(params.observedAt)
     );
-    if (sql === mergeCommitsSql) read.merges = written.map(({ number }) => number);
+    if (sql === mergeCommitsSql || keyed) read.merges = written.map(({ number }) => number);
     const rows =
       sql === currentDeploysSql
         ? deploys.map((row) => ({ ...row, deployedAt: String(row.deployedAt) }))
-        : sql === mergeCommitsSql
+        : sql === mergeCommitsSql || keyed
           ? written.map(({ written: _, visible: __, ...row }) => ({
               ...row,
               receivedAt: String(row.receivedAt),
@@ -983,6 +988,114 @@ const mergesRead = (reads: readonly Read[]) =>
     .filter((read) => read.sql === mergeCommitsSql)
     .map(({ params, merges }) => [params.repositories, merges])
     .sort();
+const mergeLookups = (reads: readonly Read[]) =>
+  reads
+    .filter(({ sql }) => sql === mergeCommitsByNumberSql)
+    .map(({ params, merges }) => [params.repository, params.numbers, merges]);
+
+test("stock discovery starts recent and a cold cache looks up only missing credited merge keys", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const historical = Array.from({ length: 10 }, (_, index) =>
+    merge(widgets, 100 + index, commits.alphaOnly ?? "")
+  );
+  const options = {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "app", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+    ],
+    merges: [merge(widgets, 1, commits.alphaOnly ?? ""), ...historical],
+    uncredited: historical.map(({ number }) => number),
+    repository: reader([], {}),
+  };
+  const db = model();
+  const key = { repository: widgets, number: 1 };
+  try {
+    const cold: Read[] = [];
+    await refresh(db, { ...options, reads: cold });
+    expect(cold.filter(({ params }) => params.lower === 0)).toEqual([]);
+    expect(mergeLookups(cold)).toEqual([[widgets, [1], [1]]]);
+    expect(cold.flatMap(({ merges }) => merges ?? [])).toEqual([1]);
+    expect(readProduction(db, [key])?.rows.get(`${widgets}#1`)).toEqual({
+      deployed: 1,
+      affected: 1,
+      reason: null,
+    });
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toBeNull();
+
+    const warm: Read[] = [];
+    await refresh(db, { ...options, at: later, last: kept, reads: warm });
+    expect(warm.flatMap(({ merges }) => merges ?? [])).toEqual([]);
+    expect(warm.filter(({ params }) => params.lower === 0 || params.numbers !== undefined)).toEqual(
+      []
+    );
+    expect(readProduction(db, [key])?.rows.get(`${widgets}#1`)?.deployed).toBe(1);
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toBeNull();
+  } finally {
+    db.close();
+  }
+});
+
+test("a known delivery gap retries only its repository and reads no unrelated history", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const prior = merge(widgets, 1, commits.alphaOnly ?? "");
+  const missing = {
+    ...merge(widgets, 2, commits.betaOnly ?? ""),
+    receivedAt: at("23:24:00"),
+    written: at("23:25:00"),
+    visible: at("23:40:00"),
+  };
+  const unrelated = Array.from({ length: 10 }, (_, index) =>
+    merge(oneApp, 100 + index, oneAppMirror.commits.alphaOnly ?? "")
+  );
+  const options = {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "app", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      {
+        repo: oneApp,
+        program: "app",
+        commit: oneAppMirror.commits.both ?? "",
+        deployedAt: at("09:00:00"),
+      },
+    ],
+    merges: [prior, missing, ...unrelated],
+    repository: reader([], {}),
+  };
+  const db = model();
+  try {
+    await refresh(db, { ...options, uncredited: [2] });
+    // A model left by an older writer can already contain a saved bound.
+    db.run("DELETE FROM overview_deploy_read");
+    db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [
+      kept,
+      JSON.stringify([oneApp, widgets]),
+    ]);
+    const next = { ...options, at: later, last: kept };
+    await refresh(db, { ...next, omittedDelivery: missing });
+    const key = { repository: widgets, number: 2 };
+    expect(readProduction(db, [key])?.rows.get(`${widgets}#2`)?.reason).toMatch(/merge delivery/i);
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+    const retry: Read[] = [];
+    await refresh(db, { ...next, last: laterObserved, reads: retry });
+    expect(
+      retry
+        .filter(({ sql, params }) => sql === mergeCommitsSql && params.lower === 0)
+        .map(({ params, merges }) => [params.repositories, merges])
+    ).toEqual([[[widgets], [1, 2]]]);
+    expect(
+      retry
+        .filter(({ sql, params }) => sql === mergeCommitsSql && params.lower !== 0)
+        .map(({ params, merges }) => [params.repositories, params.lower, merges])
+    ).toEqual([[[oneApp], at("23:15:00"), []]]);
+    expect(retry.flatMap(({ merges }) => merges ?? []).filter((number) => number >= 100)).toEqual(
+      []
+    );
+    expect(readProduction(db, [key])?.rows.get(`${widgets}#2`)?.deployed).toBe(1);
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+  } finally {
+    db.close();
+  }
+});
 
 test("an omitted delivery for a known merge leaves its production unknown and keeps the merge frontier", async () => {
   const { mirrors, commits } = widgetsMirror;
@@ -1014,18 +1127,22 @@ test("an omitted delivery for a known merge leaves its production unknown and ke
   const healthy = model();
   const omitted = model();
   try {
-    for (const db of [healthy, omitted]) await refresh(db, { ...options, uncredited: [2] });
+    for (const db of [healthy, omitted]) {
+      await refresh(db, { ...options, uncredited: [2] });
+      db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [kept, JSON.stringify([widgets])]);
+    }
     const next = { ...options, at: later, last: kept };
 
     const healthyReads: Read[] = [];
     await refresh(healthy, { ...next, reads: healthyReads });
     expect(deliveryReads(healthyReads)).toEqual([{ params: incremental, merges: [2] }]);
     expect(readProduction(healthy, [key])?.rows.get(`${widgets}#2`)).toEqual(placement);
-    expect(frontier(healthy)).toEqual({ observed: laterObserved });
+    expect(frontier(healthy)).toEqual({ observed: kept });
 
     const omissionReads: Read[] = [];
     await refresh(omitted, { ...next, omittedDelivery: newMerge, reads: omissionReads });
     expect(deliveryReads(omissionReads)).toEqual([{ params: incremental, merges: [] }]);
+    expect(mergeLookups(omissionReads)).toEqual([[widgets, [2], []]]);
     const missing = readProduction(omitted, [key]);
     expect(missing?.rows.get(`${widgets}#2`)).toEqual({
       deployed: null,
@@ -1034,21 +1151,31 @@ test("an omitted delivery for a known merge leaves its production unknown and ke
     });
     expect(missing?.unknownReason).toMatch(/merge delivery/i);
     expect(frontier(omitted)).toEqual({ observed: kept });
+    const earlierKey = { repository: widgets, number: 1 };
+    expect(readProduction(omitted, [earlierKey])?.rows.get(`${widgets}#1`)).toEqual(placement);
 
     const retryReads: Read[] = [];
-    await refresh(omitted, { ...next, last: laterObserved, reads: retryReads });
+    await refresh(omitted, {
+      ...next,
+      last: laterObserved,
+      omittedDelivery: earlier,
+      reads: retryReads,
+    });
     expect(deliveryReads(retryReads)).toEqual([
-      { params: { ...incremental, lower: 0 }, merges: [1, 2] },
+      { params: { ...incremental, lower: 0 }, merges: [2] },
     ]);
     expect(readProduction(omitted, [key])?.rows.get(`${widgets}#2`)).toEqual(placement);
-    expect(frontier(omitted)).toEqual({ observed: laterObserved });
+    expect(readProduction(omitted, [earlierKey])?.rows.get(`${widgets}#1`)).toEqual(placement);
+    expect(frontier(omitted)).toEqual({ observed: kept });
 
     const resumedReads: Read[] = [];
     await refresh(omitted, { ...next, last: laterObserved, reads: resumedReads });
     expect(deliveryReads(resumedReads)).toEqual([
       { params: { ...incremental, lower: advancedLower }, merges: [] },
     ]);
+    expect(mergeLookups(resumedReads)).toEqual([]);
     expect(readProduction(omitted, [key])?.rows.get(`${widgets}#2`)).toEqual(placement);
+    expect(readProduction(omitted, [earlierKey])?.rows.get(`${widgets}#1`)).toEqual(placement);
   } finally {
     healthy.close();
     omitted.close();
@@ -1076,8 +1203,13 @@ test("an omitted newer deployment leaves current production unknown even when an
     const db = model();
     try {
       await refresh(db, { ...options, deploys: [older] });
+      db.run("DELETE FROM overview_deploy_read");
+      db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [kept, JSON.stringify([widgets])]);
       const latest = deployHistory.at(-1) ?? expect.unreachable();
       await refresh(db, { ...options, deploys: [latest], at: later, last: kept });
+      expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({
+        observed: kept,
+      });
       return readProduction(db, [key]);
     } finally {
       db.close();
@@ -1101,6 +1233,70 @@ test("an omitted newer deployment leaves current production unknown even when an
     reason: expect.stringMatching(currentDeploymentsReason),
   });
   expect(full?.unknownReason).toMatch(currentDeploymentsReason);
+});
+
+test("a newly returned deployment recovers its credited delivery outside recent discovery", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const earlier = {
+    repo: widgets,
+    program: "app",
+    commit: commits.both ?? "",
+    deployedAt: at("09:00:00"),
+  };
+  const missedDeploy = {
+    repo: oneApp,
+    program: "app",
+    commit: oneAppMirror.commits.both ?? "",
+    deployedAt: at("23:35:00"),
+  };
+  const delivery = {
+    ...merge(oneApp, 2, oneAppMirror.commits.alphaOnly ?? ""),
+    receivedAt: at("23:24:00"),
+    written: at("23:25:00"),
+    visible: at("23:40:00"),
+  };
+  const options = {
+    mirrors,
+    merges: [merge(widgets, 1, commits.alphaOnly ?? ""), delivery],
+    repository: reader([], {}),
+  };
+  const db = model();
+  const requested = [{ repository: oneApp, number: 2 }];
+  try {
+    await refresh(db, { ...options, deploys: [earlier], uncredited: [2] });
+    db.run("DELETE FROM overview_deploy_read");
+    db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [kept, JSON.stringify([widgets])]);
+    const fault: Read[] = [];
+    await refresh(db, { ...options, deploys: [earlier], at: later, last: kept, reads: fault });
+    expect(mergesRead(fault)).toEqual([[[widgets], []]]);
+    expect(mergeLookups(fault)).toEqual([]);
+    expect(readProduction(db, requested)?.rows.get(`${oneApp}#2`)).toMatchObject({
+      affected: null,
+      deployed: null,
+      reason: expect.stringMatching(/no deploy records/i),
+    });
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+
+    const retry: Read[] = [];
+    await refresh(db, {
+      ...options,
+      deploys: [earlier, missedDeploy],
+      at: later,
+      last: laterObserved,
+      reads: retry,
+    });
+    expect(mergesRead(retry)).toEqual([[[oneApp, widgets], []]]);
+    expect(mergeLookups(retry)).toEqual([[oneApp, [2], [2]]]);
+    expect(readProduction(db, requested)?.rows.get(`${oneApp}#2`)).toEqual({
+      affected: 1,
+      deployed: 1,
+      reason: null,
+    });
+    expect(readProduction(db, requested)?.unknownReason).toMatch(currentDeploymentsReason);
+    expect(db.query("SELECT observed FROM overview_deploy_read").get()).toEqual({ observed: kept });
+  } finally {
+    db.close();
+  }
 });
 
 test("a refresh after a kept one reads the running builds whole and only the merges written since it, and keeps the rest", async () => {
@@ -1187,7 +1383,7 @@ test("a refresh after a kept one reads the running builds whole and only the mer
   full.close();
 });
 
-test("a merge first credited after the kept read is placed from the kept merges, with no read of its own", async () => {
+test("a merge newly credited after recent discovery is looked up by number", async () => {
   const { mirrors, commits } = widgetsMirror;
   const repository = reader(["alpha", "nested/beta"], {
     [commits.alphaOnly ?? ""]: ["alpha/main.go"],
@@ -1225,6 +1421,7 @@ test("a merge first credited after the kept read is placed from the kept merges,
     reads,
   });
   expect(mergesRead(reads)).toEqual([[[widgets], [5]]]);
+  expect(mergeLookups(reads)).toEqual([[widgets, [9], [9]]]);
   expect(
     readProduction(db, [{ repository: widgets, number: 9 }])?.rows.get(`${widgets}#9`)
   ).toEqual({ deployed: 1, affected: 1, reason: null });
@@ -1234,7 +1431,7 @@ test("a merge first credited after the kept read is placed from the kept merges,
   db.close();
 });
 
-test("a repository the kept merges do not cover has its merges read whole, and a kept preparation with no kept read reads every repository whole", async () => {
+test("an empty cache and a newly followed repository look up only their credited historical deliveries", async () => {
   const byFolder = widgetsMirror;
   const whole = oneAppMirror;
   const repository = reader(["alpha", "nested/beta"], {
@@ -1279,7 +1476,8 @@ test("a repository the kept merges do not cover has its merges read whole, and a
     first
       .filter(({ sql }) => sql === mergeCommitsSql)
       .map(({ params }) => [params.repositories, params.lower])
-  ).toEqual([[[widgets], 0]]);
+  ).toEqual([[[widgets], at("23:00:00")]]);
+  expect(mergeLookups(first)).toEqual([[widgets, [1], [1]]]);
   const deploys = [
     ...widgetsBuilds,
     { repo: oneApp, program: "blue", commit: whole.commits.both ?? "", deployedAt: at("23:35:00") },
@@ -1294,10 +1492,8 @@ test("a repository the kept merges do not cover has its merges read whole, and a
     last: cut.observedAt,
     reads,
   });
-  expect(mergesRead(reads)).toEqual([
-    [[oneApp], [11]],
-    [[widgets], [6]],
-  ]);
+  expect(mergesRead(reads)).toEqual([[[oneApp, widgets], [6]]]);
+  expect(mergeLookups(reads)).toEqual([[oneApp, [11], [11]]]);
   expect(
     readProduction(db, [{ repository: widgets, number: 6 }])?.rows.get(`${widgets}#6`)
   ).toEqual({ deployed: 1, affected: 1, reason: null });

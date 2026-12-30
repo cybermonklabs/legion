@@ -124,6 +124,9 @@ Foreground steps prepare at the same time and read staged core data through `con
 Each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 Overview prepares deployment placement from the Pulls credits for the same refresh.
 When both steps run, the writer keeps that placement only if it keeps the Pulls write.
+The stock deployment and credit reads support observations of the rows they returned, so they leave any saved merge checkpoint fixed.
+Overview finds older deliveries by the credited pull request numbers missing from its cache.
+Only a repository with a missing credited delivery gets a whole-repository retry.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
 `surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
 A first fill larger than the budget goes in parts, newest first.

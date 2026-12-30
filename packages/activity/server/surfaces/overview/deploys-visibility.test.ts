@@ -19,6 +19,7 @@ import {
   currentDeploysSql,
   deploysMigrations,
   deploysStep,
+  mergeCommitsByNumberSql,
   mergeCommitsSql,
   readProduction,
 } from "./deploys";
@@ -35,7 +36,14 @@ const first: ReadCut = {
 const second: ReadCut = { ...first, to: at("23:40:00"), observedAt: at("23:45:00") };
 const sha = (n: number) => n.toString(16).padStart(40, "a");
 
-type Merge = { repo: string; number: number; commit: string; receivedAt: number };
+type Merge = {
+  repo: string;
+  number: number;
+  commit: string;
+  receivedAt: number;
+  writtenAt?: number;
+};
+type DeployRead = { sql: string; params: Params; returned?: string[] };
 
 type World = { runs: string[]; merges: Merge[]; hidden: Set<string> };
 
@@ -46,27 +54,40 @@ const deploys = [widgets, hidden].map((repo) => ({
   deployedAt: String(at("09:00:00")),
 }));
 
-function storeOf(world: World, reads: { sql: string; params: Params }[]): StoreReader {
+function storeOf(world: World, reads: DeployRead[], omittedDelivery?: Merge): StoreReader {
   return async function* read<T>(sql: string, params: Params, decode: (raw: unknown) => T) {
-    reads.push({ sql, params });
-    const asked = (params.repositories ?? []) as readonly string[];
+    const receipt: DeployRead = { sql, params };
+    reads.push(receipt);
+    const { repository } = params;
+    const asked = (params.repositories ??
+      (typeof repository === "string" ? [repository] : [])) as readonly string[];
     const shown = (repo: string) => asked.includes(repo) && !world.hidden.has(repo);
+    const numbers = params.numbers as readonly number[] | undefined;
     const observedAt = Number(params.observedAt);
+    if (sql === mergeCommitsSql || sql === mergeCommitsByNumberSql) {
+      const lower = Number(params.lower ?? 0);
+      const deliveries = world.merges.filter((row) => {
+        const writtenAt = row.writtenAt ?? row.receivedAt;
+        return (
+          row !== omittedDelivery &&
+          shown(row.repo) &&
+          (numbers === undefined || numbers.includes(row.number)) &&
+          row.receivedAt < observedAt &&
+          writtenAt >= lower &&
+          writtenAt < observedAt
+        );
+      });
+      receipt.returned = mergedKeys(deliveries);
+      for (const { repo, number, commit, receivedAt } of deliveries)
+        yield decode({ repo, number, commit, receivedAt: String(receivedAt) });
+      return;
+    }
     const rows =
       sql === currentDeploysSql
         ? deploys
         : sql === visibleRepositoriesSql
           ? [...new Set(world.runs)].filter(shown).map((repository) => ({ repository }))
-          : sql === mergeCommitsSql
-            ? world.merges
-                .filter(
-                  (row) =>
-                    shown(row.repo) &&
-                    row.receivedAt >= Number(params.lower) &&
-                    row.receivedAt < observedAt
-                )
-                .map((row) => ({ ...row, receivedAt: String(row.receivedAt) }))
-            : [];
+          : [];
     for (const row of rows) yield decode(row);
   };
 }
@@ -85,7 +106,7 @@ const mirrors = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "deploys-visibi
 afterAll(() => rmSync(mirrors, { recursive: true, force: true }));
 
 async function refresh(db: Database, world: World, cut: ReadCut, last: number | null) {
-  const reads: { sql: string; params: Params }[] = [];
+  const reads: DeployRead[] = [];
   const step = deploysStep({
     store: storeOf(world, reads),
     git: noGit,
@@ -168,6 +189,10 @@ const mergeReads = (reads: { sql: string; params: Params }[]) =>
     .filter(({ sql }) => sql === mergeCommitsSql)
     .map(({ params }) => [params.repositories, params.lower === 0 ? "whole" : "since"])
     .sort();
+const keyedReads = (reads: DeployRead[]) =>
+  reads
+    .filter(({ sql }) => sql === mergeCommitsByNumberSql)
+    .map(({ params, returned }) => [params.repository, params.numbers, returned]);
 
 test("a repository made private, with nothing else changing, loses its kept merges at the next refresh, as a full read has none", async () => {
   const { incremental, full, reads } = await twoRefreshes(
@@ -176,10 +201,8 @@ test("a repository made private, with nothing else changing, loses its kept merg
   );
   expect(mergedKeys(full.merged)).toEqual([`${widgets}#1`]);
   expect(incremental).toEqual(full);
-  expect(mergeReads(reads)).toEqual([
-    [[hidden], "whole"],
-    [[widgets], "since"],
-  ]);
+  expect(mergeReads(reads)).toEqual([[[hidden, widgets], "since"]]);
+  expect(keyedReads(reads)).toEqual([]);
 });
 
 test("a repository made public, with nothing else changing, gains the merges it had before at the next refresh, as a full read has them", async () => {
@@ -189,10 +212,8 @@ test("a repository made public, with nothing else changing, gains the merges it 
   );
   expect(mergedKeys(full.merged)).toEqual([`${hidden}#11`, `${widgets}#1`]);
   expect(incremental).toEqual(full);
-  expect(mergeReads(reads)).toEqual([
-    [[hidden], "whole"],
-    [[widgets], "since"],
-  ]);
+  expect(mergeReads(reads)).toEqual([[[hidden, widgets], "since"]]);
+  expect(keyedReads(reads)).toEqual([[hidden, [11], [`${hidden}#11`]]]);
 });
 
 test("a merge written between two refreshes of shown repositories is read since the kept read, as a full read has it", async () => {
@@ -203,14 +224,12 @@ test("a merge written between two refreshes of shown repositories is read since 
   expect(mergeReads(reads)).toEqual([[[hidden, widgets], "since"]]);
 });
 
-test("a repository with no workflow run, and so never shown visible, has its merges read whole at each refresh", async () => {
+test("a repository with no visibility hint reads only the missing credited numbers on refresh", async () => {
   const world = { runs: [widgets], merges, hidden: new Set<string>() };
   const { incremental, full, reads } = await twoRefreshes(world, world);
   expect(incremental).toEqual(full);
-  expect(mergeReads(reads)).toEqual([
-    [[hidden], "whole"],
-    [[widgets], "since"],
-  ]);
+  expect(mergeReads(reads)).toEqual([[[hidden, widgets], "since"]]);
+  expect(keyedReads(reads)).toEqual([[hidden, [11], [`${hidden}#11`]]]);
 });
 
 async function publishCredits(
@@ -221,9 +240,18 @@ async function publishCredits(
   {
     refusesCredits = false,
     omittedCredit,
-  }: { refusesCredits?: boolean; omittedCredit?: number } = {}
+    deliveries = merges,
+    omittedDelivery,
+    deployReads = [],
+  }: {
+    refusesCredits?: boolean;
+    omittedCredit?: number;
+    deliveries?: Merge[];
+    omittedDelivery?: Merge;
+    deployReads?: DeployRead[];
+  } = {}
 ) {
-  const world = { runs: everyRun, merges, hidden: new Set<string>() };
+  const world = { runs: everyRun, merges: deliveries, hidden: new Set<string>() };
   const row: Omit<Credit, "number"> = {
     repo: widgets,
     project: "DEMO",
@@ -253,7 +281,7 @@ async function publishCredits(
     }
   };
   const deployment = deploysStep({
-    store: storeOf(world, []),
+    store: storeOf(world, deployReads, omittedDelivery),
     git: noGit,
     root: mirrors,
     repository: {
@@ -290,10 +318,85 @@ test("Overview places the Pulls credits that publish at the same observation", a
     expect(mergedKeys(final.placed)).toEqual([`${widgets}#2`]);
     expect(final.production?.get(`${widgets}#1`)?.reason).toMatch(/could not verify deployment/);
     expect(final.production?.get(`${widgets}#2`)?.reason).toMatch(/mirror holds no copy/);
-    expect(final).toEqual(tables(cold.db));
+    const refreshed = tables(cold.db);
+    expect(mergedKeys(final.merged)).toEqual([`${widgets}#1`, `${widgets}#2`]);
+    expect(mergedKeys(refreshed.merged)).toEqual([`${widgets}#2`]);
+    expect(final.placed).toEqual(refreshed.placed);
+    expect(final.production).toEqual(refreshed.production);
   } finally {
     kept.close();
     cold.close();
+  }
+});
+
+test("an omitted Pulls credit and delivery leave the saved Deploys bound available for retry", async () => {
+  const model = openModel(":memory:", deployedMigrations);
+  const { db } = model;
+  const saved = at("23:30:00");
+  const observedAt = at("23:45:00");
+  const delivery = {
+    repo: widgets,
+    number: 2,
+    commit: sha(2),
+    receivedAt: at("23:24:00"),
+    writtenAt: at("23:25:00"),
+  };
+  const deliveries = [...quiet, delivery];
+  const savedRead = db.query("SELECT observed FROM overview_deploy_read");
+  const pull = db.query(
+    "SELECT repo, number, terminal FROM pulls_credit WHERE repo = ? AND number = ?"
+  );
+  const placedMerge = db.query("SELECT * FROM overview_deploy_merge WHERE repo = ? AND number = ?");
+  try {
+    expect(await publishCredits(db, first, "seed", 1, { deliveries: quiet })).toHaveLength(2);
+    expect(mergedKeys(tables(db).placed)).toEqual([`${widgets}#1`]);
+    db.run("DELETE FROM overview_deploy_read");
+    db.run("INSERT INTO overview_deploy_read (observed, repositories) VALUES (?, ?)", [
+      saved,
+      JSON.stringify([widgets]),
+    ]);
+
+    expect(
+      await publishCredits(db, second, "omitted", 2, {
+        deliveries,
+        omittedCredit: 2,
+        omittedDelivery: delivery,
+      })
+    ).toHaveLength(2);
+    expect(pull.get(widgets, 2)).toBeNull();
+    expect(mergedKeys(tables(db).merged)).not.toContain(`${widgets}#2`);
+    expect(placedMerge.get(widgets, 2)).toBeNull();
+    const observedAfterOmission = savedRead.get();
+    expect(observedAfterOmission).toEqual({ observed: saved });
+
+    const overlapReads: DeployRead[] = [];
+    const store = storeOf({ runs: everyRun, merges: deliveries, hidden: new Set() }, overlapReads);
+    const signal = new AbortController().signal;
+    for (const lower of [at("23:30:00"), at("23:15:00")]) {
+      await Array.fromAsync(
+        store(mergeCommitsSql, { repositories: [widgets], lower, observedAt }, (row) => row, signal)
+      );
+    }
+    expect(overlapReads.map(({ returned }) => returned)).toEqual([[], [`${widgets}#2`]]);
+
+    const deployReads: DeployRead[] = [];
+    expect(await publishCredits(db, second, "retry", 2, { deliveries, deployReads })).toHaveLength(
+      2
+    );
+    expect(deployReads.flatMap(({ returned }) => returned ?? [])).toContain(`${widgets}#2`);
+    expect(pull.get(widgets, 2)).toEqual({ repo: widgets, number: 2, terminal: "merged" });
+    expect(placedMerge.get(widgets, 2)).toEqual({
+      repo: widgets,
+      number: 2,
+      commit_sha: delivery.commit,
+      merged_at: at("23:24:00"),
+      affected: null,
+      deployed: null,
+      reason: expect.stringMatching(/mirror holds no copy/),
+    });
+    expect(savedRead.get()).toEqual({ observed: saved });
+  } finally {
+    model.close();
   }
 });
 
