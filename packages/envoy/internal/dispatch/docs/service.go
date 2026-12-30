@@ -159,6 +159,7 @@ type Service struct {
 	editNoticeQuiet             time.Duration
 	shutdownDrain               clock.Deadline
 	issueSettleBudget           time.Duration
+	releaseLimit                time.Duration
 	leaveOwedOnStop             bool
 	clock                       clock.Clock
 	excerptClock                clock.Clock
@@ -1005,7 +1006,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 }
 
 func (s *Service) giveUpRooms(ctx context.Context) {
-	limit := shutdownReleaseLimit
+	limit := cmp.Or(s.releaseLimit, shutdownReleaseLimit)
 	if end, bounded := ctx.Deadline(); bounded {
 		limit = min(limit, time.Until(end)-shutdownFlushReserve)
 	}
