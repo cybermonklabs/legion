@@ -192,7 +192,6 @@ func awaitsManualResults(evidence taskGateResult, head string, checks []displaym
 		evidence.basis.Producer.Commit == "" || evidence.basis.Producer.Commit == head {
 		return false
 	}
-	waiting := make(map[string]bool)
 	for _, check := range checks {
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) ||
 			check.PassStands.Answer == model.PassStandsYes {
@@ -200,12 +199,6 @@ func awaitsManualResults(evidence taskGateResult, head string, checks []displaym
 		}
 		if check.CICheck != "" || check.PassStands.Answer != model.PassStandsNo ||
 			check.PassStands.Reason != model.PassStandsReasonNoResult {
-			return false
-		}
-		waiting[check.BlockID] = true
-	}
-	for _, name := range failing {
-		if !waiting[name] {
 			return false
 		}
 	}
