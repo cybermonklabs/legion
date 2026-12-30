@@ -562,6 +562,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
             event["Elapsed"] = duration
     events_path.write_text("".join(json.dumps(event) + "\n" for event in events))
     running = set()
+    repeated_starts = set()
     passed = set()
     skipped = set()
     terminal = None
@@ -573,8 +574,10 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
         if terminal is not None:
             raise ValueError("Go events follow the package result")
         if action == "run" and test:
-            if test in running or test in passed or test in skipped:
+            if test in passed or test in skipped:
                 raise ValueError(f"Go case ran more than once: {test}")
+            if test in running:
+                repeated_starts.add(test)
             running.add(test)
         if action in {"pass", "fail", "skip"}:
             if not test:
@@ -582,7 +585,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
                     raise ValueError(f"non-passing Go package: {action}")
                 terminal = action
             else:
-                if action == "fail":
+                if action == "fail" or (action == "skip" and test in repeated_starts):
                     raise ValueError(f"non-passing Go case {test}: {action}")
                 elapsed = event.get("Elapsed")
                 if type(elapsed) not in {int, float} or not math.isfinite(elapsed) or elapsed < 0:

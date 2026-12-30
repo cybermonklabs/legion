@@ -990,6 +990,32 @@ esac
         self.assertEqual(row["evidence"], "UNVERIFIED")
         self.assertEqual((self.output / row["report"]).read_text(), skipped)
 
+    def write_go_producer(self, package):
+        (self.output / "go-producers-query.jsonl").write_text(json.dumps({
+            "type": "RULE", "rule": {"name": LABEL, "ruleClass": "go_test"},
+        }) + "\n")
+        (self.output / "go-producers-cquery.jsonl").write_text(json.dumps({
+            "label": LABEL, "archives": [{"label": LABEL, "name": "proof_test", "importpath": package}],
+        }) + "\n")
+        (self.output / "go-producers.json").write_text(json.dumps({
+            LABEL: {"kind": "go_test", "native": LABEL, "importpath": package},
+        }))
+
+    def write_go_test_result(self, xml, package, *, duplicate_attempt=False):
+        self.write_test_result(xml=xml)
+        bep = self.output / "bep.json"
+        lines = [json.loads(line) for line in bep.read_text().splitlines()]
+        target = {"label": LABEL, "configuration": {"id": "fixture"}}
+        result, = (line for line in lines if "testResult" in line["id"])
+        result["testResult"]["testAttemptDurationMillis"] = 100
+        if duplicate_attempt:
+            summary, = (line["testSummary"] for line in lines if "testSummary" in line)
+            summary["totalRunCount"] = 2
+            lines.insert(-1, result)
+        lines.insert(1, {"id": {"targetConfigured": target}, "configured": {"targetKind": "go_test rule"}})
+        bep.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        self.write_go_producer(package)
+
     def test_go_report_refusal_names_the_observed_problem(self):
         fixtures = self.root
         skips = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
@@ -1000,15 +1026,7 @@ esac
                 self.output = self.root / "evidence"
                 self.prepare(evidence="go-cases")
                 self.write_test_result(xml=xml)
-                (self.output / "go-producers-query.jsonl").write_text(json.dumps({
-                    "type": "RULE", "rule": {"name": LABEL, "ruleClass": "go_test"},
-                }) + "\n")
-                (self.output / "go-producers-cquery.jsonl").write_text(json.dumps({
-                    "label": LABEL, "archives": [{"label": LABEL, "name": "proof_test", "importpath": package}],
-                }) + "\n")
-                (self.output / "go-producers.json").write_text(json.dumps({
-                    LABEL: {"kind": "go_test", "native": LABEL, "importpath": package},
-                }))
+                self.write_go_producer(package)
                 self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
                                   succeeds=False)
                 proof = json.loads((self.output / "proof.json").read_text())
@@ -1057,24 +1075,7 @@ esac
                 self.root = fixtures / case
                 self.output = self.root / "evidence"
                 self.prepare(evidence="go-cases")
-                self.write_test_result(xml=xml)
-                bep = self.output / "bep.json"
-                lines = [json.loads(line) for line in bep.read_text().splitlines()]
-                target = {"label": LABEL, "configuration": {"id": "fixture"}}
-                for line in lines:
-                    if "testResult" in line.get("id", {}):
-                        line["testResult"]["testAttemptDurationMillis"] = 100
-                lines.insert(1, {"id": {"targetConfigured": target}, "configured": {"targetKind": "go_test rule"}})
-                bep.write_text("".join(json.dumps(line) + "\n" for line in lines))
-                (self.output / "go-producers-query.jsonl").write_text(json.dumps({
-                    "type": "RULE", "rule": {"name": LABEL, "ruleClass": "go_test"},
-                }) + "\n")
-                (self.output / "go-producers-cquery.jsonl").write_text(json.dumps({
-                    "label": LABEL, "archives": [{"label": LABEL, "name": "proof_test", "importpath": package}],
-                }) + "\n")
-                (self.output / "go-producers.json").write_text(json.dumps({
-                    LABEL: {"kind": "go_test", "native": LABEL, "importpath": package},
-                }))
+                self.write_go_test_result(xml, package)
                 path = self.fake_tool("go", "cat <<'EOF'\n" + "".join(json.dumps(event) + "\n" for event in events) + "EOF\n")
                 with patch.dict(os.environ, PATH=path):
                     result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
@@ -1090,6 +1091,61 @@ esac
                 self.assertEqual(proof["skipped_cases"], {LABEL: 1})
                 self.assertEqual(proof["report_evidence"][LABEL][0]["nested_case_completeness"], "verified")
                 self.assertIn("cases=2 skipped=1", result.stdout)
+
+    def test_go_cases_require_one_pass_after_repeated_open_starts(self):
+        fixtures = self.root
+        package = "example.com/proof"
+        case = '<testcase classname="proof" name="TestRan"/>'
+        suite = f'<testsuite name="{package}.TestRan" tests="1">{case}</testsuite>'
+        xml = f"<testsuites>{suite}</testsuites>"
+        duplicate_xml = xml.replace(case, case * 2).replace('tests="1"', 'tests="2"')
+        xml_with_skip = (
+            f'<testsuites>{suite}<testsuite name="{package}.TestOptIn" tests="1" skipped="1">'
+            '<testcase classname="proof" name="TestOptIn"><skipped/></testcase></testsuite></testsuites>'
+        )
+        run = {"Action": "run", "Package": package, "Test": "TestRan"}
+        passed = {**run, "Action": "pass", "Elapsed": 0}
+        opt_in = {**run, "Test": "TestOptIn"}
+        skipped = {**opt_in, "Action": "skip", "Elapsed": 0}
+        package_pass = {"Action": "pass", "Package": package, "Elapsed": 0.1}
+        for name, case_events, report, duplicate_attempt, failure in (
+            ("repeated open start", [run, run, passed], xml, False, None),
+            ("rerun after a pass", [run, passed, run, passed], xml, False, "Go case ran more than once: TestRan"),
+            ("duplicate terminal result", [run, run, passed, passed], xml, False, "Go case result has no run: TestRan"),
+            ("duplicate XML case", [run, run, passed], duplicate_xml, False, "native XML repeats Go case identities"),
+            ("duplicate Bazel attempt", [run, passed], xml, True, "invalid or duplicate run/shard/attempt"),
+            ("repeated start then skip", [run, passed, opt_in, opt_in, skipped], xml_with_skip, False,
+             "non-passing Go case TestOptIn: skip"),
+            ("rerun after a skip", [run, passed, opt_in, skipped, opt_in, skipped], xml_with_skip, False,
+             "Go case ran more than once: TestOptIn"),
+        ):
+            with self.subTest(name):
+                self.root = fixtures / name
+                self.output = self.root / "evidence"
+                self.prepare(evidence="go-cases")
+                self.write_go_test_result(report, package, duplicate_attempt=duplicate_attempt)
+                events = [{"Action": "start", "Package": package}, *case_events, package_pass]
+                stream = "".join(json.dumps(event) + "\n" for event in events)
+                path = self.fake_tool("go", "cat <<'EOF'\n" + stream + "EOF\n")
+                with patch.dict(os.environ, PATH=path):
+                    self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                      succeeds=failure is None, in_process=True)
+                proof = json.loads((self.output / "proof.json").read_text())
+                if failure is not None:
+                    self.assertEqual(proof["certification_status"], "refused")
+                    self.assertEqual(proof["cases"], {})
+                    error, = proof["errors"]
+                    self.assertIn(failure, error)
+                    continue
+                self.assertEqual(proof["execution_status"], "passed")
+                self.assertEqual(proof["certification_status"], "accepted")
+                self.assertEqual(proof["cases"], {LABEL: 1})
+                self.assertEqual(proof["errors"], [])
+                row, = proof["report_evidence"][LABEL]
+                self.assertEqual((row["run"], row["shard"], row["attempt"]), (1, 1, 1))
+                self.assertEqual(row["provenance"], "go_test2json_and_xml")
+                retained = (self.output / row["events"]).read_text().splitlines()
+                self.assertEqual([json.loads(line) for line in retained], events)
 
     def stopped(self, steps, succeeds=True, labels=LABEL, **environment):
         variables = {"GITHUB_RUN_ID": "52571754081", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "test-target"}
