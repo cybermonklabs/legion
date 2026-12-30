@@ -1,7 +1,6 @@
 import { hashKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import {
   Fragment,
-  type KeyboardEvent,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -22,8 +21,6 @@ import {
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
-import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
-import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   pageDecisionText,
   pageFocusedRow,
@@ -51,7 +48,6 @@ import {
   type PagedReferenceRoute,
   parseNodeReference,
 } from "../../refs/routes";
-import { appKeymap } from "../../shell/keymap";
 import { focusIsLoose } from "../../shell/roving";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
@@ -403,6 +399,7 @@ export function SpecFilterBody({
     editing: editing !== undefined,
     holdsEscape,
     onCycle: NOTHING,
+    onDecision: toOwnCell,
     onEdit: edit,
     onEditEnd: stopEditing,
     onFold: NOTHING,
@@ -417,6 +414,12 @@ export function SpecFilterBody({
       if (decided && !decidedHeld) return;
       const path = node === undefined ? undefined : conversationPath(node);
       if (path !== undefined) navigate(path);
+    },
+    onStep: (by) => {
+      const cell = document.activeElement?.closest<HTMLElement>("[data-spec-cell]");
+      if (cell == null || tree.current?.contains(cell) !== true) return false;
+      leaveCell(cell, by);
+      return true;
     },
     onZoom: NOTHING,
     oneNodeAtATime: false,
@@ -542,32 +545,6 @@ export function SpecFilterBody({
         }}
         onKeyDown={(event) => {
           keyInTree.current = event.key === "Tab" ? undefined : event.nativeEvent;
-          if (
-            event.target instanceof HTMLElement &&
-            (event.target.isContentEditable || event.target.matches("input, select, textarea"))
-          ) {
-            return;
-          }
-          const key = bareKey(event);
-          if (key === "w") {
-            if (toOwnCell()) event.preventDefault();
-            return;
-          }
-          const step = key === undefined ? undefined : CELL_STEPS[key];
-          const cell =
-            event.target instanceof Element
-              ? event.target.closest<HTMLElement>("[data-spec-cell]")
-              : null;
-          if (step === undefined || cell === null) return;
-          if (
-            (key === "ArrowDown" || key === "ArrowUp") &&
-            event.target instanceof Element &&
-            event.target.closest(`[${KEPT_SCROLLER}]`) !== null
-          ) {
-            return;
-          }
-          event.preventDefault();
-          leaveCell(cell, step);
         }}
         onKeyUp={(event) => {
           const down = keyInTree.current;
@@ -647,13 +624,6 @@ function lineRead<Read extends Parameters<typeof standsFailed>[0]>(
 
 const INLINE_LINK = "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]";
 
-const CELL_STEPS: Readonly<Partial<Record<string, 1 | -1>>> = {
-  ArrowDown: 1,
-  ArrowUp: -1,
-  j: 1,
-  k: -1,
-};
-
 function useOnScreenUnderHeads(
   item: RefObject<HTMLElement | null>,
   focused: boolean,
@@ -697,21 +667,6 @@ function clearOfHeads(element: HTMLElement): void {
   if (heads === undefined || heads.height === 0) return;
   const top = element.getBoundingClientRect().top;
   if (top < heads.bottom) moveTheScroll(element, top - heads.bottom - CLEARANCE);
-}
-
-function bareKey(event: KeyboardEvent): string | undefined {
-  if (
-    event.defaultPrevented ||
-    inputMethodKey(event) ||
-    event.altKey ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.shiftKey ||
-    appKeymap.pending() !== ""
-  ) {
-    return undefined;
-  }
-  return event.key.length === 1 ? event.key.toLowerCase() : event.key;
 }
 
 const MARK_TONES: Readonly<Record<SpecMark, string>> = {

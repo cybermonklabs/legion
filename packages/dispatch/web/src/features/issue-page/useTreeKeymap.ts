@@ -19,6 +19,7 @@ export interface TreeKeyboard {
   readonly editing: boolean;
   readonly holdsEscape: boolean;
   readonly onChildren?: () => void;
+  readonly onDecision?: () => boolean;
   readonly onCycle: () => void;
   readonly onEdit: (row: string, node: TreeNode) => void;
   readonly onEditEnd: () => void;
@@ -27,6 +28,7 @@ export interface TreeKeyboard {
   readonly onPin: (row: string) => void;
   readonly onReport: (line: string) => void;
   readonly onReveal: (id: string) => void;
+  readonly onStep?: (by: 1 | -1) => boolean;
   readonly onZoom: (id: string) => void;
   readonly oneNodeAtATime: boolean;
   readonly readsHeld: boolean;
@@ -194,6 +196,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       id: "tree-next",
       palette: false,
       run: () => {
+        if (tree.onStep?.(1) === true) return;
         const { elements } = drawn();
         const on = at(elements);
         moveTo(on === -1 ? 0 : on + 1, KEY_REPORTS.last_row);
@@ -206,6 +209,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       id: "tree-previous",
       palette: false,
       run: () => {
+        if (tree.onStep?.(-1) === true) return;
         const { elements } = drawn();
         const on = at(elements);
         moveTo(on === -1 ? 0 : on - 1, KEY_REPORTS.first_row);
@@ -406,6 +410,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       effect: "moves the reader",
       id: "tree-decision",
       run: () => {
+        if (tree.onDecision?.() === true) return;
         const node = focusedRow()?.node;
         const decision = node === undefined ? undefined : decisionBehind(tree.root, node.id);
         if (decision === undefined) {
