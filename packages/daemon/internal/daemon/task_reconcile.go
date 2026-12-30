@@ -2128,6 +2128,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	var failures []error
+	w.log.Info("E2 trace decide", "issue", snapshot.Issue, "actions", fmt.Sprintf("%+v", taskgraph.Decide(facts)), "facts", fmt.Sprintf("%+v", facts), "local", fmt.Sprintf("%+v", local), "attempts", fmt.Sprintf("%+v", snapshot.Attempts))
 	for _, action := range taskgraph.Decide(facts) {
 		var err error
 		switch action.Kind {
