@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -29,6 +30,11 @@ func TestARecordedGroupIsAnEventOfItsRepositorysProjects(t *testing.T) {
 	}
 	first := group(t, pool, repo, day.Add(9*time.Hour))
 	record(t, s, first)
+	stored := []map[string]int{{"number": 7, "lower": 0}, {"number": 8, "lower": 0}, {"number": 9, "lower": 0}}
+	payloadcases.RequireNewest(t, pool, "../../model/testdata/event_payloads/merge_bot.group_recorded-writer.json", map[string]any{
+		"repo": repo, "group": first.ID, "judgement": first.Judgement, "pass_at": first.PassAt.UTC(), "members": stored,
+		"waits": []map[string]int{{"number": 11, "behind": 10}},
+	})
 	again := first
 	again.ID, again.PassAt, again.Judgement = newID(t), day.Add(9*time.Hour+time.Minute), storetest.Judgement(t, pool, day.Add(9*time.Hour+time.Minute))
 	if recorded, err := s.RecordGroup(ctx, again); err != nil || recorded {
@@ -37,19 +43,22 @@ func TestARecordedGroupIsAnEventOfItsRepositorysProjects(t *testing.T) {
 	bare := group(t, pool, repo, day.Add(10*time.Hour))
 	bare.LeftOut = nil
 	record(t, s, bare)
+	payloadcases.RequireNewest(t, pool, "../../model/testdata/event_payloads/merge_bot.group_recorded-writer-no-waits.json", map[string]any{
+		"repo": repo, "group": bare.ID, "judgement": bare.Judgement, "pass_at": bare.PassAt.UTC(), "mode": bare.Mode, "members": stored,
+	})
 	if recorded, err := s.RecordGroup(ctx, first); err != nil || recorded {
 		t.Fatalf("RecordGroup of the first group after the later one, a stale judgement = %t, %v; want false", recorded, err)
 	}
 
 	rows, err := pool.Query(ctx, `select project_key, payload::text, notify from events where type = $1 order by id`,
-		mergebotstore.GroupRecordedEventType)
+		model.GroupRecordedEventType)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	type event struct {
 		project string
-		payload mergebotstore.GroupRecordedPayload
+		payload model.GroupRecordedPayload
 	}
 	var got []event
 	for rows.Next() {
@@ -61,7 +70,7 @@ func TestARecordedGroupIsAnEventOfItsRepositorysProjects(t *testing.T) {
 		if notify || strings.Contains(raw, "ACME-") || strings.Contains(raw, "OTHER-") || strings.Contains(raw, "rank") {
 			t.Errorf("the event on %s notifies (%t) or names a rank or an issue: %s", project, notify, raw)
 		}
-		var payload mergebotstore.GroupRecordedPayload
+		var payload model.GroupRecordedPayload
 		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 			t.Fatal(err)
 		}
@@ -71,11 +80,11 @@ func TestARecordedGroupIsAnEventOfItsRepositorysProjects(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	members := []mergebotstore.GroupRecordedMember{{Number: 7}, {Number: 8}, {Number: 9}}
-	waiting := mergebotstore.GroupRecordedPayload{Repo: repo, Group: first.ID, Judgement: first.Judgement, PassAt: first.PassAt.UTC(),
-		Mode: string(first.Mode), Members: members, Waits: []mergebotstore.GroupRecordedWait{{Number: 11, Behind: 10}}}
-	none := mergebotstore.GroupRecordedPayload{Repo: repo, Group: bare.ID, Judgement: bare.Judgement, PassAt: bare.PassAt.UTC(),
-		Mode: string(bare.Mode), Members: members, Waits: []mergebotstore.GroupRecordedWait{}}
+	members := []model.GroupRecordedMember{{Number: 7}, {Number: 8}, {Number: 9}}
+	waiting := model.GroupRecordedPayload{Repo: repo, Group: first.ID, Judgement: first.Judgement, PassAt: first.PassAt.UTC(),
+		Mode: string(first.Mode), Members: members, Waits: []model.GroupRecordedWait{{Number: 11, Behind: 10}}}
+	none := model.GroupRecordedPayload{Repo: repo, Group: bare.ID, Judgement: bare.Judgement, PassAt: bare.PassAt.UTC(),
+		Mode: string(bare.Mode), Members: members, Waits: []model.GroupRecordedWait{}}
 	want := []event{{"ACME", waiting}, {"OTHR", waiting}, {"ACME", none}, {"OTHR", none}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the group events are %+v, want %+v", got, want)

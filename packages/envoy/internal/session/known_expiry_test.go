@@ -126,6 +126,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 				Confirmed: []ExpiryKey{{StreamID: FrontKeyStream("stream-a"), Sequence: 2}},
 				Notices:   []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: 9}},
 				Reports:   []ExpiryReport{{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}}},
+				ToldUnder: time.Date(2026, 12, 28, 12, 0, 0, 13, time.UTC),
 				Told:      true, Stopped: true, Judged: ExpiryKey{StreamID: "stream-a", Sequence: 11},
 			}
 			unknown := map[string]json.RawMessage{"of_a_newer_build": json.RawMessage(`{"kept":true}`)}

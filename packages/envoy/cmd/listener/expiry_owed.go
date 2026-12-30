@@ -125,13 +125,29 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	return owe(slices.DeleteFunc(unproven, func(recipient expiryRecipient) bool { return !reaches(recipient) }))
 }
 
+func (m *sessionRelays) expiryStartFloor(sessionID, streamID string) (floor uint64, starting bool) {
+	if creating := m.delivery.inFlight(sessionID); creating != nil {
+		return creating.start.AckFloor, true
+	}
+	if started, relayed := m.expiryStarted(sessionID); started || !relayed {
+		return 0, false
+	}
+	if relay := m.expiryRelay(sessionID, streamID); relay != nil {
+		return relay.StartFloor(), true
+	}
+	return 0, false
+}
+
 func (m *sessionRelays) readExpiryFloors(ctx context.Context, sequence uint64, recipients []expiryRecipient) error {
 	reads := make([]expiryFloorRead, len(recipients))
 	errs := make([]error, len(recipients))
 	sideBySide(len(recipients), func(i int) {
-		if sessionID := recipients[i].record.SessionID; !m.expiryStarting(sessionID) {
-			reads[i].floor, errs[i] = m.expiryFloor(ctx, sessionID)
+		sessionID := recipients[i].record.SessionID
+		floor, starting := m.expiryStartFloor(sessionID, recipients[i].owed.StreamID)
+		if !starting {
+			floor, errs[i] = m.expiryFloor(ctx, sessionID)
 		}
+		reads[i].floor = floor
 		reads[i].order = m.expiry.order.Load()
 	})
 	for i, recipient := range recipients {
