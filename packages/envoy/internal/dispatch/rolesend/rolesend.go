@@ -16,7 +16,8 @@ import (
 // Sender makes one try of a send. It returns no error, so that every try has a decision: a try that
 // nobody answers, or whose answer cannot be read, is Unavailable with MaybeStored, one that nobody
 // listens for is Unavailable with no reason, and one that the role service answers with a bare status
-// is StatusAnswer.
+// is StatusAnswer. Send returns once ctx ends: a pass of the outbox that stops waits for its answer,
+// and nothing but ctx can end it.
 type Sender interface {
 	Send(ctx context.Context, request Request) Answer
 }
