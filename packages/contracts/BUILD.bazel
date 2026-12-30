@@ -238,9 +238,6 @@ filegroup(
         "fixtures/live/**",
     ]) + [
         "fixtures/agent-stream-stop.json",
-        "fixtures/approval-readers/v1-artifact-trees.json",
-        "fixtures/approval-readers/v1-reviews-trees.json",
-        "fixtures/approval-readers/write-answers.json",
         "fixtures/rendered-answers.json",
         "fixtures/short-thumbprint.json",
         ":files_fixtures_dispatch_api_all",
@@ -260,6 +257,7 @@ filegroup(
         "fixtures/approval-readers/write-answers.json",
         "fixtures/ask-reply-recipients.json",
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/node-changed.json",
         "fixtures/dispatch-events/task-dependency-wake.json",
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-frame-verdicts.json",
