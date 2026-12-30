@@ -194,7 +194,13 @@ function attachTriggers(): () => void {
     lastInputAt = event.timeStamp;
     const brought = broughtUnderAStillPointer;
     broughtUnderAStillPointer = undefined;
-    if (brought !== undefined && brought === triggerOf(event.target) && event.buttons === 0) {
+    if (
+      brought !== undefined &&
+      brought === triggerOf(event.target) &&
+      event.pointerType !== "touch" &&
+      event.buttons === 0 &&
+      !inHoverZone(event.target)
+    ) {
       hover(brought);
       return;
     }
@@ -207,7 +213,10 @@ function attachTriggers(): () => void {
     }
   };
   const onPointerOver = (event: PointerEvent) => {
-    broughtUnderAStillPointer = undefined;
+    const trigger = triggerOf(event.target);
+    if (trigger === null || trigger !== triggerOf(event.relatedTarget)) {
+      broughtUnderAStillPointer = undefined;
+    }
     if (inHoverZone(event.target)) {
       if (!inHoverZone(event.relatedTarget)) {
         keptUnderAStillPointer = false;
@@ -218,7 +227,6 @@ function attachTriggers(): () => void {
     if (event.pointerType === "touch" || event.buttons !== 0) {
       return;
     }
-    const trigger = triggerOf(event.target);
     if (trigger === null || trigger === triggerOf(event.relatedTarget)) {
       return;
     }
