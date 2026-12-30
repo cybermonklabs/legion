@@ -4049,12 +4049,10 @@ When a role delivery has no holder, or the stream stored no forward for the hold
 Envoy emits an envelope on `notifications.envoy.exceptions.<original-topic>`. So does a role-lane
 publish the API refuses because no live session holds the role: that refusal is still answered
 `404`, and the exception goes out behind the answer, on a goroutine of its own, so it never delays
-it. This adds a bus signal only: no Legion consumer acts on a peer's refusal. Upgrade every Legion
-daemon before the listener: an older daemon reads either refusal reason as malformed and logs
-`ERROR role-lane exception not re-held` once for each refused attempt to publish its own notice. A
-held notice row tries again after 1, 2, 4, 8, 16 and 32 s and then every 64 s, and only the oldest
-held notice of each architect publishes, so that is about seven ERROR lines in the first minute and
-then one every 64 s for each architect whose role is unheld while it has a notice to deliver. The
+it. Each is a bus signal only: no program of this repository subscribes to a role lane's exceptions.
+A Legion daemon learns what became of its own publish from the answer. A daemon of an earlier
+release still asks for that subscription. Its login no longer holds the right, so it logs
+`NATS refused the daemon a permission` once at each sign-in and works on. The
 exception payload preserves the original delivery fields:
 
 | Field | Meaning |
@@ -4256,10 +4254,10 @@ Where two pods share a machine id and a message's exception and its acknowledgem
 ### Stored notices to a project's daemon
 
 The body of the listener's exception for a role lane's forward, a followed topic's fan-out or a
-refused role publish (`deliveryExceptionEnvelope`) is `listenerwire.RoleLaneException`, one
-declaration that the listener writes and the Legion daemon reads
-(`packages/daemon/internal/daemon/notice_exceptions.go`), so a tag that drifts on one side cannot
-decode as a zero value on the other. It names the original message (its topic, event id, summary,
+refused role publish (`deliveryExceptionEnvelope`) is `listenerwire.RoleLaneException`. A stored
+notice has the same body, and the Legion daemon reads the stored notice alone
+(`packages/daemon/internal/daemon/stored_notices.go`). The writers and the reader share the one
+declaration, so a tag that drifts on one side cannot decode as a zero value on the other. It names the original message (its topic, event id, summary,
 payload, dedupe key, source and source session), the session the forward went to, or for a refused
 publish the holder that the lookup found, if any, and why the message was not delivered, an open
 string: one of the listener's reasons (`delivery_failed`, `no_holder`, `unclaimed`,
