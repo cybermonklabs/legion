@@ -485,7 +485,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An open live view of Delivery or Legion follows its reader's access.
   Once an access epoch has ended, the hub reads what a subscriber sees now before it reads a view for that subscriber (`refreshSocketReaders` in `internal/dispatch/api/core/socket_delivery_privacy.go`), and the views, the writer and the event feed of one connection share that read (`LiveSocketReader`).
-  A subscriber whose access gives another key moves to the view of that key and keeps the revisions that its page holds, so the page gets a delta that takes away what its reader lost.
+  A subscriber whose access gives another key moves to the view of that key and keeps the revisions that its page holds, so the page gets a delta that takes away what the answer for the new access leaves out.
   A Delivery body that was read for one reader serves only the epoch that it was read in, because a key that stays the same does not show that the rows behind it stayed the same.
   Readers who see every row share a view that is read as the server, so before the hub keeps such a body it reads what each subscriber sees, and it drops the body and ends the epoch where one of them no longer sees every row.
   That check stops at the first subscriber whose viewer says that no project is private, so it costs one read while everything is public.
