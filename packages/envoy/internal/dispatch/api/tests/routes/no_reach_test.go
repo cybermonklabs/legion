@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -191,7 +192,7 @@ func followersAcrossTheBackfill(t *testing.T) {
 	followerRows := func(ask string) []string {
 		t.Helper()
 		var sessions []string
-		for _, row := range apitest.DecodeBody[api.AskFollowersReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
+		for _, row := range apitest.DecodeBody[askroutes.AskFollowersRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
 			sessions = append(sessions, "session:"+row.SessionID)
 		}
 		sort.Strings(sessions)
@@ -652,17 +653,6 @@ func probeWithoutCredential(t *testing.T, handler http.Handler, route core.ApiRo
 	return response
 }
 
-func routeProbeBodyValue(route core.ApiRouteForTest) any {
-	if route.Method == http.MethodGet {
-		return nil
-	}
-	var body map[string]any
-	if err := json.Unmarshal([]byte(testserver.RouteProbeBody(route)), &body); err != nil {
-		return nil
-	}
-	return body
-}
-
 type crossProject struct {
 	otherKey, otherIssue                           string
 	issue, comment, ask                            string
@@ -1053,7 +1043,7 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route core.ApiRoute
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
 		return apitest.DispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
 	}
-	return apitest.DispatchRequest(t, handler, route.Method, target, routeProbeBodyValue(route), "alice")
+	return apitest.DispatchRequest(t, handler, route.Method, target, testserver.RouteProbeBodyValue(route), "alice")
 }
 
 func unversionedRoute(route core.ApiRouteForTest) string {

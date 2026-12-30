@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func withMountedRoute(route core.ApiRoute, loneCRs core.LoneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
@@ -33,6 +34,7 @@ func withMount(served *core.Mount, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		outer, _ := r.Context().Value(core.MountKey{}).(*core.Mount)
 		ctx := context.WithValue(r.Context(), core.MountKey{}, served)
+		ctx = apiform.WithLoneCRs(ctx, func(field string) { served.WarnOfALoneCR(r, field) })
 		if served.Policy == nil && (outer == nil || outer.Policy == nil) {
 			handler(w, r.WithContext(ctx))
 			return

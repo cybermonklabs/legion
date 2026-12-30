@@ -17,6 +17,8 @@ import (
 
 var ApplyRefusalFormsForTest = applyRefusalForms
 
+var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
+
 const AsOfCallerRowForTest = asOfCallerRow
 
 const AsOfCallerV2RowForTest = asOfCallerV2Row
@@ -26,8 +28,6 @@ const AsOfMemberReadsRowForTest = asOfMemberReadsRow
 const AsOfMemberReadsV2RowForTest = asOfMemberReadsV2Row
 
 const AsOfUnsetForTest = asOfUnset
-
-const BodyNoneForTest = bodyNone
 
 type BoundaryMaskFieldsForTest struct {
 	Boundary []byte
@@ -80,6 +80,10 @@ const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
+type LayerJudgeForTest = layerJudge
+
+var LegionPublisherRefusalForForTest = legionPublisherRefusalFor
+
 var LinkSuccessorForTest = linkSuccessor
 
 const MaintenanceSweepBatchForTest = maintenanceSweepBatch
@@ -98,6 +102,10 @@ func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 
 var NewOpenAPIEmitterForTest = newOpenAPIEmitter
 
+func NewRouteLayerForTest(f RouteLayerFieldsForTest) *routeLayer {
+	return &routeLayer{applies: f.Applies, judge: f.Judge, wrap: f.Wrap}
+}
+
 type OpenAPIEmitterForTest = openAPIEmitter
 
 var OpenAPIEmitterRecipientAnswerForTest = (*openAPIEmitter).recipientAnswer
@@ -111,6 +119,8 @@ var OpenAPIRoutesForTest = openAPIRoutes
 var OpenAPITimestampForTest = openAPITimestamp
 
 type PersonNodesV2QueryForTest = personNodesV2Query
+
+func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
 
 const PremortemConvertRouteForTest = premortemConvertRoute
 
@@ -148,9 +158,19 @@ type RouteIndexV2ForTest = routeIndexV2
 
 func RouteIndexV2PageForTest(v *routeIndexV2) core.Page[core.RouteIndexV2Entry] { return v.Page }
 
+type RouteLayerFieldsForTest struct {
+	Applies func(core.ApiRoute) bool
+	Judge   layerJudge
+	Wrap    func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc
+}
+
+type RouteLayerForTest = routeLayer
+
 var RouteRefusalPolicyForTest = routeRefusalPolicy
 
 var ServeAtCutForTest = serveAtCut
+
+var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
 	return &v.AfterControllerAdmitted
@@ -170,11 +190,21 @@ func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Req
 
 var ServerGoingPlanBackendForTest = (*server).GoingPlanBackend
 
+var ServerJudgeCallerRuleForTest = (*server).judgeCallerRule
+
+var ServerJudgeCallerRuleLateForTest = (*server).judgeCallerRuleLate
+
+var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
+
+var ServerJudgeRulesForTest = (*server).judgeRules
+
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
+
+var ServerReadEventRowsForTest = (*server).ReadEventRows
 
 var ServerReadEventsForTest = (*server).ReadEvents
 
@@ -185,6 +215,8 @@ var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
 
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
+
+var ServerThroughLayersForTest = (*server).throughLayers
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return v.undecidableWrites
@@ -207,6 +239,8 @@ var TakeFilePickerUploadForTest = takeFilePickerUpload
 var TakeSuccessorValuesForTest = takeSuccessorValues
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
+
+var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
 var WithMountForTest = withMount
 

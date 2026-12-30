@@ -20,14 +20,18 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -101,7 +105,7 @@ type IssueWriteCallStep struct {
 	Named       string                                                                 `json:"-" dispatch:"private"`
 	Fence       *IssueWriteFence                                                       `json:"-" dispatch:"private"`
 	Claim       *RequestKeyClaim                                                       `json:"-" dispatch:"private"`
-	Leaves      func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
+	Leaves      func(ctx context.Context, q Queryer, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
 	Moved       func(before model.Issue) StatusChangeMove                              `json:"-" dispatch:"private"`
 	SweepsLater bool                                                                   `json:"-" dispatch:"private"`
 }
@@ -112,8 +116,8 @@ type IssueWriteFence struct {
 }
 
 // refuseForeignEvents is the fence of one step, which holds the named issue's owner lock: 409
-func (fence *IssueWriteFence) RefuseForeignEvents(ctx context.Context, tx pgx.Tx, named string) error {
-	rows, err := tx.Query(ctx, `select id from events where issue_key = $1 and seq > $2 order by id`, named, fence.sequence)
+func (fence *IssueWriteFence) RefuseForeignEvents(ctx context.Context, q Queryer, named string) error {
+	rows, err := q.Query(ctx, `select id from events where issue_key = $1 and seq > $2 order by id`, named, fence.sequence)
 	if err != nil {
 		return err
 	}
@@ -133,11 +137,71 @@ func ErrIssueChanged() error {
 	return Errorf(apicode.IssueChanged, "issue changed since the hand-over read")
 }
 
+func issueSequenceRefusal(expected *int64, before model.Issue, step bool) error {
+	if expected == nil || *expected == int64(before.LastSeq) {
+		return nil
+	}
+	if !step {
+		return Errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
+	}
+	return ErrIssueChanged()
+}
+
+func closedIssueWriteRefusal(call IssueWriteCall, read issueWriteRead, before model.Issue) (closedIssueFields, error) {
+	if before.ClosedAt == nil {
+		return 0, nil
+	}
+	fields := fieldsOnClosedIssue(call, before, read.componentsProvided,
+		read.priorityProvided || read.assigneeProvided || read.parentProvided || read.waits.Provided || read.changesBlockers ||
+			read.repoProvided || read.dueDateProvided)
+	if !fields.permits(call.Fields.Status != nil && !read.closes) {
+		return fields, Errorf(apicode.IssueClosed, "issue is closed")
+	}
+	return fields, nil
+}
+
+func (s *Server) patchStatusRights(
+	ctx context.Context, q Queryer, call IssueWriteCall, before model.Issue, plan IssueWritePlan, provenSessions bool,
+	labels []string, labelsAfter *[]string, reopen patchReopenDecision, read issueWriteRead,
+) (statusAuthorization, bool, error) {
+	var authority statusAuthorization
+	if call.Close.needsManagingParent() {
+		authority.marked = true
+	} else {
+		var err error
+		if authority, err = s.AuthorizeManagementWrite(ctx, q, call.Writer, plan.Steps[0], provenSessions, labelsAfter, true); err != nil {
+			return statusAuthorization{}, false, err
+		}
+	}
+	if read.fold != nil {
+		if err := read.fold.verifyTarget(ctx, q, call.Writer); err != nil {
+			return statusAuthorization{}, false, err
+		}
+	}
+	if reopen == reopenAsController {
+		authority.controller = true
+	}
+	if call.Fields.Status != nil && !read.closes && before.ClosedAt != nil && before.Parent != nil && before.CancelledCloseSeq > 0 {
+		authority.marked = true
+		if call.Writer.Actor.Kind != "user" && call.Writer.Credential.IsPerson() {
+			authority.parkRole = personParkRole
+		}
+	}
+	if call.Fields.Labels == nil {
+		return authority, false, nil
+	}
+	labelController, err := checkLegionLabelRemoval(ctx, q, call.Writer, before.Key, before.Project, before.Labels, labels, authority.controller)
+	if err != nil {
+		return statusAuthorization{}, false, err
+	}
+	return authority, labelController, nil
+}
+
 type IssueWriteResult struct {
-	Issue           model.Issue  `json:"-" dispatch:"private"`
-	Advice          *WriteAdvice `json:"-" dispatch:"private"`
-	PreviousLastSeq int          `json:"-" dispatch:"private"`
-	Wrote           bool         `json:"-" dispatch:"private"`
+	Issue           model.Issue               `json:"-" dispatch:"private"`
+	Advice          *displaymodel.WriteAdvice `json:"-" dispatch:"private"`
+	PreviousLastSeq int                       `json:"-" dispatch:"private"`
+	Wrote           bool                      `json:"-" dispatch:"private"`
 	appended        []*model.Event
 	NamedEvents     []int64           `json:"-" dispatch:"private"`
 	Closed          bool              `json:"-" dispatch:"private"`
@@ -183,10 +247,18 @@ type issueWriteRead struct {
 	parentKey                     string
 	targets                       IssueWaitsInput
 	closes                        bool
-	p0                            p0Write
+	fold                          *issueFold
 }
 
-func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issueWriteRead, error) {
+func (read issueWriteRead) p0() p0Write {
+	return p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
+}
+
+func (read issueWriteRead) ordinaryClose() bool {
+	return read.closes && read.fold == nil
+}
+
+func readIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueWriteRead, error) {
 	input := call.Fields
 	var read issueWriteRead
 	read.changesBlockers = input.NeedsAdd != nil || input.NeedsRemove != nil
@@ -211,7 +283,7 @@ func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issue
 			return issueWriteRead{}, Errorf(apicode.InvalidIssue, "title must not be blank")
 		}
 		if length := text.Units16(*input.Title); length > contracts.IssueTitleMax {
-			return issueWriteRead{}, CapExceededError("title", length, contracts.IssueTitleMax)
+			return issueWriteRead{}, apiform.CapExceeded("title", length, contracts.IssueTitleMax)
 		}
 	}
 	if input.Status != nil {
@@ -239,7 +311,7 @@ func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issue
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
 			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), repoLabelPrefix)
 		}) {
-			if own, err = heldOwnRepoLabel(ctx, s.Deps.Store.Pool, call.Key); err != nil {
+			if own, err = heldOwnRepoLabel(ctx, q, call.Key); err != nil {
 				return issueWriteRead{}, err
 			}
 		}
@@ -255,7 +327,7 @@ func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issue
 	if read.priority, read.priorityProvided, err = parseIssuePriority(input.Priority); err != nil {
 		return issueWriteRead{}, err
 	}
-	if read.assignee, read.assigneeProvided, err = s.ParseIssueAssignee(ctx, input.Assignee, call.Key); err != nil {
+	if read.assignee, read.assigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, call.Key); err != nil {
 		return issueWriteRead{}, err
 	}
 	if read.parent, read.parentProvided, err = parseIssueParent(input.Parent); err != nil {
@@ -285,12 +357,14 @@ func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issue
 	}
 	callerProject := call.Writer.CallerProject
 	if (callerProject != "" || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.Deps.Store.Pool, callerProject, callerProject, read.targets, read.parentKey); err != nil {
+		if _, err := foreignDependencyTargets(ctx, q, callerProject, callerProject, read.targets, read.parentKey); err != nil {
 			return issueWriteRead{}, err
 		}
 	}
 	read.closes = input.Status != nil && read.status == "done"
-	read.p0 = p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
+	if read.fold, err = parseIssueFold(input, call.Key, read.status); err != nil {
+		return issueWriteRead{}, err
+	}
 	return read, nil
 }
 
@@ -309,36 +383,34 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	input, actor := call.Fields, call.Writer.Actor
 	mutation := GoingMutation(ctx)
 	restoreRank := mutation != nil && mutation.Rank != nil
-	read, err := s.readIssueWrite(ctx, call)
+	var pool *store.Pool
+	if s.Deps.Store != nil {
+		pool = s.Deps.Store.Pool
+	}
+	read, err := readIssueWrite(ctx, pool, call)
 	if err != nil {
+		return IssueWriteResult{}, err
+	}
+	if pool, err = s.ReadyPool(); err != nil {
 		return IssueWriteResult{}, err
 	}
 	waits, waitsProvided, changesBlockers := read.waits, read.waits.Provided, read.changesBlockers
 	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
-	labels, labelsAdd := read.labels, read.labelsAdd
 	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
 	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
 	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
 	key, parentKey, targets, callerProject := call.Key, read.parentKey, read.targets, call.Writer.CallerProject
-	closes, p0 := read.closes, read.p0
-	fold, err := parseIssueFold(input, key, status)
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
+	closes, p0, fold := read.closes, read.p0(), read.fold
 	var verifiedRead *verifiedCloseCheckRead
-	if closes && fold == nil {
-		if err := s.probeEqualMove(ctx, call); err != nil {
+	if read.ordinaryClose() {
+		if err := probeEqualMove(ctx, pool, call); err != nil {
 			return IssueWriteResult{}, err
 		}
-		if err := s.refuseP0BeforeSettlement(ctx, call.Writer, key, p0); err != nil {
+		if err := refuseP0BeforeSettlement(ctx, pool, call.Writer, key, p0); err != nil {
 			return IssueWriteResult{}, err
-		}
-		var replacement *[]string
-		if input.Labels != nil {
-			replacement = &labels
 		}
 		if !call.Close.needsManagingParent() {
-			if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
+			if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, read); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -367,10 +439,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 				s.SettleIssueBeforeClose(call.Outliving, key)
 			}
 		}
-	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return IssueWriteResult{}, err
 	}
 	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	var tx pgx.Tx
@@ -454,7 +522,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	mayPark := input.Status != nil && parkPlansStop(prior, status)
 	mayRemoveLegion := false
-	if input.Labels != nil && !carriesLegion(labels) {
+	if input.Labels != nil && !carriesLegion(read.labels) {
 		var current []string
 		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
@@ -660,11 +728,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
-		if call.Step == nil {
-			return IssueWriteResult{}, Errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
-		}
-		return IssueWriteResult{}, ErrIssueChanged()
+	if err := issueSequenceRefusal(input.ExpectedSeq, before, call.Step != nil); err != nil {
+		return IssueWriteResult{}, err
 	}
 	if input.CheckAdmission {
 		if input.ExpectedSeq == nil {
@@ -722,25 +787,22 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		return IssueWriteResult{}, Errorf(apicode.ParentContended,
 			"%s closed while this request read it, so its reopen was not locked. Read the issue and retry.", key)
 	}
+	fields, err := closedIssueWriteRefusal(call, read, before)
+	if err != nil {
+		return IssueWriteResult{}, err
+	}
 	var reopen patchReopenDecision
-	if before.ClosedAt != nil {
-		fields := fieldsOnClosedIssue(call, before, componentsProvided,
-			priorityProvided || assigneeProvided || parentProvided || waitsProvided || changesBlockers || repoProvided || dueDateProvided)
-		if !fields.permits(reopening) {
-			return IssueWriteResult{}, Errorf(apicode.IssueClosed, "issue is closed")
+	if reopening {
+		reopen, err = s.Deps.ParentStatusRule.decidePatchReopen(ctx, tx, call, before, chain, fields)
+		if err != nil {
+			return IssueWriteResult{}, err
 		}
-		if reopening {
-			reopen, err = s.Deps.ParentStatusRule.decidePatchReopen(ctx, tx, call, before, chain, fields)
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			if reopen == reopenUndoKept {
-				return IssueWriteResult{Issue: before, PreviousLastSeq: before.LastSeq}, nil
-			}
+		if reopen == reopenUndoKept {
+			return IssueWriteResult{Issue: before, PreviousLastSeq: before.LastSeq}, nil
 		}
 	}
 	var recheckCloseBasis bool
-	if closing && call.Close == nil && fold == nil {
+	if closing && call.Close == nil && read.ordinaryClose() {
 		recheckCloseBasis, err = s.ConfirmCloseCheckRead(ctx, tx, key, call.CloseRead)
 		if err != nil {
 			return IssueWriteResult{}, err
@@ -754,15 +816,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		}
 		needsChange = &change
 	}
-	var labelsMerged error
-	if input.LabelsAdd != nil {
-		labels, labelsMerged = mergeIssueLabels(before.Labels, labelsAdd, ownRepoLabel(before.Labels, before.ExternalLinks))
-	}
-	if input.Labels != nil {
-		labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(ownRepoLabel(before.Labels, before.ExternalLinks)))
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
+	labels, labelsAfter, labelsMerged, err := patchLabelsOf(call, read, before)
+	if err != nil {
+		return IssueWriteResult{}, err
 	}
 	afterParent := before.Parent
 	if parentProvided {
@@ -770,45 +826,10 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !StringPointersEqual(before.Parent, afterParent)
-	var labelsAfter *[]string
-	if input.Labels != nil || (input.LabelsAdd != nil && labelsMerged == nil) {
-		labelsAfter = &labels
-	}
-	var statusAfter *string
-	if input.Status != nil {
-		statusAfter = &status
-	}
-	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	plan.Steps[0].fold = fold != nil
-	var statusAuthority statusAuthorization
-	if call.Close.needsManagingParent() {
-		statusAuthority.marked = true
-	} else {
-		statusAuthority, err = s.AuthorizeManagementWrite(ctx, tx, call.Writer, plan.Steps[0], provenSessions, labelsAfter, true)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	if fold != nil {
-		if err := fold.verifyTarget(ctx, tx, call.Writer); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	if reopen == reopenAsController {
-		statusAuthority.controller = true
-	}
-	if reopening && before.Parent != nil && before.CancelledCloseSeq > 0 {
-		statusAuthority.marked = true
-		if call.Writer.Actor.Kind != "user" && call.Writer.Credential.IsPerson() {
-			statusAuthority.parkRole = personParkRole
-		}
-	}
-	var labelController bool
-	if input.Labels != nil {
-		labelController, err = checkLegionLabelRemoval(ctx, tx, call.Writer, before.Key, before.Project, before.Labels, labels, statusAuthority.controller)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
+	plan := issueWritePlanOfPatch(call, read, before)
+	statusAuthority, labelController, err := s.patchStatusRights(ctx, tx, call, before, plan, provenSessions, labels, labelsAfter, reopen, read)
+	if err != nil {
+		return IssueWriteResult{}, err
 	}
 	if s.Deps.ParentStatusRule.On() {
 		conflict, err := ParentStatusConflictOf(ctx, tx, plan, s.Deps.ParentStatusRule.Holds, callerProject)
@@ -909,20 +930,18 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	linksMoved := needsChange != nil && needsChange.moved()
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
-	var closingAsks withdrawal
-	var restore restoration
-	var restoredEvents []*model.Event
+	var closingAsks *asking.Withdrawal
+	var restored asking.Restoration
 	switch {
 	case closing:
-		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, key, actor)
+		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, ledger, key, actor)
 	case reopening:
-		if restore, err = s.PrepareRestoration(documentCtx, tx, key, actor); err == nil {
-			restoredEvents, err = s.RecordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
-		}
+		restored, err = s.restoreAsks(documentCtx, tx, ledger, key, actor)
 	}
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	restoredEvents := restored.Events
 	var above reopenAbove
 	if reopening && s.Deps.ParentStatusRule.On() {
 		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain); err != nil {
@@ -939,8 +958,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		afterRow.labels = *labelsAfter
 	}
 	advice := s.writeAdviceBefore(ctx, tx, call.AdviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: ScopedAskIDs(closingAsks.asks),
-		opened:   ScopedAskIDs(restore.Restored),
+		excluded: closingAsks.AskIDs(),
+		opened:   restored.Restored,
 	})
 	if input.ExternalLinks != nil {
 		if err := refuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
@@ -967,27 +986,12 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			return IssueWriteResult{}, err
 		}
 	}
-	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
+	p0Role, err := recheckPatchP0(ctx, tx, LockProjectP0ControllerMatch, p0Decision, before.Project, key, actor.ID, p0, move)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	if err := reopen.recheck(ctx, tx, call.Writer, before.Project); err != nil {
+	if statusAuthority, err = recheckStatusController(ctx, tx, lockProjectStatusControllerMatch, call.Writer, before, reopen, statusAuthority, labelController); err != nil {
 		return IssueWriteResult{}, err
-	}
-	if reopen != reopenAsController && (statusAuthority.controller || labelController) {
-		matched, err := lockProjectStatusControllerMatch(ctx, tx, call.Writer, before.Project)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		switch {
-		case matched:
-		case labelController:
-			return IssueWriteResult{}, legionLabelRefusal(key)
-		case statusAuthority.controllerGranted:
-			return IssueWriteResult{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the writer no longer holds the project's controller role.", key, before.Status))
-		default:
-			statusAuthority.controller = false
-		}
 	}
 	if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
 		return IssueWriteResult{}, err
@@ -1119,7 +1123,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	var withdrawn []model.Ask
 	appended := append([]*model.Event{}, restoredEvents...)
 	if closing {
-		if withdrawn, appended, err = s.RecordWithdrawnAsksTx(ledger, key, closingAsks, actor); err != nil {
+		if withdrawn, appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -1173,9 +1177,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	var logins *events.Logins
 	if statusChanged || movedAssignees != nil {
 		if statusChanged && slices.Contains(changedFields, "closed_at") {
-			logins = events.IssueLoginsOf(key, MovedLogins(nil, movedAssignees...)...)
+			logins = events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key, events.MovedLogins(nil, movedAssignees...)...)
 		} else {
-			payload.ThreadLogins = MovedLogins(nil, movedAssignees...)
+			payload.ThreadLogins = events.MovedLogins(nil, movedAssignees...)
 		}
 	}
 	// An issue's own field write made for a run (store.WithRun, which withinGoingRun puts on a
@@ -1412,7 +1416,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			issue := after
 			issue.LastSeq = appendedIssueLastSeq(key, appended)
 			ProjectWrittenIssue(ctx, tx, &issue)
-			reply, err := json.Marshal(WithAdvice(IssuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
+			reply, err := json.Marshal(displaymodel.WithAdvice(IssuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
 			if err != nil {
 				return fmt.Errorf("encode the checked admission reply: %w", err)
 			}
@@ -1518,13 +1522,31 @@ func replacementLabelLimit(own string) labelLimit {
 	}
 }
 
+func patchLabelsOf(call IssueWriteCall, read issueWriteRead, before model.Issue) (labels []string, after *[]string, merged, err error) {
+	input := call.Fields
+	own := ownRepoLabel(before.Labels, before.ExternalLinks)
+	labels = read.labels
+	if input.LabelsAdd != nil {
+		labels, merged = mergeIssueLabels(before.Labels, read.labelsAdd, own)
+	}
+	if input.Labels != nil {
+		if labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if input.Labels != nil || (input.LabelsAdd != nil && merged == nil) {
+		after = &labels
+	}
+	return labels, after, merged, nil
+}
+
 func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
 	counted := len(existing) + len(added)
 	if own != "" {
 		counted--
 	}
 	if counted > contracts.MaxIssueLabels {
-		return nil, CountExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
+		return nil, apiform.CountExceeded(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
 	}
 	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
 	seen := make(map[string]struct{}, len(existing)+len(added))
@@ -1663,9 +1685,9 @@ func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
 	return nil
 }
 
-// refuseTakenExternalLinks checks committed owners in request order. The caller holds the GitHub
+// refuseTakenExternalLinks checks committed owners in request order. A write holds the GitHub
 // link reservations, and an issue may retain any exact spelling it already holds.
-func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existing, links []model.ExternalLink) error {
+func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existing, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
 	}
@@ -1677,7 +1699,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existi
 			exactURLs = append(exactURLs, link.URL)
 		}
 	}
-	rows, err := tx.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
+	rows, err := q.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
 		where (l.url = any($1) or lower(l.url) = any(array(select lower(url) from unnest($2::text[]) as input(url))))
 			and l.issue_key <> $3
 		order by l.issue_key`, exactURLs, foldedURLs, key)

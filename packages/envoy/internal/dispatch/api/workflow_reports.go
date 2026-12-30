@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -101,7 +102,7 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ctx := r.Context()
-	if core.HidesIssue(ctx, target.Issue) {
+	if access.HidesIssue(ctx, target.Issue) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
@@ -760,7 +761,7 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 		return err
 	}
 	ctx := r.Context()
-	if core.HidesIssue(ctx, target.Issue) {
+	if access.HidesIssue(ctx, target.Issue) {
 		return core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	pool, err := s.ReadyPool()
@@ -836,7 +837,7 @@ func isReportAcceptanceKey(err error) bool {
 func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, error) {
 	ctx := write.request.Context()
 	claim, keyed := ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim)
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if !keyed || !errors.As(decision, &refusal) {
 		return nil, decision
 	}
@@ -1280,7 +1281,7 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		return
 	}
 	ctx := r.Context()
-	if core.HidesIssue(ctx, target.Issue) {
+	if access.HidesIssue(ctx, target.Issue) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
