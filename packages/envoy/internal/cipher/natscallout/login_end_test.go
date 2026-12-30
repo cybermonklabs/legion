@@ -379,35 +379,37 @@ func withoutItsTime(t *testing.T, encoded string, issuer nkeys.KeyPair) string {
 // The reserve is zero here: the old path's logins end one login's life after the change.
 func TestALoginJudgedByThePathBeforeAChangeEndsInTime(t *testing.T) {
 	t.Parallel()
-	start := time.Now().Truncate(time.Second)
-	for name, issued := range map[string]time.Time{"a request that names its time": start, "a request that names no time": {}} {
+	for name, named := range map[string]bool{"a request that names its time": true, "a request that names no time": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			start := time.Now().Truncate(time.Second)
 			wall := clocktest.New(start)
 			s := newSession(t, "ses_a", 15*time.Minute)
 			s.answer.ExpiresAt = start.Add(time.Hour).Unix()
-			read, goOn := make(chan struct{}), make(chan struct{})
+			read, goOn := make(chan error, 2), make(chan struct{})
 			deps := Deps{Introspect: introspector(s), Now: wall.Now,
 				Paths: func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-					close(read)
+					read <- nil
 					<-goOn
 					return sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_a")}, nil, nil
 				}}
-			req := s.request(t, "nonce")
-			req.IssuedAt = issued
+			req := s.requestAt(t, "nonce", start)
+			req.Received = start
+			if named {
+				req.IssuedAt = start
+			}
 			decided := make(chan Decision, 1)
 			go func() {
 				decision, err := Decide(context.WithoutCancel(t.Context()), deps, nil, req)
-				if err != nil {
-					t.Errorf("Decide: %v", err)
-				}
+				read <- err
 				decided <- decision
 			}()
-			testwait.Receive(t, "the sign-in to read the path", read)
+			require.NoError(t, testwait.Receive(t, "the sign-in to read the path", read))
 			wall.Advance(time.Second)
 			fromPathEnds := wall.Now().Add(10 * time.Minute)
 			wall.Advance(time.Minute)
 			close(goOn)
+			require.NoError(t, testwait.Receive(t, "the end of the sign-in", read))
 			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, testwait.Receive(t, "the sign-in's decision", decided), nil, wall.Now(), nil)
 			require.Nil(t, refused)
 			ends := time.Unix(user.Expires, 0)
