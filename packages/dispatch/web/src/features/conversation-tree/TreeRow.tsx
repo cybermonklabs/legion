@@ -30,6 +30,7 @@ import {
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
 import { TreeAnswer, TreeOptions } from "./TreeAnswer";
+import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { NodeActor } from "./tree-names";
 import { stateWord, TREE_WORDS } from "./tree-words";
 
@@ -37,6 +38,8 @@ export type RowAct = "accept" | "edit" | "reject";
 
 export interface RowHands {
   act(id: string, act: RowAct): void;
+  menuAct(id: string, act: BulletAct): void;
+  closeMenu(id: string): void;
   draft(id: string, text: string): void;
   leave(id: string): void;
   stopAnswer(id: string): void;
@@ -72,6 +75,9 @@ function DocumentQuote({ on }: { readonly on: NodePlace }): ReactNode {
 }
 
 export interface TreeRowProps {
+  /** How deep the tree draws this row now: its depth in the whole tree, or nearer the left while
+      the reader is zoomed into one of its parents. */
+  readonly depth: number;
   readonly row: Row;
   readonly issueKey: string;
   readonly selected: boolean;
@@ -92,6 +98,8 @@ export interface TreeRowProps {
   readonly parentNode: string | null;
   readonly answering: boolean;
   readonly asked: boolean;
+  readonly menuOpen: boolean;
+  readonly menuItems: readonly BulletItem[];
 }
 
 export const ROW_ATTRIBUTE = "data-tree-row";
@@ -103,17 +111,17 @@ export function rowDomId(id: string): string {
 const GUIDES =
   "repeating-linear-gradient(to right, transparent 0 calc(var(--tree-step) / 2 - 1px), var(--color-page-guide) calc(var(--tree-step) / 2 - 1px) calc(var(--tree-step) / 2), transparent calc(var(--tree-step) / 2) var(--tree-step))";
 
-/** The indent of a row at this depth: a step a level, never past the cap, and never more than
-    40% of the row, so a deep chain keeps room for its words. */
-const INDENT = (depth: number): string =>
-  `min(calc(var(--tree-step) * min(${depth}, var(--tree-cap))), 40%)`;
-
+/** The step a row takes in from its parent, and how far in it may stand at all: never past 40% of
+    the row, so a chain of questions deep in the tree keeps its words readable where a shallow tree
+    looks as it did. A row deeper than that stands at the edge, and a zoom draws it from its own
+    root. */
 export function depthStyle(depth: number): CSSProperties {
+  const indent = `min(calc(var(--tree-step) * min(${depth}, var(--tree-cap))), 40%)`;
   return {
     backgroundImage: depth === 0 ? undefined : GUIDES,
     backgroundRepeat: "no-repeat",
-    backgroundSize: `${INDENT(depth)} 100%`,
-    paddingLeft: `calc(${INDENT(depth)} + 4px)`,
+    backgroundSize: `${indent} 100%`,
+    paddingLeft: `calc(${indent} + 4px)`,
   };
 }
 
@@ -189,6 +197,9 @@ function Field({
   );
 }
 
+/** The steps a line takes to fit, in order. whom drops the person an agent writes for, which is
+    the last part of the line that is not the name itself: a line that has dropped it still says
+    who wrote the row, where who leaves no name at all. */
 const FIT_STEPS = ["label", "dot", "tight", "kind", "when", "whom", "who"] as const;
 
 /** Whether a line's parts pass its right edge, or a part that shrinks cuts its own words. A part
@@ -685,6 +696,21 @@ function Words({
   );
 }
 
+/** The prototype's fold chevron, left of the bullet: the bullet itself opens the row's menu. */
+function FoldMark({ folded }: { readonly folded: boolean }): ReactNode {
+  return (
+    <svg aria-hidden className={`size-2.5 ${folded ? "-rotate-90" : ""}`} viewBox="0 0 10 10">
+      <path d="M2 3.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function menuHead(row: Row): string {
+  const state = stateWord(row.kind, row.state);
+  const kind = TREE_WORDS.kinds[row.kind];
+  return state === "" ? kind : `${kind} · ${state}`;
+}
+
 /** A finger's tap on a row's words goes to the row, never to a button near them: a browser moves
     a tap onto the nearest element that answers a press, so the words answer one themselves. */
 function useAnswersTap(element: RefObject<HTMLElement | null>): void {
@@ -698,6 +724,9 @@ function useAnswersTap(element: RefObject<HTMLElement | null>): void {
 }
 
 function TreeRowView({
+  depth,
+  menuOpen,
+  menuItems,
   row,
   issueKey,
   selected,
@@ -732,39 +761,71 @@ function TreeRowView({
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}
-      aria-level={row.depth + 1}
+      aria-level={depth + 1}
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[20px_minmax(0,1fr)_9rem] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={row.kind}
       data-tree-parent={parentNode ?? undefined}
       data-tree-state={row.state}
       id={rowDomId(row.id)}
       role="treeitem"
-      style={depthStyle(row.depth)}
+      style={depthStyle(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: row.id }}
       {...(here ? { "data-tree-here": "" } : {})}
     >
-      <span
-        aria-hidden
-        className={`col-start-1 row-start-1 grid h-[22px] w-5 place-items-center max-md:h-6 ${hasChildren ? "cursor-pointer" : ""}`}
-        data-fold-mark={hasChildren ? row.id : undefined}
-        data-tree-bullet=""
-      >
-        <span
-          className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${here ? HERE_MARK : ""}`}
-          {...(here ? { "data-tree-here-mark": "" } : {})}
+      {hasChildren ? (
+        // biome-ignore lint/plugin/native-control: the fold mark is an icon that takes no focus; the design Button takes only a string child
+        <button
+          aria-expanded={!folded}
+          aria-label={folded ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold}
+          className="col-start-1 row-start-1 grid h-[22px] w-[14px] place-items-center text-page-quiet max-md:h-6"
+          data-fold-mark={row.id}
+          onMouseDown={(event) => event.preventDefault()}
+          tabIndex={-1}
+          type="button"
+        >
+          <FoldMark folded={folded} />
+        </button>
+      ) : (
+        <span className="col-start-1 row-start-1" />
+      )}
+      <span className="relative col-start-2 row-start-1">
+        {/* biome-ignore lint/plugin/native-control: the bullet is an icon that opens the row's menu; the design Button takes only a string child */}
+        <button
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-label={TREE_WORDS.menu.label}
+          className="grid h-[22px] w-5 place-items-center max-md:h-6"
+          data-tree-bullet={row.id}
+          onMouseDown={(event) => event.preventDefault()}
+          tabIndex={-1}
+          type="button"
         >
           <span
-            className={`block size-[7px] ${decided ? "rotate-45 rounded-xs" : BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
+            className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${here ? HERE_MARK : ""}`}
+            {...(here ? { "data-tree-here-mark": "" } : {})}
+          >
+            <span
+              className={`block size-[7px] ${decided ? "rotate-45 rounded-xs" : BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
+            />
+          </span>
+        </button>
+        {menuOpen ? (
+          <TreeBulletMenu
+            head={menuHead(row)}
+            items={menuItems}
+            onAct={(act) => hands.menuAct(row.id, act)}
+            onClose={() => hands.closeMenu(row.id)}
+            row={row.id}
           />
-        </span>
+        ) : null}
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css); a row's words are drawn at that size there too, so nothing moves when a line saves itself and the row takes its place
-        className={`col-start-2 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-3" : ""}`}
+        className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-3" : ""}`}
         data-tree-words=""
         ref={words}
       >
@@ -797,7 +858,7 @@ function TreeRowView({
         ) : null}
       </div>
       <span
-        className={`col-start-3 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
+        className={`col-start-4 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
         data-tree-margin=""
       >
         {decided ? (
@@ -807,7 +868,7 @@ function TreeRowView({
         )}
       </span>
       <div
-        className={`@container/fields col-start-1 -col-end-1 row-start-2 mt-1 min-w-0 @min-[300px]/tab:col-start-2 ${personLine ? "pl-3" : ""}`}
+        className={`@container/fields col-start-1 -col-end-1 row-start-2 mt-1 min-w-0 @min-[300px]/tab:col-start-3 ${personLine ? "pl-3" : ""}`}
         data-tree-fields=""
       >
         <div className="grid grid-cols-[50px_minmax(0,1fr)] items-start gap-x-2 @min-[341px]/fields:grid-cols-[76px_minmax(0,1fr)]">

@@ -1,8 +1,8 @@
 /** @stack real the person's acts in the Conversation outline keep their place: after Answer the
  *  focus stays on the answer while a session's proposals arrive under it, keys alone choose an
  *  option and send it, Ctrl+Z takes back the person's own post, no state word is cut seven
- *  levels down at 800 and 390 px, a session's own title names its rows, and the tree mode's
- *  views carry no margin */
+ *  levels down at 800 and 390 px, a session's own title names its rows, the tree mode's views
+ *  carry no margin, and a row's open menu is drawn whole and takes a real pointer */
 
 import { setLiveSessions } from "./agents";
 import {
@@ -644,6 +644,43 @@ test("tree-origin-title: a session's own title on its write names its row when n
     title
   );
   await expect(by).not.toContainText("An agent");
+});
+
+// SLOW(>=2s): one page load at 1440 px with a mouse; the bullet menu of a post that holds a proposal.
+test("tree-menu-whole: a row's open menu is drawn whole over the rows below it, and a real pointer reaches each item", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+  const key = await newIssue("A menu drawn whole");
+  const post = await comment(key, `dispatch://${key}`, "A post that holds a proposal.");
+  const proposal = await propose(
+    key,
+    `dispatch://${key}/comment/${post}`,
+    "The store keeps one order."
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await expect(rowOf(page, nodeRow(proposal.address))).toBeVisible();
+  const row = rowOf(page, `comment/${post}`);
+  await row.locator("[data-tree-bullet]").click();
+  /** The menu is drawn in the page itself, not inside the row, so that nothing around the row
+      can cut it off. */
+  const menu = page.locator("[data-tree-menu]");
+  await expect(menu).toBeVisible();
+  const items = menu.getByRole("menuitem");
+  expect(await items.count(), "the menu offers its acts").toBeGreaterThanOrEqual(3);
+  const hidden = await menu.evaluate((element) =>
+    [...element.querySelectorAll<HTMLElement>('[role="menuitem"]')].flatMap((item) => {
+      const box = item.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return hit !== null && item.contains(hit) ? [] : [item.textContent ?? ""];
+    })
+  );
+  expect(hidden, "no item of the open menu is covered or cut").toEqual([]);
+  await items.last().hover();
+  await items.last().click();
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator("[data-tree-crumbs]"), "Zoom in, the last item, ran").toBeVisible();
 });
 
 const MANY = ["Waiting on me first", "Waiting on the reader", "Waiting on the build"] as const;

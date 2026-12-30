@@ -260,7 +260,10 @@ export function firstLineIn(tree: AssembledTree, text: string, limit = 80): stri
   const wordsOf = (address: string, kind: string, id: string): string => {
     const found = tree.byAddress.get(`dispatch://${kind}/${id}`);
     const row = found === undefined ? undefined : tree.rows.get(found);
-    const words = row === undefined ? "" : firstLine(row.text, Number.POSITIVE_INFINITY);
+    const words =
+      row === undefined
+        ? ""
+        : firstLine(row.text || row.chosen.join(", "), Number.POSITIVE_INFINITY);
     return words === "" ? address : words;
   };
   const read = text
@@ -304,7 +307,7 @@ export function treeMap(
       requirements: all.filter((row) => row.kind === "requirement" && !isRemoved(row.state)).length,
       sub: false,
       waiting: all.some((row) => waitsOnReader(row, maySettle, reader)),
-      words: firstLineIn(tree, top.text),
+      words: firstLineIn(tree, top.text || top.chosen.join(", ")),
     });
     for (const row of all) {
       if (row === top) continue;
@@ -362,7 +365,7 @@ export function waitsOnReader(
   return rowWaits(row, maySettle);
 }
 
-function wroteBy(row: TreeRow, reader: string | undefined): boolean {
+export function wroteBy(row: TreeRow, reader: string | undefined): boolean {
   return reader !== undefined && row.by?.kind === "user" && row.by.id === reader;
 }
 

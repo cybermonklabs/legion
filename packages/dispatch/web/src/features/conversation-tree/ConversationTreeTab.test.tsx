@@ -3,12 +3,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
+import { MemoryRouter } from "react-router-dom";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import type { IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { appKeymap } from "../shell/keymap";
+import { ShortcutHelp } from "../shell/ShortcutHelp";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type {
   ConversationPage,
@@ -511,9 +513,16 @@ test("on a narrow touch screen the first tap on a row only selects it and moves 
 
 test("a reader who may not settle sees the proposals and their state, and no action", async () => {
   const given = server(samplePage({ may_settle: false, may_write: false }));
-  await withTree(given, async ({ row }) => {
-    expect(row(R1).querySelectorAll("button")).toHaveLength(0);
+  await withTree(given, async ({ row, user }) => {
+    for (const act of Object.values(TREE_WORDS.acts)) {
+      expect(within(row(R1)).queryByRole("button", { name: act })).toBeNull();
+    }
     expect(stateOf(row(R1))).toBe("proposed");
+    await user.click(button(row(R1), TREE_WORDS.menu.label));
+    const menu = await screen.findByRole("menu");
+    expect(
+      [...menu.querySelectorAll("[data-tree-menu-act]")].map((each) => each.textContent)
+    ).toEqual([`${TREE_WORDS.menu.fold}←`, `${TREE_WORDS.menu.zoom}.`]);
   });
 });
 
@@ -561,5 +570,150 @@ test("a comment on a document's text shows the quoted words on one line above it
     expect(within(post).getByRole("link", { name: "notes-md" }).getAttribute("href")).toBe(
       `/issues/${KEY}/artifacts/notes-md`
     );
+  });
+});
+
+const POST = `comment/${IDS.post}`;
+const REPLY2 = `comment/${IDS.reply2}`;
+const C2 = `check/${IDS.c2}`;
+
+const crumbs = () =>
+  [...document.querySelectorAll("[data-tree-crumb]")].map((each) => each.textContent ?? "");
+
+const crumbHere = () => document.querySelector("[data-tree-crumb-here]")?.textContent ?? "";
+
+async function pick(_user: ReturnType<typeof userEvent.setup>, row: HTMLElement): Promise<void> {
+  act(() => row.focus());
+  await waitFor(() => expect(row.getAttribute("aria-selected")).toBe("true"));
+}
+
+test("a row the reader zooms into with . is the tree, with the breadcrumb above it; , and the crumb go back out", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const whole = drawnRows();
+    await pick(user, row(R3));
+    await user.keyboard(".");
+    await waitFor(() => expect(drawnRows()).toEqual([R3, C2]));
+    expect(row(R3).getAttribute("aria-level")).toBe("1");
+    expect(crumbs()).toEqual([
+      TREE_WORDS.wholeTree,
+      expect.stringContaining("The map on the left"),
+    ]);
+    expect(crumbHere()).toContain("The map marks each root");
+    expect(document.activeElement).toBe(row(R3));
+
+    await user.keyboard(",");
+    await waitFor(() => expect(drawnRows()).toEqual([POST, REPLY2, R3, C2]));
+    expect(crumbs()).toEqual([TREE_WORDS.wholeTree]);
+    expect(crumbHere()).toContain("The map on the left");
+
+    await user.keyboard(",");
+    await waitFor(() => expect(drawnRows()).toEqual(whole));
+    expect(crumbs()).toEqual([]);
+
+    await pick(user, row(R3));
+    await user.keyboard(".");
+    await waitFor(() => expect(drawnRows()).toEqual([R3, C2]));
+    await user.click(document.querySelector<HTMLElement>(`[data-tree-crumb=""]`) ?? document.body);
+    await waitFor(() => expect(drawnRows()).toEqual(whole));
+  });
+});
+
+test("n moves to the next proposal that waits, q to the next open question, and each says so when there is none", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(POST));
+    await user.keyboard("q");
+    await waitFor(() => expect(document.activeElement).toBe(row(`ask/${IDS.q2}`)));
+    await user.keyboard("n");
+    await waitFor(() => expect(document.activeElement).toBe(row(R3)));
+    await user.keyboard("n");
+    await waitFor(() => expect(document.activeElement).toBe(row(C2)));
+    await user.keyboard("n");
+    await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+  });
+});
+
+const menuActs = () =>
+  [...(screen.queryByRole("menu")?.querySelectorAll("[data-tree-menu-act]") ?? [])].map((each) =>
+    each.getAttribute("data-tree-menu-act")
+  );
+
+test("the row's menu stands in the page itself, where the pane that holds the outline cannot cut it off", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.menu.label));
+    const menu = await screen.findByRole("menu");
+    expect(menu.parentElement, "the menu is a child of the page's body").toBe(document.body);
+    expect(row(R1).contains(menu), "no part of the outline holds the menu").toBe(false);
+    expect(menu.style.top, "the menu is placed at the bullet, not by the row it left").not.toBe("");
+  });
+});
+
+test("a press on a row's bullet opens its menu: write under it, edit a proposal, fold, zoom; each does what its key does, and Escape closes it", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.menu.label));
+    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "fold", "zoom"]));
+    expect(document.activeElement?.getAttribute("data-tree-menu-act")).toBe("write");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+
+    await user.click(button(row(R1), TREE_WORDS.menu.label));
+    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "fold", "zoom"]));
+    await user.click(screen.getByRole("menuitem", { name: /^Fold/ }));
+    await waitFor(() => expect(drawnRows()).not.toContain(C1));
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    await user.click(button(row(R1), TREE_WORDS.menu.label));
+    await user.click(await screen.findByRole("menuitem", { name: /^Unfold/ }));
+    await waitFor(() => expect(drawnRows()).toContain(C1));
+
+    await user.click(button(row(R1), TREE_WORDS.menu.label));
+    await user.click(await screen.findByRole("menuitem", { name: /^Zoom in/ }));
+    await waitFor(() => expect(drawnRows()).toEqual([R1, C1]));
+
+    await user.click(button(row(R1), TREE_WORDS.menu.label));
+    await user.click(await screen.findByRole("menuitem", { name: /^Edit/ }));
+    await waitFor(() =>
+      expect(within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel })).toBeTruthy()
+    );
+
+    await user.keyboard("{Escape}");
+    await user.click(button(row(R1), TREE_WORDS.menu.label));
+    await user.click(await screen.findByRole("menuitem", { name: /^Write under it/ }));
+    await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
+    expect(document.querySelector("[data-tree-line]")?.getAttribute("data-tree-parent")).toBe(R1);
+  });
+});
+
+test("the key help lists the tree's keys: zoom, and the next proposal and question", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R1));
+    const keys = appKeymap.describe().filter((entry) => entry.scope === "tree");
+    const shown = new Map(keys.map((entry) => [entry.id, entry]));
+    for (const id of ["tree-zoom-in", "tree-zoom-out", "tree-next-waiting", "tree-next-question"]) {
+      const entry = shown.get(id);
+      if (entry === undefined) throw new Error(`the key help holds no ${id}`);
+      expect(entry.keys.length).toBeGreaterThan(0);
+      expect(entry.label.length).toBeGreaterThan(0);
+    }
+    expect(shown.get("tree-zoom-in")?.keys).toEqual(["."]);
+    const help = render(
+      <MemoryRouter>
+        <ShortcutHelp onClose={() => {}} snapshot={appKeymap.describe()} />
+      </MemoryRouter>
+    );
+    try {
+      const list = await screen.findByRole("dialog");
+      expect(within(list).getByText("Tree")).toBeTruthy();
+      for (const label of ["Next open question", "Next proposal that waits for you"]) {
+        expect(within(list).getByText(label)).toBeTruthy();
+      }
+    } finally {
+      help.unmount();
+    }
   });
 });
