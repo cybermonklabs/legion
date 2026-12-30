@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -199,8 +200,6 @@ var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
 
 var SearchAsOfLiteralForTest = searchAsOfLiteral
 
-const SearchAsOfMessagesOfProjectForTest = searchAsOfMessagesOfProject
-
 var SearchAsOfPostFiltersForTest = searchAsOfPostFilters
 
 var SearchAsOfQueryForTest = searchAsOfQuery
@@ -259,6 +258,8 @@ type SearchBM25ParamsForTest = searchBM25Params
 
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
+func SearchBM25ParamsSeenOfForTest(v searchBM25Params) int { return v.seen }
+
 func SearchBM25ParamsViewerOfForTest(v searchBM25Params) int { return v.viewer }
 
 func SearchBM25ParamsWordsOfForTest(v searchBM25Params) int { return v.words }
@@ -305,6 +306,8 @@ func SearchBM25ReadListsForTest(v *searchBM25Read) []string { return v.lists }
 
 func SearchBM25ReadMatchedForTest(v *searchBM25Read) **int64 { return &v.matched }
 
+func SearchBM25ReadPathForTest(v *searchBM25Read) string { return v.path }
+
 const SearchBM25ReadOrderForTest = searchBM25ReadOrder
 
 var SearchBM25ReadParamsForTest = searchBM25ReadParams
@@ -324,6 +327,8 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
 const SearchCommentKindForTest = searchCommentKind
+
+const SearchComparedDistanceForTest = searchComparedDistance
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
@@ -441,6 +446,8 @@ var SearchParametersQueryReadingForTest = SearchParameters.queryReading
 
 var SearchParametersRanksFirstAtACutForTest = SearchParameters.ranksFirstAtACut
 
+var SearchParametersReadsAuthorItemsForTest = SearchParameters.readsAuthorItems
+
 var SearchParametersReadableProjectsForTest = SearchParameters.readableProjects
 
 func SearchParametersSinceForTest(v *SearchParameters) **time.Time { return &v.Since }
@@ -499,19 +506,25 @@ func SearchStatementsBm25CountSeveralUntilForTest(v *searchStatements) string {
 
 func SearchStatementsBm25CountUntilForTest(v *searchStatements) string { return v.bm25CountUntil }
 
-func SearchStatementsBm25ReadForTest(v *searchStatements) [2]string { return v.bm25Read }
+func SearchStatementsBm25ReadForTest(v *searchStatements) [searchBM25Paths]string { return v.bm25Read }
 
 func SearchStatementsBuiltinReadForTest(v *searchStatements) [2][2]string { return v.builtinRead }
 
-func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [2]bool { return v.bm25ReadNames }
+func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [searchBM25Paths]bool {
+	return v.bm25ReadNames
+}
 
-func SearchStatementsBm25ReadSeveralForTest(v *searchStatements) [2]string { return v.bm25ReadSeveral }
+func SearchStatementsBm25ReadSeveralForTest(v *searchStatements) [searchBM25Paths]string {
+	return v.bm25ReadSeveral
+}
 
-func SearchStatementsBm25ReadSeveralUntilForTest(v *searchStatements) [2]string {
+func SearchStatementsBm25ReadSeveralUntilForTest(v *searchStatements) [searchBM25Paths]string {
 	return v.bm25ReadSeveralUntil
 }
 
-func SearchStatementsBm25ReadUntilForTest(v *searchStatements) [2]string { return v.bm25ReadUntil }
+func SearchStatementsBm25ReadUntilForTest(v *searchStatements) [searchBM25Paths]string {
+	return v.bm25ReadUntil
+}
 
 var SearchStatementsByKindsForTest = &searchStatementsByKinds
 
@@ -660,8 +673,6 @@ const (
 	SearchHeadlineSelectSQLForTest     = searchHeadlineSelectSQL
 )
 
-type CrossProjectOutcomeForTest = crossProjectOutcome
-
 type RelatedCandidateForTest = relatedCandidate
 
 type RelatedMatchesForTest = relatedMatches
@@ -727,10 +738,42 @@ func RelatedStageLegForTest(v *relatedStage) *crossProjectLeg { return v.leg }
 
 func SearchTraceDegradedCauseForTest(v *SearchTrace) *string { return &v.degradedCause }
 
-func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome crossProjectOutcome) {
+func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
 	s.recordRelatedChecks(ctx, relatedCheckRecord{
 		source:      source,
 		suggestions: suggestions,
 		record:      relatedRecord{project: project, terms: terms, crossProject: outcome},
 	})
 }
+
+type SearchExactNumberSourceFieldsForTest struct {
+	Fields []string
+	Id     string
+	Kind   string
+}
+
+func NewSearchExactNumberSourceForTest(fields SearchExactNumberSourceFieldsForTest) *searchExactNumberSource {
+	return &searchExactNumberSource{fields: fields.Fields, id: fields.Id, kind: fields.Kind}
+}
+
+var ProjectSearchExactNumberSourcesForTest = projectSearchExactNumberSources
+
+var SearchExactNumberPageSQLForTest = searchExactNumberPageSQL
+
+func SearchExactNumberProjectionIdsForTest(v searchExactNumberProjection) []string { return v.ids }
+
+func SearchExactNumberProjectionKindsForTest(v searchExactNumberProjection) []string { return v.kinds }
+
+func SearchExactNumberProjectionTextsForTest(v searchExactNumberProjection) []string { return v.texts }
+
+type SearchExactNumberSourceForTest = searchExactNumberSource
+
+var SearchExactNumberSourcesSQLForTest = searchExactNumberSourcesSQL
+
+const SearchIssuesAloneForTest = searchIssuesAlone
+
+var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL
+
+var SearchParametersIssueKeyStatementForTest = SearchParameters.issueKeyStatement
+
+func SearchStatementsExactNumberForTest(v *searchStatements) *searchStatements { return v.exactNumber }

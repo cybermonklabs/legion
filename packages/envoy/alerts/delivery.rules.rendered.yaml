@@ -26,3 +26,8 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+      - alert: envoy_probe_native_heartbeat_unanswered
+        expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0) > 80
+        for: 0s
+        annotations:
+          summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
