@@ -469,6 +469,8 @@ struct Asked {
     checkouts: Vec<PathBuf>,
     /// What the start of the run writes before any unit, which a status foresees ([`StartPut`]).
     start: Vec<(PathBuf, StartPut)>,
+    /// The directories whose owner write bit the start of the run sets, which a status foresees.
+    writable: Vec<PathBuf>,
 }
 
 /// What became of a unit: how, its name, and why.
@@ -616,7 +618,7 @@ fn whole(
         };
         ends.into_iter().map(told).collect()
     } else {
-        let now = status_from(&mut engine, &asked.wanted, asked.start)?;
+        let now = status_from(&mut engine, &asked.wanted, asked.start, asked.writable)?;
         if asked.saves {
             engine.keep_digests();
         }
@@ -681,9 +683,10 @@ fn whole(
 /// `start` says, to a call that runs nothing, what the start of the run writes before any unit: each as `(path, what,
 /// with)`, where the path is where the entry stands, through no link, and `what` is `"gone"` (it is removed, with all below
 /// it), `"dir"` (a directory that holds what is given below it and nothing else), `"file"` or `"program"` (a file with the
-/// bytes of the file `with`, which the owner may run where it is a program) or `"link"` (a link that leads to `with`). Each
-/// unit is decided from what lies there then, and the host is to answer its own questions from it too. Nothing of it is
-/// written. A call that runs refuses it: its start writes before it is called.
+/// bytes of the file `with`, which the owner may run where it is a program), `"link"` (a link that leads to `with`) or
+/// `"writable"` (the directory there gets its owner write bit, and what is in it stays). Each unit is decided from what lies
+/// there then, and the host is to answer its own questions from it too. Nothing of it is written. A call that runs refuses
+/// it: its start writes before it is called.
 ///
 /// `stamps` names the file in which the host keeps the stamps of the files that were read, for runs and for calls that run
 /// nothing; the store's own are then neither read nor written. A file that is not there, can not be read or is damaged is
@@ -725,27 +728,30 @@ fn settle(
             "a run is not told what its start writes: it writes it before the engine is called",
         ));
     }
-    let start = start
-        .into_iter()
-        .map(|(path, what, with)| {
-            let put = match (what.as_str(), with) {
-                ("gone", None) => StartPut::Gone,
-                ("dir", None) => StartPut::Dir,
-                ("file", Some(from)) => StartPut::File(from, false),
-                ("program", Some(from)) => StartPut::File(from, true),
-                ("link", Some(to)) => {
-                    StartPut::Link(std::os::unix::ffi::OsStrExt::as_bytes(to.as_os_str()).to_vec())
-                }
-                (what, with) => {
-                    return Err(PyValueError::new_err(format!(
-                        "{}: the start writes no {what:?} with {with:?}",
-                        path.display()
-                    )));
-                }
-            };
-            Ok((path, put))
-        })
-        .collect::<PyResult<Vec<_>>>()?;
+    let mut writable = Vec::new();
+    let mut puts = Vec::new();
+    for (path, what, with) in start {
+        let put = match (what.as_str(), with) {
+            ("writable", None) => {
+                writable.push(path);
+                continue;
+            }
+            ("gone", None) => StartPut::Gone,
+            ("dir", None) => StartPut::Dir,
+            ("file", Some(from)) => StartPut::File(from, false),
+            ("program", Some(from)) => StartPut::File(from, true),
+            ("link", Some(to)) => {
+                StartPut::Link(std::os::unix::ffi::OsStrExt::as_bytes(to.as_os_str()).to_vec())
+            }
+            (what, with) => {
+                return Err(PyValueError::new_err(format!(
+                    "{}: the start writes no {what:?} with {with:?}",
+                    path.display()
+                )));
+            }
+        };
+        puts.push((path, put));
+    }
     let began = Instant::now();
     let (since, then) = moment(loaded_since);
     let loaded = (since, then, depythonize(&loaded)?);
@@ -776,7 +782,8 @@ fn settle(
         key: key_of(key)?,
         plain,
         checkouts,
-        start,
+        start: puts,
+        writable,
     };
     let told = py.detach(|| whole(asked, host, from, clock));
     if profile::is_on() {
