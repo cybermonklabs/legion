@@ -105,11 +105,11 @@ func (p *Persons) workerFor(issuer, subject string) (ManagedWorker, bool) {
 	return worker, slices.Contains(worker.Settings.Namespaces, Namespace(subject))
 }
 
-// LegacyOwnerLabelWindow returns the live grace window for a configured worker.
+// LegacyOwnerLabelWindow returns the live grace window for Central Engineering.
 // An absent or closed window returns zero times. Scoped reports whether the worker is configured.
 func (p *Persons) LegacyOwnerLabelWindow(issuer, subject string) (cutover, until time.Time, scoped bool) {
 	worker, scoped := p.workerFor(issuer, subject)
-	if !scoped || issuer != p.Issuer || worker.Settings.LegacyOwnerLabelCutover == nil {
+	if !scoped || issuer != p.Issuer || Namespace(subject) != engineeringNamespace || worker.Settings.LegacyOwnerLabelCutover == nil {
 		return time.Time{}, time.Time{}, scoped
 	}
 	cutover = *worker.Settings.LegacyOwnerLabelCutover
