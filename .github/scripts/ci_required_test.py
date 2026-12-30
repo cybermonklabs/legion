@@ -503,8 +503,11 @@ class RequiredTest(RequiredFixture):
         self.write(web + '/child/unit.ts')
         nested = self.commit()
         self.git('checkout', '-q', '--detach', self.base)
-        for path in (web + '-old/panel.tsx', editor + '2/style.css', web + '/readme.txt', editor + '/panel.tsx.bak',
-                     'packages/design/theme.ts'):
+        self.write(web + '/readme.txt')
+        self.write(editor + '/panel.tsx.bak')
+        non_sources = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        for path in (web + '-old/panel.tsx', editor + '2/style.css', 'packages/design/theme.ts'):
             self.write(path)
         unrelated = self.commit()
         dispatch = 'source file //packages/dispatch:BUILD\n'
@@ -516,6 +519,7 @@ class RequiredTest(RequiredFixture):
             (added, proof, [design]),
             (both, combined, [guides, design]),
             (nested, f'source file //{web}/child:BUILD\n', [design]),
+            (non_sources, dispatch + proof, [design]),
             (unrelated, combined, []),
         ):
             with self.subTest(head=head):
@@ -524,6 +528,22 @@ class RequiredTest(RequiredFixture):
                 self.assertEqual(tests, self.select(head, rows).stdout.splitlines())
         self.git('checkout', '-q', '--detach', both)
         self.assertEqual('', self.select(both, combined, mode=('larger',)).stdout)
+
+    def test_design_lint_selects_every_path_under_either_source_tree(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        roots = {'packages/dispatch': 'web/src', 'packages/proof-editor': 'src'}
+        for package in roots:
+            self.write(f'{package}/BUILD')
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for package, source in roots.items():
+                for name in ('readme.txt', 'panel.tsx.bak', 'README', 'child/BUILD.bazel'):
+                    path = f'{package}/{source}/{name}'
+                    with self.subTest(path=path):
+                        self.write(path)
+                        head = self.commit()
+                        self.assertEqual({'check_biome_design'}, inputs(base, head)[-1])
+                    base = head
 
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')

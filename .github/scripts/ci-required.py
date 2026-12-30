@@ -43,7 +43,6 @@ GUIDES = {
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
 
 DESIGN_ROOTS = ('packages/dispatch/web/src/', 'packages/proof-editor/src/')
-DESIGN_EXTENSIONS = ('.cjs', '.cts', '.css', '.js', '.jsx', '.mjs', '.mts', '.ts', '.tsx')
 DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.design.jsonc'}
 
 GAZELLE_INPUTS = (
@@ -156,10 +155,10 @@ def changed_inputs(base, head):
         build_changed |= boundary
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
-        if path in DESIGN_CONFIGS or (path.startswith(DESIGN_ROOTS) and PurePosixPath(path).name in DESIGN_CONFIGS):
-            script_tests.update(('check_biome_design', 'check_biome_design_test'))
-        elif path.startswith(DESIGN_ROOTS) and path.endswith(DESIGN_EXTENSIONS):
+        if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
             script_tests.add('check_biome_design')
+            if PurePosixPath(path).name in DESIGN_CONFIGS:
+                script_tests.add('check_biome_design_test')
         if (path in ('bun.lock', 'scripts/package.json', 'scripts/check-biome-design.sh', 'MODULE.bazel') or
                 (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
             script_tests.add('check_biome_design_test')
