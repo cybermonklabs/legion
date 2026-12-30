@@ -171,6 +171,7 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
   Run the statement with the project's daemon stopped and before pinning the earlier image.
   It deletes only the project's generation-bound starts and keeps the architect claims and their sessions.
   The earlier daemon rebuilds the release starts it supports from those claims when it boots.
+  What it costs: the earlier daemon's boot restarts only the root architect of a task held at its acceptance (`resumeReleasedAcceptanceArchitects` in `internal/workflow`), so a root architect a project release stopped at any other step stays queued with its session kept after the rollback, and no boot of the earlier daemon starts it.
 
 - `plan_needs_way_back.sql`, for a rollback below the release that records each task's needs.
   That release writes the tasks each task needs on every `plan_record` row: each task of the row's `tasks` carries `needs`, the ids of the tasks it needs, `[]` for none (`PlanRecordTask` in `record/outbox_dispatch.go`); the release before has no `needs` in its `PlanRecordTask`, so each such row still queued at the rollback fails at every attempt and that run's plan never reaches Dispatch.
