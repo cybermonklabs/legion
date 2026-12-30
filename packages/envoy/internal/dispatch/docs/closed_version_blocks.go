@@ -37,14 +37,14 @@ func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexed
 	return indexed, nil
 }
 
-func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) (string, []pmdoc.BlockOffset, error) {
+func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) (markdown string, blocks []pmdoc.BlockOffset, unnamed int, err error) {
 	tree, err := pmdoc.ParseRendering(stored)
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	markdown, offsets, err := documentMarkdownWithOffsets(tree)
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	match := newVersionMatch(markdown, offsets, liveBlocks, indexed)
 	match.readLive(live, match.matchTypedBlocks())
@@ -52,7 +52,8 @@ func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, in
 	match.claimRows(indexed)
 	match.alignGaps(anchors)
 	match.pairLeftovers()
-	return markdown, match.blocks(), nil
+	blocks = match.blocks()
+	return markdown, blocks, len(offsets) - len(blocks), nil
 }
 
 type versionMatch struct {

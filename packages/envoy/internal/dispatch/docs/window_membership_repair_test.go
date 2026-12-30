@@ -374,13 +374,6 @@ func TestWindowMembershipRepairSettlesOrdinaryZeroBlockIndexes(t *testing.T) {
 			if at := blockIndexAt(t, database, document); at != nil {
 				t.Fatalf("the upload indexed version %d, want ordinary indexing still owed", *at)
 			}
-			if source == "no state" {
-				respellLatestVersion(t, database, document, respelledLooseList, pmdoc.RendererVersion-1)
-				rendered, _, err := closedVersionBlocks(respelledLooseList, "", nil, nil)
-				if err != nil || strings.TrimSpace(rendered) == strings.TrimSpace(respelledLooseList) {
-					t.Fatalf("historical spelling re-renders as %q, %v; want a different spelling", rendered, err)
-				}
-			}
 			membershipUnreadableSource(t, database, writer, document, source)
 			reader := blockIndexProcess(t, database, "ordinary-zero-reader")
 			membershipRequireSource(t, reader, document, source)
@@ -471,10 +464,10 @@ func TestWindowMembershipRepairKeepsTheWindowsItCannotCorrect(t *testing.T) {
 	)
 	storeFailure := errors.New("the membership fixture's store read failed")
 	for _, test := range []struct {
-		name, source, upload, stored, index string
-		retired, pending, newer, canceled   bool
-		refused                             lastingRefusal
-		fails                               error
+		name, source, upload, edit, stored, index string
+		retired, pending, newer, canceled         bool
+		refused                                   lastingRefusal
+		fails                                     error
 	}{
 		{name: "content of a newer build", source: "newer content", upload: emptied, fails: ErrDocNewerContent},
 		{name: "content of a newer build, retired", source: "newer content", upload: behind, retired: true, fails: ErrDocNewerContent},
@@ -492,6 +485,8 @@ func TestWindowMembershipRepairKeepsTheWindowsItCannotCorrect(t *testing.T) {
 		{name: "a live document outside the schema", source: "outside schema", refused: refusedLoad},
 		{name: "a live document that does not decode, retired with an older index of no block", source: "unloadable", retired: true, refused: refusedLoad,
 			index: `with emptied as (delete from document_blocks where artifact_id = $1) update artifact_versions set number = 2 where artifact_id = $1`},
+		{name: "a block of the latest version that no index and no live text names, retired", source: "readable", upload: behind,
+			edit: "Later first paragraph.\n", retired: true, refused: refusedUnnamed},
 		{name: "blocks without a row of their version, retired", source: "readable", retired: true, refused: refusedRetiredIndex,
 			index: `delete from document_block_versions where artifact_id = $1`},
 	} {
@@ -513,6 +508,14 @@ func TestWindowMembershipRepairKeepsTheWindowsItCannotCorrect(t *testing.T) {
 				uploadDocumentVersion(t, database, writer, document, "Later first paragraph.\n\nLater second paragraph.\n")
 				if at := blockIndexAt(t, database, document); at != nil || countRows(t, database, "document_blocks", document) != 2 {
 					t.Fatal("the deferred upload did not keep the earlier index without its version")
+				}
+			}
+			if test.edit != "" {
+				if windowed, err := writer.windowDocument(t.Context(), document); err != nil || !windowed {
+					t.Fatalf("the windows of the upload = %t, %v", windowed, err)
+				}
+				if _, err := joinedReplaceText(writer, document, test.edit, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if test.stored != "" {

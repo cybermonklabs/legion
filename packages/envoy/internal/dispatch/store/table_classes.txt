@@ -385,7 +385,7 @@ search_upkeep_issues server content
 search_upkeep_mark_texts server content
 search_upkeep_marks server content
 search_upkeep_state server content
-search_upkeep_switched server content
+search_upkeep_switched none content
 search_upkeep_window_ages server content
 search_upkeep_window_slots none content
 search_word_counts server content

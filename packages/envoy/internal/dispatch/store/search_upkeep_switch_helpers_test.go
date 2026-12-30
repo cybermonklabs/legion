@@ -139,7 +139,6 @@ func requireSwitchDownRefusedAfterOpenActivation(t *testing.T, file string, vers
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Without its lock_timeout the script waits for as long as the activation is open, however slow the machine.
 	waits := strings.Replace(string(text), "set local lock_timeout = '500ms';", "", 1)
 	if waits == string(text) {
 		t.Fatalf("%s.down.sql sets no lock_timeout this test can take out", file)

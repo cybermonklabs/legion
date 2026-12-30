@@ -42,9 +42,10 @@ type lastingRefusal string
 func (r lastingRefusal) Error() string { return string(r) }
 
 const (
-	refusedLoad  lastingRefusal = "the live document cannot be read, so no blocks for its windows are known"
-	refusedParse lastingRefusal = "the stored text of the latest version does not parse"
-	refusedIndex lastingRefusal = "a block of the index is not found in the text of its version"
+	refusedLoad    lastingRefusal = "the live document cannot be read, so no blocks for its windows are known"
+	refusedParse   lastingRefusal = "the stored text of the latest version does not parse"
+	refusedIndex   lastingRefusal = "a block of the index is not found in the text of its version"
+	refusedUnnamed lastingRefusal = "a block of the latest version has no ID in the live text or in the index, which is of another version"
 )
 
 type liveText int
@@ -57,12 +58,10 @@ const (
 
 func judgeLive(live, stored string, renderer *int, declared int, settling bool) liveText {
 	switch {
-	case live == stored:
+	case live == stored, holdsRendering(stored, renderer, declared, live):
 		return liveIsLatest
 	case settling:
 		return liveIsAhead
-	case holdsRendering(stored, renderer, declared, live):
-		return liveIsLatest
 	}
 	return liveIsStray
 }
@@ -85,16 +84,24 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 	case source.readErr != nil:
 		return source.stored, nil, fmt.Errorf("%w: %w", refusedLoad, source.readErr)
 	}
-	markdown, blocks, err := closedVersionBlocks(source.stored, source.live, source.liveBlocks, source.rows)
+	markdown, blocks, unnamed, err := closedVersionBlocks(source.stored, source.live, source.liveBlocks, source.rows)
 	if err = documentSchemaError(err); errors.Is(err, ErrDocNewerContent) {
 		return "", nil, err
 	}
 	if err != nil {
 		return source.stored, nil, fmt.Errorf("%w: %w", refusedParse, err)
 	}
-	if source.current() && slices.ContainsFunc(source.rows, func(row indexedBlock) bool {
-		return !slices.ContainsFunc(blocks, func(block pmdoc.BlockOffset) bool { return block.ID == row.id })
-	}) {
+	if !source.current() {
+		if unnamed > 0 {
+			return markdown, blocks, refusedUnnamed
+		}
+		return markdown, blocks, nil
+	}
+	named := make(map[string]bool, len(blocks))
+	for _, block := range blocks {
+		named[block.ID] = true
+	}
+	if slices.ContainsFunc(source.rows, func(row indexedBlock) bool { return !named[row.id] }) {
 		return markdown, blocks, refusedIndex
 	}
 	return markdown, blocks, nil

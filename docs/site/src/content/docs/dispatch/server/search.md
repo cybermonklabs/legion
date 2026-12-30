@@ -223,20 +223,22 @@ The windows that were stale before it are repaired once, by the block-index work
 That repair starts when search upkeep is active and every transaction that was open after the migration has ended.
 It lists every document with a version, comment, message and ask, and writes the windows of each again from its blocks.
 Ordinary indexing goes first in each round, so new edits never wait for the repair.
-A window whose text is unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
+A window whose text and first block are unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
 
 An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a settlement is pending, a lock is not free, the database answers an error, or its content is of a newer build.
 The worker tries it again, every 30 seconds while it settles none.
 
 Some documents cannot be repaired from what they store, and no later try changes that:
 
-- The live document does not decode or is outside the schema, and its index holds blocks.
+- The live document does not decode or is outside the schema, and its latest version is not indexed as a text without blocks.
 
 - The stored text of the latest version does not parse, or a block of its index is not found in it.
 
-- The index is behind, and ordinary indexing refuses the document: its live text is not the latest version, and no settlement is pending.
+- The index is behind, and ordinary indexing refuses the document: its live text is not the latest version, and no settlement will bring it into one.
 
 - A retired document has blocks, but no row says of which version.
+
+- A retired document's index is of an earlier version, and a block of the latest version has no ID in that index or in the live text.
 
 The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again.

@@ -26,7 +26,7 @@ type WindowMembershipRepair struct {
 }
 
 const (
-	refusedLiveText     lastingRefusal = "the live text is not the latest version, and no settlement is pending"
+	refusedLiveText     lastingRefusal = "the live text is not the latest version, and no settlement will bring it into one"
 	refusedRetiredIndex lastingRefusal = "the retired document has blocks, but no row says of which version"
 )
 
@@ -83,7 +83,7 @@ func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMe
 			switch {
 			case errors.As(err, &refusal):
 				settled = true
-				s.log().Warn("dispatch: window membership repair keeps the block IDs an owner's windows have", "kind", kind, "id", id, "reason", refusal.Error())
+				s.log().Warn("dispatch: window membership repair keeps the block IDs an owner's windows have", "kind", kind, "id", id, "reason", refusal.Error(), "error", LoggedError(err))
 			case err != nil:
 				s.log().Warn("dispatch: window membership repair left an owner owed", "kind", kind, "id", id, "error", LoggedError(err))
 			case !settled:
@@ -151,7 +151,11 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	if source.replaced {
 		return false, nil
 	}
-	refuse := func(reason lastingRefusal) (bool, error) {
+	refuse := func(cause error) (bool, error) {
+		var reason lastingRefusal
+		if !errors.As(cause, &reason) {
+			return false, cause
+		}
 		if err := refs.RefuseWindowMembership(ctx, tx, "document", id, reason.Error()); err != nil {
 			return false, err
 		}
@@ -161,12 +165,11 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		if err := tx.Commit(ctx); err != nil {
 			return false, err
 		}
-		return false, reason
+		return false, cause
 	}
-	markdown, blocks, err := source.windowText()
-	var reason lastingRefusal
-	if err != nil && !errors.As(err, &reason) {
-		return false, err
+	markdown, blocks, cause := source.windowText()
+	if cause != nil && !errors.As(cause, new(lastingRefusal)) {
+		return false, cause
 	}
 	if !source.owner.Retired && !source.current() {
 		stray := source.readable && source.judged == liveIsStray
@@ -188,10 +191,10 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		return settle()
 	case !source.known:
 		return refuse(refusedRetiredIndex)
-	case reason != "" && source.readable && source.settling && !source.owner.Retired:
+	case cause != nil && source.readable && source.settling && !source.owner.Retired:
 		return false, nil
-	case reason != "":
-		return refuse(reason)
+	case cause != nil:
+		return refuse(cause)
 	}
 	if err := refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks); err != nil {
 		return false, err
