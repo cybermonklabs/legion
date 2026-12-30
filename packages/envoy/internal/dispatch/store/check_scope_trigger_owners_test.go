@@ -144,7 +144,7 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 				ctx := t.Context()
 				database := openTestStore(t)
 				execFixture(t, ctx, database, "seed", checkScopeSeed)
-				execFixture(t, ctx, database, "make the writer", checkScopeWriter)
+				execScript(t, ctx, database, "make the writer", checkScopeWriter)
 				execFixture(t, ctx, database, "seed the case", cmp.Or(write.seed, `select`))
 				execFixture(t, ctx, database, "give the function its rights", rights.change)
 				execFixture(t, ctx, database, "clear what the seed owes", `delete from check_states_owed; delete from check_state_pull_scope_owed; delete from check_state_serials`)
@@ -368,7 +368,7 @@ func TestARoleThatBoundATriggerFunctionGetsNoneOfTheOwnersRights(t *testing.T) {
 			ctx := t.Context()
 			database := openMigratedTestStore(t, migrationBefore(t, triggerFunctionsClosedVersion))
 			execFixture(t, ctx, database, "make the table that only the owner writes", `create table owner_only (written_by text not null)`)
-			execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
+			execScript(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
 			reader := connectForTest(t, ctx, database)
 			if err := execAsReader(ctx, reader, readerBindsTheLinkFunction); err != nil {
 				t.Fatalf("bind the function to the reader's temporary table: %v", err)
@@ -483,7 +483,7 @@ func TestTheOwnersMigrationWaitsForATransactionThatCanHaveMadeATrigger(t *testin
 				}
 				t.Cleanup(func() {
 					if prepared {
-						execFixture(t, context.Background(), database, "end the prepared transaction", "rollback prepared '"+gid+"'")
+						execScript(t, context.Background(), database, "end the prepared transaction", "rollback prepared '"+gid+"'")
 					}
 				})
 			}
@@ -575,7 +575,7 @@ func TestTheOwnersMigrationRefusesARoleThatMayExecuteATriggerFunctionByName(t *t
 		ctx := t.Context()
 		database := openMigratedTestStore(t, triggerFunctionsClosedVersion)
 		execFixture(t, ctx, database, "make the table that only the owner writes", `create table owner_only (written_by text not null)`)
-		execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
+		execScript(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
 		execFixture(t, ctx, database, "give the reader the function by name", `grant execute on function public.check_scope_owe_link() to dispatch_reader`)
 		return database, connectForTest(t, ctx, database)
 	}
@@ -692,7 +692,7 @@ func TestATransactionFromBeforeTheClosingCannotBindATriggerFunction(t *testing.T
 			t.Parallel()
 			ctx := t.Context()
 			database := openMigratedTestStore(t, migrationBefore(t, triggerFunctionsClosedVersion))
-			execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
+			execScript(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
 			tx, err := connectForTest(t, ctx, database).Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -752,7 +752,7 @@ func TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic(t *testing.T) {
 	const ordinary = `p.prorettype <> 'trigger'::regtype`
 	database := openMigratedTestStore(t, migrationBefore(t, triggerFunctionsClosedVersion))
 	execFixture(t, ctx, database, "seed the existing triggers", checkScopeSeed)
-	execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
+	execScript(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
 	migrationNamed := functionsNamedByTheOwnersMigration(t, database)
 	checkOrdinaryCalls := func() {
 		t.Helper()
@@ -793,7 +793,7 @@ func TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic(t *testing.T) {
 	if diff := dbcompare.SchemaDiff(before, publicFunctionRights(t, database, ordinary)); diff != "" {
 		t.Errorf("the migration changed functions that no trigger can run:\n%s", diff)
 	}
-	execFixture(t, ctx, database, "give the writer table rights without trigger execution", checkScopeWriter)
+	execScript(t, ctx, database, "give the writer table rights without trigger execution", checkScopeWriter)
 	if err := execAsReader(ctx, connectForTest(t, ctx, database), `update issues set title = 'Still Folded' where key = 'SEEN-1'`); err != nil {
 		t.Fatalf("fire the existing issue trigger as the writer: %v", err)
 	}
