@@ -513,6 +513,10 @@ The three share one module, which pins their dependency versions, and one image;
   A plan, step or role-holder change can change whether an absent-job result counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
+- A review's decision reads a commit's CI record as of one moment, since results that are committed between two statements can hide a check that was pending all the time.
+  Its transaction stays `READ COMMITTED`, because it waits for locks after that read and must then see what was committed meanwhile, so it reads with `cievents.ReadEvidence`, which is one statement.
+  `cievents.ReadHeads` sends several, so it refuses a transaction that does not keep one snapshot.
+
 - Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
