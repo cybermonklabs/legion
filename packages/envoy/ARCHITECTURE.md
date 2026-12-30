@@ -1080,8 +1080,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A reader that takes only those blocks, as coverage and the lists of the tree do, sees the index of one version and asks nothing first.
   A reader that needs every row, as the Plan list does, asks first whether the index stands at the newest version.
   A type whose blocks a reader takes for a complete list belongs in `refs.IssueTreeBlockTypes`.
-  An upload or a settlement leaves the blocks of its version to the pass where the version or the index that stands holds over 2,000 blocks (`indexOutgrowsWrite`), since a small version of a document that was large would else delete the old blocks in one transaction.
-  An edit completes an index that stands, unless it removes over 2,000 blocks from it, and leaves an owed one of that size to the pass (`editLeavesIndex`).
+  A write that would hold the owner's lock for much of an index leaves the blocks of its version to the pass (`indexPart` in `internal/dispatch/docs/reference_excerpts.go`).
+  An upload and a settlement do so where the version or the index that stands holds over 2,000 blocks, so a document that shrinks loses its old blocks in batches too, and where the index takes over 4,000 rows and links.
+  An edit does so where an index of over 2,000 blocks is still owed, and where its own changes take over 2,000 rows and links; else the blocks that it adds can be named at once.
 
 - Compaction folds the stored edits of a document that are more than 2 minutes old into one row, but no further than the end of the newest version: the last stored edit before the first one after the version's place (`artifact_versions.doc_update_version`) that changed the text (`doc_updates.content_changed`).
   The edits up to that end give the text of the version with the block ids that came after its place, so a pass can index the version while somebody types on (`readVersionDocument` in `internal/dispatch/docs/version_document.go`).

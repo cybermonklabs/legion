@@ -103,6 +103,7 @@ type decisionStepCases struct {
 	shaped              map[string][]string
 	headingAdded        bool
 	pointerLines        []string
+	wholeIndex          bool
 }
 
 type carryInput struct {

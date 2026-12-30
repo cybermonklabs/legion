@@ -15,36 +15,91 @@ const (
 	// The index is one part of what an edit does under the lock.
 	editIndexLimit = 200 * time.Millisecond
 
-	// A settlement or an edit indexes a document of so many paragraphs itself.
-	paragraphsAfterShrinking = 1900
+	// A document of so many paragraphs is no large one.
+	paragraphsOfSmallDocument = 1900
 )
 
 func init() {
 	lockRows = append(lockRows,
 		lockRow{name: "E", run: (*lockHolds).editsOfOwedDocuments},
-		lockRow{name: "5b", batches: true, cites: mostCitingBlocks, run: (*lockHolds).documentsThatShrink},
+		lockRow{name: "5b", batches: true, cites: mostCitingBlocks, run: func(h *lockHolds, t *testing.T, run int) {
+			h.smallVersionsOfMuchIndex(t, run)
+			h.mostIndexOfAWrite(t, run)
+		}},
 	)
 }
 
-func (h *lockHolds) documentsThatShrink(t *testing.T, run int) {
-	for _, shrinks := range []struct{ slug, what, markdown string }{
-		{"tasks", "3,000 plan tasks and the rest", planTasksAndParagraphs("t", "Old")},
-		{"citing", "blocks that each cite an issue of their own", citingParagraphs("Old")},
-		{"breaks", "the most blocks", breaks("first")},
+// smallVersionsOfMuchIndex replaces the whole of a document by 1,900 paragraphs. The index that stands is large in
+// blocks, or in links.
+func (h *lockHolds) smallVersionsOfMuchIndex(t *testing.T, run int) {
+	few := paragraphs(paragraphsOfSmallDocument, citing("New"))
+	for _, replaced := range []struct{ slug, what, before, after string }{
+		{"tasks", "3,000 plan tasks and the rest", planTasksAndParagraphs("t", "Old"), few},
+		{"citing", "blocks that each cite an issue of their own", citingParagraphs("Old"), few},
+		{"breaks", "the most blocks", breaks("first"), few},
+		{"links", "1,900 paragraphs full of links", paragraphsFullOfLinks("Old"), paragraphsFullOfLinks("New")},
 	} {
-		document := h.indexed(t, h.service, fmt.Sprintf("shrunk-%s-%d", shrinks.slug, run), shrinks.markdown)
+		document := h.indexed(t, h.service, fmt.Sprintf("small-%s-%d", replaced.slug, run), replaced.before)
 		before := h.newest(t, document)
-		h.changedAsPage(t, h.service, document, replacedBy(parsedBlocks(t, paragraphs(paragraphsAfterShrinking, citing("New")))))
-		of := " of a document of " + shrinks.what + " that shrinks to 1,900 paragraphs"
+		h.changedAsPage(t, h.service, document, replacedBy(parsedBlocks(t, replaced.after)))
+		of := " of 1,900 paragraphs that replace " + replaced.what
 		h.measure(t, lockMeasurement{row: "5b", run: run, what: "the settlement" + of, limit: lockHoldLimit}, lockHoldStop, nil,
 			func(context.Context) (time.Time, error) {
 				settleNow(h.service, document)
 				return time.Now(), nil
 			})
 		h.requireSettled(t, h.service, document, before)
-		h.measureEdit(t, lockMeasurement{row: "5b", run: run, what: "an agent's edit before the pass" + of, limit: editHoldLimit}, document, "New-00001", "Changed-00001")
+		h.measureEdit(t, lockMeasurement{row: "5b", run: run, what: "an agent's edit before the pass" + of, limit: editHoldLimit}, document,
+			model.EditOp{Op: "replace", Find: "New-00001", With: "Changed-00001"})
 		h.passAlone(t, h.service, lockMeasurement{row: "5b", run: run, what: "the pass" + of, limit: lockHoldLimit}, document)
 	}
+}
+
+// mostIndexOfAWrite makes the most rows and links that a settlement (4,000) and an edit (2,000) write themselves.
+func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
+	for _, written := range []struct {
+		slug, what string
+		// block is one paragraph and its link, or one plan task and its paragraph.
+		block func(word string) func(index int) string
+	}{
+		{"citing", "of paragraphs that each cite an issue", citing},
+		{"tasks", "of plan tasks", func(word string) func(index int) string {
+			return func(index int) string { return fmt.Sprintf(":::plan_task{#%s%05d}\n%s.\n:::", word, index, word) }
+		}},
+	} {
+		blocks := func(word string) string { return paragraphs(deferBlockIndexBlocks/2, written.block(word)) }
+		document := h.indexed(t, h.service, fmt.Sprintf("most-%s-%d", written.slug, run), blocks("Old"))
+		requireIndexed := func(what string) {
+			t.Helper()
+			if owed, err := h.service.owesBlockIndex(context.Background(), h.database.Pool, document); err != nil || owed {
+				t.Fatalf("%s %s left the index owed: %t (%v), want it to write the index itself", what, written.what, owed, err)
+			}
+		}
+		h.changedAsPage(t, h.service, document, replacedBy(parsedBlocks(t, blocks("New"))))
+		h.measure(t, lockMeasurement{row: "5b", run: run, what: "the settlement that writes the largest index itself " + written.what, limit: lockHoldLimit}, lockHoldStop, nil,
+			func(context.Context) (time.Time, error) {
+				settleNow(h.service, document)
+				return time.Now(), nil
+			})
+		requireIndexed("the settlement")
+		h.measureEdit(t, lockMeasurement{row: "5b", run: run, what: "an agent's edit that writes the largest index itself " + written.what, limit: editHoldLimit}, document,
+			model.EditOp{Op: "insert", After: "end", Markdown: blocks("More")})
+		requireIndexed("the edit")
+		h.forget(t, document)
+	}
+}
+
+func paragraphsFullOfLinks(word string) string {
+	document := func(links int) string {
+		return paragraphs(paragraphsOfSmallDocument, func(index int) string {
+			text := fmt.Sprintf("%s-%05d", word, index)
+			for link := range links {
+				text += fmt.Sprintf(" CORE-%d", firstCitedIssue+(index*links+link)%mostCitingBlocks)
+			}
+			return text
+		})
+	}
+	return document(most(100, document))
 }
 
 func (h *lockHolds) editsOfOwedDocuments(t *testing.T, run int) {
@@ -59,7 +114,7 @@ func (h *lockHolds) editsOfOwedDocuments(t *testing.T, run int) {
 func (h *lockHolds) editOfAnOwedDocument(t *testing.T, made lockMeasurement, document string) {
 	t.Helper()
 	find, with := pairedEdits()(0)
-	measured := h.measureEdit(t, made, document, find, with)
+	measured := h.measureEdit(t, made, document, model.EditOp{Op: "replace", Find: find, With: with})
 	took := h.indexOfAnEdit(t, document)
 	say("PART %s: the index takes %s of the edit", measured.name(), rounded(took))
 	if took > editIndexLimit {
@@ -68,10 +123,10 @@ func (h *lockHolds) editOfAnOwedDocument(t *testing.T, made lockMeasurement, doc
 	h.forget(t, document)
 }
 
-func (h *lockHolds) measureEdit(t *testing.T, made lockMeasurement, document, find, with string) *lockMeasurement {
+func (h *lockHolds) measureEdit(t *testing.T, made lockMeasurement, document string, op model.EditOp) *lockMeasurement {
 	t.Helper()
 	return h.measure(t, made, lockHoldStop, nil, func(context.Context) (time.Time, error) {
-		if _, err := editAsAgent(h.service, document, model.EditOp{Op: "replace", Find: find, With: with}, storedByAgent); err != nil {
+		if _, err := editAsAgent(h.service, document, op, storedByAgent); err != nil {
 			return time.Time{}, err
 		}
 		return time.Now(), nil
@@ -101,11 +156,11 @@ func (h *lockHolds) indexOfAnEdit(t *testing.T, document string) time.Duration {
 		t.Fatalf("read the document: %v", err)
 	}
 	started := time.Now()
-	owed, err := h.service.owesBlockIndex(joined, tx, document)
+	part, err := h.service.indexPartOfEdit(joined, tx, document, rendered.offsets)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.service.indexDocument(joined, tx, document, version, started, rendered.markdown, rendered, nil, owed); err != nil {
+	if _, err := h.service.indexDocument(joined, tx, document, version, started, rendered.markdown, rendered, nil, part); err != nil {
 		t.Fatalf("index the edit's version: %v", err)
 	}
 	if err := ledger.writes.Send(joined); err != nil {

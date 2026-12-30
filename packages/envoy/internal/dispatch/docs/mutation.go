@@ -43,12 +43,8 @@ type versionWrite struct {
 	settled          *askBlockSources
 	closedIssue      bool
 	settlement       bool
-	deferBlockIndex  bool
-	// leaveOwedIndex is for the write of one edit, which indexes its few changed blocks itself: it leaves
-	// the index to the pass only where the write would else hold the owner's lock for the whole of a large
-	// one (editLeavesIndex).
-	leaveOwedIndex bool
-	keptEditor     *model.Actor
+	index            indexPart
+	keptEditor       *model.Actor
 	// kept for one release: decisions-step
 	steps decisionStepCases
 }
@@ -1649,6 +1645,10 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		return VersionResult{}, err
 	}
 	closedIssue := settles && !open
+	index := indexUnlessMuchChanged
+	if steps.restore || steps.wholeIndex { // kept for one release: decisions-step
+		index = indexWhole
+	}
 	result, err := s.writeVersionTx(ctx, tx, artifactID, rendered, actor, &versionWrite{
 		authors:          actorSlice(capture.authors),
 		capture:          &capture,
@@ -1656,7 +1656,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		steps:            steps, // kept for one release: decisions-step
 		closedIssue:      closedIssue,
 		settlement:       settles,
-		leaveOwedIndex:   !settles && !steps.restore,
+		index:            index,
 	})
 	if err != nil {
 		return VersionResult{}, err
@@ -2178,7 +2178,7 @@ func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, 
 		authors:          actorSlice(capture.authors),
 		capture:          &capture,
 		docUpdateVersion: rendered.head,
-		leaveOwedIndex:   true,
+		index:            indexUnlessMuchChanged,
 	})
 	if err != nil {
 		return VersionResult{}, err
@@ -2551,14 +2551,14 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if spec == nil {
 		return versionWriteResult{}, s.refreshAnchors(ctx, tx, artifactID, tree, actor)
 	}
-	deferBlockIndex := spec.deferBlockIndex
-	// The insert of a version owes the index too, so what the document owed is read before it.
-	if spec.leaveOwedIndex {
-		left, err := s.editLeavesIndex(ctx, tx, artifactID, rendered.offsets)
+	part := spec.index
+	if part == indexUnlessMuchChanged {
+		// The insert of a version owes the index too, so what the document owed is read before it.
+		ofEdit, err := s.indexPartOfEdit(ctx, tx, artifactID, rendered.offsets)
 		if err != nil {
 			return versionWriteResult{}, err
 		}
-		deferBlockIndex = deferBlockIndex || left
+		part = ofEdit
 	}
 
 	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree), pmdoc.DocumentSince(tree))
@@ -2568,7 +2568,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
 		return versionWriteResult{}, err
 	}
-	index, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, deferBlockIndex)
+	index, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, part)
 	if err != nil {
 		return versionWriteResult{}, err
 	}

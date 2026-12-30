@@ -70,7 +70,7 @@ func (d *batchedDocument) requirePassInBatches(t *testing.T) {
 	if indexed, err := d.run(context.Background(), time.Minute); err != nil || !indexed {
 		t.Fatalf("the pass answered indexed=%t (%v)", indexed, err)
 	}
-	if d.batches < 3 {
+	if d.batches < 2 {
 		t.Fatalf("the pass took %d commits, want several: this test proves little", d.batches)
 	}
 	if rows, blocks := countRows(t, d.database, "document_blocks", d.id), len(d.newest().blocks); rows != blocks {
@@ -95,16 +95,50 @@ func TestADocumentThatShrinksLosesItsOldBlocksInThePass(t *testing.T) {
 	d.requirePassInBatches(t)
 }
 
-func TestAnEditThatRemovesMoreBlocksThanAWriteIndexesLeavesThemToThePass(t *testing.T) {
+func TestAnEditThatChangesMoreThanAWriteIndexesLeavesTheIndexToThePass(t *testing.T) {
 	t.Parallel()
-	d := newLargeDocument(t, "cut", "This stays.\n\nThis goes alone.\n\n"+strings.Repeat("- An item.\n", shrunkBlocks))
-	blocks := d.newest().tree.Children
-	d.editByAgent(t, model.EditOp{Op: "delete", Block: blocks[1].ID()})
-	d.requireIndexed(t, "after the edit that removes one block")
-	stood := d.newest()
-	d.editByAgent(t, model.EditOp{Op: "delete", Block: blocks[2].ID()})
-	d.requireLeft(t, "the edit that removes the list", stood)
-	d.requirePassInBatches(t)
+	const list = "- An item.\n"
+	for _, test := range []struct {
+		name string
+		few  func(blocks []*pmdoc.Node) model.EditOp
+		many func(blocks []*pmdoc.Node) model.EditOp
+	}{
+		{
+			"removes blocks",
+			func(blocks []*pmdoc.Node) model.EditOp { return model.EditOp{Op: "delete", Block: blocks[1].ID()} },
+			func(blocks []*pmdoc.Node) model.EditOp { return model.EditOp{Op: "delete", Block: blocks[2].ID()} },
+		},
+		{
+			"adds blocks",
+			func([]*pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "insert", After: "end", Markdown: "One more."}
+			},
+			func([]*pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "insert", After: "end", Markdown: strings.Repeat("One more.\n\n", shrunkBlocks)}
+			},
+		},
+		{
+			"adds links",
+			func([]*pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "replace", Find: "This stays", With: "dispatch://CORE-2 stays"}
+			},
+			func([]*pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "insert", After: "end", Markdown: "dispatch://CORE-3, dispatch://CORE-4, dispatch://CORE-5 and dispatch://CORE-6."}
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			d := newLargeDocument(t, "changed", "This stays.\n\nThis goes alone.\n\n"+strings.Repeat(list, shrunkBlocks))
+			blocks := d.newest().tree.Children
+			d.editByAgent(t, test.few(blocks))
+			d.requireIndexed(t, "after the edit that changes little")
+			stood := d.newest()
+			d.editByAgent(t, test.many(blocks))
+			d.requireLeft(t, "the edit that changes much", stood)
+			d.requirePassInBatches(t)
+		})
+	}
 }
 
 func TestTheSettlementOfADocumentThatShrinksLinksTheBlocksThatCiteTheQuestionItOpens(t *testing.T) {

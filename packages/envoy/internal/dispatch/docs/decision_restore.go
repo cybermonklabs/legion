@@ -542,7 +542,7 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 	var written VersionResult
 	var err error
 	if settles {
-		written, err = r.service.SettleVersion(ctx, document.id, DecisionStepActor)
+		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, true, decisionStepCases{wholeIndex: true})
 	} else {
 		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id))
 	}

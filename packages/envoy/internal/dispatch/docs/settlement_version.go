@@ -141,7 +141,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 			settled:          &st.reconciliation.sources,
 			closedIssue:      st.issueClosed,
 			settlement:       true,
-			deferBlockIndex:  true,
+			index:            indexUnlessLarge,
 			keptEditor:       keptEditor,
 		})
 		if writeErr != nil {
@@ -223,7 +223,7 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 			return nil, false, err
 		}
 		rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
-		index, err := s.indexDocument(ctx, st.tx, st.room, version.Number, version.CreatedAt, markdown, rendered, &st.reconciliation.sources, true)
+		index, err := s.indexDocument(ctx, st.tx, st.room, version.Number, version.CreatedAt, markdown, rendered, &st.reconciliation.sources, indexUnlessLarge)
 		if err != nil {
 			return nil, false, fmt.Errorf("index version %d of %s, whose text cites a question its settlement opened: %w", version.Number, st.room, err)
 		}

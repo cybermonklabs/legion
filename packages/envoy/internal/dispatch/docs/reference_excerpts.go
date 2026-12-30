@@ -42,7 +42,7 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	index, err := s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, true)
+	index, err := s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, indexUnlessLarge)
 	return index.changes, index.stated, err
 }
 
@@ -83,6 +83,32 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	return changes, decisions.Stated(), endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
+// indexPart says how much of the block index a write makes itself. The rest it leaves to the pass, which
+// commits in batches and holds the owner's lock for each of them alone.
+type indexPart int
+
+const (
+	// indexWhole is for a step that reads the index next.
+	indexWhole indexPart = iota
+	// indexUnlessLarge is for an upload or a settlement, which leaves the index of every large document.
+	indexUnlessLarge
+	// indexUnlessMuchChanged is for an edit, so that a block it adds to a large document can be named at once.
+	indexUnlessMuchChanged
+)
+
+// mostIndexWrites is how many rows and links of the block index a write makes before it leaves them all.
+func (s *Service) mostIndexWrites(part indexPart) int {
+	switch part {
+	case indexUnlessLarge:
+		// The first version of a document of blockIndexBound blocks with a link in each.
+		return 2 * s.blockIndexBound
+	case indexUnlessMuchChanged:
+		return s.blockIndexBound
+	default:
+		return 0
+	}
+}
+
 // documentIndex is what the index of a version changes and states. left says that its blocks wait for
 // the pass.
 type documentIndex struct {
@@ -91,7 +117,7 @@ type documentIndex struct {
 	left    bool
 }
 
-func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, deferBlocks bool) (documentIndex, error) {
+func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, part indexPart) (documentIndex, error) {
 	if rendered.tree == nil {
 		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 			return documentIndex{}, err
@@ -103,60 +129,36 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return documentIndex{changes: changes, stated: removals, left: true}, err
 	}
-	if deferBlocks {
-		large, err := s.indexOutgrowsWrite(ctx, tx, artifactID, rendered.offsets)
-		if err != nil {
-			return documentIndex{}, err
-		}
-		if large {
-			s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request, or its index does",
-				"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
-			changes, stated, err := s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
-			return documentIndex{changes: changes, stated: stated, left: true}, err
-		}
+	leave := func(why string) (documentIndex, error) {
+		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: "+why,
+			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
+		changes, stated, err := s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
+		return documentIndex{changes: changes, stated: stated, left: true}, err
+	}
+	if part == indexUnlessLarge && len(rendered.offsets) > s.blockIndexBound {
+		return leave("it holds more blocks than a write indexes in its own request")
 	}
 	index, err := s.indexRenderedVersion(ctx, tx, renderedVersion{
 		artifactID: artifactID, number: version, at: versionAt,
-		markdown: markdown, blocks: rendered.offsets, tree: rendered.tree, settled: settled,
+		markdown: markdown, blocks: rendered.offsets, tree: rendered.tree, settled: settled, mostWrites: s.mostIndexWrites(part),
 	})
+	if errors.Is(err, refs.ErrTooManyBlockWrites) {
+		return leave("it changes more blocks and links than a write indexes in its own request")
+	}
 	return documentIndex{changes: index.changes, stated: index.stated}, err
 }
 
-// indexOutgrowsWrite says whether the index of a version is one for the pass: the version holds more
-// blocks than a write indexes, or the index that stands does, and the write would delete those it
-// loses under the owner's lock.
-func (s *Service) indexOutgrowsWrite(ctx context.Context, tx pgx.Tx, artifactID string, blocks []pmdoc.BlockOffset) (bool, error) {
-	if len(blocks) > s.blockIndexBound {
-		return true, nil
-	}
-	index, err := standingBlockIndex(ctx, tx, artifactID)
-	return index.Blocks() > s.blockIndexBound, err
-}
-
-// editLeavesIndex says whether an edit leaves the blocks of its version to the pass: an index that is
-// one for the pass is still owed, or the edit takes more blocks out of it than a write indexes. Any
-// other edit writes the few blocks that it changed, so a new block can be named at once.
-func (s *Service) editLeavesIndex(ctx context.Context, tx pgx.Tx, artifactID string, blocks []pmdoc.BlockOffset) (bool, error) {
-	large, err := s.indexOutgrowsWrite(ctx, tx, artifactID, blocks)
-	if err != nil || !large {
-		return false, err
+// indexPartOfEdit leaves the index of a large document that is owed: the edit would write what the
+// versions before it left.
+func (s *Service) indexPartOfEdit(ctx context.Context, tx pgx.Tx, artifactID string, blocks []pmdoc.BlockOffset) (indexPart, error) {
+	if len(blocks) <= s.blockIndexBound {
+		return indexUnlessMuchChanged, nil
 	}
 	owed, err := s.owesBlockIndex(ctx, tx, artifactID)
-	if err != nil || owed {
-		return owed, err
+	if err != nil || !owed {
+		return indexUnlessMuchChanged, err
 	}
-	index, err := standingBlockIndex(ctx, tx, artifactID)
-	return index.BlocksLost(blocks) > s.blockIndexBound, err
-}
-
-// standingBlockIndex is the index that the transaction's plan is made against, read once for both.
-func standingBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string) (refs.BlockIndex, error) {
-	index, err := heldBlockIndex(ctx, tx, artifactID)
-	if err != nil {
-		return refs.BlockIndex{}, err
-	}
-	recordBlockIndex(ctx, tx, artifactID, index)
-	return index, nil
+	return indexUnlessLarge, nil
 }
 
 func (s *Service) owesBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (bool, error) {
@@ -241,6 +243,8 @@ type renderedVersion struct {
 	ages           *refs.TextAges
 	// planned is versionBlocks' answer, for a caller that has read it in the same transaction.
 	planned *refs.VersionBlocks
+	// mostWrites is refs.VersionBlocks.MostWrites.
+	mostWrites int
 }
 
 // renderedIndex is what the index of a version changes and states, and the number of rows and links
@@ -267,7 +271,7 @@ func (s *Service) versionBlocks(ctx context.Context, tx pgx.Tx, version rendered
 		ArtifactID: artifactID, Record: record, Number: version.number, At: version.at,
 		Markdown: version.markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
-		PublicationSeq: version.publicationSeq, Ages: version.ages,
+		PublicationSeq: version.publicationSeq, Ages: version.ages, MostWrites: version.mostWrites,
 	}, nil
 }
 
@@ -285,6 +289,11 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, version r
 		planned = &read
 	}
 	indexing, moved, err := planBlockIndex(ctx, tx, s.markingRule, *planned)
+	if errors.Is(err, refs.ErrTooManyBlockWrites) {
+		if ended := end(); ended != nil {
+			return renderedIndex{}, ended
+		}
+	}
 	if err != nil {
 		return renderedIndex{}, err
 	}

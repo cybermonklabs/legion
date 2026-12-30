@@ -113,7 +113,7 @@ func readsOfADeferredIndex(t *testing.T, service *Service, answered *answeredRow
 		return count
 	}
 	scansBefore, rowsBefore := nodeScans(), answered.count.Load()
-	if _, err := service.indexDocument(joined, tx, document, version, time.Now(), rendered.markdown, rendered, nil, true); err != nil {
+	if _, err := service.indexDocument(joined, tx, document, version, time.Now(), rendered.markdown, rendered, nil, indexUnlessLarge); err != nil {
 		t.Fatalf("index version %d: %v", version, err)
 	}
 	rows = answered.count.Load() - rowsBefore

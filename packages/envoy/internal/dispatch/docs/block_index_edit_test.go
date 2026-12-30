@@ -19,10 +19,14 @@ func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
 		stored, err := service.NamedVersion(ctx, document, "Reword the second paragraph", lockHoldsAgent)
 		return versionWriteResult{version: stored.Version, changes: stored.Changes, blocks: stored.Blocks}, err
 	}
+	settled := func(ctx context.Context, service *Service, _ pgx.Tx, document string) (versionWriteResult, error) {
+		stored, err := service.SettleVersion(ctx, document, lockHoldsAgent)
+		return versionWriteResult{version: stored.Version, changes: stored.Changes, blocks: stored.Blocks}, err
+	}
 	for _, edit := range []struct {
 		name   string
 		stores storeVersion
-	}{{"an edit", storedByAgent}, {"an edit with a summary", summarized}} {
+	}{{"an edit", storedByAgent}, {"an edit with a summary", summarized}, {"the delete of a comment", settled}} {
 		for _, test := range []struct {
 			name    string
 			bound   int

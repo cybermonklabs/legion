@@ -168,20 +168,6 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 	return whole, nil
 }
 
-// Blocks is how many blocks an index that was read whole holds.
-func (i BlockIndex) Blocks() int { return len(i.blocks) }
-
-// BlocksLost is how many of them a version that holds blocks no longer has.
-func (i BlockIndex) BlocksLost(blocks []pmdoc.BlockOffset) int {
-	lost := len(i.blocks)
-	for _, block := range blocks {
-		if _, held := i.blocks[block.ID]; held {
-			lost--
-		}
-	}
-	return lost
-}
-
 // storedLinks is the rows of block_refs of artifactID, of every kind where kinds is nil.
 func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
 	rows, err := q.Query(ctx, `
@@ -371,7 +357,12 @@ type VersionBlocks struct {
 	// Ages answers since when each changed text stands, for a caller that read them before its
 	// lock. With none, the plan reads the versions itself (textSince).
 	Ages *TextAges
+	// MostWrites is how many rows and links the plan may write (BlockIndexing.Writes) before it answers
+	// ErrTooManyBlockWrites. 0 is no limit.
+	MostWrites int
 }
+
+var ErrTooManyBlockWrites = errors.New("the block index of the version takes more rows and links than its write may make")
 
 // BlockIndexing is one version's block index, planned against what the index holds
 // (PlanBlocks), so the targets it moves and the facts it states in the node and tuple store are
@@ -610,6 +601,9 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	writer := version.Record.Writer
 	nodes := indexing.indexedNodes(version.Blocks)
 	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, now)
+	if version.MostWrites > 0 && indexing.Writes() > version.MostWrites {
+		return BlockIndexing{}, ErrTooManyBlockWrites
+	}
 	if err := indexing.planTextSince(ctx, q, index, version.Ages); err != nil {
 		return BlockIndexing{}, err
 	}
@@ -627,6 +621,9 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	heldLinks, err := indexing.planLinks(ctx, q, index, statement, texts.changed, writer)
 	if err != nil {
 		return BlockIndexing{}, err
+	}
+	if version.MostWrites > 0 && indexing.Writes() > version.MostWrites {
+		return BlockIndexing{}, ErrTooManyBlockWrites
 	}
 	// The typed-node pass's values and authors come last, as its write followed the index's, and
 	// after them the caller's own facts beside the pass.
@@ -2562,7 +2559,7 @@ func owedVersionJoin(alias, document string) string {
 // document of the artifacts row document owes its block index at version, the SQL of its newest
 // document version (owedVersionJoin). No document_block_versions row of it holds a
 // version, as a write of a large document leaves the index to the block-index reconciliation (docs'
-// indexOutgrowsWrite), and the index holds no record of that version
+// indexPart), and the index holds no record of that version
 // (document_indexed_versions). A document whose newest version the index recorded owes nothing
 // here although its row holds no version, as rebuild-refs leaves every document (RebuildAll) and
 // docs' oweDocumentIndex one it owes a re-index: document_blocks holds that version's rows, which
