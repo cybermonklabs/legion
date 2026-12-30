@@ -42,6 +42,9 @@ const USAGE = `Make the table of Dispatch's GitHub requests in one hour at ten t
     "most". "counts" holds production's own count of a row that shares its caller with others. It is
     taken ten times, or as "most" where it has one. A row that the census lacks names its "caller",
     which can be one that production does not have yet.
+    "counts" of "rest" holds the merge window's file lists in three rows of the caller merge_window:
+    merge_window_files_aged and merge_window_files_after_base_move, each with the bound in the code
+    as its "most", and merge_window_files_by_event. The line of the complete read holds none of them.
     "measured" replaces the way that a census row is counted, for a caller that a change made new.
 
     --prices holds the highest cost of one query of each caller:
@@ -194,6 +197,9 @@ export const CENSUS_ROWS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const SHARED_COUNT: Record<string, string> = { merge_window_list: "merge_window" };
+
+const BOUNDED_FILE_LISTS = ["merge_window_files_aged", "merge_window_files_after_base_move"];
+const FILE_LISTS = [...BOUNDED_FILE_LISTS, "merge_window_files_by_event"];
 
 type Fields = Record<string, unknown>;
 
@@ -812,6 +818,11 @@ function makeTable({ hour, events, measure, census, prices, bounds, kept }: Tabl
           fail(
             `${where}.counts.${row} ${known.has(row) ? "names a caller, which the census gives" : "is no row of the census and names no caller"}`
           );
+      for (const row of budget === "rest" ? FILE_LISTS : []) {
+        const lists = facts.counts[row] ?? fail(`${where}.counts.${row} is missing`);
+        if (lists.most === undefined && BOUNDED_FILE_LISTS.includes(row))
+          fail(`${where}.counts.${row} has no most, its bound in the code`);
+      }
       for (const { row, measurements } of census.counted)
         if (measurements.length > 0 && facts.counts[row] !== undefined)
           fail(`${where}.counts.${row} is not taken: ${measurements[0]?.test} counts this row`);

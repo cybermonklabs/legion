@@ -10,6 +10,7 @@ CALLS_AT_TEN_TIMES = {
     "parent_pull_requests": "TestTheParentPullRequestReadCallsAtTenTimes",
     "push_intake": "TestAPushsIntakeCallsAtTenTimes",
     "readiness_read": "TestTheWindowsReadinessReadCallsAtTenTimes",
+    "refresh": "TestTheWindowsRefreshCallsAtTenTimes",
 }
 
 # gazelle:build_tags testhooks

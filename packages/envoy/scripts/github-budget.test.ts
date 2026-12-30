@@ -29,6 +29,8 @@ type Measured = {
   graphql: readonly [number, number];
 };
 
+const COMPLETE_READ = "TestTheWindowsCompleteReadCallsAtTenTimes";
+
 const MEASURED: readonly Measured[] = [
   {
     test: "TestMergeStateCallsAtTenTimes",
@@ -38,14 +40,14 @@ const MEASURED: readonly Measured[] = [
     graphql: [10, 90],
   },
   {
-    test: "TestTheWindowsCompleteReadCallsAtTenTimes",
+    test: COMPLETE_READ,
     caller: "merge_window",
     unit: "pass",
     rest: [20, 20],
     graphql: [4, 4],
   },
   {
-    test: "TestTheWindowsCompleteReadCallsAtTenTimes",
+    test: COMPLETE_READ,
     caller: "merge_window_list",
     unit: "pass",
     rest: [0, 0],
@@ -150,6 +152,15 @@ function counted(count: number, more: Partial<Count> = {}): Count {
   return { count, source: "a query", ...more };
 }
 
+function fileLists(aged: number, afterBaseMove: number, byEvent: number) {
+  const caller = "merge_window";
+  return {
+    merge_window_files_aged: counted(aged, { caller, most: 240 }),
+    merge_window_files_after_base_move: counted(afterBaseMove, { caller, most: 360 }),
+    merge_window_files_by_event: counted(byEvent, { caller }),
+  };
+}
+
 const EVENTS = {
   base_pushes: counted(5),
   pull_request_pushes: counted(20),
@@ -200,6 +211,7 @@ function inputs() {
             counts: {
               merge_window_refresh: counted(0),
               merge_window_evaluator: counted(150),
+              ...fileLists(0, 0, 0),
             } as Record<string, Count>,
             off: {} as Record<string, string>,
           },
@@ -323,6 +335,35 @@ describe("the table", () => {
         "github_intake (TestAPushsIntakeCallsAtTenTimes/to_a_pull_request)"
       ).slice(2, 4)
     ).toEqual(["30", "300"]);
+  });
+
+  test("keeps the file lists after a base move out of the events' ten times and out of the ratio", async () => {
+    const { stdout } = await table((given) => {
+      given.hour.installations.A.rest.requests.merge_window = 825;
+      Object.assign(given.events.installations.A.rest.counts, fileLists(12, 278, 135));
+    });
+    const cells = (name: string) => row(stdout, "A", "REST", name).slice(2, 4);
+    expect(cells("merge_window_files_aged")).toEqual(["12", "240"]);
+    expect(cells("merge_window_files_after_base_move")).toEqual(["278", "360"]);
+    expect(cells("merge_window_files_by_event")).toEqual(["135", "1,350"]);
+    const pass = row(stdout, "A", "REST", `merge_window_pass (${COMPLETE_READ})`);
+    expect(pass.slice(2, 4)).toEqual(["250", "250"]);
+    expect(pass.at(-1)).toContain("x ratio 1.25");
+  });
+
+  test("fails without a row of the file lists, and without the bound of one", async () => {
+    const without = await table((given) => {
+      delete given.events.installations.A.rest.counts.merge_window_files_after_base_move;
+    });
+    expect(without.code).toBe(2);
+    expect(without.stderr).toContain("merge_window_files_after_base_move is missing");
+    const unbounded = await table((given) => {
+      given.events.installations.A.rest.counts.merge_window_files_after_base_move = counted(278, {
+        caller: "merge_window",
+      });
+    });
+    expect(unbounded.code).toBe(2);
+    expect(unbounded.stderr).toContain("merge_window_files_after_base_move has no most");
   });
 
   test("fails and names a census row that it has no rule for, and a rule with no census row", async () => {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -39,9 +40,14 @@ func approvedPull(n int) bool { return n*approvedPer1100%1100 < approvedPer1100 
 type gitHubCalls struct{ rest, graphQL int }
 
 type gitHubCallCounts struct {
-	mu sync.Mutex
-	of map[string]gitHubCalls
+	mu        sync.Mutex
+	of        map[string]gitHubCalls
+	fileLists *regexp.Regexp
+	listCalls int
 }
+
+// fileListCall matches the pages of a pull request's file list and the read of the pull request after them.
+var fileListCall = regexp.MustCompile(`/pulls/\d+(/files)?$`)
 
 func (c *gitHubCallCounts) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := http.DefaultTransport.RoundTrip(request)
@@ -51,6 +57,10 @@ func (c *gitHubCallCounts) RoundTrip(request *http.Request) (*http.Response, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.fileLists != nil && c.fileLists.MatchString(request.URL.Path) {
+		c.listCalls++
+		return response, err
+	}
 	if c.of == nil {
 		c.of = map[string]gitHubCalls{}
 	}
@@ -73,6 +83,18 @@ func (c *gitHubCallCounts) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear(c.of)
+	c.listCalls = 0
+}
+
+// requireFileLists checks the calls for file lists, which no line of the counts holds: the budget
+// table counts them by their cause.
+func (c *gitHubCallCounts) requireFileLists(t *testing.T, lists int) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if want := 2 * lists; c.listCalls != want {
+		t.Errorf("%d calls for file lists, want %d: a page and the pull request for each of %d lists", c.listCalls, want, lists)
+	}
 }
 
 func (c *gitHubCallCounts) log(t *testing.T, unit string, open int, callers ...string) map[string]gitHubCalls {
@@ -158,70 +180,86 @@ func copyReadPull(t *testing.T, ctx context.Context, pool *store.Pool, read int,
 	}
 }
 
-func TestTheWindowsCompleteReadCallsAtTenTimes(t *testing.T) {
-	t.Parallel()
-	atTenTimes(t, func(t *testing.T, open int) {
-		ctx := t.Context()
-		clock := censusPacingClock{clocktest.New(windowTestStart)}
-		r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clock, callsRepo)
-		var counts gitHubCallCounts
-		r.github = counts.client(fake.app, githubapp.WithRateLimitClock(clock))
-		r.WithApprovalCheck(windowTestApprovalCheck)
-		seedOpenHeads(t, ctx, r.pool, open)
-		pulls := make([]map[string]any, 0, open)
-		var approved []int
-		for n := 1; n <= open; n++ {
-			head := fmt.Sprintf("head-%d", n)
-			pull := windowTestPull(n, "main")
-			pull["mergeable"] = "MERGEABLE"
-			pull["commits"] = approvalCheckAnswer(head)
-			if approvedPull(n) {
-				approved = append(approved, n)
-				pull["commits"] = approvalCheckAnswer(head, approvalCheckSuite(windowTestApprovalCheck.AppID, head, approvalCheckRun(int64(n), "success")))
-				fake.rest[n] = map[string]any{"number": n, "state": "open", "changed_files": 1,
-					"head": map[string]any{"sha": head, "ref": fmt.Sprintf("branch-%d", n)}, "base": map[string]any{"ref": "main"}}
-			} else {
-				pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
-			}
-			pulls = append(pulls, pull)
+// countedWindow is a window that has read every open pull request once, with its counts at zero.
+type countedWindow struct {
+	r      *WindowReconcile
+	fake   *windowTestGitHub
+	counts *gitHubCallCounts
+	pulls  []map[string]any
+}
+
+func newCountedWindow(t *testing.T, open int) countedWindow {
+	t.Helper()
+	ctx := t.Context()
+	clock := censusPacingClock{clocktest.New(windowTestStart)}
+	r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clock, callsRepo)
+	counts := &gitHubCallCounts{fileLists: fileListCall}
+	r.github = counts.client(fake.app, githubapp.WithRateLimitClock(clock))
+	r.WithApprovalCheck(windowTestApprovalCheck)
+	seedOpenHeads(t, ctx, r.pool, open)
+	pulls := make([]map[string]any, 0, open)
+	var approved []int
+	for n := 1; n <= open; n++ {
+		head := fmt.Sprintf("head-%d", n)
+		pull := windowTestPull(n, "main")
+		pull["mergeable"] = "MERGEABLE"
+		pull["commits"] = approvalCheckAnswer(head)
+		if approvedPull(n) {
+			approved = append(approved, n)
+			pull["commits"] = approvalCheckAnswer(head, approvalCheckSuite(windowTestApprovalCheck.AppID, head, approvalCheckRun(int64(n), "success")))
+		} else {
+			pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
 		}
-		fake.readinessBranchRules = []any{windowCodeOwnersRule}
-		fake.reply = func(w http.ResponseWriter, _, query string) bool {
-			if !strings.Contains(query, "object(expression:") {
-				return false
-			}
-			base := fake.base
-			if base == "" {
-				base = "base"
-			}
-			mustEncode(t, w, map[string]any{"data": map[string]any{"rateLimit": map[string]any{"cost": 1}, "repository": map[string]any{
-				"root": map[string]any{"oid": base}, "b": map[string]any{"__typename": "Blob", "text": "* @alice\n"}}}})
-			return true
+		fake.rest[n] = map[string]any{"number": n, "state": "open", "changed_files": 1,
+			"head": map[string]any{"sha": head, "ref": fmt.Sprintf("branch-%d", n)}, "base": map[string]any{"ref": "main"}}
+		pulls = append(pulls, pull)
+	}
+	fake.readinessBranchRules = []any{windowCodeOwnersRule}
+	fake.reply = func(w http.ResponseWriter, _, query string) bool {
+		if !strings.Contains(query, "object(expression:") {
+			return false
 		}
-		fake.app.handle("GET /repos/{owner}/{repo}/pulls/{number}/files", func(w http.ResponseWriter, _ *http.Request) {
-			mustEncode(t, w, []any{map[string]any{"filename": "a.go", "status": "modified", "changes": 1}})
-		})
-		fake.pulls = pulls[approved[0]-1 : approved[0]]
-		if err := r.Pass(ctx); err != nil {
-			t.Fatal(err)
+		base := fake.base
+		if base == "" {
+			base = "base"
 		}
-		copyReadPull(t, ctx, r.pool, approved[0], approved[1:])
-		if _, err := r.pool.Exec(ctx, `
+		mustEncode(t, w, map[string]any{"data": map[string]any{"rateLimit": map[string]any{"cost": 1}, "repository": map[string]any{
+			"root": map[string]any{"oid": base}, "b": map[string]any{"__typename": "Blob", "text": "* @alice\n"}}}})
+		return true
+	}
+	fake.app.handle("GET /repos/{owner}/{repo}/pulls/{number}/files", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{"filename": "a.go", "status": "modified", "changes": 1}})
+	})
+	fake.pulls = pulls[approved[0]-1 : approved[0]]
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	copyReadPull(t, ctx, r.pool, approved[0], approved[1:])
+	if _, err := r.pool.Exec(ctx, `
 			insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
 			select $1, n, 'head-' || n, 'main', '{a.go}', '', clock_timestamp() - ($2::interval + $3::interval) * place / cardinality($4::integer[])
 			from unnest($4::integer[]) with ordinality listed(n, place)
 			on conflict (repo, number) do update set read_at = excluded.read_at`,
-			callsRepo, windowFileMaxAge, WindowReconcileInterval, approved); err != nil {
-			t.Fatal(err)
-		}
+		callsRepo, windowFileMaxAge, WindowReconcileInterval, approved); err != nil {
+		t.Fatal(err)
+	}
+	counts.reset()
+	return countedWindow{r, fake, counts, pulls}
+}
+
+func TestTheWindowsCompleteReadCallsAtTenTimes(t *testing.T) {
+	t.Parallel()
+	atTenTimes(t, func(t *testing.T, open int) {
+		ctx := t.Context()
+		w := newCountedWindow(t, open)
+		r, fake := w.r, w.fake
 		fake.mu.Lock()
 		fake.base = "base-2"
-		fake.pulls = pulls
-		for _, pull := range pulls {
+		fake.pulls = w.pulls
+		for _, pull := range w.pulls {
 			pull["mergeable"] = "UNKNOWN"
 		}
 		fake.mu.Unlock()
-		counts.reset()
 		if err := r.Pass(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -231,11 +269,56 @@ func TestTheWindowsCompleteReadCallsAtTenTimes(t *testing.T) {
 			Scan(&base, &unknownReads); err != nil || base != "base-2" || unknownReads != 1 {
 			t.Fatalf("the pass recorded the base %q and %d reads that GitHub answered UNKNOWN, %v; want the pushed base, read whole once", base, unknownReads, err)
 		}
-		counted := counts.log(t, "pass", open, mergewindow.GitHubCaller, mergewindow.GitHubListCaller)
+		counted := w.counts.log(t, "pass", open, mergewindow.GitHubCaller, mergewindow.GitHubListCaller)
 		if list := counted[mergewindow.GitHubListCaller]; list.graphQL < (open+99)/100 {
 			t.Errorf("a pass read %d open pull requests in %d queries", open, list.graphQL)
 		}
+		w.counts.requireFileLists(t, windowAgedFileReads)
 	})
+}
+
+func TestTheWindowsRefreshCallsAtTenTimes(t *testing.T) {
+	t.Parallel()
+	for _, event := range []struct {
+		name  string
+		owe   func(t *testing.T, w countedWindow, number int)
+		done  string
+		lists int
+	}{
+		{"after an approval", func(t *testing.T, w countedWindow, number int) {
+			approved := w.pulls[number-1]
+			approved["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
+				"nodes": []any{windowReviewNode("alice", number, number)}}
+			w.fake.direct[number] = approved
+			recordWindowApproval(t, w.r, "alice", number, number)
+		}, `select exists (select from pull_request_reviews where repo = $1 and number = $2 and write_access)`, 1},
+		{"after a queue move", func(t *testing.T, w countedWindow, number int) {
+			head := fmt.Sprintf("head-%d", number)
+			w.fake.queue = []any{windowQueueEntryNode("group", number, head, "AWAITING_CHECKS", 1)}
+			recordWindowPayload(t, t.Context(), w.r.pool, map[string]any{"kind": "pr", "action": "enqueued", "number": fmt.Sprint(number), "head_sha": head})
+		}, `select queued from pull_request_window_facts where repo = $1 and number = $2`, 0},
+	} {
+		t.Run(event.name, func(t *testing.T) {
+			t.Parallel()
+			atTenTimes(t, func(t *testing.T, open int) {
+				w := newCountedWindow(t, open)
+				number := open
+				for approvedPull(number) {
+					number--
+				}
+				event.owe(t, w, number)
+				if err := w.r.Refresh(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				var done bool
+				if err := w.r.pool.QueryRow(t.Context(), event.done, callsRepo, number).Scan(&done); err != nil || !done {
+					t.Fatalf("the refresh left #%d unread: %v", number, err)
+				}
+				w.counts.log(t, "event", open, mergewindow.GitHubCaller)
+				w.counts.requireFileLists(t, event.lists)
+			})
+		})
+	}
 }
 
 // TestTheWindowsReadinessReadCallsAtTenTimes names 94 of 100 open pull requests by a task. That is the most
