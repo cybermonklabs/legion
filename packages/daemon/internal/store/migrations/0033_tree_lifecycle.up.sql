@@ -7,11 +7,10 @@
 -- A daemon of this release refuses to boot while its census (`rejectLegacyIssueSandboxes` in
 -- internal/runtime/sandbox/install.go) refuses a Sandbox. The drain below is for a refusal that
 -- names a `legacy issue Sandbox` where the earlier release is `legion-v10.0.0`, and for one that
--- names this header (`treeVolumeLayout`) for a Sandbox owning a claim template named `tree`, one
--- owning no template where the labels name the project controller, or one whose template cannot
--- be read. For any other refusal, stop and ask the Legion owner. A refused Sandbox is never
--- adopted: a root's volume holds every clone and workspace of its tree, which only this drain may
--- take apart.
+-- names this header (`treeVolumeLayout`) for a Sandbox owning a claim template named `tree` or
+-- owning no template where the labels name the project controller. For any other refusal, stop
+-- and ask the Legion owner. A refused Sandbox is never adopted: a root's volume holds every clone
+-- and workspace of its tree, which only this drain may take apart.
 -- Nothing is written before the refusal, so a refused boot leaves the database as the earlier
 -- release left it, and re-pinning the earlier release's image recovers. Drain the deployment while
 -- it still runs the earlier release, in this order:
@@ -128,12 +127,10 @@
 -- census refuses before any store write, so that refusal holds nothing still: by this point the
 -- operator has re-pinned the earlier release's image and its daemon runs and writes freely. On the
 -- numbered branch, scale its Deployment to 0 after step 3 and wait for its pod to go, as (b) does;
--- on the copy branch it is already at 0 from (b) and stays there. Either way, from here on nothing
--- admits a claim, launches a pod, resumes a session or cleans up a tree. Only then do step 4's two
--- checks read a store nothing is changing, and only then is step 5's dump a dump of that same
--- store. Taken while that daemon runs, a check can pass a second before it writes the Sandbox or
--- claim row that the next boot refuses, and the dump can hold a tree the cleanup was in the middle
--- of.
+-- on the copy branch it is already at 0 from (b) and stays there. Taken while that daemon runs, a
+-- check can pass a second before it writes the Sandbox or claim row that the next boot refuses,
+-- and the dump can hold a tree the cleanup was in the middle of. Where another project's daemon
+-- shares the database, stop and ask the Legion owner before step 4.
 --
 -- 4. Check that nothing is left. `<project>` is legion.yaml's `project` lowercased with every
 --    non-alphanumeric character removed (claim.ProjectToken), the value of every Sandbox's
@@ -151,11 +148,12 @@
 -- 5. Dump the database, PGPASSFILE=<pgpass file> pg_dump -Fc -T omp_session_files
 --    -T omp_session_files_parts -f <dump file> '<postgres_url>', with both placeholders as
 --    docs/kubernetes/the-ways-back-a-rollback-runs.md ("Reaching the database") defines them. It
---    is the only way back. The two -T options leave out Oh My Pi's session tables: where they share
---    the daemon's database under a login of their own, the daemon's login cannot read them and a
---    pg_dump that names them exits 1 with `permission denied for table omp_session_files`. A
---    rollback restores the dump into a new database, so the session tables in this one are left as
---    they stand.
+--    is the only way back. The two -T options leave out Oh My Pi's tables omp_session_files and
+--    omp_session_files_parts: where they share the daemon's database under a login of their own,
+--    the daemon's login cannot read them and a pg_dump that names them exits 1 with `permission
+--    denied for table omp_session_files`. Where the database holds other omp_session_ tables, stop
+--    and ask the Legion owner. A rollback restores the dump into a new database, so the session
+--    tables in this one are left as they stand.
 --
 -- 6. Roll this release out in one step: the daemon at this release, with its legion.yaml at this
 --    release's shape (`runtime.kubernetes.issue_volume` where the file set `tree_volume`, one

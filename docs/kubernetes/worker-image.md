@@ -136,7 +136,7 @@ It carries:
   the private-name rules a pod runs are the deployment's own, which the daemon hands each launch.
   So a pod can meet a rule file that is missing or that the guard cannot use, and the guard then refuses every write but a push that can only write to a local path as a setup failure.
   One form runs neither those rules nor the shared check, `legion leak-check credentials <kind>`.
-  The rules scan each record of a push as it arrives, and a refusal shows at most 40 lines and counts the rest.
+  The rules scan each record of a push as it arrives, and a refusal shows up to 40 distinct report entries and, if any matches were omitted, counts them.
   A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's object and its author, committer and message, the changed file being read (at most 32 MiB), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
   A merge is read from its files the same way, each file that differs from the file of every parent compared with each parent's file at its path, so the pass holds no more for a merge than for a commit, beside the paths that the merge's diff against its first parent lists.
   A tag of the push is read whole, one tag of its chain at a time, as a commit's object is.
@@ -209,7 +209,7 @@ It carries:
 
 - the leak guard's answers to a role: a refused write is a command that wrote nothing and one of three lines on standard error:
   `LEAK CHECK: refusing <the write>: <the reason>` names a finding or a source ref that moved.
-  A private-name refusal shows up to 40 distinct report entries, then `… and <k> more matches not shown`: a text finding gives its record, the rule's description, the match cut at 200 bytes and at most 120 bytes of its line on each side of the match shown, and a path rule's finding says `matched the path` (`packages/daemon/internal/leakguard/rules.go`).
+  A private-name refusal shows up to 40 distinct report entries, then, if any matches were omitted, `… and <k> more matches not shown`: a text finding gives its record, the rule's description, the match cut at 200 bytes and at most 120 bytes of its line on each side of the match shown, and a path rule's finding says `matched the path` (`packages/daemon/internal/leakguard/rules.go`).
   It shows the text because the agent that would make the write wrote it.
   `<the write>: GitHub answers 404 for <repo>, …` is a wrong name or a credential that cannot see it.
   `LEAK CHECK SETUP ERROR: <the write>: <what could not be made to run>` means a check or a necessary read failed, not that the write names something private.
