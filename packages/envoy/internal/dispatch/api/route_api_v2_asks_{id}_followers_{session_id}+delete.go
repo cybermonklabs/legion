@@ -16,7 +16,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"for another person (403 ACTOR_SESSION_MISMATCH); " +
 			"a bearer that holds no person scope names its session in actor, and acting on another session is " +
 			"403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
-		Handler:  (&server{Server: s}).unfollowAskV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			(&server{Server: s}).askRoutes().UnfollowV2(w, r, core.V2Body[core.ActorInput](r).Actor)
+		},
 		Resource: "followers", Kind: core.KindItemForAPI, Key: "{session_id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusNoContent},
