@@ -149,7 +149,9 @@ func (l *ownerLanes) place(ctx context.Context, c *chain, window int) error {
 		send.reading = reading
 		if send.tellsItsEvent() {
 			says := reading.projects[send.dest.lane.project]
-			send.stamp = &says
+			if send.stamp == nil {
+				send.stamp = &says
+			}
 		}
 		if private {
 			i -= c.makePrivate(i)
