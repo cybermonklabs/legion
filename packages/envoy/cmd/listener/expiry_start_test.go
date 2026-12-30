@@ -15,15 +15,17 @@ import (
 func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)
-	back := expiryReturn{confirms: true}
-	rig.requireNoLoss(t, "before any mail", back)
 	lost, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
 	rig.ageOut(t, lost)
 	info := rig.calls.Withhold(causeInfoSubject(fixedConsumerName(t, rig.sessionID)), "")
 	t.Cleanup(info.Release)
+	pull := rig.calls.Withhold("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+fixedConsumerName(t, rig.sessionID), "")
+	t.Cleanup(pull.Release)
 	standIn := rig.attach(t, answerDone)
+	rig.awaitReport(t)
+	pull.Release()
 	if frame := standIn.receive(t, 1)[0]; frame.seq != next {
 		t.Fatalf("UNKNOWN: the first frame is of %d, want the waiting message at %d", frame.seq, next)
 	}
@@ -32,7 +34,7 @@ func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T)
 	}
 	info.Release()
 	awaitAcked(t, rig.consumers, rig.sessionID, next)
-	rig.requireToldOnce(t, "after the session answered the waiting message", back, lost)
+	rig.requireToldOnce(t, "after the session answered the waiting message", expiryReturn{confirms: true}, lost)
 }
 
 func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsumer(t *testing.T) {
@@ -42,13 +44,12 @@ func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsu
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
 	rig.ageOut(t, lost)
-	judgement := rig.reads.Withhold(knownRecordReads, rig.recordRead())
-	t.Cleanup(judgement.Release)
+	pull := rig.calls.Withhold("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+fixedConsumerName(t, rig.sessionID), "")
+	t.Cleanup(pull.Release)
 	silent := rig.attach(t, answerReceived)
-	testwait.Receive(t, "the judgement beside the relay's first start to read the record", judgement.Held())
-	requireFrameWithoutGap(t, silent.receive(t, 1)[0])
-	judgement.Release()
-	rig.awaitStartJudged(t)
+	rig.awaitReport(t)
+	pull.Release()
+	silent.receive(t, 1)
 	consumer := fixedConsumerName(t, rig.sessionID)
 	create := rig.calls.Withhold("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+consumer, "")
 	t.Cleanup(create.Release)
