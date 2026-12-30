@@ -82,6 +82,20 @@ func settleDocuments(ctx context.Context, tx pgx.Tx) error {
 			and m.spec_vector_bytes is distinct from pg_column_size(av.search)`); err != nil {
 		return fmt.Errorf("size the spec vector that each narrowed keyword row leaves out: %w", err)
 	}
+	return settleRoomHeads(ctx, tx)
+}
+
+func settleRoomHeads(ctx context.Context, tx pgx.Tx) error {
+	var held bool
+	if err := tx.QueryRow(ctx, `select to_regclass('public.doc_room_state') is not null`).Scan(&held); err != nil || !held {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update doc_room_state s set head = coalesce(
+			(select c.ceiling from doc_checkpoints c where c.artifact_id = s.artifact_id),
+			(select max(u.version) from doc_updates u where u.artifact_id = s.artifact_id), 0)
+		where not s.removed`); err != nil {
+		return fmt.Errorf("name the version each document's room history stands at: %w", err)
+	}
 	return nil
 }
 
@@ -99,6 +113,28 @@ func settlePersonAnswers(ctx context.Context, tx pgx.Tx) error {
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("keep each person's answers and replies: %w", err)
+		}
+	}
+	return nil
+}
+
+var copySettledNewerTables = []struct{ what, table, sql string }{
+	{"order each task's runs", "workflow_step_order", `select workflow_sync_step(id) from workflow_nodes where kind = 'step'`},
+	{"start the version pass's unfinished sweep again", "artifact_version_pass_sweep",
+		`update artifact_version_pass_sweep set after_artifact = null, marked = 0 where finished_at is null`},
+}
+
+func settleNewerTables(ctx context.Context, tx pgx.Tx) error {
+	for _, settled := range copySettledNewerTables {
+		var held bool
+		if err := tx.QueryRow(ctx, `select to_regclass('public.' || $1::text) is not null`, settled.table).Scan(&held); err != nil {
+			return fmt.Errorf("look for the table %s: %w", settled.table, err)
+		}
+		if !held {
+			continue
+		}
+		if _, err := tx.Exec(ctx, settled.sql); err != nil {
+			return fmt.Errorf("%s: %w", settled.what, err)
 		}
 	}
 	return nil

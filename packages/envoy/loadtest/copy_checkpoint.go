@@ -14,6 +14,7 @@ import (
 const (
 	copyStepScrubIDs   = "scrub-ids"
 	copyStepScrubStage = "scrub-stage"
+	copyScrubFinished  = "finish"
 )
 
 type copyScrubCheckpoint struct {
@@ -113,6 +114,9 @@ func (c *copyScrubCheckpoint) resume(ctx context.Context, database *store.Store)
 	pending, err := c.pending(ctx)
 	if err != nil || pending == nil {
 		return nil, false, err
+	}
+	if done, err := c.stage(ctx, copyScrubFinished, nil); err != nil || done {
+		return pending.PrivateProjects, true, err
 	}
 	if err := finishRenamedPrivateIDs(ctx, database, pending.RenamedProjects, pending.ReseedDocuments); err != nil {
 		return nil, true, err

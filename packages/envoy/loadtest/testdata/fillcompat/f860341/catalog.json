@@ -297,6 +297,7 @@
     "architecture_sources.id": {
       "default": "",
       "generated": "",
+      "identity": "d",
       "not_null": true,
       "type": "bigint"
     },
@@ -1275,6 +1276,7 @@
     "backlink_marks.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -1293,6 +1295,7 @@
     "backlink_pending.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -1827,6 +1830,7 @@
     "check_run_post_attempts.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -2127,6 +2131,7 @@
     "check_states_owed.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -2199,6 +2204,7 @@
     "ci_check_maps.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -2763,6 +2769,7 @@
     "ci_event_gaps.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -3177,6 +3184,7 @@
     "ci_loss_recovery.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -3471,6 +3479,7 @@
     "ci_reconcile_passes.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -5883,6 +5892,7 @@
     "design_gate_changes.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -9555,6 +9565,7 @@
     "meaning_vectors_owner_repairs.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -9591,6 +9602,7 @@
     "meaning_vectors_repeat_queue.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -9813,6 +9825,7 @@
     "merge_bot_merges.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -10881,6 +10894,7 @@
     "merge_group_cancel_events.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -11193,6 +11207,7 @@
     "merge_window_dispatch_changes.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -11229,6 +11244,7 @@
     "merge_window_event_gaps.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -11319,6 +11335,7 @@
     "merge_window_events.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -11439,6 +11456,7 @@
     "merge_window_label_writes.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -11595,6 +11613,7 @@
     "merge_window_post_attempts.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -12807,6 +12826,7 @@
     "post_body_history.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -13383,6 +13403,7 @@
     "pull_request_closes.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -13875,6 +13896,7 @@
     "pull_request_moves_owed.revision": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -15195,6 +15217,7 @@
     "request_key_steps.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -15441,6 +15464,7 @@
     "search_coverage_deltas.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -16203,6 +16227,7 @@
     "server_build_announcements.seq": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -16557,6 +16582,7 @@
     "spec_check_results.seq": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -16701,6 +16727,7 @@
     "task_progress_owed.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -17121,6 +17148,7 @@
     "word_questions.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -17769,6 +17797,7 @@
     "workflow_run_reports.seq": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
@@ -18639,6 +18668,7 @@
     "writing_check_events.id": {
       "default": "",
       "generated": "",
+      "identity": "a",
       "not_null": true,
       "type": "bigint"
     },
