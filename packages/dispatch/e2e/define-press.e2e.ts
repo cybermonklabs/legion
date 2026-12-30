@@ -281,6 +281,7 @@ async function expectOffers(page: Page, place: Place, editor: Locator, words: st
     await expect(bar.getByRole("button", { name: /^(Ask|Suggest)$/ })).toHaveCount(0);
   }
   await expect(bar.getByRole("button", { name: /requirement|verification check/i })).toHaveCount(0);
+  return bar;
 }
 
 async function expectDefinedSelection(page: Page, words: string): Promise<void> {
@@ -451,6 +452,42 @@ for (const place of PLACES) {
     await page.keyboard.press(D_KEY.press);
     await expectNoPopover(page);
     await expectOffers(page, place, editor, ACCESS_WORDS);
+  });
+}
+
+const PHONE_PLACES: readonly (Place & { readonly offers: readonly string[] })[] = [
+  { ...EDITABLE, offers: ["Comment", "Suggest", "Ask", "Define", "Quote reply"] },
+  {
+    access: "read",
+    key: D_KEY,
+    name: "a past version",
+    offers: ["Define", "Quote reply"],
+    open: async (page, seeded) => {
+      await page.goto(`/issues/${seeded.key}/artifacts/spec?v=1`);
+      const editor = page
+        .getByTestId("version-view")
+        .getByRole("textbox", { name: "Document editor" });
+      await expect(editor).toHaveAttribute("contenteditable", "false");
+      return editor;
+    },
+  },
+];
+
+for (const place of PHONE_PLACES) {
+  // SLOW(>=2s): a seeded issue opened in its place, a selection's settling time and a definition.
+  test(`on a phone, words selected by touch in ${place.name} offer ${place.offers.join(", ")} and no other act @phone @phone-only`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    const editor = await place.open(page, seeded);
+    const bar = await expectOffers(page, place, editor, ACCESS_WORDS);
+    const acts = bar.getByRole("button");
+    await expect(acts).toHaveCount(place.offers.length);
+    for (const [index, offer] of place.offers.entries()) {
+      await expect(acts.nth(index)).toHaveAccessibleName(offer);
+    }
+    await bar.getByRole("button", { name: "Define", exact: true }).tap();
+    await expect(popover(page)).toHaveAttribute("aria-label", named(ACCESS_WORDS));
   });
 }
 

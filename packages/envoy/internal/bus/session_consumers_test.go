@@ -19,7 +19,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/shapetest"
@@ -2228,7 +2227,7 @@ func loadConsumerListShapes(t *testing.T) consumerListShapes {
 		switch {
 		case strings.HasPrefix(name, sessionConsumerPrefix):
 			shapes.sessionRecord = record
-		case strings.HasPrefix(name, consumernames.ListenerDurablePrefix):
+		case strings.HasPrefix(name, "listener-"):
 			shapes.listenerRecord = record
 		}
 	}

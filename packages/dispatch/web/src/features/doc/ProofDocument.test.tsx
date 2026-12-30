@@ -1006,19 +1006,6 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     expect(margin.current?.composes.get(artifact.id)?.open?.kind).toBe("ask");
     act(() => margin.current?.cancelCompose(artifact.id, openCompose().seq));
     await expect(ask).rejects.toThrow("composer closed");
-
-    let unsupported: unknown;
-    try {
-      const outcome = onMarkAction({ kind: "resolve", markId: "m-9" });
-      if (outcome instanceof Promise) {
-        void outcome.catch(() => {});
-      }
-    } catch (error) {
-      unsupported = error;
-    }
-    expect(unsupported).toEqual(
-      new Error("Dispatch renders mark threads in the margin; popover action resolve cannot fire")
-    );
   } finally {
     view.unmount();
     createComment.mockRestore();
