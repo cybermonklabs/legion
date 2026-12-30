@@ -382,7 +382,7 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 }
 
 func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Schema) (admittedDocument, error) {
-	verdict, err := s.residentVerdict(ctx, room)
+	verdict, err := s.residentVerdict(ctx, room, schema)
 	if err != nil {
 		return admittedDocument{}, err
 	}

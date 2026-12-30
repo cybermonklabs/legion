@@ -360,7 +360,7 @@ func TestASocketAfterAnInstallIsAdmittedUnderTheInstalledSchema(t *testing.T) {
 		item.Insert(tx, len("the first item"), ", edited by a browser", nil)
 	})
 	waitForLandedAppends(t, service, id)
-	if verdict, err := service.residentVerdict(t.Context(), id); err != nil || verdict != verdictOutsideSchema {
+	if verdict, err := service.residentVerdict(t.Context(), id, pmdoc.ServedSchema()); err != nil || verdict != verdictOutsideSchema {
 		t.Fatalf("under a schema whose callout holds paragraphs alone the room's verdict is %s (%v), want outside", verdict, err)
 	}
 	installNow(t, service, pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentBlocks))
