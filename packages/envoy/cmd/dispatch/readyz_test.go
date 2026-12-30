@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -652,6 +653,67 @@ func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
+}
+
+//nolint:paralleltest // the prerequisite read must end inside /readyz's one-second bound (readyzTimeout) after a lock it waits for is released: a wall-clock bound load could break.
+func TestAProbeWhoseClientLeavesKeepsThePrerequisiteReadsConnection(t *testing.T) {
+	ctx := context.Background()
+	watch := storetest.Open(t)
+	config := watch.Pool.Config().Copy()
+	config.MaxConns = 1
+	shared, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a one-connection shared pool: %v", err)
+	}
+	database := &store.Store{Pool: store.NewPool(shared)}
+	t.Cleanup(database.Pool.Close)
+	backend := func() (pid uint32) {
+		t.Helper()
+		if err := shared.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatalf("read the shared pool's backend: %v", err)
+		}
+		return pid
+	}
+	read, dialed := backend(), shared.Stat().NewConnsCount()
+
+	held, err := watch.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the lock: %v", err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	if _, err := held.Exec(ctx, `lock table schema_migrations in access exclusive mode`); err != nil {
+		t.Fatalf("hold the table the prerequisite read waits for: %v", err)
+	}
+	probe, leave := context.WithCancel(ctx)
+	defer leave()
+	answer := httptest.NewRecorder()
+	answered := make(chan struct{}, 1)
+	go func() {
+		readyzHandler(database, &readiness.Build{}, nil)(answer, httptest.NewRequestWithContext(probe, http.MethodGet, "/readyz", nil))
+		answered <- struct{}{}
+	}()
+	testwait.UntilBeforeAnswer(t, "the prerequisite read waits for the held table", "the probe", answered, func() (bool, bool) {
+		var waiting bool
+		if err := watch.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, read).Scan(&waiting); err != nil {
+			t.Fatalf("read the prerequisite read's locks: %v", err)
+		}
+		return waiting, waiting
+	})
+	leave()
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("release the held table: %v", err)
+	}
+	testwait.Receive(t, "the probe's answer", answered)
+
+	if after := backend(); after != read {
+		t.Errorf("the shared pool's next statement ran on backend %d, want %d, the one the probe read on", after, read)
+	}
+	if after := shared.Stat().NewConnsCount(); after != dialed {
+		t.Errorf("the shared pool dialed %d connections after the client left, want none", after-dialed)
+	}
+	if strings.Contains(answer.Body.String(), `"database"`) {
+		t.Errorf("the probe answered %s, want the prerequisites it read: its read ended with the client's connection", answer.Body.String())
+	}
 }
 
 //nolint:paralleltest // the held probe must end at /readyz's one-second health bound (readyzTimeout) inside requireReadyz's two seconds, and the next probe must answer within one second while the first probe's connection is still held: wall-clock bounds load could break.
