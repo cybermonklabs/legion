@@ -34,6 +34,7 @@ export type HeartbeatAnswer =
   | { readonly request_id: string; readonly refusal: HeartbeatRefusal };
 
 export const ENVOY_READ_SERVICE_KEY = "_read_service";
+export const ENVOY_LISTENERS_KEY = "_listeners";
 export const ENVOY_READ_SERVICE_PROTOCOL = 1;
 
 export interface ReadServiceRecord {
