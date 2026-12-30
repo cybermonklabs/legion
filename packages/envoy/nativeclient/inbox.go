@@ -244,9 +244,13 @@ func (b *inbox) resets() {
 	b.read.stale = true
 }
 
+// Of all that asks for a read from the start, the earliest moment counts: a read that is owed already waits for nobody else.
 func (b *inbox) readsAgain(at time.Time) {
+	isOwed := b.reading != readingStands && (b.read.number == 0 || b.read.stale)
 	b.resets()
-	b.restUntil = at
+	if !isOwed || at.Before(b.restUntil) {
+		b.restUntil = at
+	}
 	if at.Before(b.read.at) {
 		b.read.at = b.read.earliest(at)
 	}
@@ -441,9 +445,6 @@ func (b *inbox) countsRead() {
 
 func (b *inbox) nextRead(now time.Time) *native.SessionMailRequest {
 	b.countsRead()
-	if !now.Before(b.restUntil) {
-		b.restUntil = time.Time{}
-	}
 	b.readAfter = nil
 	request := native.SessionMailRequest{After: map[string]uint64{}}
 	if b.reading == readingStands {
@@ -665,11 +666,7 @@ func (b *inbox) putsOff(i *boxItem, now time.Time) {
 			b.items = slices.DeleteFunc(b.items, func(old *boxItem) bool { return old == i })
 			return
 		}
-		at := b.pauses[i.key]
-		if !b.restUntil.IsZero() {
-			at = b.restUntil
-		}
-		b.readsAgain(at)
+		b.readsAgain(b.pauses[i.key])
 	}
 }
 

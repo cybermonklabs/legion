@@ -7703,3 +7703,91 @@ func TestInbox_HB12_AHigherAnswerForgetsNoMessageAboveTheOwnPlace(t *testing.T) 
 		})
 	}
 }
+
+func TestInbox_RD5_ANotNowMovesNoFirstReadThatOnlyWaitsForTheService(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.beats(boxBeat{store: storeOne, newest: 1, gaps: true, receipts: w.b.receipts})
+	w.pump()
+	w.isRefused(native.SessionCallRefusalUnavailable, 4000)
+	w.after(time.Second)
+	w.reconnect()
+	w.says(1, boxNotNow)
+	w.calls = nil
+	w.after(3*time.Second - time.Nanosecond)
+	w.sees("", "copy 1")
+	w.after(time.Nanosecond)
+	w.sees("mail after=map[] reach=1", "copy 1")
+}
+
+func TestInbox_LV12_ANotNowMovesNoReadThatAChangeOfTheMailboxOwes(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.beats(boxBeat{store: storeOne, newest: 1, gaps: true, receipts: w.b.receipts})
+	w.pump()
+	if w.mail == nil {
+		t.Fatal("no read goes for the gap")
+	}
+	w.beats(boxBeat{store: storeTwo})
+	w.beats(boxBeat{store: storeOne, newest: 1})
+	w.after(time.Second)
+	w.says(1, boxNotNow)
+	w.calls = nil
+	w.after(4*time.Second - time.Nanosecond)
+	w.sees("", "copy 1")
+	w.after(time.Nanosecond)
+	w.sees("mail after=map[] reach=1", "copy 1")
+}
+
+func TestInbox_RD11_ANotNowBringsNoSecondReadBesideOneThatIsOut(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(2))
+	w.live(2, 3)
+	w.beats(boxBeat{store: storeOne, newest: 3, gaps: true, receipts: w.b.receipts})
+	w.pump()
+	if w.mail == nil {
+		t.Fatal("no read goes for the gap")
+	}
+	w.live(0, 1)
+	w.calls = nil
+	w.says(3, boxNotNow)
+	w.after(5*time.Second - time.Nanosecond)
+	w.sees("", "copy 3")
+	w.after(time.Nanosecond)
+	w.sees("mail after=map[] reach=3", "copy 3")
+}
+
+func TestInbox_RD5_TheReadOfANotNowComesBeforeALaterRead(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.b.known[nameOf(1)].end = endHandled
+	w.b.receipt = boxCall{at: w.now, tries: 2}
+	if !w.b.next(w.now).unsafe {
+		t.Fatal("the check before the receipt passes")
+	}
+	w.b.known[nameOf(1)].end = endNone
+	w.says(1, boxNotNow)
+	w.calls = nil
+	w.after(5*time.Second - time.Nanosecond)
+	w.sees("", "copy 1")
+	w.after(time.Nanosecond)
+	w.sees("mail after=map[] reach=1", "copy 1")
+}
+
+func TestInbox_RD5_TheFirstReadOfAConnectionWaitsForNoEarlierNotNow(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	p := pageOf(1, 1)
+	w.page(p)
+	w.reconnect()
+	w.page(p)
+	w.says(1, boxNotNow)
+	w.after(time.Second)
+	w.calls = nil
+	w.reconnect()
+	w.sees("mail after=map[] reach=1", "copy 1")
+}

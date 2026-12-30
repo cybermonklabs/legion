@@ -750,7 +750,8 @@ func (w *mailWorld) checksReceipt(r *native.SessionReceiptRequest) {
 		w.fails("a receipt names %d, and the newest copy is %d", at.Seq, w.newest())
 	}
 	isHeld := w.holdsUpTo(w.named) || at.Seq >= w.stood() && w.first != 0 && !(w.ended[w.id(w.first)] && w.isFinished(w.id(w.first)))
-	if at.Seq < w.named && w.box.number.Seq >= w.named && !isHeld {
+	isSeen := slices.ContainsFunc(w.stored, func(c storedCopy) bool { return at.Seq < c.seq && c.seq <= w.named && !c.hidden })
+	if at.Seq < w.named && w.box.number.Seq >= w.named && !isHeld && isSeen {
 		w.fails("a receipt names %d, and one before it has named %d", at.Seq, w.named)
 	}
 	if at.Seq >= w.named {
@@ -1778,7 +1779,7 @@ func (w *mailWorld) lowestTold(id string) uint64 {
 // A "not now" moves no read that is owed for another reason and has not gone yet: the five seconds belong to the message.
 func (w *mailWorld) isReadDue() bool {
 	isOut := w.mail != nil && w.mail.after == nil && !w.mail.isStale
-	return !isOut && (w.wordOfOther != nil || w.isOwedARead())
+	return !isOut && (!w.isReading || w.wordOfOther != nil || w.isOwedARead())
 }
 
 func (w *mailWorld) isPutOff(key string, needsPage bool) {

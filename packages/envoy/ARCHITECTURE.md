@@ -813,6 +813,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Whether the host takes the mode of a message is asked when the message comes and again each time it goes to the host, since the modes can change while it waits.
   The library refuses by the mode only what came live.
   What a page brings goes to the host each time, also after a "not now", since the host of an earlier program can have finished it.
+  A "not now" says only when its message wants a read, and of all that asks for a read from the start the earliest moment counts: one that is owed already waits for no "not now".
   A message that was refused, and a gap that was saved, are known while the program runs, so neither reaches the host again when the service is set back.
   Two copies of the service can differ for minutes, as in a rollout: one answers a call with another mailbox, and the page of the next read names the first one again.
   So a call that was sent elsewhere goes to the same mailbox again only with growing pauses.
