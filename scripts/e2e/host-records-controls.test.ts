@@ -37,6 +37,7 @@ function changesOf(patch: string): Change[] {
     });
 }
 
+/** The text after the change. Each hunk must stand in the file exactly once, as `git apply` wants it. */
 function applied({ path, isNew, hunks }: Change, read: (path: string) => string): string {
   let text = isNew ? "" : read(path);
   for (const { before, after } of hunks) {
