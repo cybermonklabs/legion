@@ -40,7 +40,9 @@ var verdictTimeFixtureCases = []fixtureCase{
 	// A journal row that times a Dispatch event by a GitHub time leaves both times readable:
 	// the event's time is Dispatch's own, and the decision's is the row's.
 	{"rank-on-github-clock", 0, "decision time of 18 decided events: 50th percentile 2s, 95th percentile 5s, largest 5s"},
-	{"workflow-result-on-github-clock", 0, "decision time of 18 decided events: 50th percentile 2s, 95th percentile 5s, largest 5s"},
+	// A workflow node's rows are on Dispatch's clock at each write: a row hours before the write is
+	// an earlier write's, so the write has no row.
+	{"workflow-result-on-github-clock", 1, "FAIL: no journal row for dispatch result of #12 at h12b (2026-12-07T15:30:00.25Z), so its decision time cannot be read"},
 	{"no-event", 3, "UNKNOWN: no event on 2026-12-07"},
 	{"undecided", 1, "FAIL: no decision for github approved of #12"},
 	{"missing-row", 1, "FAIL: no journal row for github push of #12"},
