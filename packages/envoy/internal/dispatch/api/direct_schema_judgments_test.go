@@ -65,7 +65,7 @@ func TestANoticeCommentAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 	checks := installAtDirectCommit(t, waiting)
 	response := rig.send("notice-daemon", "", rig.input(newlyWaitingAsk+"\n<!-- legion-outbox:7 -->"))
 	requireNoticeAnswer(t, response, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
-	if *checks == 0 {
+	if checks.Load() == 0 {
 		t.Fatal("the notice reached no commit, so no install overtook it")
 	}
 	if after := rig.fingerprint(); after != before {
@@ -183,7 +183,7 @@ func TestARefusedRepeatOfACommandRowKeepsNoEffectOfItsFirstAttempt(t *testing.T)
 	if err != nil || answer.Status != http.StatusBadRequest || !strings.Contains(string(answer.Body), "DECISION_BLOCK_IN_BODY") {
 		t.Fatalf("the row = %d %s, %v; want 400 DECISION_BLOCK_IN_BODY", answer.Status, answer.Body, err)
 	}
-	if *checks == 0 {
+	if checks.Load() == 0 {
 		t.Fatal("the row reached no commit, so no install overtook it")
 	}
 	landings, err := goingplan.Landings(t.Context(), f.db.Pool, plan.Run)
@@ -243,8 +243,8 @@ func TestAVerifiedCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 	response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
 	docs.OnTransactionSchemaCheckForTest(nil)
 	wantCloseRefused(t, response, apicode.CloseCheckPending, "d1")
-	if *checks < 2 {
-		t.Fatalf("the close reached %d commits, want the close that the install overtook and the recorded refusal", *checks)
+	if checks.Load() < 2 {
+		t.Fatalf("the close reached %d commits, want the close that the install overtook and the recorded refusal", checks.Load())
 	}
 	if records, closed := rig.closeRecords(t), rig.events(t, "issue.closed"); records != 1 || closed != 0 || rig.status(t) == "done" {
 		t.Fatalf("%d close answers and %d issue.closed events are stored, status %s; want one answer, no event and an open issue", records, closed, rig.status(t))
@@ -259,7 +259,7 @@ func TestAStatusCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 	response := closeCheckPatch(t, rig.handler, rig.issue, "done")
 	docs.OnTransactionSchemaCheckForTest(nil)
 	closeCheckRefusal(t, response, http.StatusConflict, closeCheckNotPassing, "d1")
-	if *checks == 0 {
+	if checks.Load() == 0 {
 		t.Fatal("the close reached no commit, so no install overtook it")
 	}
 	if closed := rig.events(t, "issue.closed"); closed != 0 || rig.status(t) == "done" {
@@ -278,8 +278,8 @@ func TestARepeatedVerifiedCloseReadsGitHubOnce(t *testing.T) {
 	response := rig.requestClose(t)
 	docs.OnTransactionSchemaCheckForTest(nil)
 	wantClosed(t, response, closeOutcomeClosed)
-	if *checks < 2 {
-		t.Fatalf("the close reached %d commits, want a repeat after the first", *checks)
+	if checks.Load() < 2 {
+		t.Fatalf("the close reached %d commits, want a repeat after the first", checks.Load())
 	}
 	rig.requireDelivered(t, attempt, true)
 	rig.requireCompares(t, 1)
@@ -307,8 +307,8 @@ func TestAPlanSelectionAnInstallOvertakesReadsItsBlocksAgain(t *testing.T) {
 	})
 	docs.OnTransactionSchemaCheckForTest(nil)
 	selected := decodeBody[model.PlanRecord](t, wantStatus(t, "select the plan that an install overtook", response, http.StatusOK))
-	if *checks < 2 {
-		t.Fatalf("the selection reached %d commits, want a repeat after the first", *checks)
+	if checks.Load() < 2 {
+		t.Fatalf("the selection reached %d commits, want a repeat after the first", checks.Load())
 	}
 	stored := readOriginalPullWorkflow(t, rig).Plan
 	if stored == nil || stored.ID != selected.ID {
@@ -362,8 +362,8 @@ func TestATaskTakeAnInstallOvertakesJudgesItsSourceApprovalAgain(t *testing.T) {
 					t.Fatalf("the refusal is %s %s, want the source's missing approval", code, reason)
 				}
 			}
-			if *checks < 1+tc.takes {
-				t.Fatalf("the take reached %d commits, want at least %d", *checks, 1+tc.takes)
+			if checks.Load() < int32(1+tc.takes) {
+				t.Fatalf("the take reached %d commits, want at least %d", checks.Load(), 1+tc.takes)
 			}
 			if attempts := rig.snapshot(t).Attempts; len(attempts) != tc.takes {
 				t.Fatalf("the take stored %d attempts, want %d", len(attempts), tc.takes)
