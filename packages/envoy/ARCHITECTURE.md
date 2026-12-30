@@ -1500,7 +1500,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before the write has any effect, the raise of the fence excepted.
   A daemon's write is a request to a route of any method but `GET`, whose credential proves the daemon's own session, or proves another session's and names the daemon in `act`; the session that the credential proves stays the author.
   A write with such a borrowed credential records whose session it proves only after the first check, in a transaction that checks the fence, because that record decides who may read the session.
-  It can wait there for another write of the same person's sessions, so Dispatch asks the broker again before the handler runs, and refuses a token whose authority is no longer the one that the layers outside the check judged.
+  It can wait there for another write of the same person's sessions, so where the broker's earlier answer has run out by then, Dispatch asks the broker again before the handler runs, and refuses a token whose authority is no longer the one that the layers outside the check judged.
   The spent proof of a token, and the record of the daemon's own session, precede the check and are stored at any epoch.
   A refusal of a layer outside that check comes first, the early part of the route's caller gate among them, and stores nothing of the write at any epoch.
   `POST /api/v2/me/capability-checks` names no fence rule for a step: the check is itself a write, so a daemon's epoch is judged before any step is, and no command raises a fence.
