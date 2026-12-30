@@ -1,0 +1,3 @@
+v1 v2 ANSWERED_ASK_KEPT 409, v1 ANSWERED_ASK_KEPT 409	409	application/json	{}	{"code":"ANSWERED_ASK_KEPT","error":"m"}
+v2 problem v2 ANSWERED_ASK_KEPT 409, v1 ANSWERED_ASK_KEPT 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#answered_ask_kept","title":"Conflict","status":409,"detail":"m","code":"ANSWERED_ASK_KEPT","error":"m"}
+v2 v2 ANSWERED_ASK_KEPT 409, v1 ANSWERED_ASK_KEPT 409	409	application/json	{}	{"code":"ANSWERED_ASK_KEPT","error":"m"}

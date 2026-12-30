@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -2116,6 +2117,15 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	var withheld *bool
 	if payload.CatchUp != nil {
+		unread, err := r.endedUnread(ctx, row, payload)
+		if err != nil {
+			return err
+		}
+		if unread {
+			r.log.Info("outbox catch-up finished without publishing: Envoy reported before this send that nobody read it", "row", row.ID, "issue", row.Issue,
+				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
+			return nil
+		}
 		view, err := r.heldClaim(ctx, nil, architect)
 		if err != nil {
 			return err
@@ -2744,46 +2754,8 @@ const stateMessageBound = 900_000
 
 const stateAtLayout = "2006-01-02T15:04:05.000000Z07:00"
 
-type stateMessage struct {
-	Project  string            `json:"project"`
-	Run      string            `json:"run"`
-	StateID  string            `json:"stateId"`
-	FirstSeq int64             `json:"firstSeq"`
-	Seq      int64             `json:"seq"`
-	At       string            `json:"at"`
-	More     bool              `json:"more,omitempty"`
-	Events   []json.RawMessage `json:"events"`
-}
-
-type stateEvent struct {
-	Seq           int64                     `json:"seq"`
-	Kind          string                    `json:"kind"`
-	Issue         string                    `json:"issue,omitempty"`
-	Changes       []record.StateFieldChange `json:"changes,omitempty"`
-	Admission     json.RawMessage           `json:"admission,omitempty"`
-	Settings      json.RawMessage           `json:"settings,omitempty"`
-	SchemaVersion *int64                    `json:"schemaVersion,omitempty"`
-}
-
-func (e stateEvent) MarshalJSON() ([]byte, error) {
-	type wire stateEvent
-	if e.Kind != "change" {
-		return json.Marshal(wire(e))
-	}
-	changes := e.Changes
-	if changes == nil {
-		changes = []record.StateFieldChange{}
-	}
-	return json.Marshal(struct {
-		Seq     int64                     `json:"seq"`
-		Kind    string                    `json:"kind"`
-		Issue   string                    `json:"issue"`
-		Changes []record.StateFieldChange `json:"changes"`
-	}{Seq: e.Seq, Kind: e.Kind, Issue: e.Issue, Changes: changes})
-}
-
 func stateEventOf(row record.OutboxRow, payload record.OutboxPayload) (json.RawMessage, string, string, error) {
-	var event stateEvent
+	var event stateevent.Event
 	var project, run string
 	switch value := payload.(type) {
 	case record.StateChange:
@@ -2791,14 +2763,14 @@ func stateEventOf(row record.OutboxRow, payload record.OutboxPayload) (json.RawM
 		if err != nil {
 			return nil, "", "", fmt.Errorf("outbox row %d: %w", row.ID, err)
 		}
-		event = stateEvent{Kind: "change", Issue: value.Issue, Changes: changes}
+		event = stateevent.Event{Kind: "change", Issue: value.Issue, Changes: changes}
 		project, run = value.Project, value.Run
 	case record.StateAdmission:
-		event = stateEvent{Kind: "admission", Admission: value.Admission}
+		event = stateevent.Event{Kind: "admission", Admission: value.Admission}
 		project, run = value.Project, value.Run
 	case record.StateBoot:
 		version := value.SchemaVersion
-		event = stateEvent{Kind: "boot", Settings: value.Settings, SchemaVersion: &version}
+		event = stateevent.Event{Kind: "boot", Settings: value.Settings, SchemaVersion: &version}
 		project, run = value.Project, value.Run
 	default:
 		return nil, "", "", fmt.Errorf("outbox row %d is a %T, which is no state event", row.ID, payload)
@@ -2838,7 +2810,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 	if err != nil {
 		return err
 	}
-	message := stateMessage{Project: project, Run: run, StateID: published.StateID, FirstSeq: head.StateSeq, Seq: head.StateSeq,
+	message := stateevent.Message{Project: project, Run: run, StateID: published.StateID, FirstSeq: head.StateSeq, Seq: head.StateSeq,
 		At: head.StateAt.UTC().Format(stateAtLayout), Events: []json.RawMessage{first}}
 	frame := message
 	frame.Events, frame.More = nil, true
