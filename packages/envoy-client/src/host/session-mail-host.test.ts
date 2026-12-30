@@ -52,7 +52,6 @@ import {
   refusedWords,
   roleWords,
   silentWords,
-  statusWords,
   takenOnWords,
 } from "./session-mail-words";
 
@@ -501,11 +500,6 @@ describe("what the agent reads on native", () => {
   });
 
   test.each([
-    [{ kind: "sign-in-refused", differs: "projects" }, "just now, with another list of projects."],
-    [{ kind: "sign-in-refused", differs: "access" }, "just now, with other rights in them."],
-    [{ kind: "sign-in-refused", differs: "identity" }, "just now, with another person or service"],
-    [{ kind: "sign-in-refused" }, "or ended just now. This one tries again by itself."],
-    [{ kind: "presence-refused", code: "too_old" }, "Envoy refused this session (too_old)."],
     [{ kind: "presence-unfit", field: "topics" }, "cannot read what this program sends (topics)."],
     [{ kind: "call-unfit", call: "receipt" }, "cannot read what this program sends (receipt)."],
   ] as const satisfies readonly (readonly [SessionMailNotice, string])[])(
@@ -522,23 +516,29 @@ describe("what the agent reads on native", () => {
   );
 
   test.each([
-    { kind: "no-rights" },
-    { kind: "presence-refused", code: "NOT_ADMITTED" },
-    { kind: "sign-in-refused", differs: "projects" },
-  ] as const)("a refusal ($kind) is told once, and its end once mail arrives", async (notice) => {
-    const world = new World();
-    const process = await world.start();
-    const { host } = process.mail;
-    host.tellSession(notice);
-    host.tellSession(notice);
-    await world.settle();
-    await process.handle(message("m-1", "hello"));
-    await process.handle(message("m-2", "and again"));
-    host.tellSession(notice);
-    await world.settle();
-    const line = statusWords(notice);
-    expect(world.read).toEqual([line, movingWords(), "hello", "and again", line]);
-  });
+    [{ kind: "no-rights" }, "does not say what this session may see."],
+    [{ kind: "presence-refused", code: "too_old" }, "Envoy refused this session (too_old)."],
+    [{ kind: "sign-in-refused", differs: "projects" }, "just now, with another list of projects."],
+    [{ kind: "sign-in-refused", differs: "access" }, "just now, with other rights in them."],
+    [{ kind: "sign-in-refused", differs: "identity" }, "just now, with another person or service"],
+    [{ kind: "sign-in-refused" }, "or ended just now. This one tries again by itself."],
+  ] as const satisfies readonly (readonly [SessionMailNotice, string])[])(
+    "%o is told once, and its end once mail arrives",
+    async (notice, words) => {
+      const world = new World();
+      const process = await world.start();
+      const { host } = process.mail;
+      host.tellSession(notice);
+      host.tellSession(notice);
+      await world.settle();
+      await process.handle(message("m-1", "hello"));
+      await process.handle(message("m-2", "and again"));
+      host.tellSession(notice);
+      await world.settle();
+      const line = expect.stringContaining(words);
+      expect(world.read).toEqual([line, movingWords(), "hello", "and again", line]);
+    }
+  );
 
   test("mail that stands still, and its end, are told once each, whatever stood still", async () => {
     const world = new World();

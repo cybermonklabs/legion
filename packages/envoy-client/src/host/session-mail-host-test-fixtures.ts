@@ -205,8 +205,8 @@ export class ReplyRoute {
     readonly body: unknown;
   }[] = [];
   readonly accepted: {
-    readonly body: string | undefined;
-    readonly error: string | undefined;
+    readonly body?: string | undefined;
+    readonly error?: string | undefined;
   }[] = [];
   outages = 0;
   readonly #target: string;
