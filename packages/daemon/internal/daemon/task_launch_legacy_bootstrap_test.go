@@ -465,6 +465,10 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					*stored.Pending.TaskLaunch != old.TaskLaunch || stored.Pending.TaskLaunchProof != old.TaskLaunchProof {
 					t.Fatalf("the import must bind the kept positional delivery to the ended launch: %+v, found %t, %v", stored.Pending, found, err)
 				}
+				if held := machine.Claim().Pending; held == nil || held.ID != deliveryID || held.TaskLaunch == nil ||
+					*held.TaskLaunch != old.TaskLaunch || held.TaskLaunchProof != old.TaskLaunchProof {
+					t.Fatalf("the loaded claim must hold the delivery binding the import wrote: %+v", held)
+				}
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: owner.Issue, Project: "LEGION", Repository: new(repository), Open: true,
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: team, Current: true,
