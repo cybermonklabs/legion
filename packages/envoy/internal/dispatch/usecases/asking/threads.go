@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -97,7 +98,13 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 		}
 	}
 	if shown.Threads != nil {
-		err = a.completeThreads(ctx, tx, Completing{Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
+		viewer := shown.Viewer
+		if first, held := firstViewers.Load(ctx); held {
+			viewer = first.(*model.Viewer)
+		} else {
+			firstViewers.Store(ctx, viewer)
+		}
+		err = a.completeThreads(ctx, tx, Completing{Who: reader.Who, Viewer: viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
 	}
 	return shown, err
 }
@@ -191,6 +198,8 @@ func (a *Asks) Snapshot(ctx context.Context, read func(tx store.Tx, withoutRoute
 	}
 	return shown, err
 }
+
+var firstViewers sync.Map
 
 // Completing says how the replies to asks are completed.
 type Completing struct {
