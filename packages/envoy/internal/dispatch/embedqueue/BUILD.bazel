@@ -60,6 +60,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",

@@ -54,7 +54,7 @@ from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the 
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
 With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` and `aws:Dispatch` set it only with `ownReplyInbox`.
 `gcp:Dispatch` sets it to its `hostname`, and `aws:Dispatch` to its component name.
-Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one Warn line, and `/healthz` reports `outbox_one_at_a_time` `true`.
+Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one WARNING line, and `/healthz` reports `outbox_one_at_a_time` `true`.
 Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
 A grant made by hand must admit `_INBOX_envoy.dispatch.<machine id>.>` as one subscribe entry and hold no subscribe deny that overlaps it: nats-server 2.15.4 refuses a subscription only for a deny that covers all of it, so a deny of a part passes both probes and can still drop the stream's answers.
 In that entry, write each `.`, `/` or `\` of the machine id as `%2E`, `%2F` or `%5C`: the id `host.example` needs `_INBOX_envoy.dispatch.host%2Eexample.>`.
@@ -621,11 +621,11 @@ servers stops their outboxes and leaves them serving: their events wait in Postg
 Neither probe's status shows that second case. `/healthz` names the refusal in `outbox_inbox_refused`, and each server
 writes one line at `ERROR` the first time the NATS server refuses the inbox after each connect:
 
-```text
-level=ERROR msg="dispatch outbox: the server refused the outbox's inbox" inbox=<subscription> reason=<the NATS server's refusal>
+```json
+{"time":"<RFC 3339 time>","severity":"ERROR","message":"dispatch outbox: the server refused the outbox's inbox","inbox":"<subscription>","reason":"<the NATS server's refusal>"}
 ```
 
-Alert on the message of that line.
+Alert on the `message` of that line.
 
 A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, leaves
 readiness as it was once the subscription was confirmed or refused, so an outage takes no confirmed
@@ -868,7 +868,7 @@ In a run that went unanswered on a live connection, the first event the stream d
 Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
 After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.
 `one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
-When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
+When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARNING once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
 
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
 rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
@@ -1000,8 +1000,8 @@ A reading is due 45 seconds before a reset, or at once when the reading before i
 reading lists the App's installations, reads first the ones in a counter's last minute, and logs
 one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
 suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
-suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
-text, so a log store such as Cloud Logging keeps its fields. A reading sends each live installation
+suspended GitHub App installation` once for it. The line is one JSON object, as each line that the
+server logs is, so a log store such as Cloud Logging keeps its fields. A reading sends each live installation
 one REST core request; an unchanged answer returned as `304` costs no rate-limit point.
 It sends one more request when the server lists the installation's repositories again: at
 its first reading, and after GitHub no longer has the repository it read before. It holds:
@@ -1205,9 +1205,9 @@ numbers. A message the stream does not take stays buffered with every message af
 next pass sends it again under the same message id, so the stream keeps one copy even where it
 stored the first send and its acknowledgement was lost. The buffer holds at most 1,024 messages and
 16 MiB of accounted data; if it fills, it drops the oldest messages and leaves their sequence
-numbers as gaps, which a reader reads as minutes not collected. It logs one WARN when it starts
+numbers as gaps, which a reader reads as minutes not collected. It logs one WARNING when it starts
 dropping (`github rate message buffer full; dropped messages leave gaps in their seq`), and one
-WARN with the count once the buffer is empty again or the server stops (`github rate messages
+WARNING with the count once the buffer is empty again or the server stops (`github rate messages
 dropped from a full buffer; each is a gap in its seq`).
 On a normal stop the server keeps publishing until it has stopped serving: the HTTP drain and the
 intakes' stop come first, so the GitHub calls they make are in its last messages. It then waits up
@@ -1215,17 +1215,17 @@ to five seconds for the durable, and no later than its exit deadline, 25 seconds
 and publishes the buffered messages and a final `leaving` message for each live scope, sending
 again once a second what the stream does not take. If the durable is still not ready at that bound,
 it logs how many buffered and `leaving` messages it did not send and exits without publishing; a
-message the stream still has not taken at that bound is counted in one WARN (`github rate shutdown
+message the stream still has not taken at that bound is counted in one WARNING (`github rate shutdown
 could not deliver all messages`).
-The server logs one WARN when it starts waiting (`github rate messages buffered until their reader
+The server logs one WARNING when it starts waiting (`github rate messages buffered until their reader
 reads them`) and one INFO when it publishes (`github rate messages published: their reader reads them`).
-It logs one WARN when its
+It logs one WARNING when its
 messages start failing (`github rate messages not published; they stay buffered and are sent
 again`), as each does while the hub's `ENVOY_NOTIFICATIONS` does not carry
 `notifications.envoy.github_rate.>`, and
 one INFO when they are taken again (`github rate messages published again`). Calls counted under a
 scope outside the set, or an App counted under its client ID where `DISPATCH_APP_ID` is unset, are
-in no message: each pass lets them go, and the server names each such scope once at WARN (`github
+in no message: each pass lets them go, and the server names each such scope once at WARNING (`github
 rate calls of a scope outside
 the process's set are not published`). They still count in the GitHub series on `/metrics`.
 `envoy_dispatch_github_rate_publications_total{result}` counts each publish by its result:
@@ -1628,7 +1628,7 @@ A vacuum to prevent wraparound, a manual `VACUUM` such as the HNSW freeze's, or 
 Until the install succeeds, each attempt that waits holds the writes of `embeddings` queued behind its lock request for up to 500 ms, once a minute.
 An attempt that fails at any statement rolls back whole, leaving none of its own changes, and two attempts that race converge through that transaction, the second finding the first's triggers under the lock; the sweep's lease runs one process's attempt at a time anyway.
 The coverage start is the database's `clock_timestamp()` read once the lock is held, so every write of a transaction that starts at or after it waits for the triggers and is counted; a missing or disagreeing comment on any of the three makes the install incomplete, and the next attempt records one new start on all three.
-The server logs each attempt that a lock turned away at INFO and one that failed at WARN, and once in each process that runs the maintenance pass `dispatch: the write counts' triggers are on embeddings; the counts hold every committed write from their coverage start` with `coverage_start` and `installed_here`.
+The server logs each attempt that a lock turned away at INFO and one that failed at WARNING, and once in each process that runs the maintenance pass `dispatch: the write counts' triggers are on embeddings; the counts hold every committed write from their coverage start` with `coverage_start` and `installed_here`.
 The coverage start is read back as
 
 ```sql
@@ -1660,7 +1660,7 @@ files and configuration that its servers will use:
    the server does at startup, it reads a removed setting set to an empty value as unset.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
    again, as `config check` does, with one difference: it names each `DISPATCH_` setting it does
-   not know in a `WARN` line, by its name alone, and goes on, so a deployment can set a name before
+   not know in a `WARNING` line, by its name alone, and goes on, so a deployment can set a name before
    the release that reads it. Every other problem, a removed or invalid setting among them, still
    stops it before it opens the database, and `config check` still exits nonzero on an unknown
    setting. Then it applies pending migrations. It refuses a `text_trees` that a rollback left a plain
