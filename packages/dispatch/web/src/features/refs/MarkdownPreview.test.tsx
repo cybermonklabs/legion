@@ -4,7 +4,8 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
 
-import { displayTree, snippetSource } from "../../__tests__/display-trees";
+import { displayTree, snippetSource, snippetTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
@@ -550,6 +551,202 @@ test.each([
     }
   }
 );
+
+test("a superseded worker paint never takes the timing mark of the text it replaced", async () => {
+  const worker = installFakeParseWorker();
+  const prose = (name: string): string => `${name} readable prose. `.repeat(300).trim();
+  const paints: boolean[] = [];
+  const { preview, rerender, view } = renderPreview({ lines: 2, markdown: prose("First") });
+  try {
+    await act(() => worker.answer(0));
+    expect(words(preview())).toBe(prose("First"));
+
+    rerender({ lines: 2, markdown: prose("Superseded") });
+    await act(() => worker.waitForRequests(2));
+    rerender({ lines: 2, markdown: prose("Pending") });
+    await act(() => worker.answer(1));
+    await act(() => worker.waitForRequests(3));
+    expect(words(preview())).toBe(prose("Superseded"));
+
+    rerender({
+      lines: 2,
+      markdown: prose("First"),
+      elementTiming: "current",
+      onTextPaint: (hasWords) => {
+        paints.push(hasWords);
+      },
+    });
+    expect(words(preview())).toBe(prose("Superseded"));
+    expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([]);
+
+    await act(() => worker.answer(2));
+    expect(words(preview())).toBe(prose("Pending"));
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([]);
+
+    await act(() => worker.answer(3));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a superseded worker paint clears an existing timing mark without hiding marked pending text", async () => {
+  const worker = installFakeParseWorker();
+  const prose = (name: string): string => `${name} readable prose. `.repeat(300).trim();
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    elementTiming: "current",
+    lines: 2,
+    markdown: prose("First"),
+    onTextPaint: (hasWords) => {
+      paints.push(hasWords);
+    },
+  };
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await act(() => worker.answer(0));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+
+    rerender({ ...props, markdown: prose("Ignored") });
+    await act(() => worker.waitForRequests(2));
+    rerender(props);
+    await afterFrameAndTasks();
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true]);
+
+    await act(() => worker.answer(1));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true]);
+
+    rerender({ ...props, markdown: prose("Superseded") });
+    await act(() => worker.waitForRequests(3));
+    rerender(props);
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true]);
+
+    await act(() => worker.answer(2));
+    await act(() => worker.waitForRequests(4));
+    expect(words(preview())).toBe(prose("Superseded"));
+    expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([true, true]);
+
+    await act(() => worker.answer(3));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true, true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an equal tree keeps a preview's timing mark without another paint notification", async () => {
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    elementTiming: "first",
+    lines: 2,
+    markdown: "Deploy safely.",
+    onTextPaint: (hasWords) => {
+      paints.push(hasWords);
+    },
+    tree: snippetTree("Deploy safely."),
+  };
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await afterFrameAndTasks();
+    expect(preview().getAttribute("elementtiming")).toBe("first");
+    expect(paints).toEqual([true]);
+
+    rerender({ ...props, elementTiming: "current", tree: structuredClone(props.tree) });
+    await afterFrameAndTasks();
+
+    expect(preview().textContent).toBe("Deploy safely.");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("timing enabled after an unobserved paint marks an equal tree without reporting another paint", async () => {
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    lines: 2,
+    markdown: "Deploy safely.",
+    tree: snippetTree("Deploy safely."),
+  };
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await afterFrameAndTasks();
+    expect(preview().textContent).toBe("Deploy safely.");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+
+    rerender({
+      ...props,
+      elementTiming: "current",
+      onTextPaint: (hasWords) => {
+        paints.push(hasWords);
+      },
+      tree: structuredClone(props.tree),
+    });
+    await afterFrameAndTasks();
+
+    expect(preview().textContent).toBe("Deploy safely.");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a preview reports changed trees and decoration paints under unchanged Markdown", async () => {
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    elementTiming: "current",
+    lines: 2,
+    markdown: "Deploy safely.",
+    onTextPaint: (hasWords) => {
+      paints.push(hasWords);
+    },
+    tree: snippetTree("Deploy safely."),
+  };
+  const empty = snippetTree("");
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await afterFrameAndTasks();
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+
+    rerender({ ...props, tree: empty });
+    await afterFrameAndTasks();
+    expect(preview().textContent).toBe("");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([true, false]);
+
+    rerender({ ...props, lead: "Reply — ", tree: structuredClone(empty) });
+    await afterFrameAndTasks();
+    expect(preview().textContent).toBe("Reply — ");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, false, true]);
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a body the engine cannot parse shows its literal text, led, and never as HTML", async () => {
   const source = '<span data-dispatch="bogus">alert(1)</span> astrolabe <mark>x</mark>';
