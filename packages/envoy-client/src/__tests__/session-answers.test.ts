@@ -812,12 +812,15 @@ describe("readSessionAnswers", () => {
     expect(paths).toEqual([
       `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
     ]);
-    expect(JSON.parse(readFileSync(cacheFile(root, session), "utf-8"))).toEqual({
+    const saved = JSON.parse(readFileSync(cacheFile(root, session), "utf-8"));
+    expect(saved).toEqual({
       dispatch_url: dispatch.url,
       read_at: new Date(NOW).toISOString(),
       total: 2,
       items: recent,
+      _gen: expect.any(String),
     });
+    expect(saved._gen).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   });
 
   test("opt-in snapshots retain structured fresh and cached items without changing ordinary reads or stored history", async () => {

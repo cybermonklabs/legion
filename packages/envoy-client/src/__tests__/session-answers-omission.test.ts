@@ -118,7 +118,7 @@ describe("readSessionAnswers omission with a read-only cache file", () => {
 
       const disabled = await readSessionAnswers({
         session,
-        dispatch: { enabled: false, error: "disabled" },
+        dispatch: { enabled: false, notice: null, error: "disabled" },
         dispatchUrl: dispatch.url,
         env: envAt(root),
         fetchImpl,
