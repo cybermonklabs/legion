@@ -1088,6 +1088,55 @@ func TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone(t *testing.T) {
 	}
 }
 
+// The read that a walk sends does not start the second of the cold graphs' walks again: the exact
+// read after a walk that came back short, and after a graph that no walk could use. The control
+// is an exact read that no walk sent, which starts it again.
+func TestTheReadThatAWalkSendsGivesNoColdWalkMoreTime(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		walk core.MeaningItemAnswerFieldsForTest
+		sent core.MeaningItemKindForTest
+	}{
+		{"a walk that came back short", core.MeaningItemAnswerFieldsForTest{Flag: true, Held: true, Rows: "[]"}, core.MeaningShortItemForTest},
+		{"a graph that is not built", core.MeaningItemAnswerFieldsForTest{Rows: "[]"}, core.MeaningExactItemForTest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := clocktest.New(time.Now())
+			arm := core.MeaningVectorIssueArmForTest
+			q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{Clock: clock}, []*core.MeaningVectorArmKindForTest{arm}, nil, clock.Now().Add(time.Minute), "", nil)
+			started := clock.Now()
+			*core.MeaningQueueColdFromForTest(q) = started
+			ends := func(item *core.MeaningItemForTest, answer core.MeaningItemAnswerFieldsForTest) time.Time {
+				t.Helper()
+				clock.Advance(core.MeaningColdBudgetForTest / 2)
+				(*core.MeaningQueueRunningForTest(q))++
+				if core.MeaningQueueSettleForTest(q, t.Context(), core.MeaningConn0ForTest, item, *core.NewMeaningItemAnswerForTest(answer), nil) {
+					t.Fatalf("an item of kind %s ended the queue", core.MeaningItemMarkerForTest[core.MeaningItemKindFieldForTest(item)])
+				}
+				return *core.MeaningQueueColdFromForTest(q)
+			}
+			item := func(kind core.MeaningItemKindForTest) *core.MeaningItemForTest {
+				return core.NewMeaningItemForTest(core.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: keptHome, Cold: kind == core.MeaningWalkItemForTest})
+			}
+			read := core.MeaningItemAnswerFieldsForTest{Flag: true, Rows: "[]"}
+			if from := ends(item(core.MeaningWalkItemForTest), row.walk); !from.Equal(started) {
+				t.Errorf("a walk started the cold graphs' second again, %v after it began", from.Sub(started))
+			}
+			sent := slices.Clone(core.MeaningQueueSharedForTest(q))
+			if len(sent) != 1 || core.MeaningItemKindFieldForTest(sent[0]) != row.sent {
+				t.Fatalf("the walk sent %d items, want one of kind %s", len(sent), core.MeaningItemMarkerForTest[row.sent])
+			}
+			if from := ends(sent[0], read); !from.Equal(started) {
+				t.Errorf("the read that a walk sent started the cold graphs' second again, %v after it began", from.Sub(started))
+			}
+			if from := ends(item(core.MeaningExactItemForTest), read); !from.Equal(clock.Now()) {
+				t.Errorf("control: after an exact read that no walk sent, the second counts from %v before now, want from now", clock.Now().Sub(from))
+			}
+		})
+	}
+}
+
 func requireColdWalkAfter(t *testing.T, other string, slowItem core.MeaningItemKindForTest) {
 	t.Helper()
 	w := newKeptWorld(t)

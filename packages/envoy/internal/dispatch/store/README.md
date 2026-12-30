@@ -1458,6 +1458,7 @@ After a restart of the database every graph is cold until a pass has read it aga
 Without `meaningColdBudget`, a search in that state would hold its meaning slot for about 13.7 s, and the four slots that a process has by default would fill within about 2 s at 2 searches a second.
 That second starts when the search starts to read vectors, and again whenever a read that is no walk ends (a list of a filter's items, a count, an exact read), because the second limits cold walks alone.
 So the walks of cold graphs end at most one second after the last such read.
+The exact read that a walk sends, after a short answer or for a graph that it could not walk, does not start it again: otherwise each cold graph could take a second of its own.
 A list may take half of its share of the search's time (`filteredTimeout`), and no search passes its own limit (`SearchStatementBound`).
 An `envoy_dispatch_meaning_graph_misses{kind}` that stays above 0 says that shared buffers no longer hold the recorded graphs beside the rest of the working set.
 It names a kind and not a graph, because a graph's name holds its project's key and `/metrics` asks for no credential.
