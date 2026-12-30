@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -37,11 +39,25 @@ func isTextBearingType(dataType, udtName string) bool {
 
 func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
-	handler, _ := newCopyTestServerWith(t, database, func(*dispatchapi.DepsInput) {})
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
 	return handler
 }
 
+func newStoppableCopyTestServer(t *testing.T, database *store.Store) (http.Handler, func()) {
+	t.Helper()
+	handler, _, stop := startCopyTestServer(t, database, func(*dispatchapi.DepsInput) {})
+	return handler, stop
+}
+
 func newCopyTestServerWith(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background) {
+	t.Helper()
+	handler, background, stop := startCopyTestServer(t, database, set)
+	t.Cleanup(stop)
+	return handler, background
+}
+
+func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
@@ -50,6 +66,7 @@ func newCopyTestServerWith(t *testing.T, database *store.Store, set func(*dispat
 		Store:    database,
 		Events:   broker,
 		Identity: ident,
+		Settle:   time.Hour,
 	})
 	input := dispatchapi.DepsInput{
 		Store:    database,
@@ -61,18 +78,21 @@ func newCopyTestServerWith(t *testing.T, database *store.Store, set func(*dispat
 	deps, err := dispatchapi.NewDeps(input)
 	if err != nil {
 		cancel()
+		_ = docSvc.Shutdown(context.Background())
 		t.Fatalf("api.NewDeps: %v", err)
 	}
 	mux := http.NewServeMux()
 	bg := dispatchapi.Register(mux, ctx, deps)
-	t.Cleanup(func() {
-		cancel()
-		bg.Wait()
-		if err := docSvc.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown docs service: %v", err)
-		}
-	})
-	return mux, bg
+	var once sync.Once
+	return mux, bg, func() {
+		once.Do(func() {
+			cancel()
+			bg.Wait()
+			if err := docSvc.Shutdown(context.Background()); err != nil {
+				t.Errorf("shutdown docs service: %v", err)
+			}
+		})
+	}
 }
 
 func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {
