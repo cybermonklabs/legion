@@ -357,9 +357,6 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 	}
 
 	alive, err := confirm(ctx, token, held.installation())
-	if confirmRefused(ctx, err) {
-		return nil
-	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
