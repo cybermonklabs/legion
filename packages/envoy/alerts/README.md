@@ -97,6 +97,8 @@ Its `result` and `code` say what the last heartbeat, connection or sign-in showe
 | `lost`, `unreadable` | The builds of the read service and of the probe: one does not understand the other |
 | `refused`, `unavailable` | The read service runs, and cannot write presences now |
 | `refused`, `authorization_violation` | The log of the auth service, which names why it refused the login |
+| `refused`, `another_list` | The session's list of projects has changed, and a login with the older list still counts; this ends by itself at most 12 minutes after that login began, and after that the log of the auth service says why it goes on |
+| `refused`, `not_printed` | The log of the broker: its word for the refusal is not in the form of a code, so the probe does not print it |
 | `refused`, any other code | The word is the broker's or the read service's own; the log of the one that `detail` names says why |
 
 `envoy_probe_native_heartbeats_total` by `result` shows whether heartbeats go out at all: where none of its values grows, the session has no connection or no sign-in.
@@ -107,6 +109,11 @@ The rule's silence is no proof that the read service answers:
 
 - A session that the broker does not offer the native path has the two counters and no sample of the gauge, and its last line says `not_offered`.
   Once a stack has moved that session to the native path, this is a fault that no rule reports.
+
+- The probe hears of a move of its session only at its next token request, at most half a token's life later: 7.5 minutes by default.
+  Until then the gauge has no sample.
+
+- Each restart of the probe starts the 80 seconds again, so a probe that restarts more often than that raises no such alert.
 
 - For a probe that has ended or that no scrape reaches, the gauge has no fresh sample; `envoy_probe_stopped` reports that.
 
