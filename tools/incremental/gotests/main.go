@@ -145,7 +145,7 @@ func run() error {
 		p.ready.analysed.dir = within(p.root, p.ready.dir)
 	}
 	// It is there before the engine asks about anything in it.
-	if _, err := place(); err != nil {
+	if err := clearLeft(); err != nil {
 		return err
 	}
 	// Each test gets PWD with its directory in it, and knowsPlace says which one read it.

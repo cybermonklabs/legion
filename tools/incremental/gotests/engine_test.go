@@ -10,7 +10,7 @@ import (
 
 // given are the variables that the engine gives the plug-in here: what the go command needs, and each that a test sets.
 var given = []string{
-	"GOTESTS_PLUGIN", "HOME", "TMPDIR", "XDG_CONFIG_HOME",
+	"GOTESTS_PLUGIN", "HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
 	"CC", "CGO_ENABLED", "CPATH", "LD_LIBRARY_PATH",
 	"GOCACHE", "GOENV", "GOFLAGS", "GOMODCACHE", "GOPATH", "GOPROXY", "GOROOT", "GOSUMDB", "GOTOOLCHAIN", "GOWORK",
 	"HTTP_PROXY", "OWN_CACHE", "PROJECT_NAME", "PROJECT_ROOT", "READER_ACTION", "READER_EARLY", "READER_LATE", "READER_WORDS",

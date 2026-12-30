@@ -46,7 +46,21 @@ type host struct {
 	args     []string
 	records  map[string]kept
 	// of is the package that a plain go test is given, where that is not the one at the root.
-	of string
+	of    string
+	cache string
+}
+
+func openPlaces(dir string) {
+	in, _ := os.ReadDir(dir)
+	for _, one := range in {
+		name := filepath.Join(dir, one.Name())
+		if one.Name() == "gotests" || strings.HasPrefix(one.Name(), "gotests-") || filepath.Base(dir) == "gotests" {
+			_ = os.Chmod(name, 0o700)
+		}
+		if one.Name() == "gotests" {
+			openPlaces(name)
+		}
+	}
 }
 
 type kept struct {
@@ -190,9 +204,9 @@ func (c *talk) askWith(asker string, held map[question]json.RawMessage, question
 func (h *host) environ() []string {
 	kept := slices.DeleteFunc(os.Environ(), func(e string) bool {
 		name, _, _ := strings.Cut(e, "=")
-		return name != "PATH" && !slices.Contains(given, name) || slices.Contains(h.unset, name)
+		return name != "PATH" && !slices.Contains(given, name) || slices.Contains(h.unset, name) || name == "XDG_CACHE_HOME"
 	})
-	return append(kept, h.env...)
+	return append(append(kept, "XDG_CACHE_HOME="+h.cache), h.env...)
 }
 
 // settle runs what does not hold, and gives the word of each unit that ran, by the unit's test.
@@ -363,7 +377,9 @@ func newHost(t *testing.T) *host {
 	}
 	keep := t.TempDir()
 	proven(t, keep)
-	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", keep}, records: map[string]kept{}}
+	cache := t.TempDir()
+	t.Cleanup(func() { openPlaces(cache) })
+	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", keep}, records: map[string]kept{}, cache: cache}
 }
 
 // proofFiles are what the plug-in finds out of the go command here, by their names. It takes a while and is the same for each test.
