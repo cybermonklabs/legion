@@ -98,6 +98,7 @@ func TestALaunchRunsAgainOnlyWhenTheReadsItStartedEnded(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if launch.comparison {
 					hold()
+					return
 				}
 				worker.ServeHTTP(w, r)
 			}))
