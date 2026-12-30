@@ -484,6 +484,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A strategic priority belongs to no project, so a full member reads every one, and a limited member, who may see only what their projects hold, reads none.
   An issue's `advances` is then empty and its `advances_revision` is 0, since a revision would tell that there is a priority (`core.WithholdPriorities`).
   That holds in every answer, kept answer and event about an issue, also while every project is public.
+  The plan of a command run holds the same empty value, in the store and in its answers, and a plan that was stored while its person was a full member goes out with it (`PlanBackend.ReleaseRow`).
+  The undo of such a plan leaves the priorities as they are, since a limited member's write changes none that it does not read.
   A write that names `advances` is held to the revision and the set that its writer reads, so a refusal tells a writer nothing that a read does not.
   A priority's counts, its newest event and the two faults come from the rows of `priority_members` that the reader sees.
   `priority_members` says for the whole tree whether an issue above a parked one states its priority, and that issue can be hidden, so a reader from whom rows are hidden gets the parked work from a walk of the parents that they see (`priorityReaderOriginTerms`).
