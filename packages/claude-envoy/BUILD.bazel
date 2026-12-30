@@ -484,16 +484,6 @@ bun_test(
     ]
 ]
 
-bun_test(
-    name = "bun_test_channel",
-    size = "small",
-    srcs = _CHANNEL_TESTS,
-    data = _TEST_MAIN_DATA,
-    script = "test:main",
-    tags = ["cpu:4"],
-    tmpdir_left_empty = True,
-)
-
 [
     bun_test(
         name = name,
@@ -506,7 +496,6 @@ bun_test(
         tmpdir_left_empty = True,
     )
     for name, srcs, bun_args in [
-        ("bun_test_records", _RECORD_TESTS, []),
         (
             "bun_test_record_turns",
             _RECORD_TURN_TESTS,
@@ -527,6 +516,26 @@ bun_test(
         for part, rows in _STOP_ROWS.items()
     ]
 ]
+
+bun_test(
+    name = "bun_test_channel",
+    size = "small",
+    srcs = _CHANNEL_TESTS,
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_records",
+    size = "small",
+    srcs = _RECORD_TESTS,
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
 
 bun_test(
     name = "bun_test_transcript_sources",
