@@ -508,6 +508,8 @@ A reader that needs the rest uses `GET /api/v1/events/log?after=<id - 1>&limit=1
 The global event logs and the live and resumed WebSocket feeds omit step and plan records whose issues the reader cannot see when Dispatch queries the event.
 Step and plan record rows have a null `issue_key`. Their payload names the issue in `payload.issue`, regardless of whether the plan lists steps or tasks.
 An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
+A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null and `payload.issue` names the issue, so it moves no unread mark.
+Dispatch sends it to no session and no person.
 
 Each build says whether it publishes the records: its `notifications.dispatch.server.started` announcement carries `emits`, `["step.recorded", "plan.recorded"]` for a build with these events, and `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`, and Dispatch stores both lists in the build's row of `server_build_announcements`.
 A row without the lists is a build that publishes neither event and adds no field.
@@ -547,6 +549,8 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   holder.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
+- A `check_in.changed` event goes to the sessions that its payload names, `session_id` and `previous_session_id`, on each one's own inbox topic.
+  The agent's Dispatch plugin reads it, and it shows no card.
 
 Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.

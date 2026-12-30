@@ -487,6 +487,8 @@ Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every e
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
 The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.
 A Legion run's records, `step.recorded` and `plan.recorded`, are no events of the issue: they go out on `notifications.dispatch.record.<PROJECT>.<KEY>.>`, and your plugin shows them only to a Legion controller.
+A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null, `payload.issue` names the issue, and Dispatch sends it to nobody.
+A `check_in.changed` event reaches the sessions that its payload names (`session_id`, `previous_session_id`): your Dispatch plugin reads it, and it shows you no card.
 A person's changes also reach the session on the issue's route.
 A write suggests the project-qualified topic when the client can read your subscriptions and none covers the issue.
 
