@@ -4,14 +4,12 @@
 # must fail: TestAConnectionThatOpensWhileTheTablesAreMadeIsPrepared
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -162,9 +162,7 @@
- 		left := make([]error, len(taken))
- 		for i := range taken {
- 			preparing.Go(func() {
--				if taken[i], left[i] = pool.Acquire(ctx); left[i] == nil {
--					left[i] = pool.ready(ctx, taken[i].Conn())
--				}
-+				taken[i], left[i] = pool.Acquire(ctx)
- 			})
- 		}
- 		defer func() {
+@@ -187,7 +187,7 @@
+ 	left := make([]error, len(taken))
+ 	var preparing sync.WaitGroup
+ 	for i := range taken {
+-		preparing.Go(func() { taken[i], left[i] = p.takePrepared(ctx) })
++		preparing.Go(func() { taken[i], left[i] = p.Acquire(ctx) })
+ 	}
+ 	preparing.Wait()
+ 	for _, conn := range taken {
