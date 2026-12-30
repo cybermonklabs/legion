@@ -1054,11 +1054,6 @@ workspace_sources(
     kind = "architecture",
 )
 
-workspace_sources(
-    name = "go_sleeps_tree",
-    kind = "sleeps",
-)
-
 filegroup(
     name = "testing_guides",
     srcs = glob(["docs/testing/*.md"]),

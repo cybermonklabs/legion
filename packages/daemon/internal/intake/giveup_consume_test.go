@@ -459,6 +459,7 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 			pool := migratedPool(t)
 			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
+			spec.AckWait = testwait.Remaining(t)
 			dispatch := dispatchConsumerName(spec.Project)
 			var failing atomic.Bool
 			failing.Store(true)
