@@ -5,6 +5,7 @@ package routes
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,10 +39,17 @@ type Kit interface {
 	Caller(r *http.Request) (Caller, error)
 	// Person is the person whom the caller acts for, with their credential.
 	Person(r *http.Request) (model.Actor, error)
-	// Writer is who writes. supplied is whom the body names.
-	Writer(r *http.Request, supplied *model.Actor) (model.Actor, error)
-	// ActingSession is person acting through the session that a body names in supplied, whose use it has recorded.
-	ActingSession(r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, error)
+	// Writer is who writes, and the session for WriteAsSession where the route goes on as them. It records
+	// and charges nothing, since a route may act as the caller's person instead. supplied is whom the body names.
+	Writer(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error)
+	// WriteAsSession records that the session which Writer returned for supplied is in use, and charges the
+	// request's database time to it.
+	WriteAsSession(r *http.Request, session string, supplied *model.Actor) error
+	// ActThroughSession does both for a session that the caller's person acts through, once MayNameSession has
+	// let them name it.
+	ActThroughSession(r *http.Request, session string) error
+	// SessionParameter is the session that the request's session parameter names, or "".
+	SessionParameter(r *http.Request) string
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see.
@@ -109,11 +117,32 @@ func (h *Routes) person(w http.ResponseWriter, r *http.Request) (model.Actor, bo
 }
 
 func (h *Routes) actingSession(w http.ResponseWriter, r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := h.Kit.ActingSession(r, person, supplied)
+	acting, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, false
 	}
-	return acting, err == nil
+	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
+		if err := h.Kit.ActThroughSession(r, named); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return model.Actor{}, false
+		}
+	}
+	return acting, true
+}
+
+// actsUnchanged has a write that changes nothing act through the session that its body names, or refuses it
+// where person may not name that session.
+func (h *Routes) actsUnchanged(w http.ResponseWriter, r *http.Request, person model.Actor, supplied *model.Actor) bool {
+	named, err := apiform.UnchangedActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
+	if err == nil && named != "" {
+		err = h.Kit.ActThroughSession(r, named)
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return false
+	}
+	return true
 }
 
 func (h *Routes) personWithAgent(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
@@ -124,12 +153,32 @@ func (h *Routes) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 	return h.actingSession(w, r, person, supplied)
 }
 
-func (h *Routes) writer(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	writer, err := h.Kit.Writer(r, supplied)
+// writerOrPerson is who writes, for a route that can go on as the caller's person instead. It writes as the
+// writer's session, except where the caller is a person whose session parameter names another one: a
+// route that goes on as the writer then calls WriteAsSession itself.
+func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (writer model.Actor, session string, ok bool) {
+	writer, session, err := h.Kit.Writer(r, supplied)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, "", false
 	}
-	return writer, err == nil
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return model.Actor{}, "", false
+	}
+	switch named := h.Kit.SessionParameter(r); {
+	case !caller.Credential.IsPerson() || named == "":
+		err = h.Kit.WriteAsSession(r, session, supplied)
+	case named == strings.TrimSpace(session):
+		if err = h.Kit.WriteAsSession(r, session, supplied); err == nil {
+			err = h.Kit.ActThroughSession(r, named)
+		}
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, "", false
+	}
+	return writer, session, true
 }
 
 func (h *Routes) refusePersonPod(w http.ResponseWriter, r *http.Request, decision string) bool {

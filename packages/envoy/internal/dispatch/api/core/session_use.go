@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,6 +52,16 @@ func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 		use.Projects = caller.Credential.Projects
 	}
 	return s.recordSessionUse(ctx, use)
+}
+
+func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
+	NoteActorSession(r, session, supplied)
+	return s.recordNamedSession(r.Context(), caller, session)
+}
+
+func (s *Server) actThroughSession(r *http.Request, caller model.Actor, session string) error {
+	accesslog.NoteActingSession(r.Context(), session)
+	return s.recordNamedSession(r.Context(), caller, session)
 }
 
 func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) error {

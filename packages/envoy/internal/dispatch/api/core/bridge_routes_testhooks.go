@@ -302,6 +302,4 @@ func WriteEventCaptureIdsForTest(v *writeEventCapture) []int64 { return v.ids }
 
 func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { return v.observe }
 
-var ServerJudgedActorForTest = (*Server).judgedActor
-
 type ActorInputForTest = ActorInput
