@@ -93,7 +93,7 @@ func TestCodegraphFixedTargetRegionalUploadRetryAndFailureGauge(t *testing.T) {
 	for path, value := range map[string]string{
 		"instance/attributes/cluster-name":        "fixture-central",
 		"instance/service-accounts/default/email": "builder@example.invalid",
-		"instance/zone":                           "projects/123/zones/us-central1-a",
+		"instance/zone": "projects/123/zones/us-central1-a",
 	} {
 		mux.HandleFunc("GET /computeMetadata/v1/"+path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Metadata-Flavor", "Google")

@@ -212,6 +212,9 @@ func (s *Scheduler) queuedAttempts(ctx context.Context, now time.Time) ([]attemp
 				if err != nil {
 					return err
 				}
+				if chain.lastError == sequenceHistoryLost {
+					return nil
+				}
 				if !chain.accepts(run.request) {
 					return endRun(ctx, tx, run.id, "superseded", "source or engine changed", now)
 				}

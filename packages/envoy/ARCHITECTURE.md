@@ -78,11 +78,16 @@ The three share one module, which pins their dependency versions, and one image;
 - The standalone `codegraph-bases` role serves health and metrics and runs the scheduler on a dedicated database pool and lease.
   The scheduler submits builder Jobs only after every Job kind passes a server-side admission dry run.
   The workers that process GitHub pushes mark matching chains due in Postgres, and the scheduler repairs missed pushes by reading branch tips and usable bases.
+  Before issuing a chain's first sequence, the scheduler verifies the indexes and seed receipts in both regions.
+  After that, it advances the chain's persisted sequence in the same transaction that creates a new run.
+  An index that reports a sequence above the last issued sequence stops the chain and raises an alert for an operator to resolve.
+  The scheduler can use a reachable region's verified parent while settlement in another region is unresolved.
   It records the Job name and rendered manifest before submitting to Kubernetes, then saves the returned Job UID with the creation mark.
   It checks ownership immediately before an outbound create, and a request already in flight can reach Kubernetes after the lease ends.
   The successor checks the sealed manifest hash and the observed specification before it adopts a Job, and reads status only from that verified object.
-  It records a specification mismatch before it requests a deletion conditioned on the observed UID and resource version.
+  It records a specification mismatch with the observing lease generation before it requests a deletion conditioned on the observed UID and resource version.
   It writes mismatch intent, creation and closure on the advisory-lock session in transactions that check the current lease generation.
+  Saved initializer evidence can settle only after strict index reads from the bucket pair in the sealed Job request.
   Private-source Jobs normally fetch from GitHub with a repository-scoped token from the broker.
   With bundle fallback enabled for a repository, the scheduler seals an object address derived from the repository, commit, engine and bundle format, and stages the pinned source in a dedicated bucket using a repository-scoped GitHub App token.
   One staging task can run while the lease holder continues reconciliation, and lease loss cancels that task.

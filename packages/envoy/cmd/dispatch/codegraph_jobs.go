@@ -5,13 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -298,15 +303,23 @@ func (b *codegraphBackend) render(request codegraphsched.JobRequest, dryRun bool
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(job)
+	digest, err := codegraphSealedManifestHash(job)
 	if err != nil {
-		return nil, fmt.Errorf("encode rendered Job %s: %w", job.Name, err)
+		return nil, err
 	}
 	if job.Annotations == nil {
 		job.Annotations = make(map[string]string)
 	}
-	job.Annotations[codegraphJobSpecAnnotation] = fmt.Sprintf("%x", sha256.Sum256(body))
+	job.Annotations[codegraphJobSpecAnnotation] = digest
 	return job, nil
+}
+
+func codegraphSealedManifestHash(job *batchv1.Job) (string, error) {
+	body, err := json.Marshal(job)
+	if err != nil {
+		return "", fmt.Errorf("encode rendered Job %s: %w", job.Name, err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(body)), nil
 }
 
 func (b *codegraphBackend) checkAdmission(ctx context.Context) error {
@@ -476,18 +489,103 @@ func (b *codegraphBackend) CreateJob(ctx context.Context, request codegraphsched
 	return b.verifyCodegraphJob(create, request, job, existing)
 }
 
-func (b *codegraphBackend) verifySealedCodegraphTestTargets(job *batchv1.Job) error {
+func sealedCodegraphBuilderRequest(job *batchv1.Job) (builder.Request, error) {
 	containers := job.Spec.Template.Spec.Containers
-	if len(containers) != 1 || len(containers[0].Args) < 4 || containers[0].Args[2] != "--request" {
-		return fmt.Errorf("%w: sealed Job %s has no builder request", codegraphsched.ErrJobRefused, job.Name)
+	if len(containers) != 1 || len(containers[0].Args) < 4 || containers[0].Args[0] != "build" || containers[0].Args[2] != "--request" {
+		return builder.Request{}, fmt.Errorf("%w: sealed Job %s has no builder request", codegraphsched.ErrJobRefused, job.Name)
 	}
-	var builderRequest builder.Request
-	if err := json.Unmarshal([]byte(containers[0].Args[3]), &builderRequest); err != nil {
-		return fmt.Errorf("%w: invalid builder request for sealed Job %s: %v", codegraphsched.ErrJobRefused, job.Name, err)
+	raw := containers[0].Args[3]
+	if strings.Contains(strings.ReplaceAll(raw, "$$", ""), "$") {
+		return builder.Request{}, fmt.Errorf("%w: sealed Job %s has an unescaped builder request", codegraphsched.ErrJobRefused, job.Name)
 	}
-	if !builderRequest.Test || !maps.Equal(builderRequest.Buckets, b.config.test) ||
-		!maps.Equal(builderRequest.TestBuckets, b.config.test) || !maps.Equal(builderRequest.ProductionBuckets, b.config.production) {
+	var input builder.Request
+	if err := jsonv2.Unmarshal([]byte(strings.ReplaceAll(raw, "$$", "$")), &input, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return builder.Request{}, fmt.Errorf("%w: invalid builder request for sealed Job %s: %v", codegraphsched.ErrJobRefused, job.Name, err)
+	}
+	return input, nil
+}
+
+func (b *codegraphBackend) verifySealedCodegraphTestTargets(job *batchv1.Job) error {
+	input, err := sealedCodegraphBuilderRequest(job)
+	if err != nil {
+		return err
+	}
+	if !input.Test || !maps.Equal(input.Buckets, b.config.test) ||
+		!maps.Equal(input.TestBuckets, b.config.test) || !maps.Equal(input.ProductionBuckets, b.config.production) {
 		return fmt.Errorf("%w: sealed Job %s uses a different test or production bucket scope", codegraphsched.ErrJobRefused, job.Name)
+	}
+	return nil
+}
+
+func (b *codegraphBackend) sealedInitializerBuckets(request codegraphsched.JobRequest) (codegraphbases.BucketPair, error) {
+	if request.Kind != codegraphsched.KindInitializeIndex || request.JobUID == "" {
+		return nil, fmt.Errorf("no bound initializer Job for %s", request.Name)
+	}
+	if _, err := b.buckets(request.Test); err != nil {
+		return nil, err
+	}
+	if !jsontext.Value(request.JobManifest).IsValid() {
+		return nil, fmt.Errorf("initializer Job %s has no unambiguous sealed manifest", request.Name)
+	}
+	job, err := b.sealedJob(request)
+	if err != nil {
+		return nil, err
+	}
+	wantHash := job.Annotations[codegraphJobSpecAnnotation]
+	delete(job.Annotations, codegraphJobSpecAnnotation)
+	gotHash, err := codegraphSealedManifestHash(job)
+	if err != nil {
+		return nil, err
+	}
+	if gotHash != wantHash {
+		return nil, fmt.Errorf("initializer Job %s manifest does not match its seal", request.Name)
+	}
+	input, err := sealedCodegraphBuilderRequest(job)
+	if err != nil {
+		return nil, err
+	}
+	args := job.Spec.Template.Spec.Containers[0].Args
+	if args[1] != string(request.Kind) || job.Labels[jobspec.ChainLabel] != request.ChainID ||
+		job.Labels[jobspec.AttemptLabel] != strconv.Itoa(request.Attempt) ||
+		input.Run != request.RunID || input.Attempt != request.Attempt || input.Test != request.Test ||
+		input.Repo != request.Source.Repo || input.RepositoryID != request.Source.RepositoryID || input.DefaultBranch != request.Source.DefaultBranch ||
+		input.ArchiveSHA256 != request.Engine.ArchiveSHA256 ||
+		input.Engine.Hash != request.Engine.Hash || input.Engine.Release != request.Engine.Release || !maps.Equal(input.Engine.Settings, request.Engine.Settings) {
+		return nil, fmt.Errorf("initializer Job %s seal does not match the saved attempt or index identity", request.Name)
+	}
+	if err := input.Validate(jobspec.InitializeIndex); err != nil {
+		return nil, fmt.Errorf("initializer Job %s has an invalid sealed request: %w", request.Name, err)
+	}
+	if input.Buckets[codegraphRegions[0]] == "" || input.Buckets[codegraphRegions[1]] == "" {
+		return nil, fmt.Errorf("initializer Job %s seal lacks the two scheduler regions", request.Name)
+	}
+	if err := verifySealedInitializerBucketFlags(args[4:], input); err != nil {
+		return nil, fmt.Errorf("initializer Job %s has invalid sealed builder arguments: %w", request.Name, err)
+	}
+	return input.Buckets, nil
+}
+
+func verifySealedInitializerBucketFlags(args []string, input builder.Request) error {
+	flags := flag.NewFlagSet("sealed initializer", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.Bool("measurements", false, "")
+	flags.Int64("required-disk-bytes", 0, "")
+	for name, expected := range map[string]codegraphbases.BucketPair{"test-buckets": input.TestBuckets, "production-buckets": input.ProductionBuckets} {
+		seen := false
+		flags.Func(name, "", func(value string) error {
+			pair, err := codegraphbases.ParseBucketPair(value)
+			if seen || err != nil || !maps.Equal(pair, expected) {
+				return fmt.Errorf("--%s must agree with the sealed builder request and appear at most once", name)
+			}
+			seen = true
+			return nil
+		})
+	}
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
 	}
 	return nil
 }
