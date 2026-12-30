@@ -366,9 +366,6 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		snapshot.Tasks[0] = slot
 		snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: slot.Attempt, Task: definition.ID, TaskKey: slot.Key, TeamRun: team,
 			TeamProject: member.Project, PlanID: plan.ID, Current: true, Definition: definition}}
-		if err := worker.launchSelectedTask(ctx, snapshot, slot); err != nil {
-			t.Fatalf("launch %s's selected task after re-admission: %v", member.Key, err)
-		}
 	}
 	return rt, sup, architect, implementer, readmit, tick
 }
