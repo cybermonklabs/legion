@@ -182,7 +182,7 @@ class Seen:
             self.again.add(path)
         elif path not in self.reads:
             self.reads[path] = None
-            if _hooks.listener is not None and there(path, follow=False) is None:
+            if _hooks.listener is not None and there(path) is None:
                 self.found(path, _hooks.NOTHING)
                 return
         if self.got.get(path) == _hooks.NOTHING and there(path) is not None:
