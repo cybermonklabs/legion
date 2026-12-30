@@ -30,7 +30,7 @@ export function keptThreadsSwitch(search: string): string {
 
 export interface ConversationPage {
   readonly threads: boolean | undefined;
-  readonly tree: boolean;
+  readonly tree: boolean | undefined;
   readonly views: TreeViewsDrawn;
 }
 
@@ -65,7 +65,7 @@ export function useConversationPage(
   const failed = read.isError && read.data === undefined;
   return {
     threads: threadsShown(search, answered),
-    tree: answered === true,
+    tree: answered,
     views: conversationViewsDrawn(asked, works, specHeld, read.data, failed),
   };
 }

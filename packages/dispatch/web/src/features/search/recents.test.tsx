@@ -1,9 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
@@ -159,4 +160,75 @@ test("a Threads address the tree draws records its issue's page, and one today's
   } finally {
     refused.done();
   }
+});
+
+function holdIssueRead() {
+  const read = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockImplementation(() => read.promise);
+  return { getIssue, read };
+}
+
+type HeldRead = ReturnType<typeof holdIssueRead>["read"];
+
+async function recordedWhileHeld(path: string): Promise<unknown> {
+  const held = holdIssueRead();
+  const page = renderShell(path, () => {});
+  try {
+    await waitFor(() => expect(held.getIssue).toHaveBeenCalled());
+    await act(async () => {});
+    return readRecents("alice");
+  } finally {
+    page.done();
+    held.getIssue.mockRestore();
+    window.localStorage.removeItem(userPreferenceStorageKey("alice", "search.recents"));
+  }
+}
+
+test("a plain Threads address read cold records its issue only once the issue read answers and the rule draws Threads there; a refused or failed read records nothing", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const top = issueDetails();
+  const child: IssueDetails = { ...top, parent: "CORE-0" };
+  const path = `/issues/${top.key}/threads`;
+  const outcomes: Record<string, unknown> = {};
+  for (const [name, settle] of [
+    ["no parent", (read: HeldRead) => read.resolve(top)],
+    ["a child", (read: HeldRead) => read.resolve(child)],
+    ["a failed read", (read: HeldRead) => read.reject(new Error("the read failed"))],
+  ] as const) {
+    const held = holdIssueRead();
+    const page = renderShell(path, () => {});
+    try {
+      await waitFor(() => expect(held.getIssue).toHaveBeenCalled());
+      await act(async () => {});
+      const before = readRecents("alice");
+      await act(async () => {
+        settle(held.read);
+        await held.read.promise.catch(() => undefined);
+      });
+      await act(async () => {});
+      outcomes[name] = { after: readRecents("alice"), before };
+    } finally {
+      page.done();
+      held.getIssue.mockRestore();
+      window.localStorage.removeItem(userPreferenceStorageKey("alice", "search.recents"));
+    }
+  }
+  expect(outcomes).toEqual({
+    "a child": { after: [], before: [] },
+    "a failed read": { after: [], before: [] },
+    "no parent": {
+      after: [{ label: `${top.key} ${top.title}`, path: `/issues/${top.key}` }],
+      before: [],
+    },
+  });
+});
+
+test("an issue's page, and a Threads address behind ?threads=1, record the issue before its read answers", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const key = issueDetails().key;
+  const recorded = [{ label: key, path: `/issues/${key}` }];
+  expect({
+    issue: await recordedWhileHeld(`/issues/${key}`),
+    threads: await recordedWhileHeld(`/issues/${key}/threads?threads=1`),
+  }).toEqual({ issue: recorded, threads: recorded });
 });

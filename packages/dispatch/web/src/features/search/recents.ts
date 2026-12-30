@@ -78,6 +78,7 @@ export function useRecordRecents(): void {
     ? undefined
     : parseIssuePath(address.pathname, address.search);
   const issueKey = issueRoute?.key;
+  const undecided = here.undecided;
   const documentRoute = documentRouteOf(address.pathname, address.search);
   const issueTitle = useQuery({
     ...issueQuery(issueKey, newPage),
@@ -90,6 +91,7 @@ export function useRecordRecents(): void {
 
   useEffect(() => {
     if (issueKey !== undefined) {
+      if (undecided) return;
       recordRecent(login, {
         label: issueTitle === undefined ? issueKey : `${issueKey} ${issueTitle}`,
         path: buildIssuePath({ key: issueKey, kind: "issue" }),
@@ -106,5 +108,5 @@ export function useRecordRecents(): void {
         }),
       });
     }
-  }, [documentName, documentProject, documentSlug, issueKey, issueTitle, login]);
+  }, [documentName, documentProject, documentSlug, issueKey, issueTitle, login, undecided]);
 }

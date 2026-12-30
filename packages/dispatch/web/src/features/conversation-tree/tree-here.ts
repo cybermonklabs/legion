@@ -151,6 +151,7 @@ export function threadsShown(
 
 export interface ThreadsHere {
   readonly threads: boolean;
+  readonly undecided: boolean;
   readonly unknownToShell: boolean;
 }
 
@@ -158,7 +159,12 @@ export interface ConversationHere extends ThreadsHere {
   readonly tree: boolean;
 }
 
-const NO_ISSUE_HERE: ConversationHere = { threads: false, tree: false, unknownToShell: false };
+const NO_ISSUE_HERE: ConversationHere = {
+  threads: false,
+  tree: false,
+  undecided: false,
+  unknownToShell: false,
+};
 
 function issueHere(issue: IssueDetails): TreeIssue {
   const read: TreeIssue = issue;
@@ -204,14 +210,26 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   const works = worksInTree(issue, tree?.works);
   const drawn = conversationTreeDrawn(asked, issue, works, tree?.filled);
   const threads = threadsShown(search, drawn);
-  return { asked, drawn, route, threads, unknownToShell: unknownToShell(pathname, threads), works };
+  const answered =
+    issue === undefined
+      ? undefined
+      : conversationTreeAnswered(asked, issue, works, tree?.filled, false);
+  return {
+    asked,
+    drawn,
+    route,
+    threads,
+    undecided: route.kind === "threads" && threadsShown(search, answered) === undefined,
+    unknownToShell: unknownToShell(pathname, threads),
+    works,
+  };
 }
 
 export function useThreadsHere(pathname: string, search: string): ThreadsHere {
   const here = useDrawnHere(pathname, search);
   return here === undefined
     ? NO_ISSUE_HERE
-    : { threads: here.threads, unknownToShell: here.unknownToShell };
+    : { threads: here.threads, undecided: here.undecided, unknownToShell: here.unknownToShell };
 }
 
 export function useConversationHere(pathname: string, search: string): ConversationHere {
@@ -224,14 +242,14 @@ export function useConversationHere(pathname: string, search: string): Conversat
     select: holdsRequirement,
   });
   if (here === undefined) return NO_ISSUE_HERE;
-  const { asked, drawn, route, threads, works } = here;
+  const { asked, drawn, route, threads, undecided, works } = here;
   if (route.kind === "conversation") {
-    return { threads, tree: drawn, unknownToShell: here.unknownToShell };
+    return { threads, tree: drawn, undecided, unknownToShell: here.unknownToShell };
   }
   if (!isTreeModeKind(route.kind)) {
-    return { threads, tree: false, unknownToShell: here.unknownToShell };
+    return { threads, tree: false, undecided, unknownToShell: here.unknownToShell };
   }
   const failed = requirement.isError && requirement.data === undefined;
   const views = conversationViewsDrawn(asked, works, specHeld ?? true, requirement.data, failed);
-  return { threads, tree: views === "tree", unknownToShell: here.unknownToShell };
+  return { threads, tree: views === "tree", undecided, unknownToShell: here.unknownToShell };
 }

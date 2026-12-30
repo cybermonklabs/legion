@@ -2001,10 +2001,10 @@ function answerTreeRead(answer: () => Promise<unknown>) {
       : (sendGet as (...args: unknown[]) => unknown)(path, ...rest)) as never);
 }
 
-function watchForNotFound(): { seen: () => boolean; stop: () => void } {
+function watchFor(present: () => boolean): { seen: () => boolean; stop: () => void } {
   let seen = false;
   const look = () => {
-    if (screen.queryByRole("heading", { name: "Page not found" }) !== null) seen = true;
+    if (present()) seen = true;
   };
   const observer = new MutationObserver(look);
   observer.observe(document.body, { childList: true, subtree: true });
@@ -2015,6 +2015,10 @@ function watchForNotFound(): { seen: () => boolean; stop: () => void } {
     },
     stop: () => observer.disconnect(),
   };
+}
+
+function watchForNotFound(): { seen: () => boolean; stop: () => void } {
+  return watchFor(() => screen.queryByRole("heading", { name: "Page not found" }) !== null);
 }
 
 const childIssue: IssueDetails = { ...issue, parent: "CORE-0" };
@@ -2214,6 +2218,86 @@ test("Threads opens behind a plain link on an issue with no parent under the rul
     }
   } finally {
     getInbox.mockRestore();
+    restore();
+  }
+});
+
+function conversationPanel(): HTMLElement {
+  const panel = document.getElementById("issue-conversation-panel");
+  if (panel === null) throw new Error("the Conversation panel is not drawn");
+  return panel;
+}
+
+function todaysComposerDrawn(): boolean {
+  const panel = document.getElementById("issue-conversation-panel");
+  return panel !== null && within(panel).queryByRole("form", { name: "Comment composer" }) !== null;
+}
+
+const ROW_LINK = `/issues/CORE-1/conversation?conversation=tree&row=${IDS.post}`;
+
+test("a child's copied row link draws the issue with a loading line in its Conversation panel until the tree read answers, then the tree, and never today's composer", async () => {
+  const restore = stubIssuePage(childIssue);
+  const issueRead = Promise.withResolvers<IssueDetails>();
+  api.getIssue = () => issueRead.promise;
+  const tree = Promise.withResolvers<unknown>();
+  const getTree = answerTreeRead(() => tree.promise);
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const composer = watchFor(todaysComposerDrawn);
+  const view = renderIssuePage(ROW_LINK);
+  try {
+    expect(await screen.findByText("Loading issue…")).not.toBeNull();
+    await act(async () => {
+      issueRead.resolve(childIssue);
+      await issueRead.promise;
+    });
+    await waitFor(() => expect(getTree).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("tablist", { name: "Issue detail" })).not.toBeNull();
+    expect(screen.getByRole("tab", { name: "Conversation", selected: true })).not.toBeNull();
+    expect(within(conversationPanel()).getByText("Loading conversation…")).not.toBeNull();
+    expect(composer.seen(), "today's composer drew before the tree read answered").toBe(false);
+
+    await act(async () => {
+      tree.resolve(
+        conversationPage([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })])
+      );
+      await tree.promise;
+    });
+    expect(await within(conversationPanel()).findByTestId("tree-tab")).not.toBeNull();
+    expect(await within(conversationPanel()).findAllByText("An invented post.")).not.toEqual([]);
+    expect(within(conversationPanel()).queryByText("Loading conversation…")).toBeNull();
+    expect(composer.seen(), "today's composer drew before the tree").toBe(false);
+  } finally {
+    composer.stop();
+    view.unmount();
+    getTree.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's row link whose tree read fails, and a child's plain Conversation address, end on today's page with no loading line", async () => {
+  const restore = stubIssuePage(childIssue);
+  try {
+    for (const path of [ROW_LINK, "/issues/CORE-1/conversation"]) {
+      const getTree = answerTreeRead(() =>
+        Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no tree" }))
+      );
+      const view = renderIssuePage(path);
+      try {
+        await screen.findByRole("tab", { name: "Conversation", selected: true });
+        expect(
+          await within(conversationPanel()).findByRole("form", { name: "Comment composer" }),
+          `today's composer at ${path}`
+        ).not.toBeNull();
+        expect(within(conversationPanel()).queryByText("Loading conversation…")).toBeNull();
+        expect(within(conversationPanel()).queryByTestId("tree-tab")).toBeNull();
+      } finally {
+        view.unmount();
+        getTree.mockRestore();
+      }
+    }
+  } finally {
     restore();
   }
 });

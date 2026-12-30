@@ -688,7 +688,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.conversation ? (
-          conversationTree ? (
+          conversationTree === undefined ? (
+            <p className={textMutedOnCanvas}>Loading conversation…</p>
+          ) : conversationTree ? (
             <React.Suspense fallback={null}>
               <ConversationTreeTab
                 isClosed={isClosed}
