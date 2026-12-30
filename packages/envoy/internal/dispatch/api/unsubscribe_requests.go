@@ -97,16 +97,19 @@ func (s *server) withUnsubscribeRequests(ctx context.Context, own owner, subscri
 	if err != nil {
 		return nil, err
 	}
-	requested := make(map[string][]string)
+	requested := make(map[string]subscriber)
 	for _, request := range requests {
 		if request.Open {
-			requested[request.SessionID] = mergedTopics(requested[request.SessionID], request.Topics)
+			requested[request.SessionID] = subscriber{
+				SessionID: request.SessionID, Topics: mergedTopics(requested[request.SessionID].Topics, request.Topics),
+				Removable: true, UnsubscribeRequested: true, requestedAt: request.RequestedAt.UnixMilli(),
+			}
 		}
 	}
 	for index := range subscribers {
 		row := &subscribers[index]
-		if _, open := requested[row.SessionID]; open {
-			row.UnsubscribeRequested, row.Removable = true, true
+		if request, open := requested[row.SessionID]; open {
+			row.UnsubscribeRequested, row.Removable, row.requestedAt = true, true, request.requestedAt
 			delete(requested, row.SessionID)
 		}
 	}
@@ -129,7 +132,7 @@ func (s *server) withUnsubscribeRequests(ctx context.Context, own owner, subscri
 	}
 	maps.Copy(added, known)
 	for sessionID, session := range added {
-		row := subscriber{SessionID: sessionID, Topics: requested[sessionID], Removable: true, UnsubscribeRequested: true}
+		row := requested[sessionID]
 		row.describe(session)
 		subscribers = append(subscribers, row)
 	}

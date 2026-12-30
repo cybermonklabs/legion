@@ -12,9 +12,8 @@ import {
   mapText,
   milliseconds,
   present,
-  SESSION_WORD_PATTERN,
   storeId,
-  texts,
+  takenOff,
   textsText,
   word,
 } from "./envoy-native-session-call";
@@ -25,7 +24,7 @@ export const HEARTBEAT_PAUSE_MAX_MS = 30_000;
 /** The service's wait after unreadable request mail; the valid presence is still stored. */
 export const HEARTBEAT_MAIL_RETRY_MS = 60_000;
 /** The most mailboxes, its own and those of replaced sessions, whose copies a program names. */
-export const HEARTBEAT_MAIL_MAX_MAILBOXES = 64;
+export const HEARTBEAT_MAIL_MAX_MAILBOXES = 65;
 
 export const HEARTBEAT_MAIL_STATES = ["known", "unknown"] as const;
 
@@ -60,8 +59,6 @@ export const HEARTBEAT_PRESENCES = ["stands", "ended"] as const;
 export type HeartbeatPresence = (typeof HEARTBEAT_PRESENCES)[number];
 
 export const HEARTBEAT_REFUSAL_CODES = ["unavailable", "bad_request"] as const;
-
-export const HEARTBEAT_REFUSAL_CODE_PATTERN = SESSION_WORD_PATTERN;
 
 export type HeartbeatRequest =
   | {
@@ -120,7 +117,6 @@ function readMail(reader: RecordReader): HeartbeatMail {
   const log_id = storeId(reader, "log_id");
   const list_seq = reader.isNull("list_seq") ? null : count(reader, "list_seq");
   const newest = mailboxes(reader, "newest", (members, session) => count(members, session, 0));
-  const takenOff = reader.object("taken_off");
   return {
     state,
     mailbox_id,
@@ -128,7 +124,7 @@ function readMail(reader: RecordReader): HeartbeatMail {
     list_seq,
     list_read: reader.boolean("list_read"),
     newest,
-    taken_off: new Map(takenOff.names().map((reason) => [reason, texts(takenOff, reason)])),
+    taken_off: takenOff(reader),
     gaps: reader.boolean("gaps"),
     given_again: reader.boolean("given_again"),
     replaces_wanted: reader.boolean("replaces_wanted"),

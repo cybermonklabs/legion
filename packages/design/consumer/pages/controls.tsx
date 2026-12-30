@@ -25,7 +25,8 @@ export const title = "Controls";
 
 const ICON_ROWS = [
   ["icons", ICON_NAMES.slice(0, 4)],
-  ["icons-more", ICON_NAMES.slice(4)],
+  ["icons-more", ICON_NAMES.slice(4, 9)],
+  ["icons-solid", ICON_NAMES.slice(9)],
 ] as const;
 
 const LONG_CHOICE =
@@ -62,6 +63,16 @@ export function Page() {
           <IconButton icon="more" label="More" onClick={press} />
         </div>
         <p role="status">Presses: {presses}</p>
+      </Section>
+      <Section heading="Decision">
+        <div className={CONTROL_ROW} data-row="decision">
+          <Button onClick={press} variant="success-outline">
+            Approve
+          </Button>
+          <Button onClick={press} variant="danger-outline">
+            Decline
+          </Button>
+        </div>
       </Section>
       <Section heading="Held">
         <div className={CONTROL_ROW} data-row="held">
@@ -129,6 +140,14 @@ export function Page() {
           <Radio label="Low" value="low" />
           <Radio label="High" value="high" />
         </RadioGroup>
+      </Section>
+      <Section heading="Radio list">
+        <div className="w-64" data-testid="radio-list">
+          <RadioGroup defaultValue="urgency" label="Sort by" layout="list">
+            <Radio label="Newest first" value="newest" />
+            <Radio detail="3 open" label="Urgency first" value="urgency" />
+          </RadioGroup>
+        </div>
       </Section>
       <Section heading="Long choices">
         <div className="flex flex-col items-start gap-2">
