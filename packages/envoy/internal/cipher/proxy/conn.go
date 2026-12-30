@@ -174,6 +174,45 @@ func (c *idleConn) Close() error {
 type cutConn struct {
 	net.Conn
 	stopped atomic.Bool
+
+	// calls is how many calls run on the connection that no cut has ended, and cut is whether one
+	// has ended a call of it (enterCall).
+	mu    sync.Mutex
+	calls int
+	cut   bool
+}
+
+// enterCall counts one call in on c, and answers what counts it out, once: as cut when the watch
+// ends the call, and otherwise as the call returns. An HTTP/2 connection carries calls of several
+// grants, so a cut closes it only once no call is left on it, watchCloseBound after the last one
+// went, whatever still waits to be written to the command.
+func (s *Server) enterCall(c *cutConn) (leave func(cut bool)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	left := false
+	return func(cut bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if left {
+			return
+		}
+		left = true
+		c.calls--
+		c.cut = c.cut || cut
+		if c.cut && c.calls == 0 {
+			s.clock.AfterFunc(watchCloseBound, c.closeUnused)
+		}
+	}
+}
+
+func (c *cutConn) closeUnused() {
+	c.mu.Lock()
+	unused := c.calls == 0
+	c.mu.Unlock()
+	if unused {
+		c.Conn.Close()
+	}
 }
 
 // errCut ends the copy of a cut connection. Nothing answers it: the join's copy returns with
@@ -202,6 +241,33 @@ func (b bothEnds) Close() error {
 		err = upstreamErr
 	}
 	return err
+}
+
+// tunnelCut closes a tunnel's ends for the watch, whose cut can come before they are open.
+type tunnelCut struct {
+	mu    sync.Mutex
+	cut   bool
+	close func()
+}
+
+func (t *tunnelCut) open(end func()) {
+	t.mu.Lock()
+	t.close = end
+	cut := t.cut
+	t.mu.Unlock()
+	if cut {
+		end()
+	}
+}
+
+func (t *tunnelCut) end() {
+	t.mu.Lock()
+	t.cut = true
+	end := t.close
+	t.mu.Unlock()
+	if end != nil {
+		end()
+	}
 }
 
 // track registers c as a connection the drain must close. http.Server.Shutdown neither closes a
