@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 
+import { focusNoScroll } from "../components/focus-place";
 import { focusIsLoose, watchFocusLeaving } from "../features/shell/roving";
 
 export function useFocusHandOff(
@@ -100,7 +101,8 @@ function useHandOn(
     const element = left.current;
     if (element === null) return;
     left.current = null;
-    to(element)?.focus({ preventScroll: true });
+    const target = to(element);
+    if (target != null) focusNoScroll(target);
   });
   return useCallback((element: HTMLElement) => {
     left.current = element;

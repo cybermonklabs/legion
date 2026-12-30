@@ -12,9 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestAnActorNamesNoProjectThatItsTokenLost(t *testing.T) {
@@ -40,6 +42,18 @@ func TestAnActorNamesNoProjectThatItsTokenLost(t *testing.T) {
 			if is := !bound && project == ""; tie.Is(project) != is || tie.Allows(project) == bound {
 				t.Errorf("%s: its binding is to %q %t and leaves it open %t, want %t and %t", loss.name, project, tie.Is(project), tie.Allows(project), is, !bound)
 			}
+		}
+	}
+}
+
+func TestAReaderIsHeldToAListedProjectAndNotToALostOne(t *testing.T) {
+	t.Parallel()
+	reader := model.Viewer{Sees: []string{keptProject}}
+	for listed, want := range map[string][]string{veiledProject: {keptProject, veiledProject}, "": {keptProject}} {
+		ctx := core.WithHeldViewer(t.Context(), reader)
+		api.HoldListedProjectForTest(ctx, reader, listed)
+		if held, carried := core.ViewerFrom(ctx); !carried || !slices.Equal(held.Sees, want) {
+			t.Errorf("a reader of %q whose token's project is %q reads %q, want %q", reader.Sees, listed, held.Sees, want)
 		}
 	}
 }
