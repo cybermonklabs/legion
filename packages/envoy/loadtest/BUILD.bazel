@@ -4548,6 +4548,29 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "loadtest_restore_proof_run",
+    size = "large",
+    src = "restore-proof.sh",
+    args = ["@restore-proof.request"],
+    checkout = True,
+    data = ["common.sh"],
+    deadline = 1800,
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "postgresql_server",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "loadtest_server_step_shell_test",
     size = "small",
     src = "testdata/fillcompat/server-step.test.sh",
