@@ -198,7 +198,7 @@ func TestTheScrubReplacesTheTextOfAnAuthorOnlyIssuesPosts(t *testing.T) {
 	rowsOf := func(digit string) map[string][]string {
 		rows := map[string][]string{}
 		for _, table := range tables {
-			rows[table] = readCopyTexts(t, ctx, database, "select to_jsonb(t)::text from "+quoteIdent(table)+` t where to_jsonb(t)::text ~ $1`, "[123][01]000000-0000-4000-8000-00000000000"+digit)
+			rows[table] = readCopyTexts(t, ctx, database, "select "+rowBesideKeys(table)+"::text from "+quoteIdent(table)+` t where to_jsonb(t)::text ~ $1`, "[123][01]000000-0000-4000-8000-00000000000"+digit)
 			if len(rows[table]) == 0 {
 				t.Fatalf("%s holds no row of issue PRPUB-%s", table, digit)
 			}

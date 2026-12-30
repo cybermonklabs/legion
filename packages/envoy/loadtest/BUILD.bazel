@@ -1775,6 +1775,7 @@ go_test(
     srcs = [
         "bootwork_named_test.go",
         "copy_compaction_test.go",
+        "copy_dump_test.go",
         "copy_largest_test.go",
         "copy_newer_schema_test.go",
         "copy_rule_inventory_test.go",

@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -95,7 +97,7 @@ func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, mp.namedTriggers()); err != nil {
 			return fmt.Errorf("list the triggers the multiply pauses: %w", err)
 		}
-		if err := eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" }); err != nil {
+		if err := eachPausedTrigger(ctx, tx, copyPausedTable, func(p pausedTrigger) string { return "disable" }); err != nil {
 			return err
 		}
 		left, err := mp.leftOn(ctx, tx, "")
@@ -153,13 +155,15 @@ func (mp *copyMultiplier) leftOn(ctx context.Context, q interface {
 
 func (mp *copyMultiplier) resumeQuietTriggers(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepResume, "", 0, func(tx pgx.Tx) error {
-		return eachPausedTrigger(ctx, tx, pausedTrigger.mode)
+		return eachPausedTrigger(ctx, tx, copyPausedTable, pausedTrigger.mode)
 	})
 	return err
 }
 
-func eachPausedTrigger(ctx context.Context, tx pgx.Tx, mode func(pausedTrigger) string) error {
-	rows, err := tx.Query(ctx, "select table_name, name, enabled from loadtest_copy.paused_triggers order by 1, 2")
+const copyPausedTable = "loadtest_copy.paused_triggers"
+
+func eachPausedTrigger(ctx context.Context, tx pgx.Tx, from string, mode func(pausedTrigger) string) error {
+	rows, err := tx.Query(ctx, "select table_name, name, enabled from "+from+" order by 1, 2")
 	if err != nil {
 		return err
 	}
@@ -176,6 +180,36 @@ func eachPausedTrigger(ctx context.Context, tx pgx.Tx, mode func(pausedTrigger) 
 		}
 	}
 	return nil
+}
+
+// setKeyTriggers turns each key trigger that the schema holds now off for every session, or on in the
+// normal mode. The copy records no mode: a source has each in the normal one (keyTriggersAmiss), and a
+// migration between a stop and the next start can add a key trigger or drop one.
+//
+// It stands in a file outside copyScrubSources, so a change to it leaves each finished copy valid.
+func setKeyTriggers(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, on bool) error {
+	action, set := "disable", "D"
+	if on {
+		action, set = "enable", "O"
+	}
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if err := eachPausedTrigger(ctx, tx, "("+copyKeyTriggersSQL+") t where enabled <> '"+set+"'", func(pausedTrigger) string { return action }); err != nil {
+			return fmt.Errorf("%s the triggers that fill stored keys: %w", action, err)
+		}
+		return nil
+	})
+}
+
+// keyTriggersAmiss names each key trigger that is off or in another mode than the normal one.
+func keyTriggersAmiss(ctx context.Context, pool *store.Pool) (string, error) {
+	var amiss string
+	if err := pool.QueryRow(ctx, `select coalesce(string_agg(table_name || '.' || name, ', ' order by table_name, name), '')
+		from (`+copyKeyTriggersSQL+`) t where enabled <> 'O'`).Scan(&amiss); err != nil {
+		return "", fmt.Errorf("read the modes of the triggers that fill stored keys: %w", err)
+	}
+	return amiss, nil
 }
 
 // copyShard is the rows of a table's source list in a range of its blocks. The list holds the

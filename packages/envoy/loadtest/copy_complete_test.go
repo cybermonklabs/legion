@@ -17,7 +17,8 @@ import (
 // TestCheckCompletePassesAFinishedCopy runs a whole small copy, then `loadgen copy -check-complete`
 // on its copy id (through copyDatabase, so the target guard runs first) and finds it complete. The
 // copy's source holds no setting of the server's role, as a restored dump holds none, and the
-// finished copy's sessions of that role start at production's limit.
+// finished copy's sessions of that role start at production's limit. With one trigger off that fills
+// stored keys, the check refuses the same copy and names the trigger.
 func TestCheckCompletePassesAFinishedCopy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -68,6 +69,12 @@ func TestCheckCompletePassesAFinishedCopy(t *testing.T) {
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), counted); err != nil {
 		t.Errorf("copy -check-complete -upkeep-counted after that count = %v, want nil", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `alter table comments disable trigger zz_row_security_stamp`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), counted); err == nil || !strings.Contains(err.Error(), "comments.zz_row_security_stamp") {
+		t.Errorf("copy -check-complete with a key trigger off = %v, want it refused by name", err)
 	}
 }
 

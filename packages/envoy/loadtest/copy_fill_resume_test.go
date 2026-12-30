@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func fillFixtureExec(t *testing.T, db *store.Store, sql string, args ...any) {
@@ -98,6 +99,54 @@ func TestCopySearchFillResumesCommittedBatches(t *testing.T) {
 	}
 	if !maps.Equal(after, fillRowVersions(t, db)) {
 		t.Fatal("successful check rewrote rows")
+	}
+}
+
+// TestCopySearchFillStoresNoKey fills search_items on this server's own schema, whose triggers fill the
+// stored keys of an item as it is written. A fill that stops at a comment leaves those triggers off. The
+// next one goes on, ends with no stored key in an item, and leaves each trigger in the mode it had.
+func TestCopySearchFillStoresNoKey(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seed, err := os.ReadFile(filepath.Join("testdata", "fillcompat", "seed.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillFixtureExec(t, db, string(seed), pgx.QueryExecModeSimpleProtocol)
+	prepareFillFixture(t, db)
+	fillFixtureExec(t, db, `create function public.stop_loadtest_fill() returns trigger language plpgsql as $$ begin raise exception using errcode='P0001'; end $$;
+		create trigger stop_loadtest_fill before insert on public.search_items for each row when (new.kind='comment') execute function public.stop_loadtest_fill()`)
+	read := func(query string) string {
+		t.Helper()
+		var text string
+		if err := db.Pool.QueryRow(t.Context(), query).Scan(&text); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return text
+	}
+	const (
+		modes = `select string_agg(tgrelid::regclass || ' ' || tgname || ' ' || tgenabled::text, ', ' order by tgrelid, tgname) from pg_trigger t where ` + copyKeyTriggers
+		on    = `select count(*)::text from pg_trigger t where t.tgenabled <> 'D' and ` + copyKeyTriggers
+		items = `select concat_ws(' ', count(*), count(subject_project), count(owner), count(parties), count(target_project_keys), count(copied_project_keys)) from search_items`
+	)
+	before := read(modes)
+	err = runCopySearchFill(t.Context(), db, "fixture", t.TempDir())
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
+		t.Fatalf("the fill to stop at a comment ended with %v", err)
+	}
+	if held := read(on); held != "0" {
+		t.Errorf("the stopped fill has %s triggers on that fill stored keys, want none", held)
+	}
+	fillFixtureExec(t, db, `drop trigger stop_loadtest_fill on public.search_items`)
+	if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if held := read(items); held != "10 0 0 0 0 0" {
+		t.Errorf("search_items holds %s (rows, then those with each stored key), want 10 rows and no key", held)
+	}
+	if after := read(modes); after != before {
+		t.Errorf("the fill left the triggers as %s, want %s", after, before)
 	}
 }
 

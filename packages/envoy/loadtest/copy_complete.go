@@ -114,6 +114,13 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	if err := checkCopyScratchGone(ctx, database.Pool); err != nil {
 		return fmt.Errorf("copy %q is not complete: %w", copyID, err)
 	}
+	amiss, err := keyTriggersAmiss(ctx, database.Pool)
+	if err != nil {
+		return err
+	}
+	if amiss != "" {
+		return fmt.Errorf("copy %q is not complete: its key triggers %s are off or in another mode than the normal one, so a server's writes would not cost what production's do", copyID, amiss)
+	}
 	if rec != nil && rec.ImageMigrated {
 		if err := checkCopyRequiredBehavior(ctx, database.Pool); err != nil {
 			return fmt.Errorf("copy %q is not complete: %w", copyID, err)
