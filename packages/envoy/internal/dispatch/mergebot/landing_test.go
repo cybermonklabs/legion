@@ -449,6 +449,7 @@ func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *
 	g := wireLandingGitHub(r, stacks...)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	finish := useBuildTesterForLanding(t, r)
+	r.finish = finish
 	lease := r.b.WindowLease
 	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
 	r.step(t)
