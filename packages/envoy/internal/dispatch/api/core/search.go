@@ -1419,7 +1419,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	switch {
 	case parameters.KeywordsOnly:
 		run = s.runKeywordsOnly
-	case parameters.wordsAloneAtACut(), parameters.Project != "" && !parameters.Viewer.Reads(parameters.Project):
+	case parameters.wordsAloneAtACut(), parameters.namesProjects() && len(parameters.readableProjects()) == 0:
 		run = s.runKeywordsOnly
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
@@ -1645,9 +1645,9 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	arguments := searchQueryArguments(ctx, parameters)
 	broadened := false
 	if parameters.Versions == nil {
-		step := SearchTraceOf(ctx).startBM25()
+		step := SearchTraceOf(ctx).startRead(searchStepBM25Read)
 		read, err := readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
+		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
@@ -1733,14 +1733,17 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	parameters.noteShape(ctx, shape)
 	var words json.RawMessage
 	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
-		if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+		step := SearchTraceOf(ctx).startRead(searchStepWordsRead)
+		err = tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words)
+		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), "")
+		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
 	}
 	if parameters.Versions == nil {
-		step := SearchTraceOf(ctx).startBM25()
+		step := SearchTraceOf(ctx).startRead(searchStepBM25Read)
 		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+searchCustomPlans)
-		step.finishBM25(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
+		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}

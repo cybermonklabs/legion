@@ -31,6 +31,7 @@ const (
 	searchStepEmbed           = "embed"
 	SearchStepEmbedWait       = "embed_wait"
 	searchStepBM25Read        = "bm25_read"
+	searchStepWordsRead       = "words_read"
 	searchStepStatement       = "statement"
 	searchStepKeywordFallback = "keyword_fallback"
 	searchStepPostMarks       = "post_marks"
@@ -227,14 +228,14 @@ func (t *SearchTrace) startStatement(name string) {
 	}
 }
 
-func (t *SearchTrace) startBM25() searchStepClock {
+func (t *SearchTrace) startRead(name string) searchStepClock {
 	if t == nil || t.statement.trace == nil {
 		return searchStepClock{}
 	}
-	return t.start(searchStepBM25Read)
+	return t.start(name)
 }
 
-func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
+func (c searchStepClock) finishRead(ctx context.Context, err error, path string) {
 	if c.trace == nil {
 		return
 	}
@@ -276,8 +277,12 @@ func (t *SearchTrace) embedCalls() *embed.CallLog {
 }
 
 func (t *SearchTrace) noteEmbedding(us int64, reason string) {
-	if t != nil {
-		t.embedUS, t.fallback = &us, reason
+	if t == nil {
+		return
+	}
+	t.embedUS = &us
+	if t.fallback != SearchFallbackMeaningTimeout {
+		t.fallback = reason
 	}
 }
 

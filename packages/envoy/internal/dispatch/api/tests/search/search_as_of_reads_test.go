@@ -678,37 +678,50 @@ func searchStatementSent(t *testing.T, statements *apitest.StatementCounter, han
 
 func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 	t.Parallel()
-	built, trace := newCutReadsCorpus(t, cutReadsCounts, false), &apitest.StatementTrace{}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: trace, CutStatementBound: 2 * apitest.PastTheRun,
-		Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}}})
-	(*api.ServerSearchCutKeywordBudgetForTest(served)) = apitest.PastTheRun
-	target := testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut)
-	release := apitest.HoldLock(t, built.database, "lock table search_text_versions in access exclusive mode")
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "")) }()
-	testwait.UntilPolling(t, 5*time.Millisecond, "the ranking of the words to wait and be ended", func() (bool, bool) {
-		sent := trace.Recorded()
-		at := slices.IndexFunc(sent, func(event apitest.StatementTraceEvent) bool {
-			return strings.Contains(event.Sql, "'standing', (select")
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	for name, failure := range map[string]error{"the query is embedded": nil, "the embedding fails": errors.New("the model service refused the query")} {
+		t.Run(name, func(t *testing.T) {
+			trace := &apitest.StatementTrace{}
+			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: trace, CutStatementBound: 2 * apitest.PastTheRun,
+				Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}, Err: failure}})
+			(*api.ServerSearchCutKeywordBudgetForTest(served)) = apitest.PastTheRun
+			agent := "dispatch/1.4.0 (" + strings.ReplaceAll(name, " ", "-") + ")"
+			target := testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut)
+			release := apitest.HoldLock(t, built.database, "lock table search_text_versions in access exclusive mode")
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", agent)) }()
+			testwait.UntilPolling(t, 5*time.Millisecond, "the ranking of the words to wait and be ended", func() (bool, bool) {
+				sent := trace.Recorded()
+				at := slices.IndexFunc(sent, func(event apitest.StatementTraceEvent) bool {
+					return strings.Contains(event.Sql, "'standing', (select")
+				})
+				if at < 0 {
+					return false, false
+				}
+				var ended bool
+				if err := built.database.Pool.QueryRow(t.Context(), `
+					select coalesce(bool_or(pg_cancel_backend(pid)), false) from pg_stat_activity where pid = $1 and wait_event_type = 'Lock'`,
+					int64(sent[at].Pid)).Scan(&ended); err != nil {
+					t.Fatal(err)
+				}
+				return ended, ended
+			})
+			release()
+			answer := testwait.Receive(t, "the search to answer", answered)
+			api.ServerDetachedForTest(served).Wait()
+			record := oneSearchRecord(t, built.database, "client = $1", agent)
+			fallback := "none"
+			if record.FallbackReason != nil {
+				fallback = *record.FallbackReason
+			}
+			if answer.Code != http.StatusServiceUnavailable || record.Shape != core.SearchShapeMeaningAsOfScopedForTest || fallback != core.SearchFallbackMeaningTimeout {
+				t.Errorf("a search whose words ran out of time and are in no text answers %d %s and records the shape %q and the fallback %q, want %d, %q and %q",
+					answer.Code, answer.Body.String(), record.Shape, fallback, http.StatusServiceUnavailable, core.SearchShapeMeaningAsOfScopedForTest, core.SearchFallbackMeaningTimeout)
+			}
+			if names := searchStepNames(record.Steps); !slices.Contains(names, core.SearchStepWordsReadForTest) || slices.Contains(names, core.SearchStepStatementForTest) {
+				t.Errorf("the record's steps are %v, want the read of the words and no statement of the page", names)
+			}
 		})
-		if at < 0 {
-			return false, false
-		}
-		var ended bool
-		if err := built.database.Pool.QueryRow(t.Context(), `
-			select coalesce(bool_or(pg_cancel_backend(pid)), false) from pg_stat_activity where pid = $1 and wait_event_type = 'Lock'`,
-			int64(sent[at].Pid)).Scan(&ended); err != nil {
-			t.Fatal(err)
-		}
-		return ended, ended
-	})
-	release()
-	answer := testwait.Receive(t, "the search to answer", answered)
-	api.ServerDetachedForTest(served).Wait()
-	record := oneSearchRecord(t, built.database, "words = $1", searchAtCutQuery)
-	if answer.Code != http.StatusServiceUnavailable || record.Shape != core.SearchShapeMeaningAsOfScopedForTest {
-		t.Errorf("a search whose words ran out of time and are in no text answers %d %s and records the shape %q, want %d and %q",
-			answer.Code, answer.Body.String(), record.Shape, http.StatusServiceUnavailable, core.SearchShapeMeaningAsOfScopedForTest)
 	}
 }
 
