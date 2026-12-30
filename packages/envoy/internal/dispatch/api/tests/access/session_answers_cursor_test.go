@@ -202,6 +202,7 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 		t.Fatalf("give the comments distinct creation times: %v", err)
 	}
 	f.PublishOutbox(t)
+	f.CatchUpAnswers(t)
 	cursor := f.List(t, apitest.AnswersSession, "").Cursor
 
 	ctx := t.Context()
@@ -237,6 +238,9 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 
 	full := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.CutHorizonRead(t, fake, f.Handler,
 		"/api/v1/agents/"+apitest.AnswersSession+"/answers", fmt.Sprintf("the full read while event %d is open", low)))
+	if full.Cursor != "" {
+		t.Fatalf("the full read while event %d is open carries cursor %q, want none: its list can hold what committed behind that event", low, full.Cursor)
+	}
 
 	changed := func(read displaymodel.SessionAnswersChanges) []model.SessionAnswerRef {
 		t.Helper()
@@ -264,12 +268,9 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, next.Cursor)); len(got) != 0 {
 		t.Fatalf("the after read from the next cursor answered %+v again, want nothing", got)
 	}
-	fromFull := f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)
-	if got, want := changed(fromFull), []model.SessionAnswerRef{early, late}; !slices.Equal(got, want) {
-		t.Fatalf("the after read from a full-read cursor taken while event %d was open answered %+v, want %+v in newest-first list order", low, got, want)
-	}
-	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, fromFull.Cursor)); len(got) != 0 {
-		t.Fatalf("the after read from the full read's next cursor answered %+v again, want nothing", got)
+	full = f.List(t, apitest.AnswersSession, "")
+	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)); len(got) != 0 {
+		t.Fatalf("the after read from the cursor of a full read once event %d has committed answered %+v, want nothing", low, got)
 	}
 }
 
