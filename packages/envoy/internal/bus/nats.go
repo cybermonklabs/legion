@@ -2313,6 +2313,15 @@ func sendUnanswered(err error) bool {
 		errors.Is(err, ErrRequestLostWithConnection) && !RequestUnsent(err)
 }
 
+// PublishUnanswered reports whether err leaves a publish without the stream's verdict: the stream
+// did not answer, an earlier publish under the same message id is still in process, or nothing was
+// sent because the connection was down. A repeat under that id can still succeed. Every other error
+// refuses the message, and a repeat is refused too.
+func PublishUnanswered(err error) bool {
+	return errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrDuplicateInProcess) || isNoStreamResponse(err) ||
+		errors.Is(err, ErrReconnecting) || errors.Is(err, errStopped) || RequestUnsent(err) || writeFailed(err) || sendUnanswered(err)
+}
+
 func unacknowledged(err error, mayHold bool) error {
 	if !mayHold {
 		return err
