@@ -51,6 +51,14 @@ func privateTokenHub(t *testing.T) (*testnatscallout.Hub, jetstream.JetStream) {
 	return hub, js
 }
 
+func unexpectedTokenRefusals(refusals, project string) string {
+	expected := "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-" + project + "-dispatch-server\""
+	lines := slices.DeleteFunc(strings.Split(refusals, "\n"), func(line string) bool {
+		return line == "" || strings.Contains(line, expected)
+	})
+	return strings.Join(lines, "\n")
+}
+
 type countedPositions struct {
 	reader positionReader
 	reads  atomic.Int64
@@ -183,7 +191,7 @@ func TestAnAdmissionHoldOnTheServiceTokenEndsOnlyOnceTheStoredEventsAreApplied(t
 				t.Fatal("the hold ended before the stored event was applied")
 			}
 			testwait.Eventually(t, "the root taking its slot after the hold", func() bool { return slices.Contains(tickSlotted(t, pool), root) })
-			if refusals := tokenPermissionRefusals(logged, hub); refusals != "" {
+			if refusals := unexpectedTokenRefusals(tokenPermissionRefusals(logged, hub), "LEGION"); refusals != "" {
 				t.Errorf("the daemon's token was refused a permission beside the delete of the earlier consumer:\n%s", refusals)
 			}
 		})
@@ -345,7 +353,7 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 			if wakes[subject] < sentBefore[subject]+2 {
 				t.Errorf("the listener's reports sent on %s went from %d to %d, want at least the role message's and the comment's", subject, sentBefore[subject], wakes[subject])
 			}
-			if refusals := tokenPermissionRefusals(rig.logs, hub); refusals != "" {
+			if refusals := unexpectedTokenRefusals(tokenPermissionRefusals(rig.logs, hub), rig.cfg.Project); refusals != "" {
 				t.Errorf("the daemon's token was refused a permission beside the delete of the earlier consumer:\n%s", refusals)
 			}
 			if t.Failed() {
