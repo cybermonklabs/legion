@@ -641,6 +641,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		})
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
+	t.Cleanup(func() { logKeyNames(t, database) })
 	return withTestDeadline(t, database)
 }
 
