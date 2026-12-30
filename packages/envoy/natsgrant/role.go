@@ -2,6 +2,7 @@ package natsgrant
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -175,4 +176,57 @@ func RolePassListener() Permissions {
 			native.RolePassReadSubject + " " + native.RolePassQueue,
 		},
 	})
+}
+
+// ListenerEntry is the grant with which the auth service answers a client of a BROKER_NATS_SERVICES
+// entry that a listener signs in under: one of KindListener, KindWebhookListener or KindEdgeListener,
+// or one of KindDispatch, which is the entry of the listener beside envoy-dispatch too. allProjects is
+// the entry's scope *, and projects are the keys that an edge listener's entry names. Where the role
+// service takes no caller of machineID, the grant lacks the calls to that service and nothing else.
+// It refuses every other kind, and what Edge refuses.
+//
+// It lacks the denies that the auth service adds as it issues the grant (ProtectedConsumers.Deny and
+// FamilyDeny): each release carries it (cmd/dispatch-grant -listeners) for a comparison with another
+// release's, which would take a new deny for a right withdrawn.
+func ListenerEntry(kind, machineID string, allProjects bool, projects []string) (Permissions, error) {
+	var static, pass Permissions
+	var privateProjects []string
+	switch kind {
+	case KindDispatch:
+		static, privateProjects = Dispatch(machineID), PrivateProjectsWrite()
+	case KindListener:
+		static, privateProjects = Listener(machineID), PrivateProjectsRead()
+	case KindWebhookListener:
+		static, privateProjects = WebhookListener(machineID), PrivateProjectsRead()
+	case KindEdgeListener:
+		var err error
+		if static, err = Edge(machineID, projects); err != nil {
+			return Permissions{}, err
+		}
+	default:
+		return Permissions{}, fmt.Errorf("natsgrant: no listener signs in under an entry of kind %q", kind)
+	}
+	if allProjects && (kind == KindListener || kind == KindWebhookListener) {
+		pass = RolePassListener()
+	}
+	calls := entryRoleCalls(kind, machineID, allProjects, projects)
+	return Permissions{
+		Publish:       slices.Concat(static.Publish, privateProjects, pass.Publish, calls.Publish),
+		Subscribe:     slices.Concat(static.Subscribe, pass.Subscribe, calls.Subscribe),
+		PublishDeny:   slices.Concat(static.PublishDeny, pass.PublishDeny, calls.PublishDeny),
+		SubscribeDeny: slices.Concat(static.SubscribeDeny, pass.SubscribeDeny, calls.SubscribeDeny),
+	}, nil
+}
+
+func entryRoleCalls(kind, machineID string, allProjects bool, projects []string) Permissions {
+	if kind == KindDispatch {
+		calls, _ := RoleDispatch(machineID)
+		return calls
+	}
+	scope, err := RoleListenerScope(machineID, allProjects, projects)
+	if err != nil {
+		return Permissions{}
+	}
+	calls, _ := RoleListener(machineID, scope)
+	return calls
 }

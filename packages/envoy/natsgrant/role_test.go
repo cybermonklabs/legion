@@ -266,3 +266,11 @@ func TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue(t *testing.T) {
 		}
 	}
 }
+
+func TestAListenersEntryIsRefusedForAnotherKindAndForAnEdgeOfNoProject(t *testing.T) {
+	for _, kind := range []string{natsgrant.KindDaemon, natsgrant.KindRoleService, "", natsgrant.KindEdgeListener} {
+		grant, err := natsgrant.ListenerEntry(kind, "example-hub", true, nil)
+		require.Error(t, err, kind)
+		require.Zero(t, grant, kind)
+	}
+}

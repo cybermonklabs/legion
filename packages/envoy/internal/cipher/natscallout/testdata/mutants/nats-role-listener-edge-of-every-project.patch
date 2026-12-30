@@ -3,14 +3,14 @@
 # must fail: TestTheAuthServiceAnswersTheEdgeItsGrant
 # must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/edge-listener
 # must fail: TestAListenerReceivesItsOwnRoleRepliesAlone/as-answered/edge-listener
---- a/packages/envoy/internal/cipher/natscallout/decide.go
-+++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -215,7 +215,7 @@
- }
- 
- func withRoleCalls(entry config.NATSService, grant natsgrant.Permissions) natsgrant.Permissions {
--	scope, err := natsgrant.RoleListenerScope(entry.MachineID, entry.AllProjects, entry.Projects)
-+	scope, err := natsgrant.RoleListenerScope(entry.MachineID, true, nil)
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -223,7 +223,7 @@
+ 		calls, _ := RoleDispatch(machineID)
+ 		return calls
+ 	}
+-	scope, err := RoleListenerScope(machineID, allProjects, projects)
++	scope, err := RoleListenerScope(machineID, true, nil)
  	if err != nil {
- 		return grant
+ 		return Permissions{}
  	}
