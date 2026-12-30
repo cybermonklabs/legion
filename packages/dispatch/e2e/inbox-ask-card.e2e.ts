@@ -629,7 +629,7 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
 const QUESTION_PARTS = { ...CARD_PARTS, "an option": "[data-ask-option]" } as const;
 
 // SLOW(>=2s): one question seeded, its card read while its own reads are held, then once they land.
-test("the question and its first option stay where they are first drawn while the ask's and the issue's reads are held and once they land", async ({
+test("the question and its options stay where they are first drawn while the card's own reads are held and once they land", async ({
   page,
 }) => {
   const { id, key } = await seedQuestion();
