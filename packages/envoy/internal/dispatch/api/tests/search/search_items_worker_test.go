@@ -174,9 +174,8 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 }
 
 // A write that queues a searched item and appends no event wakes the worker in its own commit,
-// through the dispatch_events notification its queue row's statement sends: the decided-wording
-// restore's update of an ask's wording (docs.Service.RestoreDecidedWordings), sent here as its
-// update statement sends it, and an insert of a document's row into document_search, whose own
+// through the dispatch_events notification its queue row's statement sends: a bare update of an
+// ask's wording, and an insert of a document's row into document_search, whose own
 // trigger queues the item. The worker's loop runs as RunSearchItemsWorker runs it, on a wake on
 // EventsChannel of a listener hub of the test's own (hubtest.Wakes), with its gap and its retries
 // on the real clock, and rests after its boot pass and the pass the hub's LISTEN owes it. Each write is then

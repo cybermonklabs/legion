@@ -1759,3 +1759,15 @@ type joinedGateCIReader func(context.Context, string, string) (cievents.Head, er
 func (read joinedGateCIReader) Read(ctx context.Context, repo, head string) (cievents.Head, error) {
 	return read(ctx, repo, head)
 }
+
+func (read joinedGateCIReader) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		head, err := read(ctx, ref.Repo, ref.SHA)
+		if err != nil {
+			return nil, err
+		}
+		heads[i] = head
+	}
+	return heads, nil
+}

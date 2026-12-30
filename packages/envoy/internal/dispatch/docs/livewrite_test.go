@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -104,11 +107,15 @@ var errCommitAnswerLost = errors.New("commit outcome unknown")
 
 type lostCommitAnswerTx struct {
 	pgx.Tx
+	answer error
 }
 
 func (tx lostCommitAnswerTx) Commit(ctx context.Context) error {
 	if err := tx.Tx.Commit(ctx); err != nil {
 		return err
+	}
+	if tx.answer != nil {
+		return tx.answer
 	}
 	return errCommitAnswerLost
 }
@@ -139,6 +146,249 @@ func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	testwait.Receive(t, "the write's room to fail, since the commit may have landed", failed)
 	if got, err := service.Text(ctx, artifactID); err != nil || got != "after\n" {
 		t.Fatalf("document after failing its live write = %q (%v), want the committed text", got, err)
+	}
+}
+
+func TestACanceledLostCommitAnswerStillReloadsTheDurableDocument(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	failed := make(chan struct{})
+	service.beforeFailedEviction = func(room string) {
+		if room == artifactID {
+			close(failed)
+		}
+	}
+	seedServiceText(t, service, artifactID, "before")
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin edit transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, lostCommitAnswerTx{Tx: tx, answer: context.Canceled})
+	defer ledger.Discard()
+	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "committed"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+		t.Fatalf("apply joined edit: %v", err)
+	}
+	if err := ledger.Commit(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("commit = %v, want the canceled answer of the sent COMMIT", err)
+	}
+	testwait.Receive(t, "the room to fail for a sent COMMIT whose answer was canceled", failed)
+	if got, err := service.Text(ctx, artifactID); err != nil || got != "committed\n" {
+		t.Fatalf("reloaded document = %q (%v), want the committed text", got, err)
+	}
+}
+
+func TestAnUnsentLiveCommitKeepsOtherEditorsPendingUpdates(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []string{"client ended", "before-commit step failed"} {
+		t.Run(stop, func(t *testing.T) {
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "First.")
+			appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+			defer appends.let()
+			service := newShutdownTestService(t, database, appends)
+			seedServiceText(t, service, artifactID, "First.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			waitForLandedAppends(t, service, artifactID)
+			httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+			testcleanup.Add(t, httpServer.Close)
+			browser := connectWriter(t, httpServer.URL, artifactID, "alice")
+			if err := browser.AwaitText(t, peerMarkdown, "First.\n"); err != nil {
+				t.Fatal(err)
+			}
+			appends.armed.Store(true)
+			editAsBrowser(t, service, artifactID, browser, "First.\n\nBrowser words.\n")
+			testwait.Receive(t, "the browser's append to wait before persistence", appends.entered)
+			cursor := service.cursorOf(service.srv.GetDoc(artifactID))
+			held := cursor.heldThrough()
+			lastBatch := make(chan struct{})
+			resume := make(chan struct{})
+			defer func() {
+				select {
+				case <-resume:
+				default:
+					close(resume)
+				}
+			}()
+			stepFailure := errors.New("the commit step refused the write")
+			canceled := model.Actor{Kind: "session", ID: "canceled-writer"}
+			var write *liveWrite
+			var flush *RoomFlush
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				if stop == "before-commit step failed" {
+					ctx = store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { return stepFailure })
+				}
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback(context.Background())
+				joined, ledger := service.Join(ctx, tx)
+				defer ledger.Discard()
+				if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "Canceled words."}}, canceled, nil); err != nil {
+					return err
+				}
+				if _, err := service.SnapshotVersion(joined, artifactID, canceled); err != nil {
+					return err
+				}
+				return ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
+					write, flush = ledger.live[artifactID], ledger.flushFor(artifactID)
+					close(lastBatch)
+					<-resume
+					return nil
+				})
+			})
+			testwait.Receive(t, "the live writer's final batch to finish before COMMIT", lastBatch)
+			if stop == "client ended" {
+				request.End()
+			}
+			close(resume)
+			want := stepFailure
+			if stop == "client ended" {
+				want = context.Canceled
+			}
+			if err := request.Answer(t, "the stopped live write"); !errors.Is(err, want) {
+				t.Fatalf("commit = %v, want the original stop error %v", err, want)
+			}
+			state := service.lockState(artifactID)
+			failed, writer := state.failed, state.liveWriter
+			service.unlockState(artifactID, state)
+			if failed != nil {
+				t.Fatalf("a COMMIT that was never sent failed the shared room: %v", failed)
+			}
+			if writer != nil || write == nil || !write.finished || write.fork != nil {
+				t.Fatal("the stopped live write kept its private fork or room reservation")
+			}
+			if heldAfter := cursor.heldThrough(); heldAfter != held || len(inFlightVersions(cursor)) != 0 {
+				t.Fatalf("the rolled-back commit left the cursor at %d with in-flight versions %v, want %d and none", heldAfter, inFlightVersions(cursor), held)
+			}
+			if flush == nil || len(flush.classes) == 0 {
+				t.Fatal("the stopped write flushed no pending browser update")
+			}
+			for _, class := range flush.classes {
+				if class.stored.Load() {
+					t.Fatal("the rolled-back browser update was marked stored")
+				}
+				if credit := class.credit; credit != nil {
+					credit.state.mu.Lock()
+					consumed, landed := credit.record.consumed, credit.done
+					credit.state.mu.Unlock()
+					if consumed || landed {
+						t.Fatalf("the browser's credit was consumed=%t landed=%t by a rolled-back commit", consumed, landed)
+					}
+				}
+			}
+			select {
+			case <-browser.Ended:
+				t.Fatal("the stopped writer closed the other browser's socket")
+			default:
+			}
+			if got, err := service.Text(context.Background(), artifactID); err != nil || got != "First.\n\nBrowser words.\n" {
+				t.Fatalf("live text after rollback = %q (%v), want the browser's pending text and no canceled edit", got, err)
+			}
+			survivor := model.Actor{Kind: "user", ID: "bob"}
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "Survivor words."}}, survivor, nil); err != nil {
+				t.Fatalf("the live second editor's write: %v", err)
+			}
+			appends.let()
+			waitForLandedAppends(t, service, artifactID)
+			const wantText = "Survivor words.\n\nBrowser words.\n"
+			if err := browser.AwaitText(t, peerMarkdown, wantText); err != nil {
+				t.Fatal(err)
+			}
+			requireRoomAnswers(t, browser, "the second editor's committed write")
+			if got, err := renderTree(persistedProofTree(t, database, artifactID)); err != nil || got != wantText {
+				t.Fatalf("durable text = %q (%v), want the browser and acknowledged survivor edits", got, err)
+			}
+			alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+			if owed := pendingAuthorRows(t, database, artifactID); !reflect.DeepEqual(owed, []model.Actor{alice, survivor}) {
+				t.Fatalf("pending authors = %+v, want the browser and survivor alone", owed)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			if _, got, authors := latestDocumentVersion(t, database, artifactID); got != wantText || !reflect.DeepEqual(authors, []model.Actor{alice, survivor}) {
+				t.Fatalf("settled version = %q by %+v, want both surviving edits and their authors", got, authors)
+			}
+		})
+	}
+}
+
+func TestAnUnsentSettlementCommitKeepsTheBrowserUpdateOwed(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "First.")
+	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+	defer appends.let()
+	service := newShutdownTestService(t, database, appends)
+	seedServiceText(t, service, artifactID, "First.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	waitForLandedAppends(t, service, artifactID)
+	appends.armed.Store(true)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, "Browser words.\n"))
+	testwait.Receive(t, "the browser's append to wait before persistence", appends.entered)
+	live := service.srv.GetDoc(artifactID)
+	cursor := service.cursorOf(live)
+	held := cursor.heldThrough()
+	_, point, _, err := service.treePoint(artifactID, live)
+	if err != nil {
+		t.Fatalf("read the browser update's settlement point: %v", err)
+	}
+	stepFailure := errors.New("the settlement commit step refused the write")
+	ctx := store.WithBeforeCommit(context.Background(), func(context.Context, pgx.Tx) error { return stepFailure })
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the settlement: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	if err := ledger.flushThrough(joined, tx, artifactID, point); err != nil {
+		t.Fatalf("flush the browser update in the settlement: %v", err)
+	}
+	if err := ledger.writes.Send(joined); err != nil {
+		t.Fatalf("send the settlement's final batch: %v", err)
+	}
+	flush := ledger.flushFor(artifactID)
+	if flush == nil || len(flush.versions) == 0 {
+		t.Fatal("the settlement flushed no pending browser update")
+	}
+	state := service.lockState(artifactID)
+	capture := captureAuthors(state, nil, nil, nil, nil, everyCredit)
+	service.unlockState(artifactID, state)
+	advanced, err := service.commitSettlement(joined, tx, ledger, artifactID, capture, nil)
+	if !errors.Is(err, stepFailure) || advanced {
+		t.Fatalf("settlement commit = advanced %t, error %v, want no committed advance and the step's error", advanced, err)
+	}
+	state.mu.Lock()
+	failed := state.failed
+	service.unlockState(artifactID, state)
+	if failed != nil {
+		t.Fatalf("the unsent settlement COMMIT failed the browser's room: %v", failed)
+	}
+	if cursor.heldThrough() != held || len(inFlightVersions(cursor)) != 0 {
+		t.Fatalf("the unsent settlement advanced or kept in-flight versions: held %d, in-flight %v", cursor.heldThrough(), inFlightVersions(cursor))
+	}
+	for _, class := range flush.classes {
+		if class.stored.Load() {
+			t.Fatal("the unsent settlement marked the browser update stored")
+		}
+	}
+	state.mu.Lock()
+	for _, record := range capture.inflight {
+		if record.consumed {
+			t.Error("the unsent settlement consumed the browser's credit")
+		}
+	}
+	service.unlockState(artifactID, state)
+	appends.let()
+	waitForLandedAppends(t, service, artifactID)
+	if owed := pendingAuthorRows(t, database, artifactID); !reflect.DeepEqual(owed, []model.Actor{alice}) {
+		t.Fatalf("pending authors = %+v, want the browser still owed", owed)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+	if _, text, authors := latestDocumentVersion(t, database, artifactID); text != "First.\n\nBrowser words.\n" || !reflect.DeepEqual(authors, []model.Actor{alice}) {
+		t.Fatalf("settled document = %q by %+v, want the browser's text and credit", text, authors)
 	}
 }
 

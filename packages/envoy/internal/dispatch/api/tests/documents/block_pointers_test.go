@@ -363,21 +363,6 @@ func settleIssueDocumentsOn(t *testing.T, documents *docs.Service, issueKey stri
 	}
 }
 
-func insertLiveBlocks(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) error {
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := documentService.Join(ctx, tx)
-	defer ledger.Discard()
-	if _, err := documentService.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, nil); err != nil {
-		return err
-	}
-	return ledger.Commit(ctx)
-}
-
 // not allow, refused against the block index (refuseBlockPointers), and one naming a part of an
 func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
@@ -404,7 +389,7 @@ func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
 		{name: "a pointer at a pinned part of an ask", serves: ask + "@v1", wants: []string{`"serves"`, ask + "@v1"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := insertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", test.serves), actor)
+			err := apitest.InsertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", test.serves), actor)
 			if err == nil {
 				t.Fatal("the write was accepted, want it refused")
 			}
@@ -436,7 +421,7 @@ func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
 		})
 	}
 
-	if err := insertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", checks+"#b-r2"), actor); err != nil {
+	if err := apitest.InsertLiveBlocks(database, deps.Docs, saved.ID, claimMarkdown("c2", checks+"#b-r2"), actor); err != nil {
 		t.Fatalf("a pointer at a requirement: %v, want the write accepted", err)
 	}
 	want := before + "\n" + claimMarkdown("c2", checks+"#b-r2")
