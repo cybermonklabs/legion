@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -23,6 +26,7 @@ func (a *issueSandboxAPI) podUIDOf(name string) string {
 func (r *idleWakeRig) priorityChange(issue idleRigIssue, seq, level int) {
 	r.t.Helper()
 	r.board.sequence(issue.key, "U", int64(seq))
+	r.tasks.serveEventLog(issue.key, httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/issues/%s/events?after=%d", issue.key, seq-1), nil))
 	payload, at := priorityPayload(r.board, issue.key, seq, &liveDispatchPriority{own: new(level), resolved: new(level)},
 		"priority", "resolved_priority")
 	r.publishDispatch("notifications.dispatch.issue."+issue.key+".issue.updated", issueUpdatedEvent(r.cfg.Project, issue.key, seq, payload, at))
