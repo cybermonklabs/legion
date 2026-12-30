@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strings"
@@ -13,9 +14,11 @@ const meaningKeptOrWalked = 2
 
 const meaningKeptPastBound = "null"
 
+const meaningKeptVectorWalkRows = 3
+
 func meaningWalkBreakEvenVectors(depth int, copies int64) int64 {
 	walked := float64(depth) * float64(copies)
-	return int64(max(math.Sqrt(walked), walked/meaningScanTuples))
+	return int64(max(math.Sqrt(walked/meaningKeptVectorWalkRows), walked/meaningScanTuples))
 }
 
 func (q *meaningQueue) readsKept(arm *meaningVectorArmKind) bool {
@@ -32,21 +35,16 @@ func (q *meaningQueue) queueKept(slice meaningSlice) {
 }
 
 func meaningKeptSteps(passes []*meaningFilteredPassState) []SearchStep {
-	var worst meaningFilteredOutcome
-	var slowest time.Duration
+	var last meaningFilteredPassState
 	for _, pass := range passes {
-		worst, slowest = max(worst, pass.outcome), max(slowest, pass.preparation)
-	}
-	if worst == 0 {
-		return nil
-	}
-	var kinds []string
-	for _, pass := range passes {
-		if pass.outcome == worst {
-			kinds = append(kinds, pass.graph)
+		if cmp.Or(cmp.Compare(pass.outcome, last.outcome), cmp.Compare(pass.preparation, last.preparation)) > 0 {
+			last = *pass
 		}
 	}
-	return []SearchStep{{Name: searchStepFilteredPass, US: slowest.Microseconds(), Outcome: worst.String(), Path: strings.Join(kinds, ",")}}
+	if last.outcome == 0 {
+		return nil
+	}
+	return []SearchStep{{Name: searchStepFilteredPass, US: last.preparation.Microseconds(), Outcome: last.outcome.String(), Path: last.graph}}
 }
 
 func meaningKeptOutcome(answer meaningItemAnswer) meaningFilteredOutcome {
@@ -77,8 +75,8 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project string) 
 	written := func(column string) []string {
 		return slices.Concat(when(meaningFilterSince, column+" >= q.updated_since"), when(meaningFilterUntil, column+" < q.updated_to"))
 	}
-	author := func(column string) []string {
-		return when(meaningFilterAuthor, "("+column+" #>> '{id}') = q.author_filter")
+	author := func(id string) []string {
+		return when(meaningFilterAuthor, "("+id+") = q.author_filter")
 	}
 	ofIssue := when(meaningFilterStatus, "i.status = q.status_filter")
 	where := func(tests ...string) string {
@@ -90,7 +88,7 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project string) 
 				where(append([]string{"split_part(t.key, '-', 1) = " + project}, written("t.updated_at")...)...)
 		}
 		return "select i.key as id\n    from issues i, q" +
-			where(slices.Concat([]string{"i.project_key = " + project}, ofIssue, author("i.created_by"), written("i.updated_at"))...)
+			where(slices.Concat([]string{"i.project_key = " + project}, ofIssue, author("i.created_by ->> 'id'"), written("i.updated_at"))...)
 	}
 	items := []string{"s.project_key = " + project, "s.kind = '" + SearchIndexedKinds[a.arm.search] + "'"}
 	var dated []string
@@ -99,7 +97,7 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project string) 
 	}
 	switch {
 	case filters&meaningFilterAuthor != 0:
-		tests := append(items, author("s.author")...)
+		tests := append(items, author("s."+store.FilteredPassAuthorIDSQL)...)
 		for _, test := range ofIssue {
 			tests = append(tests, meaningVectorTestNeutral("exists (select from issues i where i.key = s.issue_key and "+test+")"))
 		}
