@@ -257,7 +257,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	if part.hidden || part.attached {
 		return listMeaningVectorsAgain, nil
 	}
-	if err := endMeaningVectorVacuum(ctx, tx, part, meaningVectorLockWait); err != nil {
+	if err := endMeaningVectorVacuum(ctx, tx, part, meaningVectorVacuumWait); err != nil {
 		return attachMeaningVectors, err
 	}
 	if part, err = lockMeaningVectorPartition(ctx, tx, key); err != nil {
