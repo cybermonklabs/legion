@@ -32,15 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func requireAnsweredCreate(t *testing.T, response *httptest.ResponseRecorder) model.Issue {
-	t.Helper()
-	issue := apitest.RequireCreatedIssue(t, response)
-	if check := testserver.CreatedSuggestions(t, response).NearCopyCheck; check != "" {
-		t.Fatalf("create %s went in unchecked: near_copy_check=%q", issue.Key, check)
-	}
-	return issue
-}
-
 func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewDuplicateTestHandler(t)
@@ -72,7 +63,7 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 		t.Fatalf("refusal error = %q", body.Error)
 	}
 
-	next := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+	next := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Orchard pickers cannot log a crate", "spec": apitest.DuplicateSpecHarvest,
 	}))
 	if next.Key != "TEST-2" {
@@ -238,7 +229,7 @@ func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	second := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+	second := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": apitest.DuplicateSpecAstrolabe,
 	}))
@@ -260,7 +251,7 @@ func TestCreateIssueDuplicateCreatesACopyOfAnAncestor(t *testing.T) {
 		"project": "TEST", "parent": grandparent.Key,
 		"title": "Orchard pickers cannot log a crate", "spec": apitest.DuplicateSpecHarvest,
 	}))
-	grandchild := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+	grandchild := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "parent": parent.Key,
 		"title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe,
 	}))
@@ -268,7 +259,7 @@ func TestCreateIssueDuplicateCreatesACopyOfAnAncestor(t *testing.T) {
 		t.Fatalf("copy of a grandparent = %q, want TEST-3", grandchild.Key)
 	}
 
-	child := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+	child := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "parent": parent.Key,
 		"title": "Orchard pickers cannot log a crate", "spec": apitest.DuplicateSpecHarvest,
 	}))
@@ -286,7 +277,7 @@ func TestCreateIssueDuplicateCreatesATextSharingOnlyCommonWords(t *testing.T) {
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": apitest.DuplicateSpecAstrolabe,
 	}))
-	second := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+	second := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Orchard pickers cannot log a crate after the dock is down",
 		"spec": apitest.DuplicateSpecHarvest,
 	}))
@@ -304,7 +295,7 @@ func TestCreateIssueDuplicateIgnoresACitedIssueKey(t *testing.T) {
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": apitest.DuplicateSpecAstrolabe,
 	}))
-	second := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+	second := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Orchard pickers cannot log a crate",
 		"spec": apitest.DuplicateSpecHarvest + "\n\nNearest issue ruled out: dispatch://" + cited.Key + ".",
 	}))
@@ -415,7 +406,7 @@ func TestCreateIssueDuplicateScopesTheGateToTheProjectAndSkipsExternal(t *testin
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": apitest.DuplicateSpecAstrolabe,
 	}))
-	other := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+	other := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "OTHER", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": apitest.DuplicateSpecAstrolabe,
 	}))
@@ -508,7 +499,7 @@ func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T)
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			apitest.CreateDuplicateTestProject(t, handler, c.project)
-			original := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+			original := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 				"project": c.project, "title": strings.Join(barWords[:shared], " "),
 			}))
 			testserver.AwaitBackgroundWrites(t, served)
@@ -576,7 +567,7 @@ func TestCreateIssueDuplicateCreatesTwoTitlesThatDifferInTheirOneMeaningWord(t *
 		"project": "AGT", "title": "Held by a running agent",
 		"spec": "The running agent comments here. The stopped agent comments there.",
 	}))
-	requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+	testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "AGT", "title": "Held by a stopped agent",
 	}))
 }
@@ -737,7 +728,7 @@ func TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommi
 	}
 
 	response := apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody("CLOSE"))
-	requireAnsweredCreate(t, response)
+	testserver.RequireAnsweredCreate(t, response)
 	suggestions := testserver.CreatedSuggestions(t, response)
 	if slices.ContainsFunc(suggestions.TitleMatches, func(candidate model.DuplicateCandidate) bool { return candidate.Key == closed.Key }) ||
 		(suggestions.LikelyDuplicate != nil && suggestions.LikelyDuplicate.Key == closed.Key) {
@@ -791,7 +782,7 @@ func requireNamesCandidate(t *testing.T, what string, refusal apitest.DuplicateR
 
 func requireNoNearCopyNamed(t *testing.T, what string, response *httptest.ResponseRecorder, hidden string) {
 	t.Helper()
-	requireAnsweredCreate(t, response)
+	testserver.RequireAnsweredCreate(t, response)
 	suggestions := testserver.CreatedSuggestions(t, response)
 	if len(suggestions.TitleMatches) != 0 || suggestions.LikelyDuplicate != nil {
 		t.Fatalf("%s: title_matches = %#v, likely_duplicate = %#v, want neither", what, suggestions.TitleMatches, suggestions.LikelyDuplicate)
@@ -1127,7 +1118,7 @@ func TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck(t *testing.
 		return apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody("STEPS"))
 	}
 
-	ran := lineOf("a create", create, func(response *httptest.ResponseRecorder) { requireAnsweredCreate(t, response) })
+	ran := lineOf("a create", create, func(response *httptest.ResponseRecorder) { testserver.RequireAnsweredCreate(t, response) })
 	requireFields("a create", ran,
 		[]string{"near_copy_step=ran ", "near_copy_ms=", "related_check_step=ran ", "related_check_ms=", "related_answer_ms="}, nil)
 
