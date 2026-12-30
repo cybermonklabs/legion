@@ -453,6 +453,12 @@ function PersonField({
   return <PickField choices={choices} editor={editor} onEdit={onEdit} />;
 }
 
+const CHOICE_WORDS: Readonly<Record<string, string>> = {
+  explicit: "Named components",
+  inherit: "Inherited",
+  none: "None",
+};
+
 function EditorField({
   editor,
   onEdit,
@@ -482,6 +488,14 @@ function EditorField({
       );
     case "assignee":
       return <PersonField editor={editor} onEdit={onEdit} />;
+    case "choice":
+      return (
+        <PickField
+          choices={editor.choices.map((value) => ({ label: CHOICE_WORDS[value] ?? value, value }))}
+          editor={editor}
+          onEdit={onEdit}
+        />
+      );
     case "check":
       return (
         <Checkbox
