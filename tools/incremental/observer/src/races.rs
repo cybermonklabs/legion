@@ -67,8 +67,18 @@ pub struct Change {
     how: u8,
     /// How often the name came or went.
     times: usize,
+    /// How many calls were to change something there, and how many did, by what was there when the recorder looked.
+    meant: usize,
+    done: usize,
     /// Something was there before and something else after, so that what is there does not say which of the two it was.
     is_replaced: bool,
+}
+
+impl Change {
+    /// Whether a call was to change something there, and the recorder saw nothing that it could change.
+    fn is_open(&self) -> bool {
+        self.meant > self.done
+    }
 }
 
 /// Who made a change, for the unit that is asked about.
@@ -107,6 +117,8 @@ impl Races {
     pub fn note(&mut self, key: &[u8], by: usize, how: u8, is_replaced: bool) {
         let now = self.now.load(Relaxed);
         let times = usize::from(how & ENTRY != 0);
+        let done = usize::from(how & (ENTRY | CONTENT | RIGHTS) != 0);
+        let meant = usize::from(how == 0);
         if times > 0 {
             self.inside.entry(split(key).0.to_vec()).or_default().insert(key.to_vec());
         }
@@ -115,10 +127,19 @@ impl Races {
             one.last = now;
             one.how |= how;
             one.times += times;
+            one.done += done;
+            one.meant += meant;
             one.is_replaced |= is_replaced;
         } else {
-            all.push(Change { by, first: now, last: now, how, times, is_replaced });
+            all.push(Change { by, first: now, last: now, how, times, meant, done, is_replaced });
         }
+    }
+
+    /// A call is to change what is at a name. What the recorder finds there can be another thing when the kernel makes the call,
+    /// so a write to a file can make one, and what takes nothing away can take what another unit has just made. That is so only
+    /// where somebody else changes the name too.
+    pub fn means(&mut self, key: &[u8], by: usize) {
+        self.note(key, by, 0, false);
     }
 
     pub fn note_number(&mut self, number: &[u8], name: &[u8], by: usize, how: u8) {
@@ -139,14 +160,19 @@ impl Races {
         let mut at = |key: &[u8], of: u8, was_there: Option<bool>| {
             let Some(changes) = self.changes.get(key) else { return };
             let (mut times, mut is_sure, mut who) = (0, true, BTreeSet::new());
-            for change in changes.iter().filter(|change| change.how & of != 0) {
+            let is_others = |by: usize| changes.iter().any(|one| one.by != by && one.how & ENTRY != 0);
+            for change in changes {
+                let is_open = of & ENTRY != 0 && change.is_open() && is_others(change.by);
+                if change.how & of == 0 && !is_open {
+                    continue;
+                }
                 match beside(change) {
                     Beside::Mine => is_sure = false,
                     Beside::Past => {}
                     Beside::Units(units) if units.is_empty() => {}
                     Beside::Units(units) => {
                         times += change.times;
-                        is_sure &= !change.is_replaced && change.how & of == ENTRY;
+                        is_sure &= !is_open && !change.is_replaced && change.how & of == ENTRY;
                         who.extend(units);
                     }
                 }

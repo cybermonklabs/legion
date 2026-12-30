@@ -689,6 +689,7 @@ impl World {
     /// The call says itself who may do what at a path from now on, so what was asked until now is asked no more, and what
     /// is asked after it is no input. The kernel lets only the owner and root do that.
     fn sets_rights(&self, tid: i32, path: &[u8]) {
+        self.means(tid, path, true);
         let Ok(there) = answer::stat(path, true) else { return };
         let me = unsafe { geteuid() };
         let name = self.way(tid, path, true).name;
@@ -947,6 +948,7 @@ impl World {
 
     /// The call makes something at `path` where nothing is there.
     fn make(&self, tid: i32, path: &[u8], is_link: bool) {
+        self.means(tid, path, false);
         self.look_at(tid, path);
         // Any other error ends the call too, and then it makes nothing.
         if answer::stat(path, false).is_err_and(|error| error == ENOENT) {
@@ -970,6 +972,7 @@ impl World {
 
     /// The call changes the file that a path leads to: its content, its mode or its times.
     fn write(&self, tid: i32, path: &[u8]) {
+        self.means(tid, path, true);
         self.look(tid, path);
         // A directory keeps its names, whatever its mode and its times are.
         if !answer::stat(path, true).is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG) {
@@ -1015,11 +1018,25 @@ impl World {
         // A link still leads where it led.
         if answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG) {
             self.write(tid, path);
+        } else {
+            self.means(tid, path, false);
         }
+    }
+
+    /// The call is to change what is at a path, whatever the recorder finds there ([`races::Races::means`]).
+    fn means(&self, tid: i32, path: &[u8], follow: bool) {
+        if races::rule() == Rule::Ordered {
+            return;
+        }
+        let name = self.way(tid, path, follow).name;
+        let mut state = self.state();
+        let Some(who) = state.doer(tid) else { return };
+        state.owned.races.means(&name, who.span);
     }
 
     /// The call takes away what is at `path`.
     fn take_away(&self, tid: i32, path: &[u8]) {
+        self.means(tid, path, false);
         self.look_at(tid, path);
         let Ok(there) = answer::stat(path, false) else { return };
         self.right_beside(tid, path);
@@ -1055,7 +1072,11 @@ impl World {
             self.look_at(tid, path);
         }
         if flags & O_CREAT != 0 {
-            if answer::stat(path, true).is_err_and(|error| error == ENOENT) {
+            let is_absent = answer::stat(path, true).is_err_and(|error| error == ENOENT);
+            if is_absent || flags & O_EXCL != 0 || !writes {
+                self.means(tid, path, flags & O_EXCL == 0);
+            }
+            if is_absent {
                 self.look(tid, path);
                 // A link that leads nowhere is as absent as nothing at all, and the call does something else there.
                 self.itself(tid, path);
@@ -1088,6 +1109,8 @@ impl World {
     }
 
     fn rename(&self, tid: i32, from: &[u8], to: &[u8]) {
+        self.means(tid, from, false);
+        self.means(tid, to, false);
         self.look_at(tid, from);
         self.look_at(tid, to);
         let Ok(there) = answer::stat(from, false) else {
