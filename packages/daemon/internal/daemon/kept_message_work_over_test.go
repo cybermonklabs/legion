@@ -197,7 +197,7 @@ func TestAKeptMessageGoesOutUntilItsWorkHasEnded(t *testing.T) {
 		}},
 
 		{name: "the role finished a run that started after the message", to: []string{keptHookPrompt},
-			ended: "the implementer finished a run of its step that started after the hook fired", happens: (*servedRow).finishesANewRun},
+			ended: "the implementer finished a run of its step that started after the hook fired", happens: finishesANewRun},
 		{name: "the role finished a run that started after the message, and the issue is a root of its own since", to: []string{keptHookPrompt},
 			ended: "the implementer finished a run of its step that started after the hook fired", happens: func(t *testing.T, r *servedRow) {
 				r.firstRunStarted(t)
@@ -218,7 +218,7 @@ func TestAKeptMessageGoesOutUntilItsWorkHasEnded(t *testing.T) {
 			r.inStore(t, planOfTwoTasks)
 			r.roleFinishesANewRun(t)
 		}},
-		{name: "the role finished a new run, and its message orders no work", to: []string{keptCapPrompt}, happens: (*servedRow).finishesANewRun},
+		{name: "the role finished a new run, and its message orders no work", to: []string{keptCapPrompt}, happens: finishesANewRun},
 
 		{name: "the issue no longer waits on its children", to: []string{keptPhaseEnded}, ended: "LEGION-208 no longer waits on its children", happens: func(t *testing.T, r *servedRow) {
 			issue := readIssue(t, r.runner.pool, keptIssue)
@@ -264,7 +264,7 @@ func TestAKeptMessageGoesOutUntilItsWorkHasEnded(t *testing.T) {
 	}
 }
 
-func (r *servedRow) finishesANewRun(t *testing.T) {
+func finishesANewRun(t *testing.T, r *servedRow) {
 	t.Helper()
 	r.firstRunStarted(t)
 	r.roleFinishesANewRun(t)

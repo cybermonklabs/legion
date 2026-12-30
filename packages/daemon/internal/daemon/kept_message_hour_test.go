@@ -237,7 +237,7 @@ func TestAMessageWhoseAttemptGotNoDecisionEndsWithNoWordOfItsDelivery(t *testing
 			r.run(t, 5*time.Minute)
 		}},
 		{name: "then its role finishes a new run", to: []string{keptHookPrompt}, then: func(t *testing.T, r *servedRow, _ *roleService) {
-			r.finishesANewRun(t)
+			finishesANewRun(t, r)
 			r.run(t, 5*time.Minute)
 		}},
 		{name: "then its role's claim fails", to: []string{keptHookPrompt}, then: func(t *testing.T, r *servedRow, _ *roleService) {
