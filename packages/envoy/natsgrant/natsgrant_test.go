@@ -1198,8 +1198,8 @@ func operatorHeld() []string {
 func TestOperatorIsExactly(t *testing.T) {
 	inbox := []string{"_INBOX_envoy._operator.>"}
 	for phase, want := range map[natsgrant.OperatorPhase][]string{
-		natsgrant.OperatorPhaseReleased: operatorReleased(),
-		natsgrant.OperatorPhasePrepare:  operatorPrepare(),
+		natsgrant.OperatorPhaseReleased: append(operatorReleased(), roleServiceStoreDeletes()...),
+		natsgrant.OperatorPhasePrepare:  append(operatorPrepare(), roleServiceStoreDeletes()...),
 		natsgrant.OperatorPhaseHeld:     operatorHeld(),
 	} {
 		got := natsgrant.Operator(phase)
