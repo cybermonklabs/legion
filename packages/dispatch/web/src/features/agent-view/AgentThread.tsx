@@ -109,6 +109,7 @@ import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-view
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
+import { SHELL_OUTPUT_PART, ShellOutputPart } from "./shell-output-part";
 import { ToolPart } from "./tool-parts";
 import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { type LineHold, useLiveFollow } from "./use-live-follow";
@@ -178,9 +179,13 @@ function useCorrection(): { deleted: PostDeletion | null; edited: string | undef
 
 const PICTURE_PARTS = { by_name: { [AGENT_IMAGES_PART]: AgentImagesPart } };
 
+const PERSON_PARTS = {
+  by_name: { ...PICTURE_PARTS.by_name, [SHELL_OUTPUT_PART]: ShellOutputPart },
+};
+
 function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
   return deleted === null ? (
-    <MessagePrimitive.Parts components={{ data: PICTURE_PARTS, Text: MarkdownText }} />
+    <MessagePrimitive.Parts components={{ data: PERSON_PARTS, Text: MarkdownText }} />
   ) : (
     <DeletedBody deleted={deleted} />
   );
