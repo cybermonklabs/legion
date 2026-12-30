@@ -20,18 +20,17 @@ type cut struct {
 	full   bool
 }
 
-func (f *fold) page(rows, size int, wholeCalls bool) (cut, bool) {
+func (f *fold) page(rows, size int, enough bool) (cut, bool) {
 	records := f.records()
 	if len(records) == 0 {
 		return cut{start: f.whole}, f.whole
 	}
-	clean := f.cleanCuts(records, wholeCalls)
+	clean := f.cleanCuts(records, true, enough)
 	var frames []json.RawMessage
 	best, i := -1, len(records)-1
-	for ; i >= 0 && (len(frames) < rows || best < 0); i-- {
+	for ; i >= 0 && (len(frames) < rows || best < 0 && len(frames) < contracts.AgentStreamHistoryMessages); i-- {
 		frame := f.frame(records[i])
-		size -= len(frame) + 1
-		if size < 0 && len(frames) > 0 {
+		if size -= len(frame) + 1; size < 0 && len(frames) > 0 {
 			break
 		}
 		frames = append(frames, frame)
@@ -40,8 +39,13 @@ func (f *fold) page(rows, size int, wholeCalls bool) (cut, bool) {
 		}
 	}
 	full := i >= 0
+	if best < 0 && (full || enough) {
+		if first := slices.Index(f.cleanCuts(records, false, enough)[i+1:], true); first >= 0 {
+			best = i + 1 + first
+		}
+	}
 	if best < 0 {
-		if !full {
+		if !f.whole && !enough {
 			return cut{}, false
 		}
 		best = i + 1
@@ -52,11 +56,11 @@ func (f *fold) page(rows, size int, wholeCalls bool) (cut, bool) {
 	return cut{frames: frames, place: first.place, at: first.at(), start: f.whole && best == 0, full: full}, true
 }
 
-func (f *fold) cleanCuts(records []record, wholeCalls bool) []bool {
+func (f *fold) cleanCuts(records []record, wholeCalls, enough bool) []bool {
 	clean := make([]bool, len(records))
 	var reached int64
 	for _, c := range f.calls {
-		if wholeCalls && !f.whole && c.row == nil {
+		if !enough && !f.whole && c.row == nil {
 			reached = max(reached, c.shown)
 		}
 	}
@@ -110,6 +114,9 @@ func readCursor(text string) (place, bool) {
 			return place{}, false
 		}
 		numbers[i] = number
+	}
+	if numbers[0] < 0 || numbers[2] < noPicture || numbers[3] < 0 {
+		return place{}, false
 	}
 	return place{
 		log: fields[0], line: numbers[0], at: numbers[1],

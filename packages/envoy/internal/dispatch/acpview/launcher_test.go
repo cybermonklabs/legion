@@ -79,9 +79,9 @@ func (l *launcher) serve(conn net.Conn) {
 		}
 		l.mu.Lock()
 		switch asked.Method {
-		case acp.AgentMethodInitialize:
+		case "initialize":
 			l.write(conn, asked.ID, acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber})
-		case legionacp.MethodAttach:
+		case "session/attach":
 			var joining struct {
 				Meta map[string]string `json:"_meta"`
 			}
@@ -90,15 +90,15 @@ func (l *launcher) serve(conn net.Conn) {
 			}
 			meta := acp.Meta{}
 			for key, value := range map[string]any{
-				legionacp.KeyLog: l.log, legionacp.KeyLogStart: l.start, legionacp.KeyFirst: 1,
-				legionacp.KeyLast: len(l.lines), legionacp.KeyState: l.state, legionacp.KeyTurn: l.runningTurn(),
+				"dev.theorem.legion/log": l.log, "dev.theorem.legion/logStart": l.start, "dev.theorem.legion/first": 1,
+				"dev.theorem.legion/last": len(l.lines), "dev.theorem.legion/state": l.state, "dev.theorem.legion/turn": l.runningTurn(),
 			} {
 				raw, _ := json.Marshal(value)
 				meta[key] = raw
 			}
 			l.write(conn, asked.ID, legionacp.AttachResult{SessionID: programSession, HistoryPolicy: legionacp.HistoryPendingOnly, Meta: meta})
-			l.clients[conn] = joining.Meta[legionacp.KeyAccess] + " " + joining.Meta[legionacp.KeyActingFor]
-		case acp.AgentMethodSessionCancel:
+			l.clients[conn] = joining.Meta["dev.theorem.legion/access"] + " " + joining.Meta["dev.theorem.legion/actingFor"]
+		case "session/cancel":
 			var stop struct {
 				SessionID string            `json:"sessionId"`
 				Meta      map[string]string `json:"_meta"`
@@ -106,8 +106,8 @@ func (l *launcher) serve(conn net.Conn) {
 			if err := json.Unmarshal(asked.Params, &stop); err != nil {
 				l.t.Errorf("a stop that does not decode: %v", err)
 			}
-			l.cancels = append(l.cancels, l.clients[conn]+" stops "+stop.SessionID+" "+stop.Meta[legionacp.KeyTurn])
-		case legionacp.MethodSessionHistory:
+			l.cancels = append(l.cancels, l.clients[conn]+" stops "+stop.SessionID+" "+stop.Meta["dev.theorem.legion/turn"])
+		case "_session/history":
 			var params legionacp.SessionHistoryParams
 			if err := json.Unmarshal(asked.Params, &params); err != nil {
 				l.t.Errorf("a history request that does not decode: %v", err)
@@ -126,9 +126,9 @@ func (l *launcher) runningTurn() string {
 	for _, raw := range l.lines {
 		read, _ := readLine(raw)
 		switch read.update.Kind {
-		case legionacp.UpdateTurnStarted:
+		case "_turn_started":
 			turn = read.update.Turn
-		case legionacp.UpdateTurnComplete:
+		case "turn_complete":
 			turn = ""
 		}
 	}
@@ -167,7 +167,7 @@ func (l *launcher) say(session string, updates ...string) {
 	for _, update := range updates {
 		number := len(l.lines) + 1
 		line := fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{%q:%d,%q:%d}}`, session, update,
-			legionacp.KeyLine, number, legionacp.KeyAt, l.start+int64(number)*10)
+			"dev.theorem.legion/line", number, "dev.theorem.legion/at", l.start+int64(number)*10)
 		l.append(line)
 	}
 }
@@ -185,9 +185,9 @@ func (l *launcher) loadAt(at int64, update string) {
 	defer l.mu.Unlock()
 	known := ""
 	if at != 0 {
-		known = fmt.Sprintf(`,%q:%d`, legionacp.KeyAt, at)
+		known = fmt.Sprintf(`,%q:%d`, "dev.theorem.legion/at", at)
 	}
-	l.append(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{%q:%d%s}}`, programSession, update, legionacp.KeyLine, len(l.lines)+1, known))
+	l.append(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{%q:%d%s}}`, programSession, update, "dev.theorem.legion/line", len(l.lines)+1, known))
 }
 
 func (l *launcher) append(line string) {
@@ -262,11 +262,12 @@ func (v *viewer) replay() replayFrame {
 	if replay.SessionID != dispatchSession {
 		v.t.Fatalf("the replay names session %q", replay.SessionID)
 	}
-	replay.Frames = slices.DeleteFunc(replay.Frames, func(raw json.RawMessage) bool {
+	for _, raw := range replay.Frames {
 		var frame shownFrame
-		_ = json.Unmarshal(raw, &frame)
-		return frame.Kind == "plan" || frame.Kind == "subagents"
-	})
+		if _ = json.Unmarshal(raw, &frame); frame.Kind == "plan" || frame.Kind == "subagents" {
+			v.t.Errorf("the replay holds a frame of kind %s, which an older page cannot read there", frame.Kind)
+		}
+	}
 	replay.Frames = append(replay.Frames, v.live()...)
 	return replay
 }

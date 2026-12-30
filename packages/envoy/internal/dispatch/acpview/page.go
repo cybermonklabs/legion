@@ -189,7 +189,7 @@ func (r record) at() int64 {
 
 func (f *fold) frame(r record) json.RawMessage {
 	if r.row != nil {
-		return encode(f.rowFrame(r.row))
+		return f.rowFrame(r.row)
 	}
 	c := r.call
 	pictures, omitted := f.pictures(c.pictures)
@@ -199,7 +199,15 @@ func (f *fold) frame(r record) json.RawMessage {
 	}})
 }
 
-func (f *fold) rowFrame(r *row) messageFrame {
+func (f *fold) rowFrame(r *row) json.RawMessage {
+	for limit := contracts.AgentStreamPartChars; ; limit /= 2 {
+		if frame := encode(f.shownRow(r, limit)); len(frame) <= rowFrameBytes || limit == 0 {
+			return frame
+		}
+	}
+}
+
+func (f *fold) shownRow(r *row, limit int) messageFrame {
 	message := shownMessage{
 		ID: r.id, Role: "assistant", At: r.at, HistoryTie: fmt.Sprintf("%042dA", r.first), Parts: make([]any, 0, len(r.parts)),
 		Streaming: r.streaming, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model,
@@ -209,10 +217,10 @@ func (f *fold) rowFrame(r *row) messageFrame {
 	}
 	for _, p := range r.parts {
 		if p.call == nil {
-			message.Parts = append(message.Parts, shownText{p.kind, p.text.String()})
+			message.Parts = append(message.Parts, shownText{p.kind, capText(p.text.String(), limit)})
 			continue
 		}
-		call := shownCall{Type: p.kind, ID: p.call.id, Tool: cmp.Or(p.call.name, "tool"), Args: p.call.args, Title: p.call.title}
+		call := shownCall{Type: p.kind, ID: p.call.id, Tool: cmp.Or(p.call.name, "tool"), Args: capText(p.call.args, limit), Title: p.call.title}
 		if call.Title == call.Tool {
 			call.Title = ""
 		}

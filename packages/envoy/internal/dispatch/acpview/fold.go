@@ -14,6 +14,9 @@ import (
 
 const (
 	rowBytes      = 64 << 10
+	rowFrameBytes = contracts.AgentStreamHistoryBytes / 2
+	partBytes     = 64
+	rowsInAReply  = 50
 	stoppedOutput = "Stopped before it ended."
 	compacting    = "The earlier conversation is being shortened."
 	eventPrefix   = "e:"
@@ -45,6 +48,8 @@ type fold struct {
 	started   bool
 	model     string
 
+	placed int
+
 	state map[string]stateFrame
 	kids  []*subagent
 }
@@ -66,6 +71,7 @@ type row struct {
 	streaming  bool
 	proven     bool
 	size       int
+	before     int
 	user       bool
 	message    string
 	deliveryID string
@@ -199,6 +205,8 @@ func (f *fold) newRow(l line, prefix string, proven bool) *row {
 		id: prefix + strconv.FormatInt(l.number, 10), first: l.number, last: l.number, shown: l.number,
 		at: l.at, proven: f.whole || proven,
 	}
+	f.placed++
+	r.before = f.placed
 	f.rows = append(f.rows, r)
 	return r
 }
@@ -206,11 +214,16 @@ func (f *fold) newRow(l line, prefix string, proven bool) *row {
 func (r *row) touch(l line) { r.last, r.shown = l.number, l.number }
 
 func (r *row) add(kind, message, text string) {
+	if r.user && r.size >= rowBytes {
+		r.parts[len(r.parts)-1].text.over = true
+		return
+	}
 	r.size += len(text)
 	if last := len(r.parts) - 1; last >= 0 && !r.user && r.parts[last].kind == kind && r.parts[last].message == message {
 		r.parts[last].text.add(text, contracts.AgentStreamPartChars)
 		return
 	}
+	r.size += partBytes
 	p := &part{kind: kind, message: message}
 	p.text.add(text, contracts.AgentStreamPartChars)
 	r.parts = append(r.parts, p)
@@ -368,7 +381,7 @@ func (f *fold) replyChunk(l line, kind string) {
 	}
 	f.message = cmp.Or(f.message, message)
 	r := f.open
-	if known := f.replies[message]; known != nil && known.size < rowBytes {
+	if known := f.replies[message]; known != nil && known.size < rowBytes && f.placed-known.before < rowsInAReply {
 		r = known
 	} else if r == nil || r.hasCalls() || r.size >= rowBytes {
 		r = f.startReply(l, r != nil && (r.hasCalls() || r.proven))
@@ -418,6 +431,7 @@ func (f *fold) toolCall(l line, begins bool) {
 		}
 		c.row = r
 		r.parts = append(r.parts, &part{kind: "tool-call", call: c})
+		r.size += partBytes + len(c.id) + contracts.AgentStreamToolTitleChars
 		r.touch(l)
 		f.moved = true
 	}
@@ -429,14 +443,15 @@ func (f *fold) toolCall(l line, begins bool) {
 	f.taskProgress(l, output)
 	if ends {
 		c.failed = c.failed || u.Status == "failed" || u.Status == "" && u.Meta.Exit.Code != nil && *u.Meta.Exit.Code != 0
-		c.end(l)
+		f.end(c, l)
 		f.callEnded = true
 	}
 }
 
-func (c *call) end(l line) {
+func (f *fold) end(c *call, l line) {
 	if c.ended == 0 {
 		c.ended, c.at = l.number, l.at
+		f.placed++
 	}
 	c.shown = l.number
 }
@@ -510,7 +525,7 @@ func (f *fold) endTurn(l line, stopped bool) {
 			if c.streamed.units == 0 {
 				c.output = stoppedOutput
 			}
-			c.end(l)
+			f.end(c, l)
 			c.row.last = l.number
 		}
 	}
@@ -673,7 +688,7 @@ func (f *fold) forget(rows int) {
 		return
 	}
 	records := f.records()
-	clean := f.cleanCuts(records, false)
+	clean := f.cleanCuts(records, false, true)
 	first := len(records) - rows/2
 	for first > 0 && !clean[first] {
 		first--

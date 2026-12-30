@@ -458,7 +458,7 @@ func TestAttachJoinsASession(t *testing.T) {
 		joined, err := c.Attach(t.Context(), legionacp.AttachParams{HistoryPolicy: legionacp.HistoryPendingOnly})
 		done <- answer{joined, err}
 	}()
-	m := a.next(legionacp.MethodAttach)
+	m := a.next("session/attach")
 	if string(m.Params) != `{"historyPolicy":"pending_only"}` {
 		t.Errorf("session/attach carried %s", m.Params)
 	}
