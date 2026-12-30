@@ -205,8 +205,8 @@ func TestOutboxPreservesUnknownPayloadMembersAndEventTypes(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "TT-1", new("session:router"))
 	declared := appendEvent(t, database, broker, model.DeployRecorded.New(model.Event{IssueKey: new("TT-1")}, model.Actor{Kind: "session", ID: "writer"}, model.DeployRecordedEventPayload{Repo: "acme/widgets"}))
-	unknown := appendEvent(t, database, broker, model.PlanRecorded.New(model.Event{IssueKey: new("TT-1"), Notify: true}, model.Actor{Kind: "session", ID: "writer"}, model.PlanRecordedEventPayload{}))
-	if _, err := database.Pool.Exec(t.Context(), `update events set type = 'future.event', payload = '{"future":"kept"}' where id = $1`, unknown.ID); err != nil {
+	unknown := appendEvent(t, database, broker, model.PlanRecorded.New(model.Event{IssueKey: new("TT-1")}, model.Actor{Kind: "session", ID: "writer"}, model.PlanRecordedEventPayload{}))
+	if _, err := database.Pool.Exec(t.Context(), `update events set type = 'future.event', payload = '{"future":"kept"}', notify = true where id = $1`, unknown.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update events set payload = payload || '{"future":{"count":9007199254740993}}'::jsonb where id = $1`, declared.ID); err != nil {
