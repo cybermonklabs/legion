@@ -38,30 +38,43 @@ mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
 echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 
 if [ "$mode" = graph ]; then
+  : "${skeleton:?graph takes the import skeleton}" "${worker_drops:?graph takes the -dropuse flags}"
   export GOCACHE="$work/gocache"
-  mkdir "$work/pristine"
+  refuse() { echo "$who: $*" >&2; exit 1; }
+  uses_of() {
+    "$go" work edit -json go.work | sed -n 's/^[[:space:]]*"DiskPath": "\(.*\)",\{0,1\}$/\1/p'
+  }
+
+  cd "$tree"
+  mkdir -p "$out/root" "$out/worker" "$work/pristine" "$work/worker"
+  uses_of > "$out/root/uses"
+  while IFS= read -r dir; do
+    [[ $dir != /* && /$dir/ != */../* ]] || refuse "go.work: use path must stay inside the workspace: $dir"
+  done < "$out/root/uses"
   cp -RL "$skeleton/." "$work/pristine/"
   chmod -R u+w "$work/pristine"
-  cp -R "$tree/." "$work/pristine/"
+  cp -R . "$work/pristine/"
   chmod -R u+w "$work/pristine"
-  cp -R "$tree" "$work/worker"
-  mapfile -t drops < "$worker_drops"
-  (cd "$work/worker" && "$go" work edit "${drops[@]}")
 
-  refuse() { echo "$who: $*" >&2; exit 1; }
+  # The image has no file of a dropped module, which a module that stays can still name by path.
+  cp go.work go.work.sum "$work/worker/"
+  mapfile -t drops < "$worker_drops"
+  (cd "$work/worker" && "$go" work edit "${drops[@]}" && uses_of) > "$out/worker/uses"
+  while IFS= read -r dir; do
+    mkdir -p "$work/worker/$dir"
+    cp "$dir/go.mod" "$work/worker/$dir/"
+    [ ! -f "$dir/go.sum" ] || cp "$dir/go.sum" "$work/worker/$dir/"
+  done < "$out/worker/uses"
+
   download_all() {
     cd "$1"
     "$go" mod download all || refuse "go mod download all could not finish in the $2 workspace"
-    mkdir -p "$out/$2"
     cp go.work.sum "$out/$2/"
-    "$go" list -m -f '{{.Dir}}' > "$work/dirs"
-    while IFS= read -r dir; do
-      printf '%s\n' "${dir#"$PWD/"}"
-    done < "$work/dirs" > "$out/$2/uses"
   }
   (download_all "$tree" root)
   (download_all "$work/worker" worker)
 
+  find . -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
   cd "$work/pristine"
   while IFS= read -r dir; do
     mkdir -p "$out/modules/$dir"
@@ -70,7 +83,7 @@ if [ "$mode" = graph ]; then
     [ -f "$dir/go.sum" ] || continue
     (cd "$dir" && GOWORK=off "$go" mod tidy -diff) > "$diff" || [ -s "$diff" ] ||
       refuse "go mod tidy -diff in $dir failed with no diff"
-  done < "$out/root/uses"
+  done < "$work/modules"
   "$go" work sync || refuse 'go work sync could not finish'
   while IFS= read -r dir; do
     cp "$dir/go.mod" "$out/modules/$dir/"

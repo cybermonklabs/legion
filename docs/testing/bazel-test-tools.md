@@ -91,11 +91,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A check that reads only import lines names it and sets `GOPROXY=off`, as `//packages/envoy/checks/subject-order` does: with `go`, each run would first unpack every module that the packages import.
 
 - `@go_module_proxy_graph//:proxy` is no tool: it holds what Go's module commands make of the workspace files, for `//bazel/go:check_go_work_sum` alone.
-  Its action runs `go mod download all` at the root and in the worker image's workspace, then `go mod tidy -diff` in each module and `go work sync` over `//bazel/go:workspace_import_skeleton`.
+  Its action runs `go mod download all` at the root and in the worker image's workspace, then `go mod tidy -diff` in each module that has a `go.sum` and `go work sync` over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
   The action declares the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
   `bazel test //bazel/go:check_go_work_sum` compares the results with the committed files: the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
-  A command that cannot finish fails the action, so the test then does not start.
+  A command that cannot finish, or a `use` path outside the workspace, fails the action, so the test then does not start.
   The required pull-request job runs this small test for changes to the root `go.work` or `go.work.sum`, any `go.mod` or `go.sum`, or `packages/daemon/docker/worker.Dockerfile`.
   It also runs when a changed file belongs to the `bazel/go` package.
   An edit below a file's imports does not invalidate its result.

@@ -25,13 +25,13 @@ check_sums worker 'worker image workspace'
 
 for dir in "${uses[@]}"; do
   got=$results/modules/$dir
-  if [[ -s "$got/tidy.diff" ]]; then
+  if ! cmp -s -- "$got/tidy.diff" /dev/null; then
     cat -- "$got/tidy.diff" >&2
     printf '%s: GOWORK=off go mod tidy -diff failed; see Go output above\n' "$dir" >&2
     status=1
   fi
   if ! cmp -s -- "$dir/go.mod" "$got/go.mod"; then
-    printf '%s/go.mod: go work sync changed this file. Run go work sync at the repository root and commit its changes.\n' "$dir" >&2
+    printf '%s/go.mod: go work sync changed this file. Run go work sync at the repository root and commit its changes.\n' "${dir#./}" >&2
     diff -u -- "$dir/go.mod" "$got/go.mod" >&2 || :
     status=1
   fi
