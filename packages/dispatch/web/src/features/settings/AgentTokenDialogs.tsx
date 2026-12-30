@@ -9,8 +9,9 @@ import {
 } from "react";
 
 import type { AgentToken } from "../../api/types";
+import { LONE_MODIFIERS } from "../../components/focus-place";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { useKeymap } from "../shell/keymap";
+import { takesText, useKeymap } from "../shell/keymap";
 import { ModalForm } from "../shell/ModalForm";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";
 import { dialogOpen } from "../shell/useDialog";
@@ -153,6 +154,18 @@ export function NewTokenDialog({
     opener.current?.focus({ preventScroll: true });
     setView(next);
   });
+  const takeBackElsewhere = useEffectEvent((event: Event) => {
+    const { target, type } = event;
+    if (!(target instanceof Element) || opener.current?.contains(target) === true) return;
+    if (type === "focusin" && !takesText(target)) return;
+    if (
+      event instanceof KeyboardEvent &&
+      (event.key === "Escape" || LONE_MODIFIERS[event.key] === true)
+    ) {
+      return;
+    }
+    props.onCancel();
+  });
   useKeymap(
     "global",
     waiting
@@ -165,7 +178,10 @@ export function NewTokenDialog({
             label: "Cancel New token",
             palette: false,
             run: () => {
-              opener.current?.focus({ preventScroll: true });
+              const focused = document.activeElement;
+              if (focused === null || !takesText(focused)) {
+                opener.current?.focus({ preventScroll: true });
+              }
               props.onCancel();
             },
           },
@@ -174,18 +190,20 @@ export function NewTokenDialog({
   );
   useEffect(() => {
     if (!waiting) return;
-    let watching = true;
+    const wait = new AbortController();
+    const { signal } = wait;
+    for (const type of ["click", "focusin", "keydown"]) {
+      document.addEventListener(type, takeBackElsewhere, { capture: true, signal });
+    }
     void loadNewToken().then(
       (body) => {
-        if (watching) show({ body });
+        if (!signal.aborted) show({ body });
       },
       () => {
-        if (watching) show({ failed: true });
+        if (!signal.aborted) show({ failed: true });
       }
     );
-    return () => {
-      watching = false;
-    };
+    return () => wait.abort();
   }, [waiting]);
   if (Body !== undefined) return <Body {...props} />;
   if (waiting) {

@@ -1480,27 +1480,106 @@ test("a press of New token before its form has arrived moves nothing and keeps t
   await expect(label).toBeFocused();
 });
 
-async function holdTokenForm(page: Page): Promise<{ arrive: () => Promise<void> }> {
-  const release = Promise.withResolvers<void>();
+type FormEnd = "arrives" | "cannot load";
+
+async function holdTokenForm(
+  page: Page
+): Promise<{ arrive: () => Promise<void>; end: (end: FormEnd) => Promise<void> }> {
+  const release = Promise.withResolvers<FormEnd>();
   let address: string | undefined;
   await page.route(/\/assets\/NewTokenDialogBody-[\w-]+\.js$/, async (route) => {
     address = route.request().url();
-    await release.promise;
-    await route.continue();
+    await ((await release.promise) === "arrives" ? route.continue() : route.abort());
   });
   await page.goto("/settings");
   await expect(page.getByText("No agent tokens yet.")).toBeVisible();
   await expect.poll(() => address, { message: "Settings asked for the form" }).toBeDefined();
   await page.getByRole("button", { exact: true, name: "New token" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Loading New token…" })).toHaveCount(1);
-  return {
-    arrive: async () => {
-      release.resolve();
-      await page.evaluate(`import(${JSON.stringify(address)}).then(() => undefined)`);
-      await nextFrames(page);
-    },
+  await expect(waitingForForm(page)).toHaveCount(1);
+  const end = async (as: FormEnd) => {
+    release.resolve(as);
+    const loaded = await page.evaluate<boolean>(
+      `import(${JSON.stringify(address)}).then(() => true, () => false)`
+    );
+    expect(loaded, `UNKNOWN: the form that ${as}`).toBe(as === "arrives");
+    await nextFrames(page);
   };
+  return { arrive: () => end("arrives"), end };
 }
+
+function waitingForForm(page: Page): Locator {
+  return page.getByRole("status").filter({ hasText: "Loading New token…" });
+}
+
+function newProjectName(page: Page): Locator {
+  return page
+    .locator("form")
+    .filter({ has: page.getByRole("button", { name: "New project" }) })
+    .getByLabel("Name", { exact: true });
+}
+
+for (const end of ["arrives", "cannot load"] as const) {
+  test(`a New token form that ${end} after the person has gone on to type in another field opens nothing and leaves the focus there`, async ({
+    context,
+    page,
+  }) => {
+    const form = await holdTokenForm(page);
+    const field = newProjectName(page);
+    await field.focus();
+    await page.keyboard.type("Ab");
+    if (end === "cannot load") await context.setOffline(true);
+    try {
+      await form.end(end);
+      await page.keyboard.type("cd");
+      await expect(page.getByRole("dialog", { name: "New token" })).toHaveCount(0);
+      await expect(field, "the focus once the form has ended").toBeFocused();
+      await expect(field).toHaveValue("Abcd");
+    } finally {
+      await context.setOffline(false);
+    }
+  });
+}
+
+test("Escape in a text field while the New token form is on its way leaves the focus in the field", async ({
+  page,
+}) => {
+  const { arrive } = await holdTokenForm(page);
+  const field = newProjectName(page);
+  await field.focus();
+  await page.keyboard.press("Escape");
+  await expect(field, "the focus after Escape").toBeFocused();
+  await page.getByRole("button", { exact: true, name: "New token" }).dispatchEvent("click");
+  await expect(waitingForForm(page), "a press that moves no focus").toHaveCount(1);
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(waitingForForm(page)).toHaveCount(0);
+  await expect(field, "the focus after the second Escape").toBeFocused();
+  await arrive();
+  await expect(page.getByRole("dialog", { name: "New token" })).toHaveCount(0);
+});
+
+test("a key or a press on another part of the page takes back a New token press whose form is on its way", async ({
+  page,
+}) => {
+  const { arrive } = await holdTokenForm(page);
+  const opener = page.getByRole("button", { exact: true, name: "New token" });
+  await page.keyboard.press("Tab");
+  await expect(opener).not.toBeFocused();
+  await expect(
+    page.locator("input:focus, textarea:focus"),
+    "UNKNOWN: Tab went to text"
+  ).toHaveCount(0);
+  await page.keyboard.press("Control");
+  await expect(waitingForForm(page), "Tab off the button, then Ctrl alone").toHaveCount(1);
+  await page.keyboard.press("Tab");
+  await expect(waitingForForm(page), "a key on another control").toHaveCount(0);
+  await opener.click();
+  await expect(waitingForForm(page)).toHaveCount(1);
+  await page.getByRole("heading", { exact: true, name: "Agent tokens" }).click();
+  await expect(waitingForForm(page), "a press elsewhere").toHaveCount(0);
+  await arrive();
+  await expect(page.getByRole("dialog", { name: "New token" })).toHaveCount(0);
+});
 
 test("Escape before the New token form has arrived takes the press back: the dialog never opens and New token has the focus", async ({
   page,
@@ -1538,12 +1617,13 @@ test("a New token form that arrives while another dialog is open opens nothing a
   page,
 }) => {
   const { arrive } = await holdTokenForm(page);
-  await page.keyboard.press("ControlOrMeta+k");
-  const search = page.getByRole("dialog").getByRole("combobox");
-  await expect(search).toBeFocused();
+  await page.keyboard.press("i");
+  const focused = page.getByRole("dialog", { exact: true, name: "Inbox" }).locator(":focus");
+  await expect(focused).toHaveCount(1);
+  await expect(waitingForForm(page), "UNKNOWN: the drawer itself ended the wait").toHaveCount(1);
   await arrive();
   await expect(page.getByRole("dialog", { name: "New token" })).toHaveCount(0);
-  await expect(search, "the focus once the form has arrived").toBeFocused();
+  await expect(focused, "the focus once the form has arrived").toHaveCount(1);
 });
 
 test("at 1280 px with a coarse pointer no press area of the New token dialog's expiry choices and date covers another", async ({
