@@ -10,42 +10,44 @@ import (
 )
 
 type mailKnown struct {
-	box         string
-	boxSure     bool
-	boxAt       time.Time
-	heard       uint64
-	mayCount    uint64
-	mayReach    uint64
-	number      uint64
-	reset       bool
-	resetAt     time.Time
-	resetWaits  time.Time
-	more        bool
-	pageFrom    time.Time
-	pageUntil   time.Time
-	gapsAsked   bool
-	owesAnother bool
-	reading     []seen
-	through     native.SessionPlace
-	floor       native.SessionPlace
-	confirmed   uint64
-	knowsPlace  bool
-	sentHighest uint64
-	askedAt     time.Time
-	items       []*held
-	gaps        map[string]gapStands
-	overAt      map[string]time.Time
-	receiptAt   time.Time
-	finished    map[string]string
-	refusals    map[string]*refusalOwed
-	putOffAt    map[string]time.Time
-	highest     uint64
-	newest      *native.SessionHandled
-	sentNewest  *native.SessionHandled
-	lastBeat    time.Time
-	heardFirst  bool
-	beatConn    int
-	placeSure   bool
+	box           string
+	boxSure       bool
+	boxAt         time.Time
+	heard         uint64
+	mayCount      uint64
+	mayReach      uint64
+	number        uint64
+	reset         bool
+	resetAt       time.Time
+	resetWaits    time.Time
+	more          bool
+	pageFrom      time.Time
+	pageUntil     time.Time
+	gapsAsked     bool
+	owesAnother   bool
+	reading       []seen
+	through       native.SessionPlace
+	floor         native.SessionPlace
+	confirmed     uint64
+	knowsPlace    bool
+	answeredPlace native.SessionPlace
+	oldFloor      uint64
+	sentHighest   uint64
+	askedAt       time.Time
+	items         []*held
+	gaps          map[string]gapStands
+	overAt        map[string]time.Time
+	receiptAt     time.Time
+	finished      map[string]string
+	refusals      map[string]*refusalOwed
+	putOffAt      map[string]time.Time
+	highest       uint64
+	newest        *native.SessionHandled
+	sentNewest    *native.SessionHandled
+	lastBeat      time.Time
+	heardFirst    bool
+	beatConn      int
+	placeSure     bool
 }
 
 type gapStands int
@@ -87,6 +89,12 @@ func newMailKnown() mailKnown {
 
 func (w *world) newReading() {
 	w.placeSure = false
+	w.oldFloor = max(w.oldFloor, w.floor.Seq)
+	if w.floor.Seq > w.confirmed {
+		w.floor = w.answeredPlace
+	}
+	w.through = w.floor
+	w.forgetsWhatIsRead()
 	w.dropWaiting()
 	w.resets()
 	w.resetWaits, w.pageFrom, w.pageUntil = time.Time{}, time.Time{}, time.Time{}
@@ -121,6 +129,7 @@ func (w *world) hearsMailbox(id string, sentAt time.Time) {
 		return
 	}
 	w.sentHighest = 0
+	w.answeredPlace, w.oldFloor = native.SessionPlace{}, 0
 	w.heard, w.through, w.floor, w.confirmed, w.knowsPlace, w.reading, w.highest = 0, native.SessionPlace{}, native.SessionPlace{}, 0, false, nil, 0
 	w.dropWaiting()
 	w.resets()
@@ -158,6 +167,20 @@ func (w *world) firstWaiting() *held {
 	return w.items[i]
 }
 
+func (w *world) forgetsWhatIsRead() {
+	w.reading = slices.DeleteFunc(slices.Clone(w.reading), func(s seen) bool { return !w.isOpen(s.message) && !w.refusing(s.message) })
+}
+
+func (w *world) passesWhatIsGone(c call, p *native.SessionMailPage, own native.SessionPlace) {
+	for _, m := range w.messages {
+		at := w.copyOfMessage(m)
+		brought := slices.ContainsFunc(p.Copies, func(x native.SessionMailCopy) bool { return x.MessageID == m.id })
+		if !brought && (at == nil || at.seq > c.mail.After[sessionID] && at.seq <= own.Seq) {
+			delete(w.offSince, m.name)
+		}
+	}
+}
+
 func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 	if !w.takesPages(c.at) || c.at.Before(w.resetAt) {
 		return
@@ -176,7 +199,7 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 	before := w.number
 	if !asked {
 		before = 0
-		w.reading = slices.DeleteFunc(slices.Clone(w.reading), func(s seen) bool { return !w.isOpen(s.message) && !w.refusing(s.message) })
+		w.forgetsWhatIsRead()
 		if named {
 			w.reset = false
 		}
@@ -206,6 +229,7 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 	if w.mayCount > w.number {
 		w.asks(&w.owesAnother)
 	}
+	w.passesWhatIsGone(c, p, own)
 	w.more = p.More || p.RetryAfterMs > 0
 	w.pageFrom, w.pageUntil = time.Time{}, time.Time{}
 	if p.RetryAfterMs > 0 {
@@ -363,8 +387,15 @@ func (w *world) judgeReceipt(c call) {
 		}
 	}
 	if place, ok := r.Places[sessionID]; ok {
-		if should, known := w.place(); known && place.Seq < should.Seq && r.MailboxID == w.box {
+		should, known := w.place()
+		switch {
+		case r.MailboxID != w.box:
+		case !known && place.Seq > w.oldFloor:
+			w.fail("place", "%s names a place, and the library knows none", c)
+		case place.Seq < should.Seq:
 			w.fail("place", "%s names an older place than %d", c, should.Seq)
+		case w.knowsPlace && w.confirmed > place.Seq && len(r.Gaps) == 0 && !w.newestUnsaid():
+			w.fail("place", "%s says nothing new, and the service has answered the place %d", c, w.confirmed)
 		}
 	} else if _, known := w.place(); known && w.placeSure && w.box == r.MailboxID {
 		w.fail("place", "%s names no place, and the library knows it", c)
@@ -440,7 +471,7 @@ func (w *world) hearsPlace(c call, p *native.SessionPlaces) bool {
 	if p.MailboxID != w.box || c.receipt.MailboxID != w.box {
 		return true
 	}
-	w.confirmed, w.knowsPlace = p.Places[sessionID].Seq, true
+	w.confirmed, w.answeredPlace, w.knowsPlace = p.Places[sessionID].Seq, p.Places[sessionID], true
 	sent, ok := c.receipt.Places[sessionID]
 	return !ok || w.confirmed >= sent.Seq
 }

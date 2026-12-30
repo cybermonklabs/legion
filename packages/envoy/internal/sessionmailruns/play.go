@@ -215,6 +215,8 @@ func (w *world) step(s Step) {
 		w.longWait = true
 	case "note_gap":
 		w.stores.addGap(s.Name, uint64(time.Now().UnixMilli()), 0, false)
+	case "slow_saves":
+		w.savesSlowUntil, w.savesTake = time.Now().Add(s.For.d()), s.Within.d()
 	case "slow":
 		w.slowUntil, w.slowFor = time.Now().Add(s.For.d()), s.Within.d()
 	case "away":

@@ -100,10 +100,12 @@ type Step struct {
 }
 
 // Said is what a library has to answer when the host asks how the mail stands. OpenFor is how long the oldest call is
-// open.
+// open, and MovedAgo how long ago the answered place moved.
 type Said struct {
 	Number       uint64            `json:"number"`
 	Answered     uint64            `json:"answered"`
+	Reach        uint64            `json:"reach"`
+	MovedAgo     seconds           `json:"moved_ago"`
 	HandledAbove uint64            `json:"handled_above"`
 	OpenFor      seconds           `json:"open_for"`
 	CameLive     uint64            `json:"came_live"`
@@ -193,7 +195,7 @@ var (
 	}
 	stepNames = []string{
 		"start", "store", "live", "rights", "break", "moment", "restore", "crash", "stop", "end", "follow", "unfollow",
-		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "list_waits", "ask", "long_wait", "slow", "note_gap", "host_forgets",
+		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "list_waits", "ask", "long_wait", "slow", "slow_saves", "note_gap", "host_forgets",
 	}
 )
 

@@ -40,11 +40,13 @@ type Status struct {
 }
 
 // MailStatus says how the mail stands and how it arrives: the library's own number, the place that the service has
-// answered, since when the oldest call is open, how many handled copies lie above the place, how many copies came live
+// answered and when it last moved, the highest number that the library has heard of, since when the oldest call is open, how many handled copies lie above the place, how many copies came live
 // and how many by a page, and how many reads went out for each reason: first page, higher number, more, gap, put off
 // and again.
 type MailStatus struct {
 	Number, Answered     uint64
+	Reach                uint64
+	AnsweredMovedAt      time.Time
 	OldestOpenSince      time.Time
 	HandledAbove         uint64
 	CameLive, CameByPage uint64
@@ -109,6 +111,8 @@ type world struct {
 	connRights                                                           string
 	liveWorks                                                            bool
 	slowUntil                                                            time.Time
+	savesSlowUntil                                                       time.Time
+	savesTake                                                            time.Duration
 	slowFor                                                              time.Duration
 	awayUntil, unknownUntil, noListUntil, mailWaitsUntil, listWaitsUntil time.Time
 	longWait                                                             bool

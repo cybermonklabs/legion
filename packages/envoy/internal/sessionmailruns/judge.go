@@ -261,7 +261,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		if !w.hearsPlace(c, a.places) {
 			*p = before
 			p.fails(now)
-			p.repairs = true
+			p.repairs, p.since = true, time.Time{}
 		}
 	case a.refused != nil:
 		w.hearsRefused(c)

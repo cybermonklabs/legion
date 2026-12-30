@@ -447,7 +447,7 @@ func (o *Outside) Save(news News, stored func(error)) {
 	}
 	w.saving = true
 	w.judgeSave(news)
-	after := w.data.World.SaveAfter.d()
+	after := w.saveTakes()
 	switch f.due {
 	case "save_waits":
 		after = w.data.World.SaveWaits.d()
@@ -500,7 +500,7 @@ func (o *Outside) WholeList(answer func(changes []Change, known bool)) {
 	f := w.fault(callWhole)
 	w.takes(f)
 	w.judgeHostAsked()
-	after := w.data.World.SaveAfter.d()
+	after := w.saveTakes()
 	if f.due == "save_waits" {
 		after = w.data.World.SaveWaits.d()
 	}
@@ -575,4 +575,11 @@ func (w *world) newsText(n News) string {
 		add("missing %s", m.Project)
 	}
 	return text
+}
+
+func (w *world) saveTakes() time.Duration {
+	if time.Now().Before(w.savesSlowUntil) {
+		return w.savesTake
+	}
+	return w.data.World.SaveAfter.d()
 }

@@ -105,7 +105,7 @@ var bentFlaws = []flaw{
 	{name: neverReconciles, statement: "sign-in", says: "no call asks for the list whose number", script: "two programs that change nothing"},
 	{name: goesOnBeforeTheNames, statement: "add back", says: "before the host has named its topics", script: "a mark without a list"},
 	{name: neverAsksTheHost, statement: "add back", says: "the host is not asked for its topics", script: "a mark without a list"},
-	{name: "says that the host saved what it did not", statement: "told", says: "and it has not", script: "topics", bend: bend{list: func(_ *sample, r *native.SessionListRequest) {
+	{name: "says that the host saved what it did not", statement: "told", says: "and none stands that it has saved", script: "topics", bend: bend{list: func(_ *sample, r *native.SessionListRequest) {
 		if !r.Start {
 			r.Saved = append(r.Saved, topic1)
 		}

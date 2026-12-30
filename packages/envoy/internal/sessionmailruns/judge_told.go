@@ -2,6 +2,7 @@ package sessionmailruns
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -89,14 +90,20 @@ func (w *world) owesWords() []debt {
 }
 
 func (w *world) watchWishes() {
+	topics := maps.Clone(w.wishSince)
 	for _, c := range w.host.Changes {
-		if _, ok := w.wishSince[c.Topic]; !ok && !w.settled[c.ID] {
-			w.wishSince[c.Topic] = time.Now()
-		}
+		topics[c.Topic] = time.Time{}
 	}
-	for topic := range w.wishSince {
-		if len(w.waiting(topic)) == 0 {
+	for topic := range w.made {
+		topics[topic] = time.Time{}
+	}
+	for topic := range topics {
+		_, counts := w.wishSince[topic]
+		switch waits := len(w.waiting(topic)) > 0; {
+		case !waits:
 			delete(w.wishSince, topic)
+		case !counts:
+			w.wishSince[topic] = time.Now()
 		}
 	}
 }
@@ -166,14 +173,15 @@ func (w *world) judgeAsked(s Status, says Said) {
 	}
 	got := Said{
 		Number: s.Mail.Number, Answered: s.Mail.Answered, HandledAbove: s.Mail.HandledAbove, CameLive: s.Mail.CameLive, CameByPage: s.Mail.CameByPage,
-		DroppedLive: s.DroppedLive, Reads: s.Mail.Reads, OpenFor: says.OpenFor,
+		DroppedLive: s.DroppedLive, Reads: s.Mail.Reads, OpenFor: says.OpenFor, Reach: s.Mail.Reach, MovedAgo: says.MovedAgo,
 	}
 	open := time.Duration(0)
 	if !s.Mail.OldestOpenSince.IsZero() {
 		open = time.Since(s.Mail.OldestOpenSince)
 	}
-	if !reflect.DeepEqual(got, says) || (open-says.OpenFor.d()).Abs() > atOnce {
-		w.fail("told", "the library says of its mail %+v, open for %s, want %+v", got, open, says)
+	moved := time.Since(s.Mail.AnsweredMovedAt)
+	if !reflect.DeepEqual(got, says) || (open-says.OpenFor.d()).Abs() > atOnce || (moved-says.MovedAgo.d()).Abs() > atOnce {
+		w.fail("told", "the library says of its mail %+v, open for %s, moved %s ago, want %+v", got, open, moved, says)
 	}
 }
 

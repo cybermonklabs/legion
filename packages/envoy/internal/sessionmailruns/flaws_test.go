@@ -138,6 +138,14 @@ const (
 	endsThePresenceOnce             = "ends its presence once and never again"
 	repeatsTheGoodbyeAtOnce         = "repeats the end of its presence at once"
 	endsThePresenceAfterTheList     = "ends its presence only after the answer to the end of its list"
+	letsADyingFollowExplain         = "lets a follow explain a difference although a waiting notice ends it"
+	letsAnAnsweredChangeExplain     = "lets an answered change explain a difference until its answer is saved"
+	makesNoFollowBesideADyingOne    = "makes no follow of its own beside one that a waiting notice ends"
+	answersAHigherPlace             = "sends a receipt because of a higher place"
+	inventsAPlace                   = "invents a place before its first copy is handled"
+	asksTheHostAlthoughItRemembers  = "asks the host although it remembers the list"
+	keepsItsPlaceOverAConnection    = "keeps its own place over a new connection"
+	countsWhatIsGone                = "counts a put-off copy that is gone as a standstill"
 	forgetsTheTimeOfTheList         = "forgets the time that the service named for its list when a read finds none"
 	signsInBeforeItSaves            = "signs in for the other log before it saves the list"
 	holdsThePresenceWithoutAList    = "holds the end of the presence although no list can be named"
@@ -309,6 +317,14 @@ var flaws = []flaw{
 	{name: endsThePresenceOnce, statement: "end for good", says: "the end of the presence has no answer, and does not go out again", script: "the session has five seconds to end", call: "heartbeat 2", fault: "request_lost"},
 	{name: repeatsTheGoodbyeAtOnce, statement: "end for good", says: "the end of the presence goes out again", script: "the session has five seconds to end", call: "heartbeat 2", fault: "request_lost"},
 	{name: endsThePresenceAfterTheList, statement: "end for good", says: "the presence does not end, and nothing holds it any more", script: "the session has five seconds to end", call: "list 4", fault: "answer_slow"},
+	{name: letsADyingFollowExplain, statement: "told", says: "as taken on, want map[notifications.dispatch.issue.ACME.ACME-1.>:changed_elsewhere]", script: "a marked follow waits for the word on its removal"},
+	{name: letsAnAnsweredChangeExplain, statement: "told", says: "as taken on, want map[notifications.dispatch.issue.ACME.ACME-3.>:changed_elsewhere]", script: "an answered change waits for its save"},
+	{name: makesNoFollowBesideADyingOne, statement: "save", says: "changes of the library for [], want [later]", script: "a topic has to wait while the word on it waits too"},
+	{name: answersAHigherPlace, statement: "place", says: "says nothing new, and the service has answered the place", script: "another program confirms", call: "receipt 3", fault: "request_lost"},
+	{name: inventsAPlace, statement: "place", says: "names a place, and the library knows none", script: "the first copy of all stays open"},
+	{name: asksTheHostAlthoughItRemembers, statement: "whole list", says: "the list of the base is remembered", script: "no list is left"},
+	{name: keepsItsPlaceOverAConnection, statement: "place", says: "passes m2, which is neither handled nor refused", script: "a hidden copy cannot be judged when it comes to light"},
+	{name: countsWhatIsGone, statement: "standstill", says: "the mail stands still, and it has moved", script: "a refusal finds the copy gone", call: "give 2", fault: "host_not_now"},
 	{name: forgetsTheTimeOfTheList, statement: "waits", says: "before its time", script: "the list has a time and the read finds none"},
 	{name: holdsThePresenceWithoutAList, statement: "end for good", says: "the presence does not end, and nothing holds it any more", script: "the session ends before any list is named"},
 	{name: endsThePresenceAtTheLastMoment, statement: "stop", says: "the presence does not end within the bound", script: "the program has one second to stop"},

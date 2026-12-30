@@ -196,7 +196,7 @@ func (w *world) judgeList(c call) {
 	}
 	for _, topic := range r.Saved {
 		if _, heard := w.words[topic]; !heard {
-			w.fail("told", "%s says that the host has saved %s, and it has not", c, w.data.shortTopic(topic))
+			w.fail("told", "%s says that the host has saved the word on %s, and none stands that it has saved", c, w.data.shortTopic(topic))
 		}
 	}
 	if !signs && !restates && len(r.Add)+len(r.Remove)+len(r.Saved) == 0 && !w.reconciles {
@@ -233,6 +233,11 @@ func (w *world) waiting(topic string) []Change {
 		out = append([]Change{own}, out...)
 	}
 	return out
+}
+
+func (w *world) counts(topic string) bool {
+	ends := w.wordsHeard[topic] != "" && w.toldAt[topic].IsZero()
+	return slices.ContainsFunc(w.waiting(topic), func(c Change) bool { return !ends || c.Ends || !c.WasFollowed })
 }
 
 func (w *world) idsOf(r *native.SessionListRequest) map[string][]string {
@@ -348,12 +353,12 @@ func (w *world) takesIn(l *native.SessionList, t carried, stored bool) *adoption
 	w.hearsWords(l.TakenOff, l.LogID, l.ListSeq)
 	if w.remembered {
 		for _, topic := range w.topics {
-			if !slices.Contains(l.Topics, topic) && len(w.waiting(topic)) == 0 && w.wordsHeard[topic] == "" {
+			if !slices.Contains(l.Topics, topic) && !w.counts(topic) && w.wordsHeard[topic] == "" {
 				a.off[topic] = changedElsewhere
 			}
 		}
 		for _, topic := range a.topics {
-			if !slices.Contains(w.topics, topic) && len(w.waiting(topic)) == 0 {
+			if !slices.Contains(w.topics, topic) && !w.counts(topic) {
 				a.on[topic] = changedElsewhere
 			}
 		}
@@ -438,7 +443,7 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 	}
 	for _, topic := range later {
 		delete(a.off, topic)
-		if len(w.waiting(topic)) == 0 {
+		if !w.counts(topic) {
 			a.changes = append(a.changes, topic)
 			w.made[topic] = Change{Topic: topic}
 		}
@@ -663,6 +668,9 @@ func (w *world) judgeHostAsked() {
 	w.letsOpenListEnd()
 	if !w.noList && w.addsBack == nil {
 		w.fail("whole list", "the host is asked for its topics, and nothing needs them")
+	}
+	if w.noList && w.base != nil && w.addsBack == nil {
+		w.fail("whole list", "the host is asked for its topics, and the list of the base is remembered")
 	}
 	if w.noList && w.knowsNamed && w.addsBack == nil {
 		w.fail("whole list", "the host is asked for its topics again, and it has answered")
