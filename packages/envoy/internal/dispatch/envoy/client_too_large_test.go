@@ -114,13 +114,15 @@ func TestASendAppliesSessionCopyFormToItsProject(t *testing.T) {
 		name    string
 		form    subjectnames.SessionCopyForm
 		project string
+		public  bool
 		want    string
 		named   bool
 	}{
-		{name: "form off with project", form: false, project: "TEST"},
+		{name: "form off with a public project", form: false, project: "TEST", public: true},
 		{name: "form off without project", form: false, project: ""},
-		{name: "form on with project", form: true, project: "TEST", want: "TEST", named: true},
-		{name: "form on without project", form: true, project: "", want: "_", named: true},
+		{name: "form on with a public project", form: true, project: "TEST", public: true, want: "TEST", named: true},
+		{name: "form on with a project not known to be public", form: true, project: "TEST"},
+		{name: "form on without project", form: true, project: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -135,7 +137,7 @@ func TestASendAppliesSessionCopyFormToItsProject(t *testing.T) {
 			token := filepath.Join(t.TempDir(), "listener-account-token")
 			writeAccountToken(t, token, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
 			client := New(listener.URL, WithAccountTokenFile(token), WithSessionCopyForm(tc.form), WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
-			if _, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello", IdempotencyKey: "k", Project: tc.project}); err != nil {
+			if _, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello", IdempotencyKey: "k", Project: tc.project, ProjectPublic: tc.public}); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			got, named := body["project"]

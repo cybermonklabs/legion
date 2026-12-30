@@ -473,7 +473,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		for subject := range pending[index].refused {
 			delivered.add(subject)
 		}
-		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered, copyForm: deps.SessionCopyForm}
+		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
 			result.sendable++
 		}
@@ -1700,8 +1700,6 @@ func (e *batchEvent) dependencyWake(target taskDependentIssue) (destination, err
 
 // destinations is what one event is sent to, each subject once.
 type destinations struct {
-	project        string
-	copyForm       subjectnames.SessionCopyForm
 	list           []destination
 	seen           map[string]struct{}
 	directRefusals map[string]struct{}
@@ -1742,6 +1740,8 @@ func (d *destinations) addDestination(dest destination) {
 
 const invalidDirectSubject = "session ID is not one literal NATS subject token"
 
+// addDirectSession adds the copy for one session on the session's agent subject. At its turn the copy takes the form that
+// Dispatch's setting and its event's project give it (ownerLanes.placeCopies).
 func (d *destinations) addDirectSession(sessionID, label, id string) {
 	if !native.ValidSubjectToken(sessionID) {
 		if d.directRefusals == nil {
@@ -1750,8 +1750,7 @@ func (d *destinations) addDirectSession(sessionID, label, id string) {
 		d.directRefusals[contracts.LegacyAgentSubject(sessionID)] = struct{}{}
 		return
 	}
-	placed, err := d.copyForm.Place(d.project, sessionID)
-	dest := destination{subject: placed.Subject, topic: placed.Topic, unnamed: err, label: label, id: id}
+	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), session: sessionID, label: label, id: id}
 	d.markPostIntentCopy(&dest)
 	d.addDestination(dest)
 }
@@ -1787,7 +1786,7 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 // (unansweredRecipients) still lets the owner topic, the route and the claimant go first.
 func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
-	d := &destinations{project: item.project(), copyForm: item.copyForm, seen: map[string]struct{}{}}
+	d := &destinations{seen: map[string]struct{}{}}
 	if event.Type == model.ControllerFeedEventType {
 		role := contracts.ControllerRoleToken(strings.ToLower(event.Project))
 		d.addRole(role, "controller feed", role)

@@ -161,7 +161,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) s
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
-	input.DirectSend, input.Project = d.directSend, d.project
+	input.DirectSend, input.Project, input.ProjectPublic = d.directSend, d.project, s.takesSessionCopyForm(ctx, d.project)
 	input.LimitPassed = d.sendLimitPassed
 	send, err := s.Deps.Envoy.Send(ctx, input)
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {

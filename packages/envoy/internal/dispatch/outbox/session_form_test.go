@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -41,8 +42,8 @@ func recordedOn(t *testing.T, rig *roleRig, event model.Event) []string {
 
 // TestEachCopyForASessionGoesWhereTheSwitchPlacesIt sends one event down each of the outbox's paths
 // to a session: the batch's own copy, a role's forward, and the forward of a copy whose keep ended.
-// The switch moves the copy and what the event records, and moves neither its message id nor, for a
-// role, its topic.
+// The switch moves the first two and what the event records, and moves neither the message id nor, for a
+// role, the topic. It leaves the third on the holder's agent subject.
 func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 	t.Parallel()
 	for _, path := range roomPaths() {
@@ -58,7 +59,7 @@ func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 
 				agent := "notifications.agent." + s.holder
 				subject, topic := agent, agent
-				if form {
+				if form && !path.kept {
 					subject, topic = "notifications.dispatch.agent.TT."+s.holder, "notifications.agent.TT."+s.holder
 				}
 				recorded := subject
@@ -103,7 +104,7 @@ func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 				deps.SessionCopyForm = before
 				sender := rig.client.WindowUntil(nil)
 				if path.session {
-					placed, err := before.Place("TT", s.holder)
+					placed, err := before.Place("TT", s.holder, true)
 					if err != nil {
 						t.Fatalf("place the first copy: %v", err)
 					}
@@ -114,7 +115,7 @@ func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 					}
 				} else {
 					item.Topic = contracts.RoleTopicPrefix + s.role
-					first := &roleForward{project: "TT", holder: s.holder, resolvedAt: deps.now()}
+					first := &roleForward{project: "TT", public: true, holder: s.holder, resolvedAt: deps.now()}
 					if err := <-first.forward(deps, sender, item); err != nil {
 						t.Fatalf("store the first forward: %v", err)
 					}
@@ -128,6 +129,116 @@ func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 				}
 				recordedOn(t, rig.roleRig, s.event)
 			})
+		}
+	}
+}
+
+// TestACopyTakesDispatchsFormOnlyWhereItsEventIsKnownToBePublic has the form on, and turns the project
+// before the event is written and between its write and its send.
+func TestACopyTakesDispatchsFormOnlyWhereItsEventIsKnownToBePublic(t *testing.T) {
+	t.Parallel()
+	const private, public = model.ProjectPrivate, model.ProjectPublic
+	for _, tc := range []struct {
+		name           string
+		before, after  []string
+		unsaid, onForm bool
+	}{
+		{name: "in a public project", onForm: true},
+		{name: "in a project that is public again", before: []string{private, public}, onForm: true},
+		{name: "in a private project", before: []string{private}},
+		{name: "in a project that turned private since", after: []string{private}},
+		{name: "written in private, in a project that is public again", before: []string{private}, after: []string{public}},
+		{name: "with its project's state at its write unsaid, in a project that is public again", before: []string{private, public}, unsaid: true},
+	} {
+		for _, path := range roomPaths()[:2] {
+			t.Run(path.name+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newRoomRig(t, path, true)
+				turn := func(visibilities []string) {
+					t.Helper()
+					for _, visibility := range visibilities {
+						if err := switchVisibility(t.Context(), rig.database, rig.broker, "TT", visibility); err != nil {
+							t.Fatalf("make the project %s: %v", visibility, err)
+						}
+					}
+				}
+				turn(tc.before)
+				s := rig.owe(t, 1, 100)
+				if tc.unsaid {
+					if _, err := rig.database.Pool.Exec(t.Context(), `update events set private_at_write = null where id = $1`, s.event.ID); err != nil {
+						t.Fatalf("clear what event %d says of its write: %v", s.event.ID, err)
+					}
+				}
+				turn(tc.after)
+
+				path.send(t, s)
+
+				subject := "notifications.agent." + s.holder
+				if tc.onForm {
+					subject = "notifications.dispatch.agent.TT." + s.holder
+				}
+				var toHolder, onPublic []string
+				for _, copied := range sentCopies(t, rig.conn)[s.event.ID] {
+					copied, _, _ = strings.Cut(copied, " ")
+					if strings.HasSuffix(copied, "."+s.holder) {
+						toHolder = append(toHolder, copied)
+					}
+					if strings.HasPrefix(copied, "notifications.dispatch.") {
+						onPublic = append(onPublic, copied)
+					}
+				}
+				if !slices.Equal(toHolder, []string{subject}) {
+					t.Errorf("the holder's copies are on %q, want one on %s", toHolder, subject)
+				}
+				if !tc.onForm && len(onPublic) > 0 {
+					t.Errorf("the public subjects %q carry the event", onPublic)
+				}
+				recordedOn(t, rig.roleRig, s.event)
+			})
+		}
+	}
+}
+
+// TestEachTurnPlacesACopyByTheReadingOfThatTurn gives a chain's copies one reading after another.
+func TestEachTurnPlacesACopyByTheReadingOfThatTurn(t *testing.T) {
+	t.Parallel()
+	const agent, form = "notifications.agent.s1", "notifications.dispatch.agent.TT.s1"
+	c := &chain{owner: "T-1"}
+	for i, writtenPrivate := range []bool{true, false, false} {
+		dest := destination{subject: agent, session: "s1", id: "s1"}
+		event := &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: int64(i + 1), Project: "TT"}, privateAtWrite: new(writtenPrivate)},
+			destinationsOf: []destination{dest}}
+		send := &chainSend{event: event, dest: dest}
+		event.sends = []*chainSend{send}
+		c.sends = append(c.sends, send)
+	}
+	public := access.ProjectPrivacy{Exists: true, Newest: 2, NewestState: "cancelled"}
+	lanes := &ownerLanes{deps: Deps{SessionCopyForm: true, laneClock: func() time.Time { return fixtureTime }}}
+	for _, step := range []struct {
+		name           string
+		says           access.ProjectPrivacy
+		next, expiries int
+		want           []string
+	}{
+		{"the first is of an event written in private", public, 0, 0, []string{agent, form, agent}},
+		{"the second goes on the form, alone", public, 1, 0, []string{agent, form, agent}},
+		{"the project is private at the second's turn", access.ProjectPrivacy{Exists: true, Private: true, Newest: 3, NewestState: "committed"}, 1, 0, []string{agent, agent, agent}},
+		{"the project is not in the answer", access.ProjectPrivacy{}, 1, 0, []string{agent, agent, agent}},
+		{"the third's turn", public, 2, 0, []string{agent, agent, form}},
+		{"the third's reading ended before its write", public, 2, 1, []string{agent, agent, agent}},
+	} {
+		c.next, c.sends[step.next].expiries = step.next, step.expiries
+		lanes.reading = &visibilityReading{projects: map[string]access.ProjectPrivacy{"TT": step.says}, until: fixtureTime.Add(time.Second)}
+		lanes.placeCopies(t.Context(), c, DefaultLaneWindow)
+		for i, send := range c.sends {
+			onForm := step.want[i] == form
+			if send.dest.subject != step.want[i] || send.event.destinationsOf[0].subject != step.want[i] {
+				t.Errorf("%s: event %d's copy goes on %s and is recorded on %s, want %s", step.name, i+1,
+					send.dest.subject, send.event.destinationsOf[0].subject, step.want[i])
+			}
+			if i == step.next && (send.reading != nil) != onForm {
+				t.Errorf("%s: event %d's copy goes in a reading's window: %t, want %t", step.name, i+1, send.reading != nil, onForm)
+			}
 		}
 	}
 }

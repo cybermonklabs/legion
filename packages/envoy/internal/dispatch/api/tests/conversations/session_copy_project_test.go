@@ -11,7 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -31,11 +34,14 @@ func requireSentProject(t *testing.T, sent []map[string]any, form subjectnames.S
 		t.Fatalf("the listener took %v, want one send", sent)
 	}
 	project, named := sent[0]["project"]
-	if form && project != want {
+	if !form {
+		want = ""
+	}
+	if want != "" && project != want {
 		t.Errorf("the send names the project %v, want %s", project, want)
 	}
-	if named && !bool(form) {
-		t.Errorf("the send names the project %v, want no project while the form is off", project)
+	if want == "" && named {
+		t.Errorf("the send names the project %v, want no project", project)
 	}
 }
 
@@ -72,7 +78,7 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 				"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 			}, "alice")).ID
 		}},
-		{name: "a direct message", want: "_", onMessage: true, post: func(t *testing.T, handler http.Handler) string {
+		{name: "a direct message", onMessage: true, post: func(t *testing.T, handler http.Handler) string {
 			return requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "Can this ship?", "delivery": "steer"}, "alice")).ID
 		}},
 	} {
@@ -90,6 +96,64 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 				t.Fatalf("the mention's attempts settled %#v, want one sent", attempts)
 			}
 			requireSentProject(t, sends(), true, tc.want)
+		})
+	}
+}
+
+// TestAPostStaysOnItsSessionsAgentSubjectOnceItsProjectTurnedPrivate has the form on, and turns the project
+// before the post. A post in a project that is public again stays there too, since a later send carries the
+// text of an edit that may have been made in private.
+func TestAPostStaysOnItsSessionsAgentSubjectOnceItsProjectTurnedPrivate(t *testing.T) {
+	t.Parallel()
+	turnedIssue := func(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, again bool) string {
+		t.Helper()
+		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A post", "before")
+		testserver.MakeProjectPrivate(t, database, deps, "TEST")
+		if again {
+			apitest.AccessWrite(t, database, "make TEST public again", func(tx pgx.Tx) error {
+				_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "TEST", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			})
+		}
+		return issue.Key
+	}
+	for _, again := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a mention that the listener stores, public again %t", again), func(t *testing.T) {
+			t.Parallel()
+			listener, sends := apitest.PartyListener(t)
+			testcleanup.Add(t, listener.Close)
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, SessionCopyForm: true})
+			issue := turnedIssue(t, handler, database, deps, again)
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"body": "[planner](dispatch://agent/s1) please look.",
+			}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
+			}
+			attempts := testserver.SettledCommentDeliveries(t, database, apitest.DecodeBody[model.Comment](t, response).ID)
+			if len(attempts) != 1 || attempts[0].State != model.DeliveryStateSent {
+				t.Fatalf("the mention's attempts settled %#v, want one sent", attempts)
+			}
+			requireSentProject(t, sends(), true, "")
+		})
+		t.Run(fmt.Sprintf("a message that Dispatch queues, public again %t", again), func(t *testing.T) {
+			t.Parallel()
+			recorder := api.NewAgentPublishRecorder()
+			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
+				EnvoyURL: apitest.StoppedAndLive(t).Url, Relay: true, AgentPublisher: recorder, SessionCopyForm: true,
+			})
+			issue := turnedIssue(t, handler, database, deps, again)
+			message := requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+				"body": "Can this ship?", "target": "session:ghost", "delivery": "steer",
+			}, "alice"))
+			if attempt := testserver.QueuedAttempt(t, database, message.ID); attempt.State != model.DeliveryStateQueued {
+				t.Fatalf("the message's attempt settled %#v, want it queued", attempt)
+			}
+			const agent = "notifications.agent.ghost"
+			stored := api.AgentPublishRecorderStoredForTest(recorder)
+			if len(stored) != 1 || stored[0].Subject != agent || stored[0].Envelope.Topic != agent {
+				t.Errorf("the queue holds %+v, want one copy on %s", stored, agent)
+			}
 		})
 	}
 }
@@ -207,7 +271,7 @@ func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
 			if err := api.ServerSendSystemFrameForTest(s, context.Background(), api.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
 				t.Fatalf("send the question: %v", err)
 			}
-			requireSentProject(t, sends(), form, "_")
+			requireSentProject(t, sends(), form, "")
 		})
 	}
 }
@@ -224,7 +288,7 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 				"body": "Can this ship?", "target": "session:ghost", "delivery": "steer",
 			}, "alice"))
 		}},
-		{"a direct message", "_", func(t *testing.T, handler http.Handler) model.Message {
+		{"a direct message", "", func(t *testing.T, handler http.Handler) model.Message {
 			return requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "ghost", map[string]any{"body": "Can this ship?", "delivery": "steer"}, "alice"))
 		}},
 	} {
@@ -241,7 +305,7 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 				}
 				const agent = "notifications.agent.ghost"
 				subject, topic := agent, agent
-				if form {
+				if form && tc.project != "" {
 					subject, topic = "notifications.dispatch.agent."+tc.project+".ghost", "notifications.agent."+tc.project+".ghost"
 				}
 				if retry := apitest.RetryDelivery(t, handler, message.ID, "aside", "alice"); retry.Code != http.StatusCreated {

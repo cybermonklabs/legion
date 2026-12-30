@@ -263,7 +263,8 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 }
 
 // SendInput is a targeted Dispatch delivery through the listener. Project is the event's project,
-// empty for no project; the client's SessionCopyForm chooses whether the send names it.
+// empty for no project, and ProjectPublic that the send is known to be about a public project; the
+// client's SessionCopyForm chooses from both whether the send names the project.
 // LimitPassed, when non-nil, is asked after identity acquisition before each request starts;
 // the caller judges the limit on its own clock, without cancelling a request already started.
 type SendInput struct {
@@ -277,6 +278,7 @@ type SendInput struct {
 	DirectSend     *listenerwire.DirectSend
 	Role           string
 	Project        string
+	ProjectPublic  bool
 	LimitPassed    func() bool
 }
 
@@ -473,8 +475,8 @@ func WithLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
 }
 
-// WithSessionCopyForm configures whether Send names a project on each send so the listener stores
-// the copy on Dispatch's own per-session form (subjectnames.SessionCopyForm.SendProject).
+// WithSessionCopyForm configures whether Send names the project of a public project's send, so the
+// listener stores the copy on Dispatch's own per-session form (subjectnames.SessionCopyForm.SendProject).
 func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
 	return func(c *Client) { c.sessionCopyForm = form }
 }
@@ -1197,7 +1199,7 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 		ConnectedOnly: input.ConnectedOnly,
 		DirectSend:    input.DirectSend,
 		Role:          input.Role,
-		Project:       c.sessionCopyForm.SendProject(input.Project),
+		Project:       c.sessionCopyForm.SendProject(input.Project, input.ProjectPublic),
 	})
 	if err != nil {
 		return SendResult{}, err

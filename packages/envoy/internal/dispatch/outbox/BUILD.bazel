@@ -41,11 +41,13 @@ PRIVATE_LANE = [
     "TestAStampedCopyKeepsItsFrame",
     "TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch",
     "TestEachReadingGivesAnIssueEventTheSubjectsOfItsLane",
+    "TestEachTurnPlacesACopyByTheReadingOfThatTurn",
 ]
 
 # What reaches the readers of a private project and nobody else, wakes and retries included.
 # keep
 PRIVATE_CHANNEL = [
+    "TestACopyTakesDispatchsFormOnlyWhereItsEventIsKnownToBePublic",
     "TestAPrivateProjectsEventsReachItsOwnReadersAlone",
     "TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID",
     "TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource",

@@ -620,10 +620,15 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
 
-- `DISPATCH_SESSION_COPY_FORM=on` moves every copy that Dispatch addresses to one session from the session's agent subject onto Dispatch's own form, `notifications.dispatch.agent.<project>.<sid>`; unset, the default, moves none.
+- `DISPATCH_SESSION_COPY_FORM=on` moves each copy that Dispatch addresses to one session, and that is known to be about a public project, from the session's agent subject onto Dispatch's own form, `notifications.dispatch.agent.<project>.<sid>`; unset, the default, moves none.
+  Every other copy stays on the agent subject, since readers of Dispatch's public events take all of `notifications.dispatch.`: a copy about a private project, one written while its project was private, one of no project, and one whose project's visibility could not be read.
+  The outbox decides an event's own copy and a role's forward at their turn from the reading and the state at the write that give the owner's subjects their lane, and a form copy goes out only within that reading's 5 seconds.
+  A copy handed over from a role's kept lane has no such turn, so it stays on the holder's agent subject.
+  A mention or a message carries its post's text at the send, which an edit may have written in private, so it goes on the form only where the project never changed its visibility.
+  The time between that read and the listener's store of the copy has no bound but the call's own.
   One function chooses the stored subject and envelope topic for every writer (`contracts.DispatchSessionCopyNames`).
   Dispatch's outbox, role forwards and queued messages call it through `subjectnames.SessionCopyForm`, and the listener calls it through `placeSessionCopy` for each send.
-  Dispatch's Envoy client applies `SendProject` to each send, so an event with no project names `_` while the form is on and every send leaves the project out while it is off.
+  Dispatch's Envoy client applies `SendProject` to each send, so a send names its project only while the form is on and the project is known to be public.
   The project is the event's own, never the session's.
   The copy's message id and its order stay those of the session's agent subject, so a copy sent again after the switch turned either way is stored once.
   A session whose id the form cannot name keeps its agent subject, with a WARN line that names the event.

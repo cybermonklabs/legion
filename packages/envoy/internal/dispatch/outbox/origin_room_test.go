@@ -68,7 +68,7 @@ type roomSend struct {
 
 func (s roomSend) copySubject(t *testing.T) string {
 	t.Helper()
-	if s.rig.form {
+	if s.rig.form && !s.rig.path.kept {
 		return dispatchForm(t, "TT", s.holder)
 	}
 	return contracts.LegacyAgentSubject(s.holder)
@@ -83,6 +83,7 @@ type roomPath struct {
 	name      string
 	session   bool
 	toSession bool
+	kept      bool
 	send      func(t *testing.T, s roomSend) (subject string)
 }
 
@@ -116,7 +117,7 @@ func roomPaths() []roomPath {
 			s.rig.outbox.passKeptExpiries(context.Background(), unfenced{})
 			return envoybustest.KeptRoleSubject(s.role)
 		}},
-		{name: "the forward of a copy whose keep ended", toSession: true, send: func(t *testing.T, s roomSend) string {
+		{name: "the forward of a copy whose keep ended", toSession: true, kept: true, send: func(t *testing.T, s roomSend) string {
 			keptThenEnded(t, s)
 			s.claim(t)
 			s.rig.outbox.passKeptExpiries(context.Background(), unfenced{})
@@ -329,7 +330,7 @@ func TestAKeptCopyIsHandedOverInTheRoomItLeft(t *testing.T) {
 		t.Parallel()
 		handsOverInTheRoomItLeft(t, false)
 	})
-	t.Run("on Dispatch's form", func(t *testing.T) {
+	t.Run("on the holder's agent subject, with Dispatch's form on", func(t *testing.T) {
 		t.Parallel()
 		handsOverInTheRoomItLeft(t, true)
 	})
@@ -377,11 +378,7 @@ func handsOverInTheRoomItLeft(t *testing.T, form subjectnames.SessionCopyForm) {
 	if err := <-keep.send(t.Context(), deps, publisher.WindowUntil(nil), item, newKeptHandovers()); err != nil {
 		t.Fatalf("keep a copy that leaves exactly the room: %v", err)
 	}
-	placed, err := form.Place("TT", holder)
-	if err != nil {
-		t.Fatalf("place the handed copy: %v", err)
-	}
-	forwarded := newestStored(t, rig, placed.Subject)
+	forwarded := newestStored(t, rig, contracts.LegacyAgentSubject(holder))
 	if handed := forwarded.envelope; handed.Payload != item.Payload || handed.KeptAt == nil {
 		t.Fatalf("the holder was handed %d bytes of payload with kept_at %v, want the %d kept and the time of the keep", len(handed.Payload), handed.KeptAt, len(item.Payload))
 	}

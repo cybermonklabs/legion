@@ -25,9 +25,11 @@ import (
 // role's holder (resolveRoleHolders), nil for every other destination, which is published to
 // subject itself.
 type destination struct {
-	subject  string
-	topic    string
-	unnamed  error
+	subject string
+	topic   string
+	unnamed error
+	// session is the session a direct copy goes to, empty for every other destination.
+	session  string
 	label    string
 	id       string
 	role     string
@@ -104,8 +106,7 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	copyForm subjectnames.SessionCopyForm
-	item     contracts.Envelope
+	item contracts.Envelope
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -411,6 +412,11 @@ type chain struct {
 // (ownerLanes.unread): each send of the batch that still needs a reading waits with no query of its
 // own, and the next batch asks again.
 //
+// With Deps.SessionCopyForm, a copy for one session and a role's forward read the same visibility at
+// their turn, and go on Dispatch's own form for that session only where it says that the event is a
+// public one, in that reading's window (ownerLanes.placeCopies). No such send waits for a reading: where
+// one fails or ends, the send goes on the session's agent subject.
+//
 // The keeps this batch makes share one record of what their own handovers delivered to a role's
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
@@ -522,6 +528,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				return
 			}
 			sender = send.reading.window
+		} else if onForm := placed.placeCopies(ctx, c, window); onForm != nil {
+			sender = onForm
 		}
 		if issued, outcome := issueRun(ctx, deps, sender, c, window); issued {
 			if outcome != nil {

@@ -72,7 +72,11 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // keep the expiry pass makes again of such a copy (keepExpiredCopiesAgain); it is empty for every
 // other forward.
 type roleForward struct {
-	project     string
+	project string
+	// public is that the event was known to be a public one of project at the forward's turn
+	// (ownerLanes.placeCopies). A forward of a kept copy has no such turn, so it stays on its holder's
+	// agent subject.
+	public      bool
 	holder      string
 	keptFor     string
 	skip        string
@@ -325,6 +329,11 @@ func (f *roleForward) keepOrSkip(role, skipped string) {
 	f.keptFor = role
 }
 
+// toItsHolder reports whether the batch itself forwards the event to a holder.
+func (f *roleForward) toItsHolder() bool {
+	return f != nil && f.holder != "" && f.service == nil && f.err == nil && f.skip == ""
+}
+
 func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	if f.service != nil {
 		return f.sendThroughRoleService(ctx, deps, item)
@@ -383,7 +392,7 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 		return stale
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
-	placed, err := deps.SessionCopyForm.Place(f.project, f.holder)
+	placed, err := deps.SessionCopyForm.Place(f.project, f.holder, f.public)
 	if err != nil {
 		warnNoForm(item.EventID, placed.Subject, err)
 	}

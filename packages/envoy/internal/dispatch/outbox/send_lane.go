@@ -58,6 +58,9 @@ func newOwnerLanes(deps Deps, batch bus.Sender, chains []*chain) *ownerLanes {
 			if lane := send.dest.lane; lane != nil {
 				lanes.projects[lane.project] = 0
 			}
+			if bool(deps.SessionCopyForm) && send.toOneSession() {
+				lanes.projects[send.event.project()] = 0
+			}
 		}
 	}
 	return lanes
@@ -155,6 +158,53 @@ func (l *ownerLanes) place(ctx context.Context, c *chain, window int) error {
 		}
 	}
 	return nil
+}
+
+func (s *chainSend) toOneSession() bool {
+	return s.dest.session != "" || s.dest.forward.toItsHolder()
+}
+
+// placeCopies puts each copy for one session in c's next window where its event's project allows at this turn, up to the
+// first that goes on Dispatch's own form, which goes alone. It answers the window of the reading that put c's next send
+// there, and nil where that send stays on the session's agent subject.
+func (l *ownerLanes) placeCopies(ctx context.Context, c *chain, window int) bus.Sender {
+	if !l.deps.SessionCopyForm {
+		return nil
+	}
+	for i := c.next; i < len(c.sends) && i < c.next+window; i++ {
+		send := c.sends[i]
+		if !send.toOneSession() || !l.placeCopy(ctx, send) {
+			continue
+		}
+		if i == c.next {
+			return send.reading.window
+		}
+		break
+	}
+	return nil
+}
+
+// placeCopy reports whether send goes on Dispatch's own form. A copy whose first reading ended before the bus wrote it
+// goes on the agent subject, which needs no reading, so a slow bus never holds a copy back.
+func (l *ownerLanes) placeCopy(ctx context.Context, send *chainSend) bool {
+	project, public := send.event.project(), false
+	send.reading = nil
+	if send.expiries == 0 {
+		if reading, err := l.read(ctx); err == nil && reading.projects[project].PublicFor(send.event.privateAtWrite) {
+			send.reading, public = reading, true
+		}
+	}
+	if forward := send.dest.forward; forward != nil {
+		forward.public = public
+		return public
+	}
+	placed, err := l.deps.SessionCopyForm.Place(project, send.dest.session, public)
+	send.event.moveSend(send, placed.Subject)
+	send.dest.topic, send.dest.unnamed = placed.Topic, err
+	if err != nil {
+		send.reading = nil
+	}
+	return send.reading != nil
 }
 
 func (s *chainSend) tellsItsEvent() bool {

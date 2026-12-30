@@ -2,10 +2,13 @@ kind: Added
 body: |-
   `DISPATCH_SESSION_COPY_FORM=on` has Dispatch store each message for one session on
   `notifications.dispatch.agent.<project>.<session>` in place of the session's inbox,
-  `notifications.agent.<session>`. The project is the event's own, or `_` for none. This covers the
-  copies of events, the forwards of role messages, mentions, direct messages and questions. It is off
-  while unset or empty, and any other value but `on` stops Dispatch's start. The message id stays the same, so a
-  message that is sent again after you turn it on or off is stored once.
+  `notifications.agent.<session>`. The project is the event's own. This covers the copies of events, the
+  forwards of role messages, mentions, and messages on an issue. A message stays in the session's inbox
+  where its project is private or not known, or was private when the message's event was written. So does
+  a direct message or a question, which has no project, a message handed over from the hour that Dispatch
+  keeps it for a role's next holder, and a mention or a message on an issue whose project ever changed its
+  visibility. It is off while unset or empty, and any other value but `on` stops Dispatch's start. The
+  message id stays the same, so a message that is sent again after you turn it on or off is stored once.
   Set it for a stack only after all of this holds there: every listener reads the project addresses when
   it hands a session's messages on, and applies the rule for a session with no record; every reader, and
   the build you would roll back to, reads the new subject; and the listener that Dispatch sends through
