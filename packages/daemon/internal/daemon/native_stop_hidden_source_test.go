@@ -35,18 +35,12 @@ const (
 	parentStopTodo     hiddenStopMove = "the managing parent's todo"
 )
 
-// hiddenStopKinds are the issues the stops reach: a child, a child with an open child of its own, and
-// the root of a tree beneath an issue of another project.
 var hiddenStopKinds = []string{"child", "child with a child", "root"}
 
 const longestHiddenStopLog = 2
 
-// hiddenStopAgain stops the issue again after a person resumed it. A build that takes one stop
-// without a source on each issue, and no later one, ends each shorter log as the named stop does.
 var hiddenStopAgain = []hiddenStopMove{stopAbove, hiddenStopTodo, stopAbove}
 
-// hiddenStopLogs are the logs of up to longest events that hold a stop from above and in which each
-// other event changes the issue's status.
 func hiddenStopLogs(longest int) (logs [][]hiddenStopMove) {
 	moves := []hiddenStopMove{stopAbove, otherStopAbove, hiddenStopTodo, hiddenStopPark, controllerStopTodo, parentStopPark, parentStopTodo}
 	var grow func(status string, log []hiddenStopMove)
@@ -121,32 +115,16 @@ func newHiddenStopRig(t *testing.T) *hiddenStopRig {
 	snapshot := &dispatch.WorkflowSnapshot{}
 	board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{}, snapshot: snapshot}
 	w := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission},
-		repositories: repos, defaultBranches: branches, dispatch: hiddenStopBoard{board}, dispatchProject: "CAPTURE", bootID: "hidden-stop-boot", log: logger, now: time.Now}
+		repositories: repos, defaultBranches: branches, dispatch: board, dispatchProject: "CAPTURE", bootID: "hidden-stop-boot", log: logger, now: time.Now}
 	queue, err := newTaskIssueQueue(w, nativeRecoverySnapshots{snapshot: snapshot}, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	queue.life, queue.lifecycleHandlers = t.Context(), admit.Handlers(records, "CAPTURE", engine, admission)
+	queue.life, queue.ready, queue.lifecycleHandlers = t.Context(), make(chan struct{}), admit.Handlers(records, "CAPTURE", engine, admission)
 	w.taskIssues, w.life = queue, t.Context()
 	return &hiddenStopRig{t: t, w: w, board: board, snapshot: snapshot}
 }
 
-type hiddenStopBoard struct{ *nativeRecoveryBoard }
-
-func (b hiddenStopBoard) EventsAfter(_ context.Context, issue string, after int64) ([]json.RawMessage, error) {
-	log := b.log[issue]
-	return log[min(after, int64(len(log))):], nil
-}
-
-func (b hiddenStopBoard) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
-	log := b.log[issue]
-	return dispatch.EventPage{Events: log[min(after, int64(len(log))):], Last: max(after, int64(len(log)))}, nil
-}
-
-// handOver records a new issue of kind at work and delivers log to it in order, the events at 2 and on.
-// A late worker reads the issue as it is after all of them, another one as it is after the newest one
-// delivered. The answer is what the daemon then records of the issue and of its child, with the source
-// of a stop from above under one name.
 func (r *hiddenStopRig) handOver(kind string, log []hiddenStopMove, order []int, late, hidden bool) string {
 	r.t.Helper()
 	r.issues++
@@ -215,7 +193,6 @@ func (r *hiddenStopRig) handOver(kind string, log []hiddenStopMove, order []int,
 	}
 	r.board.log, r.board.events = map[string][]json.RawMessage{key: raws}, events
 
-	var said []string
 	shown := 1
 	for _, seq := range order {
 		if shown = max(shown, seq); late {
@@ -232,13 +209,14 @@ func (r *hiddenStopRig) handOver(kind string, log []hiddenStopMove, order []int,
 			hint.Kind, hint.Lifecycle = intake.StopReachedEventType, false
 		}
 		if err := r.w.taskIssues.reconcile(r.t.Context(), hint); err != nil {
-			said = append(said, fmt.Sprintf("the event at %d: %v", seq, err))
+			r.t.Fatalf("%s, %q, delivered %v, late %t, without a source %t: the event at %d: %v", kind, log, order, late, hidden, seq, err)
 		}
 	}
 	keys := []string{key}
 	if kind == "child with a child" {
 		keys = append(keys, below.Key)
 	}
+	var said []string
 	for _, member := range keys {
 		got := readIssue(r.t, r.w.pool, member)
 		said = append(said, fmt.Sprintf("%s: stopped by %q (%s) at %d, %s in Dispatch %s, %s, generation %d, re-admitted at %d, applied to %d", member,
@@ -248,7 +226,11 @@ func (r *hiddenStopRig) handOver(kind string, log []hiddenStopMove, order []int,
 }
 
 // TestAStopNoticeWithoutASourceEndsWhereTheNamedOneDoes hands each log over twice in each order, with
-// the stopped ancestor named in its notices and without. Both have to leave the same record.
+// the stopped ancestor named in its notices and without. Both have to leave the same record. A late
+// worker reads the issue as it is after the whole log, another one as it is after the newest event
+// delivered. A read that a stop wakes for the child waits until the test ends, so only the events
+// handed over change a record. The log of hiddenStopAgain is there because a build that takes one stop
+// without a source on each issue, and no later one, ends each shorter log as the named stop does.
 // Control: let decodeStopReached name the notice's own issue in place of record.HiddenAncestor.
 func TestAStopNoticeWithoutASourceEndsWhereTheNamedOneDoes(t *testing.T) {
 	t.Parallel()

@@ -177,8 +177,8 @@ func TestAStopCarryingNoSourceSequenceIsRefused(t *testing.T) {
 	}
 }
 
-// TestAStopWithNoSourceNamesTheHiddenAncestorAtItsNoticesSequence: Dispatch leaves out both fields
-// where the daemon may not know the stopped issue. The cause is checked as before.
+// TestAStopWithNoSourceNamesTheHiddenAncestorAtItsNoticesSequence: a notice has neither field where
+// the daemon may not know the stopped issue. The cause is checked as before.
 func TestAStopWithNoSourceNamesTheHiddenAncestorAtItsNoticesSequence(t *testing.T) {
 	t.Parallel()
 	fact, err := decodeStopEvent(t, map[string]any{"cause": "backlog"})
@@ -190,6 +190,30 @@ func TestAStopWithNoSourceNamesTheHiddenAncestorAtItsNoticesSequence(t *testing.
 	}
 	if fact, err := decodeStopEvent(t, map[string]any{"cause": "ancestor"}); err == nil {
 		t.Fatalf("a stop with no source and a cause no producer sends decoded as %#v, want a refusal", fact)
+	}
+}
+
+// TestAStopWithAnEmptySourceIsRefused: a field that is there and empty is a fault of its producer,
+// and no sign that the daemon may not know the stopped issue.
+func TestAStopWithAnEmptySourceIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, payload := range map[string]map[string]any{
+		"a zero by_seq alone": {"by_seq": 0},
+		"an empty by alone":   {"by": ""},
+		"both empty":          {"by": "", "by_seq": 0},
+		"both null":           {"by": nil, "by_seq": nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			payload["cause"] = "backlog"
+			fact, err := decodeStopEvent(t, payload)
+			if err == nil {
+				t.Fatalf("%v decoded as %#v, want a refusal", payload, fact)
+			}
+			if !strings.Contains(err.Error(), "names no issue it is the stop of") {
+				t.Fatalf("%v was refused with %q, want the refusal to name what is missing", payload, err)
+			}
+		})
 	}
 }
 
