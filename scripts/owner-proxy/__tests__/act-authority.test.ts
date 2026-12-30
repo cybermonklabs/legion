@@ -12,6 +12,7 @@ import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { createLedger, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { fileBackend } from "../../../skills/owner-proxy/scripts/lib/ledger-file.ts";
+import { appendDecideMeasurements } from "./fixtures/decide-measurements.ts";
 
 async function prepareAuthority(dir: string) {
   const configPath = join(dir, "proxy.json");
@@ -41,20 +42,7 @@ async function prepareAuthority(dir: string) {
     })
   );
   const config = loadConfig(configPath);
-  const measuredAt = new Date(Date.parse(config.changed_at) - 1000).toISOString();
-  const round = await writer.append(
-    row({ type: "round", at: measuredAt, project, kind, state: "met", owner_answers: 20 })
-  );
-  await writer.append(
-    row({
-      type: "shadow_report",
-      at: measuredAt,
-      project,
-      kind,
-      round_id: round.id,
-      answered_at: measuredAt,
-    })
-  );
+  await appendDecideMeasurements(writer, config, kind, "judge", [project]);
   const start = await writer.append(row({ type: "start", state: "active" }));
   const name = "FIXTURE_WRITER";
   const grant = { name, id: "released-grant" };

@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { type Credentials, credentialsOf } from "./config-credentials.ts";
 import {
   ConfigError,
@@ -150,6 +150,7 @@ export function loadConfig(path?: string): ProxyConfig {
       throw new ConfigError("report_project must be a Dispatch project key");
     }
     const due = optionalMapping(raw.due, "due");
+    const ledger = nonemptyString(raw.ledger === undefined ? raw.records : raw.ledger, "ledger");
     return {
       path: filename,
       changed_at,
@@ -157,7 +158,7 @@ export function loadConfig(path?: string): ProxyConfig {
         email: nonemptyString(owner.email, "owner.email"),
         github: nonemptyString(owner.github, "owner.github"),
       },
-      ledger: nonemptyString(raw.ledger === undefined ? raw.records : raw.ledger, "ledger"),
+      ledger: ledger.startsWith("dispatch://") ? ledger : resolve(dirname(filename), ledger),
       model: nonemptyString(raw.model, "model"),
       report_to: optionalString(raw.report_to, "report_to"),
       report_project,

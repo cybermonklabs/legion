@@ -11,14 +11,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/approval-request-reviews", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/approval-request-reviews", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Approve or request changes on the open approval ask named by ask_id. " +
 			"Give every document exactly once as {artifact_id, version} in documents, including the artifact in the path. " +
 			"Order does not matter. Send state approved or changes_requested, with a reason for changes_requested. " +
@@ -29,21 +30,21 @@ var _ = declareRow(func(s *server) routeRow {
 			"An approval can also return 409 SPEC_FORM when a covered document breaks The Spec's form. " +
 			"List GET /api/v2/artifacts/{id}/reviews for each document to check the recorded ask_id, version, reason and actor. " +
 			"GET /api/v1/asks/{id} returns the answer.",
-		Handler:  s.createApprovalRequestReview,
-		Resource: "approval-request-reviews", Kind: kindCollection, Key: "{id}",
-		Body: requestBody{Kind: bodyJSON, Type: approvalRequestReviewInput{}},
-		Shape: routeShape{
+		Handler:  (&server{Server: s}).createApprovalRequestReview,
+		Resource: "approval-request-reviews", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: approvalRequestReviewInput{}},
+		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: model.ArtifactReview{},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
-		Scope: scopeProject, ProjectOf: projectPathArtifact,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
-			valuePastBoundRefusal, reviewInvalidRefusal, reasonMissingRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
+			core.ValuePastBoundRefusal, reviewInvalidRefusal, core.ReasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
 			{Condition: apicode.WaitingPersonMoved, Code: apicode.AskWaitingPersonChanged},
-			specFormBrokenRefusal,
+			core.SpecFormBrokenRefusal,
 		},
 		DecisionBlockExempt: reviewExemption,
 	}
@@ -68,18 +69,18 @@ type approvalReviewSnapshot struct {
 }
 
 func (s *server) createApprovalRequestReview(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[approvalRequestReviewInput](r)
-	actor, ok := s.actingPerson(w, r)
+	input := core.V2Body[approvalRequestReviewInput](r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.ActSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}
 	ask, err := uuid.Parse(input.AskID)
 	if err != nil || len(input.Documents) == 0 {
-		writeError(w, r, apicode.InvalidReview, "ask_id must name an approval ask and documents must contain the versions reviewed")
+		core.WriteError(w, r, apicode.InvalidReview, "ask_id must name an approval ask and documents must contain the versions reviewed")
 		return
 	}
 	snapshot := approvalReviewSnapshot{
@@ -88,11 +89,11 @@ func (s *server) createApprovalRequestReview(w http.ResponseWriter, r *http.Requ
 	for _, document := range input.Documents {
 		id, err := uuid.Parse(document.ArtifactID)
 		if err != nil || document.Version < 1 {
-			writeError(w, r, apicode.InvalidReview, "each document needs an artifact_id and a version of 1 or more")
+			core.WriteError(w, r, apicode.InvalidReview, "each document needs an artifact_id and a version of 1 or more")
 			return
 		}
 		if _, repeated := snapshot.versions[id.String()]; repeated {
-			writeError(w, r, apicode.InvalidReview, "each document must appear exactly once")
+			core.WriteError(w, r, apicode.InvalidReview, "each document must appear exactly once")
 			return
 		}
 		snapshot.versions[id.String()] = document.Version
@@ -101,12 +102,12 @@ func (s *server) createApprovalRequestReview(w http.ResponseWriter, r *http.Requ
 }
 
 func (expected approvalReviewSnapshot) check(ctx context.Context, tx pgx.Tx, artifact model.Artifact, open *model.Ask) error {
-	moved := errorf(apicode.ReviewVersionMoved, "the approval request or its document versions changed. Reread the request before reviewing it")
+	moved := core.Errorf(apicode.ReviewVersionMoved, "the approval request or its document versions changed. Reread the request before reviewing it")
 	if open == nil || open.ID != expected.askID || open.Approval == nil || len(open.Approval.Documents) != len(expected.versions) {
 		return moved
 	}
-	own := ownerForArtifact(artifact)
-	if deref(own.IssueKey) != deref(open.IssueKey) || deref(own.ArtifactID) != deref(open.ArtifactID) {
+	own := core.OwnerForArtifact(artifact)
+	if core.Deref(own.IssueKey) != core.Deref(open.IssueKey) || core.Deref(own.ArtifactID) != core.Deref(open.ArtifactID) {
 		return moved
 	}
 	ids := slices.Sorted(maps.Keys(expected.versions))
@@ -125,16 +126,16 @@ func (expected approvalReviewSnapshot) check(ctx context.Context, tx pgx.Tx, art
 		}
 	}
 	for _, id := range ids {
-		member, err := artifactMetadata(ctx, tx, id)
+		member, err := core.ArtifactMetadata(ctx, tx, id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return moved
 		}
 		if err != nil {
 			return err
 		}
-		memberOwner := ownerForArtifact(member)
+		memberOwner := core.OwnerForArtifact(member)
 		if member.Kind != "doc" || member.DeletedAt != nil || member.Retired ||
-			deref(own.IssueKey) != deref(memberOwner.IssueKey) || deref(own.ArtifactID) != deref(memberOwner.ArtifactID) {
+			core.Deref(own.IssueKey) != core.Deref(memberOwner.IssueKey) || core.Deref(own.ArtifactID) != core.Deref(memberOwner.ArtifactID) {
 			return moved
 		}
 		current, err := docs.LockApprovalVersion(ctx, tx, member.ID, expected.versions[id])

@@ -253,8 +253,10 @@ test.each([false, true])(
     const f = await fixture(noReportTo);
     try {
       const row = await f.row();
+      await expect(f.invoke("wake", undefined, foreign, false)).rejects.toThrow(
+        /requires the attested isolated Dispatch origin/
+      );
       await f.invoke("act", row, reporter, false);
-      await f.invoke("wake", undefined, foreign, false);
       expect(f.attempted).toEqual([]);
       expect(f.sent).toEqual([]);
       const matching = (await f.localReports()).filter(

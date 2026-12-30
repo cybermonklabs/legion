@@ -54,30 +54,35 @@ function configFor(linux: Mode, vlx: Mode | null, owner: Mode) {
 function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow") {
   const config = configFor(linux, vlx, owner);
   const at = new Date(Date.parse(config.changed_at) - 1_000).toISOString();
-  const measured = newEntry({
-    type: "round",
-    kind: "code_owner_reviews",
-    at,
-    state: "met",
-    owner_answers: config.shadow_minimum_answers.code_owner_reviews,
-    session: "fixture",
-    actor: "fixture",
+  const authority = [undefined, "LINUX", "VLX"].flatMap((project) => {
+    const report = `dispatch://${project ?? "EXAMPLE"}-1/artifact/shadow-report@v1`;
+    const common = {
+      kind: "code_owner_reviews",
+      at,
+      project,
+      report,
+      session: "fixture",
+      actor: "fixture",
+    };
+    const round = newEntry({
+      ...common,
+      type: "round",
+      measurement: "shadow",
+      state: "met",
+      owner_answers: config.shadow_minimum_answers.code_owner_reviews,
+    });
+    return [
+      round,
+      newEntry({ ...common, type: "shadow_report", answered_at: at, round_id: round.id }),
+    ];
   });
-  const ready = newEntry({
-    type: "shadow_report",
-    kind: "code_owner_reviews",
-    at,
-    answered_at: at,
-    round_id: measured.id,
-    session: "fixture",
-    actor: "fixture",
-  });
-  const authority = [measured, ready];
   const mode = (project?: string) =>
     effectiveMode(config, authority, "code_owner_reviews", project);
   const scope = () => sourceScopeForMode(config, mode);
   const calls: string[] = [];
-  const records: WakeEntry[] = [];
+  const records: WakeEntry[] = [
+    { type: "start", id: "started", kind: "proxy", at: requested, session: "fixture" },
+  ];
   const read: GitHubRead = async (_config, _repo, path) => {
     calls.push(path);
     if (path.startsWith("/search/issues?")) {
@@ -229,7 +234,7 @@ test("a project mode hold lowers the repository mode and invalidates previously 
 
 test("an unmet project round limits the repository despite the owner's measured round", async () => {
   const trial = fixture("decide", "decide", "decide");
-  trial.recordAuthority({ type: "round", project: "VLX", state: "unmet" });
+  trial.recordAuthority({ type: "round", measurement: "shadow", project: "VLX", state: "unmet" });
   expect(trial.mode()).toBe("decide");
   expect(trial.mode("VLX")).toBe("shadow");
   const event = await trial.execute(delivery);

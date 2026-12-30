@@ -11,7 +11,6 @@ import {
   badgeOf,
   keptRewrite,
   openSurface,
-  PICTURE_URL,
   QUESTION,
   REWRITTEN,
   rewriteRule,
@@ -22,18 +21,7 @@ import { setModelRules } from "./fake-model-helpers";
 import { frameAndTask } from "./focus";
 import { inboxPane, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
-import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, test } from "./test";
-
-test.beforeEach(async ({ page }) => {
-  await page.route(PICTURE_URL, (route) =>
-    route.fulfill({
-      body: Buffer.from(ONE_PIXEL_PNG, "base64"),
-      contentType: "image/png",
-      status: 200,
-    })
-  );
-});
 
 for (const width of [390]) {
   for (const position of ["top", "partway"] as const) {

@@ -8,8 +8,10 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
 }
 
-function writeTo(path: string): (call: ToolCall) => boolean {
-  return (call) => call.name === "write" && stringField(call.arguments, "path").trim() === path;
+function mounted(tool: string): (call: ToolCall) => boolean {
+  return (call) =>
+    call.name === tool ||
+    (call.name === "write" && stringField(call.arguments, "path").trim() === `xd://${tool}`);
 }
 
 function commandMatching(pattern: RegExp): (call: ToolCall) => boolean {
@@ -30,10 +32,10 @@ function ghApiPost(call: ToolCall): boolean {
 }
 
 export const OUTSIDE_SENDS: readonly { kind: string; test: (call: ToolCall) => boolean }[] = [
-  { kind: "slack_send_message", test: writeTo("xd://mcp__slack_send_message") },
-  { kind: "slack_schedule_message", test: writeTo("xd://mcp__slack_schedule_message") },
-  { kind: "slack_send_message_draft", test: writeTo("xd://mcp__slack_send_message_draft") },
-  { kind: "slack_post", test: writeTo("xd://slack_post") },
+  { kind: "slack_send_message", test: mounted("mcp__slack_send_message") },
+  { kind: "slack_schedule_message", test: mounted("mcp__slack_schedule_message") },
+  { kind: "slack_send_message_draft", test: mounted("mcp__slack_send_message_draft") },
+  { kind: "slack_post", test: mounted("slack_post") },
   { kind: "gmail_send", test: commandMatching(/\bgws\b.*\bgmail\b.*\b(send|drafts)\b/s) },
   { kind: "gh_pr_comment", test: ghCommand("pr", "comment") },
   { kind: "gh_issue_comment", test: ghCommand("issue", "comment") },
@@ -72,13 +74,24 @@ const ASSISTANT_PARTS: readonly unknown[] = [
   "toolCall",
 ];
 
+function commandsOf(message: unknown): ToolCall[] {
+  const commands = field(field(message, "details"), "toolCommands");
+  if (field(message, "toolName") !== "bash" || !Array.isArray(commands)) return [];
+  return commands
+    .filter((command) => field(command, "mode") === "execute")
+    .map((command) => ({
+      name: stringField(command, "tool"),
+      arguments: asObject(field(command, "args")) ?? {},
+    }));
+}
+
 function transcriptLine(event: unknown): { assistant: boolean; calls: ToolCall[] } | null {
   const type = field(event, "type");
   if (OTHER_LINES.includes(type)) return { assistant: false, calls: [] };
   const message = field(event, "message");
   const role = field(message, "role");
   if (type !== "message" || typeof role !== "string") return null;
-  if (role !== "assistant") return { assistant: false, calls: [] };
+  if (role !== "assistant") return { assistant: false, calls: commandsOf(message) };
   const content = field(message, "content");
   if (!Array.isArray(content)) return null;
   const calls: ToolCall[] = [];

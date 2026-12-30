@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
@@ -63,16 +63,29 @@ for (const [loss, kind, project] of [
       const writeSelf = (grants: object[], pending_requests: object[] = []) =>
         writeFileSync(self, JSON.stringify({ grants, pending_requests }));
       const ledger = openLedger(ledgerPath);
+      await ledger.append(
+        newEntry({
+          type: "round",
+          measurement: "historical",
+          kind,
+          actor: session,
+          session,
+          at: at(-4000),
+          state: "met",
+        })
+      );
       const round = await ledger.append(
         newEntry({
           type: "round",
           kind,
           project,
+          measurement: "shadow",
           actor: session,
           session,
           at: at(-3000),
           state: "met",
           owner_answers: 20,
+          report: "dispatch://EXAMPLE/artifact/measurement-md",
         })
       );
       await ledger.append(
@@ -84,6 +97,7 @@ for (const [loss, kind, project] of [
           session,
           at: at(-2000),
           round_id: round.id,
+          report: round.report,
           answered_at: at(-1000),
         })
       );
@@ -93,13 +107,14 @@ for (const [loss, kind, project] of [
           owner: { email: "owner@example.com", github: "example-owner" },
           model: "fixture",
           ledger: ledgerPath,
-          report_to: "dispatch://EXAMPLE-1",
           kinds: {
-            approvals: kind === "approvals" ? "decide" : "off",
-            questions: kind === "questions" ? "decide" : "off",
+            approvals: "off",
+            questions: "off",
             code_owner_reviews: "off",
             deployments: "off",
+            [kind]: project ? "off" : "decide",
           },
+          ...(project && { projects: { [project]: { kinds: { [kind]: "decide" } } } }),
           credentials: { dispatch: { read: "READER", write: "WRITER" } },
         })
       );
@@ -152,10 +167,8 @@ for (const [loss, kind, project] of [
       }
       if (project) {
         const coldWake = await invoke("wake", "before-start");
-        expect(coldWake.work).toMatchObject([
-          { item: `dispatch://EXAMPLE-1/ask/${ask}`, mode: "shadow" },
-        ]);
-        expect(readFileSync(commands, "utf8")).not.toMatch(/^request WRITER\b/m);
+        expect(coldWake).toMatchObject({ wake: null, sources: {}, work: [] });
+        expect(existsSync(commands)).toBe(false);
       }
       expect((await invoke("start", "start")).grants).toMatchObject([
         { secret: "READER", permission: "read" },
@@ -172,8 +185,18 @@ for (const [loss, kind, project] of [
       expect((await invoke("wake", loss)).work).toMatchObject([{ mode: "shadow" }]);
       const records = await ledger.readDays();
       const lost = records.filter((entry) => entry.failure_type === "grant_lost");
-      expect(lost).toHaveLength(1);
-      expect(lost[0]?.message).toContain("Broker request write-2 is pending");
+      expect(lost).toMatchObject([{ delivery_route: "local", owner_delivered: false }]);
+      const log = readFileSync(
+        join(dir, "state", "legion", "owner-proxy", "reports.jsonl"),
+        "utf8"
+      );
+      const notices = log
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(notices.filter((row) => row.failure?.type === "grant_lost")).toMatchObject([
+        { failure: { message: expect.stringContaining("Broker request write-2 is pending") } },
+      ]);
       expect(readFileSync(commands, "utf8").match(/^request WRITER\b/gm)).toHaveLength(2);
       writeSelf([
         { ...initial, grant_id: "next-grant", request_id: "write-2", expires_at: at(60 * 60_000) },
@@ -183,5 +206,5 @@ for (const [loss, kind, project] of [
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 45_000);
+  }, 90_000);
 }

@@ -7,7 +7,9 @@ export type EffectiveModeResult =
   | { mode: "decide"; scope: "owner" | "project"; reason?: never }
   | { mode: Exclude<Mode, "decide">; scope?: never; reason?: string };
 
-type ModeRecords = { round?: ProxyEntry; hold?: ProxyEntry };
+function latest(previous: ProxyEntry | undefined, record: ProxyEntry): ProxyEntry {
+  return !previous || Date.parse(record.at) >= Date.parse(previous.at) ? record : previous;
+}
 
 function measuredMode(
   config: ProxyConfig,
@@ -15,38 +17,43 @@ function measuredMode(
   kind: Kind,
   project?: string
 ): EffectiveModeResult {
-  const mode =
-    (project ? config.projects[project]?.kinds?.[kind] : undefined) ?? config.kinds[kind];
+  const projectMode = project ? config.projects[project]?.kinds?.[kind] : undefined;
+  const mode = projectMode ?? config.kinds[kind];
   if (mode !== "decide") return { mode };
 
-  const owner: ModeRecords = {};
-  const local: ModeRecords = {};
+  const modeProject = projectMode === undefined ? undefined : project;
+  let shadowRound: ProxyEntry | undefined;
+  let historicalRound: ProxyEntry | undefined;
+  let ownerHold: ProxyEntry | undefined;
+  let projectHold: ProxyEntry | undefined;
   for (const record of records) {
     if (record.kind !== kind) continue;
-    const scoped =
-      record.project === undefined ? owner : record.project === project ? local : undefined;
-    if (!scoped) continue;
-    if (
-      record.type === "round" &&
-      (!scoped.round || Date.parse(record.at) >= Date.parse(scoped.round.at))
-    ) {
-      scoped.round = record;
-    }
-    if (
-      (record.type === "mode_hold" || record.type === "mode_hold_cleared") &&
-      (!scoped.hold || Date.parse(record.at) >= Date.parse(scoped.hold.at))
-    ) {
-      scoped.hold = record;
+    if (record.type === "round") {
+      if (record.measurement === "shadow" && record.project === modeProject) {
+        shadowRound = latest(shadowRound, record);
+      }
+      if (record.measurement === "historical" && record.project === undefined) {
+        historicalRound = latest(historicalRound, record);
+      }
+    } else if (record.type === "mode_hold" || record.type === "mode_hold_cleared") {
+      if (record.project === undefined) {
+        ownerHold = latest(ownerHold, record);
+      } else if (record.project === project) {
+        projectHold = latest(projectHold, record);
+      }
     }
   }
 
-  const round = local.round ?? owner.round;
+  const round = shadowRound;
   if (!round) return { mode: "shadow", reason: "No measured shadow round for this kind" };
   if (round.state !== "met") {
     return {
       mode: "shadow",
       reason: `Latest shadow round is ${round.state === "unmet" ? "unmet" : "unmeasured"}`,
     };
+  }
+  if (typeof round.report !== "string" || !round.report.trim()) {
+    return { mode: "shadow", reason: "The shadow round does not identify its report" };
   }
   const minimum = config.shadow_minimum_answers[kind];
   if (
@@ -64,6 +71,7 @@ function measuredMode(
       record.kind !== kind ||
       record.project !== round.project ||
       record.round_id !== round.id ||
+      record.report !== round.report ||
       typeof record.answered_at !== "string"
     )
       return false;
@@ -77,11 +85,17 @@ function measuredMode(
     };
   }
 
-  if (owner.hold?.type === "mode_hold")
+  if (ownerHold?.type === "mode_hold")
     return { mode: "shadow", reason: "Owner mode hold is active" };
-  if (local.hold?.type === "mode_hold")
+  if (projectHold?.type === "mode_hold")
     return { mode: "shadow", reason: `Mode hold is active for ${project}` };
-  return { mode: "decide", scope: round.project === undefined ? "owner" : "project" };
+  if ((kind === "approvals" || kind === "questions") && historicalRound?.state !== "met") {
+    return {
+      mode: "shadow",
+      reason: "Requires a met result from the latest owner-wide historical round",
+    };
+  }
+  return { mode: "decide", scope: modeProject === undefined ? "owner" : "project" };
 }
 
 export function modeForGrantRequests(

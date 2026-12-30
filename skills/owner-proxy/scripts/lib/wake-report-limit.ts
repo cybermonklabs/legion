@@ -12,7 +12,6 @@ const wakeReportLimit = new AsyncLocalStorage<WakeReportLimit>();
 const maxPostsPerWake = 4;
 
 export async function withWakeReportLimit<T>(run: () => Promise<T>): Promise<T> {
-  if (wakeReportLimit.getStore()) return run();
   const limit: WakeReportLimit = { remainingIndividualPosts: maxPostsPerWake - 1, omitted: 0 };
   return wakeReportLimit.run(limit, async () => {
     try {
@@ -22,7 +21,7 @@ export async function withWakeReportLimit<T>(run: () => Promise<T>): Promise<T> 
         await wakeReportLimit.exit(() => limit.summarize?.(limit.omitted));
       } catch (error) {
         console.error(
-          `Could not report ${limit.omitted} deferred owner proxy notices. ${String(error)}`
+          `Could not record the omitted count (${limit.omitted}) for this wake. ${String(error)}`
         );
       }
     }

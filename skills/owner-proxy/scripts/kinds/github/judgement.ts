@@ -1,7 +1,7 @@
 import { field } from "../../lib/json.ts";
-import { FIRST_PROMPT, parseVerdict } from "../../lib/judge-model.ts";
 import type { JudgeFacts } from "../../lib/judge-packet.ts";
 import type { JudgeVerdict } from "../../lib/judge-stages.ts";
+import { FIRST_PROMPT, parseVerdict, routeDeploymentRule } from "../../lib/judge-verdict.ts";
 import { applyDeploymentRule } from "../deployments/judge-rule.ts";
 import type { DeploymentFacts } from "../deployments/rule.ts";
 
@@ -25,11 +25,17 @@ export function verdictFor(
   if (facts.cannotRead && (!github || field(raw, "verdict") !== "hold")) {
     return { verdict: "cannot_judge", cannot_judge_reason: facts.cannotRead, evidence: [] };
   }
-  const verdict = parseVerdict(raw, alwaysAsk);
   if (kind === "deployments") {
     const deploymentFacts = field(facts, "deploymentFacts") as DeploymentFacts | undefined;
-    return applyDeploymentRule({ deploymentFacts }, verdict);
+    const selected = routeDeploymentRule(raw, (evidence) =>
+      applyDeploymentRule(
+        { deploymentFacts },
+        { verdict: "cannot_judge", cannot_judge_reason: "apply deployment rule", evidence }
+      )
+    );
+    return selected ?? applyDeploymentRule({ deploymentFacts }, parseVerdict(raw, alwaysAsk));
   }
+  const verdict = parseVerdict(raw, alwaysAsk);
   if (
     kind === "code_owner_reviews" &&
     verdict.verdict === "act" &&

@@ -15,6 +15,7 @@ import {
 import { fileBackend } from "../../../skills/owner-proxy/scripts/lib/ledger-file.ts";
 import { stopLifecycle } from "../../../skills/owner-proxy/scripts/lib/lifecycle-state.ts";
 import { appendVerdict } from "../../../skills/owner-proxy/scripts/lib/record.ts";
+import { appendDecideMeasurements } from "./fixtures/decide-measurements.ts";
 import { DispatchDocuments, slugOf } from "./fixtures/dispatch-documents.ts";
 
 const runner = new URL("../../../skills/owner-proxy/scripts/lib/judge-run.ts", import.meta.url);
@@ -62,27 +63,11 @@ async function finishReview(
       })
     );
     const config = loadConfig(configPath);
-    const reportAt = new Date(Date.parse(config.changed_at) - 1000).toISOString();
     const ledger = openLedger(ledgerPath);
     const common = { kind, at, session, actor: session };
-    const round = await ledger.append(
-      newEntry({
-        ...common,
-        at: reportAt,
-        type: "round",
-        state: "met",
-        owner_answers: config.shadow_minimum_answers[kind],
-      })
-    );
-    await ledger.append(
-      newEntry({
-        ...common,
-        at: reportAt,
-        type: "shadow_report",
-        round_id: round.id,
-        answered_at: reportAt,
-      })
-    );
+    const scopes = [undefined, "FIRST"];
+    if (otherMode === "decide") scopes.push("SECOND");
+    await appendDecideMeasurements(ledger, config, kind, session, scopes);
     if (otherMode === "decide") {
       const oldSession = randomUUID();
       const old = {

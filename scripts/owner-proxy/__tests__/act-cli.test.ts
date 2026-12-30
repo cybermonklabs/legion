@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { appendDecideMeasurements } from "./fixtures/decide-measurements.ts";
 
 const command = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
   .pathname;
@@ -81,12 +82,6 @@ test("a queued review needs both its resolved project and its organization in sc
     const ledger = openLedger(ledgerPath);
     const row = (fields: Record<string, unknown>) =>
       newEntry({ session, actor: session, ...fields });
-    const round = await ledger.append(
-      row({ type: "round", kind, state: "met", owner_answers: 20 })
-    );
-    await ledger.append(
-      row({ type: "shadow_report", kind, answered_at: round.at, round_id: round.id })
-    );
     const start = await ledger.append(row({ type: "start", kind: "proxy", state: "active" }));
     const run = async (alias: "off" | "decide", orgs = ["example", "other"]) => {
       await Bun.write(
@@ -102,12 +97,14 @@ test("a queued review needs both its resolved project and its organization in sc
           sample: 0,
         })
       );
+      const config = loadConfig(configPath);
+      await appendDecideMeasurements(ledger, config, kind, session, [undefined, "OPS"]);
       await ledger.append(
         row({
           type: "grant_status",
           kind: "proxy",
           start_id: start.id,
-          config_at: loadConfig(configPath).changed_at,
+          config_at: config.changed_at,
           write_holds: {},
           write_grants: { WRITER: "fixture-grant" },
           write_grant_expiries: { WRITER: null },

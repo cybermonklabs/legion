@@ -8,6 +8,7 @@ import type {
 import { effectiveMode, loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry, type ProxyEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeInstructions } from "../../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
+import { DISPATCH_QUESTION_SUBJECT } from "../../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import {
   judgeDirectory,
   startJudge,
@@ -15,6 +16,7 @@ import {
 import judgeTools from "../../../../skills/owner-proxy/scripts/lib/judge-tools.ts";
 import { openLedger } from "../../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { runWake } from "../../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { appendDecideMeasurements } from "./decide-measurements.ts";
 
 const askId = "d45d5c9a-3e67-4708-961a-004ab45a7528";
 const project = "DEMO";
@@ -266,19 +268,7 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$5"
       ),
     ]);
     const config = loadConfig(configPath);
-    const measuredAt = new Date(Date.parse(config.changed_at) - 1000).toISOString();
-    const round = await ledger.append(
-      row({ type: "round", at: measuredAt, kind, state: "met", owner_answers: 20 })
-    );
-    await ledger.append(
-      row({
-        type: "shadow_report",
-        at: measuredAt,
-        kind,
-        round_id: round.id,
-        answered_at: measuredAt,
-      })
-    );
+    await appendDecideMeasurements(ledger, config, kind, parent);
     const start = await ledger.append(row({ type: "start", state: "active" }));
     await ledger.append(
       row({
@@ -297,9 +287,9 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$5"
         JSON.stringify({
           item: { ...sourceItem, kind, issue, id: askId, documents: [] },
           facts: {
-            subject: question,
+            subject: DISPATCH_QUESTION_SUBJECT,
             options: ["Proceed"],
-            evidence: [{ link: item, text: question }],
+            evidence: [{ link: item, text: "The synthetic change is ready for a decision." }],
           },
           withheld: [],
         })

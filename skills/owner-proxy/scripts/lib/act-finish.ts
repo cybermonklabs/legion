@@ -4,8 +4,8 @@ import { actResult, actText, authorizeAct, githubRepository, transitionAct } fro
 import type { ActCheck, ActWrite, UndoCheck } from "./act-types.ts";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
+import { recordActNotice } from "./failure-act-report.ts";
 import { actNotice } from "./failure-notice.ts";
-import { recordActNotice } from "./failure-report.ts";
 import { stringField } from "./json.ts";
 import { type Ledger, stopIsCurrent } from "./ledger.ts";
 

@@ -6,11 +6,12 @@ import {
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
 import { openLedger } from "../../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { wakeCommand } from "../../../../skills/owner-proxy/scripts/lib/wake.ts";
+import { withWakeReportLimit } from "../../../../skills/owner-proxy/scripts/lib/wake-report-limit.ts";
 
 const [path, mode, id] = Bun.argv.slice(2);
 if (!path) throw new Error("Supply a fixture config");
 if (mode === "wake") {
-  await wakeCommand([], path);
+  await withWakeReportLimit(() => wakeCommand([], path));
 } else {
   const config = loadConfig(path);
   const ledger = openLedger(config.ledger);

@@ -10,6 +10,7 @@ import {
   readLedgerLocation,
   writeLedgerLocation,
 } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
+import { appendDecideMeasurements } from "./fixtures/decide-measurements.ts";
 
 const command = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
   .pathname;
@@ -255,9 +256,13 @@ for (const scenario of [
           'if [ "$1" = FIXTURE_READ=DISPATCH_TOKEN ]; then\n  while [ "$1" != -- ]; do shift; done\n  shift\n  exec "$@"\nfi\n[ "$1" = --grant ]'
         )
       );
+      const projectKinds =
+        scenario === "accepted-project"
+          ? "projects: { DEMO: { kinds: { questions: decide } } }\n"
+          : "";
       await Bun.write(
         config,
-        `owner:\n  email: ${owner}\n  github: owner\nledger: ${ledgerPath}\nreport_to: dispatch://DEMO-1\nmodel: example\nkinds:\n  approvals: off\n  questions: decide\n  code_owner_reviews: off\n  deployments: off\ncredentials:\n  dispatch: { read: FIXTURE_READ, write: FIXTURE_WRITE }\nsample: 0\n`
+        `owner:\n  email: ${owner}\n  github: owner\nledger: ${ledgerPath}\nreport_to: dispatch://DEMO-1\nmodel: example\nkinds:\n  approvals: off\n  questions: decide\n  code_owner_reviews: off\n  deployments: off\ncredentials:\n  dispatch: { read: FIXTURE_READ, write: FIXTURE_WRITE }\nsample: 0\n${projectKinds}`
       );
       const row = (entry: Record<string, unknown>) =>
         newEntry({ session: judge, actor: judge, ...entry });
@@ -270,35 +275,23 @@ for (const scenario of [
           answer_links: ["dispatch://DEMO-1/ask/fixture"],
         })
       );
-      const round = await ledger.append(
-        row({ type: "round", kind, state: "met", owner_answers: 20, at })
-      );
-      await ledger.append(
-        row({ type: "shadow_report", kind, at, answered_at: at, round_id: round.id })
-      );
-      if (scenario === "accepted-project") {
-        const project = "DEMO";
-        const local = await ledger.append(
-          row({ type: "round", kind, project, state: "met", owner_answers: 20, at })
-        );
-        await ledger.append(
-          row({ type: "shadow_report", kind, project, at, answered_at: at, round_id: local.id })
-        );
-      }
+      const loaded = loadConfig(config);
+      const scopes = scenario === "accepted-project" ? [undefined, "DEMO"] : [undefined];
+      await appendDecideMeasurements(ledger, loaded, kind, judge, scopes);
       const start = await ledger.append(row({ type: "start", kind: "proxy", state: "active" }));
       await ledger.append(
         row({
           type: "grant_status",
           kind: "proxy",
           start_id: start.id,
-          config_at: loadConfig(config).changed_at,
+          config_at: loaded.changed_at,
           write_holds: {},
           write_grants: { FIXTURE_WRITE: "live-grant-from-start" },
           write_grant_expiries: { FIXTURE_WRITE: null },
         })
       );
       const { revision: instructionsRevision } = await readJudgeInstructions(
-        loadConfig(config),
+        loaded,
         "DEMO",
         await ledger.readDays()
       );

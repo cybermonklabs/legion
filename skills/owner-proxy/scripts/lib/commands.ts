@@ -1,12 +1,22 @@
-import { withVisibleDispatchWrite } from "./dispatch-visible-write.ts";
+import {
+  checkProcessCommand,
+  DispatchDestinationRefused,
+  type DispatchRefusal,
+  dispatchVisibleDestination,
+  withVisibleDispatchWrite,
+} from "./dispatch-visible-write.ts";
 import { field } from "./json.ts";
 import type { CommandText, DocumentInsert } from "./record-doc.ts";
+import { appendRunReport } from "./run-report-file.ts";
+import { sendWakeReportPost } from "./wake-report-limit.ts";
 
 export interface CommandResult {
   code: number | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  dispatchPostOmitted?: boolean;
+  dispatchRefusal?: DispatchRefusal;
 }
 
 interface CaptureOptions {
@@ -14,6 +24,11 @@ interface CaptureOptions {
   cwd?: string;
   env?: Record<string, string | undefined>;
   stdin?: string;
+  summarizeDispatchOmissions?: (count: number) => Promise<void>;
+}
+
+export function captureCommand(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
+  return captureProcess(cmd, options);
 }
 
 export function captureDispatchNoticeCommand(
@@ -21,19 +36,83 @@ export function captureDispatchNoticeCommand(
   destination: string,
   options: CaptureOptions
 ): Promise<CommandResult> {
+  const command = [...cmd];
+  checkProcessCommand(command);
   const env = { ...(options.env ?? process.env) };
-  return withVisibleDispatchWrite(destination, () => captureCommand(cmd, { ...options, env }), env);
+  return withVisibleDispatchWrite(
+    destination,
+    () => collectProcess(command, { ...options, env }),
+    env
+  );
 }
 
-export async function captureCommand(
-  cmd: string[],
+async function captureProcess(
+  command: string[],
+  options: CaptureOptions,
+  ledger = false
+): Promise<CommandResult> {
+  const cmd = [...command];
+  const env = { ...(options.env ?? process.env) };
+  const spawn = () => collectProcess(cmd, { ...options, env });
+  try {
+    checkProcessCommand(cmd);
+    const destination = dispatchVisibleDestination(cmd);
+    if (!destination || ledger) return await spawn();
+    return await withVisibleDispatchWrite(
+      destination,
+      async () => {
+        let result: CommandResult | undefined;
+        await sendWakeReportPost(
+          async () => {
+            result = await spawn();
+          },
+          options.summarizeDispatchOmissions ??
+            ((count) =>
+              appendRunReport({
+                type: "report_posts_omitted",
+                at: new Date().toISOString(),
+                destination,
+                count,
+              }))
+        );
+        return (
+          result ?? {
+            code: 78,
+            stdout: "",
+            stderr: "Dispatch post omitted by the wake limit",
+            timedOut: false,
+            dispatchPostOmitted: true,
+          }
+        );
+      },
+      env
+    );
+  } catch (error) {
+    return {
+      code: 77,
+      stdout: "",
+      stderr: String(error),
+      timedOut: false,
+      ...(error instanceof DispatchDestinationRefused && { dispatchRefusal: error.refusal }),
+    };
+  }
+}
+
+export function captureDispatchLedgerCommand(
+  cmd: ["dispatch", "artifact" | "doc-edit", ...string[]],
   options: CaptureOptions
 ): Promise<CommandResult> {
+  if (cmd[0] !== "dispatch" || (cmd[1] !== "artifact" && cmd[1] !== "doc-edit"))
+    throw new Error("Unknown Dispatch ledger operation");
+  return captureProcess(cmd, options, true);
+}
+
+async function collectProcess(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
   const spawn = () =>
     Bun.spawn({
       cmd,
       cwd: options.cwd,
-      env: options.env ?? process.env,
+      env: options.env,
       stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
       stdout: "pipe",
       stderr: "pipe",
