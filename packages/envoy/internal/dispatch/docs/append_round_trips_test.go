@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -273,6 +274,45 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("a warm keystroke's store made %d round trips:\n\t%s\nwant %d:\n\t%s",
 			len(got), strings.Join(got, "\n\t"), len(want), strings.Join(want, "\n\t"))
+	}
+}
+
+func TestAppendRoundTripsCountsEachStatementOfAnAppendOnAReplacedHistory(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, artifactID, recorder := tracedRoomService(t)
+	head := storedHead(t, service.store, artifactID)
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
+	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
+		t.Fatalf("hold the document's lock: %v", err)
+	}
+	before := service.RoomFigures()
+	recorder.reset()
+	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
+	storetest.WaitForLockWaiters(t, holder, 1)
+	foldHistoryPastRoom(t, holder, artifactID, head)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release the document's lock: %v", err)
+	}
+	after := testwait.Until(t, "the append on the replaced history to be stored", func() (RoomFigures, bool) {
+		figures := service.RoomFigures()
+		return figures, figures.AppendBatches == before.AppendBatches+1 && figures.AppendRoundTrips > before.AppendRoundTrips
+	})
+	runs := recorder.roomLockRuns(artifactID)
+	if len(runs) != 1 {
+		t.Fatalf("the keystroke took the document's lock %d times, want once: %v", len(runs), runs)
+	}
+	sent := slices.DeleteFunc(runs[0], func(trip roundTrip) bool { return trip.prepare })
+	labels := roundTripLabels(sent)
+	if !slices.ContainsFunc(labels, func(label string) bool { return strings.Contains(label, readsStoredUpdates) }) {
+		t.Fatalf("the append read no stored update, so its history was not replaced:\n\t%s", strings.Join(labels, "\n\t"))
+	}
+	if counted := after.AppendRoundTrips - before.AppendRoundTrips; counted != uint64(len(sent)) {
+		t.Errorf("append_round_trips grew by %d for the append, want %d:\n\t%s", counted, len(sent), strings.Join(labels, "\n\t"))
 	}
 }
 

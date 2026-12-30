@@ -1823,7 +1823,7 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	decode := sync.OnceFunc(func() { close(decoded) })
 	testcleanup.Add(t, decode)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "select version, update from doc_updates")
+		return strings.Contains(data.SQL, readsStoredUpdates)
 	}, func(context.Context, *pgx.Conn) {
 		close(reading)
 		<-decoded
