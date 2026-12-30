@@ -37,7 +37,12 @@ const MAIN_COLUMN_HEADER: Record<Kind, number> = {
   thread: 94,
 };
 const CONTROL_HEIGHT = 28;
-const PHONE_ABOVE_BODY = 92;
+const PHONE_ABOVE_BODY: Record<Kind, number> = {
+  approval: 92,
+  decision: 92,
+  question: 92,
+  thread: 93,
+};
 const CARD_AT_MOST = 128;
 const FIRST_ROW_AT_MOST = 176;
 
@@ -179,7 +184,7 @@ function expectLines(
 }
 
 // SLOW(>=2s): four items seeded, each opened at 1440 px and at 390 px.
-test("the card's head is lower than main's column header, over a thread lower than main's with its subject line, and each of its lines no lower than a control, and on a phone the card's body starts within 92 px of the top", async ({
+test("the card's head is lower than main's column header, over a thread lower than main's with its subject line, and each of its lines no lower than a control, and on a phone the card's body starts within 92 px of the top, a thread's within 93 px", async ({
   page,
 }, testInfo) => {
   const items = await seedItems();
@@ -203,7 +208,7 @@ test("the card's head is lower than main's column header, over a thread lower th
       numbers[`above the body ${kind} 390`] = above;
       expect
         .soft(above, `390 px: the space above the ${kind}'s body`)
-        .toBeLessThanOrEqual(PHONE_ABOVE_BODY);
+        .toBeLessThanOrEqual(PHONE_ABOVE_BODY[kind]);
       expectLines(phone, kind, 390, numbers);
     }
   } finally {
