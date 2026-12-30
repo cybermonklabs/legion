@@ -89,8 +89,12 @@ func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
 				}
 			}
 			for _, entry := range rigServices {
+				user := entry.user
+				if entry.kind == natsgrant.KindJSRead && row.step != natslayout.StepNone {
+					user = "jsread-notifications"
+				}
 				if entry.kind != natsgrant.KindBrokerWake {
-					t.Run("forged by "+entry.kind, forged(func(t *testing.T) (*rigClient, error) { return service(t, s.url, entry.kind, "", "") }))
+					t.Run("forged by "+entry.kind, forged(func(t *testing.T) (*rigClient, error) { return service(t, s.url, entry.kind, user, "") }))
 				}
 			}
 			t.Run("forged by a session", forged(func(t *testing.T) (*rigClient, error) { return callout.sessionClient(t, s.url, "s1") }))

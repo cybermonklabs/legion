@@ -1,14 +1,15 @@
 # nats-reader-user-placed-without-a-step: a store account's reader is admitted at a server without a step, where it would read every store.
 # package: ./internal/cipher/natscallout/
-# must fail: TestTheReaderOfEachStoreAccountIsPlacedOnlyWhereAStepDeclaresIt
+# must fail: TestServiceIsRefusedForJSReadOnceTheReadersHaveAccounts/a-service/the_setting_alone
+# must fail: TestServiceIsRefusedForJSReadOnceTheReadersHaveAccounts/an-agent/the_setting_alone
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -567,7 +567,7 @@
+@@ -568,7 +568,7 @@
  		return Decision{}, err
  	}
- 	account := layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User}, deps.Changed)
--	if entry.Kind == config.NATSJSRead && req.User != natscred.ServiceUser && account == layout.CalloutAccount {
-+	if entry.Kind == config.NATSJSRead && req.User != natscred.ServiceUser && account == layout.CalloutAccount && account != "" {
- 		return Decision{}, refuse(labelReaderNotPlaced, "reader_user_not_placed: the user "+req.User+" reads one store account, which its server's layout step does not declare")
- 	}
- 	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry, Account: account})
+ 	if entry.Kind == config.NATSJSRead {
+-		changedOver := layout.Step != natslayout.StepNone && deps.Changed.Has(natsgrant.KindJSRead)
++		changedOver := deps.Changed.Has(natsgrant.KindJSRead)
+ 		if refused := refusedReader(req.User, changedOver); refused != nil {
+ 			return Decision{}, refused
+ 		}

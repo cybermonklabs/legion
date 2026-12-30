@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -44,7 +45,8 @@ var todayStaticKinds = map[string]string{
 //
 // The clients are, through the callout, one of each kind that changes over and has a reviewed
 // supported operation (reviewed.SupportedOperations), but the sessions, whose messages no store
-// keeps, and in $G each static user of the rig, which never leaves it. Each runs its kind's
+// keeps, and in $G each static user of the rig, which never leaves it. The diagnostic reader is
+// service in $G and the reader of $G's streams in its own account. Each runs its kind's
 // operations that cross to a store and its core publishes, a static user those its rendered grant
 // admits. A stored publish and a key write get a PubAck naming the
 // stream that captures them, whose count rises; a core publish reaches another subscriber of the
@@ -124,8 +126,8 @@ func TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces(t *testing.T) {
 }
 
 type todayClient struct {
-	name, kind, account string
-	static              bool
+	name, kind, user, account string
+	static                    bool
 }
 
 func todayOperations(kind string) []reviewed.SupportedOperation {
@@ -138,12 +140,16 @@ func todayServices(t *testing.T, step natslayout.Step, changed bool) []todayClie
 	t.Helper()
 	var clients []todayClient
 	for _, p := range reviewed.Placements(string(step)) {
-		if p.Always || p.Kind == natslayout.KindSession || len(todayOperations(p.Kind)) == 0 {
+		readsElsewhere := p.Kind == natsgrant.KindJSRead && p.Account != natslayout.ReaderAccount(natslayout.GlobalAccount)
+		if p.Always || p.Kind == natslayout.KindSession || len(todayOperations(p.Kind)) == 0 || readsElsewhere {
 			continue
 		}
-		c := todayClient{name: "service-" + p.Kind, kind: p.Kind, account: natslayout.GlobalAccount}
-		if changed {
+		c := todayClient{name: "service-" + p.Kind, kind: p.Kind, user: p.User, account: natslayout.GlobalAccount}
+		switch {
+		case changed:
 			c.account = p.Account
+		case p.Kind == natsgrant.KindJSRead:
+			c.user = natscred.ServiceUser
 		}
 		clients = append(clients, c)
 	}
@@ -411,7 +417,7 @@ func (d *todayRig) connectUnder(t *testing.T, c todayClient, inbox string) *rigC
 		require.NoError(t, err, "the callout refused %s", c.kind)
 		return conn
 	case !c.static:
-		conn, err := service(t, d.s.url, c.kind, "", inbox)
+		conn, err := service(t, d.s.url, c.kind, c.user, inbox)
 		require.NoError(t, err, "the callout refused %s", c.kind)
 		return conn
 	case c.kind == natslayout.KindSession:
