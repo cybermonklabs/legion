@@ -237,7 +237,17 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
+		mirrored := summaries
+		if boot {
+			refilled, err := w.takeDispatchRefill(ctx, tx, listed)
+			if err != nil {
+				return err
+			}
+			if refilled {
+				mirrored = listed
+			}
+		}
+		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, mirrored); err != nil {
 			return err
 		}
 		if err := w.recordListedPriorities(ctx, tx, standing); err != nil {

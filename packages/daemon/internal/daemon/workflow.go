@@ -561,25 +561,8 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 			if err := w.records.AbandonDispatchRecovery(ctx, tx, w.dispatchProject); err != nil {
 				return err
 			}
-			removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)
-			if err != nil {
+			if _, err := w.takeDispatchRefill(ctx, tx, scope); err != nil {
 				return err
-			}
-			if refilled {
-				inListing := make(map[string]bool, len(scope))
-				for _, summary := range scope {
-					inListing[summary.Key] = true
-				}
-				unlisted := make([]string, 0, len(removed))
-				for _, key := range removed {
-					if !inListing[key] {
-						unlisted = append(unlisted, key)
-					}
-				}
-				pg.OnCommit(ctx, func() {
-					w.log.Info("workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing",
-						"project", w.dispatchProject, "removed", len(removed), "written", len(scope), "removedUnlisted", unlisted)
-				})
 			}
 		}
 		if options.repositoryRecovery {
@@ -629,6 +612,28 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		w.reclaimRecoveryOrOweIt(parent)
 	}
 	return refused, leftOut, nil
+}
+
+func (w *workflowRuntime) takeDispatchRefill(ctx context.Context, tx pgx.Tx, listed []dispatch.IssueSummary) (bool, error) {
+	removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)
+	if err != nil || !refilled {
+		return false, err
+	}
+	inListing := make(map[string]bool, len(listed))
+	for _, summary := range listed {
+		inListing[summary.Key] = true
+	}
+	unlisted := make([]string, 0, len(removed))
+	for _, key := range removed {
+		if !inListing[key] {
+			unlisted = append(unlisted, key)
+		}
+	}
+	pg.OnCommit(ctx, func() {
+		w.log.Info("workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing",
+			"project", w.dispatchProject, "removed", len(removed), "written", len(listed), "removedUnlisted", unlisted)
+	})
+	return true, nil
 }
 
 const recoveryMirrorBatchSize = 1024

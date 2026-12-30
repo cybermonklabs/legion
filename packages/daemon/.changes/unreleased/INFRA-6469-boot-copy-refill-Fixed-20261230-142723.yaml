@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  The first boot on a release again refills the daemon's copy of Dispatch's
+  issues from the whole listing, once, where a migration marked the project
+  for it: the boot's task admission listing takes the refill, removes the old
+  rows and writes every listed issue, and logs the refill line. Since the
+  move to Dispatch tasks only the listing path that no boot runs took it, so
+  the copy kept rows the release before left.
+time: 2026-12-30T14:27:23Z
+custom:
+  Issue: INFRA-6469
