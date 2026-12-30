@@ -17,7 +17,6 @@ import (
 func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	t.Parallel()
 	service, document := newTestService(t)
-	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	database := service.store
 	ctx := context.Background()
