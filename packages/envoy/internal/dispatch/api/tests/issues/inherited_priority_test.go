@@ -62,6 +62,32 @@ func TestAPublicPriorityWriteKeepsCanonicalHiddenAncestry(t *testing.T) {
 	}
 }
 
+func TestAPriorityWriteReachesTheWorkBelowAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	root := rig.Issue(t, apitest.BrokerTestProject, "Visible priority source", map[string]any{"priority": 2})
+	middle := rig.Issue(t, apitest.PrivateTestProject, "Hidden inherited work", map[string]any{"parent": root})
+	leaf := rig.Issue(t, apitest.BrokerTestProject, "Visible work below it", map[string]any{"parent": middle})
+	rig.MakePrivate(t)
+	written := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"priority": 3}, apitest.UnlistedPerson)
+	apitest.RequireTaken(t, "change the priority above the hidden issue", written, http.StatusOK)
+	if strings.Contains(written.Body.String(), middle) {
+		t.Errorf("the write names the hidden issue %s: %s", middle, written.Body)
+	}
+	for _, key := range []string{middle, leaf} {
+		var told int
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select count(*) from events where issue_key = $1 and type = 'issue.updated'
+				and payload ->> 'resolved_priority' = '3' and payload ->> 'priority_from' = $2`, key, root).Scan(&told); err != nil {
+			t.Fatal(err)
+		}
+		if told != 1 {
+			t.Errorf("%s has %d events of the priority that it takes from %s, want 1", key, told, root)
+		}
+	}
+}
+
 func TestInheritedValuesSurviveHiddenAncestorsAndMaintainStoredRows(t *testing.T) {
 	t.Parallel()
 	fake := &apitest.FakeGitHubApp{

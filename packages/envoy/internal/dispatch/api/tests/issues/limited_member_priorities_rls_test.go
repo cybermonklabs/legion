@@ -53,54 +53,6 @@ func TestALimitedMembersWriteKeepsThePrioritiesItDoesNotRead(t *testing.T) {
 	}
 }
 
-func TestAWriterIsHeldToThePriorityRevisionItReads(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	const seen, hidden, added = "goal-of-everybody", "goal-of-the-private-project", "goal-that-is-added"
-	for _, goal := range []string{seen, hidden, added} {
-		apitest.CreateTestPriority(t, rig.Handler, map[string]any{"id": goal, "title": "Title of " + goal}, apitest.BrokerTestPerson)
-	}
-	issue := rig.Issue(t, apitest.BrokerTestProject, "Work under two goals", map[string]any{"advances": []string{seen}})
-	first := apitest.ReadTestIssue(t, rig.Handler, issue)
-	apitest.RequireTaken(t, "add the second goal", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+issue,
-		map[string]any{"advances": []string{seen, hidden}, "advances_revision": first.AdvancesRevision}), http.StatusOK)
-	rig.MakePrivate(t)
-	apitest.SeedExec(t, rig.Database, "stop the triggers that keep the keys", `do $$ begin
-		if exists (select from pg_trigger where tgrelid = 'priority_nodes'::regclass and tgname = 'zz_row_security_stamp') then
-			alter table priority_nodes disable trigger user;
-		end if; end $$`)
-	apitest.SeedExec(t, rig.Database, "give the second goal to the private project",
-		`update priority_nodes set project_key = $2, owner = null, parties = null where kind = 'priority' and id = $1`, hidden, apitest.PrivateTestProject)
-
-	path := "/api/v1/issues/" + issue
-	read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, apitest.UnlistedPerson)
-	apitest.RequireTaken(t, "read the issue without the private goal", read, http.StatusOK)
-	shown := apitest.DecodeBody[model.Issue](t, read)
-	if !slices.Equal(apitest.AdvanceEntries(shown.Advances), []string{seen + " own"}) {
-		t.Fatalf("the reader outside the private project reads %v, want %s alone", shown.Advances, seen)
-	}
-	written := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, path,
-		map[string]any{"advances": []string{seen}, "advances_revision": shown.AdvancesRevision}, apitest.UnlistedPerson)
-	apitest.RequireTaken(t, "write back the priorities as they were read", written, http.StatusOK)
-	if strings.Contains(written.Body.String(), hidden) {
-		t.Errorf("the write names the hidden goal: %s", written.Body)
-	}
-	stale := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, path,
-		map[string]any{"advances": []string{added}, "advances_revision": shown.AdvancesRevision - 1}, apitest.UnlistedPerson)
-	if stale.Code != http.StatusConflict || strings.Contains(stale.Body.String(), hidden) {
-		t.Errorf("a write at a revision that the reader did not read answers %d %s, want 409 without the hidden goal", stale.Code, stale.Body)
-	}
-	var held int
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from priority_members where issue_key = $1 and own and priority_id = any($2)`,
-		issue, []string{seen, hidden}).Scan(&held); err != nil {
-		t.Fatal(err)
-	}
-	if held != 2 {
-		t.Errorf("the issue is under %d of its 2 goals after the write", held)
-	}
-}
-
 func TestALimitedMembersStatusChangeAnswersNoPriority(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})

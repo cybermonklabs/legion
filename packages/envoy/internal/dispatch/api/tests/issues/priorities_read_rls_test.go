@@ -191,6 +191,17 @@ func TestPriorityReadsCountOnlyVisibleMembers(t *testing.T) {
 			}
 		}
 	}
+	for path, want := range map[string]counted{
+		"/api/v1/priorities?project=":                      {work: []model.PriorityWork{none}},
+		"/api/v2/priorities?include=fault_issues&project=": {work: []model.PriorityWork{none}},
+		"/api/v1/priorities?summary=true&project=":         {},
+	} {
+		for _, project := range []string{apitest.PrivateTestProject, "NOBODYS"} {
+			if got := read(t, protected(t, path+project, apitest.UnlistedPerson)); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s reads %s as\n%+v\nwant no work of a project that they do not see:\n%+v", apitest.UnlistedPerson, path+project, got, want)
+			}
+		}
+	}
 	response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/priorities", nil, apitest.UnlistedPerson)
 	apitest.RequireTaken(t, "read visible priority members", response, http.StatusOK)
 	body := apitest.DecodeBody[displaymodel.Priorities](t, response)
