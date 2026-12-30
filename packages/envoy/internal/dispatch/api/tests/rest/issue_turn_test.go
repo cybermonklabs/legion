@@ -3,6 +3,7 @@
 package rest_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -265,6 +266,11 @@ func (s waitedIssue) read(t *testing.T, key string) model.Issue {
 	return apitest.ReadTestIssue(t, s.process.handler, key)
 }
 
+func (s waitedIssue) sendElsewhere(t *testing.T, write turnRequest) {
+	t.Helper()
+	requireTurnsSucceed(t, newTurnProcess(t, s.process.seen, "turn-two", turnPoolSize).send(t, write))
+}
+
 func waitedPatch(fields map[string]any) func(*testing.T, waitedIssue) turnRequest {
 	return func(_ *testing.T, s waitedIssue) turnRequest { return turnPatch(s.issue, "the write", fields) }
 }
@@ -281,6 +287,7 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 		write   func(*testing.T, waitedIssue) turnRequest
 		change  func(*testing.T, waitedIssue)
 		refused string
+		status  int
 		wrote   func(*testing.T, waitedIssue, *turnCall)
 	}{
 		{
@@ -295,19 +302,18 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 			},
 		},
 		{
-			name: "a parent that did not exist is taken", behind: theIssue,
+			name: "a parent that did not exist at the first read is refused", behind: theIssue, refused: "PARENT_INPUT", status: http.StatusBadRequest,
 			write: func(t *testing.T, s waitedIssue) turnRequest {
 				return turnPatch(s.issue, "the write", map[string]any{"parent": apitest.NextIssueKey(t, s.process.seen, "TEST")})
 			},
 			change: func(t *testing.T, s waitedIssue) { turnIssue(t, s.process.handler, "TEST", "The parent", "") },
-			wrote: func(t *testing.T, s waitedIssue, _ *turnCall) {
-				if parent := s.read(t, s.issue).Parent; parent == nil || s.read(t, *parent).Title != "The parent" {
-					t.Errorf("the issue's parent is %v, want the issue created during the wait", parent)
-				}
-			},
 		},
 		{
-			name: "a close tells the issue that came to wait for it", behind: theIssue, write: waitedPatch(map[string]any{"status": "done"}),
+			name: "a close tells the issue that came to wait for it", behind: theIssue,
+			write: func(t *testing.T, s waitedIssue) turnRequest {
+				apitest.SettleIssue(t, s.process.documents, s.issue)
+				return turnPatch(s.issue, "the write", map[string]any{"status": "done"})
+			},
 			change: func(t *testing.T, s waitedIssue) {
 				s.exec(t, "let the other issue wait for this one", `insert into issue_links (issue_key, kind, target_key) values ($2, 'blocked_by', $1)`)
 			},
@@ -332,7 +338,7 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 			name: "a link that another issue took is refused", behind: theIssue, refused: "EXTERNAL_LINK_TAKEN",
 			write: waitedPatch(map[string]any{"external_links": []map[string]string{{"url": link}}}),
 			change: func(t *testing.T, s waitedIssue) {
-				requireTurnsSucceed(t, s.process.send(t, turnPatch(s.other, "the other issue's link", map[string]any{"external_links": []map[string]string{{"url": link}}})))
+				s.sendElsewhere(t, turnPatch(s.other, "the other issue's link", map[string]any{"external_links": []map[string]string{{"url": link}}}))
 			},
 		},
 		{
@@ -341,24 +347,28 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 				return turnPatch(s.issue, "the write", map[string]any{"status": "in_progress", "expected_sequence": s.read(t, s.issue).LastSeq})
 			},
 			change: func(t *testing.T, s waitedIssue) {
-				requireTurnsSucceed(t, s.process.send(t, turnComment(s.issue, "a comment during the wait")))
+				s.sendElsewhere(t, turnComment(s.issue, "a comment during the wait"))
 			},
 		},
 		{
 			name: "a new child goes to whom its parent has then", behind: theProject,
 			write: func(_ *testing.T, s waitedIssue) turnRequest {
+				asPerson := s.process.handler
+				s.process.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					r.Header.Del("X-Dispatch-User")
+					r.Header.Set("Authorization", "Bearer agent-token")
+					asPerson.ServeHTTP(w, r)
+				})
 				return turnRequest{
 					name: "the create", method: http.MethodPost, target: "/api/v1/issues",
-					body: map[string]any{"project": "TEST", "title": "The child", "parent": s.other, "force": true},
+					body: map[string]any{"project": "TEST", "title": "The child", "parent": s.other, "force": true, "actor": apitest.SessionActor()},
 				}
 			},
 			change: func(t *testing.T, s waitedIssue) {
 				s.exec(t, "give the parent to bob", `update issues set assignee = 'bob' where key = $2 and key <> $1`)
 			},
 			wrote: func(t *testing.T, _ waitedIssue, call *turnCall) {
-				if child := apitest.DecodeBody[model.Issue](t, call.response); child.Assignee == nil || *child.Assignee != "bob" {
-					t.Errorf("the new child is assigned to %v, want bob as its parent is", child.Assignee)
-				}
+				apitest.ExpectAssignee(t, apitest.DecodeBody[model.Issue](t, call.response).Assignee, "bob")
 			},
 		},
 	} {
@@ -383,8 +393,9 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 				return
 			}
 			testwait.Receive(t, "the write to answer", call.done)
-			if code := apitest.RefusalCode(call.response.Body.Bytes()); call.response.Code != http.StatusConflict || code != test.refused {
-				t.Errorf("the write answered %s, want 409 %s", call.answer(), test.refused)
+			status := cmp.Or(test.status, http.StatusConflict)
+			if code := apitest.RefusalCode(call.response.Body.Bytes()); call.response.Code != status || code != test.refused {
+				t.Errorf("the write answered %s, want %d %s", call.answer(), status, test.refused)
 			}
 		})
 	}

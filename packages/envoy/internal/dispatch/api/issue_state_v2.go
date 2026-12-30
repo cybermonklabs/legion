@@ -219,8 +219,12 @@ func (run *issueStateRun) attempt(
 	ctx context.Context, preparation *issueStatePreparation,
 ) (core.StatusChangeAnswer, *issueStateDiscovery, error) {
 	s := run.server
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return core.StatusChangeAnswer{}, nil, err
+	}
 	var opening issueStateOpening
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := pool.BeginInTurnAt(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) (err error) {
 		opening, err = run.open(ctx, tx, preparation)
 		return err
 	})

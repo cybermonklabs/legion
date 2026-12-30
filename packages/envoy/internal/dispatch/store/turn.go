@@ -356,11 +356,20 @@ func (p *Pool) TurnLimits() TurnLimits {
 // TurnRefusedError, and so does one that has waited for as long as its caller lets it (WithTurnWait).
 // The turn ends with the transaction, or with the last HoldTurn after it.
 func (p *Pool) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	return p.beginInTurn(ctx, pgx.TxOptions{}, opening)
+}
+
+// BeginInTurnAt is BeginInTurn for a write that names the isolation level of its transactions.
+func (p *Pool) BeginInTurnAt(ctx context.Context, level pgx.TxIsoLevel, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	return p.beginInTurn(ctx, pgx.TxOptions{IsoLevel: level}, opening)
+}
+
+func (p *Pool) beginInTurn(ctx context.Context, options pgx.TxOptions, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
 	watchInTurn(p)
-	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), request: turnRequestOf(ctx), opening: opening}
+	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), request: turnRequestOf(ctx), opening: opening, options: options}
 	return w.begin(ctx)
 }
 

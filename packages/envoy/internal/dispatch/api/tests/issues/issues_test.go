@@ -1968,7 +1968,7 @@ func TestIssueChildrenSubtreeRollup(t *testing.T) {
 
 func TestAParentCreatedAfterAPatchReadItIsRefusedAndLeftUnlinked(t *testing.T) {
 	t.Parallel()
-	reads := &apitest.StatementHook{Request: "the reparent", SQL: "$2 = '' or exists (select 1 from issues where key = $2)"}
+	reads := &apitest.StatementHook{Request: "the reparent", SQL: "as named(key, position)"}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: reads})
 	key := testserver.CreateTestIssue(t, handler, "LATE", "Child")
 	unborn := apitest.NextIssueKey(t, database, "LATE")

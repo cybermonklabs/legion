@@ -485,7 +485,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if exact {
 		tx, err = openInCloseWindow(requestCtx, call.closeRetry.ctx, pool, &opening, open)
 	} else {
-		tx, err = pool.BeginInTurn(requestCtx, open)
+		tx, err = pool.BeginInTurnAt(requestCtx, pgx.ReadCommitted, open)
 	}
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -505,7 +505,7 @@ func openInCloseWindow(
 	ctx, window context.Context, pool *store.Pool, opening *issueWriteOpening, open func(ctx context.Context, tx pgx.Tx) error,
 ) (pgx.Tx, error) {
 	ran, atProjects := false, false
-	tx, err := pool.BeginInTurn(store.WithAcquireBound(window, window), func(ctx context.Context, tx pgx.Tx) error {
+	tx, err := pool.BeginInTurnAt(store.WithAcquireBound(window, window), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		if ran && !atProjects {
 			return errCloseLocksContended
 		}

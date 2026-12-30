@@ -593,7 +593,12 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	t.Parallel()
 	f := undoBehindABusyIssue(t)
-	pauses, registry := f.pauses, f.registry
+	goingCallScene{CommandDocumentFixture: f.CommandDocumentFixture}.aroundEachTry(func(try int, _ *http.Request, serve func()) {
+		if try > 1 {
+			f.pauses.Advance(core.GoingCallTimeForTest)
+		}
+		serve()
+	})
 	undone := make(chan *httptest.ResponseRecorder, 1)
 	go func() { undone <- apitest.ReverseCommand(f.Alice, f.run) }()
 	still := func() {
@@ -606,10 +611,9 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	for try := 1; try <= 3; try++ {
 		testwait.Until(t, fmt.Sprintf("the busy issue to end try %d of the undo", try), func() (int, bool) {
 			still()
-			refused := refusedTurns(t, registry, "expired")
+			refused := refusedTurns(t, f.registry, "expired")
 			return refused, refused >= try
 		})
-		pauses.Advance(core.GoingCallTimeForTest)
 	}
 	f.hold.Release()
 	apitest.RequireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
