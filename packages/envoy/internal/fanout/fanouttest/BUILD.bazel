@@ -85,6 +85,46 @@ go_control_run_test(
 )
 
 # keep
+go_test(
+    name = "fanouttest_control_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "pace_live_test.go",
+        "stage_test.go",
+    ],
+    deadline = 60,
+    embed = [":fanouttest"],
+    gotags = ["natslive"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_control_run_test(
+    name = "control_day_before_the_lists_are_taken",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestTheDayKeepsItsOrderInALogThatTakesTheListsLate",
+    gotags = ["natslive"],
+    library = ":fanouttest",
+    message = "Load: publish notifications.envoy.list.",
+    patch = "faults/day-before-the-lists-are-taken.patch",
+    services = [],
+    test = ":fanouttest_control_test",
+)
+
+# keep
 [
     go_control_run_test(
         name = "control_" + fault.replace("-", "_"),
@@ -112,6 +152,7 @@ control_run_inventory_test(
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/internal/fanout/fanouttest/faults/"],
     runs = [
+        ":control_day_before_the_lists_are_taken",
         ":control_gap_result_as_copy",
         ":control_renewal_first_number",
         ":control_renewal_writer_id",

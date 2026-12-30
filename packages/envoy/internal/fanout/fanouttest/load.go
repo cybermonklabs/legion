@@ -59,6 +59,9 @@ func Load(ctx context.Context, conn *nats.Conn, replay io.Reader, cfg LoadConfig
 	if err != nil {
 		return nil, err
 	}
+	if err := awaitLists(ctx, js); err != nil {
+		return nil, err
+	}
 	info, err := log.Info(ctx)
 	if err != nil {
 		return nil, err
@@ -90,7 +93,7 @@ func Load(ctx context.Context, conn *nats.Conn, replay io.Reader, cfg LoadConfig
 		if err := settle(cfg.InFlight - 1); err != nil {
 			return err
 		}
-		future, err := js.PublishMsgAsync(msg)
+		future, err := js.PublishMsgAsync(msg, jetstream.WithRetryAttempts(0))
 		if err != nil {
 			return fmt.Errorf("publish %s: %w", msg.Subject, err)
 		}
@@ -161,6 +164,33 @@ func Load(ctx context.Context, conn *nats.Conn, replay io.Reader, cfg LoadConfig
 	}
 	loaded.Seconds = time.Since(began).Seconds()
 	return loaded, nil
+}
+
+const (
+	listsPoll                                  = 50 * time.Millisecond
+	expectedStreamMismatch jetstream.ErrorCode = 10060
+)
+
+// awaitLists returns once the log answers a session's list published on js, with a publish that
+// names another stream, which the log refuses and does not store. MakeStores adds the lists'
+// subjects last, and a server that has not heard of a new subject answers that nobody takes it. The
+// client library would publish such a message again later, behind the ones that followed it.
+func awaitLists(ctx context.Context, js jetstream.JetStream) error {
+	for {
+		_, err := js.Publish(ctx, native.SessionListPrefix+"load", nil, jetstream.WithExpectStream(bus.Stream+"_OTHER"), jetstream.WithRetryAttempts(0))
+		var refused *jetstream.APIError
+		switch {
+		case errors.As(err, &refused) && refused.ErrorCode == expectedStreamMismatch:
+			return nil
+		case !errors.Is(err, jetstream.ErrNoStreamResponse):
+			return fmt.Errorf("ask whether %s takes a session's list: %w", bus.Stream, err)
+		}
+		select {
+		case <-time.After(listsPoll):
+		case <-ctx.Done():
+			return fmt.Errorf("%s takes no session's list: %w", bus.Stream, ctx.Err())
+		}
+	}
 }
 
 func listMessage(list ReplayList, write, before string) (*nats.Msg, error) {
