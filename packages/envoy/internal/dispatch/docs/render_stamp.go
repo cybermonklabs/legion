@@ -82,7 +82,7 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 		return versions.Stored{}, "", false, nil
 	}
 	rendering := s.renderingOf(live)
-	if rendering == nil || !rendering.allClassified() || rendering.loadedUnder != pmdoc.ServedSchema() {
+	if rendering == nil || !rendering.allClassified() {
 		return versions.Stored{}, "", false, nil
 	}
 	s.commitHooks.storedTextCounts(artifactID)
@@ -90,6 +90,12 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 		return versions.Stored{}, "", false, nil
 	}
 	if cursor := s.cursorOf(live); cursor == nil || cursor.heldThrough() != *head {
+		return versions.Stored{}, "", false, nil
+	}
+	// The row does not say which schema its text was made under, so the room's own rendering, which
+	// its load made, proves it.
+	read, _, err := rendering.residentRead(ctx, live, false)
+	if err != nil || read == nil || read.markdown != *markdown || read.token != *token {
 		return versions.Stored{}, "", false, nil
 	}
 	return versions.Stored{Text: *markdown, RendererVersion: renderer, SchemaVersion: declared}, *token, true, nil

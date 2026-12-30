@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -38,6 +39,74 @@ func TestAPlainTextReadAfterAnInstallAnswersTheInstalledSpelling(t *testing.T) {
 	markdown, _, err := service.TextWithToken(context.Background(), id)
 	if err != nil || strings.Count(markdown, calloutKindDefault) != 2 {
 		t.Errorf("after the install the read answered %q (%v), want both callouts in the installed schema's spelling", markdown, err)
+	}
+}
+
+// A plain text read answers what the served schema makes of the document, also where the room was
+// opened after an install and the last version was stored before it. Only a version that the
+// served schema still spells alike is served as it is stored, and no such read renders.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+
+func TestAPlainTextReadOfADocumentOpenedAfterAnInstallAnswersTheInstalledSchema(t *testing.T) {
+	for _, opened := range []struct {
+		name string
+		open func(t *testing.T, service *Service, id string) *Service
+	}{
+		{"a room opened again", func(t *testing.T, service *Service, id string) *Service {
+			evictRoomLoadRoom(t, service, id)
+			return service
+		}},
+		{"a server started after the install", func(t *testing.T, service *Service, _ string) *Service {
+			started, _ := newTestServiceInstance(t, service.store)
+			started.settle = time.Hour
+			holdRoomsResident(t, started)
+			return started
+		}},
+	} {
+		for _, test := range []struct {
+			name, markdown string
+			moved          bool
+		}{
+			{"a default that the document takes moved", calloutsDocument, true},
+			{"nothing that the document holds changed", "First paragraph.\n\nLast paragraph.\n", false},
+		} {
+			t.Run(opened.name+", "+test.name, func(t *testing.T) {
+				pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+				service, id := newResidentReadService(t, test.markdown)
+				settleCurrentGeneration(t, service, id)
+				_, before, err := service.TextWithToken(context.Background(), id)
+				if err != nil {
+					t.Fatalf("read before the install: %v", err)
+				}
+				installCalloutDefaults(t, "warning", nil)
+				cold, _ := newTestServiceInstance(t, service.store)
+				want, wantToken, err := cold.TextWithToken(context.Background(), id)
+				if err != nil || (wantToken != before) != test.moved {
+					t.Fatalf("a cold read after the install answered the token %q (%v), want one other than %q: %t", wantToken, err, before, test.moved)
+				}
+
+				reader := opened.open(t, service, id)
+				warmRooms(t, reader, []string{id})
+				renders := countRenders(t)
+				for range 2 {
+					markdown, token, err := reader.TextWithToken(context.Background(), id)
+					if err != nil || markdown != want || token != wantToken {
+						t.Fatalf("the read answered %q with the token %q (%v), want a cold read's %q with %q", markdown, token, err, want, wantToken)
+					}
+				}
+				stored, err := reader.TextWithSchemaVersion(context.Background(), id)
+				if err != nil || (stored.RendererVersion != nil) == test.moved {
+					t.Errorf("the read served the stored version: %t (%v), want %t", stored.RendererVersion != nil, err, !test.moved)
+				}
+				if made := renders(); len(made) != 0 {
+					t.Errorf("the reads of the opened room rendered %d times:\n%s", len(made), renderedList(made))
+				}
+				if _, err := joinedApplyOps(reader, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line."}}, reuseAgent, &model.EditPrecondition{Document: wantToken}); err != nil {
+					t.Errorf("an edit that names the token of the read answered %v", err)
+				}
+			})
+		}
 	}
 }
 
