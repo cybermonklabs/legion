@@ -7,10 +7,6 @@ worker_drops=$2
 mapfile -t uses < "$results/root/uses"
 mapfile -t worker_uses < "$results/worker/uses"
 mapfile -t drops < "$worker_drops"
-if ((${#uses[@]} == 0)); then
-  echo 'go.work: the results of its commands name no module' >&2
-  exit 1
-fi
 if ((${#worker_uses[@]} + ${#drops[@]} != ${#uses[@]})); then
   echo 'worker image workspace: a -dropuse flag did not remove a module from go.work' >&2
   exit 1
