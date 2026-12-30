@@ -75,10 +75,10 @@ const deployProgramKey = `hashtextextended('deploy:' || $1 || ':' || $2, 0)`
 const deployRepositoryKey = `hashtextextended('deploy-program-set:' || $1, 0)`
 
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deployRepositoryKey+`)`, repo); err != nil {
+	if err := store.LockAdvisoryShared(ctx, tx, store.AdvisoryLock{Key: deployRepositoryKey, Arg: repo}); err != nil {
 		return err
 	}
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deployProgramKey+`)`, repo, program)
+	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: deployProgramKey, Arg: repo, Second: program})
 }
 
 // LockCheckedDeploys excludes writers before the close compares current rows.
@@ -86,10 +86,11 @@ func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) err
 // An empty program list means selection depends on the whole repository's set.
 func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repo string, programs []string) error {
 	if len(programs) == 0 {
-		return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deployRepositoryKey+`)`, repo)
+		return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: deployRepositoryKey, Arg: repo})
 	}
 	for _, program := range programs {
-		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deployProgramKey+`)`, repo, program); err != nil {
+		lock := store.AdvisoryLock{Key: deployProgramKey, Arg: repo, Second: program}
+		if err := store.LockAdvisoryShared(ctx, tx, lock); err != nil {
 			return err
 		}
 	}

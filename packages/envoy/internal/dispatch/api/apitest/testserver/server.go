@@ -725,3 +725,9 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 	}
 	return nil, false
 }
+
+func AnotherProcess(t *testing.T, database *store.Store) http.Handler {
+	t.Helper()
+	handler, _, _ := NewTestServer(t, TestServerOptions{Store: storetest.SecondProcess(t, database), Settle: time.Hour})
+	return handler
+}
