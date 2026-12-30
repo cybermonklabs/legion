@@ -1,6 +1,7 @@
--- The roles of a Dispatch server's requests, as its migrations make them. A dump holds the row
--- policies that name dispatch_app, and pg_dump writes no role into it, so the server that takes the
--- dump needs the role before the restore reaches a policy.
+-- The roles that a Dispatch server's migrations make and then name. pg_dump writes no role, but the
+-- dump's rows of schema_migrations say that the migration that made one has run, so no migration
+-- makes it again on the server that takes the dump. That server needs dispatch_app before the
+-- restore reaches a row policy, and dispatch_reader before a later migration grants to it.
 do $$
 begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_app') then
@@ -14,6 +15,15 @@ do $$
 begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_row_limited') then
     create role dispatch_row_limited nologin;
+  end if;
+exception when duplicate_object or unique_violation then null;
+end
+$$;
+
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    create role dispatch_reader nologin;
   end if;
 exception when duplicate_object or unique_violation then null;
 end
