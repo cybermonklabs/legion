@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
+
 	"net/http"
 	"time"
 
@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -20,55 +20,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const (
-	myAnswersDefaultLimit = 50
-	myAnswersMaxLimit     = 200
-)
-
-func parseMyAnswersPage(r *http.Request) (limit, offset int, err error) {
-	query := r.URL.Query()
-	limit = myAnswersDefaultLimit
-	if value, present, valid := parseQueryInt(query, "limit", 1, myAnswersMaxLimit); present {
-		if !valid {
-			return 0, 0, errorf(apicode.InvalidQuery, "limit must be one integer from 1 to %d", myAnswersMaxLimit)
-		}
-		limit = value
-	}
-	if value, present, valid := parseQueryInt(query, "offset", 0, math.MaxInt); present {
-		if !valid {
-			return 0, 0, errorf(apicode.InvalidQuery, "offset must be one non-negative integer")
-		}
-		offset = value
-	}
-	return limit, offset, nil
-}
-
 func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	limit, offset, err := parseMyAnswersPage(r)
+	limit, offset, err := core.ParseMyAnswersPage(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	filters, err := parseHistoryFilters(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	response, err := readMyAnswers(r.Context(), s.deps.Store.Pool, caller, limit, offset, filters, reader, nil)
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	response, err := readMyAnswers(r.Context(), s.Deps.Store.Pool, caller, limit, offset, filters, reader, nil)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if len(response.Rows) == 0 {
 		response.Total = 0
 	}
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, response)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, response)
 }
 
 func myAnswerItemColumns(root string) string {
@@ -76,7 +53,7 @@ func myAnswerItemColumns(root string) string {
 		       a.question, a.kind, a.state, a.answer, ` + asks.NodeAnswerColumn("a") + `, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, ` + inboxsql.AskedOfPersonExpression + ` as waiting_on_person,
 		       i.project_key, ` + root + `,
-		       ` + askReaderScopeColumn(4) + `,
+		       ` + core.AskReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 }
 
@@ -84,7 +61,7 @@ var (
 	myAnswersVisibility = `ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$5") + ` as arg),`
 	myAnswersAskVisible = ` and exists (
 		select from asks owner_ask where owner_ask.id = mine.ask_id
-		and ` + access.ItemClause("owner_ask", inboxViewer) + `)`
+		and ` + access.ItemClause("owner_ask", core.InboxViewer) + `)`
 )
 
 type myAnswersReadAccess struct {
@@ -94,13 +71,13 @@ type myAnswersReadAccess struct {
 func visibleMyAnswerRoot(issue string) string {
 	return `(with recursive ancestors as (
   select seen_issue.key, seen_issue.parent_key from issues seen_issue
-   where seen_issue.key = ` + issue + ` and ` + access.ProjectClause("seen_issue.project_key", inboxViewer) + `
+   where seen_issue.key = ` + issue + ` and ` + access.ProjectClause("seen_issue.project_key", core.InboxViewer) + `
   union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
-   where ` + access.ProjectClause("parent.project_key", inboxViewer) + `
+   where ` + access.ProjectClause("parent.project_key", core.InboxViewer) + `
  ) select key from ancestors where parent_key is null or parent_key not in (select key from ancestors))`
 }
 
-func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, offset int, filters historyFilters, reader *displayTreeReader, visibility *myAnswersReadAccess) (displaymodel.MyAnswersResponse, error) {
+func readMyAnswers(ctx context.Context, q core.Queryer, caller model.Actor, limit, offset int, filters historyFilters, reader *core.DisplayTreeReader, visibility *myAnswersReadAccess) (displaymodel.MyAnswersResponse, error) {
 	const issue = "coalesce(a.issue_key, ar.issue_key)"
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
 	visibilityCTE, visible := "", ""
@@ -147,7 +124,7 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 	return collectMyAnswers(ctx, q, rows, limit, offset, reader)
 }
 
-func collectMyAnswers(ctx context.Context, q queryer, rows pgx.Rows, limit, offset int, reader *displayTreeReader) (displaymodel.MyAnswersResponse, error) {
+func collectMyAnswers(ctx context.Context, q core.Queryer, rows pgx.Rows, limit, offset int, reader *core.DisplayTreeReader) (displaymodel.MyAnswersResponse, error) {
 	defer rows.Close()
 
 	response := displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}
@@ -206,7 +183,7 @@ func collectMyAnswers(ctx context.Context, q queryer, rows pgx.Rows, limit, offs
 		); err != nil {
 			return displaymodel.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
 		}
-		row.EditedAt = timestampPtr(editedAt)
+		row.EditedAt = core.TimestampPtr(editedAt)
 		if waitingOnPerson != nil {
 			row.WaitingOnPerson = *waitingOnPerson
 		}
@@ -250,7 +227,7 @@ func collectMyAnswers(ctx context.Context, q queryer, rows pgx.Rows, limit, offs
 			return displaymodel.MyAnswersResponse{}, err
 		}
 		row.AskState = ask.State
-		row.Current = row.Answer != nil && answerIsCurrent(row.Answer.At, ask)
+		row.Current = row.Answer != nil && core.AnswerIsCurrent(row.Answer.At, ask)
 		response.Rows = append(response.Rows, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -261,20 +238,16 @@ func collectMyAnswers(ctx context.Context, q queryer, rows pgx.Rows, limit, offs
 	}
 	for index := range response.Rows {
 		row := &response.Rows[index]
-		reader.text(&row.QuestionTree, row.Question)
+		reader.Text(&row.QuestionTree, row.Question)
 		if row.Answer != nil {
-			reader.textOf(&row.Answer.TextTree, row.Answer.Text)
-			registerChosenLabels(reader, row.Answer)
+			reader.TextOf(&row.Answer.TextTree, row.Answer.Text)
+			core.RegisterChosenLabels(reader, row.Answer)
 		}
 		if row.Reply != nil {
-			reader.body(&row.Reply.BodyTree, row.Reply.Body)
+			reader.Body(&row.Reply.BodyTree, row.Reply.Body)
 		}
 	}
 	return response, nil
-}
-
-func answerIsCurrent(answeredAt time.Time, ask model.Ask) bool {
-	return ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(answeredAt)
 }
 
 type recordedToken struct {
@@ -299,7 +272,7 @@ func answerToken(act []byte) (recordedToken, error) {
 	}, nil
 }
 
-func myAnswerTokens(ctx context.Context, q queryer, rows []displaymodel.MyAnswerRow, unscoped map[int]string) error {
+func myAnswerTokens(ctx context.Context, q core.Queryer, rows []displaymodel.MyAnswerRow, unscoped map[int]string) error {
 	if len(unscoped) == 0 {
 		return nil
 	}

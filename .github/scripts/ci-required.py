@@ -45,7 +45,6 @@ KNOWN_FAILURES = {
     '//packages/claude-envoy:bun_test',
     '//packages/daemon/internal/core/workflow:workflow_test',
     '//packages/dispatch:e2e_cross_build_previous_store',
-    '//packages/dispatch:stub_recordings_test',
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
     '//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager',
@@ -63,11 +62,7 @@ KNOWN_FAILURES = {
     '//scripts:parent_waits_retry_person_test',
     '//scripts:parent_waits_testing_echoes_test',
     '//scripts:sub_architect_test',
-    '//scripts:verification_results_attribution_test',
-    '//scripts:verification_results_bases_test',
-    '//scripts:verification_results_quoted_evidence_test',
     '//scripts/e2e/lib:bun_test_start_settings_checkout',
-    '//scripts/e2e/lib:typecheck',
 }
 
 

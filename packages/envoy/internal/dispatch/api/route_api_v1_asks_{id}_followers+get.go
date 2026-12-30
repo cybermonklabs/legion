@@ -4,17 +4,20 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/asks/{id}/followers",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightPath,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightPathForAPI,
 	Description: "List the sessions an ask's answer and replies reach.",
-	Handler:     (*server).listAskFollowers,
-	Successor:   deletedFor(http.MethodGet, "/asks/{id}?include=thread"),
-	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: askFollowersRead{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).listAskFollowers(arg0, arg1)
+	},
+	Successor: core.DeletedFor(http.MethodGet, "/asks/{id}?include=thread"),
+	ID:        &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: askFollowersRead{}},
 })
