@@ -23,7 +23,7 @@ Each host agent checks its executable's version again inside the pod.
 When Pi starts a rollback on the base image, its agent omits the candidate version comparison because that image carries its own pin.
 
 For a published test image, use the immutable digest from the workflow summary.
-`release.yaml` on a non-main ref builds test images, and the publisher on main publishes `test-<full commit SHA>` after that build succeeds.
+Run `release.yaml` by hand from `main`, with `source_commit` set to the full commit, to build test images; the publisher on main publishes `test-<full commit SHA>` after that build succeeds.
 See `docs/deployment.md` for the release procedure.
 
 ```sh

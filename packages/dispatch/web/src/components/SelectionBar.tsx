@@ -1,3 +1,4 @@
+import { ToolbarButton } from "@legion/design/ui";
 import {
   Fragment,
   type KeyboardEvent,
@@ -879,16 +880,13 @@ function DrawnBar({
                     <Fragment key={id}>{draw(() => closeOverflow(close, id))}</Fragment>
                   ))}
                   {overflowAction === undefined ? null : (
-                    <button
-                      className="min-h-11 whitespace-nowrap px-2"
+                    <ToolbarButton
+                      label={overflowAction.label}
                       onClick={() => {
                         closeOverflow(close);
                         overflowAction.run();
                       }}
-                      type="button"
-                    >
-                      {overflowAction.label}
-                    </button>
+                    />
                   )}
                 </div>
               )}

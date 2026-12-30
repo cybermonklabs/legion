@@ -67,14 +67,17 @@ export function useAnswerFocusAcrossInboxSplit(
   viewRef: RefObject<HTMLElement | null>
 ): void {
   const lastColumns = useRef(columns);
-  const pending = useRef<{
-    readonly openId: string;
-    readonly source: HTMLTextAreaElement;
-    readonly selector: string;
-    readonly start: number;
-    readonly end: number;
-    readonly direction: "backward" | "forward" | "none";
-  } | undefined>(undefined);
+  const pending = useRef<
+    | {
+        readonly openId: string;
+        readonly source: HTMLTextAreaElement;
+        readonly selector: string;
+        readonly start: number;
+        readonly end: number;
+        readonly direction: "backward" | "forward" | "none";
+      }
+    | undefined
+  >(undefined);
 
   if (lastColumns.current !== columns) {
     lastColumns.current = columns;
