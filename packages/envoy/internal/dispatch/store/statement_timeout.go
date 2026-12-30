@@ -209,11 +209,17 @@ func sessionLockExecutionOnly(sql string) bool {
 
 // ExecSessionLockWait runs sql with args on conn, a statement whose only work is to take a
 // session-level lock, with the session's default statement_timeout lifted for it alone. conn must
-// hold no transaction and sql must fit the closed boundary in store/README.md, "Lock-wait
-// preparation", or exactly match a legacy statement admitted by sessionLockExecutionOnly.
-// Unknown SQL and QueryRewriter arguments are refused before sending anything, without closing
-// the session. The unnamed extended-protocol batch executes the lift before parsing sql and
-// ends with one Sync, so their implicit transaction keeps the lift in force while sql runs.
+// hold no transaction. It takes three forms of sql: a select of one advisory-lock call whose key
+// the catalog alone decides, from literals, parameters cast to a pg_catalog type, hashtext,
+// hashtextextended, lower, btrim and OPERATOR(pg_catalog.||), with no from, subquery or row name; a
+// statement of public.owner_lock as this package writes it; and those of
+// sessionLockExecutionOnlyStatements. Any other, and a QueryRewriter argument, is refused before
+// anything is sent, and the session stays open.
+//
+// It sends the lift and sql unprepared, in one batch that ends with one Sync, so their implicit
+// transaction keeps the lift in force while sql is parsed and runs. pgx prepares the new statements
+// of its own batches before the first of them runs, so there a statement whose preparation waits
+// for a relation's lock would wait under the default.
 //
 // Where the batch fails, the server may still have granted the lock, as when a cancel races the
 // grant, so ExecSessionLockWait closes conn's session: pgxpool destroys the connection as its

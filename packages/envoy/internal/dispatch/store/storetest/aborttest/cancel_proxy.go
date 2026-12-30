@@ -88,6 +88,7 @@ type CancelProxy struct {
 
 // NewCancelProxy starts a proxy for a separate TLS-free local PostgreSQL fixture.
 // It snapshots and validates the original upstream before Carries rewrites the client route.
+// serverTLS, where it is given, secures the leg from the pool to the proxy alone.
 func NewCancelProxy(t testing.TB, config *pgx.ConnConfig, answer CancelAnswer, serverTLS *tls.Config, bound time.Duration) *CancelProxy {
 	t.Helper()
 	ctx := testwait.Context(t)

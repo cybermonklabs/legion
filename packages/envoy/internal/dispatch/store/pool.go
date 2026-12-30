@@ -2131,7 +2131,8 @@ func (e *CommitNotSentError) Unwrap() error { return e.Err }
 // CommitWasNotSent reports whether a Commit error proves that COMMIT was never sent.
 // Use it only on a returned COMMIT error, not an arbitrary statement error: a BeforeCommit
 // step can send SQL and still fail before COMMIT. Cancellation alone proves nothing about
-// whether COMMIT reached the server, and this proof does not authorize a retry.
+// whether COMMIT reached the server, and this proof does not authorize a retry. A COMMIT that
+// PostgreSQL received and refused stores nothing either, and is not reported here.
 func CommitWasNotSent(err error) bool {
 	var notSent *CommitNotSentError
 	var stepFailed *BeforeCommitError
