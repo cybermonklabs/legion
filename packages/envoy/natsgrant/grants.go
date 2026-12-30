@@ -26,6 +26,7 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		"Daemon()":            Daemon(),
 		"Measure()":           Measure(),
 		"IntakeReceiver()":    IntakeReceiver(),
+		"BrokerWake()":        BrokerWake(),
 		"JSRead()":            JSRead(),
 		"StepDown()":          StepDown(),
 		"OSSVFind()":          OSSVFind(),
@@ -34,9 +35,12 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		"ClickHouse()":        ClickHouse(),
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
+		"CatchupStore()":      CatchupStore(),
+		"CatchupAnswer()":     CatchupAnswer(),
 		"CaptureRead()":       CaptureRead(),
 		"RoleService()":       RoleService(),
 		"RolePassListener()":  RolePassListener(),
+		"RoleStorage()":       RoleStorage(),
 		"AuditRead()":         AuditRead(),
 		"AuditDrill()":        AuditDrill(),
 		"AuditDrillControl()": AuditDrillControl(),
@@ -74,8 +78,8 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 			grants["DaemonGenerationGrant("+list+", "+daemonAccount+", "+connection+")"] = grant
 		}
 	}
-	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
-		grants["Operator("+string(phase)+")"] = Operator(phase)
+	for _, phase := range OperatorPhases() {
+		grants[operatorBuilder(phase)] = Operator(phase)
 	}
 	for _, id := range machineIDs {
 		edge, err := Edge(id, projects)
@@ -87,11 +91,12 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		grants["WebhookListener("+id+")"] = WebhookListener(id)
 		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id)
 		grants["Dispatch("+id+")"] = Dispatch(id)
+		grants["Host("+id+")"] = Host(id)
+		grants["Edge("+id+", "+list+")"] = edge
+		// A machine id that is not one subject token gives a Dispatch no caller at the role service.
 		if roleDispatch, err := RoleDispatch(id); err == nil {
 			grants["RoleDispatch("+id+")"] = roleDispatch
 		}
-		grants["Host("+id+")"] = Host(id)
-		grants["Edge("+id+", "+list+")"] = edge
 	}
 	return grants, nil
 }

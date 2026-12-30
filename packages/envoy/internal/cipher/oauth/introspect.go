@@ -215,13 +215,13 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 		}
 		answer.CredentialCreatedAt = claims.CredentialCreatedAt
 	}
-	if authority, err := oauthwire.Authority(claims, request.GetGrantedScopes()); err == nil {
-		answer.Authority = authority
-	}
 	answer.Path = oauthwire.SessionPath{Path: claims.Path, Problem: claims.PathProblem, Programs: claims.Programs}
 	answer.Records = oauthwire.TokenRecords{
 		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
 		Registration: claims.Registration, Binding: claims.BindingID,
+	}
+	if authority, err := oauthwire.Authority(claims, request.GetGrantedScopes()); err == nil {
+		answer.Authority = authority
 	}
 	person := answer.Person
 	if person == "" {

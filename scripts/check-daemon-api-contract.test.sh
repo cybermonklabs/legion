@@ -69,6 +69,7 @@ base_tree() {
 }
 
 git -c init.defaultBranch=main init -q "$baseline"
+git -C "$baseline" config maintenance.auto false
 mkdir -p "$baseline/scripts"
 ln -s "$check_script" "$baseline/scripts/check-daemon-api-contract.sh"
 printf 'scripts/\n' >> "$baseline/.git/info/exclude"
