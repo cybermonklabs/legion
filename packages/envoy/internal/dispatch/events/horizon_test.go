@@ -706,7 +706,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	answered := safeInBackground(ctx, horizon)
 	awaitObservationAtGate(ctx, t, database, "inside its read of the event writers")
 	gid := fmt.Sprintf("horizon-test-%d", writerXid)
-	if _, err := store.ConnForTest(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+	if _, err := storetest.ConnOf(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = storetest.RunScript(context.Background(), database.Pool, "rollback prepared '"+gid+"'") })
@@ -2161,7 +2161,7 @@ func (r stallRig) busyWriter(ctx context.Context, t *testing.T, statement, does 
 	pid := store.BackendPID(writer)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := store.ConnForTest(writer).Exec(context.Background(), statement)
+		_, err := storetest.ConnOf(writer).Exec(context.Background(), statement)
 		ended <- err
 	}()
 	t.Cleanup(func() {
@@ -2263,7 +2263,7 @@ func TestHorizonStallWarningSaysThatNoBackendBlocksTheHolder(t *testing.T) {
 			t.Fatalf("take the lock of an event writer: %v", err)
 		}
 		gid := fmt.Sprintf("horizon-stall-%d", xid)
-		if _, err := store.ConnForTest(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+		if _, err := storetest.ConnOf(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 			t.Fatalf("prepare the event writer: %v", err)
 		}
 		t.Cleanup(func() {
@@ -3251,7 +3251,7 @@ func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
 	if _, err := prepared.Exec(ctx, `create table no_event_prepared (id int)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ConnForTest(prepared).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+	if _, err := storetest.ConnOf(prepared).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = storetest.RunScript(context.Background(), database.Pool, "rollback prepared '"+gid+"'") })

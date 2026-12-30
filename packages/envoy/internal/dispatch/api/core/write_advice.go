@@ -313,7 +313,7 @@ func ReadOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (r
 	}
 	readErr = read(savepoint)
 	err = store.RollbackAndRelease(ctx, savepoint)
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		if readErr == nil {
 			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
 		}

@@ -29,9 +29,7 @@ func registerWriteAttempts(s *server, deps core.Deps) {
 		s.WriteConflicts = deps.Metrics.NewCounter("envoy_dispatch_write_conflicts_total",
 			"Writes answered 503 WRITE_CONFLICT because no further attempt could run.")
 	}
-	if deps.TestHooksEnabled {
-		s.ConflictHook = &core.WriteConflictHook{}
-	}
+	s.mountConflictHook(deps)
 }
 
 type keyedAttempts struct {
@@ -82,7 +80,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 		putBackCaller := accesslog.KeepCaller(ctx)
 		body := newAttemptBody(r, prepared)
 		defer body.close()
-		traces := s.ConflictHook.Request(r, s.Clock().Now)
+		traces := s.traceWriteAttempts(r)
 		for number := 1; ; number++ {
 			answer.Reset()
 			putBackCaller()
@@ -99,7 +97,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 			traces.Start(number, attempt)
 			s.runWriteAttempt(answer, run, number, body, decoder, handler)
 			status := answer.FinalStatus()
-			traces.End(status, attempt)
+			struck := traces.End(status, attempt)
 
 			conflicted := answered.Err != nil && status >= http.StatusInternalServerError
 			if !conflicted || answer.Passed || len(attempt.Durable()) != 0 {
@@ -109,7 +107,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 				break
 			}
 			s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(answered.Err))
-			if s.WriteConflicted != nil && !attempt.ConflictFired() {
+			if s.WriteConflicted != nil && !struck {
 				s.WriteConflicted(route[1], answered.Err)
 			}
 			lost := body.lost()

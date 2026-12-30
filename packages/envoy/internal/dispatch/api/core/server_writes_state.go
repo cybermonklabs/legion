@@ -2,8 +2,6 @@ package core
 
 import (
 	"context"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -21,12 +19,8 @@ type ServerWriteState struct {
 	RepeatFoundInFlight                                    func()                                `json:"-" dispatch:"private"`
 	StatusChangeAfterStep                                  func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
 	DeleteLeavesSettlement                                 bool                                  `json:"-" dispatch:"private"`
-	SlowWrites                                             sync.Map                              `json:"-" dispatch:"private"`
-	SlowWritesArming                                       sync.Mutex                            `json:"-" dispatch:"private"`
-	NewIssueOverride                                       atomic.Pointer[NewIssueSettings]      `json:"-" dispatch:"private"`
 	LoneCRCallers                                          auth.CallerLog                        `json:"-" dispatch:"private"`
 	WriteAttemptsRetried, WriteConflicts                   *metrics.Counter                      `json:"-" dispatch:"private"`
 	WriteAttemptWait                                       func() time.Duration                  `json:"-" dispatch:"private"`
 	WriteConflicted                                        func(route string, err error)         `json:"-" dispatch:"private"`
-	ConflictHook                                           *WriteConflictHook                    `json:"-" dispatch:"private"`
 }

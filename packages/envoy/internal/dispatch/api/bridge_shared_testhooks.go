@@ -731,7 +731,7 @@ func ServerCommentListsForTest(v *server) **core.CommentListCache { return &v.Co
 
 func ServerCommitPullsForTest(v *server) *delivery.CommitPullReads { return &v.CommitPulls }
 
-func ServerConflictHookForTest(v *server) **core.WriteConflictHook { return &v.ConflictHook }
+func ServerConflictHookForTest(v *server) **core.WriteConflictHook { return &v.Hooks.ConflictHook }
 
 func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossProjectWait }
 

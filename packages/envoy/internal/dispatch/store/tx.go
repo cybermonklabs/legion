@@ -9,17 +9,26 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// BeforeCommit is a step that a transaction which wrote takes just before COMMIT, inside that
-// transaction. An error rolls the transaction back, and Commit returns that error.
+// BeforeCommit is a step that a transaction takes just before COMMIT, inside that transaction. What
+// it writes commits with the transaction's own writes or not at all. After an error no COMMIT is sent
+// and no later step runs, and Commit returns the error wrapped in a *BeforeCommitError.
+//
+// A request's context holds steps in three slots, which a transaction takes in this order: the Legion
+// fence's (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit) and the ordinary steps
+// (WithBeforeCommit), the mark of a request's Idempotency-Key among them. The fence's step runs in each
+// transaction that did not begin read-only, whatever the record holds, since it asks PostgreSQL whether
+// the transaction wrote. The others run only where the record holds a write.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
 // back and its COMMIT was never sent, so nothing it wrote is stored. Err is the step's own failure,
-// which errors.Is and errors.As reach and whose message it keeps. A caller that must tell a write
-// that may have landed from one that did not reads it: a step the caller's deadline ended is
-// still a COMMIT that never ran, though pgx reports the step's statement as sent.
+// which errors.Is and errors.As reach and whose message it keeps. A step the caller's deadline
+// ended is still a COMMIT that never ran, though pgx reports the step's statement as sent. A caller
+// that must tell a write that may have landed from one that did not asks CommitWasNotSent.
 type BeforeCommitError struct {
 	Err error
 }
@@ -27,6 +36,27 @@ type BeforeCommitError struct {
 func (e *BeforeCommitError) Error() string { return e.Err.Error() }
 
 func (e *BeforeCommitError) Unwrap() error { return e.Err }
+
+// CommitNotSentError proves COMMIT was not sent, so none of the transaction's writes can commit.
+// Err retains the cause and its message for callers that also handle cancellation.
+type CommitNotSentError struct {
+	Err error
+}
+
+func (e *CommitNotSentError) Error() string { return e.Err.Error() }
+
+func (e *CommitNotSentError) Unwrap() error { return e.Err }
+
+// CommitWasNotSent reports whether a Commit error proves that COMMIT was never sent.
+// Use it only on a returned COMMIT error, not an arbitrary statement error: a BeforeCommit
+// step can send SQL and still fail before COMMIT. Cancellation alone proves nothing about
+// whether COMMIT reached the server, and this proof does not authorize a retry. A COMMIT that
+// PostgreSQL received and refused stores nothing either, and is not reported here.
+func CommitWasNotSent(err error) bool {
+	var notSent *CommitNotSentError
+	var stepFailed *BeforeCommitError
+	return errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err)
+}
 
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
@@ -79,11 +109,12 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 
 // AsideFromRequest is ctx for a write that a request makes beside what it was asked for, such as the
 // record of a check, what GitHub answered or the settlement of a document before its issue closes.
-// Its transactions take none of the request's steps. Such a write can commit before the request's
-// own: if it marked the request's key, a crash between the two would answer the repeat KEY_COMMITTED
-// for a write nobody made. A transaction that keeps the request's own books alone needs no such
-// context, since its record holds no write. The write records nothing on the request's attempt, so a
-// new attempt can make it again; a document room that it fails still holds that attempt (AwaitRoom).
+// Its transactions take none of the request's steps but the Legion fence's (WithFenceStep), so such a
+// write of a deposed daemon is refused too. It can commit before the request's own: if it marked the
+// request's key, a crash between the two would answer the repeat KEY_COMMITTED for a write nobody
+// made. A transaction that keeps the request's own books alone needs no such context, since its record
+// holds no write. The write records nothing on the request's attempt, so a new attempt can make it
+// again; a document room that it fails still holds that attempt (AwaitRoom).
 func AsideFromRequest(ctx context.Context) context.Context {
 	return asideFromAttempt(withoutCommitSteps(ctx))
 }
@@ -114,7 +145,8 @@ type transactionState struct {
 	root            classedTx
 	active          *classedTx
 	attempt         *Attempt
-	ordinal         int
+	conflict        transactionConflict
+	fenceStep       BeforeCommit
 	beforeCommit    BeforeCommit
 	release         func()
 	releaseConn     func()
@@ -122,19 +154,11 @@ type transactionState struct {
 	sending         bool
 	snapshot        bool
 	snapshotStarted bool
+	oracle          oracleStatements
 	savepoints      int
-	statements      []RecordedStatement
 }
 
 var _ pgx.Tx = (*classedTx)(nil)
-
-// RecordedStatement is a statement that a transaction sent, with the class that its record took.
-type RecordedStatement struct {
-	SQL   string
-	Class Class
-}
-
-var writeOracle func(ctx context.Context, conn *pgx.Conn, recorded bool, statements []RecordedStatement) error
 
 func newClassedTx(ctx context.Context, inner pgx.Tx, state *transactionState) *classedTx {
 	state.attempt = AttemptFrom(ctx)
@@ -182,25 +206,11 @@ func (s *transactionState) end() {
 	s.releaseConn()
 }
 
-func (s *transactionState) firstWrite() (sqlstate string) {
-	if s.attempt == nil || s.ordinal != 0 || !s.holdsWrite() {
-		return ""
-	}
-	s.ordinal = s.attempt.beginWrite()
-	return s.attempt.strike(BeforeFirstWrite, s.ordinal, "")
-}
-
 func (s *transactionState) commit(ctx context.Context, wrote bool) error {
-	tx := s.root.inner
-	if wrote {
-		if sqlstate := s.attempt.strike(CommitConflict, s.ordinal, ""); sqlstate != "" {
-			if err := refuseCommit(ctx, tx, sqlstate); err != nil {
-				_ = tx.Rollback(ctx)
-				return err
-			}
-		}
+	if err := s.faultCommit(ctx, wrote); err != nil {
+		return err
 	}
-	err := tx.Commit(ctx)
+	err := s.root.inner.Commit(ctx)
 	s.committed(err, wrote)
 	return err
 }
@@ -253,14 +263,16 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		t.endSavepoint(true)
 		return err
 	}
-	wrote := t.state.holdsWrite()
-	if writeOracle != nil {
-		if err := writeOracle(ctx, t.inner.Conn(), wrote, t.state.statements); err != nil {
-			_ = t.Rollback(ctx)
-			return err
-		}
+	if accesslog.ClientEnded(ctx) {
+		_ = t.Rollback(ctx)
+		return &CommitNotSentError{Err: ctx.Err()}
 	}
-	if step := t.state.beforeCommit; step != nil && wrote && t.inner.Conn().PgConn().TxStatus() == 'T' {
+	wrote := t.state.holdsWrite()
+	if err := t.state.oracle.judge(ctx, t.inner.Conn(), wrote); err != nil {
+		_ = t.Rollback(ctx)
+		return err
+	}
+	if step := t.state.stepBefore(wrote); step != nil && t.inner.Conn().PgConn().TxStatus() == 'T' {
 		if err := step(ctx, t); err != nil {
 			_ = t.Rollback(ctx)
 			return &BeforeCommitError{Err: err}
@@ -269,6 +281,17 @@ func (t *classedTx) Commit(ctx context.Context) error {
 	err := t.state.commit(ctx, wrote)
 	t.state.end()
 	return err
+}
+
+func (s *transactionState) stepBefore(wrote bool) BeforeCommit {
+	step := s.beforeCommit
+	if !wrote {
+		step = nil
+	}
+	if s.readOnly {
+		return step
+	}
+	return chainBeforeCommit(s.fenceStep, step)
 }
 
 func (t *classedTx) Rollback(ctx context.Context) error {
@@ -281,7 +304,7 @@ func (t *classedTx) Rollback(ctx context.Context) error {
 		return err
 	}
 	defer t.state.end()
-	return t.inner.Rollback(ctx)
+	return Rollback(ctx, t.inner)
 }
 
 func (t *classedTx) endSavepoint(keep bool) {
@@ -350,10 +373,7 @@ func (t *classedTx) record(sql string, args []any) (sentSQL string, sentArgs []a
 		return "", nil, nil, err
 	}
 	t.state.record(sql, class)
-	if sqlstate := t.state.firstWrite(); sqlstate != "" {
-		return raiseConflict(sqlstate), nil, t.state.send(), nil
-	}
-	sentSQL, sentArgs = t.state.attempt.faulted(sql, args)
+	sentSQL, sentArgs = t.state.faulted(sql, args)
 	return sentSQL, sentArgs, t.state.send(), nil
 }
 
@@ -378,10 +398,7 @@ func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (recorded *pgx.B
 		return nil, nil, err
 	}
 	t.state.recordBatch(batch, classes)
-	if sqlstate := t.state.firstWrite(); sqlstate != "" {
-		batch = conflictingBatch(batch, slices.IndexFunc(classes, writesRows), sqlstate)
-	}
-	return t.state.attempt.batch(t.state.attempt.faultedBatch(batch)), t.state.send(), nil
+	return t.state.attempt.batch(t.state.faultedBatch(batch, classes)), t.state.send(), nil
 }
 
 func (s *transactionState) judgeBatch(batch *pgx.Batch) ([]Class, error) {
@@ -430,9 +447,7 @@ func (s *transactionState) record(sql string, class Class) {
 	if writesRows(class) {
 		s.active.wrote = true
 	}
-	if writeOracle != nil {
-		s.statements = append(s.statements, RecordedStatement{SQL: sql, Class: class})
-	}
+	s.oracle.add(sql, class)
 }
 
 func (s *transactionState) admittedClass(sql string, args []any) (Class, error) {
@@ -523,8 +538,8 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 	}
 	t.state.record("copy", Copy)
 	defer t.state.send()()
-	if sqlstate := t.state.firstWrite(); sqlstate != "" {
-		return 0, t.control(ctx, raiseConflict(sqlstate))
+	if err := t.faultCopy(ctx); err != nil {
+		return 0, err
 	}
 	count, err := t.inner.CopyFrom(ctx, table, columns, source)
 	t.state.attempt.refused(err, AtStatement)

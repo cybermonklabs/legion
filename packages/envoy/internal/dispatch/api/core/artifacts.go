@@ -593,10 +593,8 @@ func (s *Server) storeArtifact(
 		}
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
-	if kind == "doc" && s.Deps.TestHooksEnabled {
-		if found, err := LookupArtifactByNameOrSlug(r.Context(), s.Deps.Store.Pool, target, input.name); err == nil {
-			s.PauseContentWrite(r.Context(), found.ID)
-		}
+	if kind == "doc" {
+		s.pauseUploadWrite(r.Context(), target, input.name)
 	}
 	if target.IssueKey != nil {
 		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {

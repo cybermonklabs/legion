@@ -118,7 +118,7 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 	}
 	execFixture(t, ctx, db, "enqueue repair", `insert into meaning_vectors_owner_repairs(kind,owner_id) values ('issue','missing')`)
 	repairRun(t, db, 10, 0)
-	if _, err := ConnForTest(tx).Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
+	if _, err := pgxConnOf(tx).Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
 		t.Fatal(err)
 	}
 	prepared := true

@@ -85,8 +85,6 @@ func ReleaseHeld(t testing.TB) {
 	}
 }
 
-type RigWrite func(ctx context.Context, held func()) error
-
 func LoseAnswer(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `

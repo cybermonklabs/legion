@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package core
 
 import (
 	"net/http"
 	"slices"
-
 	"sync"
 	"time"
 
@@ -60,7 +61,7 @@ func (h *WriteConflictHook) ArmRoomHold(artifactID string, arm bool) <-chan stru
 	return released
 }
 
-type writeAttemptTraces struct {
+type WriteAttemptTraces struct {
 	hook      *WriteConflictHook
 	now       func() time.Time
 	route     string
@@ -68,14 +69,14 @@ type writeAttemptTraces struct {
 	current   *WriteAttemptTrace
 }
 
-func (h *WriteConflictHook) Request(r *http.Request, now func() time.Time) *writeAttemptTraces {
+func (h *WriteConflictHook) Request(r *http.Request, now func() time.Time) *WriteAttemptTraces {
 	if h == nil {
 		return nil
 	}
-	return &writeAttemptTraces{hook: h, now: now, route: r.Method + " " + r.URL.Path, requestID: uuid.NewString()}
+	return &WriteAttemptTraces{hook: h, now: now, route: r.Method + " " + r.URL.Path, requestID: uuid.NewString()}
 }
 
-func (t *writeAttemptTraces) Start(number int, attempt *store.Attempt) {
+func (t *WriteAttemptTraces) Start(number int, attempt *store.Attempt) {
 	if t == nil {
 		return
 	}
@@ -90,13 +91,14 @@ func (t *writeAttemptTraces) Start(number int, attempt *store.Attempt) {
 	}
 }
 
-func (t *writeAttemptTraces) End(status int, attempt *store.Attempt) {
+func (t *WriteAttemptTraces) End(status int, attempt *store.Attempt) (struck bool) {
+	struck = attempt.ConflictFired()
 	if t == nil {
-		return
+		return struck
 	}
 	trace := t.current
 	trace.EndedAt, trace.Status = t.now(), status
-	if !attempt.ConflictFired() {
+	if !struck {
 		trace.CaseID = ""
 	}
 	trace.WritingTransactions = attempt.WritingTransactions()
@@ -109,9 +111,10 @@ func (t *writeAttemptTraces) End(status int, attempt *store.Attempt) {
 	if excess := len(t.hook.Traces) - writeAttemptTracesKept; excess > 0 {
 		t.hook.Traces = slices.Delete(t.hook.Traces, 0, excess)
 	}
+	return struck
 }
 
-func (t *writeAttemptTraces) Recovered(attempt *store.Attempt) {
+func (t *WriteAttemptTraces) Recovered(attempt *store.Attempt) {
 	if t == nil {
 		return
 	}

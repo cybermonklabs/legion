@@ -8,10 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-const snapshotRollbackTimeout = time.Second
 
 // ReadSnapshot shares BEGIN and COMMIT round trips with its first and last batches.
 // TakeReadSnapshot keeps the connection until Release, including after Commit.
@@ -33,7 +32,7 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := p.takeReadSnapshot(ctx, snapshotRollbackTimeout, "ReadSnapshot")
+	snapshot, err := p.takeReadSnapshot(ctx, AbortedStatementBound, "ReadSnapshot")
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +142,9 @@ func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {
 	}
 	if s.releaseOnEnd {
 		defer s.Release(ctx)
+	}
+	if accesslog.ClientEnded(ctx) {
+		return ctx.Err()
 	}
 	return s.tx.commitReadBatch(ctx, last)
 }

@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -21,14 +19,12 @@ import (
 // outer one what it made durable and the rooms that it failed. A nil Attempt records nothing.
 type Attempt struct {
 	outer    *Attempt
-	fault    atomic.Pointer[ConflictFault]
 	mu       sync.Mutex
 	durable  []string
 	reads    int
 	refusals []Refusal
-	writes   int
-	fired    bool
 	rooms    []failedRoom
+	conflict attemptConflict
 }
 
 type failedRoom struct {
@@ -51,7 +47,8 @@ func WithAttempt(ctx context.Context) (context.Context, *Attempt) {
 }
 
 // WithoutAttempt is ctx for work that outlives the attempt: it records nothing on it, its transactions
-// take none of the request's steps, and a document room that it fails holds no later attempt.
+// take none of the request's steps but the Legion fence's, and a document room that it fails holds no
+// later attempt.
 func WithoutAttempt(ctx context.Context) context.Context {
 	return context.WithValue(withoutCommitSteps(ctx), attemptKey{}, attemptUse{})
 }
@@ -170,20 +167,6 @@ func (a *Attempt) Rooms() []RoomRecovery {
 	return rooms
 }
 
-// WritingTransactions is how many of the attempt's transactions sent a write.
-func (a *Attempt) WritingTransactions() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.writes
-}
-
-func (a *Attempt) beginWrite() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.writes++
-	return a.writes
-}
-
 // RefusalPlace is where an attempt met a refusal.
 type RefusalPlace string
 
@@ -262,108 +245,8 @@ func (a *Attempt) refused(err error, place RefusalPlace) {
 // neither Postgres nor pgx said how it ended.
 func CommitHadNoAnswer(err error) bool {
 	var refused *pgconn.PgError
-	var neverSent *BeforeCommitError
-	return err != nil && !errors.As(err, &refused) && !errors.As(err, &neverSent) && !pgconn.SafeToRetry(err) &&
+	return err != nil && !errors.As(err, &refused) && !CommitWasNotSent(err) &&
 		!errors.Is(err, pgx.ErrTxCommitRollback) && !errors.Is(err, pgx.ErrTxClosed)
-}
-
-// ConflictPlace is where a ConflictFault strikes.
-type ConflictPlace string
-
-const (
-	// BeforeFirstWrite raises the fault in place of the transaction's first write.
-	BeforeFirstWrite ConflictPlace = "before_first_write"
-	// BeforeStatement raises the fault in place of the first statement that holds the fault's fragment.
-	BeforeStatement ConflictPlace = "before_statement"
-	// CommitConflict has Postgres refuse the COMMIT.
-	CommitConflict ConflictPlace = "commit"
-)
-
-// ConflictFault is a conflict that a test arms on an attempt. Transaction names the attempt's
-// transaction that writes, counted from 1; zero names the first. Statement is BeforeStatement's
-// fragment, which a statement on the Pool itself can hold too.
-type ConflictFault struct {
-	SQLState    string
-	Place       ConflictPlace
-	Transaction int
-	Statement   string
-}
-
-// Validate refuses a fault that could strike nowhere.
-func (f ConflictFault) Validate() error {
-	switch {
-	case !SQLStateOf(f.SQLState).conflict():
-		return errors.New("sqlstate must be 40001 or 40P01")
-	case f.Place != BeforeFirstWrite && f.Place != BeforeStatement && f.Place != CommitConflict:
-		return errors.New("place must be before_first_write, before_statement or commit")
-	case f.Transaction < 0 || (f.Place == BeforeStatement && f.Transaction != 0):
-		return errors.New("transaction must be 1 or more, and before_statement takes none")
-	case (f.Place == BeforeStatement) != (f.Statement != ""):
-		return errors.New("before_statement needs the fragment of a statement, and no other place takes one")
-	}
-	return nil
-}
-
-// ArmConflict has the attempt meet fault once.
-func (a *Attempt) ArmConflict(fault ConflictFault) error {
-	if err := fault.Validate(); err != nil {
-		return err
-	}
-	if fault.Transaction == 0 {
-		fault.Transaction = 1
-	}
-	a.fault.Store(&fault)
-	return nil
-}
-
-// ConflictFired is whether the armed fault struck.
-func (a *Attempt) ConflictFired() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.fired
-}
-
-func (a *Attempt) strike(place ConflictPlace, transaction int, sql string) (sqlstate string) {
-	if a == nil {
-		return ""
-	}
-	fault := a.fault.Load()
-	if fault == nil || fault.Place != place {
-		return ""
-	}
-	if place == BeforeStatement {
-		if !strings.Contains(sql, fault.Statement) {
-			return ""
-		}
-	} else if fault.Transaction != transaction {
-		return ""
-	}
-	if !a.fault.CompareAndSwap(fault, nil) {
-		return ""
-	}
-	a.mu.Lock()
-	a.fired = true
-	a.mu.Unlock()
-	return fault.SQLState
-}
-
-func (a *Attempt) faulted(sql string, args []any) (string, []any) {
-	if sqlstate := a.strike(BeforeStatement, 0, sql); sqlstate != "" {
-		return raiseConflict(sqlstate), nil
-	}
-	return sql, args
-}
-
-func (a *Attempt) faultedBatch(batch *pgx.Batch) *pgx.Batch {
-	if a == nil || a.fault.Load() == nil {
-		return batch
-	}
-	for i, item := range batch.QueuedQueries {
-		if sqlstate := a.strike(BeforeStatement, 0, item.SQL); sqlstate != "" {
-			return conflictingBatch(batch, i, sqlstate)
-		}
-	}
-	return batch
 }
 
 func (a *Attempt) bareStatement(sql string, args []any) (string, []any) {
@@ -384,27 +267,4 @@ func (a *Attempt) bareBatch(batch *pgx.Batch) *pgx.Batch {
 		a.RecordDurable("a batch on the pool itself wrote")
 	}
 	return a.faultedBatch(batch)
-}
-
-func conflictingBatch(batch *pgx.Batch, at int, sqlstate string) *pgx.Batch {
-	items := slices.Clone(batch.QueuedQueries)
-	items[at] = &pgx.QueuedQuery{SQL: raiseConflict(sqlstate), Fn: items[at].Fn}
-	return &pgx.Batch{QueuedQueries: items}
-}
-
-const conflictHookComment = "/* dispatch conflict hook */ "
-
-func raiseConflict(sqlstate string) string {
-	return conflictHookComment + "do $$ begin raise exception using errcode = '" + sqlstate + "'; end $$"
-}
-
-func refuseCommit(ctx context.Context, tx pgx.Tx, sqlstate string) error {
-	_, err := tx.Exec(ctx, conflictHookComment+`
-		create temporary table dispatch_commit_conflict (armed boolean) on commit drop;
-		create function pg_temp.dispatch_raise_commit_conflict() returns trigger language plpgsql as $$
-		begin raise exception using errcode = '`+sqlstate+`'; end $$;
-		create constraint trigger dispatch_commit_conflict after insert on dispatch_commit_conflict
-		deferrable initially deferred for each row execute function pg_temp.dispatch_raise_commit_conflict();
-		insert into dispatch_commit_conflict values (true)`, pgx.QueryExecModeSimpleProtocol)
-	return err
 }

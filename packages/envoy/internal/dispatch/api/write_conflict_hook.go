@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -5,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-
 	"time"
 
 	"github.com/google/uuid"
@@ -42,6 +43,16 @@ type roomRecoveryHoldInput struct {
 	DelayMS    int64  `json:"delay_ms"`
 }
 
+func (s *server) mountConflictHook(deps core.Deps) {
+	if deps.TestHooks.Enabled {
+		s.Hooks.ConflictHook = &core.WriteConflictHook{}
+	}
+}
+
+func (s *server) traceWriteAttempts(r *http.Request) *core.WriteAttemptTraces {
+	return s.Hooks.ConflictHook.Request(r, s.Clock().Now)
+}
+
 func (s *server) armWriteConflict(w http.ResponseWriter, r *http.Request) {
 	var input writeConflictInput
 	if err := core.DecodeJSONTestHook(r, &input); err != nil {
@@ -63,7 +74,7 @@ func (s *server) armWriteConflict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	armed := core.WriteConflictCase{Id: uuid.NewString(), Route: input.Method + " " + input.Path, Attempt: attempt, Fault: fault}
-	hook := s.ConflictHook
+	hook := s.Hooks.ConflictHook
 	hook.Mu.Lock()
 	hook.Cases = append(hook.Cases, armed)
 	hook.Mu.Unlock()
@@ -72,7 +83,7 @@ func (s *server) armWriteConflict(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) disarmWriteConflict(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	hook := s.ConflictHook
+	hook := s.Hooks.ConflictHook
 	hook.Mu.Lock()
 	hook.Cases = slices.DeleteFunc(hook.Cases, func(armed core.WriteConflictCase) bool { return armed.Id == id })
 	hook.Mu.Unlock()
@@ -86,7 +97,7 @@ func (s *server) readWriteAttempts(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "want method=POST, PATCH, PUT or DELETE and path=a request path")
 		return
 	}
-	hook := s.ConflictHook
+	hook := s.Hooks.ConflictHook
 	answer := writeAttemptsAnswer{Attempts: []core.WriteAttemptTrace{}}
 	hook.Mu.Lock()
 	for _, trace := range hook.Traces {
@@ -116,7 +127,7 @@ func (s *server) holdRoomRecovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delay := time.Duration(input.DelayMS) * time.Millisecond
-	released := s.ConflictHook.ArmRoomHold(artifactID.String(), delay > 0)
+	released := s.Hooks.ConflictHook.ArmRoomHold(artifactID.String(), delay > 0)
 	var hold func()
 	if released != nil {
 		hold = func() {

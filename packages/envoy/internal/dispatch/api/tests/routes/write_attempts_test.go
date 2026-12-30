@@ -53,7 +53,7 @@ func TestAConflictingWriteRunsAgainAndOnlyItsLastAnswerIsKept(t *testing.T) {
 	t.Parallel()
 	var rig *testserver.KeyedRig
 	var deadlines []time.Time
-	rig = newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite) {
+	rig = testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		if claim := r.Context().Value(core.RequestKeyClaimKeyForTest{}).(core.RequestKeyClaimForTest); core.RequestKeyClaimAttemptForTest(&claim) != 1 {
 			t.Errorf("run %d holds take-over %d of the key, want the request's one claim", run, core.RequestKeyClaimAttemptForTest(&claim))
 		}
@@ -94,25 +94,25 @@ func TestAWriteRunsAgainOnlyWhileItMadeNothingDurable(t *testing.T) {
 	t.Parallel()
 	for _, work := range []struct {
 		name  string
-		do    func(t *testing.T, rig *testserver.KeyedRig, r *http.Request, write apitest.RigWrite) error
+		do    func(t *testing.T, rig *testserver.KeyedRig, r *http.Request, write testserver.RigWrite) error
 		again bool
 	}{
-		{"nothing", func(*testing.T, *testserver.KeyedRig, *http.Request, apitest.RigWrite) error { return nil }, true},
-		{"a write beside the request", func(_ *testing.T, _ *testserver.KeyedRig, r *http.Request, write apitest.RigWrite) error {
+		{"nothing", func(*testing.T, *testserver.KeyedRig, *http.Request, testserver.RigWrite) error { return nil }, true},
+		{"a write beside the request", func(_ *testing.T, _ *testserver.KeyedRig, r *http.Request, write testserver.RigWrite) error {
 			return write(store.AsideFromRequest(r.Context()), nil)
 		}, true},
-		{"a write that committed", func(_ *testing.T, _ *testserver.KeyedRig, r *http.Request, write apitest.RigWrite) error {
+		{"a write that committed", func(_ *testing.T, _ *testserver.KeyedRig, r *http.Request, write testserver.RigWrite) error {
 			return write(r.Context(), nil)
 		}, false},
-		{"work that outlives the request", func(_ *testing.T, rig *testserver.KeyedRig, r *http.Request, _ apitest.RigWrite) error {
+		{"work that outlives the request", func(_ *testing.T, rig *testserver.KeyedRig, r *http.Request, _ testserver.RigWrite) error {
 			api.ServerGoDetachedForTest(rig.Server, r.Context(), func() {})
 			return nil
 		}, false},
-		{"a read that still runs", func(t *testing.T, rig *testserver.KeyedRig, r *http.Request, _ apitest.RigWrite) error {
+		{"a read that still runs", func(t *testing.T, rig *testserver.KeyedRig, r *http.Request, _ testserver.RigWrite) error {
 			api.ServerGoReadWorkerForTest(rig.Server, r.Context(), func() { <-t.Context().Done() })
 			return nil
 		}, false},
-		{"a write whose commit had no answer", func(t *testing.T, rig *testserver.KeyedRig, r *http.Request, _ apitest.RigWrite) error {
+		{"a write whose commit had no answer", func(t *testing.T, rig *testserver.KeyedRig, r *http.Request, _ testserver.RigWrite) error {
 			fault := commitfaulttest.New()
 			fault.Arm(commitfaulttest.LostAnswer, "")
 			tx, err := storetest.Reopened(t, rig.Database, func(config *pgxpool.Config) {
@@ -134,7 +134,7 @@ func TestAWriteRunsAgainOnlyWhileItMadeNothingDurable(t *testing.T) {
 			t.Run(work.name+" key="+key, func(t *testing.T) {
 				t.Parallel()
 				var rig *testserver.KeyedRig
-				rig = newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite) {
+				rig = testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 					if run > 1 {
 						w.WriteHeader(http.StatusNoContent)
 						return
