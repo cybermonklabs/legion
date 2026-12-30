@@ -72,7 +72,7 @@ func NewDriveWorld(t *testing.T) *DriveWorld {
 	world := NewDriveRig(t)
 	world.Seed(t)
 	world.SeedReportReads(t)
-	world.SeedWorkflowReads(t)
+	world.SeedWorkflowReads(t, apitest.DrivePerson)
 	world.SeedOutsideGrantRead(t)
 	AwaitSettledDocuments(t, world.Raw)
 	world.As(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
@@ -332,7 +332,7 @@ func SeedTaskReportRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) re
 	return receipt
 }
 
-func (w *DriveWorld) SeedWorkflowReads(t *testing.T) {
+func (w *DriveWorld) SeedWorkflowReads(t *testing.T, person string) {
 	t.Helper()
 	created := w.As(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": apitest.DriveProject, "title": "The drive reads a task workflow", "force": true,
@@ -341,7 +341,7 @@ func (w *DriveWorld) SeedWorkflowReads(t *testing.T) {
 	rig := TaskReportReadRig(t, w.Rig, issue.Key)
 	worker := TourCaller{Token: apitest.DriveSession, Broker: w.Caller}
 	answer := apitest.LiveNamedToken(w.Caller.Jkt)
-	answer.Session, answer.Person, answer.Projects = apitest.DriveSession, apitest.DrivePerson, []string{apitest.DriveProject}
+	answer.Session, answer.Person, answer.Projects = apitest.DriveSession, person, []string{apitest.DriveProject}
 	rig.BrokerSays(worker.Token, answer)
 	w.taskReportRead = SeedTaskReportRead(t, rig, worker)
 	w.Values["workflowIssue"], w.Values["workflowRun"], w.Values["workflowReceipt"] = issue.Key, w.taskReportRead.Run, w.taskReportRead.ID

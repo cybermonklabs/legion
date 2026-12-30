@@ -284,7 +284,7 @@ func TestAnotherProjectsHoldShowsNoRoleHoldersOfALostIssue(t *testing.T) {
 	apitest.SeedIssueWriteRow(t, database, "PUB-1", "", "triage", "B", nil)
 	hook := &beforeTheSnapshot{}
 	tour := testserver.NewListedTour(t, database, true, hook)
-	apitest.MakeProjectPrivateTo(t, database, api.ServerDepsForTest(tour.Served).Events, "PRIV", "bob")
+	tour.MakePrivateToItsWriter(t, "PRIV")
 	caller := testserver.NewBrokerCaller(t)
 	tour.BrokerSays("the-listed-daemon", testserver.LiveDaemonTokenOf(caller.Jkt, "PRIV"))
 	daemon := testserver.TourCaller{Token: "the-listed-daemon", Broker: caller}

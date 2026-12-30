@@ -13,7 +13,7 @@ func newStoredTextWorld(t *testing.T) *testserver.DriveWorld {
 	t.Helper()
 	world := testserver.NewDriveRig(t)
 	world.Seed(t)
-	world.SeedWorkflowReads(t)
+	world.SeedWorkflowReads(t, apitest.DrivePerson)
 	world.SeedWorkflowStoredTexts(t)
 	world.SeedStoredTexts(t)
 	testserver.AwaitSettledDocuments(t, world.Raw)

@@ -481,7 +481,7 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
 			target := cmp.Or(drive.StepReportTarget, drive.Target)
 			if (strings.Contains(target, "$workflow") || strings.Contains(target, "$liveLaunch")) && w.drive.Values["workflowIssue"] == "" {
-				w.drive.SeedWorkflowReads(t)
+				w.drive.SeedWorkflowReads(t, apitest.BrokerTestPerson)
 			}
 			if strings.Contains(target, "$outsideExecutor") && w.drive.Values["outsideExecutor"] == "" {
 				w.drive.SeedOutsideGrantRead(t)
