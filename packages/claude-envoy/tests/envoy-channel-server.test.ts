@@ -64,13 +64,12 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
+import { readTakenMessages, recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import {
   createUserTurnRouter,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
-import { readTakenMessages } from "../src/taken-messages"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   deliveryRaw,
@@ -88,12 +87,12 @@ import {
 } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
+import { NO_TRANSCRIPT } from "./no-transcript"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
-import { NO_TRANSCRIPT } from "./no-transcript"
 
 isolatePaneEnvironment()
 
@@ -3639,7 +3638,9 @@ test("a resolved receipt positively acknowledges the relayed frame exactly once"
     relayed(nats, 1, listenerSend("receipt-ok"))
     await waitFor(async () => receipts.length === 1, "the notification to produce a receipt")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
-    receipts[0]!.resolve()
+    const [receipt] = receipts
+    if (receipt === undefined) throw new Error("the notification produced no receipt")
+    receipt.resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the frame's done")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "done"])
     expect(delivered).toEqual(["evt-receipt-ok"])
@@ -3671,7 +3672,9 @@ test("a rejected receipt releases the claim and negatively acknowledges without 
     relayed(nats, 1, listenerSend("receipt-fail"))
     await waitFor(async () => receipts.length === 1, "the notification to produce a receipt")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
-    receipts[0]!.reject(new Error("transcript row never appeared"))
+    const [receipt] = receipts
+    if (receipt === undefined) throw new Error("the notification produced no receipt")
+    receipt.reject(new Error("transcript row never appeared"))
     await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the frame's nak")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:other", "nak"])
     expect(delivered).toEqual(["evt-receipt-fail"])
@@ -3702,12 +3705,16 @@ test("redelivery after a rejected receipt reaches the notifier under the same id
   try {
     relayed(nats, 1, listenerSend("receipt-retry"))
     await waitFor(async () => receipts.length === 1, "the first notification's receipt")
-    receipts[0]!.reject(new Error("transcript row never appeared"))
+    const first = receipts[0]
+    if (first === undefined) throw new Error("the first notification produced no receipt")
+    first.reject(new Error("transcript row never appeared"))
     await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the first frame's nak")
 
     relayed(nats, 2, listenerSend("receipt-retry"), "ses_claude", 2)
     await waitFor(async () => receipts.length === 2, "the redelivery's receipt")
-    receipts[1]!.resolve()
+    const second = receipts[1]
+    if (second === undefined) throw new Error("the redelivery produced no receipt")
+    second.resolve()
     expect(await nats.settled("_INBOX.2")).toBe("done")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:other", "nak"])
     expect(delivered).toEqual(["evt-receipt-retry", "evt-receipt-retry"])

@@ -99,8 +99,13 @@ export class AgentStreamChildren {
     const child = this.#byToken.get(token);
     if (child === undefined) return undefined;
     const publisher = this.#publisher(child, sessionID);
-    const answer = await publisher.historyReply(sessionID, position ?? historyCursor(child.secret, undefined));
-    return this.#byToken.get(token) === child && child.pages?.publisher === publisher ? answer : undefined;
+    const answer = await publisher.historyReply(
+      sessionID,
+      position ?? historyCursor(child.secret, undefined)
+    );
+    return this.#byToken.get(token) === child && child.pages?.publisher === publisher
+      ? answer
+      : undefined;
   }
 
   #publisher(child: Child, sessionID: string): AgentStreamPublisher {

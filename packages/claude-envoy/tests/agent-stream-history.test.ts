@@ -10,10 +10,10 @@ import {
   agentStreamControlSubject,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
+import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { TRANSCRIPT_READ_FAILED } from "../src/claude-transcript"
 import { controlSubscription } from "../src/control-subscription"
 import {
@@ -474,7 +474,11 @@ test("T15e the first replay waits for native restore before arming and returns r
     const replay = await until("the first replay with restored rows", () => live.answered(inbox))
     expect(replay).toMatchObject({ session_id: SESSION, v: AGENT_STREAM_PROTOCOL })
     expect(conversationFrames(replay.frames).map(({ message }) => message)).toMatchObject([
-      { id: "u:restored", parts: [{ text: "Native prompt restored.", type: "text" }], role: "user" },
+      {
+        id: "u:restored",
+        parts: [{ text: "Native prompt restored.", type: "text" }],
+        role: "user",
+      },
     ])
     expect(live.nats.repliesOn(inbox)).toHaveLength(1)
   } finally {
@@ -491,7 +495,8 @@ test("T15e a native restore past the replay deadline sends an empty reply and on
   const live = running(undefined, SESSION, {
     transcript: { configDir, discover: holdFollowerUntilAbort, sessionId: SESSION },
   })
-  const notices = () => live.frames(SESSION).filter(({ kind }) => (kind as string) === "replay-needed")
+  const notices = () =>
+    live.frames(SESSION).filter(({ kind }) => (kind as string) === "replay-needed")
   try {
     const inbox = "_INBOX.expired-replay"
     let priorNotice: number
@@ -532,9 +537,13 @@ test("T15e a native restore past the replay deadline sends an empty reply and on
     )
     const followup = "_INBOX.recovered-replay"
     await live.control(SESSION, replayRequest, followup)
-    const replay = await until("the replay after the recovery notice", () => live.answered(followup))
+    const replay = await until("the replay after the recovery notice", () =>
+      live.answered(followup),
+    )
     expect(replay).toMatchObject({ session_id: SESSION, unwatchedThrough: recovered.seq })
-    expect(conversationFrames(replay.frames).map(({ message }) => message.id)).toEqual(["u:restored"])
+    expect(conversationFrames(replay.frames).map(({ message }) => message.id)).toEqual([
+      "u:restored",
+    ])
     expect(notices().map(({ seq }) => seq)).toEqual([priorNotice, recovered.seq])
     expect(live.nats.repliesOn(inbox)).toHaveLength(1)
   } finally {
@@ -583,7 +592,10 @@ test("T15e stale native readiness cannot arm or publish on the same route after 
     expect(replay).toMatchObject({ conversation: { id: CLEARED }, session_id: route })
     expect(conversationFrames(replay.frames).map(({ message }) => message.id)).toEqual(["u:new"])
     await live.control(route, historyRequest(AGENT_STREAM_HISTORY_PROBE), "_INBOX.armed-probe")
-    expect(live.answered("_INBOX.armed-probe")).toMatchObject({ kind: "history", session_id: route })
+    expect(live.answered("_INBOX.armed-probe")).toMatchObject({
+      kind: "history",
+      session_id: route,
+    })
     expect(live.nats.repliesOn(stale)).toEqual([])
   } finally {
     live.runner.stop()
@@ -808,9 +820,8 @@ test("a prompt recorded after restored turns that sort after its stamp keeps the
     const first = await read(restarted.answered("_INBOX.fallback")?.earlier, "_INBOX.first-page")
     expect(placed(first.frames)).toEqual([{ at: at + 4_001, id: "u:late" }])
     const second = await read(first.earlier, "_INBOX.second-page")
-    const third = second.earlier === undefined
-      ? undefined
-      : await read(second.earlier, "_INBOX.third-page")
+    const third =
+      second.earlier === undefined ? undefined : await read(second.earlier, "_INBOX.third-page")
     expect(placed([...(third?.frames ?? []), ...second.frames])).toEqual([
       { at, id: "u:older" },
       { at: at + 4_000, id: "u:newer" },
@@ -832,63 +843,68 @@ test("a prompt recorded after restored turns that sort after its stamp keeps the
   }
 })
 
-test.each(["replay", "history"] as const)("T15e a same-route clear after the %s producer settles discards the reply", async (kind) => {
-  const configDir = temp()
-  const native = nativeReadGate(await writeReplayTranscript(configDir, SESSION, "restored"))
-  const releaseReads = holdNativeReads(native)
-  const route = "fixed-send-route"
-  const live = running(undefined, route, {
-    followsSessionId: false,
-    transcript: { configDir, discover: holdFollowerUntilAbort, sessionId: SESSION },
-  })
-  const moved = Promise.withResolvers<void>()
-  function move(answer: string | undefined): void {
-    expect(answer).toBeString()
-    live.mod.moveSession(CLEARED)
-    moved.resolve()
-  }
-  const requestReplay = AgentStreamPublisher.prototype.requestReplay
-  const historyReply = AgentStreamPublisher.prototype.historyReply
-  const spy = kind === "replay"
-    ? spyOn(AgentStreamPublisher.prototype, "requestReplay").mockImplementation(function (
-        this: AgentStreamPublisher,
-        session: string,
-      ) {
-        const result = requestReplay.call(this, session)
-        if (!(result instanceof Promise)) throw new Error("Expected a replay waiting on restore")
-        queueMicrotask(() => void result.then(move))
-        return result
-      })
-    : spyOn(AgentStreamPublisher.prototype, "historyReply").mockImplementation(async function (
-        this: AgentStreamPublisher,
-        ...args: Parameters<typeof historyReply>
-      ) {
-        const answer = await historyReply.apply(this, args)
-        move(answer)
-        return answer
-      })
-  try {
-    const before = live.nats.subscriptions.get(agentStreamControlSubject(route))
-    expect(before).toBeDefined()
-    const inbox = "_INBOX.before-clear"
-    if (kind === "replay") {
-      await live.control(route, replayRequest, inbox)
-      await settled("the old replay waiting on native restore", native.opened.promise)
-      native.release.resolve(undefined)
-    } else {
-      await live.control(route, watchRequest)
-      await settled("the watch waiting on native restore", native.opened.promise)
-      native.release.resolve(undefined)
-      await live.control(route, historyRequest(AGENT_STREAM_HISTORY_PROBE), inbox)
+test.each(["replay", "history"] as const)(
+  "T15e a same-route clear after the %s producer settles discards the reply",
+  async (kind) => {
+    const configDir = temp()
+    const native = nativeReadGate(await writeReplayTranscript(configDir, SESSION, "restored"))
+    const releaseReads = holdNativeReads(native)
+    const route = "fixed-send-route"
+    const live = running(undefined, route, {
+      followsSessionId: false,
+      transcript: { configDir, discover: holdFollowerUntilAbort, sessionId: SESSION },
+    })
+    const moved = Promise.withResolvers<void>()
+    function move(answer: string | undefined): void {
+      expect(answer).toBeString()
+      live.mod.moveSession(CLEARED)
+      moved.resolve()
     }
-    await settled("the producer finishing before the clear", moved.promise)
-    await settle()
-    expect(live.nats.subscriptions.get(agentStreamControlSubject(route))).toBe(before)
-    expect(live.nats.repliesOn(inbox)).toEqual([])
-  } finally {
-    spy.mockRestore()
-    live.runner.stop()
-    live.mod.close()
-    releaseReads()
-  }
-})
+    const requestReplay = AgentStreamPublisher.prototype.requestReplay
+    const historyReply = AgentStreamPublisher.prototype.historyReply
+    const spy =
+      kind === "replay"
+        ? spyOn(AgentStreamPublisher.prototype, "requestReplay").mockImplementation(function (
+            this: AgentStreamPublisher,
+            session: string,
+          ) {
+            const result = requestReplay.call(this, session)
+            if (!(result instanceof Promise))
+              throw new Error("Expected a replay waiting on restore")
+            queueMicrotask(() => void result.then(move))
+            return result
+          })
+        : spyOn(AgentStreamPublisher.prototype, "historyReply").mockImplementation(async function (
+            this: AgentStreamPublisher,
+            ...args: Parameters<typeof historyReply>
+          ) {
+            const answer = await historyReply.apply(this, args)
+            move(answer)
+            return answer
+          })
+    try {
+      const before = live.nats.subscriptions.get(agentStreamControlSubject(route))
+      expect(before).toBeDefined()
+      const inbox = "_INBOX.before-clear"
+      if (kind === "replay") {
+        await live.control(route, replayRequest, inbox)
+        await settled("the old replay waiting on native restore", native.opened.promise)
+        native.release.resolve(undefined)
+      } else {
+        await live.control(route, watchRequest)
+        await settled("the watch waiting on native restore", native.opened.promise)
+        native.release.resolve(undefined)
+        await live.control(route, historyRequest(AGENT_STREAM_HISTORY_PROBE), inbox)
+      }
+      await settled("the producer finishing before the clear", moved.promise)
+      await settle()
+      expect(live.nats.subscriptions.get(agentStreamControlSubject(route))).toBe(before)
+      expect(live.nats.repliesOn(inbox)).toEqual([])
+    } finally {
+      spy.mockRestore()
+      live.runner.stop()
+      live.mod.close()
+      releaseReads()
+    }
+  },
+)

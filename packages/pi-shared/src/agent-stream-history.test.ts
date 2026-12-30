@@ -263,16 +263,19 @@ const widest = -2.2250738585072014e-308;
 
 function noticeRoom(frame: AgentStreamFrame | undefined): number {
   if (frame?.kind !== "message") throw new Error("Expected a message frame to size");
-  return historyBytes - wireBytes([
-    { kind: "conversation-cleared", seq: widest, v: frame.v },
-    {
-      ...frame,
-      message: { ...frame.message, at: widest },
-      conversationSeq: widest,
-      seq: widest,
-      publishedAt: widest,
-    },
-  ]);
+  return (
+    historyBytes -
+    wireBytes([
+      { kind: "conversation-cleared", seq: widest, v: frame.v },
+      {
+        ...frame,
+        message: { ...frame.message, at: widest },
+        conversationSeq: widest,
+        seq: widest,
+        publishedAt: widest,
+      },
+    ])
+  );
 }
 
 function replayWithNotice(

@@ -1,5 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { AGENT_STREAM_HISTORY_PROBE, AGENT_STREAM_PROTOCOL, agentStreamControlSubject, agentStreamFramesSubject } from "@legion/contracts";
+import {
+  AGENT_STREAM_HISTORY_PROBE,
+  AGENT_STREAM_PROTOCOL,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+} from "@legion/contracts";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import { LOOP_SLICE_MS, LoopSlice } from "@legion/pi-shared/loop-slice";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
@@ -128,20 +133,22 @@ function holdFirstOrderingYield(ms: number) {
     }
   });
   const originalTimeout = globalThis.setTimeout;
-  const timeout = spyOn(globalThis, "setTimeout").mockImplementation((
-    (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
-      if (delay !== 0 || !claim("continueOrdering")) {
-        return originalTimeout(callback, delay, ...args);
-      }
-      return originalTimeout(() => {
-        try {
-          callback(...args);
-        } finally {
-          released.resolve();
-        }
-      }, ms);
+  const timeout = spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (delay !== 0 || !claim("continueOrdering")) {
+      return originalTimeout(callback, delay, ...args);
     }
-  ) as typeof setTimeout);
+    return originalTimeout(() => {
+      try {
+        callback(...args);
+      } finally {
+        released.resolve();
+      }
+    }, ms);
+  }) as typeof setTimeout);
   return {
     started: started.promise,
     released: released.promise,
@@ -285,7 +292,10 @@ test("T15d a timed-out viewer receives one fresh notice while another replay wai
     await settled("the shared walk to reach its first yield", walk.started);
     await span(1_000, "stagger the two replay deadlines across the held continuation");
     sendStreamControl(SESSION, "replay", secondInbox);
-    await until("both replay requests to reach command refresh", rowProbe(() => reads >= readsBefore + 2));
+    await until(
+      "both replay requests to reach command refresh",
+      rowProbe(() => reads >= readsBefore + 2)
+    );
     expect(publishedOn(firstInbox)).toBe(false);
     expect(publishedOn(secondInbox)).toBe(false);
 
@@ -294,17 +304,23 @@ test("T15d a timed-out viewer receives one fresh notice while another replay wai
       rowProbe(() => {
         const first = natsState.published.find(({ subject }) => subject === firstInbox);
         const second = natsState.published.find(({ subject }) => subject === secondInbox);
-        return first === undefined || second === undefined ? undefined : [first, second] as const;
+        return first === undefined || second === undefined ? undefined : ([first, second] as const);
       })
     );
     const decoder = new TextDecoder();
     expect(JSON.parse(decoder.decode(answer[0].data))).toMatchObject({ frames: [] });
     expect(JSON.parse(decoder.decode(answer[1].data))).toMatchObject({
       frames: expect.arrayContaining([
-        expect.objectContaining({ kind: "message", message: expect.objectContaining({ id: LAST_LONG_ROW }) }),
+        expect.objectContaining({
+          kind: "message",
+          message: expect.objectContaining({ id: LAST_LONG_ROW }),
+        }),
       ]),
     });
-    const recovered = await until("the shared recovery notice", rowProbe(() => notices(before)[0]));
+    const recovered = await until(
+      "the shared recovery notice",
+      rowProbe(() => notices(before)[0])
+    );
     expect(recovered).toBeGreaterThan(Math.max(...host.earlier));
     expect(notices(before)).toEqual([recovered]);
   } finally {
@@ -331,7 +347,8 @@ test.each(["session switch", "same-session transport replacement"] as const)(
         await host.switchSession(currentSession);
       } else {
         const connection = natsState.connections[0];
-        if (connection === undefined || old === undefined) throw new Error("Expected the original transport");
+        if (connection === undefined || old === undefined)
+          throw new Error("Expected the original transport");
         await connection.close();
         old.end();
       }
@@ -373,14 +390,30 @@ test("T15d the Pi pump answers history and Interrupt while a replay waits", asyn
     const control = natsState.controls.get(agentStreamControlSubject(SESSION));
     if (control === undefined) throw new Error("Expected the real Pi pump subscription");
     sendStreamControl(SESSION, "replay", "inbox-pump-awaiting");
-    control.push(JSON.stringify({ before: AGENT_STREAM_HISTORY_PROBE, type: "history", v: AGENT_STREAM_PROTOCOL }), "inbox-pump-history");
-    control.push(JSON.stringify({ turnId: "old-turn", type: "interrupt", v: AGENT_STREAM_PROTOCOL }), "inbox-pump-interrupt");
+    control.push(
+      JSON.stringify({
+        before: AGENT_STREAM_HISTORY_PROBE,
+        type: "history",
+        v: AGENT_STREAM_PROTOCOL,
+      }),
+      "inbox-pump-history"
+    );
+    control.push(
+      JSON.stringify({ turnId: "old-turn", type: "interrupt", v: AGENT_STREAM_PROTOCOL }),
+      "inbox-pump-interrupt"
+    );
     await settle();
     expect(replyOn("inbox-pump-history")).toMatchObject({ kind: "history", session_id: SESSION });
-    expect(replyOn("inbox-pump-interrupt")).toEqual({ outcome: "nothing_to_stop", v: AGENT_STREAM_PROTOCOL });
+    expect(replyOn("inbox-pump-interrupt")).toEqual({
+      outcome: "nothing_to_stop",
+      v: AGENT_STREAM_PROTOCOL,
+    });
     expect(replyOn("inbox-pump-awaiting")).toBeUndefined();
     readiness.resolve();
-    await until("the deferred replay after both later replies", rowProbe(() => publishedOn("inbox-pump-awaiting")));
+    await until(
+      "the deferred replay after both later replies",
+      rowProbe(() => publishedOn("inbox-pump-awaiting"))
+    );
   } finally {
     readiness.resolve();
     capture.mockRestore();

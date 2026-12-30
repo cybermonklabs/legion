@@ -21809,14 +21809,13 @@ describe("envoy OMP extension", () => {
       await attachViewer();
       const deferred = Promise.withResolvers<boolean>();
       const original = AgentStreamPublisher.prototype.requestReplay;
-      const request = spyOn(AgentStreamPublisher.prototype, "requestReplay").mockImplementation(function (
-        this: AgentStreamPublisher,
-        session: string
-      ) {
-        const answer = original.call(this, session);
-        deferred.resolve(answer instanceof Promise);
-        return answer;
-      });
+      const request = spyOn(AgentStreamPublisher.prototype, "requestReplay").mockImplementation(
+        function (this: AgentStreamPublisher, session: string) {
+          const answer = original.call(this, session);
+          deferred.resolve(answer instanceof Promise);
+          return answer;
+        }
+      );
       try {
         const control = natsState.controls.get("agentstream.ses_delivery.control");
         if (control === undefined) throw new Error("Expected the live view control");
@@ -21834,7 +21833,9 @@ describe("envoy OMP extension", () => {
       expect(
         liveFrames().flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []))
       ).toEqual(["a50"]);
-      expect(natsState.published.some(({ subject }) => subject === "inbox-during-walk")).toBe(false);
+      expect(natsState.published.some(({ subject }) => subject === "inbox-during-walk")).toBe(
+        false
+      );
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
@@ -21923,7 +21924,9 @@ describe("envoy OMP extension", () => {
       await request();
 
       const jobDetailKeys = new Set(jobCards.values());
-      expect([...reads].filter(([key, count]) => named(key) && !jobDetailKeys.has(key) && count > 1)).toEqual([]);
+      expect(
+        [...reads].filter(([key, count]) => named(key) && !jobDetailKeys.has(key) && count > 1)
+      ).toEqual([]);
       expect(servedJobDetails.size).toBeGreaterThan(0);
       expect(servedJobDetails.size).toBeLessThan(jobDetailKeys.size);
       expect(new Set([...reads.keys()].filter((key) => jobDetailKeys.has(key)))).toEqual(

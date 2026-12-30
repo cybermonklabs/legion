@@ -15,7 +15,14 @@ function matchesUserMessage(content: unknown, body: string): boolean {
   let at = 0;
   let first = true;
   for (const part of content) {
-    if (typeof part !== "object" || part === null || !("type" in part) || part.type !== "text" || !("text" in part)) continue;
+    if (
+      typeof part !== "object" ||
+      part === null ||
+      !("type" in part) ||
+      part.type !== "text" ||
+      !("text" in part)
+    )
+      continue;
     const text = part.text;
     if (typeof text !== "string") continue;
     if (!first && body[at++] !== "\n") return false;
@@ -63,7 +70,9 @@ export function matchInjectedUserTurn(sessionID: string, message: unknown): stri
   let index = tag === undefined ? -1 : session.sent.findIndex((sent) => sent.messageId === tag);
   if (index === -1 && message.role === "user" && session.sent.some(({ via }) => via === "text")) {
     const content = "content" in message ? message.content : undefined;
-    index = session.sent.findIndex((sent) => sent.via === "text" && matchesUserMessage(content, sent.body));
+    index = session.sent.findIndex(
+      (sent) => sent.via === "text" && matchesUserMessage(content, sent.body)
+    );
   }
   const sent = session.sent[index];
   if (sent === undefined) return undefined;

@@ -65,8 +65,8 @@ import {
 import { settled, waitFor } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
-import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { recordedTakes } from "./recorded-takes"
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
@@ -2877,7 +2877,11 @@ for (const { holds, writes } of [
     const first = fakeMod({
       "session.message": () => ({ as: "row", uuid: "row-1", waits: true }),
     })
-    const before = await harness({ directory, link: first.link, accept: () => accepted("continue") })
+    const before = await harness({
+      directory,
+      link: first.link,
+      accept: () => accepted("continue"),
+    })
     expect(await before.router.route(frame(personSends("continue")))).toBe("waits")
     await before.close()
 

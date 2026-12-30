@@ -6708,7 +6708,8 @@ function installAgentStream(
 
   const agentStreamChildren = new AgentStreamChildren({
     describeTools: () => ompToolDescriber({ branch: () => undefined }),
-    failed: (error, work) => logger.warn("envoy: agent stream child history failed", { error: messageFor(error), work }),
+    failed: (error, work) =>
+      logger.warn("envoy: agent stream child history failed", { error: messageFor(error), work }),
   });
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
   const subagentTranscripts = new SubagentTranscripts({
@@ -7343,7 +7344,8 @@ function installAgentStream(
           void Promise.resolve(replay)
             .then((answer) => {
               if (
-                answer === undefined || ring.generation !== generation ||
+                answer === undefined ||
+                ring.generation !== generation ||
                 !current() ||
                 vars.activeSessionContext !== context ||
                 agentStreams.get(session) !== ring

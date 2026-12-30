@@ -6,8 +6,8 @@ import {
   AGENT_STREAM_REPLY_MAX_BYTES,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
-  type AgentStreamReplay,
   type AgentStreamPart,
+  type AgentStreamReplay,
   compareAgentStreamHistoryPosition,
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
@@ -143,7 +143,11 @@ export class ConversationOrder {
     const key = Buffer.from(entry.key, "utf16le").toString("utf16le");
     this.#first ??= key;
     if (this.#newest === undefined || compareHistory(entry, this.#newest) > 0) {
-      this.#newest = { key, at: entry.at, ...(entry.historyTie !== undefined && { historyTie: entry.historyTie }) };
+      this.#newest = {
+        key,
+        at: entry.at,
+        ...(entry.historyTie !== undefined && { historyTie: entry.historyTie }),
+      };
     }
   }
 
@@ -169,7 +173,10 @@ export function selectRestoreTail<T extends OrderedHistoryEntry>(
   return { evicted, latest: latest.reverse() };
 }
 
-function keepNewestHistoryEntry<T extends OrderedHistoryEntry | HistoryPosition>(entries: T[], entry: T): boolean {
+function keepNewestHistoryEntry<T extends OrderedHistoryEntry | HistoryPosition>(
+  entries: T[],
+  entry: T
+): boolean {
   const last = entries.at(-1);
   if (
     entries.length === AGENT_STREAM_LIMITS.historyMessages &&
@@ -214,7 +221,10 @@ export function signedCursorBody(secret: Uint8Array, before: string): string | u
     : undefined;
 }
 
-export function historyCursor(secret: Uint8Array, entry: OrderedHistoryEntry | HistoryPosition | undefined): string {
+export function historyCursor(
+  secret: Uint8Array,
+  entry: OrderedHistoryEntry | HistoryPosition | undefined
+): string {
   return signedCursor(secret, entry === undefined ? "tail" : `${entry.at}:${tieOf(entry)}`);
 }
 
@@ -228,7 +238,6 @@ export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBo
 
 const encoder = new TextEncoder();
 export const JSON_ARRAY_BYTES = 2;
-
 
 export function jsonBytes(value: unknown): number {
   return encoder.encode(JSON.stringify(value)).length;
@@ -244,7 +253,9 @@ export function sealAgentStreamReply(
   let current = answer;
   let reduced = false;
   for (;;) {
-    const json = JSON.stringify(reduced ? { ...current, transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES } : current);
+    const json = JSON.stringify(
+      reduced ? { ...current, transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES } : current
+    );
     if (Buffer.byteLength(json) <= limit) return json;
     const next = trim?.(!reduced);
     if (next !== undefined) current = next;
@@ -291,7 +302,11 @@ class JsonArrayBudget {
 export class HistoryFrames {
   readonly #budget = new JsonArrayBudget(AGENT_STREAM_LIMITS.historyBytes);
   readonly #frames: AgentStreamFrame[] = [];
-  readonly #described: { readonly at: number; readonly bytes: number; readonly overlay: DescribedFrame }[] = [];
+  readonly #described: {
+    readonly at: number;
+    readonly bytes: number;
+    readonly overlay: DescribedFrame;
+  }[] = [];
   readonly #tail: readonly AgentStreamFrame[] | undefined;
   first: OrderedHistoryEntry | HistoryPosition | undefined;
   cut = false;
@@ -372,7 +387,6 @@ export function agentStreamFrameWithoutTools(frame: AgentStreamFrame): AgentStre
   return { ...frame, message: { ...frame.message, parts } };
 }
 
-
 interface HistorySelection<T> {
   readonly candidates: readonly T[];
   readonly more: boolean;
@@ -422,7 +436,10 @@ export class TranscriptRows {
   readonly #byTie = new Map<string, TranscriptRow>();
 
   retained(): { rows: number; bytes: number } {
-    const bytes = this.#rows.reduce((sum, { tie }) => sum + 2 * tie.length + 2 * Float64Array.BYTES_PER_ELEMENT, 0);
+    const bytes = this.#rows.reduce(
+      (sum, { tie }) => sum + 2 * tie.length + 2 * Float64Array.BYTES_PER_ELEMENT,
+      0
+    );
     return { rows: this.#rows.length, bytes };
   }
 

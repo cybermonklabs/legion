@@ -298,7 +298,9 @@ test("T10c ordering fingerprints a journal candidate just once across walks", ()
   const anchor = userEntry("anchor", "Place the note after me.", 1000);
   const other = userEntry("other", "This turn is not the anchor.", 20);
   const after = journalMessageFingerprint(anchor);
-  const note = coldEntry("note", RUNTIME_CONTEXT_ENTRY, () => runtimeData("After the anchor.", after));
+  const note = coldEntry("note", RUNTIME_CONTEXT_ENTRY, () =>
+    runtimeData("After the anchor.", after)
+  );
   const reads: string[] = [];
   const counted = (entry: typeof anchor) => ({
     ...entry,

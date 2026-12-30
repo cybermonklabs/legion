@@ -65,7 +65,11 @@ function measureRowFixedBytes(): number {
     variableBytes += 1 + 2 * (key.length + 43);
   }
   const after = collectedHeapBytes();
-  if (maps.length !== 50 || maps.some((map) => map.size !== 200) || rows.get("19999")?.body?.plain.byteLength !== 1) {
+  if (
+    maps.length !== 50 ||
+    maps.some((map) => map.size !== 200) ||
+    rows.get("19999")?.body?.plain.byteLength !== 1
+  ) {
     throw new Error(`Expected ${count} distinct stored rows with one-byte bodies`);
   }
   return (after - before - variableBytes) / count;
@@ -88,10 +92,7 @@ function coldReply(timestamp: number, mode: HeapProbeMode, retained: RetainedVal
   };
 }
 
-function commitReplies(
-  publisher: AgentStreamPublisher,
-  mode: HeapProbeMode
-): RetainedValue[] {
+function commitReplies(publisher: AgentStreamPublisher, mode: HeapProbeMode): RetainedValue[] {
   const retained: RetainedValue[] = [];
   for (let timestamp = 1; timestamp <= REPLIES; timestamp++) {
     const reply = coldReply(timestamp, mode, retained);
@@ -143,7 +144,8 @@ async function measureReplies(mode: HeapProbeMode): Promise<HeapMeasurement> {
     throw new Error("Expected the newest committed reply to have a stored body");
   }
   const owners = publisher.retained();
-  const retainedBytes = owners.rows.bytes + owners.pictures.charge + owners.toolIds.bytes + owners.pageIndex.bytes;
+  const retainedBytes =
+    owners.rows.bytes + owners.pictures.charge + owners.toolIds.bytes + owners.pageIndex.bytes;
   return { heapChange: after - before, retainedBytes, owners };
 }
 

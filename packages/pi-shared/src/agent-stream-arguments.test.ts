@@ -33,9 +33,24 @@ function seededValues(): unknown[] {
     return (state >>> 8) % size;
   };
   const scalars = [
-    -0, NaN, Infinity, -Infinity, undefined, null, true, false, 12.5, -1e30,
-    "字😀\ud800\u0000\n\t\"\\", Symbol("symbol"), () => 1,
-    Object(51), Object(false), Object("boxed"), {}, [],
+    -0,
+    NaN,
+    Infinity,
+    -Infinity,
+    undefined,
+    null,
+    true,
+    false,
+    12.5,
+    -1e30,
+    '字😀\ud800\u0000\n\t"\\',
+    Symbol("symbol"),
+    () => 1,
+    Object(51),
+    Object(false),
+    Object("boxed"),
+    {},
+    [],
   ];
   const value = (depth: number): unknown => {
     if (depth === 0) return scalars[pick(scalars.length)];
@@ -46,12 +61,19 @@ function seededValues(): unknown[] {
         return { 9: value(depth - 1), 1: value(depth - 1), z: value(depth - 1), a: undefined };
       case 2: {
         const raw = value(depth - 1);
-        return { toJSON(key: string) { return { key, raw }; } };
+        return {
+          toJSON(key: string) {
+            return { key, raw };
+          },
+        };
       }
       case 3:
         return Buffer.alloc(pick(11_000), 97).toString() + "😀";
       case 4:
-        return { nested: Object("😀\ud800"), callback: Object.assign(() => 1, { toJSON: () => 4 }) };
+        return {
+          nested: Object("😀\ud800"),
+          callback: Object.assign(() => 1, { toJSON: () => 4 }),
+        };
       default:
         return value(0);
     }

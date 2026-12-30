@@ -136,7 +136,8 @@ export class ClaudeChildPages {
   constructor(options: ClaudeChildPagesOptions) {
     this.#options = options
     this.#children = new AgentStreamChildren({
-      failed: (error) => options.warn(`Live view could not answer child history — ${messageFor(error)}`),
+      failed: (error) =>
+        options.warn(`Live view could not answer child history — ${messageFor(error)}`),
     })
   }
 

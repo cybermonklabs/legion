@@ -512,65 +512,83 @@ describe("envoy OMP extension", () => {
   });
 });
 
-test.each(["typed", "legacy text"] as const)("T17 the first Pi journal batch resolves %s injected turns", async (input) => {
-  const session = "ses_batch_injected_turns";
-  const sent = "fixture-dispatch-message";
-  const fixture = createPi();
-  const base = sessionContext(session);
-  let reads = 0;
-  const skipped = {
-    role: "user",
-    timestamp: 1,
-    get content() {
-      reads += 1;
-      return [{ text: "older person input", type: "text" }];
-    },
-  };
-  const messages: readonly unknown[] = [
-    skipped,
-    ...Array.from({ length: 201 }, (_, index) => ({
-      content: [{ text: "a reply", type: "text" }], role: "assistant", timestamp: index + 2,
-    })),
-    {
-      content: [{ text: "injected", type: "text" }, { text: "input", type: "text" }],
+test.each(["typed", "legacy text"] as const)(
+  "T17 the first Pi journal batch resolves %s injected turns",
+  async (input) => {
+    const session = "ses_batch_injected_turns";
+    const sent = "fixture-dispatch-message";
+    const fixture = createPi();
+    const base = sessionContext(session);
+    let reads = 0;
+    const skipped = {
       role: "user",
-      ...(input === "typed" && { tag: sent }),
-      timestamp: 203,
-    },
-  ];
-  let branch: readonly { readonly id: string }[] = [];
-  const context: SessionContext = {
-    ...base,
-    sessionManager: {
-      ...base.sessionManager,
-      getBranch: () => branch,
-      getEntries: () => [...branch, ...fixture.lines],
-      getLeafId: () => branch.at(-1)?.id ?? null,
-    },
-  };
-  const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?agent-stream-batch-injected");
-  const commit = spyOn(AgentStreamPublisher.prototype, "commitBatch");
-  try {
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
-    await replayAnswer(session, "inbox-batch-injected-initial");
-    if (input === "typed") noteTypedUserTurn(session, sent);
-    else noteInjectedUserTurn(session, "injected\ninput", sent);
-    branch = messages.map((message, index) => ({
-      id: `batch-${index}`, message, parentId: index === 0 ? null : `batch-${index - 1}`, type: "message",
-    }));
-    await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
-    expect(commit).toHaveBeenCalledTimes(1);
-    const replay = await replayAnswer(session, "inbox-batch-injected-final");
-    expect(replay.frames).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "message", message: expect.objectContaining({ dispatchMessageId: sent }) }),
-    ]));
-    expect(reads).toBe(input === "typed" ? 0 : 1);
-  } finally {
-    commit.mockRestore();
-    await fixture.handlers.get("session_shutdown")?.({}, context);
+      timestamp: 1,
+      get content() {
+        reads += 1;
+        return [{ text: "older person input", type: "text" }];
+      },
+    };
+    const messages: readonly unknown[] = [
+      skipped,
+      ...Array.from({ length: 201 }, (_, index) => ({
+        content: [{ text: "a reply", type: "text" }],
+        role: "assistant",
+        timestamp: index + 2,
+      })),
+      {
+        content: [
+          { text: "injected", type: "text" },
+          { text: "input", type: "text" },
+        ],
+        role: "user",
+        ...(input === "typed" && { tag: sent }),
+        timestamp: 203,
+      },
+    ];
+    let branch: readonly { readonly id: string }[] = [];
+    const context: SessionContext = {
+      ...base,
+      sessionManager: {
+        ...base.sessionManager,
+        getBranch: () => branch,
+        getEntries: () => [...branch, ...fixture.lines],
+        getLeafId: () => branch.at(-1)?.id ?? null,
+      },
+    };
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-batch-injected"
+    );
+    const commit = spyOn(AgentStreamPublisher.prototype, "commitBatch");
+    try {
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await replayAnswer(session, "inbox-batch-injected-initial");
+      if (input === "typed") noteTypedUserTurn(session, sent);
+      else noteInjectedUserTurn(session, "injected\ninput", sent);
+      branch = messages.map((message, index) => ({
+        id: `batch-${index}`,
+        message,
+        parentId: index === 0 ? null : `batch-${index - 1}`,
+        type: "message",
+      }));
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      expect(commit).toHaveBeenCalledTimes(1);
+      const replay = await replayAnswer(session, "inbox-batch-injected-final");
+      expect(replay.frames).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: "message",
+            message: expect.objectContaining({ dispatchMessageId: sent }),
+          }),
+        ])
+      );
+      expect(reads).toBe(input === "typed" ? 0 : 1);
+    } finally {
+      commit.mockRestore();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
   }
-});
+);
 
 test("T18 Pi agent_end releases the streaming host before another message starts", async () => {
   const session = "ses_finalize_stream";
@@ -580,16 +598,25 @@ test("T18 Pi agent_end releases the streaming host before another message starts
   await envoyExtension(fixture.pi);
   await fixture.handlers.get("session_start")?.({}, context);
   const start = async () => {
-    const host = { content: [{ type: "text", text: "final answer" }], role: "assistant", timestamp: 10 };
+    const host = {
+      content: [{ type: "text", text: "final answer" }],
+      role: "assistant",
+      timestamp: 10,
+    };
     await fixture.handlers.get("message_start")?.({ message: host }, context);
     return new WeakRef(host);
   };
   try {
     const ref = await start();
     const reply = await replayAnswer(session, "inbox-streaming");
-    expect(reply.frames).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "message", message: expect.objectContaining({ id: "a10", streaming: true }) }),
-    ]));
+    expect(reply.frames).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "message",
+          message: expect.objectContaining({ id: "a10", streaming: true }),
+        }),
+      ])
+    );
     expect(ref.deref()).toBeDefined();
     await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
     for (let index = 0; index < 3; index++) {
@@ -598,9 +625,14 @@ test("T18 Pi agent_end releases the streaming host before another message starts
     }
     expect(ref.deref()).toBeUndefined();
     const after = await replayAnswer(session, "inbox-finalized");
-    expect(after.frames).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "message", message: expect.objectContaining({ id: "a10", streaming: false }) }),
-    ]));
+    expect(after.frames).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "message",
+          message: expect.objectContaining({ id: "a10", streaming: false }),
+        }),
+      ])
+    );
   } finally {
     await fixture.handlers.get("session_shutdown")?.({}, context);
   }

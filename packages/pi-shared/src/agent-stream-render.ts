@@ -14,21 +14,22 @@ import {
   formatAgentStreamPiCardText,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
-import { CARD_HEAD_CAP, readInboundCardHead } from "@legion/envoy-client/inbound-card";
 import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
+import { CARD_HEAD_CAP, readInboundCardHead } from "@legion/envoy-client/inbound-card";
+import { historyTie, JSON_ARRAY_BYTES, jsonBytes } from "./agent-stream-history";
 import {
   countedImages,
   imageCursor,
   type ListedImages,
-  mintPictures,
   type MintImageCursor,
+  mintPictures,
   type PictureRef,
   type PlannedPicture,
   type RenderedPictures,
   retainedPictures,
   scanPictures,
 } from "./agent-stream-images";
-import { historyTie, JSON_ARRAY_BYTES, jsonBytes } from "./agent-stream-history";
+import { toolCallTitle } from "./agent-stream-tool-title";
 import {
   type AgentStreamToolCallDescription,
   type AgentStreamToolFrames,
@@ -38,7 +39,6 @@ import {
   describedResult,
 } from "./agent-stream-tools";
 import { contentPieces } from "./card-content";
-import { toolCallTitle } from "./agent-stream-tool-title";
 import { storedFacts } from "./read-once";
 
 export interface HostMessage {
@@ -138,7 +138,8 @@ export function agentStreamCard(text: string, limit = Infinity): AgentStreamCard
   };
 }
 
-export const PAST_CAP_CHARS = AGENT_STREAM_LIMITS.toolChars + AGENT_STREAM_TRUNCATION_SUFFIX.length + 1;
+export const PAST_CAP_CHARS =
+  AGENT_STREAM_LIMITS.toolChars + AGENT_STREAM_TRUNCATION_SUFFIX.length + 1;
 const NON_JSON = Symbol("non-JSON argument");
 
 function fullArguments(value: unknown): string {
@@ -181,7 +182,9 @@ export function boundedArguments(raw: unknown): string {
     const array = Array.isArray(value);
     const prototype = Object.getPrototypeOf(value);
     if (
-      (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) ||
+      (array
+        ? prototype !== Array.prototype
+        : prototype !== Object.prototype && prototype !== null) ||
       "toJSON" in value
     ) {
       throw NON_JSON;
@@ -383,7 +386,10 @@ function textsFrame(
   parts: readonly EventTextPart[],
   hasHistory: boolean,
   images: ListedImages,
-  jobs?: { readonly backgroundJobs: readonly AgentStreamBackgroundJob[]; readonly backgroundJobsTruncated?: true }
+  jobs?: {
+    readonly backgroundJobs: readonly AgentStreamBackgroundJob[];
+    readonly backgroundJobsTruncated?: true;
+  }
 ): RowFrame {
   const { dispatchMessageId, id, sender, supersedes } = body;
   return {
@@ -438,8 +444,11 @@ function* eventTexts(content: unknown, origins?: number[]): Generator<string> {
 
 export function hiddenMessage(message: ReadableMessage): boolean {
   if (message.host.knownHidden?.() === true) return true;
-  return message.role === "event" && message.host.hiddenWhenEmpty === true &&
-    eventTexts(message.host.content).next().done === true;
+  return (
+    message.role === "event" &&
+    message.host.hiddenWhenEmpty === true &&
+    eventTexts(message.host.content).next().done === true
+  );
 }
 
 function outputText(content: unknown): string {
@@ -519,7 +528,11 @@ function fitBackgroundJobs(
 }
 
 const WIDE = -2.2250738585072014e-308;
-const CLEARED_MAX = jsonBytes({ kind: "conversation-cleared", seq: WIDE, v: AGENT_STREAM_PROTOCOL });
+const CLEARED_MAX = jsonBytes({
+  kind: "conversation-cleared",
+  seq: WIDE,
+  v: AGENT_STREAM_PROTOCOL,
+});
 const STAMP = jsonBytes({ publishedAt: WIDE }) - 1;
 export const DESCRIBED_LIMIT = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
 export const FRAME_LIMIT = DESCRIBED_LIMIT - CLEARED_MAX - 1;
@@ -578,7 +591,12 @@ export function storedPictures(body: RenderedBody | undefined): RenderedPictures
 }
 
 function wideEnvelope(facts: RowFacts): Omit<RowView, "body"> {
-  return { at: WIDE, seq: WIDE, historyTie: historyTie({ key: facts.key, at: WIDE }), streaming: false };
+  return {
+    at: WIDE,
+    seq: WIDE,
+    historyTie: historyTie({ key: facts.key, at: WIDE }),
+    streaming: false,
+  };
 }
 
 function pictureWidth(
@@ -586,8 +604,10 @@ function pictureWidth(
   envelope: Omit<RowView, "body">,
   prefix: string
 ): ListedImages {
-  return mintPictures(pictures, envelope.historyTie, (tie, part, digest) =>
-    `${prefix}${imageCursor(WIDTH_SECRET, { tie, part, digest, offset: 0 })}`
+  return mintPictures(
+    pictures,
+    envelope.historyTie,
+    (tie, part, digest) => `${prefix}${imageCursor(WIDTH_SECRET, { tie, part, digest, offset: 0 })}`
   );
 }
 
@@ -625,9 +645,18 @@ function plainFrame(
     const data = plain as ConversationData;
     return conversationFrame(data, row, conversationSeq, data.parts, hasHistory, pictures);
   }
-  if (kind === "tool-result") return resultFrame(plain as ResultData, row, conversationSeq, pictures);
+  if (kind === "tool-result")
+    return resultFrame(plain as ResultData, row, conversationSeq, pictures);
   const data = plain as TextsData;
-  return textsFrame(data, row, conversationSeq, partsForTexts(data), hasHistory, pictures, bodyJobs(data));
+  return textsFrame(
+    data,
+    row,
+    conversationSeq,
+    partsForTexts(data),
+    hasHistory,
+    pictures,
+    bodyJobs(data)
+  );
 }
 
 function numberedDescriptions(
@@ -636,7 +665,7 @@ function numberedDescriptions(
   add: (part: CallPart, fields: AgentStreamToolCallDescription) => AgentStreamPart
 ): AgentStreamPart[] {
   let call = 0;
-  return parts.map((part) => part.type === "tool-call" ? add(part, calls[call++] ?? {}) : part);
+  return parts.map((part) => (part.type === "tool-call" ? add(part, calls[call++] ?? {}) : part));
 }
 
 function wideDescribed(frame: RowFrame, overlay: Overlay): RowFrame {
@@ -671,15 +700,23 @@ function storeBody(
   facts: RowFacts,
   idFrom: RenderedBody["idFrom"],
   markers?: RenderedBody["markers"],
-  noteSource?: string,
+  noteSource?: string
 ): Rendered {
   const row = wideEnvelope(facts);
-  const frame = plainFrame(kind, data, row, WIDE, pictureWidth(pictures, row, facts.cursorPrefix), true);
+  const frame = plainFrame(
+    kind,
+    data,
+    row,
+    WIDE,
+    pictureWidth(pictures, row, facts.cursorPrefix),
+    true
+  );
   const width = jsonBytes(frame) + STAMP;
   if (width > FRAME_LIMIT) return badSize;
-  const calls = kind === "conversation"
-    ? (data as ConversationData).parts.filter((part) => part.type === "tool-call").length
-    : 0;
+  const calls =
+    kind === "conversation"
+      ? (data as ConversationData).parts.filter((part) => part.type === "tool-call").length
+      : 0;
   const described =
     overlay !== undefined && jsonBytes(wideDescribed(frame, overlay)) + STAMP <= DESCRIBED_LIMIT
       ? encode(overlay)
@@ -690,10 +727,16 @@ function storeBody(
       kind,
       plain: encode(data),
       ...(described !== undefined && { described }),
-      overlayDelta: described === undefined || overlay === undefined ? 0 : staticGrowth(frame, overlay),
+      overlayDelta:
+        described === undefined || overlay === undefined ? 0 : staticGrowth(frame, overlay),
       calls,
       ...(pictures.images !== undefined || pictures.imagesOmitted !== undefined
-        ? { pictures: encode({ listed: pictures.images ?? [], omitted: pictures.imagesOmitted ?? 0 }) }
+        ? {
+            pictures: encode({
+              listed: pictures.images ?? [],
+              omitted: pictures.imagesOmitted ?? 0,
+            }),
+          }
         : {}),
       ...(markers !== undefined && { markers }),
       idFrom,
@@ -702,9 +745,21 @@ function storeBody(
   };
 }
 
-function emptyRoom(kind: BodyKind, body: Plain, facts: RowFacts, pictures: RenderedPictures = {}): number {
+function emptyRoom(
+  kind: BodyKind,
+  body: Plain,
+  facts: RowFacts,
+  pictures: RenderedPictures = {}
+): number {
   const row = wideEnvelope(facts);
-  const frame = plainFrame(kind, body, row, WIDE, pictureWidth(pictures, row, facts.cursorPrefix), true);
+  const frame = plainFrame(
+    kind,
+    body,
+    row,
+    WIDE,
+    pictureWidth(pictures, row, facts.cursorPrefix),
+    true
+  );
   return FRAME_LIMIT - STAMP - jsonBytes(frame);
 }
 
@@ -718,10 +773,17 @@ function partCandidate(raw: unknown, room: number): PartCandidate | "cut" | unde
   if (typeof raw !== "object" || raw === null) return undefined;
   const part = raw as HostPart;
   if (part.type === "text" && typeof part.text === "string") {
-    return { part: { text: capAgentStreamText(part.text, AGENT_STREAM_LIMITS.partChars), type: "text" } };
+    return {
+      part: { text: capAgentStreamText(part.text, AGENT_STREAM_LIMITS.partChars), type: "text" },
+    };
   }
   if (part.type === "thinking" && typeof part.thinking === "string") {
-    return { part: { text: capAgentStreamText(part.thinking, AGENT_STREAM_LIMITS.partChars), type: "reasoning" } };
+    return {
+      part: {
+        text: capAgentStreamText(part.thinking, AGENT_STREAM_LIMITS.partChars),
+        type: "reasoning",
+      },
+    };
   }
   if (part.type === "toolCall" && typeof part.id === "string") {
     const name = typeof part.name === "string" ? part.name : "tool";
@@ -782,7 +844,9 @@ function callOverlay(
   for (const { part, describe } of candidates) {
     if (part.type !== "tool-call") continue;
     const fields = describe?.(tools) ?? {};
-    room -= jsonBytes({ ...part, ...fields, status: fields.status ?? "in_progress", startedAt: WIDE }) - jsonBytes(part);
+    room -=
+      jsonBytes({ ...part, ...fields, status: fields.status ?? "in_progress", startedAt: WIDE }) -
+      jsonBytes(part);
     if (room < 0) return undefined;
     calls.push(fields);
   }
@@ -809,9 +873,14 @@ function renderConversation(
   let visited = 0;
   let available = room;
   let cut = false;
-  const parts: readonly unknown[] = typeof content === "string"
-    ? content === "" ? [] : [{ text: content, type: "text" }]
-    : Array.isArray(content) ? content : [];
+  const parts: readonly unknown[] =
+    typeof content === "string"
+      ? content === ""
+        ? []
+        : [{ text: content, type: "text" }]
+      : Array.isArray(content)
+        ? content
+        : [];
   for (const raw of parts) {
     visited += 1;
     const candidate = partCandidate(raw, available);
@@ -829,19 +898,30 @@ function renderConversation(
     candidates.push({ ...candidate, sourcePart: visited - 1 });
   }
   const planned: PlannedPicture[] = [];
-  const scanned = scanPictures(content, undefined, options.picked === undefined ? undefined : (picture) => planned.push(picture), visited);
-  if (!fitParts(candidates, emptyRoom("conversation", body, facts, scanned), cut)) return unshowable;
+  const scanned = scanPictures(
+    content,
+    undefined,
+    options.picked === undefined ? undefined : (picture) => planned.push(picture),
+    visited
+  );
+  if (!fitParts(candidates, emptyRoom("conversation", body, facts, scanned), cut))
+    return unshowable;
   const kept = candidates.map(({ part }) => part);
   const positions = new Map(candidates.map(({ sourcePart }, index) => [sourcePart, index]));
   const retained = retainedPictures(scanned, (part) => positions.has(part));
-  const listed = retained.images?.map((picture) => ({ ...picture, framePart: positions.get(picture.part) }));
+  const listed = retained.images?.map((picture) => ({
+    ...picture,
+    framePart: positions.get(picture.part),
+  }));
   const pictures = { ...retained, ...(listed !== undefined && { images: listed }) };
   if (options.picked !== undefined) {
     const digests = new Set(pictures.images?.map(({ digest }) => digest));
     for (const picture of planned) if (digests.has(picture.digest)) options.picked(picture);
   }
-  const descriptionRoom = emptyRoom("conversation", { ...body, parts: kept }, facts, pictures) +
-    DESCRIBED_LIMIT - FRAME_LIMIT;
+  const descriptionRoom =
+    emptyRoom("conversation", { ...body, parts: kept }, facts, pictures) +
+    DESCRIBED_LIMIT -
+    FRAME_LIMIT;
   return storeBody(
     "conversation",
     { ...body, parts: kept },
@@ -849,7 +929,7 @@ function renderConversation(
     pictures,
     facts,
     "entry",
-    kept.at(-1) === marker ? { part: true, texts: [] } : undefined,
+    kept.at(-1) === marker ? { part: true, texts: [] } : undefined
   );
 }
 
@@ -869,7 +949,14 @@ function renderResult(
   options: RenderOptions
 ): Rendered {
   if (toolCallId.length + toolName.length > FRAME_LIMIT) return unshowable;
-  const outcome = { toolCallId, toolName, isError, content, details: host.details, timestamp: host.timestamp };
+  const outcome = {
+    toolCallId,
+    toolName,
+    isError,
+    content,
+    details: host.details,
+    timestamp: host.timestamp,
+  };
   const pictures = scanPictures(content, outcome.details, options.picked);
   const body: ResultData = { toolCallId, toolName, isError, output: "" };
   const room = emptyRoom("tool-result", body, facts, pictures);
@@ -896,7 +983,11 @@ function fenced(text: string, room: number): string {
   return `${fence}\n${shown}\n${fence}`;
 }
 
-function cardBlocks(content: unknown, limit: number, origins: number[]): {
+function cardBlocks(
+  content: unknown,
+  limit: number,
+  origins: number[]
+): {
   readonly head: string | undefined;
   readonly headPart: number;
   readonly rest: Iterable<string>;
@@ -946,7 +1037,10 @@ function cardBlocks(content: unknown, limit: number, origins: number[]): {
   };
 }
 
-function* deliveredTexts(message: AgentStreamDeliveredMessage, rest: Iterable<string> = []): Generator<string> {
+function* deliveredTexts(
+  message: AgentStreamDeliveredMessage,
+  rest: Iterable<string> = []
+): Generator<string> {
   yield agentStreamDeliveredHeading(message.sender);
   yield message.body;
   yield* message.notes;
@@ -956,9 +1050,10 @@ function* deliveredTexts(message: AgentStreamDeliveredMessage, rest: Iterable<st
 function noticeBytes(body: TextsData): number {
   if (body.texts.length === 0) return 0;
   const first = body.texts[0] ?? "";
-  const bytes = body.texts.length === 1 && first.length < TRUNCATION_BYTES
-    ? Math.min(jsonBytes(first) - 2, TRUNCATION_BYTES)
-    : TRUNCATION_BYTES;
+  const bytes =
+    body.texts.length === 1 && first.length < TRUNCATION_BYTES
+      ? Math.min(jsonBytes(first) - 2, TRUNCATION_BYTES)
+      : TRUNCATION_BYTES;
   return TEXT_PART_BYTES + 1 + bytes;
 }
 
@@ -987,14 +1082,22 @@ function fittedTexts(
   idFrom: RenderedBody["idFrom"],
   { noteSource, previouslyTruncated = false, clippedText, retain }: TextsFit = {}
 ): Rendered {
-  let room = emptyRoom(kind, { ...data, texts: [], heading: undefined, jobs: undefined, jobsTruncated: undefined }, facts, pictures);
+  let room = emptyRoom(
+    kind,
+    { ...data, texts: [], heading: undefined, jobs: undefined, jobsTruncated: undefined },
+    facts,
+    pictures
+  );
   if (room < 0) return unshowable;
   const iterator = texts[Symbol.iterator]();
   const title = data.heading === undefined ? undefined : iterator.next();
   const first = title === undefined || jobs === undefined ? undefined : iterator.next();
-  const second = first?.done === false && typeof first.value === "string" && first.value.length < TRUNCATION_BYTES
-    ? iterator.next()
-    : undefined;
+  const second =
+    first?.done === false &&
+    typeof first.value === "string" &&
+    first.value.length < TRUNCATION_BYTES
+      ? iterator.next()
+      : undefined;
   const read = (function* () {
     try {
       for (const step of [title, first, second]) {
@@ -1006,10 +1109,18 @@ function fittedTexts(
     }
   })();
   const reserved = data.heading === undefined ? 0 : jsonBytes({ text: data.heading, type: "text" });
-  const notice = first?.done === false
-    ? TEXT_PART_BYTES + 1 + (second?.done === true ? Math.min(TRUNCATION_BYTES, jsonBytes(first.value) - 2) : TRUNCATION_BYTES)
-    : 0;
-  const fittedJobs = jobs === undefined ? undefined : fitBackgroundJobs(jobs, room - reserved - notice, previouslyTruncated);
+  const notice =
+    first?.done === false
+      ? TEXT_PART_BYTES +
+        1 +
+        (second?.done === true
+          ? Math.min(TRUNCATION_BYTES, jsonBytes(first.value) - 2)
+          : TRUNCATION_BYTES)
+      : 0;
+  const fittedJobs =
+    jobs === undefined
+      ? undefined
+      : fitBackgroundJobs(jobs, room - reserved - notice, previouslyTruncated);
   if (fittedJobs !== undefined) room -= jsonBytes(fittedJobs) - 1;
   const parts: EventTextPart[] = [];
   const fit = fillEventParts(parts, read, room, true, clippedText);
@@ -1039,7 +1150,11 @@ function renderTexts(
     ...(facts.supersedes.length > 0 && { supersedes: facts.supersedes }),
   };
   const planned: PlannedPicture[] = [];
-  const pictures = scanPictures(content, undefined, options.picked === undefined ? undefined : (picture) => planned.push(picture));
+  const pictures = scanPictures(
+    content,
+    undefined,
+    options.picked === undefined ? undefined : (picture) => planned.push(picture)
+  );
   const picked = (kept: RenderedPictures): RenderedPictures => {
     if (options.picked !== undefined) {
       const digests = new Set(kept.images?.map(({ digest }) => digest));
@@ -1071,20 +1186,33 @@ function renderTexts(
       pictures,
       facts,
       "none",
-      { noteSource: typeof host.sourceEntryId === "string" ? host.sourceEntryId : undefined, retain }
+      {
+        noteSource: typeof host.sourceEntryId === "string" ? host.sourceEntryId : undefined,
+        retain,
+      }
     );
   }
   if (message.delivered !== undefined) {
     const delivered = message.delivered;
-    return fittedTexts("texts", {
-      ...base,
-      dispatchMessageId: facts.dispatchMessageId,
-      sender: delivered.sender,
-    }, deliveredTexts(delivered), undefined, pictures, facts, "entry", { retain: () => picked(pictures) });
+    return fittedTexts(
+      "texts",
+      {
+        ...base,
+        dispatchMessageId: facts.dispatchMessageId,
+        sender: delivered.sender,
+      },
+      deliveredTexts(delivered),
+      undefined,
+      pictures,
+      facts,
+      "entry",
+      { retain: () => picked(pictures) }
+    );
   }
   const { head, headPart, rest } = cardBlocks(content, FRAME_LIMIT, origins);
   const card = head === undefined ? undefined : agentStreamCard(head, CARD_HEAD_CAP);
-  const cardId = card?.message === undefined ? undefined : storedFacts(host).details?.dispatchMessageId;
+  const cardId =
+    card?.message === undefined ? undefined : storedFacts(host).details?.dispatchMessageId;
   if (card?.message !== undefined && cardId !== undefined) {
     const cardMessage = card.message;
     const texts = (function* () {
@@ -1094,11 +1222,20 @@ function renderTexts(
       }
       yield* rest;
     })();
-    return fittedTexts("texts", {
-      ...base,
-      dispatchMessageId: cardId,
-      sender: cardMessage.sender,
-    }, texts, undefined, pictures, facts, "card", { retain });
+    return fittedTexts(
+      "texts",
+      {
+        ...base,
+        dispatchMessageId: cardId,
+        sender: cardMessage.sender,
+      },
+      texts,
+      undefined,
+      pictures,
+      facts,
+      "card",
+      { retain }
+    );
   }
   const texts = (function* () {
     if (head !== undefined) {
@@ -1119,10 +1256,20 @@ function updateBody(body: RenderedBody, facts: RowFacts): Rendered {
     supersedes: facts.supersedes.length === 0 ? undefined : facts.supersedes,
   };
   let pictures = storedPictures(body);
-  const overlay = body.described === undefined
-    ? undefined
-    : JSON.parse(decoder.decode(body.described)) as Overlay;
-  let updated = storeBody(body.kind, data, overlay, pictures, facts, body.idFrom, body.markers, body.noteSource);
+  const overlay =
+    body.described === undefined
+      ? undefined
+      : (JSON.parse(decoder.decode(body.described)) as Overlay);
+  let updated = storeBody(
+    body.kind,
+    data,
+    overlay,
+    pictures,
+    facts,
+    body.idFrom,
+    body.markers,
+    body.noteSource
+  );
   if (updated.kind === "body") return updated;
   if (data.supersedes !== undefined) {
     const ids = data.supersedes;
@@ -1138,7 +1285,16 @@ function updateBody(body: RenderedBody, facts: RowFacts): Rendered {
       start -= 1;
     }
     if (start < ids.length) data = { ...data, supersedes: ids.slice(start) };
-    updated = storeBody(body.kind, data, overlay, pictures, facts, body.idFrom, body.markers, body.noteSource);
+    updated = storeBody(
+      body.kind,
+      data,
+      overlay,
+      pictures,
+      facts,
+      body.idFrom,
+      body.markers,
+      body.noteSource
+    );
     if (updated.kind === "body") return updated;
   }
   if (body.kind === "conversation") {
@@ -1172,10 +1328,20 @@ function updateBody(body: RenderedBody, facts: RowFacts): Rendered {
     const listed = listedBefore(kept);
     pictures = { ...omitted, ...(listed.length > 0 && { images: listed }) };
     const count = parts.filter(({ type }) => type === "tool-call").length;
-    const described = overlay !== undefined && "calls" in overlay
-      ? { calls: overlay.calls.slice(0, count) }
-      : undefined;
-    return storeBody("conversation", { ...conversation, parts }, described, pictures, facts, body.idFrom, { part: true, texts: [] }, body.noteSource);
+    const described =
+      overlay !== undefined && "calls" in overlay
+        ? { calls: overlay.calls.slice(0, count) }
+        : undefined;
+    return storeBody(
+      "conversation",
+      { ...conversation, parts },
+      described,
+      pictures,
+      facts,
+      body.idFrom,
+      { part: true, texts: [] },
+      body.noteSource
+    );
   }
   const texts = data as TextsData;
   const original = Array.from(textsFrom(texts), (text, index) =>
@@ -1188,10 +1354,12 @@ function updateBody(body: RenderedBody, facts: RowFacts): Rendered {
   });
 }
 
-export function renderBody(source: RenderSource, facts: RowFacts, options: RenderOptions = {}): Rendered {
-  if (
-    facts.key.length + (facts.dispatchMessageId?.length ?? 0) > FRAME_LIMIT
-  ) return unshowable;
+export function renderBody(
+  source: RenderSource,
+  facts: RowFacts,
+  options: RenderOptions = {}
+): Rendered {
+  if (facts.key.length + (facts.dispatchMessageId?.length ?? 0) > FRAME_LIMIT) return unshowable;
   if (source.kind === "stored") return updateBody(source.body, facts);
   const { message } = source;
   if (message.host.knownHidden?.() === true) return noFrame;
@@ -1217,7 +1385,11 @@ export function stamped(frame: Serialized, publishedAt: number): Serialized {
   };
 }
 
-function usablePictures(body: RenderedBody, row: RowView, presentation: FramePresentation): ListedImages {
+function usablePictures(
+  body: RenderedBody,
+  row: RowView,
+  presentation: FramePresentation
+): ListedImages {
   const pictures = storedPictures(body);
   const available = presentation.pictureAvailable;
   if (available === undefined || pictures.images === undefined || presentation.images === undefined)
@@ -1228,10 +1400,14 @@ function usablePictures(body: RenderedBody, row: RowView, presentation: FramePre
     if (available(picture.digest, index)) images.push(picture);
     else imagesOmitted += 1;
   }
-  return mintPictures({
-    ...(images.length > 0 && { images }),
-    ...(imagesOmitted > 0 && { imagesOmitted }),
-  }, row.historyTie, presentation.images);
+  return mintPictures(
+    {
+      ...(images.length > 0 && { images }),
+      ...(imagesOmitted > 0 && { imagesOmitted }),
+    },
+    row.historyTie,
+    presentation.images
+  );
 }
 
 function fittedTextFrame(
@@ -1241,10 +1417,22 @@ function fittedTextFrame(
   images: ListedImages,
   presentation: FramePresentation
 ): RowFrame | "cut" | undefined {
-  const { after = 0, cleared, hasHistory = false, page, byteLimit, remainingBytes, publishedAt } = presentation;
+  const {
+    after = 0,
+    cleared,
+    hasHistory = false,
+    page,
+    byteLimit,
+    remainingBytes,
+    publishedAt,
+  } = presentation;
   const jobs = row.seq > after ? bodyJobs(data) : undefined;
-  const limit = byteLimit ?? DESCRIBED_LIMIT -
-    (cleared === undefined || (page === "earlier" && jobs !== undefined) ? 0 : jsonBytes(cleared) + 1);
+  const limit =
+    byteLimit ??
+    DESCRIBED_LIMIT -
+      (cleared === undefined || (page === "earlier" && jobs !== undefined)
+        ? 0
+        : jsonBytes(cleared) + 1);
   const blank = textsFrame(data, row, conversationSeq, [], hasHistory, {});
   const size = jsonBytes(blank);
   let listed = images;
@@ -1258,18 +1446,26 @@ function fittedTextFrame(
     const emptyWithPictures = base;
     if (remainingBytes !== undefined && emptyWithPictures + partsSize(parts) > remainingBytes)
       return "cut";
-    const preserveWhole = publishedAt !== undefined || (page === "replay" && limit < DESCRIBED_LIMIT);
-    if (preserveWhole && emptyWithPictures + (jsonBytes(jobs) - 1) + partsSize(parts) <= DESCRIBED_LIMIT)
+    const preserveWhole =
+      publishedAt !== undefined || (page === "replay" && limit < DESCRIBED_LIMIT);
+    if (
+      preserveWhole &&
+      emptyWithPictures + (jsonBytes(jobs) - 1) + partsSize(parts) <= DESCRIBED_LIMIT
+    )
       return textsFrame(data, row, conversationSeq, parts, hasHistory, listed, jobs);
     const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
-    const titleBytes = data.heading === undefined ? 0 : jsonBytes({ text: data.heading, type: "text" });
+    const titleBytes =
+      data.heading === undefined ? 0 : jsonBytes({ text: data.heading, type: "text" });
     const room = limit - emptyWithPictures - stampBytes - titleBytes - noticeBytes(data);
     if (byteLimit !== undefined && room < BACKGROUND_JOBS_BYTES) return "cut";
     const fitted = fitBackgroundJobs(jobs.backgroundJobs, room, jobs.backgroundJobsTruncated);
     const jobBytes = jsonBytes(fitted) - 1;
     if (byteLimit !== undefined && jobBytes > room) return "cut";
     const next: EventTextPart[] = [];
-    if (fillEventParts(next, textsFrom(data), limit - emptyWithPictures - stampBytes - jobBytes) === "full")
+    if (
+      fillEventParts(next, textsFrom(data), limit - emptyWithPictures - stampBytes - jobBytes) ===
+      "full"
+    )
       return undefined;
     return textsFrame(data, row, conversationSeq, next, hasHistory, listed, fitted);
   }
@@ -1283,7 +1479,9 @@ function partsSize(parts: readonly AgentStreamPart[]): number {
 }
 
 function imageListingBytes(listed: ListedImages): number {
-  return listed.images === undefined && listed.imagesOmitted === undefined ? 0 : jsonBytes(listed) - 1;
+  return listed.images === undefined && listed.imagesOmitted === undefined
+    ? 0
+    : jsonBytes(listed) - 1;
 }
 
 export function frameOf(row: RowView, presentation: FramePresentation): FrameResult {
@@ -1294,7 +1492,11 @@ export function frameOf(row: RowView, presentation: FramePresentation): FrameRes
   const images = usablePictures(body, row, presentation);
   if (body.kind === "event" || body.kind === "texts") {
     const frame = fittedTextFrame(data as TextsData, row, conversationSeq, images, presentation);
-    return frame === undefined ? noFrame : frame === "cut" ? doesNotFit : { kind: "frame", plain: serialized(frame) };
+    return frame === undefined
+      ? noFrame
+      : frame === "cut"
+        ? doesNotFit
+        : { kind: "frame", plain: serialized(frame) };
   }
   const plain = serialized(plainFrame(body.kind, data, row, conversationSeq, images, hasHistory));
   const bytes = body.described;
@@ -1304,7 +1506,9 @@ export function frameOf(row: RowView, presentation: FramePresentation): FrameRes
     serialize: () => {
       const overlay = JSON.parse(decoder.decode(bytes)) as Overlay;
       if (body.kind === "tool-result" && "result" in overlay) {
-        return serialized(resultFrame({ ...(data as ResultData), ...overlay.result }, row, conversationSeq, images));
+        return serialized(
+          resultFrame({ ...(data as ResultData), ...overlay.result }, row, conversationSeq, images)
+        );
       }
       if ("calls" in overlay) {
         const conversation = data as ConversationData;
@@ -1312,7 +1516,9 @@ export function frameOf(row: RowView, presentation: FramePresentation): FrameRes
           ...part,
           ...describedProgress(tools, part.toolCallId, fields),
         }));
-        return serialized(conversationFrame(conversation, row, conversationSeq, parts, hasHistory, images));
+        return serialized(
+          conversationFrame(conversation, row, conversationSeq, parts, hasHistory, images)
+        );
       }
       return plain;
     },

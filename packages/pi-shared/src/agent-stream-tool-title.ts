@@ -26,8 +26,15 @@ const WHITESPACE = /\s/;
 function titleLine(value: string): string {
   let line = "";
   let space = false;
-  const scanLimit = Math.min(value.length, AGENT_STREAM_LIMITS.toolChars + AGENT_STREAM_LIMITS.toolTitleChars);
-  for (let index = 0; index < scanLimit && line.length <= AGENT_STREAM_LIMITS.toolTitleChars; index += 1) {
+  const scanLimit = Math.min(
+    value.length,
+    AGENT_STREAM_LIMITS.toolChars + AGENT_STREAM_LIMITS.toolTitleChars
+  );
+  for (
+    let index = 0;
+    index < scanLimit && line.length <= AGENT_STREAM_LIMITS.toolTitleChars;
+    index += 1
+  ) {
     const char = value.charAt(index);
     if (WHITESPACE.test(char)) {
       space = line !== "";

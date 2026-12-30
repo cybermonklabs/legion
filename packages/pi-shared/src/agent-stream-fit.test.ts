@@ -9,8 +9,8 @@ import {
 } from "@legion/contracts";
 import { AgentStreamPublisher } from "./agent-stream";
 import { historyCursor } from "./agent-stream-history";
-import type { AgentStreamToolDescriber } from "./agent-stream-tools";
 import { type Rendered, type RenderedBody, renderBody } from "./agent-stream-render";
+import type { AgentStreamToolDescriber } from "./agent-stream-tools";
 
 const subject = agentStreamFramesSubject("session");
 const secret = new Uint8Array(32);
@@ -18,7 +18,8 @@ const wide = -2.2250738585072014e-308;
 const { historyBytes, partChars } = AGENT_STREAM_LIMITS;
 const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const describedLimit = historyBytes - 2;
-const frameLimit = describedLimit - 1 - size({ kind: "conversation-cleared", seq: wide, v: AGENT_STREAM_PROTOCOL });
+const frameLimit =
+  describedLimit - 1 - size({ kind: "conversation-cleared", seq: wide, v: AGENT_STREAM_PROTOCOL });
 const marker = { type: "text", text: AGENT_STREAM_TRUNCATION_SUFFIX } as const;
 
 function fixture(describeTools?: AgentStreamToolDescriber) {
@@ -36,11 +37,23 @@ function fixture(describeTools?: AgentStreamToolDescriber) {
 }
 
 function atWidth(limit: number, extra: readonly AgentStreamPart[]) {
-  const parts: { text: string; type: "text" }[] = Array.from({ length: 32 }, () => ({ text: Buffer.alloc(partChars, 97).toString(), type: "text" }));
+  const parts: { text: string; type: "text" }[] = Array.from({ length: 32 }, () => ({
+    text: Buffer.alloc(partChars, 97).toString(),
+    type: "text",
+  }));
   const widest = {
     kind: "message",
-    message: { at: wide, id: "a1", historyTie: "A".repeat(43), parts: [...extra, ...parts, { text: "", type: "text" }], role: "assistant", streaming: false },
-    conversationSeq: wide, seq: wide, v: AGENT_STREAM_PROTOCOL,
+    message: {
+      at: wide,
+      id: "a1",
+      historyTie: "A".repeat(43),
+      parts: [...extra, ...parts, { text: "", type: "text" }],
+      role: "assistant",
+      streaming: false,
+    },
+    conversationSeq: wide,
+    seq: wide,
+    v: AGENT_STREAM_PROTOCOL,
     publishedAt: wide,
   };
   const end = Buffer.alloc(limit - size(widest), 98).toString();
@@ -57,18 +70,36 @@ test("T3 keeps the exact plain-frame limit and cuts one byte over it", () => {
     stream.record(subject, { content: parts, role: "assistant", timestamp: 1 }, false);
     const frame = frames.at(-1);
     expect(errors).toEqual([]);
-    expect(frame?.kind === "message" && frame.message.parts).toEqual(extra === 0 ? parts : [...parts.slice(0, -1), marker]);
+    expect(frame?.kind === "message" && frame.message.parts).toEqual(
+      extra === 0 ? parts : [...parts.slice(0, -1), marker]
+    );
   }
 });
 
 test("T3 keeps descriptions at their exact limit and strips them one byte over it", () => {
   const view = { command: Buffer.alloc(300, 121).toString(), kind: "execute" } as const;
   const hostCall = { id: "call", name: "bash", type: "toolCall" } as const;
-  const widestCall = { argsText: "", toolCallId: "call", toolName: "bash", type: "tool-call", kind: "execute", status: "in_progress", startedAt: wide, view } as const;
+  const widestCall = {
+    argsText: "",
+    toolCallId: "call",
+    toolName: "bash",
+    type: "tool-call",
+    kind: "execute",
+    status: "in_progress",
+    startedAt: wide,
+    view,
+  } as const;
   for (const extra of [0, 1]) {
-    const { stream, frames, errors } = fixture({ call: () => ({ kind: "execute", view }), result: () => ({}) });
+    const { stream, frames, errors } = fixture({
+      call: () => ({ kind: "execute", view }),
+      result: () => ({}),
+    });
     const parts = atWidth(describedLimit + extra, [widestCall]);
-    stream.record(subject, { content: [hostCall, ...parts], role: "assistant", timestamp: 1 }, false);
+    stream.record(
+      subject,
+      { content: [hostCall, ...parts], role: "assistant", timestamp: 1 },
+      false
+    );
     const frame = frames.at(-1);
     expect(errors).toEqual([]);
     expect(frame?.kind === "message" && frame.message.parts.slice(1)).toEqual(parts);
@@ -81,19 +112,32 @@ test("T11 reads card details once at commit and once for a separate transcript r
   const { stream } = fixture();
   const counts = [0, 0];
   const cards = counts.map((_count, index) => ({
-    content: "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      id: user\n      kind: user\n    payload:\n      body: hello",
+    content:
+      "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      id: user\n      kind: user\n    payload:\n      body: hello",
     customType: "envoy-message",
     get details() {
       counts[index] = (counts[index] ?? 0) + 1;
-      return { dispatchMessageId: `message-${index}`, envoyCard: `card-${index}`, event_id: `event-${index}` };
+      return {
+        dispatchMessageId: `message-${index}`,
+        envoyCard: `card-${index}`,
+        event_id: `event-${index}`,
+      };
     },
     display: true,
     role: "custom",
     timestamp: index + 1,
   }));
-  stream.attachHistory("session", {
-    read: async () => ({ messages: cards.slice(1), withMessageBodies: async (read) => read(async (row) => row) }),
-  }, () => true, secret);
+  stream.attachHistory(
+    "session",
+    {
+      read: async () => ({
+        messages: cards.slice(1),
+        withMessageBodies: async (read) => read(async (row) => row),
+      }),
+    },
+    () => true,
+    secret
+  );
   stream.record(subject, cards[0], false, undefined, "journal");
   const page = await stream.history("session", historyCursor(secret, undefined));
   expect(page?.frames.filter((frame) => frame.kind === "message")).toHaveLength(2);
@@ -110,19 +154,33 @@ test("T5 rendered plain, picture and overlay bytes each own an exact buffer", ()
     ],
   };
   const describer = { call: () => ({ kind: "read" as const }), result: () => ({}) };
-  const result = renderBody({
-    kind: "message",
-    message: {
-      delivered: undefined, host: raw, isError: false, model: undefined, role: raw.role,
-      tag: undefined, timestamp: 1, toolCallId: undefined, toolName: undefined,
+  const result = renderBody(
+    {
+      kind: "message",
+      message: {
+        delivered: undefined,
+        host: raw,
+        isError: false,
+        model: undefined,
+        role: raw.role,
+        tag: undefined,
+        timestamp: 1,
+        toolCallId: undefined,
+        toolName: undefined,
+      },
     },
-  }, {
-    cursorPrefix: "", dispatchMessageId: undefined, key: "a:1", supersedes: [],
-    tools: { describer, ended: new Set(), started: new Map() },
-  });
+    {
+      cursorPrefix: "",
+      dispatchMessageId: undefined,
+      key: "a:1",
+      supersedes: [],
+      tools: { describer, ended: new Set(), started: new Map() },
+    }
+  );
   if (result.kind !== "body") throw new Error("Expected a rendered body");
   const { plain, described, pictures } = result.body;
-  if (described === undefined || pictures === undefined) throw new Error("The buffer probe must enumerate all three fields");
+  if (described === undefined || pictures === undefined)
+    throw new Error("The buffer probe must enumerate all three fields");
   const arrays = [plain, described, pictures];
   for (const array of arrays) {
     expect(array.byteOffset).toBe(0);
@@ -132,15 +190,29 @@ test("T5 rendered plain, picture and overlay bytes each own an exact buffer", ()
 });
 
 const picture = { type: "image", data: "AQID", mimeType: "image/png" } as const;
-const readable = (host: { readonly role: string } & Record<string, unknown>, delivered?: { sender: string; body: string; notes: string[] }) => ({
+const readable = (
+  host: { readonly role: string } & Record<string, unknown>,
+  delivered?: { sender: string; body: string; notes: string[] }
+) => ({
   kind: "message" as const,
   message: {
-    delivered, host, isError: false, model: undefined, role: host.role,
-    tag: undefined, timestamp: 1, toolCallId: undefined, toolName: undefined,
+    delivered,
+    host,
+    isError: false,
+    model: undefined,
+    role: host.role,
+    tag: undefined,
+    timestamp: 1,
+    toolCallId: undefined,
+    toolName: undefined,
   },
 });
 const rowFacts = (dispatchMessageId?: string) => ({
-  cursorPrefix: "", dispatchMessageId, key: "m:row", supersedes: [], tools: undefined,
+  cursorPrefix: "",
+  dispatchMessageId,
+  key: "m:row",
+  supersedes: [],
+  tools: undefined,
 });
 const decoded = (bytes: Uint8Array | undefined) =>
   bytes === undefined ? undefined : JSON.parse(new TextDecoder().decode(bytes));
@@ -161,22 +233,37 @@ function largest(fits: (value: number) => boolean, high: number): number {
 }
 
 test("T3 a stored re-cut reclaims the listing of the pictures it removes", () => {
-  const words = { type: "text", text: "kept words, longer than the truncation marker that replaces them" };
-  const withPicture = rendered(renderBody(readable({ role: "assistant", timestamp: 1, content: [words, picture] }), rowFacts()));
-  const plain = rendered(renderBody(readable({ role: "assistant", timestamp: 1, content: [words] }), rowFacts()));
+  const words = {
+    type: "text",
+    text: "kept words, longer than the truncation marker that replaces them",
+  };
+  const withPicture = rendered(
+    renderBody(readable({ role: "assistant", timestamp: 1, content: [words, picture] }), rowFacts())
+  );
+  const plain = rendered(
+    renderBody(readable({ role: "assistant", timestamp: 1, content: [words] }), rowFacts())
+  );
   expect(decoded(withPicture.pictures)?.listed).toHaveLength(1);
   const longestId = (body: RenderedBody) =>
-    largest((length) => renderBody({ kind: "stored", body }, rowFacts("i".repeat(length))).kind === "body", frameLimit);
+    largest(
+      (length) =>
+        renderBody({ kind: "stored", body }, rowFacts("i".repeat(length))).kind === "body",
+      frameLimit
+    );
   const longest = longestId(plain);
   expect(longestId(withPicture)).toBe(longest);
-  const recut = rendered(renderBody({ kind: "stored", body: withPicture }, rowFacts("i".repeat(longest))));
+  const recut = rendered(
+    renderBody({ kind: "stored", body: withPicture }, rowFacts("i".repeat(longest)))
+  );
   expect(decoded(recut.plain).parts).toEqual([marker]);
   expect(recut.pictures).toBeUndefined();
 });
 
 test("T3 a stored re-encode that grows by one byte keeps its truncation marker", () => {
   const delivered = { sender: "agent", body: "x".repeat(historyBytes), notes: [] };
-  const first = rendered(renderBody(readable({ role: "custom", timestamp: 1, content: "" }, delivered), rowFacts("a")));
+  const first = rendered(
+    renderBody(readable({ role: "custom", timestamp: 1, content: "" }, delivered), rowFacts("a"))
+  );
   const firstTexts: string[] = decoded(first.plain).texts;
   expect(firstTexts.at(-1)?.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
   const grown = rendered(renderBody({ kind: "stored", body: first }, rowFacts("aa")));
@@ -188,10 +275,18 @@ test("T3 a stored re-encode that grows by one byte keeps its truncation marker",
 
 test("T9 an event lists and holds no picture whose place the text cut removed", () => {
   const picked: unknown[] = [];
-  const event = rendered(renderBody(readable({
-    role: "event", origin: "Fixture", timestamp: 1,
-    content: [{ type: "text", text: "x".repeat(historyBytes) }, picture],
-  }), rowFacts(), { picked: (planned) => picked.push(planned) }));
+  const event = rendered(
+    renderBody(
+      readable({
+        role: "event",
+        origin: "Fixture",
+        timestamp: 1,
+        content: [{ type: "text", text: "x".repeat(historyBytes) }, picture],
+      }),
+      rowFacts(),
+      { picked: (planned) => picked.push(planned) }
+    )
+  );
   expect(decoded(event.plain).texts.at(-1).endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
   expect(event.pictures).toBeUndefined();
   expect(picked).toEqual([]);
@@ -201,14 +296,24 @@ test("T9 a conversation row counts no omitted picture whose place the cut remove
   const blob = { type: "image", data: "blob:held-elsewhere", mimeType: "image/png" };
   const filler = (length: number) =>
     Array.from({ length: Math.ceil(length / partChars) }, (_part, index) => ({
-      type: "text", text: "f".repeat(Math.min(partChars, length - index * partChars)),
+      type: "text",
+      text: "f".repeat(Math.min(partChars, length - index * partChars)),
     }));
-  const render = (length: number) => rendered(renderBody(readable({
-    role: "assistant", timestamp: 1,
-    content: [...filler(length), blob, { type: "text", text: "t".repeat(partChars) }],
-  }), rowFacts()));
+  const render = (length: number) =>
+    rendered(
+      renderBody(
+        readable({
+          role: "assistant",
+          timestamp: 1,
+          content: [...filler(length), blob, { type: "text", text: "t".repeat(partChars) }],
+        }),
+        rowFacts()
+      )
+    );
   const placeholder = (body: RenderedBody) =>
-    decoded(body.plain).parts.some((part: { text?: string }) => part.text?.includes("image") === true);
+    decoded(body.plain).parts.some(
+      (part: { text?: string }) => part.text?.includes("image") === true
+    );
   const kept = largest((length) => placeholder(render(length)), historyBytes);
   expect(decoded(render(kept).pictures)).toEqual({ listed: [], omitted: 1 });
   const dropped = render(kept + 1);

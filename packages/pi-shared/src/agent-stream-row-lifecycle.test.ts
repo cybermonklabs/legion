@@ -80,7 +80,11 @@ function journal(stream: AgentStreamPublisher, raw: unknown, dispatchMessageId?:
 
 test("T2 sends the same bounded whole-part prefix live, in replay, and on both kinds of page", async () => {
   const wide = -2.2250738585072014e-308;
-  const clearBytes = jsonBytes({ kind: "conversation-cleared", seq: wide, v: AGENT_STREAM_PROTOCOL });
+  const clearBytes = jsonBytes({
+    kind: "conversation-cleared",
+    seq: wide,
+    v: AGENT_STREAM_PROTOCOL,
+  });
   const frameLimit = AGENT_STREAM_LIMITS.historyBytes - 2 - clearBytes - 1;
   const parts = Array.from({ length: 41 }, (_, index) => ({
     text: Buffer.alloc(16_000, 0x61 + (index % 26)).toString(),
@@ -236,19 +240,23 @@ const lifetimeCases: readonly LifetimeCase[] = [
       return [probe];
     },
   },
-  ...[true, false].map((journalOrder): LifetimeCase => ({
-    name: journalOrder ? "path 10 restore with journal order" : "path 11 restore without journal order",
-    ids: ["a10", "a11"],
-    journalOrder,
-    apply(stream) {
-      const prior = countedAssistant(10, "existing body");
-      const copy = countedAssistant(10, "current transcript copy");
-      const restored = countedAssistant(11, "new transcript row");
-      stream.record(SUBJECT, prior.host, false);
-      stream.restore([copy.host, restored.host]);
-      return [prior.probe, copy.probe, restored.probe];
-    },
-  })),
+  ...[true, false].map(
+    (journalOrder): LifetimeCase => ({
+      name: journalOrder
+        ? "path 10 restore with journal order"
+        : "path 11 restore without journal order",
+      ids: ["a10", "a11"],
+      journalOrder,
+      apply(stream) {
+        const prior = countedAssistant(10, "existing body");
+        const copy = countedAssistant(10, "current transcript copy");
+        const restored = countedAssistant(11, "new transcript row");
+        stream.record(SUBJECT, prior.host, false);
+        stream.restore([copy.host, restored.host]);
+        return [prior.probe, copy.probe, restored.probe];
+      },
+    })
+  ),
   {
     name: "path 12 async history restore",
     ids: ["a10"],
@@ -421,7 +429,9 @@ test("T19 finds a quoted Unicode tool id without rereading either host", () => {
       type: "tool-call",
     },
   ]);
-  expect(message(stream.replay(SESSION).frames, "a11").message.parts[1]).not.toHaveProperty("status");
+  expect(message(stream.replay(SESSION).frames, "a11").message.parts[1]).not.toHaveProperty(
+    "status"
+  );
   expect([wanted.probe.reads.count, decoy.probe.reads.count]).toEqual(reads);
 });
 
@@ -450,14 +460,36 @@ test("a cold tool part keeps no tool arguments after rendering even while the ho
 
 test("T17 a skipped tool result ends its call without opening the result body", () => {
   const id = "skipped-result";
-  const call = (timestamp: number) => ({ role: "assistant", timestamp, content: [{ id, name: "read", type: "toolCall" }] });
-  const result = countedMessage({ role: "toolResult", timestamp: 2, toolCallId: id, toolName: "read" }, () => []);
-  const rows = [result.host, ...Array.from({ length: 199 }, (_, index) => assistant(index + 3, "newer")), call(202)];
-  const { stream } = fixture({ describeTools: { call: () => ({}), result: () => ({}) }, transcript: rows });
+  const call = (timestamp: number) => ({
+    role: "assistant",
+    timestamp,
+    content: [{ id, name: "read", type: "toolCall" }],
+  });
+  const result = countedMessage(
+    { role: "toolResult", timestamp: 2, toolCallId: id, toolName: "read" },
+    () => []
+  );
+  const rows = [
+    result.host,
+    ...Array.from({ length: 199 }, (_, index) => assistant(index + 3, "newer")),
+    call(202),
+  ];
+  const { stream } = fixture({
+    describeTools: { call: () => ({}), result: () => ({}) },
+    transcript: rows,
+  });
   stream.record(SUBJECT, call(1), false);
   stream.toolStarted(SUBJECT, id);
-  expect(message(stream.replay(SESSION).frames, "a1").message.parts[0]).toHaveProperty("status", "in_progress");
-  stream.commitBatch(SUBJECT, rows, () => undefined, (row) => ({ at: row.timestamp }));
+  expect(message(stream.replay(SESSION).frames, "a1").message.parts[0]).toHaveProperty(
+    "status",
+    "in_progress"
+  );
+  stream.commitBatch(
+    SUBJECT,
+    rows,
+    () => undefined,
+    (row) => ({ at: row.timestamp })
+  );
   expect(result.probe.reads.count).toBe(0);
   const final = message(stream.replay(SESSION).frames, "a202").message.parts[0];
   expect(final).toMatchObject({ startedAt: NOW, toolCallId: id });

@@ -70,7 +70,12 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
       generation: number | undefined,
       answered?: () => void,
     ): void => {
-      if (answer !== undefined && current() && !on.isClosed() && generation === options.replyGeneration?.()) {
+      if (
+        answer !== undefined &&
+        current() &&
+        !on.isClosed() &&
+        generation === options.replyGeneration?.()
+      ) {
         on.publish(reply, encoder.encode(answer))
         answered?.()
       }
@@ -113,7 +118,8 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
           if (reply === undefined || answer === undefined) continue
           const answered = (): void => options.answered?.(forSession)
           if (typeof answer === "string") send(reply, answer, generation, answered)
-          else void answer.then((value) => send(reply, value, generation, answered)).catch(warnControl)
+          else
+            void answer.then((value) => send(reply, value, generation, answered)).catch(warnControl)
         } catch (error) {
           warnControl(error)
         }

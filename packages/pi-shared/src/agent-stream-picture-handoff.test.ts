@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import { readAgentStreamImagePiece } from "@legion/contracts";
 import { materializedHistory, SESSION } from "../test/history-pages";
-import { agentStreamKey, AgentStreamPublisher } from "./agent-stream";
+import { AgentStreamPublisher, agentStreamKey } from "./agent-stream";
 import { PICTURE_HOLD_BYTES } from "./agent-stream-images";
 
 const SUBJECT = `agentstream.${SESSION}.frames`;
@@ -61,9 +61,9 @@ function harness() {
 }
 
 function replayToolResult(stream: AgentStreamPublisher, toolCallId: string) {
-  const frame = stream.replay(SESSION).frames.find(
-    (frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId
-  );
+  const frame = stream
+    .replay(SESSION)
+    .frames.find((frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId);
   if (frame?.kind !== "tool-result") {
     throw new Error(`Replay has no tool result for ${toolCallId}`);
   }
@@ -263,9 +263,15 @@ test("T9 a late transcript read does not release a replacement row's picture", a
   const reading = pictureDigest(stream, cursor);
   await entering.promise;
   for (let index = 2; index <= 201; index++) {
-    stream.record(SUBJECT, {
-      role: "assistant", timestamp: index, content: [{ type: "text", text: "older filler" }],
-    }, false);
+    stream.record(
+      SUBJECT,
+      {
+        role: "assistant",
+        timestamp: index,
+        content: [{ type: "text", text: "older filler" }],
+      },
+      false
+    );
   }
   stream.record(SUBJECT, { ...raw, timestamp: 202 }, false);
   expect(holdBytes(stream)).toBe(size);
@@ -318,16 +324,19 @@ test("T9 refuses an oversized noncanonical picture before starting a normalizati
   }
 });
 
-test.each(["restore", "batch"] as const)("T9 %s holds a picture whose source is not yet readable", async (path) => {
-  const { stream } = harness();
-  const raw = toolResult(1, 48);
-  if (path === "restore") stream.restore([raw]);
-  else stream.commitBatch(SUBJECT, [raw], () => undefined);
-  expect(holdBytes(stream)).toBe(48);
-  const [picture] = replayToolResult(stream, "picture-1").result.images ?? [];
-  if (picture === undefined) throw new Error("The restored picture was not listed");
-  expect(await pictureDigest(stream, picture.cursor)).toBe(expectedDigest(1, 48));
-});
+test.each(["restore", "batch"] as const)(
+  "T9 %s holds a picture whose source is not yet readable",
+  async (path) => {
+    const { stream } = harness();
+    const raw = toolResult(1, 48);
+    if (path === "restore") stream.restore([raw]);
+    else stream.commitBatch(SUBJECT, [raw], () => undefined);
+    expect(holdBytes(stream)).toBe(48);
+    const [picture] = replayToolResult(stream, "picture-1").result.images ?? [];
+    if (picture === undefined) throw new Error("The restored picture was not listed");
+    expect(await pictureDigest(stream, picture.cursor)).toBe(expectedDigest(1, 48));
+  }
+);
 
 test("T9 a longer Dispatch ID releases only the picture removed by recutting the stored parts", async () => {
   const { stream } = harness();
@@ -339,14 +348,20 @@ test("T9 a longer Dispatch ID releases only the picture removed by recutting the
   const raw = {
     role: "assistant",
     timestamp: 1,
-    content: [image(1), ...Array.from({ length: 32 }, () => ({ text: "x".repeat(16_000), type: "text" })), image(2)],
+    content: [
+      image(1),
+      ...Array.from({ length: 32 }, () => ({ text: "x".repeat(16_000), type: "text" })),
+      image(2),
+    ],
   };
   stream.record(SUBJECT, raw, false);
   expect(holdBytes(stream)).toBe(96);
   stream.record(SUBJECT, raw, false, "d".repeat(30_000), "journal");
   const frame = stream.replay(SESSION).frames.find((frame) => frame.kind === "message");
   if (frame?.kind !== "message") throw new Error("The recut message was discarded");
-  expect(frame.message.parts.filter((part) => part.type === "text" && part.text === "[image]")).toHaveLength(1);
+  expect(
+    frame.message.parts.filter((part) => part.type === "text" && part.text === "[image]")
+  ).toHaveLength(1);
   expect(holdBytes(stream)).toBe(48);
   const [first] = frame.message.images ?? [];
   expect(frame.message.images).toHaveLength(1);
@@ -357,7 +372,11 @@ test("T9 a longer Dispatch ID releases only the picture removed by recutting the
 test("T9 a rejected source read still serves an owned digest", async () => {
   const { stream } = harness();
   const raw = toolResult(1, 48);
-  stream.attachHistory(SESSION, { read: async () => { throw new Error("source unavailable"); } });
+  stream.attachHistory(SESSION, {
+    read: async () => {
+      throw new Error("source unavailable");
+    },
+  });
   stream.record(SUBJECT, raw, false);
   const cursor = replayToolResult(stream, "picture-1").result.images?.[0]?.cursor;
   if (cursor === undefined) throw new Error("The uncommitted picture was not listed");
@@ -379,43 +398,55 @@ test("T9 a later source entry with the same tie cannot vouch for an earlier entr
   expect(await pictureDigest(stream, cursor)).toBe(expectedDigest(1, 48));
 });
 
-test.each(["restore", "batch"] as const)("T9 %s keeps an older report's hold and decodes only the newest pictures that fit", (path) => {
-  const { stream } = harness();
-  stream.record(SUBJECT, toolResult(1, 48), false, undefined, undefined, false);
-  const rows = Array.from({ length: 40 }, (_, index) => toolResult(index + 2, 48));
-  const write = spyOn(Buffer.prototype, "write");
-  try {
+test.each(["restore", "batch"] as const)(
+  "T9 %s keeps an older report's hold and decodes only the newest pictures that fit",
+  (path) => {
+    const { stream } = harness();
+    stream.record(SUBJECT, toolResult(1, 48), false, undefined, undefined, false);
+    const rows = Array.from({ length: 40 }, (_, index) => toolResult(index + 2, 48));
+    const write = spyOn(Buffer.prototype, "write");
+    try {
+      if (path === "restore") stream.restore(rows);
+      else stream.commitBatch(SUBJECT, rows, () => undefined);
+      expect(write.mock.calls.filter(([, encoding]) => encoding === "base64")).toHaveLength(31);
+      expect(stream.retained().pictures.entries).toBe(32);
+      const listed = stream
+        .replay(SESSION)
+        .frames.flatMap((frame) =>
+          frame.kind === "tool-result" && frame.result.images?.length
+            ? [frame.result.toolCallId]
+            : []
+        );
+      expect(new Set(listed)).toEqual(
+        new Set(["picture-1", ...Array.from({ length: 31 }, (_, index) => `picture-${index + 11}`)])
+      );
+    } finally {
+      write.mockRestore();
+    }
+  }
+);
+
+test.each(["restore", "batch"] as const)(
+  "T9 %s plans pictures against the room the hold still has",
+  (path) => {
+    const { stream } = harness();
+    const held = (2 * PICTURE_HOLD_BYTES) / 3;
+    const small = PICTURE_HOLD_BYTES / 6;
+    stream.record(SUBJECT, toolResult(1, held), false, undefined, undefined, false);
+    const rows = [toolResult(2, small), toolResult(3, PICTURE_HOLD_BYTES)];
     if (path === "restore") stream.restore(rows);
     else stream.commitBatch(SUBJECT, rows, () => undefined);
-    expect(write.mock.calls.filter(([, encoding]) => encoding === "base64")).toHaveLength(31);
-    expect(stream.retained().pictures.entries).toBe(32);
-    const listed = stream.replay(SESSION).frames.flatMap((frame) =>
-      frame.kind === "tool-result" && frame.result.images?.length ? [frame.result.toolCallId] : []
-    );
-    expect(new Set(listed)).toEqual(new Set([
-      "picture-1", ...Array.from({ length: 31 }, (_, index) => `picture-${index + 11}`),
-    ]));
-  } finally {
-    write.mockRestore();
+    expect(holdBytes(stream)).toBe(held + small);
+    expect(replayToolResult(stream, "picture-2").result.images).toHaveLength(1);
   }
-});
-
-test.each(["restore", "batch"] as const)("T9 %s plans pictures against the room the hold still has", (path) => {
-  const { stream } = harness();
-  const held = (2 * PICTURE_HOLD_BYTES) / 3;
-  const small = PICTURE_HOLD_BYTES / 6;
-  stream.record(SUBJECT, toolResult(1, held), false, undefined, undefined, false);
-  const rows = [toolResult(2, small), toolResult(3, PICTURE_HOLD_BYTES)];
-  if (path === "restore") stream.restore(rows);
-  else stream.commitBatch(SUBJECT, rows, () => undefined);
-  expect(holdBytes(stream)).toBe(held + small);
-  expect(replayToolResult(stream, "picture-2").result.images).toHaveLength(1);
-});
+);
 
 test("T17 a batch keeps the first picture of an ordinary duplicate and takes the later Dispatch id", async () => {
   const { stream } = harness();
   const reply = (index: number) => ({
-    content: [{ data: pictureBytes(index, 48).toString("base64"), mimeType: "image/png", type: "image" }],
+    content: [
+      { data: pictureBytes(index, 48).toString("base64"), mimeType: "image/png", type: "image" },
+    ],
     role: "assistant",
     streamId: "same-reply",
     timestamp: 1,
@@ -438,7 +469,9 @@ test("T9 a batch that commits a live row does not evict another row's picture", 
   const { stream } = harness();
   stream.record(SUBJECT, toolResult(1, PICTURE_HOLD_BYTES), false, undefined, undefined, false);
   const live = {
-    content: [{ data: pictureBytes(2, 48).toString("base64"), mimeType: "image/png", type: "image" }],
+    content: [
+      { data: pictureBytes(2, 48).toString("base64"), mimeType: "image/png", type: "image" },
+    ],
     role: "assistant",
     timestamp: 2,
   };

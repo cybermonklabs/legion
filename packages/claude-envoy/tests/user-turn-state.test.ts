@@ -177,7 +177,10 @@ test("an undated legacy entry does not hide an expired dated entry after restore
       file,
       JSON.stringify({
         handled: ["legacy", "expired"],
-        commands: [["legacy", "answered"], ["expired", "started"]],
+        commands: [
+          ["legacy", "answered"],
+          ["expired", "started"],
+        ],
         handled_at: { expired: now - DELIVERY_DUPLICATE_WINDOW_MS - 1 },
       }),
     )
@@ -245,10 +248,10 @@ test("the finished receipt backstop cannot evict a queued command on restore", (
     handled: [],
     commands: [
       ["waiting", "queued"],
-      ...Array.from(
-        { length: DELIVERY_DEDUPE_KEY_LIMIT },
-        (_, index): [string, "answered"] => [`answered-${index}`, "answered"],
-      ),
+      ...Array.from({ length: DELIVERY_DEDUPE_KEY_LIMIT }, (_, index): [string, "answered"] => [
+        `answered-${index}`,
+        "answered",
+      ]),
     ],
     rows: [],
   })

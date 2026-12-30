@@ -494,51 +494,54 @@ describe("an image in an Oh My Pi conversation", () => {
     ["on a card", "commits", cardRow],
     ["on a card", "restores", cardRow],
     ["of a command's output", "commits", (at: number, data: string) => shellEvent(at, image(data))],
-  ] as const)("raw bytes of a picture %s leave the ring when it %s the row", async (_, way, rowOf) => {
-    const picture = { bytes: 4_500_000, encoded: 6_000_000 };
-    const held = way === "reports" ? picture.bytes : 0;
-    const listedCount = way === "reports" ? 1 : 4;
-    const limit = held + picture.encoded / 2;
-    const rowsKept = async () => {
-      const { stream } = harness();
-      let transcript: readonly unknown[] | undefined;
-      stream.attachHistory(SESSION, {
-        read: () => transcript === undefined ? undefined : materializedHistory(transcript),
-      });
-      stream.noteViewer();
-      publishers.push(stream);
-      const keep = () => {
-        const rows = [1, 2, 3, 4].map((at) =>
-          rowOf(at, randomBytes(picture.bytes).toString("base64"))
-        );
-        if (way !== "reports") transcript = rows;
-        if (way === "restores") stream.restore(rows);
-        else {
-          const source = way === "commits" ? "journal" : undefined;
-          for (const row of rows) stream.record(SUBJECT, row, false, undefined, source);
-        }
+  ] as const)(
+    "raw bytes of a picture %s leave the ring when it %s the row",
+    async (_, way, rowOf) => {
+      const picture = { bytes: 4_500_000, encoded: 6_000_000 };
+      const held = way === "reports" ? picture.bytes : 0;
+      const listedCount = way === "reports" ? 1 : 4;
+      const limit = held + picture.encoded / 2;
+      const rowsKept = async () => {
+        const { stream } = harness();
+        let transcript: readonly unknown[] | undefined;
+        stream.attachHistory(SESSION, {
+          read: () => (transcript === undefined ? undefined : materializedHistory(transcript)),
+        });
+        stream.noteViewer();
+        publishers.push(stream);
+        const keep = () => {
+          const rows = [1, 2, 3, 4].map((at) =>
+            rowOf(at, randomBytes(picture.bytes).toString("base64"))
+          );
+          if (way !== "reports") transcript = rows;
+          if (way === "restores") stream.restore(rows);
+          else {
+            const source = way === "commits" ? "journal" : undefined;
+            for (const row of rows) stream.record(SUBJECT, row, false, undefined, source);
+          }
+        };
+        const before = await settledHeap();
+        keep();
+        transcript = undefined;
+        const kept = (await settledHeap()) - before;
+        const listedSizes = stream
+          .replay(SESSION)
+          .frames.flatMap((frame) => {
+            if (frame.kind === "tool-result") return frame.result.images ?? [];
+            return frame.kind === "message" ? (frame.message.images ?? []) : [];
+          })
+          .map((listedImage) => listedImage.bytes);
+        expect(listedSizes).toEqual(Array.from({ length: listedCount }, () => picture.bytes));
+        expect(stream.retained().pictures.bytes).toBe(held);
+        return kept;
       };
-      const before = await settledHeap();
-      keep();
-      transcript = undefined;
-      const kept = (await settledHeap()) - before;
-      const listedSizes = stream
-        .replay(SESSION)
-        .frames.flatMap((frame) => {
-          if (frame.kind === "tool-result") return frame.result.images ?? [];
-          return frame.kind === "message" ? (frame.message.images ?? []) : [];
-        })
-        .map((listedImage) => listedImage.bytes);
-      expect(listedSizes).toEqual(Array.from({ length: listedCount }, () => picture.bytes));
-      expect(stream.retained().pictures.bytes).toBe(held);
-      return kept;
-    };
-    let least = await rowsKept();
-    for (let again = 0; again < 3 && least >= limit; again += 1) {
-      least = Math.min(least, await rowsKept());
+      let least = await rowsKept();
+      for (let again = 0; again < 3 && least >= limit; again += 1) {
+        least = Math.min(least, await rowsKept());
+      }
+      expect(least).toBeLessThan(limit);
     }
-    expect(least).toBeLessThan(limit);
-  });
+  );
 
   test("a row outside a message lists the first 16 pictures and counts every one past them", () => {
     const { published, stream } = harness();

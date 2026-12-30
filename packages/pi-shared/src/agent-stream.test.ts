@@ -2232,16 +2232,18 @@ test("caps native events at the widest serialized frame boundary", () => {
   const limit = AGENT_STREAM_LIMITS.historyBytes;
   const sampleFrame = publish(sample);
   const wide = -2.2250738585072014e-308;
-  const padding = limit - bytes([
-    { kind: "conversation-cleared", seq: wide, v: AGENT_STREAM_PROTOCOL },
-    {
-      ...sampleFrame,
-      conversationSeq: wide,
-      message: { ...sampleFrame.message, at: wide, historyTie: "A".repeat(43) },
-      publishedAt: wide,
-      seq: wide,
-    },
-  ]);
+  const padding =
+    limit -
+    bytes([
+      { kind: "conversation-cleared", seq: wide, v: AGENT_STREAM_PROTOCOL },
+      {
+        ...sampleFrame,
+        conversationSeq: wide,
+        message: { ...sampleFrame.message, at: wide, historyTie: "A".repeat(43) },
+        publishedAt: wide,
+        seq: wide,
+      },
+    ]);
   const full = sample + "x".repeat(padding);
   const actualLimit = bytes([sampleFrame]) + padding;
   const fits = publish(full);

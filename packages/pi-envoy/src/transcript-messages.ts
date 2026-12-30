@@ -157,7 +157,9 @@ export function seedRuntimeNote(raw: unknown, fact: RuntimeNoteFact): void {
   if (entry?.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return;
   noteFacts.set(entry, {
     shown: fact.shown,
-    ...(fact.after === undefined ? {} : { after: Buffer.from(fact.after, "utf16le").toString("utf16le") }),
+    ...(fact.after === undefined
+      ? {}
+      : { after: Buffer.from(fact.after, "utf16le").toString("utf16le") }),
   });
 }
 
@@ -783,7 +785,9 @@ function transcriptEvent(
       readBackgroundJobs: () => asyncResultJobs(entry),
     }),
     ...(hiddenWhenEmpty && { hiddenWhenEmpty }),
-    ...(entry.customType === RUNTIME_CONTEXT_ENTRY && { knownHidden: () => noteFacts.get(entry)?.shown === false }),
+    ...(entry.customType === RUNTIME_CONTEXT_ENTRY && {
+      knownHidden: () => noteFacts.get(entry)?.shown === false,
+    }),
     ...(note && { note, sourceEntryId: id }),
     get content(): ConversationContent {
       return readContent();

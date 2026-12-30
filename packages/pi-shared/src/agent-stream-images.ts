@@ -204,7 +204,12 @@ export function scanPictures(
         part: base + index,
       };
       images.push(picture);
-      picked?.({ i: images.length - 1, digest: picture.digest, data: inline.data, decoded: inline.bytes });
+      picked?.({
+        i: images.length - 1,
+        digest: picture.digest,
+        data: inline.data,
+        decoded: inline.bytes,
+      });
     }
   };
   const parts: readonly unknown[] | undefined = Array.isArray(content) ? content : undefined;
@@ -304,8 +309,7 @@ export function rowImageData(
     if (placed !== undefined) return placed;
   }
   return (
-    movedImageData(parts, false, part, digest) ??
-    movedImageData(payload, true, detailPart, digest)
+    movedImageData(parts, false, part, digest) ?? movedImageData(payload, true, detailPart, digest)
   );
 }
 
@@ -333,7 +337,13 @@ export class PictureHold {
     this.#maxBytes = bytes;
   }
 
-  admit(owner: object, digest: string, data: string, bytes: number, evict = true): "held" | "skipped" {
+  admit(
+    owner: object,
+    digest: string,
+    data: string,
+    bytes: number,
+    evict = true
+  ): "held" | "skipped" {
     if (this.#maxEntries === 0 || bytes > this.#maxBytes) return "skipped";
 
     const existing = this.#pictures.get(digest);
@@ -341,7 +351,8 @@ export class PictureHold {
       existing.owners.add(owner);
       return "held";
     }
-    if (!evict && (this.#pictures.size >= this.#maxEntries || this.#bytes + bytes > this.#maxBytes)) return "skipped";
+    if (!evict && (this.#pictures.size >= this.#maxEntries || this.#bytes + bytes > this.#maxBytes))
+      return "skipped";
     const victims: Array<[string, HeldPicture]> = [];
     let count = this.#pictures.size;
     let used = this.#bytes;

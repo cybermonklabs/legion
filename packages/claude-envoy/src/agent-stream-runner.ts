@@ -655,7 +655,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
     if (replay instanceof Promise) {
       return replay.then((answer) => {
-        if (answer === undefined || nativeTranscript !== reader || publisher.generation !== generation) {
+        if (
+          answer === undefined ||
+          nativeTranscript !== reader ||
+          publisher.generation !== generation
+        ) {
           return undefined
         }
         return answer
