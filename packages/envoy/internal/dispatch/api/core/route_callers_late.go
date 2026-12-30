@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -37,7 +38,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !s.IsIssueDaemon(r, actor, r.PathValue(path)) {
+		if !s.isIssueDaemon(r, actor, r.PathValue(path)) {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
@@ -50,13 +51,13 @@ func ProvesResultsToken(credential *model.Credential) bool {
 }
 
 func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
+	rule, limit, optional := route.Caller, route.BodyLimit, route.Shape.OptionalRequest
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
-		if human || caller.Credential.Holds(model.ScopePerson) {
+		if ActsForAnySession(caller, human) {
 			next(w, r)
 			return
 		}
@@ -64,12 +65,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 		if !ok {
 			return
 		}
-		acting := caller
-		var err error
-		if !CredentialProvesSession(caller) {
-			acting, err = s.BearerSessionActor(r, caller, supplied)
-		}
-		if err == nil && acting.ID != strings.TrimSpace(r.PathValue(sessionPath)) {
+		if rule.WritesAnotherSession(caller, r, func() (model.Actor, error) { return s.BearerSessionActor(r, caller, supplied) }) {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
@@ -165,6 +161,21 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 		}
 		next(w, r)
 	}
+}
+
+func ActsForAnySession(caller model.Actor, human bool) bool {
+	return human || caller.Credential.Holds(model.ScopePerson)
+}
+
+func (rule CallerRule) WritesAnotherSession(caller model.Actor, path PathValues, named func() (model.Actor, error)) bool {
+	acting := caller
+	if !CredentialProvesSession(caller) {
+		var err error
+		if acting, err = named(); err != nil {
+			return false
+		}
+	}
+	return acting.ID != strings.TrimSpace(path.PathValue(CallerKindFactsOf(rule.Kind).Path))
 }
 
 func (s *Server) gateProjectController(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -328,7 +339,7 @@ const (
 // caller, including a proven session that is no daemon, stays refused before anything is read.
 func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer IssueWriter) (bool, error) {
 	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject
-	if project == "" || !writer.ProvesProjectDaemon(project) || HidesIssue(ctx, issue) {
+	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}
 	switch route.OutsideTeam {
