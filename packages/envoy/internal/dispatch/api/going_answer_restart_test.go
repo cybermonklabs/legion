@@ -41,7 +41,7 @@ func TestAnAnswerBegunBeforeARestartIsTakenBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.expireLease(t, first.run.ID)
-			startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { a.s.deps.ChangeWriter = &recordedWriter{answer: whole} })
+			startChangePlanner(t, w.server, &scriptedDecisions{}, "", agentWrites(&recordedWriter{answer: whole}))
 			if ends := barRunEnds(t, w.bob, first.run.ID); ends != "done" {
 				t.Fatalf("the run ends %q after the restart, want done", ends)
 			}

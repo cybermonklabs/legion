@@ -10,20 +10,26 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func (w commandWitness) claimed(t *testing.T, as http.Handler, words string) questionWork {
+type claimedQuestion struct {
+	question.Run
+	run agentwire.ClaimedRun
+}
+
+func (w commandWitness) claimed(t *testing.T, as http.Handler, words string) claimedQuestion {
 	t.Helper()
 	startBarRun(t, as, goingRunInput{Words: words, Line: "ask"})
-	planner := w.server.changePlanner(t.Context())
-	claim, refusal := planner.claim(t.Context(), agentwire.ClaimRequest{Instance: "claimed-witness"})
+	agent, listener := w.server.agentOf(t.Context())
+	claim, refusal := listener.claim(t.Context(), agentwire.ClaimRequest{Instance: "claimed-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	return questionWork{&changeWork{a: planner, run: *claim.Run}}
+	return claimedQuestion{Run: goingagent.NewWork(agent, *claim.Run).Question(), run: *claim.Run}
 }
 
 func TestAQuestionReadsThroughAnyHandlerOfTheReads(t *testing.T) {
@@ -103,7 +109,7 @@ func TestAnAnswerBeingWrittenEndsSoonAfterItsPersonMayNotHaveIt(t *testing.T) {
 			createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
 			createTestIssue(t, w.alice, "VAULT", "Harbour code "+harbourCode+" opens the east gate")
 			writer := writerThatWaits{entered: make(chan struct{}, 1), left: make(chan error, 1)}
-			startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+			startChangePlanner(t, w.server, &scriptedDecisions{}, "", agentWrites(writer))
 			run := startBarRun(t, w.bob, goingRunInput{Words: "what is VAULT-1 about", Line: "ask"})
 			testwait.Receive(t, "the answer to be asked for", writer.entered)
 			closed := w.follow(t, w.bob, run)

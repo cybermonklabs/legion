@@ -68,7 +68,7 @@ func TestARunThatEndsWithApprovedChangesUnmadeSaysWhichWereNotMade(t *testing.T)
 	before := w.issues(t)
 	w.lastTryOf(t, path)
 	w.lapseMembershipInWrites(t, 1000)
-	w.plannerCarriesOut(t, 0)
+	w.plannerCarriesOut(t, lastTryAtOnce)
 	w.unchanged(t, before)
 	var state, reason string
 	if err := w.db.Pool.QueryRow(ctx, `select state, coalesce(stop_reason, '') from going_runs where id = $1::uuid`,
@@ -109,7 +109,7 @@ func TestTheLastTryOfAChangeThatMeetsAServerFaultKeepsItsLastNamedRefusal(t *tes
 				WriteJSON(out, http.StatusInternalServerError, errorBody{Code: apicode.InternalError.Name(), Error: "internal server error"})
 			})
 			w.server.goingWrites = faulty
-			w.plannerCarriesOut(t, 0)
+			w.plannerCarriesOut(t, lastTryAtOnce)
 			if row := w.readPlan(t, path).Rows[0]; row.State != "failed" || row.Reason != tc.told || writes != 2 {
 				t.Fatalf("after %d writes the change is %s %q, want failed %q after two", writes, row.State, row.Reason, tc.told)
 			}
@@ -175,7 +175,7 @@ func TestAChangeWhoseWriteCommitsAfterItsLastTryWasAnsweredIsDone(t *testing.T) 
 		}
 		_ = gate.Rollback(context.WithoutCancel(ctx))
 	}()
-	w.plannerCarriesOut(t, 0)
+	w.plannerCarriesOut(t, lastTryAtOnce)
 	testwait.Receive(t, "the commit to be let through", released)
 	w.requireClosedOnce(t, path, issue)
 }

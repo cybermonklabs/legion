@@ -65,7 +65,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 	t.Parallel()
 	asked := func(words, line string, decisions *scriptedDecisions, writer ChangeWriter, ends string) func(*testing.T, commandWitness) string {
 		return func(t *testing.T, w commandWitness) string {
-			startChangePlanner(t, w.server, decisions, "", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+			startChangePlanner(t, w.server, decisions, "", agentWrites(writer))
 			run := startBarRun(t, w.bob, goingRunInput{Words: words, Line: line})
 			if got := barRunEnds(t, w.bob, run); !strings.HasPrefix(got, ends) {
 				t.Fatalf("the run ends %q, want %s", got, ends)
@@ -83,7 +83,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 			&scriptedDecisions{yes: []string{"op:status", "key:VAULT-1", "key:FERRY-999"}, picks: map[string]string{"status:VAULT-1": "done"}}, &recordedWriter{}, "done")},
 		{"a run that its person stopped while it wrote", "VAULT-1", func(t *testing.T, w commandWitness) string {
 			writer := writerThatWaits{entered: make(chan struct{}, 1), left: make(chan error, 1)}
-			startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+			startChangePlanner(t, w.server, &scriptedDecisions{}, "", agentWrites(writer))
 			run := startBarRun(t, w.bob, goingRunInput{Words: "what is VAULT-1 about", Line: "ask"})
 			testwait.Receive(t, "the answer to be asked for", writer.entered)
 			requireCommandStatus(t, "stop the run", dispatchRequest(t, w.bob, http.MethodPut, commandBarRuns+"/"+run+"/state",
@@ -92,7 +92,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 		}},
 		{"an answer and the plan after it", harbourAnswer, func(t *testing.T, w commandWitness) string {
 			startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"asks", "op:status"}, picks: map[string]string{"status:VAULT-1": "done"}}, "",
-				func(a *AgentListener) { a.s.deps.ChangeWriter = &recordedWriter{answer: harbourAnswer} })
+				agentWrites(&recordedWriter{answer: harbourAnswer}))
 			run := startBarRun(t, w.bob, goingRunInput{Words: "why is VAULT-1 still open, and close it", Line: "do"})
 			testwait.Until(t, "the plan to wait", func() (string, bool) {
 				res := dispatchRequest(t, w.bob, http.MethodGet, commandBarRuns+"/"+run, nil, "")
@@ -326,9 +326,7 @@ func TestTheReadOfARunHoldsItsAnswerAndTheQuestionAfterIt(t *testing.T) {
 	w := newCommandWitness(t)
 	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
 	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"asks", "op:status", "key:FERRY-1", "key:FERRY-999"},
-		picks: map[string]string{"status:FERRY-1": "done"}}, "", func(a *AgentListener) {
-		a.s.deps.ChangeWriter = &recordedWriter{answer: "The winter timetable waits for the harbour."}
-	})
+		picks: map[string]string{"status:FERRY-1": "done"}}, "", agentWrites(&recordedWriter{answer: "The winter timetable waits for the harbour."}))
 	run := startBarRun(t, w.bob, goingRunInput{Words: "why is FERRY-1 still open, and close FERRY-999", Line: "do"})
 	if ends := barRunEnds(t, w.bob, run); ends != "done" {
 		t.Fatalf("the run ends %q, want done", ends)

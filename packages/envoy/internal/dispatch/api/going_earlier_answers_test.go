@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,7 +29,7 @@ type conversation struct {
 func (w commandWitness) converse(t *testing.T, as http.Handler) *conversation {
 	t.Helper()
 	writer := &recordedWriter{answer: harbourAnswer}
-	script := startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+	script := startChangePlanner(t, w.server, &scriptedDecisions{}, "", agentWrites(writer))
 	return &conversation{w: w, as: as, writer: writer, script: script}
 }
 
@@ -276,12 +277,12 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptThoughItNamesAProjectItsReaderNev
 	seedExec(t, w.db, "work in both projects", `update issues set status = 'in_progress'`)
 	w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
 	startBarRun(t, w.bob, goingRunInput{Words: "which work is under no priority", Line: "ask"})
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "open-list-witness"})
+	agent, listener := w.server.agentOf(ctx)
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: "open-list-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	read, err := questionWork{&changeWork{a: planner, run: *claim.Run}}.Get(ctx, "Read the priorities", "/api/v2/priorities")
+	read, err := goingagent.NewWork(agent, *claim.Run).Question().Get(ctx, "Read the priorities", "/api/v2/priorities")
 	if err != nil {
 		t.Fatal(err)
 	}

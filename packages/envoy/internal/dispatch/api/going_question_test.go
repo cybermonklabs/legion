@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,7 +78,7 @@ func TestAFollowUpLeavesOutAnEarlierAnswerWhoseReadsThePersonMayNoLongerMake(t *
 	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
 	vault := createTestIssue(t, w.alice, "VAULT", "Harbour code 4242 opens the east gate")
 	writer := &recordedWriter{answer: "[" + vault + "](1) says the harbour code is 4242."}
-	startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+	startChangePlanner(t, w.server, &scriptedDecisions{}, "", agentWrites(writer))
 
 	first := askAndWait(t, w.bob, goingRunInput{Words: "what is " + vault + " about", Line: "ask"})
 	asked := writer.count()
@@ -108,7 +109,7 @@ func TestAQuestionThatSaysMeIsAskedForThePersonWhoAsks(t *testing.T) {
 	w := newCommandWitness(t)
 	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
 	writer := &recordedWriter{answer: "Dispatch holds no answer to this."}
-	startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+	startChangePlanner(t, w.server, &scriptedDecisions{}, "", agentWrites(writer))
 	askAndWait(t, w.bob, goingRunInput{Words: "what is assigned to me", Line: "ask"})
 	if input := writer.since(0); !strings.Contains(input, "The person asking is "+commandWitnessBob) {
 		t.Fatalf("the writer was not told who asks:\n%s", input)
@@ -128,7 +129,7 @@ func TestCommandBarAnswersNothingFromAProjectThePersonMayNotSee(t *testing.T) {
 	writer := &recordedWriter{answer: question.NoAnswer + "."}
 	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"listing", "table"},
 		picks: map[string]string{"scope": "all", "group": "project", "shape": "table", "status": "any", "assignee": "any", "label": "any"}}, "",
-		func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+		agentWrites(writer))
 
 	words := "what is " + vault + " about, and how many issues does each project have"
 	for _, reader := range []struct {
@@ -176,12 +177,12 @@ func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
 	ctx, w := t.Context(), newCommandWitness(t)
 	key := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
 	w.ask(t, goingRunInput{Words: "what is open on the ferry", Line: "ask"})
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "mounted-reads"})
+	agent, listener := w.server.agentOf(ctx)
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: "mounted-reads"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := questionWork{&changeWork{a: planner, run: *claim.Run}}
+	work := goingagent.NewWork(agent, *claim.Run).Question()
 	for _, read := range []struct {
 		path    string
 		mounted bool
@@ -263,7 +264,7 @@ func TestWordsThatAskAndChangeAreAnsweredBeforeThePlan(t *testing.T) {
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp sticks in frost")
 	writer := &recordedWriter{answer: "[" + issue + "](1) waits for a spare part."}
 	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"asks", "op:status"}, picks: map[string]string{"status:" + issue: "done"}},
-		"", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+		"", agentWrites(writer))
 	path := w.ask(t, goingRunInput{Words: "why is " + issue + " still open, and close it", Line: "do"})
 	if run := w.reaches(t, path, "waiting"); run.Plan == nil || len(run.Plan.Rows) != 1 {
 		t.Fatalf("the run waits with %+v, want a plan of one row", run.Plan)
@@ -283,12 +284,12 @@ func TestAnAnswerBeforeAPlanIsNotWrittenAgainAfterARestart(t *testing.T) {
 	ctx, w := t.Context(), newCommandWitness(t)
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp sticks in frost")
 	path := w.ask(t, goingRunInput{Words: "why is " + issue + " still open, and close it", Line: "do"})
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "before-restart"})
+	agent, listener := w.server.agentOf(ctx)
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: "before-restart"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	if err := (&changeWork{a: planner, run: *claim.Run}).show(ctx, "Replied", goingReplyFrame,
+	if err := goingagent.NewWork(agent, *claim.Run).Question().Show(ctx, question.FrameReply,
 		map[string]string{"text": "Answered before the restart.", "then": question.ThenPlan}); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +298,7 @@ func TestAnAnswerBeforeAPlanIsNotWrittenAgainAfterARestart(t *testing.T) {
 	}
 	writer := &recordedWriter{answer: "Answered again."}
 	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"asks", "op:status"}, picks: map[string]string{"status:" + issue: "done"}},
-		"", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+		"", agentWrites(writer))
 	if run := w.reaches(t, path, "waiting"); run.Plan == nil {
 		t.Fatal("the run after the restart waits with no plan")
 	}
