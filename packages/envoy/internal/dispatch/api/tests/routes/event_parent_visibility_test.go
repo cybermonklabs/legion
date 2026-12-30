@@ -169,10 +169,11 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 	child := rig.Issue(t, apitest.BrokerTestProject, "Public child", map[string]any{"parent": parent})
 	dial := liveSocketsOf(t, rig)
 	after := apitest.EventHead(t, rig.Database)
-	inside, outside := dial(t, true), dial(t, false)
+	inside := dial(t, true)
 	testserver.SubscribeEvents(t, inside, "events", nil)
-	testserver.SubscribeEvents(t, outside, "events", nil)
 	rig.MakePrivate(t)
+	outside := dial(t, false)
+	testserver.SubscribeEvents(t, outside, "events", nil)
 	apitest.RequireTaken(t, "read the private parent without access",
 		rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)
 	apitest.RequireTaken(t, "change the public child's status",
@@ -229,8 +230,8 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 	t.Run("replay", func(t *testing.T) {
 		for _, authorized := range []bool{true, false} {
 			client := dial(t, authorized)
-			if start := testserver.SubscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
-				t.Fatalf("resume skipped the backlog: %+v", start)
+			if start := testserver.SubscribeEventsStart(t, client, "events", &after); start.ReplayComplete != authorized {
+				t.Fatalf("a resume from before the parent was private began with %+v, want a complete replay only for the reader who still sees it, authorized=%t", start, authorized)
 			}
 			readSocket(t, client, authorized)
 		}
