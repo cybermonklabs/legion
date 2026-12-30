@@ -2677,7 +2677,7 @@ test("a plain reply into an agent thread goes in the mode of the newest delivery
   }
 });
 
-test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field", async () => {
+test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field, and the key still held writes nothing there", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const stub = stubLists({
@@ -2696,13 +2696,20 @@ test("the docked composer's Cancel reply pressed from the keyboard hands the foc
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     const cancel = within(composer).getByRole("button", { name: "Cancel reply" });
     act(() => cancel.focus());
-    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter>}");
     await waitFor(() => expect(cancel.isConnected).toBe(false));
     await afterFrameAndTasks();
     expect({
       onBody: document.activeElement === document.body,
       onField: document.activeElement === field,
     }).toEqual({ onBody: false, onField: true });
+    const writes = (repeat: boolean) =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat })
+      );
+    expect(writes(true)).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(writes(false)).toBe(true);
   } finally {
     view.unmount();
     stub.restore();
