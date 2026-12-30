@@ -183,6 +183,15 @@ token that holds the person scope. Every full member gets `priority.updated`, an
 every project, and so does `role.undelivered`. An event that is left out does not make a replay
 incomplete.
 
+An event that goes to a reader who may not see one of its agents leaves that agent out, live, in the
+replay and in the event logs. A `message.*` event has `session_id` `""`, a `comment.*` event has
+`null`, and `subscription.remove_requested` and `subscription.removed` have no `session_id`. A
+delivery keeps its `state`, its `envelope_id` is `null`, its `title` is `""`, and an `error` that
+names the agent is a fixed text. The `claim` and the `previous_claim` of an issue's event have
+`{"kind": "system", "id": "dispatch"}` as their `actor`. A session that the post itself names as its
+target stays. The actor of an event, its followers and `ask_sessions` stay as well. Where the reader
+sees the agent but may not read its conversation, the event keeps the id and loses the title.
+
 An agent whose conversation the reader may not read answers as one that does not exist: a `responder`
 that is not `responding`, and no history. A token sees a private project only where its list names it,
 so that is also its answer for its own person's agent that worked in another one. An agent view ends

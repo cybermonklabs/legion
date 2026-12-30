@@ -695,6 +695,10 @@ shows the same three things:
   agent's row on this page or the asker on an Inbox card, which shows the session's ID and title
   to copy, the link is the **↗** beside it.
 
+An agent of a private project that you may not see has no name here.
+Where it holds an issue's claim, the claim shows `dispatch` as its holder and **not running** once
+the claim is free to take.
+
 The page stays current while it is open: Dispatch checks which sessions are running every 15
 seconds, so a renamed or stopped agent changes in place, without a reload.
 

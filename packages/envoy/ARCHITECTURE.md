@@ -1466,7 +1466,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A cursor binds no membership snapshot across builds: a continuation served by a preceding build uses its listing and can omit ordinary documents newly included by a later build.
   Each build preserves its own complete membership, ordering and same-build continuation.
 
-- An answer of Dispatch's API names an agent only to a caller who may see it, in the refusal of a claim or a release, in a delivery attempt or a mention, and in `write_recipients` (`internal/dispatch/api/core/agent_sight.go`).
+- An answer of Dispatch's API names an agent only to a caller who may see it, in the refusal of a claim or a release, in a delivery attempt or a mention, in `write_recipients`, in the holder of an issue's claim, in the claimant of an ask and in a stored event (`internal/dispatch/api/core/agent_sight.go`).
   An agent of a project that the caller may not see reads as an id that names no session, and a role that it holds as a role that nobody holds.
   An agent that the caller sees but whose conversation it may not read keeps its id, and loses its title and the place where it runs.
   Where an answer has the whole actor of an agent, which is the holder of a claim (`issues.claimed_by`), the project and the owner on it count too (`AgentSight.HidesActor`): a holder whose own project the caller may not see is hidden whatever is stored of its session, and one of which nothing is stored is shown to the person it acts for.
@@ -1483,6 +1483,23 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A reason that names a hidden agent in a known form goes out in none of these cases, and every other reason is withheld, so a new wording is held back until `attempt_names.go` lists it.
   A server text about an attempt that names an agent other than the attempt's own is written in one of the known forms, because Dispatch does not find it in any other.
   The target that a post names stays, and so does a recipient that the caller's own write names, because the post itself gives them.
+
+- A stored event keeps the names that its write gave it, and each reader gets a copy without the agents that it may not see (`EventPayloadShown`, `internal/dispatch/api/core/event_agents.go`): the recipient of a post, the agent whose subscription ends and the holder of a claim.
+  `ProjectEventRelationships` calls it for each event of the logs, of an issue's history, of the live page and of its replay, and again for an event that waited on a socket while its reader changed.
+  An event from which nothing is hidden goes out with its stored bytes.
+  One statement asks for all agents of a page of events, and a caller who sees every row costs none.
+  A kept event list has in its key what its reader may be told of the agents on its page.
+  `eventPageAgentsSelect` reads the agents for that key without the events themselves, so it has to select each member that `readEventAgents` reads, or a kept list goes on naming an agent that became hidden.
+  `packages/contracts/src/dispatch-event-agents.test.ts` finds each path to an agent in the published format of every event, and fails for one that is in neither of its two lists, the judged paths and those that the reader gets as stored.
+
+- The holder of a claim that the caller may not see reads as the system actor `dispatch`, with the time of the claim, because the claim is a fact of the issue and only its holder is hidden (`HideClaimHolders`, `internal/dispatch/api/core/claim_holder.go`).
+  The state beside it then says only whether the claim can be taken: `gone` with the time of the answer as `takeable_at`, or `unknown`, because the time when an agent was last seen tells of the agent.
+  A person's claim stays that person's, and the agent that acted for the person reads as `dispatch` where it is hidden.
+  Each answer that shows an issue calls it last, with one statement for all issues of the answer, and an answer of an earlier time goes by what the caller sees now.
+  A write that has been committed answers without the holder where the question fails, because its caller has to learn that it was made.
+  The answer that a request key keeps is judged for the caller of each repeat.
+  A plan of the command bar compares its claim with the real holder, and shows the holder by what the person sees both when the plan is made and when it is read again.
+  An ask's `claimant` is null where the caller may not see that agent (`HideClaimants`).
 
 - Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.

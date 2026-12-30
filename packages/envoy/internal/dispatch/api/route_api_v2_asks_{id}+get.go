@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's " +
 			"answer and replies also reach, and route_holder the session that route reaches now, live or one that has " +
 			"missed its heartbeats (route_status holder_unresponsive): the session itself or " +
-			"the role's holder; each is null when absent, route_holder also when nobody holds the route or the Envoy " +
+			"the role's holder; each is null when absent, claimant also when the caller cannot see that session, " +
+			"route_holder also when nobody holds the route or the Envoy " +
 			"listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().GetV2(w, r, core.V2Query[askroutes.AskReadV2Query](r))

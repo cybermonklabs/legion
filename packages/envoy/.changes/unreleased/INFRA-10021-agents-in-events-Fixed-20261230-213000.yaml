@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An event of a post's delivery, the holder of an issue's claim and the `claimant` of an ask name an agent only to a reader who may see it. This holds for the event logs, an issue's history, the live page and its replay, for each issue and issue list, for the answer to a write and for the command bar. Elsewhere a hidden holder reads as the system actor `dispatch`, and `holder_state` is then `gone` where the claim can be taken and `unknown` where it cannot. The events `subscription.remove_requested` and `subscription.removed` leave out the `session_id` of a hidden agent. While no project is private, a full member reads each event and issue complete.
+time: 2026-12-30T21:30:00Z
+custom:
+  Issue: INFRA-10021

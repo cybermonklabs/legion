@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const LimitedEventAudience = " A limited member's thread_logins names only people visible on items in the event's project. The limited member's answer is not cached."
+const LimitedEventAudience = " An event names the recipient of a post, the agent of a subscription and the holder of a claim only to a caller who may see that agent. A limited member's thread_logins names only people visible on items in the event's project. The limited member's answer is not cached."
 
 type namedPeopleFilter struct {
 	ctx     context.Context
