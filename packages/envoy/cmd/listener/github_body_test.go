@@ -104,6 +104,34 @@ func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
 	}
 }
 
+func TestTheListenerPublishesRepositoryCacheNotificationsOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
+	const own = "notifications.github.acme.widgets.push.branch.main"
+	push := []byte(`{"ref":"refs/heads/main","repository":{"full_name":"acme/widgets","id":541},"sender":{"login":"octocat","type":"User"}}`)
+	for _, row := range []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{name: "unset", want: []string{own}},
+		{name: "on", env: []string{"ENVOY_GITHUB_REPOSITORY_CACHE=on"}, want: []string{own, "notifications.github.repository_cache"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			js, err := testnats.Connect(t, uri).JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			listener := startCILaneListener(t, uri, "github-repository-cache-"+row.name, true, ciLaneListenerEnv(row.env...)...)
+			requireDelivered(t, listener, "push", uuid.NewString(), push)
+			if got := githubLaneSubjects(t, js); !slices.Equal(got, row.want) {
+				t.Fatalf("%s holds GitHub's lane messages on %q, want %q", bus.Stream, got, row.want)
+			}
+		})
+	}
+}
+
 func TestOnlyASessionThatNamesTheBodySubjectReceivesTheBodyCopy(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)

@@ -275,6 +275,14 @@ func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 			refused(t, row.input, row.value.WithDependencies([]resource.URN{upstream}), row.input)
 		})
 	}
+	for input, value := range map[string]string{
+		"githubReadBrokerProfile":          seed,
+		"githubReadRepository":             "example/" + seed,
+		"githubReadBrokerService":          seed,
+		"mergeWindowContentsBrokerProfile": seed,
+	} {
+		t.Run(input, func(t *testing.T) { refused(t, input, property.New(value), input) })
+	}
 	lower := strings.ToLower(seed)
 	for _, row := range []struct {
 		name, input, path string
@@ -409,6 +417,75 @@ func TestConstructRefusesTheDatabaseNamesAndTheNetworkFromAnotherResource(t *tes
 	}
 }
 
+func TestConstructKeepsTheClusterAndDatabaseOnTheAdoptedNetwork(t *testing.T) {
+	t.Parallel()
+	const subnet = "projects/example-project/regions/us-central1/subnetworks/example-shared-subnet"
+	inputs := dispatchConstructBaseInputs()
+	original, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+
+	inputs["adoptedNetwork"] = property.New(property.NewMap(map[string]property.Value{
+		"network":    property.New(exampleExistingNetworkPath),
+		"subnetwork": property.New(subnet),
+	}))
+	adopted, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	for _, typ := range []string{networkType, subnetworkType, routerType, routerNatType, globalAddressType, connectionType} {
+		require.Contains(t, original.Types(), typ)
+		require.NotContains(t, adopted.Types(), typ)
+	}
+	for _, typ := range []string{clusterType, sqlInstanceType, sqlDatabaseType, sqlUserType} {
+		before := original.Named(t, typ, "example-dispatch")
+		after := adopted.Named(t, typ, "example-dispatch")
+		require.NotNil(t, before.RPC)
+		require.NotNil(t, after.RPC)
+		require.Equal(t, before.RPC.GetParent(), after.RPC.GetParent(), typ)
+		require.Equal(t, before.RPC.GetProvider(), after.RPC.GetProvider(), typ)
+	}
+	cluster := adopted.Named(t, clusterType, "example-dispatch")
+	require.Equal(t, exampleExistingNetworkPath, cluster.Inputs["network"].StringValue())
+	require.Equal(t, subnet, cluster.Inputs["subnetwork"].StringValue())
+	instance := adopted.Named(t, sqlInstanceType, "example-dispatch")
+	ipConfig := instance.Inputs["settings"].ObjectValue()["ipConfiguration"].ObjectValue()
+	require.Equal(t, exampleExistingNetworkPath, ipConfig["privateNetwork"].StringValue())
+}
+
+func TestConstructUsesTheLegacyExistingNetworkInputs(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	inputs["existingNetwork"] = property.New(exampleExistingNetworkPath)
+	inputs["existingCluster"] = property.New(property.NewMap(map[string]property.Value{
+		"name": property.New("example-existing"), "location": property.New("us-central1"),
+	}))
+	inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
+	m := existingNetworkMocks(exampleExistingNetworkPath)
+	_, err := pulumitest.Construct(t, m, dispatchType, "example-dispatch", inputs, false, dispatchConstructProviders())
+	require.NoError(t, err)
+	for _, typ := range []string{networkType, subnetworkType, routerType, routerNatType, globalAddressType, connectionType, clusterType, sqlInstanceType, sqlDatabaseType, sqlUserType} {
+		require.NotContains(t, m.Types(), typ)
+	}
+	require.Equal(t, replicaConnectionName, proxyConnectionName(t, m))
+}
+
+func TestConstructRefusesInvalidAdoptedNetworkPaths(t *testing.T) {
+	t.Parallel()
+	const subnet = "projects/example-project/regions/us-central1/subnetworks/example-shared-subnet"
+	for _, row := range []struct{ input, network, subnetwork string }{
+		{"network", exampleExistingNetwork, subnet},
+		{"subnetwork", exampleExistingNetworkPath, ""},
+		{"subnetwork", exampleExistingNetworkPath, strings.Replace(subnet, "us-central1", "us-west1", 1)},
+		{"subnetwork", exampleExistingNetworkPath, strings.Replace(subnet, "example-project", "another-project", 1)},
+	} {
+		inputs := dispatchConstructBaseInputs()
+		inputs["adoptedNetwork"] = property.New(property.NewMap(map[string]property.Value{
+			"network": property.New(row.network), "subnetwork": property.New(row.subnetwork),
+		}))
+		m, _, err := constructDispatch(t, inputs, false)
+		require.ErrorContains(t, err, "adoptedNetwork."+row.input)
+		require.Empty(t, m.Types())
+	}
+}
+
 func dispatchConstructBaseInputs() map[string]property.Value {
 	inputs := dispatchConstructInputs()
 	inputs["tailnetAuthKey"] = property.New("tskey-auth-example-0123456789").WithSecret(true)
@@ -464,6 +541,51 @@ func TestConstructTakesAzureInputsFromAnotherResource(t *testing.T) {
 	}
 }
 
+// The hedge deployment, the keep-warm's interval and the keep-warm's deployment each render on the
+// app's envoy-dispatch container only when set. The two deployments are Inputs, here another
+// resource's outputs, rendered as they resolve; the interval is plain, rendered as written, 0 among
+// the values Dispatch takes. Unset, none of the three renders, so the pod is the one the component
+// rendered before them.
+func TestConstructRendersTheHedgeAndTheKeepWarmOnlyWhenSet(t *testing.T) {
+	t.Parallel()
+	federation := func() map[string]property.Value {
+		inputs := dispatchConstructBaseInputs()
+		inputs["azureEmbedTokensPerMinute"] = property.New(300000.0)
+		for _, form := range azureConstructForms {
+			if form.name == "federation" {
+				for key, value := range form.inputs {
+					inputs[key] = property.New(value)
+				}
+			}
+		}
+		return inputs
+	}
+	for _, interval := range []string{"45s", "1s", "0"} {
+		t.Run("set_"+interval, func(t *testing.T) {
+			inputs := federation()
+			inputs["azureEmbedHedgeDeployment"] = property.New("example-hedge-deployment").WithDependencies([]resource.URN{upstream})
+			inputs["azureEmbedKeepWarmInterval"] = property.New(interval)
+			inputs["azureEmbedKeepWarmDeployment"] = property.New("example-hedge-deployment").WithDependencies([]resource.URN{upstream})
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			require.Equal(t, "example-embed-deployment", env["DISPATCH_AZURE_EMBED_DEPLOYMENT"])
+			require.Equal(t, "example-hedge-deployment", env["DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT"])
+			require.Equal(t, interval, env["DISPATCH_EMBED_KEEP_WARM_INTERVAL"])
+			require.Equal(t, "example-hedge-deployment", env["DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"])
+		})
+	}
+	t.Run("unset", func(t *testing.T) {
+		m, _, err := constructDispatch(t, federation(), false)
+		require.NoError(t, err)
+		env := appEnv(t, m)
+		require.Equal(t, "example-embed-deployment", env["DISPATCH_AZURE_EMBED_DEPLOYMENT"])
+		for _, name := range []string{"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT", "DISPATCH_EMBED_KEEP_WARM_INTERVAL", "DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"} {
+			require.NotContains(t, env, name)
+		}
+	})
+}
+
 func TestConstructAcceptsUnknownAzureInputsUnderPreview(t *testing.T) {
 	t.Parallel()
 	for _, form := range azureConstructForms {
@@ -508,6 +630,8 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 	}{
 		{"a seed inside the Azure endpoint", "key", "azureEmbedEndpoint", "https://" + lower + ".services.ai.azure.com/models"},
 		{"a seed as the Azure deployment", "federation", "azureEmbedDeployment", seed},
+		{"a seed as the Azure hedge deployment", "federation", "azureEmbedHedgeDeployment", seed},
+		{"a seed as the Azure keep-warm deployment", "federation", "azureEmbedKeepWarmDeployment", lower},
 		{"a seed inside the Azure key secret id", "key", "azureEmbedKeySecret", "projects/example-project/secrets/" + seed},
 		{"a seed as the Azure tenant", "federation", "azureTenantId", seed},
 		{"a seed as the Azure client", "federation", "azureClientId", lower},

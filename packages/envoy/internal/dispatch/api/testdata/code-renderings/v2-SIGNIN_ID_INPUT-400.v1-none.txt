@@ -1,0 +1,2 @@
+v2 problem v2 SIGNIN_ID_INPUT 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#signin_id_input","title":"Bad Request","status":400,"detail":"m","code":"SIGNIN_ID_INPUT","error":"m"}
+v2 v2 SIGNIN_ID_INPUT 400, v1 none	400	application/json	{}	{"code":"SIGNIN_ID_INPUT","error":"m"}

@@ -7,9 +7,10 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { pressArms } from "../../__tests__/armed-press";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { answerAskDeclines } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -17,6 +18,7 @@ import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/cli
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
+import { DeclineControl } from "../ask-body/DeclineControl";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -402,8 +404,14 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
     expect(within(dialog).getByText("-5 characters left")).toBeTruthy();
 
     const decline = within(dialog).getByRole("button", { name: "Decline to answer" });
-    expect(decline).toBeDisabled();
+    const reason = "The note is too long. It can hold at most 32,000 characters.";
+    expect(decline).toBeEnabled();
+    expect(decline).toHaveAttribute("aria-disabled", "true");
+    expect(decline).toHaveAttribute("title", reason);
+    expect(decline).toHaveAccessibleDescription(reason);
     await user.click(decline);
+    expect(decline).toHaveFocus();
+    expect(await tabComesBackTo(user, decline)).toBe(false);
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
     await user.keyboard("{Meta>}{Enter}{/Meta}");
@@ -411,6 +419,7 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
     // `sent` before it.
     fireEvent.change(field, { target: { value: "short" } });
     expect(within(dialog).getByText(`${DISPATCH_EVENT_BODY_MAX - 5} characters left`)).toBeTruthy();
+    expect(await tabComesBackTo(user, decline)).toBe(true);
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
 
@@ -474,9 +483,14 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
     const decline = within(dialog).getByRole("button", {
       name: "Decline to answer",
     }) as HTMLButtonElement;
-    await pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length });
+    const armed = await pressArms(() =>
+      pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length })
+    );
+    expect(armed).toBe(true);
     expect(sent).toEqual([{ note: "Not ours to decide." }]);
+    expect(decline).toHaveAttribute("aria-busy", "true");
     const cancel = within(dialog).getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    expect(cancel).toHaveAttribute("aria-busy", "true");
     expect(heldNotDisabled(note, "the note")).toBe(true);
     expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
 
@@ -494,6 +508,45 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
     await user.tab({ shift: true });
     expect(where()).toBe("Cancel");
     expect(card.getByRole("dialog", { name: "Decline to answer" })).toBe(dialog);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("in the new issue page's colours Decline is disabled past the bound, and holds with Cancel while the decline is out", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const sent: DeclineAskInput[] = [];
+  answerAskDeclines().mockImplementation((_id, input) => {
+    sent.push(input);
+    return out.promise;
+  });
+  const closed: boolean[] = [];
+  const { view } = renderCard(
+    <DeclineControl
+      ask={openAsk()}
+      onOpenChange={(open) => closed.push(open)}
+      open
+      palette="page"
+    />
+  );
+  try {
+    const dialog = within(view.container).getByRole("dialog", { name: "Decline to answer" });
+    const field = within(dialog).getByLabelText("Note (optional)") as HTMLTextAreaElement;
+    const decline = within(dialog).getByRole("button", {
+      name: "Decline to answer",
+    }) as HTMLButtonElement;
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    fireEvent.change(field, { target: { value: "x".repeat(DISPATCH_EVENT_BODY_MAX + 1) } });
+    expect(decline).toBeDisabled();
+    expect(decline).not.toHaveAttribute("title");
+
+    fireEvent.change(field, { target: { value: "short" } });
+    await pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length });
+    expect(sent).toEqual([{ note: "short" }]);
+    expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
+    await user.click(cancel);
+    expect(closed).toEqual([]);
   } finally {
     view.unmount();
   }
