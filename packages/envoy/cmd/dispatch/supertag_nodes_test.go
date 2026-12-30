@@ -30,20 +30,6 @@ var typeMigrations = []string{
 
 const backfillVersion = 20261121060636
 
-func openThroughMigration(t *testing.T, version int) *store.Store {
-	t.Helper()
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openThroughMigration)", version), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, version)
-	})
-}
-
 const storeMigrationsDir = "../../internal/dispatch/store"
 
 var storeMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
@@ -70,7 +56,7 @@ var closedSupertags = []string{
 
 func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -106,7 +92,7 @@ const (
 
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -139,7 +125,7 @@ const (
 
 func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -163,7 +149,7 @@ const (
 
 func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -187,7 +173,7 @@ const (
 
 func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -704,7 +690,7 @@ func (d *schemaDrift) report(t *testing.T) {
 func TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openThroughMigration(t, backfillVersion).Pool
+	pool := storetest.OpenThroughMigration(t, backfillVersion).Pool
 	before, beforeTuples := schemaRows(t, ctx, pool)
 	for _, migration := range typeMigrations {
 		text, err := os.ReadFile(filepath.Clean(migration))

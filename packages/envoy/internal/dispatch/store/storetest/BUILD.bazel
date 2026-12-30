@@ -41,6 +41,7 @@ go_library(
         "storetest.go",
         "template_clock.go",
         "text_tree_partitions.go",
+        "through_migration.go",
         "traced.go",
         "version_form.go",
     ],
