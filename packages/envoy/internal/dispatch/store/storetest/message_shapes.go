@@ -275,13 +275,9 @@ func (w *shapeWriter) citedBlock(issue *string) {
 	w.exec("the block's reference", `
 		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
 		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 'issue', $2)`, message, w.on.IssueKey)
-	w.exec("the block's window, which waits for its vector", `
-		with stored as (
-			insert into embeddings (kind, id, text_snapshot, content_hash, covers)
-			values ('message_block', 'message/' || $1 || '#b1', 'The first block cites', 'hash-b1', array['message/' || $1 || '#b1'])
-			returning kind, id, text_snapshot, content_hash, covers
-		)
-		insert into embedding_queue (kind, id, text_snapshot, content_hash, covers) select * from stored`, message)
+	w.exec("the block's window", `
+		insert into embeddings (kind, id, text_snapshot, content_hash, covers)
+		values ('message_block', 'message/' || $1 || '#b1', 'The first block cites', 'hash-b1', array['message/' || $1 || '#b1'])`, message)
 	w.exec("the window's state", `
 		insert into embedding_window_states (kind, owner_key, block_state)
 		values ('message_block', 'message/' || $1, encode(sha256(convert_to($2, 'UTF8')), 'hex'))`, message, body)
