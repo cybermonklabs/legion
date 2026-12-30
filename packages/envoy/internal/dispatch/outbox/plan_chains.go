@@ -110,7 +110,7 @@ func planChains(events []*batchEvent) []*chain {
 				continue
 			}
 			held := len(event.held)
-			if by, ok := blocked[event.owner][key]; ok {
+			if by, ok := blocked[event.owner][key]; ok && by.event != nil {
 				event.held = append(event.held, by)
 			}
 			if key != ownerTopicKey {
