@@ -360,24 +360,43 @@ const (
 
 func TestALastReplyCutOffIsAFault(t *testing.T) {
 	t.Parallel()
-	s := newStandIn(t, anthropicStream("max_tokens", anthropicUsage{Input: 7, Output: 4000}, anthropicText(`{"answer":"pl`)))
-	f := newFixture(t, s, AnthropicMessages, 1)
-	f.req.Final = json.RawMessage(finalSchema)
-	result, err := Run(context.Background(), f.req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Fault != FaultLength {
-		t.Errorf("fault %q, want %q: %s", result.Fault, FaultLength, result.Detail)
-	}
-	if result.Value != nil {
-		t.Errorf("the cut-off reply gave the value %s", result.Value)
-	}
-	if len(result.Steps) != 1 || result.Steps[0].Finish != "length" {
-		t.Errorf("steps %+v, want the one call that was made", result.Steps)
-	}
-	if u := result.Usage; u.Input != 7 || u.Output != 4000 || !u.Metered {
-		t.Errorf("usage %+v, want the cut-off call's own", u)
+	const cutOff = `{"answer":"pl`
+	for _, c := range []struct {
+		name  string
+		kind  Kind
+		calls int
+		reply reply
+	}{
+		{name: "anthropic-messages", kind: AnthropicMessages, calls: 1,
+			reply: anthropicStream("max_tokens", anthropicUsage{Input: 7, Output: 4000}, anthropicText(cutOff))},
+		{name: "openai-responses with a call left", kind: OpenAIResponses, calls: 2,
+			reply: openaiStream(openaiUsage{Input: 7, Output: 4000}, "max_output_tokens", openaiMessage("msg_cut", cutOff))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, c.reply)
+			f := newFixture(t, s, c.kind, c.calls)
+			f.req.Final = json.RawMessage(finalSchema)
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fault != FaultLength {
+				t.Errorf("fault %q, want %q: %s", result.Fault, FaultLength, result.Detail)
+			}
+			if result.Value != nil {
+				t.Errorf("the cut-off reply gave the value %s", result.Value)
+			}
+			if n := len(s.requests()); n != 1 {
+				t.Errorf("%d model calls, want 1", n)
+			}
+			if len(result.Steps) != 1 || result.Steps[0].Finish != "length" {
+				t.Errorf("steps %+v, want the one call that was made", result.Steps)
+			}
+			if u := result.Usage; u.Input != 7 || u.Output != 4000 || !u.Metered {
+				t.Errorf("usage %+v, want the cut-off call's own", u)
+			}
+		})
 	}
 }
 

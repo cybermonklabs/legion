@@ -112,9 +112,6 @@ func (r *run) askedAgain(refusal string) {
 func (r *run) dropped() {
 	r.mu.Lock()
 	r.steps[len(r.steps)-1].Dropped = true
-	if len(r.steps)-r.before > 1 {
-		r.required, r.oneOf = nil, ""
-	}
 	r.before = len(r.steps)
 	r.mu.Unlock()
 }
