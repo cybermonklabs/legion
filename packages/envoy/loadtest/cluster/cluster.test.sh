@@ -1542,6 +1542,12 @@ case $verb in
         fi
         exit 0
         ;;
+      *"/work/loadgen copy-fills "*"-mark-serving"*)
+        if [ "${FAKE_SEARCH_SERVING_FAIL:-}" = 1 ]; then
+          echo 'loadgen copy-fills: copy has no search-fill success' >&2
+          exit 1
+        fi
+        ;;
       *"/work/loadgen copy -probe-visibility "*)
         probe_v=${c##*-probe-visibility }
         probe_v=${probe_v%% *}
@@ -9865,6 +9871,7 @@ FAKE_FILL_STATE=paused FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" 
 ((RC == 0)) || fail "prepare did not resume the migrated copy's paused fill: $(cat "$tmp/out")"
 in_order "migrate=$(job_event poll migrate-dispatch 0 Complete)" \
   "resume=$(kline 'update public.meaning_vectors_fill set backup_ref = ')" \
+  "mark=$(kline '/work/loadgen copy-fills -mark-serving')" \
   "fill=$(kline 'scale deployment dispatch-fill --replicas 1')"
 grep -qF "paused = false" "$fake/pod-calls" || fail "prepare left the fill paused"
 
@@ -9909,6 +9916,7 @@ FAKE_FILL_PAUSED_AFTER_MULTIPLY=1 run_cluster prepare "${up_args[@]}" --dispatch
 [ "$(grep -c '^psql dispatch update public.meaning_vectors_fill set backup_ref = ' "$fake/pod-calls")" = 1 ] ||
   fail "the multiplied copy's fill was not resumed exactly once: $(cat "$fake/pod-calls")"
 in_order "multiply=$(kline '# copy-multiply')" "resume=$(kline 'update public.meaning_vectors_fill set backup_ref = ')" \
+  "mark=$(kline '/work/loadgen copy-fills -mark-serving' last)" \
   "serves=$(kline 'scale deployment dispatch --replicas 1')"
 jq -e --arg ref "gs://$restore_bucket/$restore_prefix" '.fill_resumes.multiplied.backup_ref == $ref' \
   "$fake/runner/work/copy/prepare.json" >/dev/null ||
@@ -9920,6 +9928,13 @@ FAKE_FILL_PAUSED_AFTER_MULTIPLY=1 FAKE_FILL_RESUME_FAIL_AFTER_MULTIPLY=1 run_clu
   fail "prepare accepted a failed multiplied fill resume: $(cat "$tmp/out")"
 ! grep -qF 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" ||
   fail "prepare started the multiplied server after its fill resume failed"
+
+prepare_stop_setup "$tmp/root-prepare-serving-refused"
+FAKE_SEARCH_SERVING_FAIL=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC != 0)) || fail "prepare started a server after its serving mark failed"
+! grep -qF 'scale deployment dispatch-fill --replicas 1' "$fake/kubectl.log" ||
+  fail "prepare started dispatch-fill after its serving mark failed"
+pass "each server of prepare starts after its database's serving mark, and none starts once the mark is refused"
 }
 
 part_prepare_m1_failed() {

@@ -685,6 +685,7 @@ after_hour_servers_up() {
   if state_is '.migrate_step // false' && state_is '.migrate_job != false'; then
     migrate_job_run "${P}dispatch" || die "$MIGRATE_ERROR"
   fi
+  copy_mark_serving
   for line in "${lines[@]}"; do
     copy_is_ours "deployment ${line% *}" ||
       die "refusing to scale deployment ${line% *} to ${line#* }: the lock does not give this run that deployment (above)"

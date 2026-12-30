@@ -965,6 +965,7 @@ prepare_fill() {
   [ -z "$SEED_MANIFEST" ] ||
     kube set env "deployment/${P}dispatch-fill" DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000000 >/dev/null ||
     die "prepare: kubectl could not lift dispatch-fill's embedding quota, so it was not started"
+  copy_mark_serving
   scale_to "${P}dispatch-fill" 1
   deadline=$(($(now) + PREPARE_FILL_SECONDS))
   until [ "$PREPARE_FILL_STATE" = done ]; do
@@ -1097,6 +1098,7 @@ prepare_m1_build() {
     "$at"$'\n'"$(copy_script "" dispatch -check-target "")"
   started=$(utc_ms)
   prepare_natsfree_apply "${P}dispatch-m1" "$PREPARE_M1_ADDRESS" "$PREPARE_M1_SECRET" "$PREPARE_M1"
+  copy_mark_serving dispatch "$at"
   scale_to "${P}dispatch-m1" 1
   note "prepare: building the meaning graphs at multiple 1 on the clone $PREPARE_M1 (dispatch-m1, then loadgen seed-finish -only meaning_vectors)"
   left=$(($(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s) - $(now) - PREPARE_M1_MARGIN_SECONDS))
