@@ -1279,7 +1279,10 @@ test("Done narrowed to one agent says nothing of a failed refresh of the answers
     ).length;
   try {
     await waitFor(() => expect(pages.listed()).toBe("51"));
-    spyOn(api, "listMyReplies").mockRejectedValue(new Error("Dispatch is down"));
+    spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+      if (input?.state !== "dismissed") return dismissedPage([]);
+      throw new Error("Dispatch is down");
+    });
     spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
     pages.state.first = "down";
     await act(() => client.invalidateQueries());
