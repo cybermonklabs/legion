@@ -46,9 +46,8 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		}
 		_, waiting := inLine[issue.Key]
 		if waiting && issue.StoppedBy != "" && view.WaitingLine == nil {
-			view.Why = &api.WhyView{State: api.WhyWaiting,
-				Reason: "The stop of " + record.StopSource(issue.Key, issue.StoppedBy) +
-					" holds this issue's place. Its own authorized move to todo is required before it can take a slot."}
+			view.Why = &api.WhyView{State: api.WhyWaiting, Reason: fmt.Sprintf(
+				"The stop of %s holds this issue's place. Its own authorized move to todo is required before it can take a slot.", issue.StoppedBy)}
 			state.Issues[issue.Key] = view
 			continue
 		}

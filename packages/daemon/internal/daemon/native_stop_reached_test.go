@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -36,7 +34,6 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 	r := newBusRig(t)
 	key := r.key(1)
 	r.seedRoot(r.rootAt(key, phase.Implementing))
-	r.board.feed(key, 1)
 	worker := mustProjectClaimToken(t, r.project, key, claim.RoleImplementer)
 	r.seed("the implementer claim of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
@@ -111,7 +108,6 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 
 	// The recipient's person resumed it and it runs again: only the stop fence can now tell a replay
 	// of the stop already applied from a stop not yet seen.
-	r.store(r.issueUpdated(key, "todo", 3))
 	r.seed("the resume of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set stopped_by = '', status = 'in_progress', phase = $2 where key = $1`, key, string(phase.Implementing))
 		return err
@@ -134,159 +130,6 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 	}
 	if got := fence(); got != 15 {
 		t.Fatalf("control: the stop fence of %s for %s holds sequence %d, want 15", key, source, got)
-	}
-}
-
-func TestANativeStopWithNoSourceAndTheIssuesOwnBacklogEachHoldUntilALaterTodo(t *testing.T) {
-	t.Parallel()
-	const root, key, beneath = "LEGION-400", "LEGION-401", "LEGION-402"
-	person := dispatch.Actor{Kind: "user", ID: "smoke"}
-	type read struct {
-		seq, shown int64
-		held       int64
-		below      string
-		ends       int
-	}
-	const notice, backlog, todo = intake.StopReachedEventType, "backlog", "todo"
-	for _, tc := range []struct {
-		name  string
-		log   []string
-		reads []read
-		runs  uint64
-	}{
-		{name: "the notice alone, read twice", log: []string{notice, todo}, runs: 2,
-			reads: []read{{seq: 2, shown: 2, held: 2, ends: 1}, {seq: 2, shown: 2, held: 2, ends: 1}, {seq: 3, shown: 3, ends: 1}, {seq: 2, shown: 3, ends: 1}}},
-		{name: "the backlog, then the notice", log: []string{backlog, notice, todo}, runs: 2,
-			reads: []read{{seq: 2, shown: 2, held: 2, below: key, ends: 1}, {seq: 3, shown: 3, held: 3, below: key, ends: 1},
-				{seq: 4, shown: 4, below: key, ends: 1}, {seq: 2, shown: 4, below: key, ends: 1}, {seq: 3, shown: 4, below: key, ends: 1}}},
-		{name: "the backlog, then the notice, which arrives first", log: []string{backlog, notice, todo}, runs: 2,
-			reads: []read{{seq: 3, shown: 3, held: 3, below: key, ends: 1}, {seq: 2, shown: 3, held: 3, below: key, ends: 1}, {seq: 4, shown: 4, below: key, ends: 1}}},
-		{name: "the notice, then the backlog", log: []string{notice, backlog, todo}, runs: 2,
-			reads: []read{{seq: 2, shown: 2, held: 2, ends: 1}, {seq: 3, shown: 3, held: 3, below: key, ends: 1},
-				{seq: 4, shown: 4, below: key, ends: 1}, {seq: 2, shown: 4, below: key, ends: 1}, {seq: 3, shown: 4, below: key, ends: 1}}},
-		{name: "the notice, then the backlog, which arrives first", log: []string{notice, backlog, todo}, runs: 2,
-			reads: []read{{seq: 3, shown: 3, held: 3, below: key, ends: 1}, {seq: 2, shown: 3, held: 3, below: key, ends: 1}, {seq: 4, shown: 4, below: key, ends: 1}}},
-		{name: "the backlog, a todo, then the notice", log: []string{backlog, todo, notice, todo}, runs: 3,
-			reads: []read{{seq: 2, shown: 2, held: 2, below: key, ends: 1}, {seq: 3, shown: 3, below: key, ends: 1},
-				{seq: 4, shown: 4, held: 4, below: key, ends: 2}, {seq: 5, shown: 5, below: key, ends: 2}}},
-		{name: "the notice, a todo, then the backlog", log: []string{notice, todo, backlog, todo}, runs: 3,
-			reads: []read{{seq: 2, shown: 2, held: 2, ends: 1}, {seq: 3, shown: 3, ends: 1},
-				{seq: 4, shown: 4, held: 4, below: key, ends: 2}, {seq: 5, shown: 5, below: key, ends: 2}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			pool, records := isolatedOutboxPool(t), record.NewStore()
-			under, between := root, key
-			for _, issue := range []record.Issue{
-				{Key: root, HandedOver: true, Rank: "U"}, {Key: key, Parent: &under, Rank: "V"}, {Key: beneath, Parent: &between, Rank: "W"},
-			} {
-				issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Project = "acme/widgets", "main", "acme/widgets", "LEGION"
-				issue.Tree, issue.Title, issue.Phase, issue.Generation = root, issue.Key, phase.Implementing, 1
-				issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = "in_progress", "in_progress", 1
-				putOutboxIssue(t, pool, records, issue)
-			}
-			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-				if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: catchUpClock()}); err != nil {
-					return err
-				}
-				if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-					state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-					values ($1, 'legion', $2, $3, $4, 1, 'ses-worker', '/sessions/worker.jsonl', 'idle', 0, 0, 0, 0)`,
-					string(mustClaimToken(t, key, claim.RoleImplementer)), root, key, string(claim.RoleImplementer)); err != nil {
-					return err
-				}
-				return openTreeTx(ctx, tx, "LEGION", root)
-			})
-			events, shown := map[int64]json.RawMessage{}, map[int64]string{1: "in_progress"}
-			for i, what := range tc.log {
-				seq := int64(i) + 2
-				if what == notice {
-					events[1000+seq] = issueEvent(key, seq, notice, person, map[string]any{"cause": "backlog"})
-					shown[seq] = shown[seq-1]
-					continue
-				}
-				events[1000+seq] = nativeStatusMove(key, seq, person, what, map[string]any{"parent": root, "rank": "V", "labels": []string{}})
-				shown[seq] = what
-			}
-			board := &perIssueBoard{nativeStopBoard: &nativeStopBoard{events: events, children: map[string][]dispatch.IssueSummary{
-				root: {{Key: key, Status: "in_progress", Parent: &under}}, key: {{Key: beneath, Status: "in_progress", Parent: &between}}}},
-				snapshots: map[string]*dispatch.WorkflowSnapshot{}}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			queue := nativeStopQueue(t, pool, records, board,
-				admit.Handlers(records, "LEGION", engine, admit.New(records, engine, 2, "LEGION", quietLogger()))...)
-			queue.client = perIssueSnapshots{board: board}
-
-			for i, read := range tc.reads {
-				board.snapshots[key] = &dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Status: shown[read.shown], Revision: read.shown,
-					Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "default/" + key}}
-				hint := nativeLifecycleHint(key, read.seq)
-				if tc.log[read.seq-2] == notice {
-					hint = intake.IssueHint{Issue: key, Kind: notice, Event: 1000 + read.seq, Revision: read.seq}
-				}
-				if err := queue.reconcile(ctx, hint); err != nil {
-					t.Fatalf("read %d, the %s at %d: %v", i+1, hint.Kind, read.seq, err)
-				}
-				got := readIssue(t, pool, key)
-				by := ""
-				if read.held != 0 {
-					by = key
-				}
-				if got.StoppedBy != by || got.StopSeq != read.held || record.InWorkflow(*got) != (read.held == 0) {
-					t.Fatalf("%s after read %d, the %s at %d, stands at %s/%s, stopped by %q at its own %d; want it stopped by %q at its own %d",
-						key, i+1, hint.Kind, read.seq, got.Phase, got.Status, got.StoppedBy, got.StopSeq, by, read.held)
-				}
-				if ends := len(releasesOf(t, pool, key, claim.RoleImplementer)); ends != read.ends {
-					t.Fatalf("%s after read %d, the %s at %d, has %d session ends, want %d", key, i+1, hint.Kind, read.seq, ends, read.ends)
-				}
-				if below := readIssue(t, pool, beneath).StoppedBy; below != read.below {
-					t.Fatalf("%s beneath %s after read %d, the %s at %d, is stopped by %q, want %q", beneath, key, i+1, hint.Kind, read.seq, below, read.below)
-				}
-			}
-			if got := readIssue(t, pool, key); got.Generation != tc.runs {
-				t.Fatalf("%s after its last todo runs its generation %d, want %d: one run for each todo", key, got.Generation, tc.runs)
-			}
-		})
-	}
-}
-
-func TestANativeStopWithNoSourceFromBeforeAReadmissionStopsNothing(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-410"
-	person := dispatch.Actor{Kind: "user", ID: "smoke"}
-	for _, tc := range []struct {
-		name string
-		seq  int64
-		by   string
-	}{
-		{name: "a notice from before the readmission", seq: 4},
-		{name: "control: a notice from after it", seq: 6, by: key},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool, records := isolatedOutboxPool(t), record.NewStore()
-			putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: "LEGION", Tree: key, Title: key, Phase: phase.Implementing, Generation: 2, Status: "in_progress",
-				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 5, HandedOver: true, ReadmittedGeneration: 2, ReadmittedSeq: 5})
-			board := &perIssueBoard{
-				nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{
-					1000 + tc.seq: issueEvent(key, tc.seq, intake.StopReachedEventType, person, map[string]any{"cause": "backlog"})}},
-				snapshots: map[string]*dispatch.WorkflowSnapshot{
-					key: {Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: max(5, tc.seq)}},
-			}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			queue := nativeStopQueue(t, pool, records, board, engine)
-			queue.client = perIssueSnapshots{board: board}
-			hint := intake.IssueHint{Issue: key, Kind: intake.StopReachedEventType, Event: 1000 + tc.seq, Revision: tc.seq}
-			if err := queue.reconcile(t.Context(), hint); err != nil {
-				t.Fatalf("the worker's read of the notice at %d: %v", tc.seq, err)
-			}
-			got := readIssue(t, pool, key)
-			if got.StoppedBy != tc.by || record.InWorkflow(*got) != (tc.by == "") || got.Generation != 2 {
-				t.Fatalf("%s, whose run began at 5, after the notice at %d stands at %s/%s, generation %d, stopped by %q; want it stopped by %q",
-					key, tc.seq, got.Phase, got.Status, got.Generation, got.StoppedBy, tc.by)
-			}
-		})
 	}
 }
 

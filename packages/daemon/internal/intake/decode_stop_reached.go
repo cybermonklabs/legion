@@ -31,6 +31,11 @@ var stopReachedCauses = map[string]record.StopCause{
 
 // decodeStopReached builds the fact the cross-project stop handler takes. Every refusal here is an
 // error rather than a silent skip: a dropped stop leaves an issue running that a person stopped.
+// `by` and `by_seq` are both absent where Dispatch does not show this daemon the stopped issue; the
+// fact then names record.HiddenAncestor at the notice's own sequence. One of them alone has no safe
+// default. `by_seq` is the shape that most needs saying so — a missing number decodes as 0, and the
+// recipient's fence keys on `by_seq` being newer than the one it holds, so a zero would read as
+// "already seen" against a second zero and drop the stop.
 func decodeStopReached(event dispatchEvent) (Fact, error) {
 	var payload struct {
 		By    string `json:"by"`
@@ -40,22 +45,19 @@ func decodeStopReached(event dispatchEvent) (Fact, error) {
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
 		return nil, fmt.Errorf("decode Dispatch stop payload of %s: %w", event.IssueKey, err)
 	}
-	stop := StopReached{Issue: event.IssueKey, By: payload.By, BySeq: payload.BySeq, Seq: event.Seq}
 	if payload.By == "" && payload.BySeq == 0 {
-		stop.By, stop.BySeq = event.IssueKey, event.Seq
-	}
-	if !claim.IsIssueKey(stop.By) {
-		return nil, fmt.Errorf("the stop reaching %s names no issue it is the stop of: by %q", stop.Issue, stop.By)
+		payload.By, payload.BySeq = record.HiddenAncestor, event.Seq
+	} else if !claim.IsIssueKey(payload.By) {
+		return nil, fmt.Errorf("the stop reaching %s names no issue it is the stop of: by %q", event.IssueKey, payload.By)
 	}
 	cause, named := stopReachedCauses[payload.Cause]
 	if !named {
 		return nil, fmt.Errorf("the stop of %s reaching %s names the cause %q, which no producer sends",
-			stop.Source(), stop.Issue, payload.Cause)
+			payload.By, event.IssueKey, payload.Cause)
 	}
-	stop.Cause = cause
-	if stop.BySeq <= 0 {
+	if payload.BySeq <= 0 {
 		return nil, fmt.Errorf("the stop of %s reaching %s carries the source sequence %d: "+
-			"the fence orders stops by it, and a missing one reads as a stop already seen", stop.Source(), stop.Issue, stop.BySeq)
+			"the fence orders stops by it, and a missing one reads as a stop already seen", payload.By, event.IssueKey, payload.BySeq)
 	}
-	return stop, nil
+	return StopReached{Issue: event.IssueKey, By: payload.By, Cause: cause, BySeq: payload.BySeq, Seq: event.Seq}, nil
 }

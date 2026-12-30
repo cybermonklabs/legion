@@ -1,22 +1,10 @@
 kind: Fixed
 body: |-
   Legion takes Dispatch's notice of a stop that leaves out both `by` and `by_seq`, which name the
-  stopped issue above and the sequence of its stop. Dispatch will leave them out where that issue is
-  in a project hidden from the reader. The notice stops the issue it is written on, and the record
-  keeps the stop under that issue's own key at the notice's own sequence. The issue's own later
-  `todo` resumes it, as it does after any other stop. A notice with one of the two fields and not
-  the other is refused, as before. Where such a stop reaches a worker that keeps its turn, the
-  message to it says that Dispatch does not show whose stop it is. The reason of a stopped root that
-  keeps its place in the waiting line now names both cases where the stop stands under the root's
-  own key: a stop of the root itself, or of an issue above it that Dispatch does not show.
-
-  A session's `todo` no longer resumes a child that the session parked once an ancestor's stop notice
-  reaches it. This includes a notice whose walk took the stop fence first and a parked child with
-  descendants. A person or the controller resumes it. A person's or controller's authorized `todo`
-  is compared with the stored stop sequence. Where that sequence is unknown, the issue's own log
-  dates it, even when its record already read a later unrelated event. Only an own-key hold without
-  a known stop event uses the record's cursor. The messages about an architect that cannot start,
-  and about a production check that starts no look, also allow an own stop or an unseen ancestor's stop.
+  stopped issue above and the sequence of its stop. Dispatch leaves them out where that issue is in a
+  project that the daemon may not see. The notice stops the issue as a stop by an issue of another
+  project does, and the same moves to `todo` resume it. A text that names whose stop it is says
+  that Dispatch does not show it. A notice with only one of the two fields is refused, as before.
 time: 2026-12-29T06:11:09Z
 custom:
     Issue: INFRA-10021

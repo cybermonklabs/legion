@@ -36,7 +36,7 @@ func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if status == labelRemovedLeave {
 		cause = record.StopLabelRemoved
 	}
-	in := record.StopInput{Issue: issue.Key, By: issue.Key, Source: issue.Key, Cause: cause, BySeq: seq}
+	in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: cause, BySeq: seq}
 	if status == labelRemovedLeave {
 		reaches, err := e.stopReaches(ctx, tx, issue)
 		if err != nil {
@@ -1226,7 +1226,7 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if err != nil {
 		return nil, err
 	}
-	e.logOnCommit(ctx, "workflow: a stop reached an issue", "issue", in.Issue, "by", in.Source,
+	e.logOnCommit(ctx, "workflow: a stop reached an issue", "issue", in.Issue, "by", in.By,
 		"cause", string(in.Cause), "stopped", len(marked))
 	return fenced, nil
 }
@@ -1281,15 +1281,15 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		}
 	}
 	if in.LeaveStatus == "" && stopNeedsRelease(ctx, issue) {
-		request := record.SuperviseRequest{Op: "end_session", CutsTurn: true, Release: true, Reason: leftReason(in.Source, status)}
+		request := record.SuperviseRequest{Op: "end_session", CutsTurn: true, Release: true, Reason: leftReason(in.By, status)}
 		if err := e.superviseIssueClaims(ctx, tx, issue, request, true); err != nil {
 			return nil, nil, err
 		}
 	}
-	if err := e.stopMembers(ctx, tx, root, members, status, in.Source); err != nil {
+	if err := e.stopMembers(ctx, tx, root, members, status, in.By); err != nil {
 		return nil, nil, err
 	}
-	return marked, fenced, e.stopTrees(ctx, tx, trees, status, in.Source)
+	return marked, fenced, e.stopTrees(ctx, tx, trees, status, in.By)
 }
 
 // treeStops answers the separate trees beneath a stop's issue that it reaches and the keys it marks
@@ -1363,7 +1363,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	}
 	if issue == nil {
 		e.logOnCommit(ctx, "workflow: a stop names an issue this project does not record",
-			"issue", fact.Issue, "by", fact.Source(), "cause", string(fact.Cause))
+			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
 	if parkedHere(*issue) {
@@ -1379,23 +1379,21 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	if fact.BySeq <= 0 {
 		return intake.Result{}, unsequencedStop(fact)
 	}
-	if !fact.SourceHidden() {
-		claimed, err := e.claimStop(ctx, tx, fact, fact.Issue)
-		if err != nil || !claimed {
-			return intake.Result{}, err
-		}
+	claimed, err := e.claimStop(ctx, tx, fact, fact.Issue)
+	if err != nil || !claimed {
+		return intake.Result{}, err
 	}
 	if held {
 		e.logOnCommit(ctx, "workflow: a stop of another project's issue reached one that a stop already holds; it keeps that stop",
-			"issue", fact.Issue, "by", fact.Source(), "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
+			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
-	in := record.StopInput{Issue: fact.Issue, By: fact.By, Source: fact.Source(), Cause: fact.Cause, BySeq: fact.BySeq, Alone: true}
+	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq, Alone: true}
 	if issue.Phase == phase.Done {
 		_, err := e.ApplyStop(ctx, tx, *issue, in)
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), in.Source, in)
+	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), fact.By, in)
 }
 
 func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReached, key string) (bool, error) {
@@ -1404,7 +1402,7 @@ func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReach
 		return claimed, err
 	}
 	e.logOnCommit(ctx, "workflow: a stop of another project's issue already reached this one",
-		"issue", key, "named", fact.Issue, "by", fact.Source(), "bySeq", fact.BySeq, "cause", string(fact.Cause))
+		"issue", key, "named", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause))
 	return false, nil
 }
 

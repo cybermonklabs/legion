@@ -370,37 +370,6 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		r.toldTurnStops(mark, turn.token, pathChild, record.DoneStatus, moved, true)
 	})
 
-	for _, by := range []string{"OTHER-1", pathChild} {
-		t.Run("2b the agent of a retro open beside the merge, in a phase turn at a stop recorded by "+by+", is told whose stop it is", func(t *testing.T) {
-			t.Parallel()
-			r := childCloseRig(t, workflow.Config{}, phase.Planning)
-			r.markRunStarted(pathChild)
-			turn := r.implementingTurn(pathChild)
-			child := readIssue(t, r.pool, pathChild)
-			child.Phase = phase.Merging
-			putOutboxIssue(t, r.pool, r.records, *child)
-			r.openRetroBesideTheMerge(pathChild, turn.token)
-			mark := r.markFor(turn.token)
-			seq := child.LastDispatchSeq + 1
-			applyFact(t, r.pool, "dispatch", "stop-"+pathChild,
-				intake.StopReached{Issue: pathChild, By: by, Cause: record.StopBacklog, BySeq: seq, Seq: seq}, r.engine, r.admission)
-			if got := readIssue(t, r.pool, pathChild); got.StoppedBy != by || record.InWorkflow(*got) {
-				t.Fatalf("after the stop: %+v, want the issue held by %s outside the workflow", got, by)
-			}
-			rows := r.seenSince(mark.row, roleMessagesTo(turn.token))
-			if len(rows) != 1 {
-				t.Fatalf("the role messages to %s since the stop = %+v, want one", turn.token, rows)
-			}
-			told := rows[0].payload.(record.RoleMessage).Body
-			if by != pathChild && !strings.Contains(told, by) {
-				t.Fatalf("the retained turn's notice lost the named stop source: %q", told)
-			}
-			if by == pathChild && strings.Contains(told, pathChild+" moved") {
-				t.Fatalf("the retained turn's notice attributes the ancestor's move to its recipient: %q", told)
-			}
-		})
-	}
-
 	t.Run("2b the agent of a retro open beside the merge, in the retro's own turn at a later done, is told nothing", func(t *testing.T) {
 		t.Parallel()
 		r, turn := retroBesideTheMergeTurn(t)

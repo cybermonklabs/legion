@@ -309,11 +309,23 @@ const (
 	todoNotMoveLine    = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
 )
 
+// provenHold is the event that holds an issue, by the sequence of that event in the issue's own log.
 type provenHold struct {
 	by  string
 	seq int64
 }
 
+// existingHoldOf reads, where key's record names no event that holds it (StopSeq 0), that event
+// from key's own Dispatch event log: a hold from before stop_seq existed, or a walk mark whose own
+// notice applied as a duplicate before the notice recorded its sequence. It is key's newest own stop
+// event (a move to a parked status or the removal of the Legion label) where key holds itself, else
+// key's newest issue.stopped notice of the stop of the issue that holds it. Where key holds itself
+// and the log read shows no such event, the record applied its own stop at or before its own cursor
+// (LastDispatchSeq, read here before the todo is applied), unless the stop is an own move to a
+// parked status that is not Parked (the daemon's own write) and that the record has not read yet.
+// The hold's sequence is then the later of that cursor and key's newest own move to a parked status
+// by any actor. A zero sequence says none of these shows one: the hold stays, and its notice
+// records the sequence when it is applied.
 func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (provenHold, error) {
 	current, err := store.ReadOnly(ctx, q.work.pool, "read the hold of "+key, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, key)
@@ -323,12 +335,10 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 	}
 	log, err := q.work.dispatch.EventsAfter(ctx, key, 0)
 	if err != nil {
-		return provenHold{}, fmt.Errorf("read the event log of %s for the stop of %s that holds it: %w",
-			key, record.StopSource(key, current.StoppedBy), err)
+		return provenHold{}, fmt.Errorf("read the event log of %s for the event of the stop of %s that holds it: %w", key, current.StoppedBy, err)
 	}
 	hold := provenHold{by: current.StoppedBy}
-	proven := hold.by == key
-	var latest int64
+	ownPark := int64(0)
 	for i, raw := range log {
 		var head struct {
 			ID   int64  `json:"id"`
@@ -338,33 +348,30 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return provenHold{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
 		}
-		stops := head.Type == intake.StopReachedEventType
-		if hold.by != key {
-			matches, err := holdingStopNotice(q.work.dispatchProject, *current, raw)
-			if err != nil {
+		holds := false
+		switch {
+		case hold.by != key:
+			if holds, err = holdingStopNotice(q.work.dispatchProject, *current, raw); err != nil {
 				return provenHold{}, err
 			}
-			proven = proven || matches
-			stops = matches
-		}
-		if hold.by == key && head.Type == "issue.updated" {
+		case head.Type == "issue.updated":
 			stored := func(context.Context, string, int64) (json.RawMessage, bool, error) { return raw, true, nil }
-			change, _, err := intake.ReadTaskIssueLifecycle(ctx, stored,
+			change, moved, err := intake.ReadTaskIssueLifecycle(ctx, stored,
 				intake.IssueHint{Issue: key, Kind: head.Type, Event: head.ID, Revision: head.Seq, Lifecycle: true})
 			if err != nil {
 				return provenHold{}, err
 			}
-			stops = change.Parked || change.RemovedLabel
+			holds = change.Parked || change.RemovedLabel
+			if moved.StatusChanged && (dispatch.Parked(moved.Status) || moved.Status == "triage") {
+				ownPark = max(ownPark, head.Seq)
+			}
 		}
-		if stops {
-			latest = max(latest, head.Seq)
+		if holds && head.Seq > hold.seq {
+			hold.seq = head.Seq
 		}
 	}
-	if proven {
-		hold.seq = latest
-		if hold.by == key && hold.seq == 0 {
-			hold.seq = current.LastDispatchSeq
-		}
+	if hold.by == key && hold.seq == 0 {
+		hold.seq = max(current.LastDispatchSeq, ownPark)
 	}
 	return hold, nil
 }
@@ -392,32 +399,35 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if err != nil {
 		return err
 	}
+	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
+	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
+	// stop already holds the issue at a known event (StopSeq > 0), the notice raises that event to its
+	// own sequence, so a todo older than the notice, delivered late, leaves the hold. A hold whose
+	// event is not known (StopSeq 0) stays unknown: its own notice may still come after the todo.
 	holdSeq := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) error {
 		stop, ok := settled.(intake.StopReached)
-		if !ok {
+		if !ok || stop.Seq <= 0 {
 			return nil
 		}
 		held, err := q.work.records.Issue(ctx, tx, stop.Issue)
 		if err != nil || held == nil {
 			return err
 		}
-		if held.StoppedBy == "" {
-			return nil
+		by := stop.By
+		if held.StoppedBy != stop.By {
+			if held.StoppedBy == "" || held.StopSeq == 0 {
+				return nil
+			}
+			by = held.StoppedBy
 		}
-		if _, err := q.work.records.MarkStopped(ctx, tx, []string{stop.Issue}, stop.By); err != nil {
-			return err
-		}
-		if stop.Seq <= 0 || held.StopSeq == 0 && (stop.SourceHidden() || held.StoppedBy != stop.By) {
-			return nil
-		}
-		_, err = q.work.records.HoldStopSeq(ctx, tx, stop.Issue, held.StoppedBy, stop.Seq)
+		_, err = q.work.records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
 		return err
 	})
 	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...)
 	if err != nil || recipient == nil || result.Duplicate {
 		return err
 	}
-	return q.wakeUnheldBeneath(ctx, fact)
+	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
@@ -980,7 +990,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 				continue
 			}
 			q.work.log.Info("issue worker: a stop notice the worker missed is applied at its own event", "issue", snapshot.Issue,
-				"event_id", intake.DispatchEventID(notice.Event), "seq", notice.Fact.Seq, "by", notice.Fact.Source(), "bySeq", notice.Fact.BySeq,
+				"event_id", intake.DispatchEventID(notice.Event), "seq", notice.Fact.Seq, "by", notice.Fact.By, "bySeq", notice.Fact.BySeq,
 				"recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			if err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
 				return err
@@ -1212,7 +1222,12 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				})
 				return nil
 			}
-			if current.StopSeq == 0 && current.StoppedBy == existing.by {
+			// A hold whose record names no event is proven from the issue's own log, read before
+			// this transaction: a todo after that event clears it, as one after a recorded event does.
+			if current.StopSeq == 0 && existing.seq > 0 && existing.seq < issue.Seq && current.StoppedBy == existing.by {
+				if _, err = records.HoldStopSeq(ctx, tx, hint.Issue, existing.by, existing.seq); err != nil {
+					return err
+				}
 				current.StopSeq = existing.seq
 			}
 			if !current.TodoClearsHold(issue.Seq) {
@@ -1650,8 +1665,8 @@ func (q *taskIssueQueue) wakeProvenRunsBeneath(ctx context.Context, key, source 
 	return nil
 }
 
-func (q *taskIssueQueue) wakeUnheldBeneath(ctx context.Context, fact intake.StopReached) error {
-	beneath, err := q.recordedBeneath(ctx, fact.Issue)
+func (q *taskIssueQueue) wakeUnheldBeneath(ctx context.Context, key, source string) error {
+	beneath, err := q.recordedBeneath(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -1660,7 +1675,7 @@ func (q *taskIssueQueue) wakeUnheldBeneath(ctx context.Context, fact intake.Stop
 		if err != nil {
 			return err
 		}
-		if issue != nil && (fact.SourceHidden() || issue.StoppedBy != fact.By) {
+		if issue != nil && (issue.StoppedBy != source || source == record.HiddenAncestor) {
 			q.wakeLifecycleIssue(ctx, member)
 		}
 	}

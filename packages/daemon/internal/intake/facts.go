@@ -1141,16 +1141,16 @@ type LingerExpired struct {
 
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 
-// StopReached says that an ancestor's stop reaches Issue in this daemon's project.
-// Dispatch writes one on every open descendant of a stopped issue, including descendants in the
-// stopped issue's own project: it cannot know which rows a daemon's own walk reaches. A daemon can
-// take one stop twice, by its walk and by the notice, and a notice can arrive after its recipient
-// was readmitted. settleStopReached refuses such a late notice.
+// StopReached says that a stop of the issue By reaches the issue Issue of this daemon's project.
+// Dispatch writes one on every open descendant of a stopped issue, in every project, the stopped
+// issue's own included: it cannot know which rows a daemon's own walk reaches. So a daemon can
+// take one stop twice, by its walk and by the notice, and a notice can arrive after the issue it
+// names was readmitted. settleStopReached refuses such a late notice.
 //
-// When Dispatch shows the source, By names the ancestor and BySeq is the stopping event's sequence
-// on that ancestor. The ancestor's sequence and the recipient's sequence are not interchangeable.
+// BySeq is the Dispatch sequence of the event on By, in By's own project, never this issue's own
+// sequence: the two run in different projects, and this issue's is routinely the higher.
 //
-// When Dispatch does not show the source, By is Issue and BySeq is Seq (SourceHidden).
+// Where Dispatch does not show the stopped issue, By is record.HiddenAncestor and BySeq is Seq.
 //
 // Seq is this notice's own sequence on Issue, read from the event's envelope. It orders the notice
 // against the issue's own events. Zero means unknown, and such a notice applies unconditionally.
@@ -1163,18 +1163,6 @@ type StopReached struct {
 }
 
 func (f StopReached) namedIssue() (string, bool) { return f.Issue, true }
-
-// SourceHidden says that Dispatch does not show whose stop this is. An issue is not its own
-// ancestor, so By equal to Issue names no source.
-func (f StopReached) SourceHidden() bool { return f.By == f.Issue }
-
-// Source names the stopped issue in a text for a reader: By, or that Dispatch does not show it.
-func (f StopReached) Source() string {
-	if f.SourceHidden() {
-		return "an ancestor that Dispatch does not show"
-	}
-	return f.By
-}
 
 type DaemonBooted struct {
 	Boot int64
@@ -1799,7 +1787,7 @@ func settleStopReached(ctx context.Context, tx pgx.Tx, stop StopReached) (Fact, 
 	}
 	recorded, err := record.NewStore().Issue(ctx, tx, stop.Issue)
 	if err != nil {
-		return nil, false, 0, fmt.Errorf("read the record of %s before applying the stop of %s at %d: %w", stop.Issue, stop.Source(), stop.Seq, err)
+		return nil, false, 0, fmt.Errorf("read the record of %s before applying the stop of %s at %d: %w", stop.Issue, stop.By, stop.Seq, err)
 	}
 	if recorded != nil && recorded.ReadmittedSeq > stop.Seq {
 		return nil, false, recorded.ReadmittedSeq, nil

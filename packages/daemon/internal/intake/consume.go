@@ -1631,7 +1631,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 func outdatedFactLog(eventID string, fact Fact, outdatedBy int64) (string, []any) {
 	if stop, ok := fact.(StopReached); ok {
 		return OutdatedStopNoticeLine, []any{"event_id", eventID, "issue", stop.Issue, "seq", stop.Seq,
-			"by", stop.Source(), "by_seq", stop.BySeq, "readmitted", outdatedBy}
+			"by", stop.By, "by_seq", stop.BySeq, "readmitted", outdatedBy}
 	}
 	issue, _ := fact.(DispatchIssue)
 	return OutdatedIssueFactLine, []any{"event_id", eventID, "issue", issue.Key, "seq", issue.Seq, "applied", outdatedBy}

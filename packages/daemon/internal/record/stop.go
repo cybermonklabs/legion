@@ -53,17 +53,28 @@ const (
 	StopCancelled StopCause = "cancelled"
 )
 
-// StopInput names one issue a stop reaches, the source key that orders it, and what caused it.
-// By names the stopped issue, possibly in another project, or Issue for a notice whose source is
-// hidden. Source names the stopped issue in a text for a reader. BySeq is the sequence of the stop's
-// event in By's event log, which for a hidden-source notice is the notice's own, or zero where the
-// entry does not know it. Alone keeps the stop from what lies beneath Issue.
-type StopInput struct {
-	Issue  string
-	By     string
-	Source string
-	Cause  StopCause
+// HiddenAncestor stands for the stopped issue in a stop whose source Dispatch does not show this
+// daemon. It is no issue key, so such a stop acts as the stop of an issue of another project does. The
+// record stores it, and a text that names the source of a stop prints it, so it keeps these words.
+//
+// Two ancestors that Dispatch does not show are one source to ClaimStopSeen, since no notice tells
+// them apart. A notice of one of them that is applied after a newer notice of the other is not taken,
+// where that of a named ancestor would be. If a person's todo has lifted the newer stop by then, the
+// issue is not held again.
+const HiddenAncestor = "an ancestor that Dispatch does not show"
 
+// StopInput names one issue a stop reaches, the issue whose stop it is, and what caused it. By may
+// name an issue of another project, which is why it is a key rather than a record, or HiddenAncestor.
+type StopInput struct {
+	Issue string
+	By    string
+	Cause StopCause
+
+	// BySeq is the Dispatch sequence of By's own event that made the stop, in By's own project: the
+	// by_seq Dispatch's notice of the stop carries to each open descendant of By. For HiddenAncestor
+	// it is the sequence of the notice in this issue's own log. A stop that knows it claims (issue,
+	// By, BySeq) on each issue it marks or releases, so the same stop reaching an issue again by
+	// another route applies nothing there. Zero where the entry does not know it.
 	BySeq int64
 
 	// LeaveStatus is set when the caller owns the named issue's leave.
@@ -75,13 +86,4 @@ type StopInput struct {
 	SparesIssue bool
 
 	Alone bool
-}
-
-// StopSource names, in a text for a reader, the issue whose stop the record says holds key. A stop
-// recorded under key itself is key's own, or that of an ancestor that Dispatch does not show.
-func StopSource(key, by string) string {
-	if by != key {
-		return by
-	}
-	return key + " itself or an ancestor that Dispatch does not show"
 }

@@ -135,26 +135,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
   A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  Dispatch leaves the stopped ancestor out of an `issue.stopped` notice where the daemon may not know that issue.
+  Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue itself, so the issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
   Verification parks with no stop recorded still resume on an in-workflow status.
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
-
-- Dispatch's `issue.stopped` notice stops its recipient even when the ancestor's project is hidden and the notice names neither the ancestor nor its stopping sequence.
-  Such a stop is recorded under the recipient's own key at the notice's own sequence.
-  A hidden notice claims no already-seen stop mark: the recipient's own-key mark belongs to its own parks.
-  The record's own-key stop can therefore mean its own stop or an unseen ancestor's stop; text derived from that record must allow both.
-  A person's or controller's authorized `todo` clears a hold only after its stored stop sequence.
-  Where that sequence is unknown, a named holder is dated only by its latest matching stop notice in the recipient's own log.
-  A hidden notice can match a holder from another project when Dispatch does not show that source.
-  An unknown hold under the recipient's own key instead counts every stop notice, own park and label removal in that log.
-  Only an own-key hold with neither a stored sequence nor a stop event in that log uses the record's cursor instead.
-  A notice that reaches an unknown hold from a different source does not date it.
-  A session resumes a child only from the stop that the session made.
-  Every applicable ancestor notice removes that permission, including one whose walk already took the stop fence or whose recipient is a parked intermediate.
-  Only a person or the project's controller resumes that child afterward.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
