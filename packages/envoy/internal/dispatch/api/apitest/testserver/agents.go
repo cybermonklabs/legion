@@ -48,7 +48,7 @@ func AnswerListRefilling(w http.ResponseWriter, retryAfter string) {
 	})
 }
 
-func RequireEnvoyRefilling(t *testing.T, route string, response *httptest.ResponseRecorder, retryAfter string) {
+func RequireEnvoyRefilling(t *testing.T, table []core.ApiRouteForTest, route string, response *httptest.ResponseRecorder, retryAfter string) {
 	t.Helper()
 	want := map[string]string{"code": "ENVOY_REFILLING", "error": "The agent list is refilling. Try again in a moment."}
 	if response.Code != http.StatusServiceUnavailable {
@@ -56,7 +56,7 @@ func RequireEnvoyRefilling(t *testing.T, route string, response *httptest.Respon
 	}
 	path, _, _ := strings.Cut(route, "?")
 	wantType := ""
-	for _, declared := range ReadOnlyTable() {
+	for _, declared := range table {
 		if declared.Method == http.MethodGet && declared.Pattern == path {
 			wantType = core.ApiRouteRefusalFormForTest(declared).ContentType()
 			break

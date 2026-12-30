@@ -29,8 +29,6 @@ var RouteTourTestHooks bool
 
 const TourAccessAccount = "system:serviceaccount:agent-secrets:broker"
 
-const TourSessionMoveWatch = "system:serviceaccount:agent-sessions:tour-session-watch"
-
 const TourContentWriteInstructions = "Shorten the route probe question."
 
 type TourIssue struct {

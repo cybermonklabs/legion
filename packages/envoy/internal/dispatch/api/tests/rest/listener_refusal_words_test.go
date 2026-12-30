@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -196,7 +197,7 @@ func TestAnUnansweredTestHookCallNamesNoneOfItsFailuresWords(t *testing.T) {
 	logged := apitest.CaptureDebugLog(t)
 	fanout := api.NewTestHookFanoutForTest(api.TestHookFanoutFieldsForTest{Server: testserver.DirectServer(core.Deps{})})
 	const disconnect = "/api/v1/live/_test/disconnect"
-	hooked := testserver.ReadOnlyTable()
+	hooked := apptest.ReadOnlyTable()
 	for _, pattern := range []string{disconnect, core.TestHookV2PatternForTest(disconnect)} {
 		t.Run(pattern, func(t *testing.T) {
 			index := slices.IndexFunc(hooked, func(route core.ApiRouteForTest) bool {

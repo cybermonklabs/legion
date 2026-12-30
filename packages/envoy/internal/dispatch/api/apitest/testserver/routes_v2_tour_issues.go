@@ -326,6 +326,18 @@ func issuesTourSteps() []TourStep {
 			Missing: append([]TourMissing{{Param: "block_id", Value: "b-nope-404", Code: apicode.BlockNotFound}}, issueMissing...),
 		},
 		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				project := tour.ProjectOf(t, issue)
+				request := OutageByItsDaemon(t, tour, project, map[string]any{
+					"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": apitest.DaemonSessionOf(project),
+				})
+				request.Path = map[string]string{"key": issue.Key}
+				return request
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/references", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue, project := tour.Issue(t), tour.Project(t)
