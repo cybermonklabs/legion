@@ -29,6 +29,19 @@ func (input EditAskInput) empty() bool {
 		input.Options == nil && input.Multiple == nil && input.Urgency == nil
 }
 
+// EditAskReferenceInput changes an ask's attached reference together with its options, multiple or
+// urgency. A block-backed ask takes no reference edit, so this edit writes no document text and
+// takes no delete count.
+type EditAskReferenceInput struct {
+	Ref              *string            `json:"ref" description:"Send a Dispatch reference to replace the attached reference, or an empty string to clear it."`
+	Question         *string            `json:"question,omitempty" description:"Refused. This route keeps the question; reword it with PATCH /api/v1/asks/{id}."`
+	AuthoredQuestion *string            `json:"authored_question,omitempty" description:"Refused, as question is."`
+	Options          *[]model.AskOption `json:"options"`
+	Multiple         *bool              `json:"multiple"`
+	Urgency          *string            `json:"urgency"`
+	Actor            *model.Actor       `json:"actor"`
+}
+
 // EditAskV2Input rewords an ask, or hands it to another person.
 type EditAskV2Input struct {
 	EditAskInput
@@ -45,25 +58,29 @@ func RefuseTwoEdits(input EditAskV2Input) error {
 
 // Edit rewords an ask on /api/v1.
 func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
-	h.editV1(w, r, false)
-}
-
-// EditReference applies a reference edit together with other fields on /api/v1.
-func (h *Routes) EditReference(w http.ResponseWriter, r *http.Request) {
-	h.editV1(w, r, true)
-}
-
-func (h *Routes) editV1(w http.ResponseWriter, r *http.Request, reference bool) {
 	var input EditAskInput
 	if !h.decode(w, r, &input) {
 		return
 	}
-	if reference && (input.Ref == nil || input.Question != nil || input.AuthoredQuestion != nil ||
-		(input.Options == nil && input.Multiple == nil && input.Urgency == nil)) {
+	h.editV1(w, r, input)
+}
+
+// EditReference applies a reference edit together with other fields on /api/v1.
+func (h *Routes) EditReference(w http.ResponseWriter, r *http.Request) {
+	var input EditAskReferenceInput
+	if !h.decode(w, r, &input) {
+		return
+	}
+	if input.Ref == nil || input.Question != nil || input.AuthoredQuestion != nil ||
+		(input.Options == nil && input.Multiple == nil && input.Urgency == nil) {
 		h.Kit.Refuse(w, r, apicode.RefuseInput("ref", apicode.InvalidAsk,
 			"send ref and at least one of options, multiple or urgency, without a question"))
 		return
 	}
+	h.editV1(w, r, EditAskInput{Ref: input.Ref, Options: input.Options, Multiple: input.Multiple, Urgency: input.Urgency, Actor: input.Actor})
+}
+
+func (h *Routes) editV1(w http.ResponseWriter, r *http.Request, input EditAskInput) {
 	ask, ok := h.reword(w, r, input, nil)
 	if !ok {
 		return
