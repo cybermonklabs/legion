@@ -509,7 +509,6 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 					values ($1, 2, $2, $3, 99, 'success', $4, now(), now(), now(), 1, 1, 'seeded-fork-status')`,
 					forkRepo, parentSHA, ciContext, activation.Add(-time.Minute))
 			}
-			// These statuses are newer than the lane's five-minute activation margin.
 			statusAt := activation.Add(6 * time.Minute)
 			rig.github.head(parentSHA, &fakeHead{statuses: []map[string]any{
 				fakeStatusAt(101, ciContext, "success", statusAt, "ci-bot[bot]", 77),
