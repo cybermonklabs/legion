@@ -4,6 +4,7 @@ parent: dispatch-platform
 depends_on:
   clock: build
   contracts: build
+  dispatch-asks-followrows: build
   dispatch-github: build
   dispatch-lib: build
   dispatch-model: build

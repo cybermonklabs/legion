@@ -254,11 +254,12 @@ func DocumentSessionAuthors(artifacts string) string {
 `
 }
 
-// Followers reads the followers of each ask of asks (a uuid[] expression): each row is the ask's
-// id and a session's id, each ask's in the order the sessions followed it.
-func Followers(asks string) string {
+// Followers reads the followers of each ask of asks (a uuid[] expression) from rows, the select of
+// the rows of asks' followers (Rules.AskFollowers): each row is the ask's id and a session's id,
+// each ask's in the order the sessions followed it.
+func Followers(rows, asks string) string {
 	return `
-		select ask_id::text, session_id from ask_followers
+		select ask_id::text, session_id from ` + rows + ` f
 		where ask_id = any(` + asks + `)
 		order by ask_id, since, session_id
 	`
