@@ -1386,10 +1386,21 @@ func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrit
 		told += fmt.Sprintf(" The reason the close posts is on no issue; it begins %q.", refusedPreview(payload.Reason))
 	}
 	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: told}
-	return func(ctx context.Context, tx pgx.Tx) error { return r.tellRefusal(ctx, tx, row.Issue, notice) }, func() {
-		r.log.Warn("outbox close request refused by Dispatch; its architect is told", "row", row.ID, "issue", row.Issue,
-			"error", storetext.FarSideError(cause.Error()))
-	}
+	outcome := "its architect is told"
+	return func(ctx context.Context, tx pgx.Tx) error {
+			asksAgain, err := r.records.CloseRequestBeside(ctx, tx, row, payload.CloseGeneration)
+			if err != nil {
+				return err
+			}
+			if asksAgain {
+				outcome = "the request queued beside it asks again"
+				return nil
+			}
+			return r.tellRefusal(ctx, tx, row.Issue, notice)
+		}, func() {
+			r.log.Warn("outbox close request refused by Dispatch; "+outcome, "row", row.ID, "issue", row.Issue,
+				"error", storetext.FarSideError(cause.Error()))
+		}
 }
 
 const statusWriteReads = 3

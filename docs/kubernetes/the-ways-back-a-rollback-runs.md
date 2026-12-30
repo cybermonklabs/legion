@@ -152,6 +152,13 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
   It makes only that project's held controller todo notices due at their original event time plus 30 seconds, changes neither the issue nor the payload, and leaves other projects, other notice kinds and already-released rows untouched.
   The earlier daemon publishes each released notice when it is due, or at its next outbox turn if the original due time has passed.
 
+- `close_look_way_back.sql`, for a rollback below the release that keeps a dropped close request only to look whether it had closed its issue.
+  That release keeps a queued close request that has a reason when a newer write or a move of its issue drops it: the `dispatch_status` row stays as a close whose `observedStatus` is `done` (`record.CloseLook`), and it asks Dispatch for nothing.
+  An earlier daemon decodes that row, ignores the value and asks Dispatch to close the issue, which can be one that a person took back.
+  Run it with the project's daemon stopped and before the earlier image is pinned.
+  It deletes that project's rows that only look, and leaves its real close requests, its other rows and every other project's rows as they are.
+  What it costs is a comment: where such a request had closed its issue and Dispatch's answer had not arrived, the reason of that close is posted nowhere.
+
 - `followed_topic_way_back.sql`, for a rollback below the release that wakes a role on a followed topic.
   That release queues a `supervise` start with wake kind `followed_topic` when a message on a followed topic wakes a released role, and an earlier daemon does not recognize that wake kind and retries the start every time it fails to decode the row.
   It rewrites each unfinished `supervise` start with wake kind `followed_topic` to `agent_message` for that project, keeps the wake detail and the rest of the payload unchanged, and the earlier daemon decodes `agent_message` and wakes the same claim the same way.
