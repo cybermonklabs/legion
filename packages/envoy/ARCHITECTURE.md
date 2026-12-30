@@ -49,7 +49,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every write is held to the record's bound, a settlement's claim and Dispatch's hold too: one that would pass it marks the record overflowed, since a refusal that left no mark would be tried again at each pass, and only a write that adds nothing to a record past its bound still lands.
 
 - An incomplete CI run census, which an earlier build's write leaves, proves no run of any App current: its settlement reports each surviving run as unresolved and names none as replaced, also under a claim taken while the census was whole, and says that the result is incomplete before any count.
-  Those runs include the ones only a per-App row or the concluded run below a check still holds, and a queued or running one holds settlement unless the recorded facts show it replaced, as in a whole census, though its settlement still names no run as replaced.
+  Those runs include the ones only a per-App row or the concluded run below a check still holds, and a queued or running one holds settlement unless the recorded facts show it replaced or its rerun ended, as in a whole census, though its settlement still names no run as replaced.
   A record marked whole that holds a run, or a newer result of one, outside its run list, as an earlier build's listing can leave it, is read as incomplete too; the stored mark stays, since Dispatch decides required checks by it, and no write of this build makes a record so.
 
 - A settlement reports one record, from that record's content alone.
