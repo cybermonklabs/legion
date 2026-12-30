@@ -120,6 +120,7 @@ function seededClient(seed: {
       queries: {
         gcTime: Number.POSITIVE_INFINITY,
         retry: false,
+        retryDelay: 0,
         staleTime: Number.POSITIVE_INFINITY,
       },
     },
@@ -1882,6 +1883,20 @@ test("All marks no thread from the issue's events while the reader's own replies
   }
 });
 
+function shownJumpToLatest(): HTMLElement | null {
+  const jumpTo = screen.queryByRole("button", { hidden: true, name: /^Jump to latest/u });
+  const hiddenBy = jumpTo?.closest('[style*="visibility: hidden"]') ?? null;
+  return hiddenBy === null ? jumpTo : null;
+}
+
+function jumpToLatestShown(): Promise<HTMLElement> {
+  return waitFor(() => {
+    const jumpTo = shownJumpToLatest();
+    if (jumpTo === null) throw new Error("Jump to latest is not shown");
+    return jumpTo;
+  });
+}
+
 async function rowDrawn(id: string): Promise<HTMLElement> {
   return waitFor(() => {
     const row = document.querySelector<HTMLElement>(
@@ -2294,13 +2309,14 @@ test("away from the top of the list, Jump to latest counts the rows since the is
   if (scroller === null) throw new Error("the tab has no list scroller");
   const scrolledTo: unknown[] = [];
   scroller.scrollTo = ((options: unknown) => scrolledTo.push(options)) as typeof scroller.scrollTo;
-  expect(screen.queryByRole("button", { name: /^Jump to latest/u })).toBeNull();
+  expect(shownJumpToLatest()).toBeNull();
 
   Object.defineProperty(scroller, "scrollTop", { configurable: true, value: 600 });
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  const jumpTo = await screen.findByRole("button", { name: "Jump to latest · 2 new" });
+  const jumpTo = await jumpToLatestShown();
+  expect(jumpTo.textContent).toBe("Jump to latest · 2 new");
   act(() => jumpTo.click());
 
   expect(scrolledTo).toEqual([{ top: 0 }]);
@@ -2309,9 +2325,7 @@ test("away from the top of the list, Jump to latest counts the rows since the is
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: /^Jump to latest/u })).toBeNull()
-  );
+  expect(shownJumpToLatest()).toBeNull();
 });
 
 test("while one read of the list has failed, All draws no read mark and marks nothing read", async () => {
@@ -2399,7 +2413,7 @@ test("sorted by Type, the newest thread's row is the one watched for the read ma
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  const jumpTo = await screen.findByRole("button", { name: /^Jump to latest/u });
+  const jumpTo = await jumpToLatestShown();
   act(() => jumpTo.click());
   expect(document.activeElement).toBe(newest);
 });
@@ -2447,7 +2461,7 @@ test("with the issue's newest thread filtered out, Jump to latest takes the read
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  const jumpTo = await screen.findByRole("button", { name: /^Jump to latest/u });
+  const jumpTo = await jumpToLatestShown();
   act(() => jumpTo.click());
   expect(document.activeElement).toBe(await rowDrawn("reply:shown-newest"));
 });
