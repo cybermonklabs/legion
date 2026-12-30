@@ -159,7 +159,8 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// whether the gate ran, and copied below rather than derived again from `force` and
 	// `external` at each site.
 	//
-	// The gate's candidate set leaves out the new issue's whole ancestor chain, which is read
+	// The gate's candidate set leaves out the issues that the same command-bar plan already made, whose
+	// titles its person approved together, and the new issue's whole ancestor chain, which is read
 	// here, before the transaction. A parent that does not exist yields an empty chain and still
 	// gets its own refusal inside the transaction, so no error changes order.
 	var outcome nearCopyOutcome
@@ -184,6 +185,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 			ancestors = append([]string{parentKey}, chain...)
+		}
+		if plan := GoingMutation(r.Context()); plan != nil {
+			ancestors = append(ancestors, plan.made...)
 		}
 		outcome = s.runNearCopyGate(r.Context(), actor, input.Project, input.Title, spec, ancestors, input.Force)
 		nearCopyStep = outcome.Step

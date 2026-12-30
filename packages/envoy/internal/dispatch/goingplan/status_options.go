@@ -20,12 +20,10 @@ type StatusOptions struct {
 // unlink; ParentBefore names the parent used to order this change with its neighbours.
 type StatusStep struct{ Issue, ParentBefore, Status string }
 
-func statusOptionsOf(args map[string]any) StatusOptions {
-	issue, _ := args["issue"].(string)
-	status, _ := args["status"].(string)
+func statusOptionsOf(args arguments) StatusOptions {
 	return StatusOptions{
-		Issue: issue, Status: status, IncludeChildren: args["include_children"] == true,
-		UnlinkChildren: args["unlink_children"] == true,
+		Issue: args.text("issue"), Status: args.text("status"), IncludeChildren: string(args["include_children"]) == "true",
+		UnlinkChildren: string(args["unlink_children"]) == "true",
 	}
 }
 
@@ -57,15 +55,20 @@ func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Ba
 			if len(steps) == 0 {
 				return nil, changeError(index, input.tool, errors.New("status planner returned no steps for the named issue"))
 			}
-			if first+len(steps)+len(inputs)-index-1 > maxRows {
-				return nil, changeError(index, input.tool, refusal("status options would give this plan more than %d rows", maxRows))
+			if first+len(steps)+len(inputs)-index-1 > MaxRows {
+				return nil, changeError(index, input.tool, refusal("status options would give this plan more than %d rows", MaxRows))
 			}
 			out, err = addStatusRows(out, steps, needs)
 			if err != nil {
 				return nil, changeError(index, input.tool, err)
 			}
 		} else {
-			renumberRefs(input, spans)
+			err := input.args.rewriteIssueRefs(input.tool, func(need int) (string, error) {
+				return "$" + strconv.Itoa(spans[need].first), nil
+			})
+			if err != nil {
+				return nil, changeError(index, input.tool, err)
+			}
 			arguments, err := json.Marshal(input.args)
 			if err != nil {
 				return nil, changeError(index, input.tool, err)
@@ -77,41 +80,19 @@ func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Ba
 	return out, nil
 }
 
-func renumberRefs(input proposalInput, spans []rowSpan) {
-	move := func(value any) any {
-		if index, ref := issueRef(value); ref {
-			return "$" + strconv.Itoa(spans[index].first)
-		}
-		return value
-	}
-	for _, name := range issueRefArguments(input.tool) {
-		value, given := input.args[name]
-		if !given {
-			continue
-		}
-		if items, list := value.([]any); list {
-			for i, item := range items {
-				items[i] = move(item)
-			}
-		} else {
-			input.args[name] = move(value)
-		}
-	}
-}
-
 // These rows keep the ordinary planner's order. A parent/child pair also carries
 // an explicit dependency so a failed or unticked neighbour cannot be skipped over.
 func addStatusRows(rows []agentwire.PlanChange, steps []StatusStep, inherited []int) ([]agentwire.PlanChange, error) {
 	first := len(rows)
 	for index, step := range steps {
-		args := map[string]any{"issue": step.Issue}
+		args := arguments{"issue": argumentString(step.Issue)}
 		if step.Status == "" {
 			if step.ParentBefore == "" {
 				return nil, fmt.Errorf("status planner returned an unlink with no parent at step %d", index)
 			}
-			args["parent"] = nil
+			args["parent"] = json.RawMessage("null")
 		} else {
-			args["status"] = step.Status
+			args["status"] = argumentString(step.Status)
 		}
 		if err := checkArguments(registeredWrites[issueUpdate], args); err != nil {
 			return nil, fmt.Errorf("invalid status step %d: %v", index, err)
