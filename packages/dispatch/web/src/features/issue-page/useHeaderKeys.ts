@@ -1,17 +1,16 @@
 import type { IssuePriority } from "../../api/types";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+import { STATUS_TRIGGER_SELECTOR } from "../../components/list/status-select";
 import { outsideAskCard } from "../inbox/ask-card";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
 import { ISSUE_ACTIONS_BUTTON } from "./IssueActionsMenu";
 import { EDIT_TITLE_BUTTON } from "./IssueTitleRow";
-import { PROPERTY_LABELS } from "./property-labels";
 import { usableControl } from "./usable-control";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 const HEADER = "[data-issue-header]";
-const STATUS_SELECT = `select[aria-label="${PROPERTY_LABELS.status}"]`;
 
 function headerControl(selector: string): HTMLElement | null {
   const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector) ?? null;
@@ -56,8 +55,8 @@ export function useHeaderKeys(
       id: "status",
       keys: "s",
       label: "Focus the status",
-      run: () => headerControl(STATUS_SELECT)?.focus(),
-      when: () => headerControl(STATUS_SELECT) !== null,
+      run: () => headerControl(STATUS_TRIGGER_SELECTOR)?.focus(),
+      when: () => headerControl(STATUS_TRIGGER_SELECTOR) !== null,
     },
     {
       effect: "moves the reader",
@@ -119,9 +118,10 @@ export function useHeaderKeys(
       run: () => (document.activeElement as HTMLElement | null)?.blur(),
       when: () => {
         const active = document.activeElement;
+        const header = document.querySelector(HEADER);
         return (
-          active === headerControl(STATUS_SELECT) ||
-          active === document.querySelector(HEADER)?.querySelector(PRIORITY_TRIGGER_SELECTOR)
+          active === header?.querySelector(STATUS_TRIGGER_SELECTOR) ||
+          active === header?.querySelector(PRIORITY_TRIGGER_SELECTOR)
         );
       },
     },

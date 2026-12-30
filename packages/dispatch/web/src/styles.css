@@ -156,9 +156,7 @@ html[data-issue-page-drawn] {
     font-size: 1rem;
   }
 
-  [data-issue-page]
-    [data-issue-header]
-    :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+  [data-issue-page] [data-issue-header] textarea:not([role="menu"] *):not([role="dialog"] *) {
     font-size: revert-layer;
   }
 }
@@ -190,7 +188,7 @@ html[data-issue-page-drawn] {
 
   [data-issue-page]
     [data-issue-header]
-    :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+    :is(button, a, textarea):not([role="menu"] *):not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -445,6 +443,52 @@ html[data-issue-page-drawn] {
 
   [data-node-words] a[data-row-reference][href] {
     display: inline;
+  }
+}
+
+@media (width < 80rem) and (any-pointer: coarse) {
+  [data-conversation-tree]
+    :is(button, a, input, select, textarea, label):not([role="menu"] *):not([role="dialog"] *):not(
+      [data-tree-answering] label
+    ) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+    display: revert-layer;
+    align-items: revert-layer;
+  }
+
+  [data-conversation-tree]
+    :is(
+      [data-tree-bullet],
+      [data-fold-mark],
+      [data-tree-act],
+      a[data-view-open]:not(.dispatch-inline-link)
+    ) {
+    position: relative;
+  }
+
+  [data-conversation-tree]
+    :is([data-tree-bullet], [data-fold-mark], a[data-view-open]:not(.dispatch-inline-link))::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    height: 44px;
+    translate: 0 -50%;
+  }
+
+  [data-conversation-tree] [data-tree-act]::after {
+    content: "";
+    position: absolute;
+    inset: -9px -3px;
+  }
+
+  [data-conversation-tree] :is([data-tree-words], [data-tree-fields]) {
+    margin-left: 8px;
+  }
+
+  [data-conversation-tree] li[data-selected] {
+    min-height: 44px;
   }
 }
 
@@ -925,6 +969,10 @@ html[data-issue-page-drawn]
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;
+}
+
+[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
+  display: none;
 }
 
 [data-node-words] a[data-row-chip] {

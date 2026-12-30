@@ -54,7 +54,7 @@ func TestAPlainRenewRefusesASignInAndStillRenewsABox(t *testing.T) {
 	if code, stderr := signIn.end(t), signIn.stderr.String(); code != 1 || stderr != want {
 		t.Fatalf("plain renew: exit %d, stderr %q; want exit 1 and %q", code, stderr, want)
 	}
-	if _, err := os.Stat(rig.renewalDir()); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Dir(rig.renewalDir())); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the sign-in's renewal directory after plain renew: %v; want it never made, with %v", err, fs.ErrNotExist)
 	}
 
@@ -331,6 +331,9 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 func TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
+	if err := os.MkdirAll(filepath.Dir(rig.renewalDir()), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(rig.renewalDir(), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

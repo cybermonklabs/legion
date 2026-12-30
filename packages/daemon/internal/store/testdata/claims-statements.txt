@@ -98,6 +98,7 @@ internal/store Store.PutClaimStep 1 token
 internal/store Store.ReadClaim 1 token
 internal/store Store.RecordClaimsTx 1 live
 internal/store Store.ReleasePodReplacement 1 token
+internal/store Store.RetireObsoleteWorkAtBoot 1 issue-probe
 internal/store Store.ShownClaimsPage 1 shown
 internal/store Store.ShownClaimsTx 1 shown
 internal/store Store.StoredClaimMayRun 1 token
