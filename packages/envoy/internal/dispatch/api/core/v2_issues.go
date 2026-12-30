@@ -198,7 +198,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	steps := slices.Contains(filters.Include, "steps")
 	var refKeys []string
-	if ref != nil && !steps {
+	if ref != nil && !steps && (filters.Continuation || filters.ChangedAfter != nil) {
 		named, err := s.IssueRefKeys(r.Context(), *ref)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -311,7 +311,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		filterSet.Key = true
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
-	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+	if !steps && ref == nil && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
 		return
 	}
@@ -374,10 +374,6 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	stored := plainPage && (namesAdvances || namesPriority)
 	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
-	if !steps && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
-		projects = slices.Clone(viewer.Sees)
-		common[0] = projects
-	}
 	walkCounted := index && (q != "" || filters.Roots)
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	plain := v2PlainRead{

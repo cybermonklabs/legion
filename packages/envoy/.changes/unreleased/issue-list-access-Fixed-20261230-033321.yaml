@@ -1,0 +1,5 @@
+kind: Fixed
+body: Read project access, rows and totals from one database snapshot for offset-paged Dispatch issue lists.
+time: 2026-12-30T03:33:21Z
+custom:
+  Issue: issue-list-access

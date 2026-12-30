@@ -102,8 +102,11 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 }
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
+	if !read.steps {
+		return r.Context(), nil
+	}
 	ctx, viewer, err := read.snapshotViewer(r, tx)
-	if err == nil && read.steps {
+	if err == nil {
 		row.projects = viewer.Sees
 	}
 	return ctx, err

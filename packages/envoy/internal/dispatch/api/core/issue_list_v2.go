@@ -94,10 +94,7 @@ func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model
 	return ctx, viewer, nil
 }
 
-func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, steps bool, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
-	if !steps {
-		return r.Context(), model.Viewer{}, nil
-	}
+func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
 	ctx, viewer, err := issueListSnapshotViewer(r, tx)
 	if err != nil {
 		return ctx, model.Viewer{}, err
@@ -1470,7 +1467,7 @@ type v2IssueListRead struct {
 }
 
 func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.steps, read.common, &read.viewer)
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer)
 	if err != nil || read.ref == nil {
 		return ctx, viewer, err
 	}
@@ -1782,11 +1779,11 @@ func (read v2PlainRead) arguments(page bool) []any {
 }
 
 func (read *v2PlainRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.steps, read.common, &read.viewer)
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer)
 	if err != nil {
 		return ctx, err
 	}
-	if read.steps && len(read.projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+	if len(read.projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		read.projects = slices.Clone(viewer.Sees)
 		read.common[0] = read.projects
 		read.texts.filters.ProjectScan = true
