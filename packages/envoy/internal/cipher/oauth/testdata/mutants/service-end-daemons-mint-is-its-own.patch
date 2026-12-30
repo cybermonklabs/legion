@@ -1,0 +1,14 @@
+# service-end-daemons-mint-is-its-own: a token that a daemon mints names no pod, so it outlives the end of the daemon's pod.
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/pods
+--- a/packages/envoy/internal/cipher/oauth/delegation.go
++++ b/packages/envoy/internal/cipher/oauth/delegation.go
+@@ -139,7 +139,7 @@
+ 	}
+ 	session := oauthstore.NewExchangeSession()
+ 	session.SetDPoPJWKThumbprint(prior.GetDPoPJWKThumbprint())
+-	session.Origin = prior.Origin
++	session.Origin = oauthstore.Origin{Own: oauthstore.OwnLogin}
+ 	session.SetActorToken(actor)
+ 	session.SetSubjectToken(map[string]any{"sub": name, "may_act": map[string]any{"sub": token.subject}})
+ 	session.Subject, session.Username = name, principal

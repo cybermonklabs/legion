@@ -1,0 +1,14 @@
+# service-end-names-no-pane: the answer does not name the panes of the account.
+# package: ./internal/cipher/enroll/
+# must fail: TestAnEndNamesWhatGoesOnBesideIt
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -223,7 +223,7 @@
+ 		}
+ 	}
+ 	rows, err := tx.Query(ctx, `select session, generation from oauth_pane_sessions
+-		where machine = $1 and machine <> '' and expires_at > now() and released_at is null order by session`, principal)
++		where false and machine = $1 and machine <> '' and expires_at > now() and released_at is null order by session`, principal)
+ 	if err != nil {
+ 		return err
+ 	}

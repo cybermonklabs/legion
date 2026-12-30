@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -512,7 +513,7 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			pane, machine := newKey(t), kubernetes.Principal(daemonAccount)
 			for _, generation := range []int64{3, 7} {
-				if _, err := f.provider.RegisterPaneSession(t.Context(), machine, "pane-1", thumbprint(t, pane), generation); err != nil {
+				if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, "pane-1", thumbprint(t, pane), generation); err != nil {
 					t.Fatalf("register the pane at generation %d: %v", generation, err)
 				}
 			}
@@ -657,7 +658,7 @@ func TestSessionsThatShareAPodOrAMachineNameTheirOwnRegistrations(t *testing.T) 
 		}},
 		{"two panes of one machine", [2]string{"pane-1", "pane-2"}, func(t *testing.T, f *signInFixture, session string) string {
 			pane := newKey(t)
-			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, session, thumbprint(t, pane), 7); err != nil {
+			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, session, thumbprint(t, pane), 7); err != nil {
 				t.Fatalf("register the pane %s: %v", session, err)
 			}
 			return f.exchanged(t, exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, session), pane)

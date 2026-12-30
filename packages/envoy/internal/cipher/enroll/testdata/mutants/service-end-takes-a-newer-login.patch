@@ -1,0 +1,14 @@
+# service-end-takes-a-newer-login: an end of an account retires a login with a token that was made after the end.
+# package: ./internal/cipher/enroll/
+# must fail: TestWhatAnEndEnds/each_login_of_an_account
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -181,7 +181,7 @@
+ 	var ids []uuid.UUID
+ 	for _, login := range candidates {
+ 		if end.Kind == serviceends.KindAccount {
+-			if from := s.loginOrigin(login.Subject, "", login.Expires); from.Account != end.Record || from.Issued.After(at) {
++			if from := s.loginOrigin(login.Subject, "", login.Expires); from.Account != end.Record {
+ 				continue
+ 			}
+ 		} else if login.Subject != nil {

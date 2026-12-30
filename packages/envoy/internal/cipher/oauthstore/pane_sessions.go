@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -46,6 +47,8 @@ func (e *PaneSessionHeldError) Unwrap() error { return ErrPaneSessionHeld }
 // PaneRegistrant is the machine whose daemon writes a pane's registration (RegisterPaneSession),
 // and the person it acts for.
 type PaneRegistrant struct {
+	// The origin of that subject token.
+	Origin serviceends.Origin
 	// The principal of the machine identity whose subject token authenticated the write: the
 	// registrar, since a box registers its own panes.
 	Machine string
@@ -111,7 +114,11 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 		return PaneSessionRegistration{}, fmt.Errorf("register the pane's session name: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stored, err := s.writePaneSession(WithTx(ctx, tx), registrant, session, jkt, generation)
+	var stored PaneSessionRegistration
+	err = serviceends.Admit(ctx, tx, registrant.Origin)
+	if err == nil {
+		stored, err = s.writePaneSession(WithTx(ctx, tx), registrant, session, jkt, generation)
+	}
 	if err == nil {
 		err = tx.Commit(ctx)
 	}

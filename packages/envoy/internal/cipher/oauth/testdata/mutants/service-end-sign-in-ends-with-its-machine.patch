@@ -1,0 +1,17 @@
+# service-end-sign-in-ends-with-its-machine: the token of a person who signed in on a machine ends with the machine's account.
+# package: ./internal/cipher/oauth/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for_a_persons_sign-in_on_the_machine
+# must fail: TestASignInBesideAnEndedMachineNeedsANewerMachineToken
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/a_Google_account
+--- a/packages/envoy/internal/cipher/oauth/origin.go
++++ b/packages/envoy/internal/cipher/oauth/origin.go
+@@ -68,7 +68,7 @@
+ 		if err != nil {
+ 			return oauth2.ErrInvalidRequest.WithHintf("The actor token was refused: %s.", err).WithWrap(err).WithDebugError(err)
+ 		}
+-		origins = append(origins, acting.Platform())
++		origins, session.Origin = append(origins, acting.Platform()), acting
+ 	}
+ 	err := p.store.Admit(ctx, origins...)
+ 	if errors.Is(err, serviceends.ErrEnded) {
