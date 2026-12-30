@@ -1000,6 +1000,7 @@ func TestResultsRulesRepairAMarkedAliasOfARunningHead(t *testing.T) {
 		if read, _ := server.attemptsRow(t, number); read != "" {
 			t.Errorf("after the whole read #%d is stamped at %q, want no stamp: the canonical running record is unmarked even though its repaired alias is marked", number, read)
 		}
+		server.process.awaitLinesQueuedSoFar(t)
 		if retries := len(server.process.linesMatching(retryLine)) - retriesBefore; retries != 1 {
 			t.Errorf("the pass scheduled #%d to be read again %d times, want once after its whole read", number, retries)
 		}
