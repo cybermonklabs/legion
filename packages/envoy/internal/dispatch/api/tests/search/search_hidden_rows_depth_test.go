@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -145,6 +146,10 @@ type depthAnswer struct {
 
 func (w *depthWorld) search(t *testing.T, target depthTarget) depthAnswer {
 	t.Helper()
+	profileStarted := time.Now()
+	defer func() {
+		t.Logf("SEARCH PROFILE depth-request %s %s wall=%s", w.side, target.target, time.Since(profileStarted))
+	}()
 	what := w.side + ": GET " + target.target
 	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, w.handler, http.MethodGet, target.target, nil, hiddenRowsReader), http.StatusOK)
 	var answer depthAnswer

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -33,6 +34,8 @@ const (
 
 func seedReaderCostCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
+	profileStarted := time.Now()
+	defer func() { t.Logf("SEARCH PROFILE reader-seed wall=%s", time.Since(profileStarted)) }()
 	for _, table := range []string{"projects", "issues", "comments", "asks", "messages", "artifacts", "artifact_versions", "search_items"} {
 		apitest.SeedExec(t, database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
@@ -229,10 +232,12 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		dropPreparedStatements(t, ctx, deps.Store)
 		buffers := make([][]int, len(stages))
 		for run := 1; run <= 9; run++ {
+			profileStarted := time.Now()
 			answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewerForTest(ctx, parameters.Viewer), parameters, core.SearchStatementBoundForTest)
 			if err != nil {
 				t.Fatalf("run %d of the search %s: %v", run, who, err)
 			}
+			t.Logf("SEARCH PROFILE reader-search %s sample=%d wall=%s", who, run, time.Since(profileStarted))
 			if want := 5 * readerCostOpen; answer.Total != want {
 				t.Fatalf("the search %s counts %d items, want OPEN's %d", who, answer.Total, want)
 			}

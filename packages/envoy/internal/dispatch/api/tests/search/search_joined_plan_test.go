@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -16,7 +17,9 @@ import (
 
 func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	t.Parallel()
+	seedStarted := time.Now()
 	fixture := newSearchResultsFixture(t)
+	t.Logf("SEARCH PROFILE joined-seed wall=%s", time.Since(seedStarted))
 	ctx := context.Background()
 	vectors, err := fixture.embedder.Embed(ctx, []string{"wombat"}, embed.InputQuery)
 	if err != nil {
@@ -25,6 +28,8 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	for _, author := range []string{"", "alice"} {
 		for _, mode := range []string{"custom", "generic"} {
 			t.Run("author="+author+"/"+mode, func(t *testing.T) {
+				started := time.Now()
+				defer func() { t.Logf("SEARCH PROFILE joined-explain %s/%s wall=%s", author, mode, time.Since(started)) }()
 				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "wombat", Project: fixture.projects[0], Author: author, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 				statement := core.SearchStatementsMeaningJoinedForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 				arguments := testserver.PresentMeaningArguments(t, ctx, fixture.database, parameters, vectors[0], fixture.embedder.Identity())

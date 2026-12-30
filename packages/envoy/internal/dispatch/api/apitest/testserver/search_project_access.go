@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -132,6 +133,10 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 
 func (f ProjectAccessFixture) Search(t *testing.T, target, login string) apitest.ProjectAccessAnswer {
 	t.Helper()
+	profileStarted := time.Now()
+	defer func() {
+		t.Logf("SEARCH PROFILE no-search-request %s as %s wall=%s", target, login, time.Since(profileStarted))
+	}()
 	var response *httptest.ResponseRecorder
 	if login == "token" {
 		response = apitest.AgentRequest(t, f.Handler, http.MethodGet, target, nil, f.token)

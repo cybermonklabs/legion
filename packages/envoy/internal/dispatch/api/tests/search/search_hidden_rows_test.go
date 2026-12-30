@@ -542,6 +542,8 @@ func (routes hiddenRowsRoutes) of(reads []hiddenRowsRead) []hiddenRowsRead {
 func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape, path string) hiddenTwinAnswer {
 	t.Helper()
 	what := w.side + ": GET " + target + " as " + login
+	profileStarted := time.Now()
+	defer func() { t.Logf("SEARCH PROFILE hidden-request %s wall=%s", what, time.Since(profileStarted)) }()
 	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login), http.StatusOK)
 	var results []displaymodel.SearchResult
 	var total, reachable int
@@ -1237,6 +1239,8 @@ func requireHiddenRowsSearchHolds(t *testing.T, w *hiddenTwinWorld, target, stat
 
 func searchReadPath(t *testing.T, database *store.Store, served *api.ServerForTest, what string, response *httptest.ResponseRecorder) string {
 	t.Helper()
+	profileStarted := time.Now()
+	defer func() { t.Logf("SEARCH PROFILE search-record %s wall=%s", what, time.Since(profileStarted)) }()
 	id := apitest.SearchIDOf(t, what, response)
 	api.ServerDetachedForTest(served).Wait()
 	var raw []byte

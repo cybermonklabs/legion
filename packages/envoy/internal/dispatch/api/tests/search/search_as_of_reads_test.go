@@ -61,6 +61,7 @@ func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explainte
 
 func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
+	profileStarted := time.Now()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	at := store.TextVersions{Cut: built.cut.Time()}
 	unsorted := append(slices.Clone(*core.SearchMeaningScanForTest), "set local enable_sort = off")
@@ -73,6 +74,9 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimitForTest,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 		args := core.SearchMeaningQueryArgumentsForTest(asof.WithCut(t.Context(), built.cut), parameters, apitest.QueryVector(), (&apitest.FakeEmbedder{}).Identity())
+		started := time.Now()
+		defer func() { t.Logf("SEARCH PROFILE no-vector-explain project=%q wall=%s", project, time.Since(started)) }()
+
 		var indexes []string
 		for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, built.database, explaintest.Statement{SQL: bound, Args: args}, unsorted, "costs")) {
 			if strings.HasPrefix(node.Index, "embeddings_cosine") {
@@ -83,6 +87,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 		return slices.Compact(indexes)
 	}
 	walks := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
+	t.Logf("SEARCH PROFILE no-vector-seed wall=%s", time.Since(profileStarted))
 	for _, project := range []string{"", built.project} {
 		for _, ranksFirst := range []bool{true, false} {
 			sql := core.SearchAsOfMeaningQueryForTest(at, ranksFirst, 0)
@@ -101,6 +106,10 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 
 func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.StatementCounter, cut asof.Cut, target, part string, scan, hits []string, tables ...string) apitest.RowsRead {
 	t.Helper()
+	profileStarted := time.Now()
+	defer func() {
+		t.Logf("SEARCH PROFILE past-request-and-explain %s wall=%s", target, time.Since(profileStarted))
+	}()
 	var took apitest.RowsRead
 	statement := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, target, cut), cut.String(), "statements that hold "+part,
 		func(sql string) bool { return strings.Contains(sql, part) },
@@ -142,6 +151,7 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 // group.
 func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	t.Parallel()
+	seedStarted := time.Now()
 	statements := &apitest.StatementCounter{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWK", "Survey the shoals", "The survey's notes.")
 	ask, message := apitest.CreateSearchAsk(t, w.handler, w.issue, "Do we sound the eastern shoal?", "Yes", "No"), w.Message(t, "The western shoal is sounded.")
@@ -152,12 +162,15 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	t.Logf("SEARCH PROFILE past-seed wall=%s", time.Since(seedStarted))
 	const added = 1000
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
 		return searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *core.SearchMeaningScanForTest, []string{"ask " + ask, "message " + message})
 	}, func() {
 		t.Helper()
+		started := time.Now()
+		defer func() { t.Logf("SEARCH PROFILE past-growth wall=%s", time.Since(started)) }()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
 			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
 			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
