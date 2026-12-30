@@ -2,9 +2,11 @@
 --
 -- The columns by which a comment can be a post of a direct conversation with a session, or the copy
 -- of a broadcast to one of its recipients, as a message is, and the owner check that admits such a
--- post. No code of this release reads or writes the columns: they go out one release before the
--- code that does, with the indexes on them (20261230170001, 20261230170002, 20261230170100), so
--- that these indexes stand when that code starts.
+-- post. No code of this release writes the columns, and one read names one of them: a repeated
+-- broadcast asks whether a later release made its copies as comments (api.laterBuildBroadcast). The
+-- columns go out one release before the code that writes them, with the indexes on them
+-- (20261230170001, 20261230170002, 20261230170100), so that these indexes stand when that code
+-- starts.
 --
 --   direct_session_id    the session of a direct conversation, on each of its posts: the root, a
 --                        reply, a broadcast's copy, a side question. Null on a comment of an issue
