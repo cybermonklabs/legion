@@ -33,6 +33,7 @@ import {
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
 import { revealStatusMark, showStatusColumns } from "./filters";
 import { withIssuePage } from "./issue-page-option";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const agent = {
@@ -116,6 +117,7 @@ const test = stubbed(async (): Promise<Scene> => {
     records[urgency] = ask.id;
   }
   const popover = await seedCompactPopover();
+  await markIssuesRead([source.key, ...Object.values(asked), settled.key, popover.long]);
   return {
     asked,
     asks,
@@ -234,7 +236,10 @@ async function expectReferenceIcons(
   }
   expect(drawn.size, `${where}: one icon for each status`).toBe(SHOWN.length);
   if (process.env.STATUS_MEDIA) {
-    await page.screenshot({ path: `${process.env.STATUS_MEDIA}/references-${where}.png`, fullPage: true });
+    await page.screenshot({
+      path: `${process.env.STATUS_MEDIA}/references-${where}.png`,
+      fullPage: true,
+    });
   }
 }
 
@@ -272,7 +277,10 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
         const row = table.getByRole("row").filter({ has: page.getByText(key, { exact: true }) });
         const mark = row.locator(`[data-list-part="status"] svg[data-status-glyph="${status}"]`);
         await revealStatusMark(mark);
-        await page.screenshot({ animations: "disabled", path: `${process.env.STATUS_MEDIA}/row-${where}-${status}.png` });
+        await page.screenshot({
+          animations: "disabled",
+          path: `${process.env.STATUS_MEDIA}/row-${where}-${status}.png`,
+        });
       }
     } finally {
       await restore();

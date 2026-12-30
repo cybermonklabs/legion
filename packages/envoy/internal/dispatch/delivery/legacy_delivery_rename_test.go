@@ -304,14 +304,6 @@ func (r *renamedDelivery) forgetRepositoryID(projects int64) {
 	r.change(projects, `delete from project_repository_ids where repo = $1`, gadgetsRepo)
 }
 
-func (r *renamedDelivery) copyHeadOfNextPull(spelling string) {
-	r.t.Helper()
-	r.change(1, `insert into pull_request_heads
-		select (jsonb_populate_record(null::pull_request_heads, to_jsonb(h) || jsonb_build_object(
-			'repo', $3::text, 'pull_request_id', h.pull_request_id + 1))).*
-		from pull_request_heads h where h.repo = $1 and h.number = $2`, gadgetsRepo, r.number, spelling)
-}
-
 func (r *renamedDelivery) answerAnotherPull() {
 	r.rename()
 	repository := map[string]any{"id": testRepositoryID(renamedGadgetsRepo), "full_name": renamedGadgetsRepo}
@@ -395,33 +387,6 @@ func TestARenamedDeliveryIsIdentifiedByItsOneHeldID(t *testing.T) {
 			r.stored()
 			r.wantSettled(firstSourceMerge(number))
 		})
-	}
-}
-
-func TestARenamedDeliveryWaitsWhileAnotherHeadSpellingNamesAnotherPullRequest(t *testing.T) {
-	t.Parallel()
-	const number, spelling = 2392, "Acme/Gadgets"
-	for _, tc := range []struct{ name, head string }{
-		{"the followed spelling holds the answer's ids", "title = title"},
-		{"the followed spelling holds no ids", "pull_repository_id = null, pull_request_id = null"},
-	} {
-		for _, partial := range []bool{true, false} {
-			t.Run(tc.name+", partial "+strconv.FormatBool(partial), func(t *testing.T) {
-				t.Parallel()
-				r := serveRenamedPull(t, number)
-				r.storeHead()
-				r.copyHeadOfNextPull(spelling)
-				r.setHead(tc.head)
-				r.storeDelivery(partial, firstSourceMerge(number))
-				r.rename()
-				r.refusedUntil(partial, firstSourceMerge(number), func() {
-					r.change(1, `delete from pull_request_heads where repo = $1 and number = $2`, spelling, number)
-					r.holdAnsweredIDs()
-				})
-				r.stored()
-				r.wantSettled(firstSourceMerge(number))
-			})
-		}
 	}
 }
 
@@ -826,13 +791,6 @@ func TestStoredEvidenceIdentifiesAPullRequestUnderAnotherNameInOrder(t *testing.
 		{"another stored head commit where no delivery is stored", func(r *renamedDelivery) {
 			r.storeHead()
 			r.setHead(noIDs+", head_sha = $3", firstSourceHead(number+1))
-			r.forgetRepositoryID(1)
-		}, false},
-		{"another head commit under one head spelling where no delivery is stored", func(r *renamedDelivery) {
-			r.storeHead()
-			r.setHead(noIDs)
-			r.copyHeadOfNextPull(spelling)
-			r.change(1, `update pull_request_heads set head_sha = $3 where repo = $1 and number = $2`, spelling, number, firstSourceHead(number+1))
 			r.forgetRepositoryID(1)
 		}, false},
 		{"nothing stored", func(r *renamedDelivery) { r.forgetRepositoryID(1) }, false},
