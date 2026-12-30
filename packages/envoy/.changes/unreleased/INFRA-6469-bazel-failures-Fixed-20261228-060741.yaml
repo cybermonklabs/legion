@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The merge bot keeps failed tests and build errors from both Bazel commands in a staging job.
+  When a command result is lost or interrupted or its summary contradicts the event stream,
+  the merge bot keeps the available diagnostics in command order. The unknown cause prevents
+  a `failed_alone` removal of a lone pull request.
+time: 2026-12-28T06:07:41Z
+custom:
+  Issue: INFRA-6469
