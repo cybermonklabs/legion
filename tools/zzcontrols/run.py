@@ -17,6 +17,10 @@ CONTROLS = {
     "constraint-route": ("api/tests/graph", "TestAPointerToAConstraintOfAnotherIssueIsRefusedAsAMissingOne", [("api/pointer_routes.go", "			applies, err := refs.ConstraintAppliesTo(ctx, q, id, key)\n", "			applies, err := node.IssueKey == nil || *node.IssueKey == key, error(nil)\n			_ = refs.ConstraintAppliesTo\n")]),
     "constraint-node": ("refs", "TestAConstraintOnAHiddenIssueAppliesToNoOther", [("refs/catalogue_nodes.go", "case when `+VisibleKind(\"issue\", \"placed.to_id\", \"$4\")+` then placed.to_id end", "placed.to_id")]),
     "lens-kind": ("graphstore", "TestAHiddenLensKindStillRefusesASecondKind", [("graphstore/pointer_check.go", "			if e.held[tuple.FromID] > 0 {\n				return ErrLensKindAsserted", "			if e.held[tuple.FromID] > 1 {\n				return ErrLensKindAsserted")]),
+    "excerpt-read": ("refs", "TestASaveWritesTheExcerptsOfLinksThatItsWriterMayNotSee", [("refs/excerpts.go", "err := store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {", "err := func(read func(store.Queryer) error) error { return read(q) }(func(q store.Queryer) error {")]),
+    "excerpt-write": ("refs", "TestASaveWritesTheExcerptsOfLinksThatItsWriterMayNotSee", [("refs/excerpts.go", "store.QueueAsOwner(b, store.OwnerWritesTextReferences, r.queue)", "r.queue(b)")]),
+    "excerpt-clear": ("refs", "TestASaveWritesTheExcerptsOfLinksThatItsWriterMayNotSee", [("refs/excerpts.go", "store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {\n\t\tb.QueueLockWait(\"lock the reference excerpts of", "func(queue func(*store.WriteBatch)) { queue(b) }(func(b *store.WriteBatch) {\n\t\tb.QueueLockWait(\"lock the reference excerpts of")]),
+    "cited": ("refs", "TestASaveNamesEachBlockItChangesOnceSomethingMayBeHidden", [("refs/blocks.go", "where (select `+store.MayHideSQL+`)", "where false")]),
 }
 
 
