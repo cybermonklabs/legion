@@ -183,7 +183,8 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
       undefined
     );
     if (follows === turn.state.follows) {
-      defer(turn, attempt, paceOf(turn, attempt));
+      if (attempt.list.version === follows.version) defer(turn, attempt, paceOf(turn, attempt));
+      else settle(turn, "list", attempt.call);
       return;
     }
     update(turn, { follows });
@@ -461,7 +462,8 @@ function receiptAnswered(
   settle(turn, "receipt", call, !isLower);
   const pace = turn.state.lanes.receipt;
   const isOpen = turn.state.attempts.some(({ kind }) => kind === "receipt");
-  if (isLower && !isClosed(pace, turn.now))
+  if (isLower && isClosed(pace, turn.now)) lane(turn, "receipt", answered(pace, turn.now));
+  else if (isLower)
     lane(turn, "receipt", {
       ...heard(pace, turn.now),
       ...(isOpen ? {} : { hold: "repair" as const }),

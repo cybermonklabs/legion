@@ -14,6 +14,7 @@ import {
   Rig,
   STORED,
   saveAll,
+  session,
   withOptions,
 } from "../../test/native/session-bench";
 import { changed, hear, running, signIns } from "../../test/native/session-rights-bench";
@@ -128,6 +129,20 @@ test("rule 12: the answer to an older try of a sign-in begins the silence anew, 
   expect(silentSince(rig)).toEqual([]);
   rig.advance(95_000 + 2 * MINUTE);
   expect(silentSince(rig)).toEqual([95_000]);
+});
+
+test("rule 12: a receipt that is answered with a lower place begins the silence anew, though the service has called the newest one wrong", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(2)], 2n));
+  saveAll(rig);
+  rig.word("m1", "handled");
+  const older = rig.last("receipt");
+  answerTo(rig.advance(5_000), rig.last("receipt"), { refusal: { code: "bad_request" } });
+  expect(rig.last("receipt").call).toBeGreaterThan(older.call);
+  const places = new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l1" }]]);
+  answerTo(rig.advance(50_000), older, { result: { mailbox_id: "m1", log_id: "l1", places } });
+  rig.word("m2", "handled").advance(50_000 + 2 * MINUTE - 1);
+  expect(silentSince(rig)).toEqual([]);
+  expect(silentSince(rig.advance(50_000 + 2 * MINUTE))).toEqual([50_000]);
 });
 
 test("rule 12: a closed read that a live copy has spared is no standstill, also while a sign-in is owed", () => {
