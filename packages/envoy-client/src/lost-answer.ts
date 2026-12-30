@@ -139,18 +139,29 @@ export function unstoredAnswerNotice(
   return noticeOf(commandsOfEach(delivery), words, delivery, result, error);
 }
 
+export type AnswerWaitCause =
+  | { readonly kind: "sign-in"; readonly error: string }
+  | { readonly kind: "older-build" };
+
 export function waitingAnswerNotice(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
-  reason: string
+  cause: AnswerWaitCause
 ): string | undefined {
   const words = lostWords(delivery, result, undefined, /^[/!]/);
   if (words === undefined) return undefined;
+  const post = postNamed(commandsOfEach(delivery), delivery);
+  const reason =
+    cause.kind === "sign-in"
+      ? [
+          `The sign-in of this session is not accepted, so Dispatch has not confirmed ${words.what} yet ${post}`,
+          `The error is: ${cause.error}`,
+        ]
+      : [`An older build of Dispatch is running and cannot store ${words.what} yet ${post}`];
   return [
-    `The sign-in of this session is not accepted, so Dispatch has not confirmed ${words.what} yet ${postNamed(commandsOfEach(delivery), delivery)}`,
-    `The error is: ${reason}`,
+    ...reason,
     quotedAnswer(words.held, result),
-    "This session sends the same text again until Dispatch stores it. Do not send it yourself.",
+    "While this session runs, it sends the same text again until Dispatch stores it. Do not send it yourself.",
   ].join("\n");
 }
 
