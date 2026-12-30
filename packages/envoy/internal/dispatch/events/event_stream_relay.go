@@ -221,7 +221,7 @@ func (r *EventStreamRelay) join(ctx context.Context, subscribeLocked func(g *rel
 
 		startCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		defer context.AfterFunc(r.lifetime, cancel)()
+		
 		log, cursor, cursorAt, err := r.firstRelayPosition(startCtx, func() {
 			r.mu.Lock()
 			r.startsRead++
