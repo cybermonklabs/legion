@@ -680,15 +680,27 @@ describe("the dispatch command's token files", () => {
     const dispatch = standInDispatch();
     const listener = standInListener();
     const copy = copyFiles();
-    const env = commandEnvironment(copy, dispatch.url, { ENVOY_URL: listener.url });
+    const listenerToken = fixtureSecret("envoy");
+    const env = commandEnvironment(copy, dispatch.url, {
+      ENVOY_URL: listener.url,
+      ENVOY_TOKEN: listenerToken,
+    });
+    const message = ["message", "--issue", "DSP-1", "--body", "hello"];
 
-    const posted = await run(["message", "--issue", "DSP-1", "--body", "hello"], env, copy.dir);
+    const posted = await run(message, env, copy.dir);
     expect(posted.code, posted.stdout).toBe(0);
     expect(posted.stdout).toContain("not subscribed to DSP-1");
     expect(listener.presented.map(({ url }) => url.pathname)).toContain("/v1/interests/ses-1");
     for (const { authorization, dpop } of listener.presented) {
-      expect([authorization, dpop]).toEqual([null, null]);
+      expect([authorization, dpop]).toEqual([`Bearer ${listenerToken}`, null]);
     }
+
+    listener.presented.length = 0;
+    const filesAlone = await run(message, { ...env, ENVOY_TOKEN: undefined }, copy.dir);
+    expect(filesAlone.code, filesAlone.stdout).toBe(0);
+    expect(filesAlone.stdout).not.toContain("not subscribed");
+    expect(listener.presented).toEqual([]);
+
     for (const presented of dispatch.presented) {
       expectFileCredential(presented, copy.token, copy.key, dispatch.url);
     }
@@ -717,7 +729,10 @@ describe("the dispatch command's token files", () => {
     expect(refused.stderr).toContain("AGENT_SECRETS_URL is set");
     expect(refused.stderr).toContain("AGENT_SECRETS_MACHINE_IDENTITY is set");
 
-    const env = commandEnvironment(copy, dispatch.url, { ENVOY_URL: listener.url });
+    const env = commandEnvironment(copy, dispatch.url, {
+      ENVOY_URL: listener.url,
+      ENVOY_TOKEN: fixtureSecret("envoy"),
+    });
     expect((await run(["projects"], env, copy.dir)).code).toBe(0);
     expect((await run(["message", "--issue", "DSP-1", "--body", "hi"], env, copy.dir)).code).toBe(
       0

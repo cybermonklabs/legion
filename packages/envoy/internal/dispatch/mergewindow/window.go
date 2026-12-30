@@ -19,8 +19,9 @@ import (
 // check as LoadWindowSnapshot in delivery loads it (Attributor.WithApprovalCheck; Name "" for
 // none), which with RequiredChecks decides the repository's approval source
 // (ApprovalCheck.CheckMode, Ready), and, in Unread, why its GitHub facts cannot be trusted as a
-// whole ("" when they can). GiveWay is whether GitHubReadBound has passed with no complete read
-// (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way (GivesWay).
+// whole ("" when they can). GiveWay is whether GitHubReadBound has passed since read_at, which a
+// complete read and some partial reads renew (BuildSnapshot, GiveWayUnreadSince): every subject not
+// queued then gives way (GivesWay).
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
 // (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
@@ -94,8 +95,8 @@ const (
 	Held
 	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
-	// GivesWay: GitHubReadBound has passed with no complete read (Snapshot.GiveWay). The verdict
-	// is a success that holds no head.
+	// GivesWay: GitHubReadBound has passed since the repository's read_at (Snapshot.GiveWay).
+	// The verdict is a success that holds no head.
 	GivesWay
 	// WaitsForCap: every other rule frees it, and the merge queue has no place for it at its
 	// rank under the repository's queue cap.
