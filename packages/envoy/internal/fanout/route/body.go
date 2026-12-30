@@ -87,17 +87,12 @@ func (msg *mail) copyFor(id string, judge *ListEntry, text []byte) (Copy, bool) 
 	var b built
 	if text == nil {
 		if msg.whole == nil {
-			whole := msg.build(withoutGithubBody(msg.Data), msg.envelope)
+			whole := msg.shown(msg.Data)
 			msg.whole = &whole
 		}
 		b = *msg.whole
 	} else {
-		text = withoutGithubBody(text)
-		item, err := listenerwire.DecodeEnvelope(text)
-		if err != nil {
-			return Copy{}, false
-		}
-		b = msg.build(text, item)
+		b = msg.shown(text)
 	}
 	if b.err != nil {
 		return Copy{}, false
@@ -111,6 +106,20 @@ func (msg *mail) copyFor(id string, judge *ListEntry, text []byte) (Copy, bool) 
 		MessageID: msg.id,
 		Body:      b.body,
 	}, true
+}
+
+func (msg *mail) shown(text []byte) built {
+	text, err := frameprojects.WithoutListenerFields(text)
+	if err != nil {
+		return built{err: err}
+	}
+	item := msg.envelope
+	if !bytes.Equal(text, msg.Data) {
+		if item, err = listenerwire.DecodeEnvelope(text); err != nil {
+			return built{err: err}
+		}
+	}
+	return msg.build(withoutGithubBody(text), item)
 }
 
 func (msg *mail) build(text []byte, item contracts.Envelope) built {

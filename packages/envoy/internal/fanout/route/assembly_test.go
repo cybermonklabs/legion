@@ -3,6 +3,7 @@ package route
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -203,6 +204,29 @@ func TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject(t *testing.T) {
 	}
 	if !strings.Contains(cut, "A reply") || !strings.Contains(whole, "Private words") {
 		t.Fatalf("the cut took more than PRIV's text: cut %s, whole %s", cut, whole)
+	}
+}
+
+func TestACopyHoldsNothingThatDispatchStoresForItsServersAlone(t *testing.T) {
+	t.Parallel()
+	subject := "notifications.dispatch.issue.ACME.ACME-1.comment.created"
+	const event = `{"type":"comment.created","project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":%s}`
+	w := newWorld(t, func(s *State) { s.visible = quoteJudge{} })
+	w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME"}})
+	w.entry(entryText{Session: "ses_b", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME", "PRIV"}})
+	stored := `{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2","project":"ACME"},{"kind":"issue","id":"PRIV-2","project":"PRIV"}],"references_changed_truncated_projects":["HIDDEN"]}`
+	v := w.apply(w.message(subject, envelope(subject, "source", "dispatch", "payload", fmt.Sprintf(event, stored))))
+	if got := copied(v); !slices.Equal(got, []string{"ses_a", "ses_b"}) {
+		t.Fatalf("copies for %v, want one for each follower of ACME", got)
+	}
+	for i, payload := range []string{
+		`{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2"}]}`,
+		`{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2"},{"kind":"issue","id":"PRIV-2"}]}`,
+	} {
+		want := string(envelope(subject, "source", "dispatch", "payload", fmt.Sprintf(event, payload)))
+		if got := bodyOf(t, v.Copies[i]).Body; got != want {
+			t.Errorf("the copy of %s holds\n%s\nwant\n%s", v.Copies[i].Session, got, want)
+		}
 	}
 }
 

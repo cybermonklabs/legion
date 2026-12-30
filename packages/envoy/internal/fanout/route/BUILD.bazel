@@ -74,6 +74,7 @@ _CONTROLS = [(
     ("short-id", "TestMessageIDs", "message id vector \"a gap\": id is not 64 lowercase hex characters"),
     ("size-before-cut", "TestRecipientCutPrecedesTheSizeDecision", "recipient cut became too_large:"),
     ("uncut-body-stored", "TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject", "the copy of a session without PRIV holds PRIV's text:"),
+    ("listener-fields-kept", "TestACopyHoldsNothingThatDispatchStoresForItsServersAlone", "the copy of ses_b holds"),
     ("github-body-kept", "TestGitHubsBodyDoesNotCountInTheSize", "bytes alone became [too_large], want one message"),
     ("dispatch-lane-not-copied", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [], want [ses_a]"),
     ("direct-lane-dropped-notice", "TestTheOtherSessionLanesGoOnceToTheNamedSessionByTheListThatCounts", "notice lane, under the older list: got [], want [ses_a in ctx-older]"),

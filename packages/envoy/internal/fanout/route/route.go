@@ -68,9 +68,9 @@ type Copy struct {
 
 // The kinds of a copy route makes.
 const (
-	// KindMessage is the message's stored text, after the cut of what the session may not see and
-	// without github_body. Where the message's mention keys pass their bound, the copy goes without
-	// them, and a mention may then show twice.
+	// KindMessage is the message's stored text, after the cut of what the session may not see, and
+	// without github_body and what a Dispatch event holds for the servers alone. Where the message's
+	// mention keys pass their bound, the copy goes without them, and a mention may then show twice.
 	KindMessage = native.SessionMailCopyKindMessage
 	// KindTooLarge is the listener's word in place of a text whose finished body passes copyrules'
 	// bound, with the message's own other fields. Its summary is left out where the message names a

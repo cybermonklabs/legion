@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/route/body.go b/packages/envoy/internal/fanout/route/body.go
 --- a/packages/envoy/internal/fanout/route/body.go
 +++ b/packages/envoy/internal/fanout/route/body.go
-@@ -87,7 +87,7 @@
- 	var b built
- 	if text == nil {
- 		if msg.whole == nil {
--			whole := msg.build(withoutGithubBody(msg.Data), msg.envelope)
-+			whole := msg.build(msg.Data, msg.envelope)
- 			msg.whole = &whole
+@@ -119,7 +119,7 @@
+ 			return built{err: err}
  		}
- 		b = *msg.whole
+ 	}
+-	return msg.build(withoutGithubBody(text), item)
++	return msg.build(text, item)
+ }
+ 
+ func (msg *mail) build(text []byte, item contracts.Envelope) built {
