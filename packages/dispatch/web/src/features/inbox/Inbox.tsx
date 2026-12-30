@@ -431,7 +431,7 @@ function rowAround(node: Element | null): HTMLElement | null {
 const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
-const MARK_SELECTOR = 'input[type="checkbox"]';
+const MARK_SELECTOR = '[role="checkbox"]';
 
 /**
  * An ask the reader answered or replied to, as a row of Done: the Inbox's short row
@@ -4506,7 +4506,7 @@ function InboxBody({
             filled={blockedOnYou}
             icon={{
               count: inboxSwitch.parts[1].count,
-              text: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label,
+              words: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label,
             }}
             iconOnly
             label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}

@@ -80,7 +80,7 @@ var (
 	// IssueProjectOutOfReach is the project a create names (POST /api/v2/issues) when the
 	// request's credential names one project and the named project is another: one that does not
 	// exist, or a private one the credential does not name, which is refused as a project that does
-	// not exist, 404 NOT_FOUND, as POST /api/v1/issues answers it (issue_create.go, projectVisibility).
+	// not exist, 404 NOT_FOUND, as POST /api/v1/issues answers it (readIssueCreate, projectVisibility).
 	IssueProjectOutOfReach = Condition{"project of a new issue that the credential does not reach"}
 )
 
