@@ -1,0 +1,14 @@
+# nats-people-only-the-first-tag-is-read: the loss of a right reads one tag of a connection, and the first is that of its login level, so each loss of a project cuts it.
+# package: ./internal/login/people/
+# must fail: TestLossResolutionUsesAdmittedAuthority/kept-beside-its-login-level
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -182,7 +182,7 @@
+ func (r *resolving) read(user string, labels []string) connection {
+ 	var c connection
+ 	var own rights.Subject
+-	for _, label := range labels {
++	for _, label := range labels[:min(1, len(labels))] {
+ 		if held, known := r.held[label]; known && user == held.user {
+ 			c.subject, c.listed = held.subject, true
+ 		}

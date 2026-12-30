@@ -175,8 +175,10 @@ func (s Store) Looked(ctx context.Context, part string) error {
 // 10,000. A row of another kind stays for ever: a restore of the broker's own database can bring back a
 // credential that has ended, and the row still names it.
 func (s Store) Sweep(ctx context.Context) error {
-	if err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table("nats_cuts")+` where number in (select number from `+s.table("nats_cuts")+`
-		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1)`); err != nil {
+	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
+		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1 for update skip locked)
+		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
+	if err != nil {
 		return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)
 	}
 	return nil

@@ -3,11 +3,13 @@
 # must fail: TestNoOperatorRouteTakesTheTokenOfAnEndedPod
 --- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
 +++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
-@@ -54,6 +54,7 @@
+@@ -58,7 +58,8 @@
+ 	if !s.deps.NATSEnds.On {
+ 		return false, nil
  	}
- 	ended, err := s.deps.NATSEnds.Store.IsEnded(r.Context(), who.Pod, who.Account.Address, who.IssuedAt)
- 	if err != nil {
-+		return false
- 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read whether the caller's pod or account has ended", err)
- 		return true
- 	}
+-	return s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
++	ended, _ := s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
++	return ended, nil
+ }
+ 
+ func (s *server) admitOperator(w http.ResponseWriter, r *http.Request, who identity.Caller) (caller, bool) {
