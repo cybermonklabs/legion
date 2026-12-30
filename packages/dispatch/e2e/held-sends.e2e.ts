@@ -1,6 +1,7 @@
 /** @stack real sends refused by the server and held across pages */
 import { agentRow, openAgents, plannerSession, seedAgents, setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
+import { pressFaults } from "./design-audits";
 import { openFromSidebar } from "./editor";
 import {
   answeredPost,
@@ -211,51 +212,23 @@ test("the held send's buttons keep their press areas off its words at 1280 px by
     refuse();
     await expect(page.getByTestId("agent-send-error")).toBeVisible();
 
-    const seen = await page.evaluate(() => {
-      const found = document.querySelector('[data-testid="agent-send-error"]');
-      const row = found?.parentElement;
-      if (found === null || row === null || row === undefined) return null;
-      const areaOf = (node: Element) => {
-        const box = node.getBoundingClientRect();
-        const before = getComputedStyle(node, "::before");
-        const grown = before.position === "absolute";
-        const width = Math.max(box.width, grown ? Number.parseFloat(before.width) || 0 : 0);
-        const height = Math.max(box.height, grown ? Number.parseFloat(before.height) || 0 : 0);
-        const middleX = box.left + box.width / 2;
-        const middleY = box.top + box.height / 2;
-        return {
-          bottom: middleY + height / 2,
-          left: middleX - width / 2,
-          right: middleX + width / 2,
-          top: middleY - height / 2,
-        };
-      };
-      const over = found.getBoundingClientRect();
-      const reaches: string[] = [];
-      for (const button of row.querySelectorAll("button")) {
-        const area = areaOf(button);
-        const across = Math.min(area.right, over.right) - Math.max(area.left, over.left);
-        const down = Math.min(area.bottom, over.bottom) - Math.max(area.top, over.top);
-        if (across > 0.5 && down > 0.5)
-          reaches.push(
-            `${(button.textContent ?? "").trim()} reaches ${down.toFixed(1)} px over the words`
-          );
-      }
-      const lineHeight = Number.parseFloat(getComputedStyle(found).lineHeight);
-      const end = document.elementFromPoint(over.right - 6, over.bottom - 2);
-      return {
-        end: end === null ? "nothing" : end.tagName.toLowerCase(),
-        lines: Math.round(over.height / lineHeight),
-        reaches,
-      };
-    });
-    expect(seen, "the page drew no held send").not.toBeNull();
-    expect(
-      seen?.lines ?? 0,
-      "the refusal did not wrap, so no button stands under its words"
-    ).toBeGreaterThan(1);
-    expect(seen?.reaches ?? []).toEqual([]);
-    expect(seen?.end, "the end of the words answers for a button, not for the words").toBe("p");
+    const words = page.getByTestId("agent-send-error");
+    const lines = await words.evaluate((said) =>
+      Math.round(
+        said.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(said).lineHeight)
+      )
+    );
+    expect(lines, "the refusal did not wrap, so no button stands under its words").toBeGreaterThan(
+      1
+    );
+    for (const name of ["Retry", "Discard"]) {
+      const button = words.locator("..").getByRole("button", { exact: true, name });
+      await expect(button, `the held send draws no ${name}`).toBeVisible();
+      expect(
+        await pressFaults(button, ':has(> [data-testid="agent-send-error"]) :is(p, button)'),
+        name
+      ).toEqual([]);
+    }
   } finally {
     await context.close();
   }

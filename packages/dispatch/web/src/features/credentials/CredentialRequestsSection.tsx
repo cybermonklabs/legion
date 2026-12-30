@@ -14,7 +14,13 @@ import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
+import {
+  dangerText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  pressClearanceAbove,
+} from "../../theme/shell-classes";
 import { useAgentStates } from "../refs/agent-registry";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -127,7 +133,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
           {dismiss.isPending ? "Dismissing…" : "Dismiss"}
         </Button>
       </div>
-      <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>
+      <p className={`mt-0.5 text-xs ${pressClearanceAbove} ${textMutedOnCanvas}`}>
         {row.expires_at === undefined ? (
           "Its deadline passed"
         ) : (
@@ -136,7 +142,6 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
           </>
         )}
       </p>
-      {}
       {dismiss.isError ? (
         <p className={`mt-0.5 text-xs ${dangerText}`}>
           {dismiss.error instanceof SendStoppedError
@@ -146,7 +151,6 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
             : apiErrorMessage(dismiss.error, "Could not dismiss this request.")}
         </p>
       ) : null}
-      {}
       {!dismiss.isError && unsettled !== undefined ? (
         <p className={dangerText}>
           {CREDENTIAL_REQUESTS_NOT_LOADED} {unsettled}.
