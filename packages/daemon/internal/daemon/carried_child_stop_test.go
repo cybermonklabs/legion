@@ -33,10 +33,10 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 	}{
 		{"a person's label on the child", false, func(apply func(string, intake.Fact)) {
 			apply("person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-				Title: "child", Parent: rootKey, Rank: "B", HandedOver: true})
+				StatusChanged: true, Title: "child", Parent: rootKey, Rank: "B", HandedOver: true})
 		}},
 		{"the root's hand-over at its linger's expiry", true, func(apply func(string, intake.Fact)) {
-			apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
+			apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1, Seq: 2, TodoMoveSeq: 2})
 		}},
 	}
 	stops := []struct {
