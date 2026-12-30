@@ -338,12 +338,12 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     const shown: string[] = [];
     for (const marker of posted) if (await witness.shown(marker)) shown.push(marker);
     expect(shown).toEqual([...owed]);
-    expect(await registeredTopics(requireStack(), witnessSession)).not.toContain(ALERTS_TOPIC);
   };
 
   const bystanderShownNoAlert = async (sender: OmpClient): Promise<void> => {
     if (bystander === undefined) throw new Error("the bystander did not start");
     await expectShownAlerts(bystander, BYSTANDER, sender, []);
+    expect(await registeredTopics(requireStack(), BYSTANDER)).not.toContain(ALERTS_TOPIC);
   };
 
   // If this test fails because it is brittle, delete it.

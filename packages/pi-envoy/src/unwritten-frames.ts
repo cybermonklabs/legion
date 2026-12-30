@@ -47,6 +47,7 @@ export interface HandedTurn extends Unwritten {
   readonly claim: TurnClaim;
   readonly via: "text" | "typed";
   readonly delivery: DispatchDelivery;
+  readonly mayBeRepeat?: boolean;
 }
 
 interface UnwrittenTurn extends HandedTurn {
@@ -144,10 +145,10 @@ export class UnwrittenFrames {
     return "queued";
   }
 
-  sendNotice(content: string, onceAs?: string): boolean {
+  sendNotice(content: string, onceAs?: string): "stored" | undefined {
     const sessionID = this.#host.sessionID();
     const id = onceAs ?? crypto.randomUUID();
-    if (this.#handedNotices.has(noticeKey(sessionID, id))) return true;
+    if (this.#handedNotices.has(noticeKey(sessionID, id))) return "stored";
     let notice = this.#heldNotice(sessionID, id);
     if (notice === undefined) {
       notice = { id, sessionID, content, once: onceAs !== undefined, recorded: false };
@@ -155,9 +156,8 @@ export class UnwrittenFrames {
     }
     if (onceAs !== undefined) this.#saveNotice(notice);
     this.handNotices();
-    if (!this.#notices.includes(notice)) return true;
-    if (onceAs === undefined) this.#saveNotice(notice);
-    return notice.recorded;
+    if (this.#notices.includes(notice) && onceAs === undefined) this.#saveNotice(notice);
+    return notice.recorded ? "stored" : undefined;
   }
 
   restoreNotices({ held, handed }: ReplayNotices): void {
@@ -217,14 +217,33 @@ export class UnwrittenFrames {
     await this.#takeTurn(messageID)?.claim.settle(outcome);
   }
 
-  async turnWithdrawn(messageID: string, reason: string): Promise<boolean> {
+  async turnWithdrawn(
+    messageID: string,
+    reason: string,
+    save?: (turn: HandedTurn) => Promise<void>
+  ): Promise<boolean> {
     const turn = this.#takeTurn(messageID);
     if (turn === undefined) return false;
-    return await this.withdrawUnhanded(messageID, turn, reason);
+    return await this.withdrawUnhanded(messageID, turn, reason, save);
   }
 
-  async withdrawUnhanded(messageID: string, turn: HandedTurn, reason: string): Promise<boolean> {
+  async withdrawUnhanded(
+    messageID: string,
+    turn: HandedTurn,
+    reason: string,
+    save?: (turn: HandedTurn) => Promise<void>
+  ): Promise<boolean> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
+    if (turn.mayBeRepeat) {
+      await save?.(turn);
+      const late = Promise.withResolvers<undefined>();
+      const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
+      await Promise.race([
+        this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments }),
+        late.promise,
+      ]).finally(() => clearTimeout(timer));
+      return false;
+    }
     const late = Promise.withResolvers<undefined>();
     const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
     const saved = await Promise.race([
@@ -233,12 +252,12 @@ export class UnwrittenFrames {
     ]).finally(() => clearTimeout(timer));
     if (saved !== undefined) return saved;
     turn.claim.reopen();
-    this.tellWithdrawn(messageID, turn);
+    void this.tellWithdrawn(messageID, turn);
     return false;
   }
 
-  tellWithdrawn(messageID: string, turn: HandedTurn): void {
-    this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments });
+  tellWithdrawn(messageID: string, turn: HandedTurn): Promise<void> {
+    return this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments });
   }
 
   releaseTurn(messageID: string): void {
@@ -308,11 +327,11 @@ export class UnwrittenFrames {
       if (turn.sessionID !== sessionID || turn.handedAt === undefined || turn.handedAt >= since) {
         continue;
       }
-      if (turn.stopped) this.#tellUnplaced(messageID, turn);
+      if (turn.stopped) void this.#tellUnplaced(messageID, turn);
       else this.releaseTurn(messageID);
     }
     for (const turn of this.#untold) {
-      if (turn.sessionID === sessionID && turn.withdrawnAt < since) this.#tellWithdrawn(turn);
+      if (turn.sessionID === sessionID && turn.withdrawnAt < since) void this.#tellWithdrawn(turn);
     }
   }
 
@@ -385,28 +404,33 @@ export class UnwrittenFrames {
     }
   }
 
-  #tellUnplaced(messageID: string, turn: UnwrittenTurn): void {
+  #tellUnplaced(messageID: string, turn: UnwrittenTurn): Promise<void> {
     this.#turns.delete(messageID);
-    this.#tellStopped(messageID, turn, false, () => this.#turns.set(messageID, turn));
+    return this.#tellStopped(messageID, turn, false, () => this.#turns.set(messageID, turn));
   }
 
-  #tellWithdrawn(turn: WithdrawnTurn): void {
+  #tellWithdrawn(turn: WithdrawnTurn): Promise<void> {
     this.#untold.delete(turn);
-    this.#tellStopped(turn.messageID, turn, true, () => this.#untold.add(turn));
+    return this.#tellStopped(turn.messageID, turn, turn.mayBeRepeat !== true, () =>
+      this.#untold.add(turn)
+    );
   }
 
-  #tellStopped(messageID: string, turn: HandedTurn, withdrawn: boolean, keep: () => void): void {
-    void this.#host.tellStopped(turn, withdrawn).then(
-      (outcome) => {
-        this.#host.turnWithdrawn(turn.sessionID, messageID);
-        void turn.claim.settle(outcome);
-      },
-      (error: unknown) => {
-        if (this.#host.sessionID() === turn.sessionID) keep();
-        else turn.claim.release();
-        this.#host.tellStoppedFailed(messageID, error);
-      }
-    );
+  async #tellStopped(
+    messageID: string,
+    turn: HandedTurn,
+    withdrawn: boolean,
+    keep: () => void
+  ): Promise<void> {
+    try {
+      const outcome = await this.#host.tellStopped(turn, withdrawn);
+      this.#host.turnWithdrawn(turn.sessionID, messageID);
+      await turn.claim.settle(outcome);
+    } catch (error) {
+      if (this.#host.sessionID() === turn.sessionID) keep();
+      else turn.claim.release();
+      this.#host.tellStoppedFailed(messageID, error);
+    }
   }
 
   #takeTurn(messageID: string): UnwrittenTurn | undefined {

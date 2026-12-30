@@ -1,7 +1,10 @@
 ---
 title: Dispatch libraries
 parent: dispatch-server
-depends_on: {clock: build, contracts: build, weborigin: build}
+depends_on:
+  clock: build
+  contracts: build
+  weborigin: build
 paths:
   - packages/envoy/internal/dispatch/blockwire
   - packages/envoy/internal/dispatch/itemblocks
@@ -9,7 +12,9 @@ paths:
   - packages/envoy/internal/dispatch/bytelru
   - packages/envoy/internal/dispatch/githubauthority
   - packages/envoy/internal/dispatch/memorybudget
+  - packages/envoy/internal/dispatch/reponame
   - packages/envoy/internal/dispatch/retry
+  - packages/envoy/internal/dispatch/reviewbasis
   - packages/envoy/internal/dispatch/roles
   - packages/envoy/internal/dispatch/modelpace
   - packages/envoy/internal/dispatch/modelrun

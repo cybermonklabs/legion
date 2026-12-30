@@ -11,6 +11,7 @@ import { Relay } from "./lib/host-records-relay-wire";
 import {
   cleanEnvironment,
   command,
+  driverAddress,
   type Json,
   Process,
   present,
@@ -39,6 +40,7 @@ async function main(): Promise<void> {
     console.log(JSON.stringify({ selection, schedules: selected }));
     return;
   }
+  const address = driverAddress(placement);
   const root = resolve(import.meta.dir, "../..");
   const inside = relative(root, selection.evidence);
   if (inside === "" || !inside.startsWith(".."))
@@ -89,9 +91,7 @@ async function main(): Promise<void> {
       HOST_RECORDS_BASE: selection.base,
       HOST_RECORDS_HOSTS: hosts.join(","),
       HOST_RECORDS_PLACEMENT: placement,
-      HOST_RECORDS_BIND_HOST: placement === "pod" ? "0.0.0.0" : "127.0.0.1",
-      HOST_RECORDS_ADVERTISE_HOST:
-        placement === "pod" ? process.env.HOST_RECORDS_ADVERTISE_HOST : "127.0.0.1",
+      HOST_RECORDS_ADVERTISE_HOST: address,
       HOST_RECORDS_CLAUDE_VERSION: selection.claude,
       HOST_RECORDS_CLAUDE_PACKAGE: claudeInstall(selection.claude).packageFiles,
       TMPDIR: process.env.TMPDIR,
@@ -135,11 +135,7 @@ async function main(): Promise<void> {
       );
     };
     if (hosts.some((host) => host !== "codex"))
-      model = new Model(
-        join(evidence, "model-requests.jsonl"),
-        placement === "pod" ? "0.0.0.0" : "127.0.0.1",
-        placement === "pod" ? process.env.HOST_RECORDS_ADVERTISE_HOST : "127.0.0.1"
-      );
+      model = new Model(join(evidence, "model-requests.jsonl"), address);
     relay = await Relay.open(rig, join(evidence, "relay.jsonl"));
     for (const host of hosts) {
       const hostEvidence = join(evidence, host);

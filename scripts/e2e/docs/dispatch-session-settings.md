@@ -222,8 +222,7 @@ Each item below names a check, then what it holds.
   The send route refuses it, 403 whose `expected` is `["source"]`, since the listener takes the source `dispatch` from Dispatch's principal alone, and the check fails on any other answer.
   A bare NATS client then publishes the same frame on `notifications.agent.<session>`, in the envelope the send route would have stored for it (source `dispatch`, a new event id and dedupe key).
   Second, an Envoy message `/effort <another level>` from a second client registered with the listener.
-  The session file records the forged attempt as handled, and both arrive as cards.
-  The record is a completion in an `envoy-host-record` entry, or an older plugin's `envoy-dispatch-handled-attempt` entry.
+  The session file records the forged attempt as handled (`envoy-dispatch-handled-attempt`), and both arrive as cards.
   The check prints the refusal and the card of the frame from the bus.
   `get_state` and `/effort` are unchanged.
   The check prints the values before, the values after, and what each would read had a switch been applied, which is its negative control

@@ -29,11 +29,11 @@ export class DatabaseGate {
     private readonly server: Server,
     readonly port: number
   ) {}
-  static async open(target: URL): Promise<DatabaseGate> {
+  static async open(target: URL, address: string): Promise<DatabaseGate> {
     const server = createServer();
     const listening = Promise.withResolvers<void>();
     server.once("error", listening.reject);
-    server.listen(0, "0.0.0.0", listening.resolve);
+    server.listen(0, address, listening.resolve);
     await listening.promise;
     const gate = new DatabaseGate(server, (server.address() as AddressInfo).port);
     server.on("connection", (near) =>

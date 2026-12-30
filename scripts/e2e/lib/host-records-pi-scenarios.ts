@@ -14,6 +14,7 @@ import { ownPiSchedules } from "./host-records-pi-schedules";
 import type { Relay } from "./host-records-relay-wire";
 import {
   command,
+  driverAddress,
   hostRecords,
   type Json,
   jsonl,
@@ -75,12 +76,10 @@ export class PiScenarios extends Scenarios {
   constructor(rig: PiRig, context: PiContext) {
     super(rig, context.model, context.relay, context.selection, context.stackCommand);
     this.access = context.access;
-    const pod = context.selection.placement === "pod";
     this.door = new PiModelDoor(
       context.model,
       join(rig.work, "pi-model-door.jsonl"),
-      pod ? "0.0.0.0" : "127.0.0.1",
-      pod ? process.env.HOST_RECORDS_ADVERTISE_HOST! : "127.0.0.1"
+      driverAddress(context.selection.placement)
     );
   }
   host(dir: string, _terminal = false, id?: string, run?: string): PiHost {
@@ -222,13 +221,7 @@ export class PiScenarios extends Scenarios {
     const attempts = await host.dispatchSql(
       `select row_to_json(t) from (select attempt,state,error,command_outcome,withdrawn_at is not null as withdrawn from public.message_deliveries where message_id='${messageId}' order by attempt) t`
     );
-    const thread = await this.relay.messageThread(messageId);
-    return {
-      attempts,
-      replies: (thread.replies ?? [])
-        .filter((reply: Json) => reply.in_reply_to === messageId)
-        .map((reply: Json) => reply.body),
-    };
+    return { attempts, replies: await this.relay.repliesTo(messageId) };
   }
   async laterAttempt(
     host: PiHost,

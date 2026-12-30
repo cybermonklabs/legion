@@ -124,6 +124,7 @@ const podCases = [
   "upgrade",
   "lost-record",
   "follows",
+  "stop",
   "rollback",
   "receipt-time",
   "all",

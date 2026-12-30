@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { recordsOutage } from "./records-outage";
 
@@ -18,9 +18,9 @@ function tellerOnClock() {
   return {
     outage,
     told,
-    refusedAt(ms: number): number {
+    refusedAt(ms: number, askedAt?: number): number {
       clock = ms;
-      outage.refused(DOWN, PLACE);
+      outage.refused(DOWN, PLACE, askedAt);
       return told.length;
     },
     openRefusedAt(ms: number): number {
@@ -93,4 +93,69 @@ test("a session that stops is told neither of an outage nor of its end", () => {
   late.stop();
   late.outage.answered();
   expect(late.told).toHaveLength(1);
+});
+
+test.each([4_000, 5_000])(
+  "a first refusal after %d ms counts from the unanswered question",
+  (delay) => {
+    const teller = tellerOnClock();
+    teller.messageAt(0);
+    expect(teller.refusedAt(delay, 0)).toBe(0);
+    expect(teller.refusedAt(MINUTE, 0)).toBe(0);
+    expect(teller.refusedAt(MINUTE + 1, 0)).toBe(1);
+  }
+);
+
+test("a successful open restores an outage after its failed opening runtime closed", () => {
+  const told: string[] = [];
+  let now = 0;
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => false,
+    now: () => now,
+  });
+  outage.openRefused(DOWN, PLACE, 0);
+  now = MINUTE + 1;
+  outage.openRefused(DOWN, PLACE, 0);
+  expect(told).toHaveLength(1);
+  outage.close();
+  outage.answered();
+  expect(told).toHaveLength(2);
+  expect(told[1]).toContain("Envoy inbound restored");
+  outage.answered();
+  expect(told).toHaveLength(2);
+  outage.close();
+});
+
+test("one unanswered save tells the held conversation after a minute without another refusal", async () => {
+  jest.useFakeTimers();
+  const told: string[] = [];
+  const waiting = Promise.withResolvers<void>();
+  let clock = 0;
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => false,
+    now: () => clock,
+  });
+  try {
+    outage.waits(waiting.promise);
+    outage.refused(DOWN, PLACE);
+    clock = MINUTE;
+    jest.advanceTimersByTime(MINUTE);
+    expect(told).toEqual([]);
+    clock += 1;
+    jest.advanceTimersByTime(1);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain("Envoy inbound unavailable");
+    jest.advanceTimersByTime(MINUTE);
+    expect(told).toHaveLength(1);
+    outage.answered();
+    expect(told).toHaveLength(2);
+    expect(told[1]).toContain("Envoy inbound restored");
+    waiting.resolve();
+    await turn();
+  } finally {
+    outage.close();
+    jest.useRealTimers();
+  }
 });

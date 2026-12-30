@@ -58,7 +58,7 @@ This file owns the interface between those two plugins and the rules both follow
   Dispatch's accept looks for an earlier accept and a later attempt before it looks at whether this attempt failed, so a Retry that the notice asked for hides `ACCEPT_FAILED`, and the read follows each of the three refusals.
   It also follows an accept without an answer, where the message came again or the session was stopped after Dispatch made it: a Stop speaks of the newest attempt that Dispatch made before it, also of one whose frame is still on its way.
   A direct post is a comment, and its own session may take one attempt of it again, so a host that did not read first would run a stopped post after a restart.
-  A notice is known again only by its words, so both plugins send the texts of that file, and a changed wording adds one to its list.
+  A notice is known again only by its words, so a plugin that reads what a Stop told, as pi-envoy does, sends the texts of that file, and a changed wording adds one to its list.
   An attempt that failed after a session accepted it is read as failed by that session, whatever its words, and one that no session accepted is a Stop's only by its words, since Dispatch fails such an attempt too.
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
@@ -79,6 +79,11 @@ This file owns the interface between those two plugins and the rules both follow
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
   Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.
+
+- The agent stream's publisher asks its host from which sessions the transcript comes at each state frame, replay and history answer it sends, never once for all: a branch or a late read changes the answer under a live publisher.
+  The host is required to give one, so a new host cannot leave it out; one that cannot tell gives `UNKNOWN_TRANSCRIPT_SOURCES`.
+  Where the answer changes while a viewer watches, the host has the state sent again.
+  A source-only announcement for a transcript switch does not resend the lists of the transcript that was left; a full state announcement still sends work before its replay-needed notice.
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 

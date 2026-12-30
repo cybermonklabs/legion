@@ -86,11 +86,6 @@ async function firstAnswer(session: AnsweringSession, { mark, id }: Post): Promi
   return sent.body;
 }
 
-async function repliesTo(session: AnsweringSession, id: string): Promise<string[]> {
-  const { replies = [] } = await session.relay.messageThread(id);
-  return replies.filter((reply: Json) => reply.in_reply_to === id).map((reply: Json) => reply.body);
-}
-
 async function seen(session: AnsweringSession, { mark, id }: Post, answer: string): Promise<Seen> {
   return {
     told: (await session.rows()).filter((text) => text.includes(answer) && text.includes(id))
@@ -99,7 +94,7 @@ async function seen(session: AnsweringSession, { mark, id }: Post, answer: strin
       (row) => row.kind === "completion" && row.payload.identity.person?.id === id
     ).length,
     ran: session.runs(mark),
-    replies: await repliesTo(session, id),
+    replies: await session.relay.repliesTo(id),
   };
 }
 

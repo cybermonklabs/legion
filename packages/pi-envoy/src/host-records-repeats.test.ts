@@ -9,6 +9,7 @@ import {
   bootRecordedHost,
   ConfirmedJournal,
   earlierRow,
+  type JournalRow,
   personMail,
   RECORDED_MESSAGE,
   RECORDED_SESSION,
@@ -31,7 +32,7 @@ import {
   typedRows,
   useRecordedRows,
 } from "../test/recorded-rows";
-import { attemptsIn, completionsIn } from "../test/stored-records";
+import { completionsIn } from "../test/stored-records";
 
 useRecordedRows();
 
@@ -51,6 +52,60 @@ describe("a handled message stays handled while its conversation lasts", () => {
       expect(host.settled(inbox)).toEqual(["done"]);
       expect(host.shown("words earlier-build")).toEqual([]);
     })
+  );
+
+  test.each([
+    "copied from this build",
+    "copied from the older release",
+    "written in the fork",
+  ] as const)(
+    "a card %s stays shown once in the fork, also after its next start",
+    async (place) =>
+      await inRow(async () => {
+        const raw = sessionMail(`fork-card-${place.length}`);
+        const label = `fork-card-${place.length}`;
+        const parentJournal = new ConfirmedJournal(
+          place === "copied from the older release"
+            ? shownByEarlierBuild(raw, Date.now() - HOUR)
+            : []
+        );
+        const parent = await bootRecordedHost(`${label}-parent`, parentJournal);
+        await settlement(parent, parent.relay(1, sessionMail(`parent record ${label}`)));
+        if (place === "copied from this build") {
+          await settlement(parent, parent.relay(2, raw));
+        }
+        const copied = JSON.parse(
+          JSON.stringify(parentJournal.reopened().rows).replaceAll(RECORDED_SESSION, "ses_parent")
+        ) as JournalRow[];
+        await parent.kill();
+        if (place === "written in the fork") {
+          copied.push(
+            earlierRow("custom", {
+              customType: "envoy-consumer-state",
+              data: { session_id: RECORDED_SESSION, follows: {} },
+            }),
+            ...shownByEarlierBuild(raw, Date.now() - HOUR)
+          );
+        }
+        const journal = new ConfirmedJournal(copied);
+        const host = await bootRecordedHost(`${label}-fork`, journal);
+        await settlement(host, host.relay(3, sessionMail(`own fork mail ${label}`)));
+        expect(host.shown(`words own fork mail ${label}`)).toHaveLength(1);
+        const inbox = host.relay(4, raw, { delivered: 2 });
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        expect(host.shown(`words fork-card-${place.length}`)).toEqual([]);
+        expect(journal.cards(`words fork-card-${place.length}`)).toHaveLength(1);
+
+        const kept = journal.reopened();
+        await host.kill();
+        const back = await bootRecordedHost(`${label}-back`, kept);
+        const again = back.relay(4, raw, { delivered: 3 });
+        await settlement(back, again);
+        expect(back.settled(again)).toEqual(["done"]);
+        expect(back.shown(`words fork-card-${place.length}`)).toEqual([]);
+        expect(kept.cards(`words fork-card-${place.length}`)).toHaveLength(1);
+      })()
   );
 
   test(
@@ -138,16 +193,21 @@ describe("a handled message stays handled while its conversation lasts", () => {
       const first = unseen.relay(1, again);
       await settlement(unseen, first);
       expect(unseen.settled(first)).toEqual(["done"]);
-      expect(unseen.shown("Where is the dashboard?")).toHaveLength(1);
-      expect(attemptsIn(unseen.journal().rows)).toEqual(
-        ["aside", "steer"].map((mode) =>
-          expect.objectContaining({
-            identity: expect.objectContaining({
-              person: expect.objectContaining({ resource: "message", mode }),
-            }),
-          })
-        )
-      );
+      expect(unseen.shown("Where is the dashboard?")).toEqual([]);
+      expect(unseen.typed.map(({ text }) => text)).toEqual(["Where is the dashboard?"]);
+      expect(unseen.dispatch.accepts).toEqual([`${RECORDED_MESSAGE}#1`]);
+      const kept = unseen.journal().reopened();
+      expect(typedRows(kept)).toHaveLength(1);
+      const dispatch = new RecordedDispatch(unseen.dispatch);
+      await unseen.kill();
+      const back = await bootRecordedHost("attempt-alone-back", kept, { dispatch });
+      const redelivered = back.relay(1, again, { delivered: 2 });
+      await settlement(back, redelivered);
+      expect(back.settled(redelivered)).toEqual(["done"]);
+      expect(back.typed).toEqual([]);
+      expect(back.shown("Where is the dashboard?")).toEqual([]);
+      expect(dispatch.accepts).toEqual([]);
+      expect(typedRows(kept)).toHaveLength(1);
     })
   );
 

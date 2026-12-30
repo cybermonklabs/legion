@@ -250,6 +250,10 @@ export class Relay {
   messageThread(messageId: string): Promise<Json> {
     return this.get(this.rig.dispatch, `/api/v1/messages/${messageId}`, true);
   }
+  async repliesTo(messageId: string): Promise<string[]> {
+    const { replies = [] } = await this.messageThread(messageId);
+    return (replies as Json[]).map(({ body }) => body);
+  }
   async commandOutcome(session: string, messageId: string): Promise<string | undefined> {
     const { items } = await this.get(
       this.rig.dispatch,

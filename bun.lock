@@ -193,6 +193,15 @@
         "vite": "^5",
       },
     },
+    "packages/dispatch-client": {
+      "name": "@legion/dispatch-client",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@legion/envoy-client": "workspace:*",
+        "@types/bun": "1.4.2",
+        "typescript": "^5.3.0",
+      },
+    },
     "packages/dispatch/e2e": {
       "name": "@legion/dispatch-e2e",
       "version": "0.1.0",
@@ -308,6 +317,7 @@
       "dependencies": {
         "@hocuspocus/provider": "^2.15.2",
         "@legion/contracts": "workspace:*",
+        "@legion/design": "workspace:*",
         "@milkdown/core": "catalog:",
         "@milkdown/ctx": "catalog:",
         "@milkdown/kit": "catalog:",
@@ -367,10 +377,19 @@
         "typescript": "^5.3.0",
       },
     },
+    "plugins/host-abi": {
+      "name": "@legion/host-abi",
+      "version": "0.0.0",
+      "devDependencies": {
+        "@types/bun": "1.4.2",
+        "typescript": "^5.3.0",
+      },
+    },
     "plugins/pi-dispatch": {
       "name": "@sjawhar/pi-dispatch",
       "version": "0.0.0",
       "devDependencies": {
+        "@legion/dispatch-client": "workspace:*",
         "@legion/envoy-client": "workspace:*",
         "@legion/pi-shared": "workspace:*",
         "@legion/test-fixtures": "workspace:*",
@@ -821,6 +840,8 @@
 
     "@legion/design": ["@legion/design@workspace:packages/design"],
 
+    "@legion/dispatch-client": ["@legion/dispatch-client@workspace:packages/dispatch-client"],
+
     "@legion/dispatch-e2e": ["@legion/dispatch-e2e@workspace:packages/dispatch/e2e"],
 
     "@legion/dispatch-web": ["@legion/dispatch-web@workspace:packages/dispatch"],
@@ -828,6 +849,8 @@
     "@legion/docs-site": ["@legion/docs-site@workspace:docs/site"],
 
     "@legion/envoy-client": ["@legion/envoy-client@workspace:packages/envoy-client"],
+
+    "@legion/host-abi": ["@legion/host-abi@workspace:plugins/host-abi"],
 
     "@legion/pi-shared": ["@legion/pi-shared@workspace:packages/pi-shared"],
 

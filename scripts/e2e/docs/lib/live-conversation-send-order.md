@@ -34,10 +34,10 @@ Before each case the driver asks the session for each reply an earlier held turn
 - Case 2, a Send the session takes as a card after its relay closed.
 
   Once a held call runs, the driver has the listener deliver a peer's Envoy message to the session, as any peer's message reaches it, and on the pane waits for the bridge's `waits for the next step` line of it, so that message waits ahead of the Send.
-  The Send is then pressed, and the session holds it accepted and unwritten: Oh My Pi in its steering queue, with the attempt's `acceptance-attempt` record in an `envoy-host-record` entry of its journal (`evidence.acceptanceLine`), and the pane in claude-envoy's delivery queue, with Dispatch's `accepted_at` (`paneHolds`).
+  The Send is then pressed, and the session holds it accepted and unwritten: Oh My Pi in its steering queue, with the attempt's `envoy-dispatch-handled-attempt` entry in its journal, and the pane in claude-envoy's delivery queue, with Dispatch's `accepted_at` (`paneHolds`).
   claude-envoy hands the bridge one delivery at a time, each once Claude Code took the one before, so on the pane the Send waits behind the peer's message, which the held call keeps untaken, and the bridge logs no line of the Send before the restart; the report records the deliveries the bridge logged waiting (`evidence.accepted.bridgeWaiting`).
   The session is then killed and resumed under the same id (`restartSession`: SIGUSR2 for Oh My Pi, SIGUSR1 for Claude Code), which closes the relay before the session took the Send.
-  The listener sends the frame again, the plugin finds the attempt already accepted, and the session takes it as a card: Oh My Pi's `envoy-message` with `details.dispatchMessageId`, or the pane's card row holding the Send's words.
+  The listener sends the frame again, the plugin finds the attempt handled, and the session takes it as a card: Oh My Pi's `envoy-message` with `details.dispatchMessageId`, or the pane's card row holding the Send's words.
   The case reads the take from that card row of the journal (`cardTakeJournal`) and waits on no reply of the model's, since the session can take the peer's message and the card in one turn and answer either of them.
   Once the session has settled, the driver writes a row with no model turn: one visible Envoy card of Oh My Pi's test extension, or the echo of a local `/effort` on the pane (`rowAfterCard`), which the report names (`evidence.afterCard`, `evidence.journal.after`).
   The journal must hold no turn of the Send.

@@ -11,9 +11,10 @@ export interface RecordsOutageOptions {
 
 export interface RecordsOutage {
   waits(handled: Promise<unknown>): void;
-  refused(answer: Unavailable, place: string): void;
-  openRefused(answer: Unavailable, place: string): void;
+  refused(answer: Unavailable, place: string, askedAt?: number): void;
+  openRefused(answer: Unavailable, place: string, askedAt?: number): void;
   answered(): void;
+  close(): void;
 }
 
 const RESTORED = envoyNoticeText({
@@ -42,33 +43,73 @@ export function recordsOutage({
   const waiting = new Set<{ readonly since: number }>();
   let began: number | undefined;
   let isTold = false;
-  const note = (answer: Unavailable, place: string, heldSince: number | undefined): void => {
-    const at = now();
-    began ??= at;
-    if (isTold || heldSince === undefined || stopping()) return;
-    if (at - Math.max(began, heldSince) <= TOLD_AFTER_MS) return;
+  let closed = false;
+  let opening = false;
+  let last: { readonly answer: Unavailable; readonly place: string } | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = (): void => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const check = (): void => {
+    cancel();
+    const [oldest] = waiting;
+    const heldSince = opening ? Number.NEGATIVE_INFINITY : oldest?.since;
+    if (
+      closed ||
+      isTold ||
+      began === undefined ||
+      last === undefined ||
+      heldSince === undefined ||
+      stopping()
+    )
+      return;
+    const remaining = TOLD_AFTER_MS + 1 - (now() - Math.max(began, heldSince));
+    if (remaining > 0) {
+      timer = setTimeout(check, remaining);
+      timer.unref?.();
+      return;
+    }
     isTold = true;
-    show(outageText(answer, place));
+    show(outageText(last.answer, last.place));
+  };
+  const note = (answer: Unavailable, place: string, askedAt = now()): void => {
+    began = Math.min(began ?? askedAt, askedAt);
+    last = { answer, place };
+    check();
   };
   return {
     waits(handled) {
+      closed = false;
       const message = { since: now() };
       waiting.add(message);
+      check();
       const end = (): void => {
         waiting.delete(message);
+        check();
       };
       handled.then(end, end);
     },
-    refused(answer, place) {
-      const [oldest] = waiting;
-      note(answer, place, oldest?.since);
+    refused: note,
+    openRefused(answer, place, askedAt) {
+      closed = false;
+      opening = true;
+      note(answer, place, askedAt);
     },
-    openRefused: (answer, place) => note(answer, place, Number.NEGATIVE_INFINITY),
     answered() {
+      closed = false;
+      cancel();
       began = undefined;
+      last = undefined;
+      opening = false;
       if (!isTold) return;
       isTold = false;
-      if (!stopping()) show(RESTORED);
+      if (!closed && !stopping()) show(RESTORED);
+    },
+    close() {
+      closed = true;
+      cancel();
+      waiting.clear();
     },
   };
 }

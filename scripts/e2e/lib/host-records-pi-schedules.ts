@@ -6,6 +6,7 @@ import {
   overAnOlderBuildOnTheDatabase,
 } from "./host-records-pi-cannot-tell-saves";
 import { shellCommand } from "./host-records-pi-commands";
+import { piEnvoyOnlyStop } from "./host-records-pi-envoy-only-stop";
 import {
   accessChanged,
   accessChangedRoleMoved,
@@ -181,6 +182,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"], run: stopTellsTheTruth },
+  { case: "stop", name: "still-in-envoy", placement: ["local", "pod"], run: piEnvoyOnlyStop },
   { case: "gap", name: "told-on-return", placement: ["local"], base: true, run: toldOnReturn },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { case: "expiry", name: "reconnect-losses", placement: ["local"], run: reconnectLosses },
