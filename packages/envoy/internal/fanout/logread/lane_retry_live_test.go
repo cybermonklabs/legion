@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestLiveReaderRetriesFailedLaneReadBeforeReturning(t *testing.T) {
+func TestLiveReaderReadsALaneHeaderAgainAfterAFailedRead(t *testing.T) {
 	rig := newLiveRig(t)
 	ctx := testwait.Context(t)
 	if _, err := rig.js.PublishMsg(ctx, &nats.Msg{Subject: "notifications.envoy.brokerwake.session", Header: nats.Header{"Test": {"stored"}}, Data: []byte("body")}); err != nil {
@@ -50,11 +50,7 @@ func TestLiveReaderRetriesFailedLaneReadBeforeReturning(t *testing.T) {
 	rig.js = js
 	r := openReader(t, rig, 1)
 	got, err := r.Next(ctx)
-	if err == nil || got.Seq != 0 || !failed.Load() {
-		t.Fatalf("failed lane read returned a message: %+v %v", got, err)
-	}
-	got, err = r.Next(ctx)
-	if err != nil || got.Seq != 1 || !bytes.Contains(got.HeaderBlock, []byte("Test: stored\r\n")) {
-		t.Fatalf("retry lost the pending lane message: %+v %v", got, err)
+	if err != nil || !failed.Load() || got.Seq != 1 || !bytes.Contains(got.HeaderBlock, []byte("Test: stored\r\n")) {
+		t.Fatalf("the lane message after a failed read of its header: %+v %v, read failed: %v", got, err, failed.Load())
 	}
 }

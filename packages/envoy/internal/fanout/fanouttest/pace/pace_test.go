@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
-	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,10 +22,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testimage"
 )
 
-var day = flag.Bool("full-measurement", false, "load all of 23 December and judge the replica's pace; without it the test loads the day's first minute and asks only that every slice passes it under the bound")
+var (
+	full        = flag.Bool("full-measurement", false, "run the load that -arrangement names and judge it; without it the test loads the day's first minute and asks only that every slice passes it under the bound, with each copy stored once")
+	arrangement = flag.String("arrangement", "", "with -full-measurement, the load to run, by its name in fanouttest.Arrangements")
+	serverInput = flag.String("server-input", "", "the --input that is a release archive of the nats-server to run; without it the rig runs the hub's build")
+	serverIs    = flag.String("server-commit", "", "the start of the source commit that the server must report")
+	mailboxes   = flag.String("mailboxes", EmptyMailboxes, "what ENVOY_MAILBOXES holds before the load")
+	jobEnds     = flag.String("job-ends", "", "with -full-measurement, the earliest time, RFC 3339, at which the run's Job may be ended; no load starts that could last longer")
+	shortPlay   = flag.Duration("short-play", 0, "with -full-measurement, play only this much of the window and of the time before it: no trial and no run, which never passes, to see that a run with the same other arguments starts and leaves a record that can be read")
+	repeated    = flag.Bool("repeated", false, "this run repeats a window whose run before ended as \"once more\"")
+	judgeQuiet  = flag.Bool("judge-quiet", false, "hold the copies to quiet sessions to the same 2 seconds")
+	quietOpen   = flag.Int("quiet-open", 1, "how many copies to quiet sessions the replica writes at a time")
+)
 
 const (
-	smokeSpan   = time.Minute
 	replayInput = "pace-replay"
 	collect     = 15 * time.Second
 
@@ -38,80 +49,76 @@ var runProcessNames = []string{"replica", "nats n1", "nats n2", "nats n3"}
 var runPatches = []struct{ fault, path, reason string }{
 	{
 		path:   "packages/envoy/internal/fanout/fanouttest/pace/full-run-timeout.patch",
-		reason: "the whole day's run alone: it raises .bazelrc's ci eternal timeout to 14,700 s and makes pace_test enormous with a deadline of 14,600 s",
+		reason: "the measured runs alone: it raises .bazelrc's ci eternal timeout to 14,700 s and makes pace_test enormous with a deadline of 14,600 s",
 	},
 	{
 		fault:  "one-copy-in-flight",
 		path:   "packages/envoy/internal/fanout/copywrite/faults/one-copy-in-flight.patch",
-		reason: "the control's run alone: it holds the copy writer to one copy under way, so the replica's day must miss the pace",
+		reason: "the control's run alone: it holds the copy writer to one copy under way, so the replica must miss the pace",
 	},
 }
 
-// TestPace replays the staged 23 December into three nats-server processes of the hub's build and
-// runs the replica that owns every slice in a container of the test's Docker, held to 2 CPUs and
-// 8 GiB on the runner's network, where it reaches the rig on loopback. It writes result.json,
-// summary.txt and the logs to the test's outputs.
+// TestPace replays a window of the staged 23 December into three nats-server processes and runs the
+// replica that owns every slice in a container of the test's Docker, held to 2 CPUs and 8 GiB on the
+// runner's network, where it reaches the rig on loopback. It writes record.json.gz before it judges the
+// run, and then result.json, summary.txt, the times of each copy and message, and the logs to the test's
+// outputs.
 func TestPace(t *testing.T) {
 	testbridge.RequireReaperOff(t)
-	server := testimage.Runfile(t, "PACE_NATS_SERVER")
 	image := required(t, "PACE_REPLICA_IMAGE", "the target passes the replica image's tag")
-	replay := filepath.Join(required(t, "RT_INPUTS", "a run on the build service passes the staged day with --input "+replayInput+"=<object>#<generation>@<sha256>"), replayInput)
+	inputs := required(t, "RT_INPUTS", "a run on the build service passes the staged day with --input "+replayInput+"=<object>#<generation>@<sha256>")
 	out := required(t, "TEST_UNDECLARED_OUTPUTS_DIR", "Bazel gives every test a directory of outputs")
+	cfg := Config{Server: testimage.Runfile(t, "PACE_NATS_SERVER"), Commit: *serverIs, Replay: filepath.Join(inputs, replayInput), Dir: t.TempDir(), Out: out, QuietOpen: *quietOpen, Mailboxes: *mailboxes, Repeated: *repeated}
+	name := fanouttest.Smoke
+	if *full != (*arrangement != "") {
+		t.Fatal("-full-measurement and -arrangement=<name> go together")
+	} else if *full {
+		name = *arrangement
+	}
+	var err error
+	if cfg.Arrangement, err = Arrange(name, *judgeQuiet, *shortPlay); err != nil {
+		t.Fatal(err)
+	}
+	if *full {
+		if cfg.Ends, err = time.Parse(time.RFC3339, *jobEnds); err != nil {
+			t.Fatalf("-job-ends of a measured run: %v", err)
+		}
+	}
+	if *serverInput != "" {
+		cfg.Archive = filepath.Join(inputs, *serverInput)
+		if cfg.Server, err = UnpackServer(cfg.Archive, "", t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	deadline, ok := t.Deadline()
 	if !ok {
 		t.Fatal("the test has no deadline: run it with -test.timeout, as Bazel does")
 	}
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline.Add(-collect/3))
 	defer cancel()
 
-	r := Result{Mode: SmokeMode, Args: os.Args[1:], Commit: os.Getenv("GITHUB_SHA")}
-	span := smokeSpan
-	if *day {
-		r.Mode, span = DayMode, 0
-	}
+	rec := &Record{Result: Result{Args: os.Args[1:], Commit: os.Getenv("GITHUB_SHA"), Replica: Replica{Image: image}}}
+	r := &rec.Result
 	r.Fault, r.Excluded = carried(t)
-
-	d, err := StartDay(ctx, server, t.TempDir(), replay, span, &r)
-	stopped := false
-	stop := func() {
-		if d != nil && !stopped {
-			stopped = true
-			if err := d.Stop(out); err != nil {
-				t.Errorf("stop the rig: %v", err)
-			}
-		}
+	giveUp := GiveUp(cfg.Arrangement)
+	switch end := deadline.Add(-collect); {
+	case !*full:
+		giveUp = min(giveUp, time.Until(end))
+	case !slices.ContainsFunc(r.Excluded, func(e Excluded) bool { return e.Patch == runPatches[0].path }):
+		t.Fatalf("a measured run needs the time limits of %s: run it at a commit that carries it", runPatches[0].path)
+	case end.Before(cfg.Ends):
+		cfg.Ends = end
 	}
-	t.Cleanup(stop)
-	if err != nil {
-		t.Fatal(err)
+	r.Replica.GiveUpSeconds = giveUp.Seconds()
+	replica := containerReplica{t: t, dir: t.TempDir(), out: out, r: r}
+	Measure(ctx, cfg, giveUp, replica.start, rec)
+	if err := rec.Write(out); err != nil {
+		t.Errorf("write the run's record: %v", err)
 	}
-	cores, err := memberCores(server)
-	if err != nil {
-		t.Fatalf("read the cores of the rig's members: %v", err)
-	}
-	d.Plan.GiveUp = min(d.Pace, time.Until(deadline)-collect)
-	if r.Mode == DayMode && d.Plan.GiveUp < d.Pace {
-		t.Fatalf("the day's %d messages take %s at %d a second, and the test has %s left: run the whole day at a commit that carries %s",
-			r.Load.Messages, d.Pace, fanouttest.SustainedMessagesASecond, time.Until(deadline).Round(time.Second), runPatches[0].path)
-	}
-	r.Replica = Replica{Image: image, GiveUpSeconds: d.Plan.GiveUp.Seconds()}
-
-	runReplica(t, ctx, deadline, d.Plan, out, &r)
-	for name, list := range cores {
-		r.Limits.Cores[name] = list
-	}
-	stop()
-	if len(r.Run.Slices) > 0 {
-		r.Judged = fanouttest.Judge(r.Windows, r.Run)
-	}
-	settled := r.Settle(runProcessNames)
-	summary, err := Write(r, out)
+	summary, err := rec.Judge(runProcessNames, out)
 	t.Log("\n" + summary)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if settled != nil {
-		t.Fatalf("pace: %v", settled)
+		t.Fatalf("pace: %v", err)
 	}
 }
 
@@ -149,54 +156,23 @@ func carried(t *testing.T) (string, []Excluded) {
 	return fault, excluded
 }
 
-func memberCores(server string) (map[string]string, error) {
-	tasks, err := filepath.Glob("/proc/self/task/*/children")
+type containerReplica struct {
+	t        *testing.T
+	dir, out string
+	r        *Result
+}
+
+func (c containerReplica) start(ctx context.Context, plan fanouttest.ReplicaConfig) (func() (fanouttest.ReplicaRun, error), error) {
+	planPath := filepath.Join(c.dir, "plan.json")
+	data, err := json.Marshal(plan)
 	if err != nil {
 		return nil, err
 	}
-	cores := map[string]string{}
-	for _, task := range tasks {
-		children, err := os.ReadFile(task)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		for _, pid := range strings.Fields(string(children)) {
-			cmdline, err := os.ReadFile(filepath.Join("/proc", pid, "cmdline"))
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
-			if len(args) < 3 || args[0] != server || args[1] != "-c" {
-				continue
-			}
-			list, err := AllowedCores(filepath.Join("/proc", pid, "status"))
-			if err != nil {
-				return nil, err
-			}
-			cores["nats "+filepath.Base(filepath.Dir(args[2]))] = list
-		}
-	}
-	return cores, nil
-}
-
-func runReplica(t *testing.T, ctx context.Context, deadline time.Time, plan fanouttest.ReplicaConfig, out string, r *Result) {
-	t.Helper()
-	planPath := filepath.Join(t.TempDir(), "plan.json")
-	data, err := json.Marshal(plan)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(planPath, data, 0o644); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	began := time.Now()
-	replica, err := testcontainers.Run(ctx, r.Replica.Image,
+	replica, err := testcontainers.Run(ctx, c.r.Replica.Image,
 		testcontainers.WithCmd("-plan", containerPlan, "-out", containerRun, "-limits", containerLimits),
 		testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: planPath, ContainerFilePath: containerPlan, FileMode: 0o644}),
 		testcontainers.WithHostConfigModifier(func(host *container.HostConfig) {
@@ -207,55 +183,56 @@ func runReplica(t *testing.T, ctx context.Context, deadline time.Time, plan fano
 		}),
 		testbridge.NoPublish(),
 	)
-	testcontainers.CleanupContainer(t, replica)
+	testcontainers.CleanupContainer(c.t, replica)
 	if err != nil {
-		t.Fatalf("start the replica's container of %s: %v", r.Replica.Image, err)
+		return nil, fmt.Errorf("start the replica's container of %s: %w", c.r.Replica.Image, err)
 	}
+	return func() (fanouttest.ReplicaRun, error) { return c.wait(ctx, replica, began) }, nil
+}
+
+func (c containerReplica) wait(ctx context.Context, replica testcontainers.Container, began time.Time) (fanouttest.ReplicaRun, error) {
+	var run fanouttest.ReplicaRun
 	docker, err := testcontainers.NewDockerClientWithOpts(ctx)
 	if err != nil {
-		t.Fatalf("open the test's Docker: %v", err)
+		return run, fmt.Errorf("open the test's Docker: %w", err)
 	}
 	defer docker.Close()
-	waiting, stopWaiting := context.WithDeadline(ctx, deadline.Add(-collect/3))
-	defer stopWaiting()
-	ended, failed := docker.ContainerWait(waiting, replica.GetContainerID(), container.WaitConditionNotRunning)
+	ended, failed := docker.ContainerWait(ctx, replica.GetContainerID(), container.WaitConditionNotRunning)
 	select {
 	case <-ended:
 	case err := <-failed:
-		t.Errorf("the replica did not end by its give-up of %.0f s: %v", r.Replica.GiveUpSeconds, err)
-		grace := 5 * time.Second
-		if err := replica.Stop(ctx, &grace); err != nil {
-			t.Errorf("stop the replica's container: %v", err)
-		}
+		return run, fmt.Errorf("wait for the replica: %w", err)
 	}
-	r.Replica.WallSeconds = time.Since(began).Seconds()
+	c.r.Replica.WallSeconds = time.Since(began).Seconds()
 	info, err := replica.Inspect(ctx)
 	if err != nil {
-		t.Fatalf("inspect the replica's container: %v", err)
+		return run, fmt.Errorf("inspect the replica's container: %w", err)
 	}
-	r.Replica.ExitCode, r.Replica.OOMKilled = info.State.ExitCode, info.State.OOMKilled
-	r.Replica.NanoCPUs, r.Replica.Memory, r.Replica.MemorySwap = info.HostConfig.NanoCPUs, info.HostConfig.Memory, info.HostConfig.MemorySwap
-	r.Replica.NetworkMode = string(info.HostConfig.NetworkMode)
-	if logs, err := replica.Logs(ctx); err != nil {
-		t.Errorf("read the replica's log: %v", err)
-	} else {
-		text, err := io.ReadAll(logs)
-		_ = logs.Close()
-		if err != nil {
-			t.Errorf("read the replica's log: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(out, "replica.log"), text, 0o644); err != nil {
-			t.Errorf("write the replica's log: %v", err)
-		}
+	c.r.Replica.ExitCode, c.r.Replica.OOMKilled = info.State.ExitCode, info.State.OOMKilled
+	c.r.Replica.NanoCPUs, c.r.Replica.Memory, c.r.Replica.MemorySwap = info.HostConfig.NanoCPUs, info.HostConfig.Memory, info.HostConfig.MemorySwap
+	c.r.Replica.NetworkMode = string(info.HostConfig.NetworkMode)
+	logs, err := replica.Logs(ctx)
+	if err != nil {
+		return run, fmt.Errorf("read the replica's log: %w", err)
 	}
-	for path, into := range map[string]any{containerLimits: &r.Limits, containerRun: &r.Run} {
-		if err := readFrom(ctx, replica, path, into); err != nil {
-			t.Logf("the replica left no %s: %v", path, err)
-		}
+	text, err := io.ReadAll(logs)
+	if err := errors.Join(err, logs.Close(), os.WriteFile(filepath.Join(c.out, "replica.log"), text, 0o644)); err != nil {
+		return run, fmt.Errorf("keep the replica's log: %w", err)
 	}
-	if r.Limits.Cores == nil {
-		r.Limits.Cores = map[string]string{}
+	var limits Limits
+	if err := readFrom(ctx, replica, containerLimits, &limits); err != nil {
+		return run, fmt.Errorf("the replica left no limits: %w", err)
 	}
+	c.r.Limits.Program, c.r.Limits.Before, c.r.Limits.After, c.r.Limits.SwapTotal, c.r.Limits.Use = limits.Program, limits.Before, limits.After, limits.SwapTotal, limits.Use
+	maps.Copy(c.r.Limits.Cores, limits.Cores)
+	maps.Copy(c.r.Limits.Procs, limits.Procs)
+	if info.State.ExitCode != 0 || info.State.OOMKilled {
+		return run, fmt.Errorf("the replica exited %d", info.State.ExitCode)
+	}
+	if err := readFrom(ctx, replica, containerRun, &run); err != nil {
+		return run, fmt.Errorf("the replica left no record of its run: %w", err)
+	}
+	return run, nil
 }
 
 func readFrom(ctx context.Context, ctr testcontainers.Container, path string, into any) error {

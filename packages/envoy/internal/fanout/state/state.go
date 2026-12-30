@@ -1,4 +1,5 @@
-// Package state stores fan-out rows, slice places and owning processes with conditional writes.
+// Package state stores fan-out rows, slice places and owning processes with conditional writes. No
+// request waits longer than the bucket client's own limit, whatever deadline its caller has.
 package state
 
 import (
@@ -9,11 +10,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -138,6 +141,34 @@ func (s *State) TakeOwner(ctx context.Context, slice int, process string, revisi
 	return owner, answer, err
 }
 
+// WriteBehind stores a session's behind mark under the slice's answered owner claim.
+func (s *State) WriteBehind(ctx context.Context, slice int, session string, mark native.FanoutBehind, owner Owner) (Answer, error) {
+	body, err := mark.Encode()
+	if err != nil {
+		return Answer{Outcome: Unknown}, err
+	}
+	return s.writeMark(ctx, slice, session, body, owner)
+}
+
+// EndBehind ends a session's behind mark under the slice's answered owner claim, with a delete marker
+// that lives one hour.
+func (s *State) EndBehind(ctx context.Context, slice int, session string, owner Owner) (Answer, error) {
+	return s.writeMark(ctx, slice, session, nil, owner)
+}
+
+func (s *State) writeMark(ctx context.Context, slice int, session string, body []byte, owner Owner) (Answer, error) {
+	key, err := native.FanoutBehindKey(slice, session)
+	if err != nil {
+		return Answer{Outcome: Unknown}, err
+	}
+	if owner.Revision == 0 || owner.Process == "" {
+		return Answer{Outcome: Unknown}, errors.New("state: a behind mark requires an answered owner claim")
+	}
+	condition, _ := native.FanoutOwnerKey(slice)
+	return s.write(ctx, key, body, condition, owner.Revision)
+}
+
+// write stores body under key, or a delete marker where body is nil.
 func (s *State) write(ctx context.Context, key string, body []byte, condition string, revision uint64) (Answer, error) {
 	defer s.lock(key)()
 	if condition != key {
@@ -151,7 +182,7 @@ func (s *State) writeLocked(ctx context.Context, key string, body []byte, condit
 	previous, unsettled := s.pending[key]
 	s.mu.Unlock()
 	if unsettled {
-		entry, err := s.kv.ReadFromLeader(ctx, key)
+		entry, err := unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (bus.LeaderEntry, error) { return s.kv.ReadFromLeader(ctx, key) })
 		if err != nil {
 			return Answer{Outcome: Unknown}, err
 		}
@@ -166,10 +197,16 @@ func (s *State) writeLocked(ctx context.Context, key string, body []byte, condit
 	if strings.HasPrefix(key, "newest.") {
 		header.Set(jetstream.MsgTTLHeader, "144h")
 	}
+	if body == nil {
+		header.Set("KV-Operation", "DEL")
+		header.Set(jetstream.MsgTTLHeader, "1h")
+	}
 	if condition != key {
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, "$KV."+s.kv.Bucket()+"."+condition)
 	}
-	ack, err := s.js.PublishMsg(ctx, &nats.Msg{Subject: "$KV." + s.kv.Bucket() + "." + key, Header: header, Data: body}, jetstream.WithRetryAttempts(0))
+	ack, err := unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (*jetstream.PubAck, error) {
+		return s.js.PublishMsg(ctx, &nats.Msg{Subject: "$KV." + s.kv.Bucket() + "." + key, Header: header, Data: body}, jetstream.WithRetryAttempts(0))
+	})
 	if err == nil {
 		return Answer{Outcome: Stored, Seq: ack.Sequence}, nil
 	}
@@ -202,13 +239,19 @@ func sameHeader(got, want nats.Header) bool {
 	return true
 }
 
+func (s *State) limit() time.Duration { return s.js.Options().DefaultTimeout }
+
+func (s *State) newest(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	return unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetFromLeader(ctx, key) })
+}
+
 // ReadRow reads a session's row from the bucket leader and returns its revision.
 func (s *State) ReadRow(ctx context.Context, slice int, session string) (native.FanoutRow, uint64, error) {
 	key, err := native.FanoutRowKey(slice, session)
 	if err != nil {
 		return native.FanoutRow{}, 0, err
 	}
-	entry, err := s.kv.GetFromLeader(ctx, key)
+	entry, err := s.newest(ctx, key)
 	if err != nil {
 		return native.FanoutRow{}, 0, err
 	}
@@ -222,7 +265,7 @@ func (s *State) ReadPlace(ctx context.Context, slice int) (native.FanoutPlace, u
 	if err != nil {
 		return native.FanoutPlace{}, 0, err
 	}
-	entry, err := s.kv.GetFromLeader(ctx, key)
+	entry, err := s.newest(ctx, key)
 	if err != nil {
 		return native.FanoutPlace{}, 0, err
 	}
@@ -236,7 +279,7 @@ func (s *State) ReadOwner(ctx context.Context, slice int) (Owner, error) {
 	if err != nil {
 		return Owner{}, err
 	}
-	entry, err := s.kv.GetFromLeader(ctx, key)
+	entry, err := s.newest(ctx, key)
 	if err != nil {
 		return Owner{}, err
 	}
