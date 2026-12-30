@@ -48,6 +48,10 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 			minimalFile + claudeImplementer + "acp_roles: [implementer]\n",
 			"kubernetes",
 		},
+		"a model key that comes from a command": {
+			kubernetesFile + claudeImplementer + "acp_roles: [implementer]\nmodel_key_command: cat /etc/model-key\n",
+			"model_key_command",
+		},
 		"a name that is no issue role": {
 			kubernetesFile + claudeImplementer + "acp_roles: [cook]\n",
 			"cook",
