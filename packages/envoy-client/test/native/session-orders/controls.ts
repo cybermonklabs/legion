@@ -1,6 +1,14 @@
-import { MOVED_CONTROLS } from "./moved-controls";
+import { ENDING_CONTROLS } from "./ending-controls";
+import { FOLLOW_CONTROLS } from "./follow-controls";
+import { LATE_CONTROLS } from "./late-controls";
 import { LIST_CONTROLS } from "./list-controls";
+import { MAILBOX_CONTROLS } from "./mailbox-controls";
+import { MOVED_CONTROLS } from "./moved-controls";
+import { NARROW_CONTROLS } from "./narrow-controls";
+import { PAUSE_CONTROLS } from "./pause-controls";
 import { REVIEW_CONTROLS } from "./review-controls";
+import { TOLD_CONTROLS } from "./told-controls";
+import { TOPIC_CONTROLS } from "./topic-controls";
 export interface Control {
   readonly name: string;
   readonly edits: readonly (readonly [file: string, find: string, put: string])[];
@@ -19,13 +27,13 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        '    version: state.version + 1,\n    number: { seq: 0n, log_seq: 0n, log_id: "" },\n    reach: higher(',
-        "    version: state.version + 1,\n    reach: higher(",
+        '    tries: new Map(),\n    number: { seq: 0n, log_seq: 0n, log_id: "" },\n    reach: higher(',
+        "    tries: new Map(),\n    reach: higher(",
       ],
       [
         "mailbox.ts",
-        "const fromPlace = reset || checkingStore;",
-        "const fromPlace = (reset && state.number.seq === 0n) || checkingStore;",
+        '  state.reading !== "stands" ||\n  state.otherStores !== undefined ||',
+        '  (state.reading !== "stands" && state.number.seq === 0n) ||\n  state.otherStores !== undefined ||',
       ],
     ],
     expects: /^1:/,
@@ -35,7 +43,7 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "from === undefined || through.seq > current.number.seq ? through : current.number",
+        "from === undefined || through.seq >= current.number.seq ? through : current.number",
         "through",
       ],
     ],
@@ -46,8 +54,8 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "  const heard = observed(state);\n",
-        '  const heard = observed(state);\n  if (!gate.isFree && "log_id" in copy && state.reading === "stands" && "before" in copy && copy.before === state.number.seq)\n    return { state: { ...state, number: { seq: copy.seq, log_seq: copy.log_seq, log_id: copy.log_id } }, kind: "read" };\n',
+        "  const heard = hearReach(observed, store, copy.seq);\n",
+        '  const heard = hearReach(observed, store, copy.seq);\n  if (!gate.isFree && "log_id" in copy && state.reading === "stands" && "before" in copy && copy.before === state.number.seq)\n    return { state: { ...heard, number: spotOf(copy) }, kind: "read" };\n',
       ],
     ],
     expects: /^1:|^4:|^2:/,
@@ -55,7 +63,11 @@ export const CONTROLS: readonly Control[] = [
   {
     name: "08 a live copy goes on while a page is half given",
     edits: [
-      ["mailbox.ts", '    state.rest !== "none" ||\n    gate.hasWaiting ||\n', ""],
+      [
+        "mailbox.ts",
+        "    state.hasMore ||\n    isWaiting(state, gate.now) ||\n    gate.hasWaiting ||\n",
+        "",
+      ],
       [
         "session-delivery.ts",
         "    ingest(turn, [copy.copy], copy.mailbox_id);\n",
@@ -69,8 +81,8 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "  return afterList(state, list, call.whole && call.base === null);",
-        "  const { rights, ...debts } = state.debts;\n  return afterList({ ...state, debts }, list, call.whole && call.base === null);",
+        "  if (!isLost && !isByMark) return afterList(state, taken, whole && base === null);",
+        "  if (!isLost && !isByMark) {\n    const { rights, ...debts } = state.debts;\n    return afterList({ ...state, debts }, taken, whole && base === null);\n  }",
       ],
     ],
     expects: /mail_before_list|^1:|^5:|way out|^calls: a read goes before/,
@@ -78,7 +90,11 @@ export const CONTROLS: readonly Control[] = [
   {
     name: "10 a topic in later is forgotten",
     edits: [
-      ["list-answer.ts", "if (!later.topics.includes(word.topic)) {", "if (call.call > 0) {"],
+      [
+        "list-answer.ts",
+        "    if (later.topics.includes(topic)) continue;\n    answered.push(",
+        "    answered.push(",
+      ],
     ],
     expects: /^5:|^follows: a change has its answer/,
   },
@@ -87,11 +103,12 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "    if (open !== undefined && !isAnswerBeingSaved(state, open.id)) continue;\n",
-        "",
+        "    if (isOver(topic) || wordsOnceSaved(state, topic).length > 0) continue;\n",
+        "    if (isOver(topic)) continue;\n",
       ],
     ],
-    expects: /^5:|^follows: a change has its answer/,
+    expects: /^follows: a topic goes out that the host does not ask for/,
+    isAlone: true,
   },
   {
     name: "12 the check of rule 4 is out and the place is wrong",
@@ -103,25 +120,20 @@ export const CONTROLS: readonly Control[] = [
         "  if (candidate !== undefined || row.length >= 0) return true;",
       ],
     ],
-    expects: /^4: the place passes/,
+    expects: /^calls: unfinished \(receipt\)/,
   },
   {
     name: "03 a receipt goes out before the first page of a connection",
     edits: [
       [
         "session-calls.ts",
-        'export function callReceipt(turn: Turn): void {\n  if (\n    turn.state.mailbox.reading === "none" ||\n',
-        "export function callReceipt(turn: Turn): void {\n  if (\n",
+        'export function callReceipt(turn: Turn): void {\n  if (turn.state.mailbox.reading === "none" || ',
+        "export function callReceipt(turn: Turn): void {\n  if (",
       ],
       [
         "mailbox.ts",
-        '  if (state.reading === "none") return state;\n  let ownPlace = state.ownPlace;',
-        "  let ownPlace = state.ownPlace;",
-      ],
-      [
-        "mailbox.ts",
-        '  return state.reading === "none" ? undefined : state.ownPlace;',
-        "  return state.ownPlace;",
+        "    if (one.seq > state.number.seq || isUnfinished(state, one)) break;\n",
+        '    if ((state.reading !== "none" && one.seq > state.number.seq) || isUnfinished(state, one)) break;\n',
       ],
       [
         "mailbox.ts",
@@ -136,8 +148,8 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-delivery.ts",
-        '  } else if ("mail" in item && (goes === "read again" || turn.state.mailbox.reading !== "stands")) {',
-        '  } else if ("mail" in item && goes !== "read again") {\n    update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, false), row: { ...turn.state.row, entries: turn.state.row.entries.filter((entry) => entry.item !== item) } });\n  } else if ("mail" in item && (goes === "read again" || turn.state.mailbox.reading !== "stands")) {',
+        '  } else if ("mail" in item) {',
+        '  } else if ("mail" in item && goes !== "read again") {\n    update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, false), row: { ...turn.state.row, entries: turn.state.row.entries.filter((entry) => entry.item !== item) } });\n  } else if ("mail" in item) {',
       ],
     ],
     expects: /^4: the place passes|unfinished/,
@@ -147,8 +159,8 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-delivery.ts",
-        "  const { item, goes, index } = result.taken;\n",
-        '  const { item, goes, index } = result.taken;\n  if ("mail" in item && (answer === "never" || typeof answer === "object"))\n    update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, false) });\n',
+        "  const { item, goes } = result.taken;\n",
+        '  const { item, goes } = result.taken;\n  if ("mail" in item && (answer === "never" || typeof answer === "object"))\n    update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, false) });\n',
       ],
     ],
     expects: /^4:|unfinished/,
@@ -158,8 +170,8 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-waits.ts",
-        "return { wait: ask(call, now, random, before.wait, most) };",
-        "return { wait: { ...ask(call, now, random, before.wait, most), until: now } };",
+        "const wait = ask(call, now, random, before.wait, most);",
+        "const wait = { ...ask(call, now, random, before.wait, most), until: now };",
       ],
     ],
     expects: /^6:/,
@@ -174,8 +186,8 @@ export const CONTROLS: readonly Control[] = [
       ],
       [
         "session.ts",
-        '    row: forget(state.row, (item) => "mail" in item),\n    attempts: [],',
-        '    row: !rights && state.follows.debts.rights !== undefined ? state.row : forget(state.row, (item) => "mail" in item),\n    attempts: rights || state.follows.debts.rights !== undefined ? state.attempts.filter(({ kind }) => kind === "mail") : [],',
+        "    row: forgetMail(state.row),\n    attempts: [],",
+        '    row: !rights && state.follows.debts.rights !== undefined ? state.row : forgetMail(state.row),\n    attempts: rights || state.follows.debts.rights !== undefined ? state.attempts.filter(({ kind }) => kind === "mail") : [],',
       ],
     ],
     expects: /^7:/,
@@ -194,22 +206,18 @@ export const CONTROLS: readonly Control[] = [
   {
     name: "16 the page of a read from before `no_list` counts as the first after the whole list",
     edits: [
-      [
-        "session-answers.ts",
-        "  if (isLost) update(turn, { mailbox: outdateReads(turn.state.mailbox) });\n",
-        "",
-      ],
-      ["session-answers.ts", "outdateReads, ", ""],
+      ["session-answers.ts", "  update(turn, { mailbox: outdateReads(mailbox) });\n", ""],
+      ["session-answers.ts", "  outdateReads,\n", ""],
     ],
-    expects: /^follows: a gap says that they slept, and is not of the first page/,
+    expects: /^follows: a gap says that they slept, and no page of the recovery/,
   },
   {
     name: "22 after `no_list` the number falls back below a live copy that the host got",
     edits: [
       [
         "mailbox.ts",
-        "export function outdateReads(state: Mailbox): Mailbox {\n  return { ...state, version: state.version + 1 };",
-        "export function outdateReads(state: Mailbox): Mailbox {\n  return {\n    ...state,\n    version: state.version + 1,\n    ...(state.answered === undefined ? {} : { number: state.answered }),\n  };",
+        "  return { ...state, readsFrom: state.reads, isReadOwed: true };\n",
+        "  return {\n    ...state,\n    readsFrom: state.reads,\n    isReadOwed: true,\n    ...(state.answered === undefined ? {} : { number: state.answered }),\n  };\n",
       ],
     ],
     expects: /^calls: a read names a lower number/,
@@ -217,4 +225,12 @@ export const CONTROLS: readonly Control[] = [
   ...LIST_CONTROLS,
   ...MOVED_CONTROLS,
   ...REVIEW_CONTROLS,
+  ...TOPIC_CONTROLS,
+  ...ENDING_CONTROLS,
+  ...PAUSE_CONTROLS,
+  ...LATE_CONTROLS,
+  ...FOLLOW_CONTROLS,
+  ...MAILBOX_CONTROLS,
+  ...TOLD_CONTROLS,
+  ...NARROW_CONTROLS,
 ];

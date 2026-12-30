@@ -1,4 +1,9 @@
-import { type Facts, PUT_OFF_MS, UNANSWERED_MS, waitUntil } from "./facts";
+import { UNREAD } from "./answers";
+import { type Facts, PUT_OFF_MS, UNANSWERED_MS } from "./facts";
+import { isUnread } from "./mailbox";
+import { isPassed } from "./page-place";
+import { savedSince } from "./removals";
+import { waitUntil } from "./waits";
 
 /** @internal All facts enter the key; running call numbers stand by their order among calls still referenced. */
 export function textOf(
@@ -13,8 +18,6 @@ export function textOf(
     if (!names.has(call)) names.set(call, `out ${asked.request.verb} ${names.size}`);
   const newerThan = (than: number) =>
     [...names].filter(([call]) => call > than).map(([, name]) => name);
-  const still = (reads: readonly number[] | undefined) =>
-    reads?.flatMap((call) => names.get(call) ?? []);
   const byName = ([a]: readonly [string, unknown], [b]: readonly [string, unknown]) =>
     a < b ? -1 : a > b ? 1 : 0;
   return {
@@ -26,19 +29,40 @@ export function textOf(
     newest: newerThan(facts.newest),
     listObservations: facts.listObservations.map((one) => ({ ...one, call: newerThan(one.call) })),
     signIn: newerThan(facts.signIn),
+    movedAt: newerThan(facts.movedAt),
+    pagedAt: newerThan(facts.pagedAt),
+    isUnread: isUnread(facts),
+    overtaken: {
+      ...facts.overtaken,
+      tries: Math.min(facts.overtaken.tries, 5),
+      least: Math.min(facts.overtaken.least, 5),
+      link: facts.overtaken.link === facts.link,
+    },
+    doubts: [...facts.doubts].sort(byName).map(([name, at]) => [name, newerThan(at)]),
+    reached: facts.reached < facts.highestHeard && facts.reached,
+    toldOff: [...facts.toldOff].sort(),
+    spots: [...facts.spots].filter((spot) => !isPassed(facts, spot)).sort(),
+    deferred: [...facts.deferred]
+      .sort(byName)
+      .map(([topic, { until, isOver }]) => [topic, until > now ? until : 0, isOver]),
     resolveAfter: facts.resolveAfter === undefined ? undefined : newerThan(facts.resolveAfter),
     invalidatedThrough: newerThan(facts.invalidatedThrough),
     noList: facts.noList === undefined ? undefined : newerThan(facts.noList),
     listResetThrough: newerThan(facts.listResetThrough),
     startNeededAfter:
       facts.startNeededAfter === undefined ? undefined : newerThan(facts.startNeededAfter),
+    gapsAtChange: [...facts.gapsAtChange].sort(),
     lostLists: facts.lostLists.map((loss) => ({
       ...loss,
       savedBefore: [...loss.savedBefore].sort(),
+      at: newerThan(loss.at),
     })),
     open: [...facts.open].map(([call, asked]) => ({
       ...asked,
-      id: undefined,
+      id: asked.id === UNREAD,
+      moment: asked.request.verb === "list" ? savedSince(facts.removals, asked.moment) : undefined,
+      wishes: [...asked.wishes],
+      again: [...asked.again].sort(),
       call: names.get(call),
       link: asked.link === facts.link,
     })),
@@ -48,6 +72,19 @@ export function textOf(
     bad: [...facts.bad].sort(),
     answeredCalls: [...facts.answeredCalls].map(([key, call]) => [key, newerThan(call)]),
     page: facts.page && { ...facts.page, call: newerThan(facts.page.call) },
+    otherLogAt: newerThan(facts.otherLogAt),
+    claimed: facts.taken.has(facts.claimed ?? "") ? undefined : facts.claimed,
+    openAt: facts.openAt === undefined ? undefined : newerThan(facts.openAt),
+    mayStartAfter: facts.mayStartAfter === undefined ? undefined : newerThan(facts.mayStartAfter),
+    receipts: {
+      sent: facts.receipts.sent,
+      lower: Math.min(facts.receipts.lower, 4),
+      low: facts.receipts.low && {
+        ...facts.receipts.low,
+        tries: Math.min(facts.receipts.low.tries, 4),
+        most: Math.min(facts.receipts.low.most, 4),
+      },
+    },
     storedList: facts.storedList && {
       ...facts.storedList,
       call: newerThan(facts.storedList.call),
@@ -68,6 +105,7 @@ export function textOf(
       })),
     settled: [...facts.settled].filter(matters).sort(),
     completed: [...facts.completed].filter(matters).sort(),
+    namedDone: [...facts.namedDone].filter(matters).sort(),
     highestById: [...facts.highestById].filter(([id]) => matters(id)).sort(byName),
     heard: [...facts.heard]
       .filter(([id]) => matters(id) && !facts.passed.has(id))
@@ -76,6 +114,7 @@ export function textOf(
         ...heard,
         id,
         call: heard.call === undefined ? "live" : names.get(heard.call),
+        isDropped: (heard.call ?? 0) < facts.droppedThrough,
         link: heard.link === facts.link,
         rights: heard.rights === facts.rights,
         behind: heard.behind.filter(isGapOpen),
@@ -87,8 +126,11 @@ export function textOf(
         ...taken,
         id,
         link: taken.link === facts.link,
-        confirmed: still(taken.confirmed?.reads),
       })),
+    dropped: [...facts.dropped]
+      .filter(([, { id }]) => matters(id))
+      .sort(byName)
+      .map(([name, { id, at, isLoose }]) => [name, id, newerThan(at), isLoose]),
     passed: [...facts.passed].filter(matters).sort(),
     had: {
       store: facts.had.store,
@@ -97,10 +139,9 @@ export function textOf(
         .filter(([call]) => call >= facts.had.since && call > facts.had.last)
         .map(([, name]) => name),
     },
-    putOff: [...facts.putOff].filter(([, at]) => now - at < PUT_OFF_MS),
-    gaps: [...facts.gaps]
-      .filter(([name]) => isGapOpen(name))
-      .map(([name, confirmed]) => [name, still(confirmed?.reads)]),
+    putOff: [...facts.putOff].map(([name, at]) => [name, Math.max(at, now - PUT_OFF_MS)]),
+    droppedThrough: facts.droppedThrough > 0 && newerThan(facts.droppedThrough - 1),
+    gaps: [...facts.gaps].sort(byName),
     sent: [...facts.sent]
       .filter(
         ([, sent]) =>
@@ -112,10 +153,37 @@ export function textOf(
     slept: {
       ...facts.slept,
       after: facts.slept.after !== undefined && newerThan(facts.slept.after),
+      from: facts.slept.from !== undefined && newerThan(facts.slept.from),
       gaps: [...facts.slept.gaps].filter(([name, word]) => word === "has to" || isGapOpen(name)),
     },
-    refusedTopics: [...facts.refusedTopics].sort(),
+    refusals: { due: facts.refusals.due, settled: [...facts.refusals.settled].sort() },
+    removals: {
+      told: [...facts.removals.told].sort(byName).map(([topic, { id, ...removal }]) => ({
+        ...removal,
+        topic,
+        savedAt: removal.savedAt !== undefined,
+        isDue: facts.removals.due.some((one) => one.id === id),
+      })),
+      due: facts.removals.due.map(({ topic, reason }) => [topic, reason]),
+      words: [...facts.removals.words].sort(byName).map(([topic, { isOwed }]) => [topic, isOwed]),
+    },
+    beats: undefined,
+    saves: undefined,
+    listAnswers: undefined,
+    trying: [...facts.trying].sort(),
+    waitingList: facts.waitingList && {
+      ...facts.waitingList,
+      sent: savedSince(facts.removals, facts.waitingList.sent),
+    },
+    stands: [...facts.stands].sort(byName),
+    signedAt: facts.signedAt > (facts.stands.get("mail") ?? now) && facts.signedAt,
     broughtGaps: [...facts.broughtGaps].filter(isGapOpen).sort(),
     burst: facts.burst.at === now ? facts.burst.calls : 0,
   };
+}
+
+/** @internal What the answer to this heartbeat can still say of the list and the removals. */
+export function beatText({ beats, listAnswers, removals }: Facts, beat: number): unknown {
+  const sent = beats.get(beat);
+  return sent !== undefined && sent.answers === listAnswers && savedSince(removals, sent);
 }

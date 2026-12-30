@@ -297,8 +297,54 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 The session-mail judge in `test/native/session-judge/` is shared test support, independent of the library and its search.
 It reads contract-shaped calls and answers, host words and saves, mailbox observations, and the clock.
 Its immutable facts include each open call's identity, connection, deadline, and the observations that its answer may change.
-An answer ends its own call even when its mailbox was left. For lists only, the first definite answer to any try ends all outstanding tries; a refusal that permits retry ends its own try and preserves a newer named wait.
-A page from before a whole-list recovery can permit a reading number without requiring the library to use it; an ordinary changed list alone does not invalidate that page.
+An answer ends its own call even when its mailbox was left.
+For lists only, the first definite answer to any try ends all outstanding tries; a refusal that permits retry ends its own try and preserves a newer named wait.
+A wait that the service has named closes its kind of call until the latest end of all such waits: no answer, no new connection and no shorter wait behind it opens the kind earlier.
+The page of a read that named no number sets the number of its mailbox anew, also below a live copy that came while it was out, and a page of a read from a number never lowers it.
+A page of a read from before a whole-list recovery moves neither the reading nor the place, and no receipt names it; an ordinary changed list alone does not invalidate a page.
+A page from the start that shows a lower place takes the answered place of its mailbox back, a dropped page too, and it limits what the answer to a receipt that is out can confirm.
+A page that names a saved gap leaves the gap owed, a dropped page too, and also where a receipt of the gap has crossed the page.
+A saved gap that is owed goes out at once, and the host never hears of it again while the program runs.
+A receipt names only a place that a copy has or that a page has ended with, so never the entry of a gap inside a page.
+A page that says `more` and comes no further for any mailbox is no answer, nor is a page that says nothing of the own mailbox and names neither `more` nor a wait: the read waits on as one without an answer.
+A message that shows up under a number above the one that a receipt has confirmed is owed a receipt again.
+A sign-in takes the place of each list that went out before it was owed, so an answer to such a list counts for nothing.
+A topic that the service takes off is due from the answer that names it until a save tells the host, and each saved list lacks the topics whose removal the host has heard.
+A refusal of a topic is due from its answer until one save tells it to the host.
+A topic that the service cannot judge yet waits for the time that the service has named, a newer follow of it too, and an end of it goes at once.
+From the second list in a row that another program has overtaken, the next one waits 5, 10, 20 and then 30 seconds; a new connection lets it go at once, and a stored list or a moment without anything to send ends the row.
+A list call that was refused as too long never goes again with all that it had: each of its follows goes alone, and only a follow that was refused alone is told to the host.
+A late list ends a removal only where it is newer than the newest list that has named it.
+An answer to a list call ends the word `saved` of a removal only where the host had saved the notice before that call went out.
+A save can join several lists, and a topic that one of them lacked is then told as taken on again, unless the host has a word of its own on it.
+The host never hears that one of the session's own names is taken on or off.
+A receipt whose place no receipt has named goes at once, and a place that an answer showed lower goes again only after its pause.
+A message that only a dropped page or a dropped live copy has shown holds the place until a page that counts shows it, or until a page has gone over its number whose read went out after that word.
+Each of its numbers holds by itself, and all of them hold on while the host has the message open, whatever a page goes over.
+Where a number is at or below that of the reading, a read from the start is owed, but for a message that the host has open or has refused; above it, the ordinary read serves.
+A copy of another mailbox than the present one adds nothing to `reach`: where the page that leads to its mailbox ends below its number, one read goes after the word, and the page of that read ends it, wherever it ends.
+A word on a number at or below the answered place holds nothing.
+After the host has ended the session no list goes out but its end, which names the newest list that an answer has named and waits only for a sign-in that is out, for open host calls and for receipts.
+That end has to wait for a receipt or a refusal that is out, and for a receipt that this connection can still take; the answer to a newer receipt settles the older ones.
+A heartbeat that comes after the host has ended the session makes no sign-in owed.
+A receipt goes at once also while a sign-in is owed, since only the first page of the connection holds it, and the end waits for none where no such page can come.
+While the host's mark of a lost list stands, each new gap of the session on a page after the recovery's sign-in says that they slept, and a gap that no such page has brought does not.
+The page of an older read counts as long as no newer one has brought a page.
+A page counts for nothing where it answers a read from before the mailbox moved, and the page of a first read's second try may count or not.
+An answer that names another mailbox leads there, one to an older try too; to a mailbox that was left only a page leads back, so a read asks which one stands, and the next receipt may wait for that page.
+Such a page still says which numbers its messages have and names its wait, and of two waits the longer one counts.
+A live copy says something about the log only against a list stored under the present rights, and the first number of a new mailbox says nothing.
+A save is judged by what the host had asked for when the library handed it over, and a notice of a topic that comes or goes by the changes that waited when its list was taken in.
+A follow that waits explains only that a topic is on the list, and an end that waits only that it is not.
+A topic that the list lacks is told as taken on only where the library adds it back, and a topic that has to wait is told as neither.
+The pause of a put-off copy belongs to its mailbox, so the first read of another mailbox goes at once, and so does the read that asks which mailbox is the present one, once no wait runs that a page has named.
+The read after a recovery's sign-in waits neither for that pause nor for a full row.
+An answered receipt moves the receipts alone: the host hears of a standstill only where something has stood still for two minutes, and it hears of reads that bring nothing whatever else has an answer.
+A message that the host puts off stands still from its first call on.
+The five seconds of a "not now" are the message's own, and no answer about another message moves them.
+A connection owes a read, and without a connection none can go, so the reads stand still from the end of the connection before.
+The standstill of the reads ends with a page that shows a copy, that takes the reading forward or after which nothing is owed to them, and neither with a refusal nor with a page that brings nothing.
+A lost list owes a read until the page after its sign-in, so an empty page before that ends no standstill, and a new connection begins none anew.
 The state key includes those facts and the call associated with each queued service request.
 The key retains mailbox identities, each heartbeat query's target list number, and equality between a call's owed obligations and the current obligations.
 Heartbeat-confirmed list losses remain recorded across program restarts.
@@ -307,10 +353,20 @@ The host's `wasFollowed` proof stays with each pending topic change and in the s
 Restoration gates use the host evidence captured when the answer arrives, and end only at that notice's successful save.
 An unanswered host whole-list question delays the sign-in demand, including while a failed callback waits for retry.
 The judge keeps each known id's highest observed mailbox number even when its live copy cannot be handed on.
+The page of a read that went out two minutes ago is not heard, and the page of another try, or of a read from before the reading began anew, says only its numbers and its wait.
+A "not now" to a copy from before the connection begins the reading anew, also while the first page is still on its way.
+A "not now" holds back what it was said of and what stands behind that; what stands before goes to the host at once, and a gap that a page names stands before each copy that the host has not open.
+A live copy of another log begins a sign-in, also while the host is asked for its topics, and a heartbeat does not in that time.
+A heartbeat that names another log begins none either while a sign-in without a base is out.
 Reset reads must cover received unsettled copies; conflicting initial page and live mailbox identities require a fresh unnumbered read.
 The read-service stand-in answers requests and keeps no separate verdict about the library.
-The search also lets another program store the existing or saved list without changing this host's wishes.
+The search also lets another program store the existing or saved list, or follow and end a topic of it, without changing this host's wishes.
+The service can take a topic off, refuse the first topic of a list or a whole list call as too long, and answer a receipt with a lower place than the one it names.
+The host can follow the name of its own subagent, which no list shows.
+In three starts the mailbox from before a restore is in force again.
 Named judge regressions, independently broken library builds, and comparisons of equal-key states check these boundaries.
+`bun test/native/session-orders/run-controls.ts <numbers|all> [order]` plants each broken build and has to find it by its own statement; `control-results.json` holds the start, order and statement of each.
+A broken build that takes more than three events, or that only one statement may find, is played in its one order.
 `LEGION_TEST_SESSION_DEPTH=2 bun test --timeout 600000 src/__tests__/native-session-orders.test.ts` runs the local search.
 The three-event search runs on the build cluster.
 The way out checks obligations without a new outside word before heartbeat recovery, and checks a new connection after recovery.

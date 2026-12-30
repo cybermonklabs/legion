@@ -15,9 +15,9 @@ import type {
   SessionReceiptRequest,
   SessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
-import type { Follows, ListCall } from "./follows";
+import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
-import type { Mailbox, ReadCall } from "./mailbox";
+import type { Mailbox, ReadCall, ReceiptCall } from "./mailbox";
 import type { Row } from "./row";
 import type { SessionNews, TopicChange } from "./session-news";
 import type { Refusals } from "./session-refusals";
@@ -60,8 +60,9 @@ export type SessionAnswer = SessionCallAnswer<
 
 export interface HeartbeatFence {
   readonly connection: number;
-  readonly lists: number;
+  readonly list: ListMoment;
   readonly receipts: number;
+  readonly pages: number;
 }
 
 export type SessionEvent =
@@ -118,12 +119,16 @@ export type Queued =
       readonly mail: SessionMailCopy;
       readonly item: Exclude<SessionItem, { kind: "gap" }>;
     }
-  | { readonly store: string; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
+  | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
-export type Attempt = { readonly call: number } & (
+/** `pages` is how many pages had come when the call went out. */
+export type Attempt = { readonly call: number; readonly pages: number } & (
   | { readonly kind: "list"; readonly list: ListCall }
   | { readonly kind: "mail"; readonly read: ReadCall }
-  | { readonly kind: "receipt"; readonly request: Omit<SessionReceiptRequest, "request_id"> }
+  | {
+      readonly kind: "receipt";
+      readonly request: Omit<SessionReceiptRequest, "request_id"> & ReceiptCall;
+    }
   | { readonly kind: "refuse"; readonly messageId: string; readonly store: string }
   | { readonly kind: "end"; readonly listId: string }
 );
@@ -156,6 +161,8 @@ export interface Session {
   };
   readonly movedAt?: number;
   readonly hostPause?: number;
+  /** @internal When the host put off a copy of a mailbox that was left, whose message the present one has not shown. */
+  readonly putAside: ReadonlyMap<string, number>;
   readonly gapDemand?: number;
   readonly unknownSince?: number;
   readonly offSince?: number;
@@ -164,6 +171,8 @@ export interface Session {
   readonly changeSince: ReadonlyMap<string, number>;
   readonly watched: SessionWatch;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
+  /** @internal How many tries of the list in a row have found another program's list. */
+  readonly changedTries: number;
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;
@@ -193,21 +202,25 @@ export function lane(turn: Turn, name: Lane, pace: Pace): void {
 }
 
 export function later(turn: Turn, at: number | undefined): void {
-  if (at !== undefined && Number.isFinite(at) && at > turn.now) turn.due.push(at);
+  if (at !== undefined && at > turn.now) turn.due.push(at);
 }
 
 export function send(
   turn: Turn,
   request: SessionRequest,
   attempt:
-    | Omit<Extract<Attempt, { kind: "list" }>, "call">
-    | Omit<Extract<Attempt, { kind: "mail" }>, "call">
-    | Omit<Extract<Attempt, { kind: "receipt" }>, "call">
-    | Omit<Extract<Attempt, { kind: "refuse" }>, "call">
-    | Omit<Extract<Attempt, { kind: "end" }>, "call">
+    | Omit<Extract<Attempt, { kind: "list" }>, "call" | "pages">
+    | Omit<Extract<Attempt, { kind: "mail" }>, "call" | "pages">
+    | Omit<Extract<Attempt, { kind: "receipt" }>, "call" | "pages">
+    | Omit<Extract<Attempt, { kind: "refuse" }>, "call" | "pages">
+    | Omit<Extract<Attempt, { kind: "end" }>, "call" | "pages">
 ): number {
   const call = turn.state.calls + 1;
-  update(turn, { calls: call, attempts: [...turn.state.attempts, { ...attempt, call }] });
+  const { attempts, mailbox } = turn.state;
+  update(turn, {
+    calls: call,
+    attempts: [...attempts, { ...attempt, call, pages: mailbox.pages }],
+  });
   turn.acts.push({ kind: "call", call, request });
   return call;
 }

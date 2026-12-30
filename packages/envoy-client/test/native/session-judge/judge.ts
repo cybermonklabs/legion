@@ -1,17 +1,27 @@
 import type { HeartbeatMail, SessionLiveCopy } from "@legion/contracts/envoy-native";
 import { answerFacts } from "./answers";
+import { beatSent, heartbeatFacts } from "./beats";
 import { sentFacts } from "./calls";
+import { connectedFacts } from "./connection";
+import { isDeferred } from "./deferral";
 import { deliveryFacts, losses, mailMissing } from "./delivery";
-import { type Facts, NONE, NOTHING } from "./facts";
-import type { Host } from "./host";
-import { placedFacts, saidFacts, savedFaults } from "./host-facts";
-import { heartbeatFacts, liveFacts, liveHeard } from "./live";
-import { confirmedBy, listLosses, listsIn, type ListStores } from "./list-loss";
-import { textOf } from "./text";
+import { claimDemands, demandFaults, owedMail } from "./demands";
+import { presenceEnds } from "./ending";
+import { type Facts, NOTHING } from "./facts";
+import { type Host, nameOf } from "./host";
+import { placedFacts, restartFacts, saidFacts } from "./host-facts";
+import { confirmedBy, type ListStores, listLosses, listsIn } from "./list-loss";
+import { liveFacts, liveHeard } from "./live";
+import { forgets } from "./mailbox";
+import { restsFrom } from "./overtaken";
+import { putOffDemands } from "./put-off";
+import { addsBack, matches } from "./restoration";
+import { savedFacts, untold } from "./saved-facts";
+import { begins, CONNECTION, hostCall, movedBy, toldFaults } from "./standstill";
+import { takesWaiting } from "./taking";
+import { beatText, textOf } from "./text";
 import type { SessionAnswer, SessionItem, SessionNews, SessionRequest } from "./types";
 import { type Frame, liveFrom, readRequest, requestRightsFit, wireFaults } from "./wire";
-import { matches, restorationFaults } from "./restoration";
-import { demandFaults, owedMail } from "./demands";
 
 export interface Copy {
   readonly store: string;
@@ -65,51 +75,16 @@ export class Judge {
     this.#facts = { ...this.#facts, place: { store, seq } };
   }
 
-  connects(): void {
-    const { link, causes } = this.#facts;
-    this.#facts = {
-      ...this.#facts,
-      link: link + 1,
-      causes: causes + 1,
-      had: NONE,
-      open: new Map(),
-      pageThrough: undefined,
-      liveThrough: undefined,
-      page: undefined,
-      resetReach: this.#facts.copies
-        .filter((one) => one.store === this.#facts.store)
-        .reduce((last, one) => (one.copy.seq > last ? one.copy.seq : last), this.#facts.resetReach),
-    };
+  connects(now = 0): void {
+    this.#facts = connectedFacts(this.#facts, now);
   }
 
-  startsAnew({ at, isAsked, topics }: Host): void {
-    const {
-      rights,
-      place,
-      passed,
-      progress,
-      causes,
-      newest,
-      link,
-      confirmedList,
-      lostLists,
-      listStores,
-    } = this.#facts;
-    this.#facts = {
-      ...NOTHING,
-      rights,
-      place,
-      passed,
-      progress,
-      causes,
-      newest,
-      link,
-      confirmedList,
-      lostLists,
-      listStores,
-      slept: { ...NOTHING.slept, isLost: isAsked },
-      ownList: at === undefined ? null : { log_id: at.logId, list_seq: at.listSeq, topics },
-    };
+  disconnects(now: number): void {
+    this.#facts = { ...this.#facts, stands: begins(this.#facts.stands, CONNECTION, now) };
+  }
+
+  startsAnew(host: Host): void {
+    this.#facts = restartFacts(this.#facts, host);
   }
 
   newRights(): void {
@@ -117,6 +92,7 @@ export class Judge {
       ...this.#facts,
       rights: this.#facts.rights + 1,
       causes: this.#facts.causes + 1,
+      trying: new Set(),
     };
   }
 
@@ -127,26 +103,34 @@ export class Judge {
   }
 
   live(store: string, seq: bigint, id: string | undefined): void {
-    this.#facts = liveHeard(this.#facts, store, seq, id);
+    if (this.#facts.ending !== undefined) return;
+    this.#facts = liveHeard(this.#facts, { store, seq, id });
   }
 
-  liveCopy(live: SessionLiveCopy, own: boolean, seen: Seen): void {
-    this.#facts = liveFacts(this.#facts, live, own, seen, this.hostCalls);
+  /** @internal The first copy of a mailbox after a move says nothing of how far that mailbox goes. */
+  liveCopy(live: SessionLiveCopy, own: boolean, seen: Seen, isFirstOfStore = false): void {
+    if (this.#facts.ending !== undefined) return;
+    this.#facts = liveFacts(this.#facts, live, own, seen, this.hostCalls, isFirstOfStore);
   }
 
   liveFrame(frame: Frame, seen: Seen): void {
     const live = liveFrom(frame, seen.level);
     if (live === undefined) return;
+    const isFirstOfStore = this.#facts.store !== live.mailbox_id;
     this.live(
       live.mailbox_id,
       live.copy.seq,
       "message_id" in live.copy ? live.copy.message_id : undefined
     );
-    this.liveCopy(live, true, seen);
+    this.liveCopy(live, true, seen, isFirstOfStore);
   }
 
-  beaten(mail: HeartbeatMail | undefined): void {
-    this.#facts = confirmedBy(heartbeatFacts(this.#facts, mail), mail);
+  beats(beat: number, now: number): void {
+    this.#facts = beatSent(this.#facts, beat, now);
+  }
+
+  beaten(mail: HeartbeatMail | undefined, beat?: number, now = 0): void {
+    this.#facts = confirmedBy(heartbeatFacts(this.#facts, mail, beat, now), mail);
   }
 
   listsIn(stores: ListStores, seen: Seen): void {
@@ -160,7 +144,8 @@ export class Judge {
     reads: readonly number[],
     seen: Seen
   ): void {
-    this.#facts = answerFacts(this.#facts, call, answer, reads, seen);
+    const after = answerFacts(this.#facts, call, answer, reads, seen);
+    this.#facts = forgets(movedBy(this.#facts, after, call, answer, seen.now), seen);
   }
 
   asked(): void {
@@ -171,32 +156,48 @@ export class Judge {
       ...this.#facts,
       hasToAsk: false,
       question: "open",
-      slept: { ...slept, after: undefined },
+      slept: { ...slept, isLost: slept.isLost || slept.after !== undefined, after: undefined },
     };
   }
 
-  named(): void {
-    this.#facts = { ...this.#facts, question: "answered" };
+  named(host: Host): void {
+    this.#facts = takesWaiting({ ...this.#facts, question: "answered" }, host);
+  }
+
+  knowsNone(host: Host): void {
+    this.#facts = {
+      ...this.#facts,
+      listObservations: this.#facts.listObservations.map((one) => ({ ...one, isUnknown: true })),
+    };
+    this.named(host);
   }
 
   cannotName(): void {
     this.#facts = { ...this.#facts, hasToAsk: true, question: "open" };
   }
 
-  saved(news: SessionNews, before: Host, after: Host): void {
-    for (const fault of savedFaults(this.#facts, news, before, after)) this.fail(fault);
-    for (const fault of restorationFaults(this.#facts.listObservations, news, before))
-      this.fail(fault);
-    this.#facts = {
-      ...this.#facts,
-      listObservations: this.#facts.listObservations.map((one) =>
-        matches(news, one) ? { ...one, wasSaved: true } : one
-      ),
-    };
+  /** @internal `asked` is what the host had asked for when the library handed it this save. */
+  saved(news: SessionNews, before: Host, after: Host, asked = after.changes): void {
+    const result = savedFacts(this.#facts, news, before, after, asked);
+    this.#facts = result.facts;
+    for (const fault of result.faults) this.fail(fault);
+  }
+
+  untold(): readonly string[] {
+    return untold(this.#facts);
+  }
+
+  beatText(beat: number): unknown {
+    return beatText(this.#facts, beat);
   }
 
   waitsFor(topics: readonly string[], { changes }: Host): void {
-    if (topics.some((topic) => !changes.some((change) => change.topic === topic)))
+    const { deferred } = this.#facts;
+    if (
+      topics.some(
+        (topic) => !isDeferred(deferred, topic) && !changes.some((one) => one.topic === topic)
+      )
+    )
       this.fail("silence: the host hears that a topic waits, and no change of it is open");
   }
 
@@ -205,9 +206,20 @@ export class Judge {
       this.fail("silence: the host hears of a standstill before it has lasted two minutes");
   }
 
+  ends(now: number, until: number): void {
+    this.#facts = { ...this.#facts, ending: { at: now, until, isOut: false } };
+  }
+
+  presenceEnds(): void {
+    this.#facts = { ...this.#facts, ending: presenceEnds(this.#facts) };
+  }
+
   given(item: SessionItem, seen: Seen): void {
+    if (this.#facts.ending !== undefined)
+      this.fail("end: the host gets something after it has ended the session");
     const result = deliveryFacts(this.#facts, item, seen, this.hostCalls);
-    this.#facts = result.facts;
+    const stands = begins(this.#facts.stands, hostCall(nameOf(item)), seen.now);
+    this.#facts = { ...result.facts, stands };
     for (const fault of result.faults) this.fail(fault);
   }
 
@@ -221,7 +233,10 @@ export class Judge {
     for (const fault of result.faults) this.fail(fault);
   }
 
-  silent(isSilent: boolean): void {
+  /** @internal With a connection, the host hears of a standstill only for a reason that shows from outside. */
+  silent(isSilent: boolean, seen: Seen, isConnected = true): void {
+    if (isSilent && isConnected)
+      for (const fault of toldFaults(this.#facts, seen)) this.fail(fault);
     if (isSilent === this.#facts.isSilent)
       this.fail("silence: the host hears twice that its mail stands still, or that it moves again");
     this.#facts = { ...this.#facts, isSilent };
@@ -234,15 +249,31 @@ export class Judge {
   mailMissing(seen: Seen, gaps: number): readonly string[] {
     return [...mailMissing(this.#facts, seen, gaps), ...listLosses(this.#facts, seen)];
   }
-  rests(seen: Seen): void {
-    for (const fault of demandFaults(this.#facts, seen)) this.fail(fault);
+  /** @internal Whether the list of this news is one that the host's own topics are added to again. */
+  addsBack(news: SessionNews): boolean {
+    return this.#facts.listObservations.some((one) => matches(news, one) && addsBack(one));
   }
+
+  rests(seen: Seen): void {
+    this.#facts = restsFrom(forgets(this.#facts, seen), seen);
+    for (const fault of [
+      ...demandFaults(this.#facts, seen),
+      ...claimDemands(this.#facts, seen, this.hostCalls),
+      ...putOffDemands(this.#facts, seen, this.hostCalls),
+    ])
+      this.fail(fault);
+  }
+  /** @internal A page of a new reading can lead back to a mailbox that was left. */
+  standsAt(store: string): boolean {
+    return this.#facts.store === store;
+  }
+
   isLiveThrough(seq: bigint): boolean {
     return this.#facts.liveThrough?.seq === seq;
   }
 
-  owed(now: number): readonly string[] {
-    return owedMail(this.#facts, now);
+  owed(seen: Seen): readonly string[] {
+    return owedMail(this.#facts, seen);
   }
 
   /** @internal A first read that names no mailbox, answered by another one than the library has heard since: neither is newer. */

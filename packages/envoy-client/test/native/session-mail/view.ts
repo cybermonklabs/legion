@@ -37,8 +37,9 @@ export interface ServiceView extends Recovery {
   /** @internal No list goes in yet: the log has not reached `floor`, or fan-out has no place in it. */
   readonly isLogClosed: boolean;
   readonly wanted: SessionRecord["whole_wanted"];
-  /** @internal The list in force has to go into the log again, and until it has, nobody decides by it. The log's new identity
-   * shows that, or fan-out's row, which names another one although fan-out has passed this one, or a refused write. */
+  /** @internal Nobody decides by the list in force. It has to go into the log again, which the log's new identity shows, or
+   * fan-out's row, which names another one although fan-out has passed this one, or a refused write. Or the log is still below the
+   * number on record for a list that had to go back: until it is there the call waits, also where the list stands again. */
   readonly isLacking: boolean;
   /** @internal A later list is lost and the whole one has not come within a minute, so the older one is renewed. */
   readonly isRenewalDue: boolean;
@@ -46,7 +47,7 @@ export interface ServiceView extends Recovery {
   readonly isListLost: boolean;
   /** @internal Fan-out copies by the list in force. */
   readonly isRead: boolean;
-  readonly toldList: SessionRecord["told_list"];
+  readonly writeBack: SessionRecord["write_back"];
   readonly takenOff: ReadonlyMap<string, readonly string[]>;
   /** @internal Another gap can go into the session's record. */
   readonly canNote: boolean;
@@ -145,25 +146,31 @@ export function serviceView(
   const isPlaced = fanout.place.log_id === log.id;
   const passed = isPlaced ? fanout.place.log_seq : 0n;
   const above = wanted?.above ?? 0n;
-  const floor = highest(passed, placeIn(log.id, records.lists.get(session)), above);
+  const pending = record.write_back;
+  const isNoted = pending !== undefined && pending.write_id === current?.write_id;
+  const awaited = pending?.log_id === log.id ? pending.above : 0n;
+  const floor = highest(passed, placeIn(log.id, records.lists.get(session)), above, awaited);
   const isLogClosed = !isPlaced || log.last < floor;
   const isRenewalDue =
     !isLogClosed &&
     above > highest(placeIn(log.id, current), placeIn(log.id, logged)) &&
     now - (wanted?.since ?? now) >= WHOLE_WAIT_MS;
-  const isTold = current !== undefined && record.told_list === current.write_id;
   const isPassedOver =
     byRow === 0n &&
     current?.list.log_id === log.id &&
     passed >= current.log_seq &&
     !isSameEntry(row, current);
   const isRefused = isRenewalDue || (!isLogClosed && now - (current?.writtenAt ?? now) >= RENEW_MS);
-  const isLacking =
+  const isMissing =
     current !== undefined &&
     (isPassedOver ||
-      (isOutOfPlace && (current.list.log_id !== log.id || isBelowCopy || isTold || isRefused)));
+      (isOutOfPlace && (isNoted || current.list.log_id !== log.id || isBelowCopy || isRefused)));
+  const isAwaited = log.last < awaited;
   const isListLost =
-    isNamedLost || (!isNewLog && ((isLacking && !isTold) || (isCopyOlder && !isNewRecords)));
+    isNamedLost || (!isNewLog && !isNoted && (isMissing || (isCopyOlder && !isNewRecords)));
+  let writeBack: ServiceView["writeBack"];
+  if (isMissing) writeBack = { write_id: current.write_id, log_id: log.id, above: floor };
+  else if (isAwaited && pending !== undefined) writeBack = { ...pending, above: floor };
   const canNote = settings.canNoteGaps && hasRoom(record, state.mailboxes.id);
   return {
     ...recovery,
@@ -172,11 +179,11 @@ export function serviceView(
     floor,
     isLogClosed,
     wanted,
-    isLacking,
+    isLacking: isMissing || isAwaited,
     isRenewalDue,
     isListLost,
     isRead: current !== undefined && !current.ended && isSameEntry(row, current),
-    toldList: isLacking ? current.write_id : undefined,
+    writeBack,
     takenOff: current?.list.taken_off ?? new Map(),
     canNote,
     canSettle: canNote || (losses.length === 0 && !isListLost),

@@ -41,6 +41,8 @@ export type SessionItem =
     }
   | { readonly kind: "gap"; readonly gap: SessionMailGap; readonly followsSlept?: true };
 
+export type ListRequest = Extract<SessionRequest, { verb: "list" }>["request"];
+
 export interface TopicChange {
   readonly id: string;
   readonly topic: string;
@@ -71,4 +73,10 @@ export interface SessionNews {
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: true;
   readonly listAskIsOver?: true;
+}
+
+export function callKey(request: SessionRequest): string {
+  return request.verb === "refuse"
+    ? `refuse/${request.request.mailbox_id}/${request.request.seq}`
+    : request.verb;
 }

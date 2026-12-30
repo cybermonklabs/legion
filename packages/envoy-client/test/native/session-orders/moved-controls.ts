@@ -43,7 +43,7 @@ export const MOVED_CONTROLS: readonly Control[] = [
   ]),
   only("37 a read does not wait as long as the page said", "before_wait", [
     "mailbox.ts",
-    '  if (typeof state.rest === "object" && options.now < state.rest.until) return undefined;\n',
+    "  if (isWaiting(state, options.now)) return undefined;\n",
     "",
   ]),
   only("38 a refused read goes again before the next heartbeat", "after_bad_request", [
@@ -52,14 +52,16 @@ export const MOVED_CONTROLS: readonly Control[] = [
     "  return { ...(now < 0 ? before : {}) };",
   ]),
   only("39 a read names a number that nobody has heard of", "reach", reads("reach: 999n")),
-  only(
-    "40 a receipt names its place with another number of the log",
-    "place_number",
-    receipts(
-      PAST_FIRST,
-      "places: new Map([...request.request.places].map(([name, spot]) => [name, { ...spot, log_seq: spot.log_seq + 100n }]))"
-    )
-  ),
+  {
+    name: "40 a receipt names its place with another number of the log",
+    edits: [
+      receipts(
+        PAST_FIRST,
+        "places: new Map([...request.request.places].map(([name, spot]) => [name, { ...spot, log_seq: spot.log_seq + 100n }]))"
+      ),
+    ],
+    expects: /^calls: place_number/,
+  },
   only(
     "41 a receipt names the last handled copy under another log",
     "handled_number",
@@ -117,16 +119,11 @@ export const MOVED_CONTROLS: readonly Control[] = [
       "places: new Map([[turn.state.name, { seq: request.request.handled.seq, log_id: request.request.handled.log_id, log_seq: request.request.handled.log_seq }]])"
     )
   ),
-  only(
-    "52 a read does not wait for the list that is due",
-    "a read goes before the list",
-    [
-      "session-calls.ts",
-      "  if (isSignInOwed(turn.state.follows) || turn.state.follows.firstList === undefined) return;\n",
-      "",
-    ],
-    ["session-calls.ts", "    listDue: isSignInOwed(turn.state.follows),\n", ""]
-  ),
+  only("52 a read does not wait for the list that is due", "a read goes before the list", [
+    "session-calls.ts",
+    "    listDue: isSignInOwed(turn.state.follows),\n",
+    "",
+  ]),
   only("53 adapter: a call does not state its rights", "authority", [
     WIRE,
     "    headers: [[ROLE_AUTHORITY_HEADER, authority]],",
@@ -135,6 +132,7 @@ export const MOVED_CONTROLS: readonly Control[] = [
   only("54 adapter: a call that no codec can read", "malformed", [
     WIRE,
     "    body: bytes.encode(bodyOf(program, request, hex(call, 32))),",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the string is source code that is planted
     "    body: bytes.encode(`${bodyOf(program, request, hex(call, 32))}}`),",
   ]),
 ];

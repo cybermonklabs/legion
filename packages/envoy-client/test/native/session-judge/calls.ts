@@ -1,11 +1,19 @@
-import { callKey, type Facts, NONE, readingOf, UNANSWERED_MS, waitUntil } from "./facts";
 import { SESSION, sees } from "./context";
+import { highestDropped, OMITTED } from "./demands";
+import { holding, isReadAgain } from "./dropped";
+import { endingFaults } from "./ending";
+import { type Facts, momentOf, NONE, UNANSWERED_MS } from "./facts";
 import { gapName } from "./host";
 import type { Seen } from "./judge";
-import { listFaults } from "./lists";
-import type { SessionRequest } from "./types";
-import { droppedReach } from "./demands";
+import { listFaults, replacesOlder } from "./lists";
+import { isTooEarly, isTooLate, LATE } from "./overtaken";
+import { spotOf } from "./page-place";
+import { readingOf } from "./reading";
+import { receiptSent } from "./receipts";
 import { restoredTopics } from "./restoration";
+import { begins } from "./standstill";
+import { callKey, type SessionRequest } from "./types";
+import { waitUntil } from "./waits";
 
 /** @internal Judges a send from observations made before that send, then records the request. */
 export function sentFacts(
@@ -18,7 +26,10 @@ export function sentFacts(
   const { now, host, copies } = seen;
   const { verb } = request;
   const key = callKey(request);
-  const faults: string[] = [];
+  const ended = endingFaults(facts, request, now);
+  if (verb === "list" && "end" in request.request)
+    return { facts: { ...facts, newest: call, ending: ended.ending }, faults: ended.faults };
+  const faults = [...ended.faults];
   const fail = (rule: string) => faults.push(`calls: ${rule} (${verb})`);
   if (
     verb !== "refuse" &&
@@ -32,7 +43,11 @@ export function sentFacts(
   if (facts.bad.has(key)) fail("after_bad_request");
   let next = facts;
   if (verb === "list") {
-    faults.push(...listFaults(facts, request.request, host));
+    faults.push(...listFaults(facts, request.request, host, now));
+    if (isTooEarly(facts, now))
+      faults.push("calls: a list that another program has overtaken again goes before its pause");
+    if (isTooLate(facts, now)) faults.push(LATE);
+    next = { ...next, overtaken: { ...next.overtaken, since: undefined } };
     if (!("end" in request.request)) {
       const list = request.request;
       if (list.start && facts.listObservations.some((one) => restoredTopics(one).length > 0))
@@ -44,6 +59,7 @@ export function sentFacts(
         facts.storedList?.rights === facts.rights &&
         (facts.noList === undefined || facts.noList <= facts.storedList.call) &&
         (facts.startNeededAfter === undefined || facts.startNeededAfter < facts.storedList.call) &&
+        (facts.mayStartAfter === undefined || facts.mayStartAfter < facts.storedList.call) &&
         (facts.logHeard === undefined || facts.logHeard === facts.storedList.list.log_id)
       )
         fail("unowed_start");
@@ -52,7 +68,8 @@ export function sentFacts(
         (facts.noList === undefined || facts.noList <= (facts.storedList?.call ?? 0))
       )
         fail("whole");
-      if (list.start) next = { ...next, signIn: call };
+      if (list.start) next = { ...replacesOlder(next), signIn: call };
+      next = { ...next, trying: new Set([...next.trying, ...list.add]) };
       if (list.whole)
         next = {
           ...next,
@@ -67,15 +84,25 @@ export function sentFacts(
     const { after, mailbox_id, reach } = request.request;
     const from = after.get(SESSION);
     const isAskedAnew =
-      mailbox_id === undefined && (facts.isDoubted || facts.resolveAfter !== undefined);
-    const dropped = droppedReach(facts, seen);
+      mailbox_id === undefined && (facts.doubts.size > 0 || facts.openAt !== undefined);
+    if (isReadAgain(facts, request.request, text))
+      faults.push("calls: a second read goes for one word on a number above the reading");
+    const highest = highestDropped(facts);
+    const dropped = highest?.copy.seq ?? 0n;
+    const number = facts.had.store === facts.store ? facts.had.seq : reading?.seq;
+    const reaches = (seq: bigint | undefined) =>
+      facts.droppedThrough === 0 && seq !== undefined && seq >= dropped;
     if (
       from === undefined &&
-      dropped > 0n &&
+      highest !== undefined &&
+      !reaches(number) &&
       !isAskedAnew &&
       (mailbox_id !== facts.store || (reach ?? 0n) < dropped)
-    )
-      faults.push("calls: a new reading omits the highest dropped copy from reach");
+    ) {
+      if (facts.page !== undefined && facts.page.call <= facts.otherLogAt && reaches(reading?.seq))
+        next = { ...next, claimed: highest.copy.message_id };
+      else faults.push(OMITTED);
+    }
     if (from === undefined && mailbox_id === undefined && facts.resolveAfter !== undefined)
       next = { ...next, resolveAfter: undefined };
     if (from === undefined) next = { ...next, had: { ...NONE, since: call, last: facts.had.last } };
@@ -90,7 +117,9 @@ export function sentFacts(
       reach !== undefined &&
       reach > 0n &&
       (mailbox_id !== facts.store ||
-        reach > (facts.highestHeard > facts.resetReach ? facts.highestHeard : facts.resetReach))
+        (reach > facts.highestHeard &&
+          reach > facts.resetReach &&
+          (reach > facts.reached || reach <= (reading?.seq ?? -1n))))
     )
       fail("reach");
     if (facts.storedList?.rights !== facts.rights)
@@ -104,6 +133,9 @@ export function sentFacts(
     fail("before_page");
   if (verb === "receipt") {
     const receipt = request.request;
+    const result = receiptSent(facts, receipt, now);
+    faults.push(...result.faults);
+    next = { ...next, receipts: result.receipts };
     const place = receipt.places.get(SESSION);
     if (place !== undefined && receipt.mailbox_id === facts.store) {
       if (reading !== undefined && place.seq > reading.seq) fail("beyond_reading");
@@ -113,6 +145,8 @@ export function sentFacts(
       const at = known?.copy ?? (reading?.seq === place.seq ? reading : undefined);
       if (at !== undefined && (at.log_id !== place.log_id || at.log_seq !== place.log_seq))
         fail("place_number");
+      if (!facts.spots.has(spotOf(receipt.mailbox_id, place)))
+        faults.push("calls: a receipt names an entry that is no copy and that no page ended with");
       const unfinished = facts.copies.some(
         ({ store, copy }) =>
           store === receipt.mailbox_id &&
@@ -132,6 +166,8 @@ export function sentFacts(
         )
       )
         fail("unfinished");
+      if (holding(facts).some(({ isLoose, seq }) => !isLoose && seq <= place.seq))
+        faults.push("receipts: a place passes a message that only a dropped copy has shown");
     }
     const handled = receipt.handled;
     if (handled !== null) {
@@ -182,12 +218,17 @@ export function sentFacts(
     link: facts.link,
     store: facts.store,
     target,
+    moment: momentOf(facts),
+    wishes: new Set(verb === "list" ? host.changes.map(({ id }) => id) : []),
+    shown: undefined,
+    again: new Set<string>(),
   };
   return {
     facts: {
       ...next,
       burst,
       newest: call,
+      stands: begins(facts.stands, key, now),
       open: new Map(facts.open).set(call, asked),
       sent: new Map(facts.sent).set(key, {
         request: request.request,

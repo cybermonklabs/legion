@@ -1,14 +1,14 @@
 import type { HeartbeatMailRequest, SessionMailPage } from "@legion/contracts/envoy-native";
 import { heartbeatFence, heartbeatMail, type SessionRequest } from "../../../src/native/session";
-import type { Delivery } from "../session-mail/types";
 import { SESSION, sees } from "../session-judge/context";
 import { withOne } from "../session-judge/host";
 import type { Copy } from "../session-judge/judge";
+import type { Delivery } from "../session-mail/types";
+import { observesLists } from "./list-stores";
 import { kindOf } from "./open";
 import { awaited, type Link, type Way } from "./ways";
 import { answerOf, heartbeatAnswerOf, heartbeatOf, liveOf, mustAnswer, requestOf } from "./wire";
 import type { World } from "./world";
-import { observesLists } from "./list-stores";
 
 const LONGEST_PAUSE_MS = 37_500;
 
@@ -101,10 +101,11 @@ function hear(world: World, way: Way, frame: Delivery): void {
     const { own, live } = liveOf(way.link.level, frame);
     if (isPresent) {
       const isLeft = world.leftStores.has(live.mailbox_id);
-      const id = !isLeft && "message_id" in live.copy ? live.copy.message_id : undefined;
+      const isFirst = world.heardStore !== live.mailbox_id;
+      const id = "message_id" in live.copy ? live.copy.message_id : undefined;
       if (!isLeft) hearStore(world, live.mailbox_id);
       world.judge.live(live.mailbox_id, live.copy.seq, id);
-      world.judge.liveCopy(live, own, world);
+      world.judge.liveCopy(live, own, world, isFirst);
     }
     world.take({ kind: "live", own, live, connection: way.link.version });
     return;
@@ -113,7 +114,7 @@ function hear(world: World, way: Way, frame: Delivery): void {
     const mail = heartbeatAnswerOf(way.call, frame.body);
     if (isPresent) {
       observesLists(world);
-      world.judge.beaten(mail);
+      world.judge.beaten(mail, way.call, world.now);
       if (mail?.state === "known") hearStore(world, mail.mailbox_id);
     }
     world.take({
@@ -141,6 +142,10 @@ function hear(world: World, way: Way, frame: Delivery): void {
       other.kind !== "live" && other.verb === "mail" ? [other.call] : []
     );
     world.judge.answered(way.call, answer, way.request, reads, world);
+    if (store !== undefined && world.leftStores.has(store) && world.judge.standsAt(store)) {
+      world.leftStores = new Set([...world.leftStores].filter((other) => other !== store));
+      hearStore(world, store);
+    }
     if (way.verb === "mail" && "result" in answer && "copies" in answer.result)
       hearPage(world, way.request, answer.result);
     if (way.request.verb === "refuse") {
@@ -194,6 +199,7 @@ export function sendBeat(world: World): void {
   world.beats += 1;
   world.beatBy = undefined;
   const { service } = world;
+  world.judge.beats(world.beats, world.now);
   service.send(link.name, heartbeatOf(world.program, link.level, world.beats, atHost(world)));
   world.ways = [
     ...world.ways,

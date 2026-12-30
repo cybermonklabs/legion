@@ -1,0 +1,286 @@
+import { expect, test } from "bun:test";
+import { Bench, copy, ID, page, read, receipt } from "../../test/native/session-judge/cases";
+import { SESSION } from "../../test/native/session-judge/context";
+import type { SessionItem, SessionRequest } from "../../test/native/session-judge/types";
+
+const passes = "receipts: a place passes a message that only a dropped copy has shown";
+const through = (n: number) =>
+  new Map([[SESSION, { seq: BigInt(n), log_id: "log-1", log_seq: BigInt(n + 1) }]]);
+const from = (n: number): SessionRequest => ({
+  verb: "mail",
+  request: { mailbox_id: "mailbox-1", after: new Map([[SESSION, BigInt(n)]]) },
+});
+
+const itemOf = (n: number): SessionItem => ({
+  kind: "unreadable",
+  messageId: ID(n),
+  reason: { kind: "unreadable" },
+});
+
+function gives(b: Bench, n: number): void {
+  b.judge.given(itemOf(n), b.seen);
+  b.host = { ...b.host, open: [{ call: 1, name: ID(n), item: itemOf(n) }] };
+}
+
+function shownLate(): Bench {
+  const b = new Bench();
+  b.signed();
+  const first = b.send(read);
+  b.now += 10_000;
+  b.answer(b.send(read), { ...page(), through: through(1) });
+  b.answer(first, page([copy(1)]));
+  return b;
+}
+
+test("a message that only a late page has shown holds the place", () => {
+  const b = shownLate();
+  b.send(receipt(1));
+  expect(b.judge.faults).toContain(passes);
+});
+
+test("the page of a later read from the start settles it, whether it shows the message or not", () => {
+  const b = shownLate();
+  b.answer(b.send(read), { ...page(), through: through(1) });
+  b.send(receipt(1));
+  expect(b.judge.faults).not.toContain(passes);
+});
+
+test("a page that begins behind its number, or ends before it, settles nothing", () => {
+  const behind = shownLate();
+  behind.answer(behind.send(from(1)), { ...page(), through: through(2) });
+  behind.send(receipt(2));
+  expect(behind.judge.faults).toContain(passes);
+  const before = shownLate();
+  before.answer(before.send(read), page());
+  before.send(receipt(1));
+  expect(before.judge.faults).toContain(passes);
+});
+
+test("a message that the host has finished holds nothing", () => {
+  const b = shownLate();
+  b.host = { ...b.host, handled: new Set([ID(1)]) };
+  b.send(from(1));
+  b.send(receipt(1));
+  expect(b.judge.faults).not.toContain(passes);
+});
+
+test("a live copy that was dropped holds the place until a page of a later read goes over it", () => {
+  const b = new Bench();
+  b.signed();
+  b.read();
+  b.judge.live("mailbox-1", 2n, ID(2));
+  b.judge.said(ID(1), "done", false, b.now);
+  const early = b.judge.copy();
+  early.sent(b.call + 1, receipt(2), "early", b.seen);
+  expect(early.faults).toContain(passes);
+  b.answer(b.send(from(0)), page([copy(1), copy(3)]));
+  b.send(receipt(2));
+  expect(b.judge.faults).not.toContain(passes);
+});
+
+const unread = "calls: no read goes over a message that only a dropped copy has shown";
+
+test("the read that settles it is owed from the word on, and until a page has gone over the number", () => {
+  const b = shownLate();
+  const waiting = b.judge.copy();
+  waiting.rests(b.seen);
+  expect(waiting.faults).toContain(unread);
+  b.answer(b.send(from(1)), { ...page(), through: through(2) });
+  const behind = b.judge.copy();
+  behind.rests(b.seen);
+  expect(behind.faults).toContain(unread);
+  b.answer(b.send(read), { ...page(), through: through(2) });
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).not.toContain(unread);
+});
+
+test("a word on a number that the service has said is settled holds nothing", () => {
+  const b = new Bench();
+  b.signed();
+  b.answer(b.send(read), { ...page(), through: through(2) });
+  b.answer(b.send(receipt(2)), {
+    mailbox_id: "mailbox-1",
+    log_id: "log-1",
+    places: through(2),
+  });
+  b.judge.live("mailbox-1", 2n, ID(2));
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).not.toContain(unread);
+});
+
+const ahead = "calls: no read follows a word on a number above the reading";
+const twice = "calls: a second read goes for one word on a number above the reading";
+
+function standsAgain(): Bench {
+  const b = new Bench();
+  b.signed();
+  b.answer(b.send(read), page());
+  b.judge.live("mailbox-2", 1n, ID(9));
+  b.answer(b.send(read), page([], "mailbox-2"));
+  b.judge.live("mailbox-1", 1n, ID(1));
+  const asks = b.send(read);
+  b.judge.live("mailbox-1", 2n, ID(2));
+  b.answer(asks, { ...page(), through: through(1) });
+  return b;
+}
+
+test("a copy of a left mailbox that comes behind the read that leads back needs one read more, and only one", () => {
+  const b = standsAgain();
+  expect(b.judge.owed(b.seen)).toEqual([ahead]);
+  b.answer(b.send(from(1)), { ...page(), through: through(1) });
+  expect(b.judge.owed(b.seen)).toEqual([]);
+  expect(b.judge.faults).toEqual([]);
+  b.judge.sent(b.call + 1, from(1), `request-${b.call}`, b.seen);
+  expect(b.judge.faults).toContain(twice);
+});
+
+test("its number holds the place until a page has gone over it, also once no read is owed", () => {
+  const b = standsAgain();
+  b.answer(b.send(from(1)), { ...page(), through: through(1) });
+  const over = b.judge.copy();
+  over.sent(b.call + 1, receipt(2), "receipt", b.seen);
+  expect(over.faults).toContain(passes);
+});
+
+test("a read that had no answer goes again for the same word", () => {
+  const b = standsAgain();
+  b.send(from(1));
+  b.now += 10_000;
+  b.judge.sent(b.call + 1, from(1), `request-${b.call}`, b.seen);
+  expect(b.judge.faults).not.toContain(twice);
+});
+
+test("each number of one message holds the place by itself", () => {
+  const b = new Bench();
+  b.signed();
+  const asks = b.send(read);
+  b.judge.live("mailbox-1", 1n, ID(1));
+  b.judge.live("mailbox-1", 2n, ID(1));
+  b.answer(asks, { ...page(), through: through(1) });
+  b.send(receipt(1));
+  expect(b.judge.faults).toContain(passes);
+});
+
+test("a message that the host has open holds its lower number, whatever a page goes over", () => {
+  const b = new Bench();
+  b.signed();
+  const asks = b.send(read);
+  b.judge.live("mailbox-1", 1n, ID(1));
+  b.answer(asks, { ...page(), through: through(1) });
+  gives(b, 1);
+  b.answer(b.send(read), { ...page(), through: through(2) });
+  b.send(receipt(1));
+  expect(b.judge.faults).toContain(passes);
+});
+
+function openElsewhere(): Bench {
+  const b = new Bench();
+  b.signed();
+  b.answer(b.send(read), page([copy(1)]));
+  gives(b, 1);
+  b.judge.live("mailbox-2", 2n, ID(9));
+  return b;
+}
+
+test("a message that is open from another mailbox may hold its number here, once a page has gone over it", () => {
+  const b = openElsewhere();
+  b.store = "mailbox-2";
+  b.judge.live("mailbox-2", 1n, ID(1));
+  b.answer(b.send(read), { ...page([], "mailbox-2"), through: through(2) });
+  const holds = b.judge.copy();
+  holds.rests(b.seen);
+  expect(holds.faults).toEqual([]);
+  b.send(receipt(2, null, "mailbox-2"));
+  expect(b.judge.faults).toEqual([]);
+});
+
+test("it holds its number there before such a page, and where the page shows it", () => {
+  const before = openElsewhere();
+  before.store = "mailbox-2";
+  const asks = before.send(read);
+  before.judge.live("mailbox-2", 1n, ID(1));
+  before.answer(asks, { ...page([], "mailbox-2"), through: through(2) });
+  before.send(receipt(2, null, "mailbox-2"));
+  expect(before.judge.faults).toContain(passes);
+  const shown = openElsewhere();
+  shown.store = "mailbox-2";
+  shown.answer(shown.send(read), { ...page([copy(1)], "mailbox-2"), through: through(2) });
+  shown.send(receipt(2, null, "mailbox-2"));
+  expect(shown.judge.faults).toContain("calls: unfinished (receipt)");
+});
+
+test("a late live copy of a message that a page has brought says nothing new, also where the host has put it off", () => {
+  const b = new Bench();
+  b.signed();
+  b.read([copy(1)]);
+  const putOff = b.judge.copy();
+  b.judge.live("mailbox-1", 1n, ID(1));
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).not.toContain(unread);
+  putOff.given(itemOf(1), b.seen);
+  putOff.said(ID(1), "not-now", false, b.now);
+  putOff.live("mailbox-1", 1n, ID(1));
+  putOff.rests({ ...b.seen, now: b.now + 5_000 });
+  expect(putOff.faults).not.toContain(unread);
+});
+
+const reach = "calls: a new reading omits the highest dropped copy from reach";
+
+test("a read from the start names in reach only what the number of the library does not cover", () => {
+  const b = new Bench();
+  b.signed();
+  b.answer(b.send(read), page([copy(1), copy(2)]));
+  b.send(read);
+  expect(b.judge.faults).not.toContain(reach);
+  b.answer(b.call, page([copy(1)]));
+  b.send(read);
+  expect(b.judge.faults).toContain(reach);
+});
+
+test("a new reading names in reach the highest copy of the last one", () => {
+  const b = new Bench();
+  b.signed();
+  b.answer(b.send(read), page([copy(1), copy(2)]));
+  b.judge.connects();
+  b.signed();
+  b.send(read);
+  expect(b.judge.faults).toContain(reach);
+});
+
+test("a message that the host has refused owes no read, since the host has had it", () => {
+  const b = shownLate();
+  b.host = { ...b.host, refused: new Set([ID(1)]) };
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).not.toContain(unread);
+});
+
+const lower = "calls: a read names a lower number than the last copy that the library got";
+
+test("the page of a read from the start sets the number, also where it is lower", () => {
+  const b = new Bench();
+  b.signed();
+  b.answer(b.send(read), { ...page([copy(2)]), through: through(2) });
+  const same = b.judge.copy();
+  same.sent(b.call + 1, from(1), "same", b.seen);
+  expect(same.faults).toContain(lower);
+  b.answer(b.send(read), { ...page(), through: through(1) });
+  b.send(from(1));
+  expect(b.judge.faults).not.toContain(lower);
+});
+
+test("only the page of a read from the start lowers the number, and a live copy behind it raises it again", () => {
+  const b = new Bench();
+  b.signed();
+  b.answer(b.send(read), { ...page(), through: through(1) });
+  const anew = b.send(read);
+  b.judge.liveCopy({ mailbox_id: "mailbox-1", copy: copy(2) }, true, b.seen);
+  b.judge.given(itemOf(2), b.seen);
+  b.answer(anew, { ...page(), through: through(1) });
+  const falls = b.judge.copy();
+  falls.sent(b.call + 1, from(1), "falls", b.seen);
+  expect(falls.faults).not.toContain(lower);
+  b.answer(b.send(from(1)), { ...page([copy(2)]), through: through(2) });
+  b.answer(b.send(from(1)), { ...page(), through: through(1) });
+  b.judge.sent(b.call + 1, from(1), "lower", b.seen);
+  expect(b.judge.faults).toContain(lower);
+});
