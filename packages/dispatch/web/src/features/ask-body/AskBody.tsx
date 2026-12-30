@@ -478,6 +478,7 @@ export function AskBody({
               labelHidden={menu.asksBack || !reasonRequired}
               look={outline ? OUTLINE_FIELD : undefined}
               onKeyDown={props.onKeyDown}
+              pickerFloats={outline}
               placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
               project={askDocumentProject(displayedAsk, askOwner)}
               rows={outline ? 1 : props.rows}
