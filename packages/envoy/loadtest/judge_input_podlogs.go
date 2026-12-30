@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -35,45 +36,61 @@ type compactionSweepReading struct {
 	Unmeasured string                `json:"unmeasured,omitempty"`
 }
 
-func readStepPodLogs(step string, window reportWindow, driverAgent string) (*requestLines, *compactionSweepReading, []outboxSentBatch, error) {
+// stepPodLogs is what the Dispatch pods' logs of a step say of its window.
+type stepPodLogs struct {
+	requests *requestLines
+	sweep    *compactionSweepReading
+	recounts *upkeepRecountReading
+	batches  []outboxSentBatch
+}
+
+func readStepPodLogs(step string, window reportWindow, driverAgent string) (stepPodLogs, error) {
 	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
 	if err != nil {
-		return nil, nil, nil, err
+		return stepPodLogs{}, err
 	}
 	rl := &requestLines{byFamily: map[routeFamily][]int64{}, window: window, agent: driverAgent}
 	if len(logs) == 0 {
 		rl.unread = "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"
-		return rl, &compactionSweepReading{Unmeasured: rl.unread}, nil, nil
+		return stepPodLogs{requests: rl, sweep: &compactionSweepReading{Unmeasured: rl.unread}, recounts: &upkeepRecountReading{Unmeasured: rl.unread}}, nil
 	}
-	var unread string
+	var sweepUnread, recountUnread string
 	for _, path := range logs {
 		f, err := openStepLog(path)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
+			return stepPodLogs{}, fmt.Errorf("the Dispatch pods' logs: %w", err)
 		}
+		rl.pod = strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), finalLogPrefix), finalLogSuffix)
 		err = rl.read(f)
 		_ = f.Close()
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
+			return stepPodLogs{}, fmt.Errorf("%s: %w", path, err)
 		}
-		if unread == "" && rl.sweepUnread != "" {
-			unread = filepath.Base(path) + "'s " + rl.sweepUnread
+		if sweepUnread == "" && rl.sweepUnread != "" {
+			sweepUnread = filepath.Base(path) + "'s " + rl.sweepUnread
+		}
+		if recountUnread == "" && rl.recountUnread != "" {
+			recountUnread = filepath.Base(path) + "'s " + rl.recountUnread
 		}
 	}
 	if !rl.held {
 		rl.unread = noRequestLine(logs, window)
 	}
-	if unread != "" {
-		return rl, &compactionSweepReading{Unmeasured: unread}, rl.sentBatches, nil
+	read := stepPodLogs{requests: rl, sweep: &compactionSweepReading{Unmeasured: sweepUnread}, recounts: &upkeepRecountReading{Unmeasured: recountUnread}, batches: rl.sentBatches}
+	if recountUnread == "" {
+		read.recounts = rl.upkeepRecountsIn(window)
 	}
-	sweep := &compactionSweepReading{Passes: []compactionSweepPass{}}
+	if sweepUnread != "" {
+		return read, nil
+	}
+	read.sweep.Passes = []compactionSweepPass{}
 	for _, p := range rl.sweeps {
 		if !p.At.Before(window.From) && !p.At.After(window.To) {
-			sweep.Passes = append(sweep.Passes, p)
+			read.sweep.Passes = append(read.sweep.Passes, p)
 		}
 	}
-	slices.SortStableFunc(sweep.Passes, func(a, b compactionSweepPass) int { return a.At.Compare(b.At) })
-	return rl, sweep, rl.sentBatches, nil
+	slices.SortStableFunc(read.sweep.Passes, func(a, b compactionSweepPass) int { return a.At.Compare(b.At) })
+	return read, nil
 }
 
 func compactionSweepPassOf(fields []lineField) (compactionSweepPass, bool, error) {

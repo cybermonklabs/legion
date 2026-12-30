@@ -81,6 +81,7 @@ type pgStatementsOut struct {
 	SearchStatements     *pgSearchStatements    `json:"search_statements,omitempty"`
 	QueueCount           *pgQueueCount          `json:"queue_count"`
 	QueueCountStatements []rankedStatement      `json:"queue_count_statements"`
+	RecountStatements    *recountStatements     `json:"recount_statements"`
 	Writes               *pgWritesWindow        `json:"writes"`
 }
 
@@ -774,6 +775,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		}
 	}
 	out.QueueCountStatements = matchingStatements(startStatements, endStatements, []*regexp.Regexp{queueCountStatement})
+	out.RecountStatements = recountStatementsIn(startStatements, endStatements)
 	out.EndedAt = time.Now().UTC()
 	out.WindowS = out.EndedAt.Sub(out.StartedAt).Seconds()
 	if opt.counting != nil {
@@ -848,7 +850,8 @@ pg-statements.json fields:
   database, server_version, extension, extension_version, started_at, ended_at,
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
   lock_interval_s, lock_wait_source, lock_waits, io, database_bytes, shared_buffers_bytes,
-  extensions, activity, queue_count, queue_count_statements, writes, with -hot-set-relations,
+  extensions, activity, queue_count, queue_count_statements,
+  recount_statements, writes, with -hot-set-relations,
   hot_set, with -search-statements, search_statements and, with -meaning-graphs,
   meaning_graphs.
   Each statements entry has queryid, query, calls_increase, total_exec_time_increase,
@@ -882,7 +885,10 @@ pg-statements.json fields:
   (at, the second a count started, and count), missed (each second that came while the count
   before had not ended, so no count started) and failures (counts that failed). The count
   running when the window ends is dropped. queue_count_statements is every statement of the
-  window whose text is that count's, in the form of statements.
+  window whose text is that count's, in the form of statements. recount_statements is, in the
+  same form, coverage, the statements of the server's recount of the coverage counts, and
+  upkeep, those of the search upkeep's daily recount; pg_stat_statements adds a statement
+  when it ends, so one that still runs at the window's end is not in it.
   writes is the window's rows_inserted, rows_updated and rows_deleted of the database
   (pg_stat_database), instance_wal_bytes, the WAL of every database of the instance, and
   statements_wal_bytes, the WAL of this database's own statements (pg_stat_statements), and

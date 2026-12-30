@@ -115,6 +115,7 @@ type judgeInput struct {
 	RelatedChecks           *relatedChecks
 	QueueCount              *pgQueueCount
 	QueueCountStatements    []rankedStatement
+	RecountStatements       *recountStatements
 	Writes                  *pgWritesWindow
 	StatementsWindowS       float64
 	LiveDeliveries          *liveDeliveries
@@ -236,6 +237,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 
 	measures = append(measures, cpuMeasures(in.CPU, in.CPUFile, in.CPUMinutesExpected, in.Measured)...)
 	measures = append(measures, queueCountStatementMeasures(in.QueueCountStatements, in.StatementsPartial)...)
+	measures = append(measures, recountStatementMeasures(in.RecountStatements, in.StatementsPartial)...)
 
 	if in.Restarts != nil {
 		measures = append(measures, in.Restarts.measure())
@@ -1704,6 +1706,9 @@ type requestLines struct {
 	searchRoutes     map[string]*searchRouteDegraded
 	sweeps           []compactionSweepPass
 	sweepUnread      string
+	pod              string
+	recounts         []upkeepRecountPass
+	recountUnread    string
 	sentBatches      []outboxSentBatch
 }
 
@@ -1722,6 +1727,9 @@ func (rl *requestLines) read(r io.Reader) error {
 			if strings.Contains(text, compactionSweepMsgField) {
 				rl.unreadSweep(n, time.Time{}, err)
 			}
+			if strings.Contains(text, `msg="`+upkeepRecountMessage) {
+				rl.unreadRecount(n, time.Time{}, err)
+			}
 			continue
 		}
 		pass, isSweep, err := compactionSweepPassOf(fields)
@@ -1731,6 +1739,12 @@ func (rl *requestLines) read(r io.Reader) error {
 			continue
 		case isSweep:
 			rl.sweeps = append(rl.sweeps, pass)
+			continue
+		}
+		if isRecount, at, err := rl.readUpkeepRecountLine(fields); isRecount {
+			if err != nil {
+				rl.unreadRecount(n, at, err)
+			}
 			continue
 		}
 		if batch, ok := outboxSentBatchOf(fields); ok {
@@ -1851,14 +1865,19 @@ func (rl *requestLines) searchDegraded() *searchDegradedReading {
 }
 
 func (rl *requestLines) unreadSweep(n int, at time.Time, why error) {
-	if rl.sweepUnread != "" {
-		return
-	}
+	rl.sweepUnread = cmp.Or(rl.sweepUnread, unreadLogLine("a compaction sweep line", n, at, why))
+}
+
+func (rl *requestLines) unreadRecount(n int, at time.Time, why error) {
+	rl.recountUnread = cmp.Or(rl.recountUnread, unreadLogLine("a line of the search upkeep's recount", n, at, why))
+}
+
+func unreadLogLine(what string, n int, at time.Time, why error) string {
 	where := fmt.Sprintf("line %d", n)
 	if !at.IsZero() {
 		where += " (at " + at.UTC().Format(time.RFC3339Nano) + ")"
 	}
-	rl.sweepUnread = where + ", a compaction sweep line, does not read: " + why.Error()
+	return where + ", " + what + ", does not read: " + why.Error()
 }
 
 func requestLineP95OfFamilies(byFamily map[routeFamily][]int64) map[routeFamily]float64 {
@@ -2191,6 +2210,7 @@ type judgeInputJSON struct {
 	SearchSlots             *searchSlotReadings      `json:"search_slots,omitempty"`
 	QueueCount              *pgQueueCount            `json:"queue_count,omitempty"`
 	QueueCountStatements    []rankedStatement        `json:"queue_count_statements"`
+	RecountStatements       *recountStatements       `json:"recount_statements,omitempty"`
 	Writes                  *pgWritesWindow          `json:"writes"`
 	StatementsWindowS       float64                  `json:"statements_window_s"`
 	LiveDeliveries          *liveDeliveries          `json:"live_deliveries,omitempty"`
@@ -2270,6 +2290,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		SearchSlots:             j.SearchSlots,
 		QueueCount:              j.QueueCount,
 		QueueCountStatements:    j.QueueCountStatements,
+		RecountStatements:       j.RecountStatements,
 		Writes:                  j.Writes,
 		StatementsWindowS:       j.StatementsWindowS,
 		LiveDeliveries:          j.LiveDeliveries,
