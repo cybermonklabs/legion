@@ -474,6 +474,10 @@ func WriteList(ctx context.Context, database *store.Store, now time.Time) (List,
 		return List{}, err
 	}
 
+	// PLANT: dead rows and pages that are not all-visible after Settle.
+	if _, err := database.Pool.Exec(ctx, `update issues set title = title where number % 50 = 0`); err != nil {
+		return List{}, err
+	}
 	live := 0
 	if err := database.Pool.QueryRow(ctx, `select count(*) from priority_nodes where state = 'live'`).Scan(&live); err != nil {
 		return List{}, fmt.Errorf("count the corpus's live priorities: %w", err)
