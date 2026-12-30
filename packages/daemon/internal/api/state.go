@@ -47,10 +47,21 @@ type State struct {
 	LowestPluginContract *int                    `json:"lowestPluginContract,omitempty"`
 	IntakeGiveUps        IntakeGiveUpsView       `json:"intakeGiveUps"`
 	ProjectRelease       *ProjectReleaseResponse `json:"projectRelease,omitempty"`
+	KeptVolumes          *KeptVolumesView        `json:"keptVolumes,omitempty"`
 	intakeGiveUpsHidden  bool
 }
 
 const ClaimsToRefreshField = "claimsToRefresh"
+
+// KeptVolumesView is the project's issue Sandboxes that own a kept volume claim, read from the
+// daemon's Sandbox store, against runtime.kubernetes.sandbox.microvm.keep_volume_limit (Limit
+// absent: no limit), and the new Sandboxes this daemon process made with a pod-owned disk because
+// the count was at the limit.
+type KeptVolumesView struct {
+	Claims   int   `json:"claims"`
+	Limit    *int  `json:"limit,omitempty"`
+	Refusals int64 `json:"refusals"`
+}
 
 type ConsumerLagView struct {
 	Name             string     `json:"name"`

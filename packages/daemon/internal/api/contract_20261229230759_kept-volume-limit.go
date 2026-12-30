@@ -1,0 +1,28 @@
+package api
+
+// 20261229230759 kept-volume-limit: `GET /legion/v1/state` gains `keptVolumes`
+// (api.KeptVolumesView: `claims`, `limit` and `refusals`), served while the project's microVM
+// issue pods keep their volume: how many of the project's issue Sandboxes own a kept claim, read
+// from the daemon's Sandbox store, the configured runtime.kubernetes.sandbox.microvm.keep_volume_limit
+// (absent while no limit is set), and how many new issue Sandboxes this daemon process made with a
+// pod-owned disk because the count was at the limit. The state's settings gain that key at
+// `settings.runtime.kubernetes.sandbox.microvm.keep_volume_limit`, a nested key no reader types.
+// The daemon omits `keptVolumes` for a caller that states a contract below this entry's number
+// (withoutKeptVolumes); the band composes with the older bands.
+const keptVolumeLimitContract = 20261229230759
+
+func init() {
+	registerEntry(contractEntry{
+		id:   keptVolumeLimitContract,
+		slug: "kept-volume-limit",
+		bands: []stateNarrowing{
+			{contract: keptVolumeLimitContract, state: withoutKeptVolumes, dropped: "the project's kept volume count"},
+		},
+	})
+}
+
+func withoutKeptVolumes(state State) (State, bool) {
+	moved := state.KeptVolumes != nil
+	state.KeptVolumes = nil
+	return state, moved
+}

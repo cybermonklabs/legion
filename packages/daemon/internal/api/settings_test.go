@@ -270,6 +270,15 @@ func TestSettingsOfTheSandboxShowsEachMember(t *testing.T) {
 				`"storage_class":"gp3","keep_volume":true}}`,
 		},
 		{
+			name:  "a microVM project with a kept volume limit of 0",
+			block: "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: true, keep_volume_limit: 0}\n",
+			want: SandboxSettings{Type: "microvm", CanaryIssues: []string{}, MicroVM: &MicroVMSettings{
+				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp3", KeepVolume: true, KeepVolumeLimit: new(0),
+			}},
+			wire: `{"type":"microvm","canary_issues":[],"microvm":{"compute_class":"example-microvm","runtime_class":"microvm","default_memory":256,` +
+				`"storage_class":"gp3","keep_volume":true,"keep_volume_limit":0}}`,
+		},
+		{
 			name:  "an inert microvm block",
 			block: "    sandbox:\n      microvm:" + metadata,
 			want: SandboxSettings{Type: "gvisor", CanaryIssues: []string{}, MicroVM: &MicroVMSettings{

@@ -652,7 +652,9 @@ Dispatch read them, delete the files, then install every App from
   - `pods`: get, list, watch; `pods/log`: get;
   - `services`: list, watch, so a launch checks its repository cache's Service is the cache's
     own before an issue pod is told its address;
-  - `events`: list;
+  - `events`: list, and create for the `KeptVolumeLimitReached` Event that
+    `runtime.kubernetes.sandbox.microvm.keep_volume_limit` writes on a Sandbox it made without a
+    kept claim (without create the daemon logs the missing Event and goes on);
   - and a cluster-scoped get on the CRD `sandboxes.agents.x-k8s.io` and a get on the Deployment
     `agent-sandbox-controller` in `agent-sandbox-system`.
 

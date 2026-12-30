@@ -1,0 +1,280 @@
+package sandbox
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+)
+
+const thirdIssue = "LEGION-210"
+
+const thirdToken = claim.Token("legion-legion-legion-210-implementer")
+
+func thirdSpec(t *testing.T) runtime.SpawnSpec {
+	return testSpec(t, thirdToken, claim.RoleImplementer, thirdIssue)
+}
+
+func keptLimit(limit int) func(*Options) {
+	return func(o *Options) {
+		keptVolumes(SandboxMicroVM)(o)
+		o.Sandbox.MicroVM.KeepVolumeLimit = new(limit)
+	}
+}
+
+func limitEvents(t *testing.T, g *rig) []corev1.Event {
+	t.Helper()
+	list, err := g.kube.CoreV1().Events(testNamespace).List(g.ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(list.Items, func(e corev1.Event) bool { return e.Reason != KeptVolumeLimitReason })
+}
+
+func limitLines(t *testing.T, logs *testlog.Buffer) []logLine {
+	t.Helper()
+	return slices.DeleteFunc(allLines(t, logs), func(l logLine) bool { return l.str("reason") != KeptVolumeLimitReason || l.str("err") != "" })
+}
+
+func recordedKeep(t *testing.T, s *sandbox) bool {
+	t.Helper()
+	var record podShapeRecord
+	if err := json.Unmarshal([]byte(s.Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation]), &record); err != nil {
+		t.Fatalf("the pod shape record of %s: %v", s.Name, err)
+	}
+	if record.Sandbox == nil {
+		t.Fatalf("the pod shape record of %s names no microVM sandbox: %+v", s.Name, record)
+	}
+	return record.Sandbox.KeepVolume
+}
+
+func awaitKept(t *testing.T, g *rig, r *Runtime, claims int) KeptVolumes {
+	t.Helper()
+	var kept KeptVolumes
+	g.eventually(fmt.Sprintf("the Sandbox store to count %d kept claims", claims), func() bool {
+		var keeps bool
+		kept, keeps = r.KeptVolumes()
+		return keeps && kept.Claims == claims
+	})
+	return kept
+}
+
+func TestAKeptVolumeLimitGivesANewSandboxAPodOwnedDiskAtTheLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		limit int
+		kept  bool
+	}{
+		{limit: 1, kept: false},
+		{limit: 2, kept: true},
+	} {
+		t.Run(fmt.Sprintf("limit %d over one kept Sandbox", tc.limit), func(t *testing.T) {
+			t.Parallel()
+			var logs testlog.Buffer
+			g := newRig(t, nil, withOptions(keptLimit(tc.limit)), withJSONLog(&logs))
+			g.spawn(rootSpec(t))
+			if root := g.sandbox(SandboxName(rootToken)); !ownsKeptVolume(root) || !recordedKeep(t, root) {
+				t.Fatalf("the first Sandbox, below the limit, owns a kept volume %t and records it %t, want both", ownsKeptVolume(root), recordedKeep(t, root))
+			}
+			loc := g.spawn(childSpec(t))
+			child := g.sandbox(loc.Sandbox.Name)
+			if got := ownsKeptVolume(child); got != tc.kept {
+				t.Fatalf("the second Sandbox owns a kept volume = %t, want %t", got, tc.kept)
+			}
+			if got := recordedKeep(t, child); got != tc.kept {
+				t.Errorf("the second Sandbox's pod shape records keep_volume %t, want %t", got, tc.kept)
+			}
+			disk := podDiskSource(t, g.pod(loc.Sandbox.Name).Spec)
+			if tc.kept != (disk.PersistentVolumeClaim != nil) || tc.kept == (disk.Ephemeral != nil) {
+				t.Errorf("the second pod's issue disk is %+v, want kept %t", disk, tc.kept)
+			}
+			since := child.CreationTimestamp.Add(time.Second)
+			if got := g.r.IssueKeepsVolume(childIssue, since); got != tc.kept {
+				t.Errorf("IssueKeepsVolume of the second issue = %t, want %t", got, tc.kept)
+			}
+			if got := driftOf(t, g, g.r, loc); len(got) != 0 {
+				t.Errorf("the second Sandbox drifts: %v", got)
+			}
+			events, lines := limitEvents(t, g), limitLines(t, &logs)
+			kept := awaitKept(t, g, g.r, map[bool]int{true: 2, false: 1}[tc.kept])
+			if kept.Limit == nil || *kept.Limit != tc.limit {
+				t.Errorf("KeptVolumes limit = %v, want %d", kept.Limit, tc.limit)
+			}
+			if tc.kept {
+				if len(events) != 0 || len(lines) != 0 || kept.Refusals != 0 {
+					t.Errorf("a Sandbox below the limit made %d Events, %d log lines and %d refusals, want none", len(events), len(lines), kept.Refusals)
+				}
+				return
+			}
+			if kept.Refusals != 1 {
+				t.Errorf("KeptVolumes refusals = %d, want 1", kept.Refusals)
+			}
+			if len(events) != 1 {
+				t.Fatalf("the limit recorded %d Events, want 1: %+v", len(events), events)
+			}
+			event := events[0]
+			want := "project legion: issue LEGION-209 gets a pod-owned disk, which ends with its pod: 1 issue Sandboxes own a kept volume, at the limit of 1"
+			if event.InvolvedObject.Kind != "Sandbox" || event.InvolvedObject.Name != child.Name || event.InvolvedObject.UID != child.UID ||
+				event.Type != corev1.EventTypeWarning || event.Message != want {
+				t.Errorf("the limit's Event = %+v on %+v, want a Warning on Sandbox %s (%s) saying %q", event, event.InvolvedObject, child.Name, child.UID, want)
+			}
+			if len(lines) != 1 {
+				t.Fatalf("the limit wrote %d log lines, want 1", len(lines))
+			}
+			line := lines[0]
+			if line.level() != "WARN" || line.str("project") != "legion" || line.str("issue") != childIssue || line.str("sandbox") != child.Name ||
+				line.num("kept") != 1 || line.num("limit") != 1 {
+				t.Errorf("the limit's log line = %v, want project legion, issue %s, sandbox %s, kept 1 and limit 1", line, childIssue, child.Name)
+			}
+		})
+	}
+}
+
+func countBarrier(g *rig, parties int, bound time.Duration) {
+	var mu sync.Mutex
+	arrived := 0
+	all := make(chan struct{})
+	g.dyn.PrependReactor("list", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		mu.Lock()
+		arrived++
+		if arrived == parties {
+			close(all)
+		}
+		mu.Unlock()
+		select {
+		case <-all:
+		case <-time.After(bound):
+		}
+		return false, nil, nil
+	})
+}
+
+func TestTwoLaunchesAtOneBelowTheLimitDoNotBothKeepAVolume(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptLimit(1)))
+	countBarrier(g, 2, 3*time.Second)
+	specs := []runtime.SpawnSpec{rootSpec(t), childSpec(t)}
+	for _, spec := range specs {
+		g.launcher(spec.Claim)
+	}
+	errs := make([]error, len(specs))
+	var launches sync.WaitGroup
+	for i, spec := range specs {
+		launches.Go(func() { _, errs[i] = g.r.Spawn(g.ctx, spec) })
+	}
+	launches.Wait()
+	kept := 0
+	for i, spec := range specs {
+		if errs[i] != nil {
+			t.Fatalf("spawn %s: %v", spec.Claim, errs[i])
+		}
+		if ownsKeptVolume(g.sandbox(SandboxName(spec.Claim))) {
+			kept++
+		}
+	}
+	if kept != 1 {
+		t.Fatalf("%d of two launches at one below the limit of 1 made a kept volume, want 1: the count and the create were not one step", kept)
+	}
+	if events := limitEvents(t, g); len(events) != 1 {
+		t.Errorf("the limit recorded %d Events, want 1", len(events))
+	}
+	if got := awaitKept(t, g, g.r, 1); got.Refusals != 1 {
+		t.Errorf("KeptVolumes = %+v, want 1 refusal", got)
+	}
+}
+
+func TestALoweredLimitKeepsEveryExistingClaim(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
+	root, child := g.spawn(rootSpec(t)), g.spawn(childSpec(t))
+	before := map[string]*sandbox{root.Sandbox.Name: g.sandbox(root.Sandbox.Name), child.Sandbox.Name: g.sandbox(child.Sandbox.Name)}
+	r2 := secondRuntime(t, g, keptLimit(0))()
+	if got := awaitKept(t, g, r2, 2); got.Limit == nil || *got.Limit != 0 || got.Refusals != 0 {
+		t.Fatalf("KeptVolumes under the lowered limit = %+v, want 2 claims, limit 0 and no refusal", got)
+	}
+	for _, loc := range []runtime.Locator{root, child} {
+		if got := driftOf(t, g, r2, loc); len(got) != 0 {
+			t.Errorf("%s drifts under the lowered limit: %v", loc.Sandbox.Name, got)
+		}
+		since := before[loc.Sandbox.Name].CreationTimestamp.Add(time.Second)
+		if !r2.IssueKeepsVolume(before[loc.Sandbox.Name].Labels[labelIssue], since) {
+			t.Errorf("IssueKeepsVolume of %s = false under the lowered limit, want true", loc.Sandbox.Name)
+		}
+	}
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	if reviewer.Sandbox.PodUID != root.Sandbox.PodUID {
+		t.Fatalf("a launch into the kept Sandbox under the lowered limit replaced its pod %s with %s", root.Sandbox.PodUID, reviewer.Sandbox.PodUID)
+	}
+	for name, was := range before {
+		now := g.sandbox(name)
+		if now == nil || now.UID != was.UID || !slices.EqualFunc(now.Spec.VolumeClaimTemplates, was.Spec.VolumeClaimTemplates, sameClaimTemplate) {
+			t.Errorf("the lowered limit changed Sandbox %s or its kept claim", name)
+		}
+	}
+	third := g.spawn(thirdSpec(t))
+	if ownsKeptVolume(g.sandbox(third.Sandbox.Name)) {
+		t.Error("a new Sandbox under the lowered limit owns a kept volume")
+	}
+	if got := awaitKept(t, g, r2, 2); got.Refusals != 1 {
+		t.Errorf("KeptVolumes after the new Sandbox = %+v, want 2 claims and 1 refusal", got)
+	}
+}
+
+func TestALimitedSandboxKeepsItsPodAndItsDisk(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptLimit(0)))
+	root := g.spawn(rootSpec(t))
+	limited := g.sandbox(root.Sandbox.Name)
+	if ownsKeptVolume(limited) || recordedKeep(t, limited) {
+		t.Fatal("the Sandbox made at the limit of 0 owns or records a kept volume")
+	}
+	if got := driftOf(t, g, g.r, root); len(got) != 0 {
+		t.Fatalf("the limited Sandbox drifts: %v", got)
+	}
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	if reviewer.Sandbox.PodUID != root.Sandbox.PodUID {
+		t.Fatalf("a second role's launch replaced the limited pod %s with %s", root.Sandbox.PodUID, reviewer.Sandbox.PodUID)
+	}
+	r2 := secondRuntime(t, g, keptLimit(5))()
+	if got := driftOf(t, g, r2, root); len(got) != 0 {
+		t.Errorf("the limited Sandbox drifts once the limit leaves room: %v", got)
+	}
+	worker := workerSpec(t)
+	next := g.spawn(worker)
+	if next.Sandbox.PodUID != root.Sandbox.PodUID {
+		t.Errorf("a launch once the limit leaves room replaced the limited pod %s with %s", root.Sandbox.PodUID, next.Sandbox.PodUID)
+	}
+	if now := g.sandbox(root.Sandbox.Name); now.UID != limited.UID || ownsKeptVolume(now) {
+		t.Errorf("the limited Sandbox was replaced or gained a kept volume before its issue's next new Sandbox")
+	}
+	child := g.spawn(childSpec(t))
+	if !ownsKeptVolume(g.sandbox(child.Sandbox.Name)) {
+		t.Error("a new Sandbox below the raised limit owns no kept volume")
+	}
+}
+
+func TestTheKeptVolumeLimitRefusesANegativeOrUselessLimit(t *testing.T) {
+	t.Parallel()
+	for name, block := range map[string]*MicroVM{
+		"negative":            func() *MicroVM { m := keptMicroVM(); m.KeepVolumeLimit = new(-1); return m }(),
+		"without keep_volume": func() *MicroVM { m := testMicroVM(); m.KeepVolumeLimit = new(1); return m }(),
+	} {
+		opts := goldenOptions()
+		opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: block}
+		if _, err := configure(opts); err == nil || !strings.Contains(err.Error(), "kept volume limit") {
+			t.Errorf("%s: configure = %v, want the kept volume limit refused", name, err)
+		}
+	}
+}

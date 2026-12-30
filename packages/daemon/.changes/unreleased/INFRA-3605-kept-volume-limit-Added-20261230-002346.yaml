@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  `runtime.kubernetes.sandbox.microvm.keep_volume_limit` caps how many of a project's issue Sandboxes own a kept volume claim.
+  At the limit a new issue Sandbox gets the pod-owned disk `keep_volume: false` gives,
+  with a `KeptVolumeLimitReached` Event on the Sandbox, a warning log line and the
+  `legion_kept_volume_limit_refusals_total` metric, and its roles are told the disk is not kept.
+  Existing kept claims stay when the limit is lowered.
+  `legion state` and `GET /legion/v1/state` (`keptVolumes`, contract entry 20261229230759) show the count against the limit.
+time: 2026-12-30T00:23:46Z
+custom:
+  Issue: INFRA-3605

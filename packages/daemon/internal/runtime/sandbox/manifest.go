@@ -253,6 +253,7 @@ type launch struct {
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
+	keptLimited      bool
 	workDiskNonce    string
 }
 
