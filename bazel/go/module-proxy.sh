@@ -18,7 +18,7 @@ workspace | released | graph | sums) ;;
 esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 modcache=$work/cache
 if [ "$mode" = graph ]; then
@@ -45,9 +45,12 @@ else
     xargs -0 -r cat) > "$work/sums"
 fi
 
+# GOPATH is empty, so go takes $HOME/go and drops it rather than fail where the path holds a colon,
+# GOPATH's list separator: the scratch can sit below Bazel's output base, a path the user chooses.
+# GOMODCACHE, the one directory go would otherwise take from GOPATH here, is set.
 export GOROOT="${go%/bin/go}" GOMODCACHE="$modcache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
   GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \
-  GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
+  GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH=
 
 cd "$tree"
 if [ "$mode" = sums ]; then

@@ -33,14 +33,19 @@ name the versions a move map's module_merge can read in its go mod tidy
 in that repository.
 When these sums name no version, the output is an empty proxy tree and no module is downloaded.
 
-The action keeps its scratch in a directory it makes below its own working directory, and points
-TMPDIR into it, so the copy of the srcs and what module-proxy.sh and go write there (a module cache
-of 1.3 to 3.9 GB) are not in the TMPDIR Bazel passes on from the client. Bazel ends a cancelled
-action (SIGINT or SIGTERM to the client, or another action's failure without --keep_going) with
-SIGKILL, which no trap catches, so each cancelled build left such a tree in the client's TMPDIR.
-Bazel removes what stays below the working directory itself: a sandbox's when it reuses the sandbox
-or its server starts again, and an unsandboxed run's at the next build. The EXIT trap removes the
-tree when the action ends of itself.
+The action keeps its scratch in a directory it makes below its own working directory (a sandbox's
+execution root, or the execution root itself when the action runs unsandboxed) and points TMPDIR
+there, so the copy of the srcs and what module-proxy.sh and go write (in the other modes, a module
+cache of up to 3.9 GB; in graph mode the module cache is the output, and the scratch holds GOCACHE
+and the pristine and worker trees) are not in the TMPDIR Bazel passes on from the client. When Bazel
+cancels a build, on SIGINT or SIGTERM to the client or on another action's failure without
+--keep_going, it ends a running action with SIGKILL, which no trap catches (measured with Bazel
+8.9.0 and processwrapper-sandbox, where the client's TMPDIR is the host's), so a scratch tree in
+that TMPDIR stayed after each cancelled build. Bazel removes what stays below the working directory
+itself: in a sandbox, when an action of the same mnemonic reuses the stashed sandbox, or in the first
+build after its server starts again, which can delete it in the background; unsandboxed, at the
+next build in that execution root. --sandbox_debug keeps it, as it keeps each sandbox. The EXIT trap
+removes the tree when the action ends of itself.
 
 graph: the Go module cache of //bazel/go:check_go_work_sum. It covers every module of the
 root workspace's build list, the worker image's (worker_drops), and each module's own.
@@ -67,8 +72,8 @@ the main repository's, which bazel/sh/harness.sh copies whole into each harness'
 pinned_go_module_proxy is for a single module. Its repository rule acquires and verifies
 the module files; a sandboxed build action unpacks the archive. Bazel's repository
 contents cache lets a new worker restore that archive without contacting the Go origin.
-The downloader's TMPDIR there is a directory of the repository, which Bazel deletes when it
-interrupts the fetch, for the reason above.
+The downloader's TMPDIR there is a directory of the repository. The rule deletes it after the
+download, and when Bazel interrupts the fetch, it deletes the repository's directory with it.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
@@ -82,7 +87,7 @@ downloader=$PWD/$4
 mode=$5
 shift 5
 work=$(mktemp -d "$PWD/go-module-proxy.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 mkdir "$work/tmp"
 export TMPDIR=$work/tmp
 for pair in "$@"; do
