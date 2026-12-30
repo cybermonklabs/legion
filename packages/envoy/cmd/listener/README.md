@@ -69,6 +69,8 @@ A poll whose read fails or finds a record, and one made while the pod's receive 
 A new pod with no earlier record or bucket-loss evidence takes an absent record at once, including an empty remade bucket while an older holder is still valid.
 Without earlier subscription evidence, it waits for the old push binding, receives nothing and owns no session relays until the old holder unsubscribes.
 The old term gives up relay ownership before unsubscribing.
+An overlap between leased pods can last a few seconds after the lease's bucket was deleted: a new pod took the absent record while the old holder was still valid, and the old holder's receive link drops and comes back.
+Both then handle the durable's messages, and both relay.
 Every lease-backed receiving start also checks the durable's outstanding messages and settles when it finds messages this term did not receive, after the binding wait.
 Messages delayed for unread copies stay outstanding, so a take-over waits the full settle cap before deciding other messages.
 A take whose answer is lost or whose read-back lags keeps an unresolved ownership obligation.
@@ -191,6 +193,8 @@ it fails with messages missing on v2.10.29.
   A message for a session with no record still reaches its decision: it either returns to the next pod or stores its wake report before acknowledgement.
   The server's last delivery stores the report because the server will not deliver it again after a NAK.
   A message on the broker's lane or the notice lane whose read fails on that delivery ends with no report.
+  A message to a session with no record, or with a record past the gone horizon, waits.
+  A later delivery of a message younger than that wait is sent back for the rest of it, counted from when the stream stored the message: a pod that took the message over may be the first to handle it.
   So no message is due again while the subscription goes:
   the server pushes a message due at once at the deliver subject, and one that lands after the drain's unsubscribe and before the standby subscribes reaches no subscriber, so the server leaves it to its ack wait.
   Right after its own release it drains its subscription, for 2 s at most (`handBackDrainWait`).

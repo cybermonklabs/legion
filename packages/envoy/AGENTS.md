@@ -13,6 +13,13 @@ Run each command from `packages/envoy`, unless it names another directory.
 - A changed Go package: `go test -tags testhooks -count=1 -run '^TestName$' ./<package>/` for each test the change touches, and `gofmt -l` of each changed Go file.
   Run it again without `-tags testhooks` when the change touches a `//go:build !testhooks` file, the `testhooks` file it stands in for, or a test whose checks differ by build: the tagged run leaves the production side out and still prints `ok`.
 
+- A whole test package of `internal/dispatch/api` (`tests/<subject>`, one for each subject), by name or in a pattern: pass `-timeout 20m`.
+  The ten-minute deadline of `go test` is each package's own, and the time that its test binary waits for slots of the test connection budget (`testdb.MainSlots`) counts against it.
+  A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
+  On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern).
+  Every test file of these packages has the `testhooks` build tag: without `-tags testhooks`, `go test` fails such a package that it is given by name (`build constraints exclude all Go files`), and in a pattern it passes over the package and prints nothing about it.
+  To run one of their tests on the build service, send the label `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test`, naming the package that holds the test's file.
+
 - An added, moved, deleted or edited Go file: `bazel run //:gazelle` from the repository root, then commit the `BUILD.bazel` files it writes.
 
 - A changed contract source in `packages/contracts`: `bun run gen:go` in `packages/contracts`, then commit the `*generated.go` files it writes.
