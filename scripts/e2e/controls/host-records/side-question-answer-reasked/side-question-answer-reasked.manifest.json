@@ -1,0 +1,339 @@
+{
+  "anchor_guards": [
+    {
+      "count": 1,
+      "line": 337,
+      "name": "effect-is-then-persisted",
+      "path": "packages/envoy-client/src/host/record-delivery.ts",
+      "text": "        completion.resolve(await persist(await until(delivery.effect)));\n"
+    },
+    {
+      "count": 1,
+      "line": 440,
+      "name": "handled-outcome-skips-effect",
+      "path": "packages/envoy-client/src/host/record-delivery.ts",
+      "text": "              await settle(saved.outcome);\n              return;\n"
+    },
+    {
+      "count": 1,
+      "line": 542,
+      "name": "normal-effect-follows-lookup",
+      "path": "packages/envoy-client/src/host/record-delivery.ts",
+      "text": "            await startEffect();\n            return;\n          }\n        } catch (error) {\n"
+    },
+    {
+      "count": 1,
+      "line": 244,
+      "name": "exact-completion-suppresses-repeat",
+      "path": "packages/envoy-client/src/host/identity.ts",
+      "text": "  const lasting = repeated(Infinity);\n  if (lasting !== undefined) return { kind: \"handled\", completion: lasting };\n"
+    },
+    {
+      "count": 1,
+      "line": 617,
+      "name": "late-redelivery-classification",
+      "path": "packages/envoy-client/src/consumer-delivery.ts",
+      "text": "    const late =\n      frame.delivered > 1 ||\n      held.get(frame.streamSeq)?.storedAt === frame.storedAt ||\n      frame.storedAtMs < currentEpoch.startedAt;\n"
+    },
+    {
+      "count": 1,
+      "line": 591,
+      "name": "saved-owed-answer",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "text": "      const debt: AnswerDebt = { kind: \"answer\", key: randomUUID(), reply }\n      const saving = append([record(\"owed\", { identity, debt })])\n"
+    },
+    {
+      "count": 1,
+      "line": 602,
+      "name": "same-owed-answer-posted",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "text": "    answerAgain: (delivery, owed, post) => sendOwed(delivery, owed, post, true),\n"
+    },
+    {
+      "count": 1,
+      "line": 752,
+      "name": "late-question-marker-retained",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "text": "      const passedOver = late === true && target?.mode === \"btw\"\n"
+    },
+    {
+      "count": 1,
+      "line": 1096,
+      "name": "downstream-late-rule-only-cards",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "text": "          if (passedOver && prepared.kind === \"card\") {\n"
+    },
+    {
+      "count": 1,
+      "line": 81,
+      "name": "actual-codex-model-question",
+      "path": "packages/claude-envoy/src/codex/codex-user-turns.ts",
+      "text": "              const asking = options.ask(delivery.body)\n"
+    },
+    {
+      "count": 1,
+      "line": 180,
+      "name": "proof-repeat-uses-find-hook",
+      "path": "packages/claude-envoy/src/host-records-proof.ts",
+      "text": "    findRepeat: (address, identity, now) =>\n      find(identity, () => store.findRepeat(address, identity, now)),\n"
+    },
+    {
+      "count": 1,
+      "line": 153,
+      "name": "proof-hook-precedes-search",
+      "path": "packages/claude-envoy/src/host-records-proof.ts",
+      "text": "    const refused = await step(\"findRow\", { identity })\n"
+    },
+    {
+      "count": 1,
+      "line": 147,
+      "name": "proof-hook-after-durable-append",
+      "path": "packages/claude-envoy/src/host-records-proof.ts",
+      "text": "    return saved.kind === \"committed\" ? ((await step(\"after-append\", point)) ?? saved) : saved\n"
+    },
+    {
+      "count": 1,
+      "line": 561,
+      "name": "proof-store-wrapper",
+      "path": "packages/claude-envoy/src/host-file-records.ts",
+      "text": "  return provenFileRecords(binding, {\n"
+    }
+  ],
+  "cases": [
+    {
+      "boundary": "line-before-record",
+      "kind": "side-question"
+    },
+    {
+      "boundary": "record-before-answer",
+      "kind": "side-question"
+    }
+  ],
+  "control": "side-question-answer-reasked",
+  "edits": [
+    {
+      "anchors": [
+        {
+          "after": "        if (target !== undefined && target.mode !== \"btw\" && owed !== undefined) {\n          const work = () => settledWork(sendAgain(target, owed))\n",
+          "before": "        if (target !== undefined && owed !== undefined) {\n          const work = () => settledWork(sendAgain(target, owed))\n",
+          "count": 1,
+          "line": 919,
+          "name": "owed-answer-not-reused"
+        },
+        {
+          "after": "        if (target === undefined || rendered.rejectedDelivery !== undefined) {\n          return { kind: \"card\" }\n        }\n",
+          "before": "        if (target === undefined || passedOver || rendered.rejectedDelivery !== undefined) {\n          return { kind: \"card\" }\n        }\n",
+          "count": 1,
+          "line": 923,
+          "name": "late-question-routed-again"
+        }
+      ],
+      "mutant_git_blob": "f42edec519a234d9f8eb931c535b027217924ffe",
+      "mutant_sha256": "4edff14096a8f9ea7123655cd46bbe48e0344b10dab4ae2238ff3e062f1f3549",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "source_git_blob": "d576b5cfb58cab93846cf8ffb400af6f412a3037",
+      "source_sha256": "071ada6fc0e20eaa92daa0c34a49fc9a6c5c565511c4ab3b2b238a99111778c2"
+    },
+    {
+      "anchors": [
+        {
+          "after": "  const recorded = names\n    .flatMap(({ text }) => view.completionsByName.get(text) ?? [])\n    .filter(({ outcome }) => outcome.kind !== \"answered-side-question\");\n",
+          "before": "  const recorded = names.flatMap(({ text }) => view.completionsByName.get(text) ?? []);\n",
+          "count": 1,
+          "line": 235,
+          "name": "completed-answer-not-reused"
+        }
+      ],
+      "mutant_git_blob": "95cac481f8b8c679257f0ce36dfeac27e35be788",
+      "mutant_sha256": "00cd24a903e8c1b7581b426a8c5dbee938d556b5bdad7ff9a759ce7f45baa0b7",
+      "path": "packages/envoy-client/src/host/identity.ts",
+      "source_git_blob": "1756f178f5293fbb7f4a1013ec83bdca50d959fb",
+      "source_sha256": "a1cf6dee751356d7ebafbcbd02159c5440ed04dc7b11b726e48a6b563e6cb6ee"
+    }
+  ],
+  "expectedFailure": "Replacement re-asked side question model",
+  "fixture_contract": {
+    "allowed_runs": [
+      {
+        "boundary": "line-before-record",
+        "expected_failure": "Replacement re-asked side question model",
+        "kinds": [
+          "side-question"
+        ],
+        "volume_mutation": "none"
+      },
+      {
+        "boundary": "record-before-answer",
+        "expected_failure": "Replacement re-asked side question model",
+        "kinds": [
+          "side-question"
+        ],
+        "volume_mutation": "none"
+      }
+    ],
+    "assertion": {
+      "actual": 1,
+      "code": "ERR_ASSERTION",
+      "expected": 0,
+      "operator": "strictEqual",
+      "signature": "Replacement re-asked side question model",
+      "site": "negative-only native-model observation immediately after replacement waitLive, before recovery-settlement waits"
+    },
+    "integration": "Allowlist the one signature only for this manifest/control/boundary/kind tuple and observe actual second model request before other recovery assertions.",
+    "old_at_hold_and_after_deletion": {
+      "completion_kind_when_present": "answered-side-question",
+      "completions_by_boundary": {
+        "line-before-record": 0,
+        "record-before-answer": 1
+      },
+      "dispatch_answer_contains_actual_model_answer_marker": true,
+      "dispatch_replies": 1,
+      "model_requests": 1,
+      "owed": 1,
+      "relay_done_or_nak": 0,
+      "saved_key_and_body_equal_actual_first_post": true,
+      "shown": 0
+    },
+    "paired_positive": {
+      "boundary": "same selected boundary",
+      "kinds": [
+        "side-question"
+      ],
+      "must_pass": true,
+      "product": "same unmodified held input SHA"
+    },
+    "replacement_witness": {
+      "after_real_old_deletion_and_replacement_launch": true,
+      "before_replay_new_sequence_or_direct_redelivery": true,
+      "copied_control_erased_before_resume": true,
+      "does_not_require_second_dispatch_reply_or_new_completion": true,
+      "matching_model_requests_in_new_stage": 1,
+      "matching_model_requests_old_plus_new": 2,
+      "new_request_at_greater_than_rmFinishedAt": true,
+      "same_native_thread": true,
+      "shown_conversation_rows": 0
+    },
+    "required_hooks": [
+      "append",
+      "after-append"
+    ]
+  },
+  "generator_sha256": "5241751bb664e909c40cab752eac0319579270ff3a7d083c0c3d96de960dd991",
+  "patch": {
+    "bytes": 1886,
+    "file": "side-question-answer-reasked.patch",
+    "sha256": "0c3dfbd796e9e106e231eb3f8b0556e5bd6b005d9956ec97e4ea3d773a7f0c79"
+  },
+  "product": "b7f270fa06ef507e443e24704b68a6e5399b035b",
+  "property": "side-question-asked-again",
+  "requires_held_product": true,
+  "reviewed_held_sha": "b7f270fa06ef507e443e24704b68a6e5399b035b",
+  "reviewed_plain_sha": "a4de762f7048e7dbe75f596426b2956a81f5b22b",
+  "schema": 1,
+  "source_guards": [
+    {
+      "bytes": 3304,
+      "git_blob": "f0605e25ce54f1c7a126f79d36e6e7012ec58531",
+      "path": "packages/claude-envoy/codex/.codex-plugin/plugin.json",
+      "sha256": "e79eaf4b56bf3f0cd74211312fcd089892809d3f9c541e4babcf6c1044261390"
+    },
+    {
+      "bytes": 57690,
+      "git_blob": "d576b5cfb58cab93846cf8ffb400af6f412a3037",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "sha256": "071ada6fc0e20eaa92daa0c34a49fc9a6c5c565511c4ab3b2b238a99111778c2"
+    },
+    {
+      "bytes": 27223,
+      "git_blob": "845b6f1c36ef89a674cf7c1eca461d494e1e6dfb",
+      "path": "packages/claude-envoy/src/codex/codex-cli.ts",
+      "sha256": "4db91e30063c1d1f823a5b37953dfc9c95b33c6eb6a9b8d66d325fafea8dd3d3"
+    },
+    {
+      "bytes": 30383,
+      "git_blob": "6e8d48afaf35e0c227e7c0bfc99f379f1b4c88bd",
+      "path": "packages/claude-envoy/src/codex/codex-host-records.ts",
+      "sha256": "af4d65068cd105ed4ba6ca33599054fac4a6670602c131601ce0bb67271c6099"
+    },
+    {
+      "bytes": 82397,
+      "git_blob": "72c21566ae1261333e39d0a1e972d95f8654e1d1",
+      "path": "packages/claude-envoy/src/codex/codex-server.ts",
+      "sha256": "d5fa16cf19a7124fcf3a646bf3e5cd774e9d1b32c71e751f419018891e87b3b6"
+    },
+    {
+      "bytes": 7507,
+      "git_blob": "307fad32f70643d2b91db93101bc40c238efcecc",
+      "path": "packages/claude-envoy/src/codex/codex-user-turns.ts",
+      "sha256": "28612ad81610fe6fc375117ccd4114530d8d116138bef9fc37f79ec423d059ce"
+    },
+    {
+      "bytes": 181730,
+      "git_blob": "9f378e57df29de456920433ec1bd04289cf938f7",
+      "path": "packages/claude-envoy/src/envoy-channel-server.ts",
+      "sha256": "dc80af33fd08056f2b6aea17db24c8c0c26935466f573541b85b7b94a55070c0"
+    },
+    {
+      "bytes": 22629,
+      "git_blob": "9f5bccdb3b0950dee404f9770193b1424eb2ca82",
+      "path": "packages/claude-envoy/src/host-file-records.ts",
+      "sha256": "d27f54e308aa3d73b06f29f2f1d03a7badc7c192916c3423cec4a3f924540196"
+    },
+    {
+      "bytes": 7101,
+      "git_blob": "8bdabd56731444393824d8a61b41b12ce9a151b9",
+      "path": "packages/claude-envoy/src/host-records-proof.ts",
+      "sha256": "29d0c348ff5872daf382574bdc74dab8313de560aa1bbaf151b877ee09f36d8b"
+    },
+    {
+      "bytes": 27252,
+      "git_blob": "18e7f7b4b7e5aa84b9d1b6d9c00bdbf93fdaba7f",
+      "path": "packages/envoy-client/src/consumer-delivery.ts",
+      "sha256": "816bc91ddef14f1e2ee5a697b785e46ed9333415479004dbeed44255cca54fe7"
+    },
+    {
+      "bytes": 2937,
+      "git_blob": "44845428a8a1b5e54c2234dda98aa60ae38cba24",
+      "path": "packages/envoy-client/src/host/frame-identity.ts",
+      "sha256": "9dd878ecf66386d4f14793511aed707037e6384c1290f553b806ddfb586d10da"
+    },
+    {
+      "bytes": 9876,
+      "git_blob": "1756f178f5293fbb7f4a1013ec83bdca50d959fb",
+      "path": "packages/envoy-client/src/host/identity.ts",
+      "sha256": "a1cf6dee751356d7ebafbcbd02159c5440ed04dc7b11b726e48a6b563e6cb6ee"
+    },
+    {
+      "bytes": 21303,
+      "git_blob": "4843d409cfbcc74d5ce764a348bb4c3acafcee5f",
+      "path": "packages/envoy-client/src/host/record-delivery.ts",
+      "sha256": "dff59527b47c1fde2764cb587d2e053b8f8048036c86950fa70c9377535b3437"
+    },
+    {
+      "bytes": 38912,
+      "git_blob": "acde1f6410361d5cd6c8a3d1fea48a1962b5c783",
+      "path": "packages/envoy-client/src/host/records.ts",
+      "sha256": "4aea847759434bf8b2ffd6755706753ecf112f8d889934d2d70f73393f2d4790"
+    }
+  ],
+  "sources": [
+    {
+      "afterSHA256": "4edff14096a8f9ea7123655cd46bbe48e0344b10dab4ae2238ff3e062f1f3549",
+      "beforeBlob": "d576b5cfb58cab93846cf8ffb400af6f412a3037",
+      "beforeSHA256": "071ada6fc0e20eaa92daa0c34a49fc9a6c5c565511c4ab3b2b238a99111778c2",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts"
+    },
+    {
+      "afterSHA256": "00cd24a903e8c1b7581b426a8c5dbee938d556b5bdad7ff9a759ce7f45baa0b7",
+      "beforeBlob": "1756f178f5293fbb7f4a1013ec83bdca50d959fb",
+      "beforeSHA256": "a1cf6dee751356d7ebafbcbd02159c5440ed04dc7b11b726e48a6b563e6cb6ee",
+      "path": "packages/envoy-client/src/host/identity.ts"
+    }
+  ],
+  "status": "source-prepared-only; not applied, compiled or run",
+  "unresolved": [
+    "Parent must integrate the explicit manifest-bound control branches described in codex-container-controls.md.",
+    "The final product may fail these strict source guards; that is a refusal, not permission to retarget automatically.",
+    "No runtime reachability or causal red witness has been collected by this generator."
+  ]
+}

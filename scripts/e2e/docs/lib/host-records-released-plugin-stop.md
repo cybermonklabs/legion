@@ -11,9 +11,7 @@ bash scripts/e2e/host-records-relay.sh --host claude --case stop --schedule rele
 ```
 
 1. A `UserPromptSubmit` hook of the session waits as long as a file exists, so Claude Code has the prompt and does not confirm it.
-
 2. A person's message comes, and the schedule waits until the hook runs.
-
 3. A Stop ends the turn, and the hook goes on.
 
 It does this three times, and gives Envoy 45 seconds each time to bring the message again.
