@@ -159,6 +159,8 @@ for (const variant of ["the start claim never answers", "the start command never
       expect(conversation(first.request)).toContain(typed);
       expect(conversation(first.request)).not.toContain(START_MESSAGE_JSON);
       first.reply("Typed message answered.");
+      await session.shows("the answer to the typed message", "Typed message answered.");
+      registration.release();
       await settledOn(session, "Typed message answered.");
       expect(session.turns).toHaveLength(1);
     },
