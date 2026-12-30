@@ -35,6 +35,12 @@
           }
         },
         "template": {
+          "spec": {
+            "volumes": [
+              { "name": "config", "configMap": { "name": "example-nats-config" } },
+              { "name": "pid", "emptyDir": {} }
+            ]
+          },
           "metadata": {
             "annotations": {
               "envoy-infra.sjawhar.dev/deny-render": "DENY_RENDER_OF_AUTH_CONF"

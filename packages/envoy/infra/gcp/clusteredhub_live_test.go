@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,8 +35,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -300,6 +304,42 @@ func stringList(t *testing.T, v any) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// The read finds the hub's file only by the volume that the chart mounts, so a chart that mounts it in
+// another form would make the read refuse every hub. The test's server names each object's namespace,
+// as the API server does and the chart does not.
+func TestTheBarrierReadFindsTheFileThatTheChartMounts(t *testing.T) {
+	t.Parallel()
+	r := renderClusteredHub(t)
+	configMap := r.release + "-config"
+	served := func(kind, name string) map[string]any {
+		object := maps.Clone(r.one(t, kind, name))
+		metadata := maps.Clone(object["metadata"].(map[string]any))
+		metadata["namespace"] = r.namespace
+		object["metadata"] = metadata
+		return object
+	}
+	objects := map[string]map[string]any{
+		"/apis/apps/v1/namespaces/" + r.namespace + "/statefulsets/" + r.release: served("StatefulSet", r.release),
+		"/api/v1/namespaces/" + r.namespace + "/configmaps/" + configMap:         served("ConfigMap", configMap),
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		object, held := objects[request.URL.Path]
+		if !held {
+			http.NotFound(w, request)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(object)
+	}))
+	t.Cleanup(server.Close)
+	source, err := barrierread.OpenKubernetes(fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
+		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, server.URL))
+	require.NoError(t, err)
+	statefulSet, err := source.StatefulSet(testwait.Context(t), r.namespace, r.release)
+	require.NoError(t, err)
+	require.Equal(t, hubfile.File{ConfigMap: configMap, AuthConf: r.authConf, NatsConf: r.natsConf}, statefulSet.File)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -809,14 +849,6 @@ func seedOption(t *testing.T, seed string) natsgo.Option {
 	return natsgo.Nkey(public, user.Sign)
 }
 
-// One attempt gives a server a second to answer (nats.go's Timeout, which bounds each reconnect
-// attempt too, so a stopped server holds a reconnect no longer than that); the first connect tries
-// again after an attempt that ran out of time, its own second or the server's authentication
-// timeout (an -ERR the server sends a client whose CONNECT it took too late), until the test
-// binary's deadline, so a server a loaded machine answers late costs an attempt, not the test. Any
-// other refusal fails at once, and so does an attempt on several URLs of which one ran out of time
-// and a later one refused the dial: nats.go then reports ErrNoServers (nats.go v1.55.0, connect),
-// which says nothing of time. Every caller passes servers that have agreed their mesh, or one URL.
 func connectHub(t *testing.T, urls []string, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	servers := strings.Join(urls, ",")

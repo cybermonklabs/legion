@@ -1,0 +1,20 @@
+# nats-hub-file-of-a-pod-from-the-template: each pod is said to have the file of the template, also one that the roll has not reached.
+# package: ./infra/hubfile/
+# must fail: TestTheHubsFileFollowsTheRoll
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -87,12 +87,12 @@
+ 	r := reader{client: client, namespace: namespace, statefulSet: statefulSet, read: map[string]map[string]string{}}
+ 	files := map[string]File{}
+ 	for _, name := range census.DeclaredServers(statefulSet, first, count) {
+-		pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
++		_, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+ 		if apierrors.IsNotFound(err) {
+ 			continue
+ 		}
+ 		if err == nil {
+-			files[name], err = r.file(ctx, pod.Spec, pod.Annotations)
++			files[name], err = r.file(ctx, hub.Spec.Template.Spec, hub.Spec.Template.Annotations)
+ 		}
+ 		if err != nil {
+ 			return nil, fmt.Errorf("the file of the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))

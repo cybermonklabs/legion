@@ -16,6 +16,7 @@ if [ "$(basename -- "$reader")" != legacy-subjects-gate-publishers.jq ] || [ ! -
   usage "$reader is not the reader legacy-subjects-gate-publishers.jq"
 fi
 lib=$(dirname -- "$reader")
+. "$lib/hub-file-name.sh"
 
 rows=(
   authorization-callout-before-timeout.golden
@@ -201,6 +202,13 @@ $keys, envoy-login-level-1
 $keys, "envoy-login-level-9223372036854775808"
 $keys, "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", "envoy-login-level-1"
 EOF
+
+echo "case: a ConfigMap's name holds the hash of its file, as infra/hubfile gives it"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+printf abc >"$work/auth.conf"
+check "the file abc has the name that infra/hubfile gives it" \
+  example-nats-config-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad "$(hub_file_name example-nats "$work/auth.conf")"
 
 echo "case: a render whose server_metadata line is not one level's alone is refused there"
 metadata='server_metadata: {"envoy-login-level": "1"}'

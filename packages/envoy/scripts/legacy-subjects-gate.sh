@@ -87,11 +87,12 @@ for entry in ${publishers[@]+"${publishers[@]}"}; do
 done
 [ -z "$broker" ] || [[ $broker =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] ||
   usage "--broker $broker is not <namespace>/<deployment>"
-for tool in kubectl jq curl base64 date; do
+for tool in kubectl jq curl base64 date sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || usage "$tool is required and is not on PATH"
 done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$here/lib/hub-file-name.sh"
 readonly here context record since insecure token_file inbox_prefix deployment new_form_commit dotfiles
 readonly hub_statefulset broker
 readonly judge="$here/lib/legacy-subjects-gate-judge.jq"
@@ -376,7 +377,13 @@ if [ -n "$since" ]; then
       if [ -z "$auth_error" ]; then
         holders=$(wc -l <"$work/auth-holders")
         case "$((holders))" in
-          1) auth_configmap=$(cat "$work/auth-holders") ;;
+          1)
+            auth_configmap=$(cat "$work/auth-holders")
+            if [ "$auth_configmap" != "$hub_statefulset-config" ] &&
+              [ "$auth_configmap" != "$(hub_file_name "$hub_statefulset" "$work/auth.conf")" ]; then
+              auth_error="the ConfigMap $job_namespace/$auth_configmap is not named $hub_statefulset-config, and its name does not hold the hash of its auth.conf"
+            fi
+            ;;
           0) auth_error="no ConfigMap the StatefulSet $job_namespace/$hub_statefulset mounts holds auth.conf" ;;
           *) auth_error="$((holders)) ConfigMaps the StatefulSet $job_namespace/$hub_statefulset mounts hold auth.conf: $(paste -sd' ' "$work/auth-holders")" ;;
         esac

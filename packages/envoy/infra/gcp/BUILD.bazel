@@ -203,8 +203,10 @@ go_test(
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [
+        "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
+        "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
