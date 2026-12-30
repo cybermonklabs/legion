@@ -201,6 +201,62 @@ test("the card head names the issue first, then priority, urgency, status and ac
   }
 });
 
+// SLOW(>=2s): two approvals seeded, and the head of each read at 1024 px.
+test("at 1024 px an approval's head keeps its kind in words beside a short issue title, and leaves half the head to a long one", async ({
+  page,
+}) => {
+  await createProject({ key: "LEDGER", name: "Ledger" });
+  const approvalOf = async (title: string): Promise<string> => {
+    const issue = await createIssue({
+      project: "LEDGER",
+      spec: `# ${SPEC_HEADING}\n\nThe mirror moves first and the ledger one day later.\n`,
+      title,
+    });
+    return withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, { summary: "The mirror-first plan." }, agent)
+    ).ask.id;
+  };
+  const short = "Dry-run flag spec";
+  const long = "Move the ledger cluster to the mirror before the export window closes on Sunday";
+  const shortId = await approvalOf(short);
+  const longId = await approvalOf(long);
+  const head = async (id: string) => {
+    const band = (await openCard(page, 1024, id)).locator("[data-ask-card-head]");
+    return {
+      band,
+      title: band.locator("[data-card-issue-title]"),
+      word: band.locator("[data-ask-kind-word]"),
+    };
+  };
+
+  const beside = await head(shortId);
+  await expect(beside.title, "the short title is whole").toHaveText(short);
+  await expect(beside.word).toHaveText("Approval request");
+  await expect
+    .poll(async () => (await boxOf(beside.word, "the kind's word")).height, {
+      message: "the kind's word is drawn beside the short title",
+    })
+    .toBeGreaterThan(10);
+
+  const under = await head(longId);
+  await expect(under.title, "the long title is cut after a whole word").toHaveText(/ \S+…$/u);
+  await expect
+    .poll(async () => (await boxOf(under.word, "the kind's word")).height, {
+      message: "the kind gives its word's room to the long title",
+    })
+    .toBeLessThanOrEqual(1);
+  await expect
+    .poll(
+      () =>
+        under.band.evaluate((band) => {
+          const title = band.querySelector("[data-card-issue-title]");
+          return (title?.getBoundingClientRect().width ?? 0) / band.getBoundingClientRect().width;
+        }),
+      { message: "the long title keeps at least half the head" }
+    )
+    .toBeGreaterThanOrEqual(0.5);
+});
+
 async function questionAndFirstControl(
   card: Locator,
   at: string
@@ -1464,6 +1520,38 @@ for (const type of CARD_TYPES) {
       });
     }
   }
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): one decision seeded, its document's read refused through the client's own retries, then read again.
+  test(`a decision at ${width} px whose document cannot be read says so with Retry and keeps its options and box, and Retry draws the document`, async ({
+    page,
+  }) => {
+    const seeded = await seedType("decision");
+    const refusedRead = "**/api/v1/artifacts/*";
+    await page.route(refusedRead, (route) =>
+      route.fulfill({
+        body: JSON.stringify({
+          code: "DOC_SERVICE_UNAVAILABLE",
+          error: "document service is unavailable",
+        }),
+        contentType: "application/json",
+        status: 500,
+      })
+    );
+    const card = await openType(page, width, seeded);
+    const failure = card.getByRole("alert").filter({ hasText: "Could not open the document." });
+    const retry = failure.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible({ timeout: 30_000 });
+    await card.getByText("One hour", { exact: true }).click();
+    await expect(card.getByRole("radio", { name: "One hour" })).toBeChecked();
+
+    await page.unroute(refusedRead);
+    await retry.click();
+    await expect(card.locator(`[data-block-id="${BLOCK}"]`)).toBeVisible();
+    await expect(failure).toHaveCount(0);
+    await expect(card.getByRole("radio", { name: "One hour" })).toBeChecked();
+  });
 }
 
 const SENT = "Noted: the mirror keeps the lease.";

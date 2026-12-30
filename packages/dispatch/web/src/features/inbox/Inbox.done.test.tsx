@@ -2507,7 +2507,7 @@ test.each([
 
       expect(rowIds()).toEqual([]);
       expect(screen.getByTestId("inbox-pane")).toBe(pane);
-      expect(within(pane).getByRole("alert").textContent).toContain("Could not post your reply.");
+      expect(within(pane).getByRole("alert").textContent).toContain("Dispatch refused this reply.");
       expect(within(pane).getByRole("textbox", { name: "Reply" })).toBe(box);
       expect(box).toHaveValue("Raise it");
       expect(screen.getByText("This item left Done.").getAttribute("role")).toBe("status");

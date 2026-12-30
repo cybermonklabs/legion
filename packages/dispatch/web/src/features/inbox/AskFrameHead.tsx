@@ -1,4 +1,4 @@
-import { kindTakesCompact } from "@legion/design/compositions";
+import { kindTakesCompact, wordsWidth } from "@legion/design/compositions";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 
@@ -91,6 +91,17 @@ export function sessionHandles(
     title: author.origin?.session_title?.trim() || undefined,
     tmux: author.origin?.tmux ?? undefined,
   };
+}
+
+function issueTitleRoom(issue: Element, title: string): number | undefined {
+  const drawn = issue.querySelector("[data-card-issue-title]");
+  const words = drawn === null ? undefined : wordsWidth(drawn, title);
+  if (words === undefined) return undefined;
+  const gap = Number.parseFloat(getComputedStyle(issue).columnGap) || 0;
+  return [...issue.children].reduce((room, child) => {
+    const { width } = child.getBoundingClientRect();
+    return child.contains(drawn) || width === 0 ? room : room + width + gap;
+  }, words);
 }
 
 export function AskFrameHead({
@@ -202,6 +213,10 @@ export function AskFrameHead({
               outer: headElement.clientWidth,
               sameLine,
               showIssue,
+              title:
+                issueElement === null || issueTitle === undefined
+                  ? undefined
+                  : issueTitleRoom(issueElement, issueTitle),
               width,
             })
           );
@@ -214,6 +229,8 @@ export function AskFrameHead({
     observer?.observe(headElement);
     observer?.observe(line);
     for (const part of line.children) observer?.observe(part);
+    for (const part of headElement.querySelectorAll("[data-ask-head-issue] > *"))
+      observer?.observe(part);
     document.fonts?.addEventListener("loadingdone", measure);
     return () => {
       observer?.disconnect();
@@ -227,6 +244,7 @@ export function AskFrameHead({
     inReadingView,
     issueStatus,
     issueKey,
+    issueTitle,
     kind,
     priority?.from,
     priority?.level,

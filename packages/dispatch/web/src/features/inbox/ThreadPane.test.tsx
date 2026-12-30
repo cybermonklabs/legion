@@ -12,8 +12,15 @@ import type { IssueDetails, IssueReferenceSummary, MyReplyThreadRow } from "../.
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AskAssignWritesProvider } from "./AssignToMe";
+import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  issueAsk,
+  mockAskReads,
+  mockCommentThreadReads,
+} from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadTitle } from "./ThreadTitle";
 
@@ -125,6 +132,42 @@ test("an anchor across top-level blocks draws the quote and no changed-text sent
     expect(body).not.toHaveTextContent(CHANGED_TEXT);
   });
 });
+
+for (const { offers, person, waits } of [
+  { offers: ["Snooze", "Assign to me"], person: "", waits: "nobody" },
+  { offers: ["Snooze"], person: "alice", waits: "the reader" },
+  { offers: ["Snooze"], person: "bob", waits: "somebody else" },
+]) {
+  test(`an open question the reader replied to, which waits on ${waits}, offers ${offers.join(" and ")}`, async () => {
+    const ask = issueAsk({ waiting_on_person: person });
+    const getAsk = mockAskReads([ask]);
+    const { view } = renderThread(
+      <SnoozeWrites>
+        <AskAssignWritesProvider>
+          <ThreadPane
+            thread={{
+              ...threadNamingNoBlock(false),
+              anchor: undefined,
+              kind: "ask",
+              ref: `/issues/CORE-1/asks/${ask.id}`,
+              thread_id: ask.id,
+            }}
+          />
+        </AskAssignWritesProvider>
+      </SnoozeWrites>
+    );
+    try {
+      const card = await screen.findByTestId(`ask-${ask.id}`);
+      expect(await within(card).findByRole("button", { name: /^Snooze CORE-1/ })).toBeVisible();
+      expect(within(card).queryAllByRole("button", { name: "Assign CORE-1 to me" })).toHaveLength(
+        offers.includes("Assign to me") ? 1 : 0
+      );
+    } finally {
+      view.unmount();
+      getAsk.mockRestore();
+    }
+  });
+}
 
 const core1: IssueReferenceSummary = {
   documents: [],

@@ -1372,7 +1372,9 @@ test("on a phone the card lists the second document with no state, holds Approve
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).not.toHaveAttribute("aria-disabled");
-    expect(pane.querySelector("[data-inbox-approval-state]")).toHaveTextContent("Approved v4");
+    expect(pane.querySelector("[data-inbox-approval-state]")).toHaveTextContent(
+      "Awaiting approval"
+    );
     expectCard({ approve: true, earlier: true });
   } finally {
     view.unmount();
@@ -1430,6 +1432,53 @@ test("on a phone the card lists verification.md v2 as awaiting approval, not the
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the line of a request that still waits for its second document reads Awaiting approval, and reads Approved once that document is approved", async () => {
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+  const { client, view } = renderPane({
+    ask: withSpecGate(twoDocumentApproval()),
+    seed: seedWaitingVerification,
+  });
+  try {
+    await settledApprovalCard();
+    const state = () => approvalLine("")?.querySelector("[data-inbox-approval-state]");
+    await waitFor(() =>
+      expect(requestDocumentLines()).toEqual([
+        "spec.md v4 · Approved",
+        "verification.md v2 · Awaiting approval",
+      ])
+    );
+    expect(state()).toHaveTextContent("Awaiting approval");
+    expect(state()).toHaveAttribute("data-inbox-approval-state", "awaiting");
+
+    act(() => seedApprovedPair(client));
+
+    await waitFor(() => expect(state()).toHaveTextContent("Approved v4"));
+    expect(state()).toHaveAttribute("data-inbox-approval-state", "approved");
+  } finally {
+    view.unmount();
+    reviews.mockRestore();
+  }
+});
+
+test("a line that names its step keeps that step's own state while the request waits for another document", async () => {
+  const { view } = renderPane({
+    ask: withGate(twoDocumentApproval(), [SPEC_GATE_LINE]),
+    seed: seedWaitingVerification,
+  });
+  try {
+    await settledApprovalCard();
+    await waitFor(() =>
+      expect(requestDocumentLines()).toEqual([
+        "spec.md v4 · Approved",
+        "verification.md v2 · Awaiting approval",
+      ])
+    );
+    expect(approvalLine("spec")).toHaveTextContent("SpecApproved v4");
   } finally {
     view.unmount();
   }
@@ -3203,6 +3252,111 @@ test("a document that cannot be read falls back to the card, with Open page at t
   }
 });
 
+function seedAllButArtifact(client: QueryClient): void {
+  seedDocument(client, document());
+  client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1"] });
+}
+
+test("a decision whose document cannot be read says so in its card with Retry, which draws the document and keeps the words typed meanwhile", async () => {
+  const user = userEvent.setup();
+  getArtifact.mockRejectedValue(new Error("the document is unread"));
+  const { runtime, view } = renderPane({
+    ask: decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] }),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: seedAllButArtifact,
+  });
+  try {
+    const failure = await screen.findByRole("alert");
+    const card = screen.getByTestId("ask-ask-a");
+    expect(card).toContainElement(failure);
+    expect(failure).toHaveTextContent("Could not open the document.");
+    expect(within(card).getAllByRole("radio")).toHaveLength(3);
+    const box = within(heldFoot()).getByRole("textbox");
+    await user.type(box, "Only after");
+
+    const read = Promise.withResolvers<Artifact>();
+    getArtifact.mockReturnValue(read.promise);
+    const reads = getArtifact.mock.calls.length;
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(getArtifact.mock.calls.length).toBeGreaterThan(reads));
+    expect(within(failure).getByRole("button", { name: "Retry" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(box).toHaveValue("Only after");
+    expect(box.isConnected).toBe(true);
+
+    await act(async () => read.resolve(document()));
+    await drawnAt(runtime, "ship_it");
+    expect(screen.getByTestId("ask-ask-a")).toBe(card);
+    expect(card.querySelector('[data-block-id="ship_it"]')).not.toBeNull();
+    expect(screen.queryByText("Could not open the document.")).toBeNull();
+    expect(box).toHaveValue("Only after");
+    expect(box.isConnected).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a decision whose document's text cannot be read names the document and reads only the text again on Retry", async () => {
+  const user = userEvent.setup();
+  getArtifactText.mockRejectedValue(new Error("the text is unread"));
+  const { runtime, view } = renderPane({
+    ask: decisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1", "text"] });
+    },
+  });
+  try {
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("Could not open spec.md.");
+    const reads = getArtifact.mock.calls.length;
+    getArtifactText.mockResolvedValue({
+      markdown: "",
+      token: "",
+      unsettled: true,
+      version: null,
+    });
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await drawnAt(runtime, "ship_it");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(getArtifact.mock.calls.length).toBe(reads);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a reply to a decision whose document cannot be read says so in the decision's card with Retry, which draws the document", async () => {
+  const user = userEvent.setup();
+  const ask = decisionAsk({
+    answer: { at: "2026-10-08T01:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    state: "answered",
+  });
+  const getAsk = mockAskReads([ask]);
+  getArtifact.mockRejectedValue(new Error("the document is unread"));
+  const { runtime, view } = renderThread(askThread(ask), {
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: seedAllButArtifact,
+  });
+  try {
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("Could not open the document.");
+    expect(screen.getByTestId("inbox-pane").querySelector("[data-ask-card]")).toContainElement(
+      failure
+    );
+    getArtifact.mockResolvedValue(document());
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await drawnAt(runtime, "ship_it");
+    expect(screen.queryByText("Could not open the document.")).toBeNull();
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
 for (const { key, read } of [
   { key: ["artifact", "artifact-1"], read: "the document" },
   { key: ["artifact", "artifact-1", "text"], read: "the document's text" },
@@ -3739,7 +3893,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     await user.paste("JSON");
     await user.click(within(card).getByRole("button", { name: "Answer" }));
     expect((await within(card).findByRole("alert")).textContent).toContain(
-      "Could not save your answer."
+      "Dispatch refused this answer."
     );
 
     rerender(
