@@ -18,7 +18,7 @@ import {
   typeAtEnd,
 } from "./editor";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 declare global {
@@ -39,12 +39,6 @@ const BUILD = "https://ci.example/build";
 
 function linkedPicture(alt: string, src: string, link: string, title?: string): string {
   return `[![${alt}](${src})](${link}${title === undefined ? "" : ` "${title}"`})`;
-}
-
-async function servePictures(context: BrowserContext): Promise<void> {
-  await context.route(`${new URL(BADGE).origin}/**`, (route) =>
-    route.fulfill({ body: Buffer.from(ONE_PIXEL_PNG, "base64"), contentType: "image/png" })
-  );
 }
 
 async function recordOpens(page: Page): Promise<() => Promise<string[][]>> {
@@ -73,6 +67,14 @@ async function expectLoaded(picture: Locator): Promise<void> {
   await expect
     .poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth))
     .toBeGreaterThan(0);
+}
+
+async function expectNotLoaded(picture: Locator): Promise<void> {
+  await picture.scrollIntoViewIfNeeded();
+  await expect(picture).toBeVisible();
+  await expect
+    .poll(() => picture.evaluate((image: HTMLImageElement) => [image.complete, image.naturalWidth]))
+    .toEqual([true, 0]);
 }
 
 function linkAround(picture: Locator): Locator {
@@ -159,7 +161,6 @@ test("a linked picture pasted into a spec keeps its link through a save and a re
   const pasted = linkedPicture("build status", BADGE, BUILD, "Build");
   const alice = await asUser(browser, "alice");
   try {
-    await servePictures(alice);
     const page = await alice.newPage();
     const opened = await recordOpens(page);
     await openSpec(page, issue.key, "Intro.");
@@ -174,7 +175,7 @@ test("a linked picture pasted into a spec keeps its link through a save and a re
     await expect(connectedDot(page)).toHaveText("connected");
     const editor = documentEditor(page);
     const picture = editor.getByRole("img", { name: "build status" });
-    await expectLoaded(picture);
+    await expectNotLoaded(picture);
     const link = linkAround(picture);
     await expect(link).toHaveAttribute("href", BUILD);
     await expect(link).toHaveAttribute("title", "Build");
@@ -221,7 +222,6 @@ test("a linked picture written through the documents API opens its link, a linke
 
   const alice = await asUser(browser, "alice");
   try {
-    await servePictures(alice);
     const page = await alice.newPage();
     const opened = await recordOpens(page);
     await openSpec(page, issue.key, "Below the pictures.");
@@ -253,7 +253,7 @@ test("a linked picture written through the documents API opens its link, a linke
     await pickVersion(page, written);
     const versionView = page.getByTestId("version-view");
     const pastPicture = versionView.getByRole("img", { name: "build status" });
-    await expectLoaded(pastPicture);
+    await expectNotLoaded(pastPicture);
     await expect(linkAround(pastPicture)).toHaveAttribute("title", "Build");
     const pastHere = page.url();
     await pastPicture.click();
@@ -285,6 +285,8 @@ test("a picture linked to a dispatch:// issue opens that issue in the dashboard,
 }) => {
   const issue = await specIssue("A picture linked to another issue");
   const other = await createIssue({ project: "CORE", title: "The issue the picture names" });
+  await uploadShot(issue.key);
+  const shot = `dispatch://${issue.key}/artifact/shot-png@v1`;
   const target = `dispatch://${other.key}`;
   await editArtifact(
     issue.primary_artifact_id,
@@ -292,7 +294,7 @@ test("a picture linked to a dispatch:// issue opens that issue in the dashboard,
       ops: [
         {
           after: "end",
-          markdown: `Other: ${linkedPicture("other badge", BADGE, target)}\n\nBelow the picture.`,
+          markdown: `Other: ${linkedPicture("other shot", shot, target)}\n\nBelow the picture.`,
           op: "insert",
         },
       ],
@@ -301,19 +303,18 @@ test("a picture linked to a dispatch:// issue opens that issue in the dashboard,
   );
   const written = await newestVersion(issue.primary_artifact_id);
   expect((await getIssueArtifactText(issue.key, "spec")).markdown).toContain(
-    linkedPicture("other badge", BADGE, target)
+    linkedPicture("other shot", shot, target)
   );
 
   const alice = await asUser(browser, "alice");
   try {
-    await servePictures(alice);
     const page = await alice.newPage();
     const opened = await recordOpens(page);
     await openSpec(page, issue.key, "Below the picture.");
     await page.reload();
     await expect(connectedDot(page)).toHaveText("connected");
     const editor = documentEditor(page);
-    const picture = editor.getByRole("img", { name: "other badge" });
+    const picture = editor.getByRole("img", { name: "other shot" });
     await expectLoaded(picture);
     await expect(linkAround(picture)).toHaveAttribute("data-dispatch-href", target);
     await expect(linkAround(picture)).toHaveAttribute("href", `/issues/${other.key}`);
@@ -332,7 +333,7 @@ test("a picture linked to a dispatch:// issue opens that issue in the dashboard,
     await openSpec(page, issue.key, "Below the picture.");
     await pickVersion(page, written);
     const versionView = page.getByTestId("version-view");
-    const pastPicture = versionView.getByRole("img", { name: "other badge" });
+    const pastPicture = versionView.getByRole("img", { name: "other shot" });
     await expectLoaded(pastPicture);
     await markThePage(page);
     await pastPicture.click();
@@ -349,17 +350,18 @@ test("a linked picture in a comment is drawn inside its link and follows it, to 
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "A comment holding linked pictures" });
   const other = await createIssue({ project: "CORE", title: "The issue the picture names" });
+  await uploadShot(issue.key);
+  const shot = `dispatch://${issue.key}/artifact/shot-png@v1`;
   const comment = await createComment(
     issue.key,
     {
-      body: `Web: ${linkedPicture("build status", BADGE, BUILD, "Build")}\n\nOther: ${linkedPicture("other badge", BADGE, `dispatch://${other.key}`)}`,
+      body: `Web: ${linkedPicture("build status", BADGE, BUILD, "Build")}\n\nOther: ${linkedPicture("other shot", shot, `dispatch://${other.key}`)}`,
     },
     agentSession
   );
 
   const alice = await asUser(browser, "alice");
   try {
-    await servePictures(alice);
     const page = await alice.newPage();
     const opened = await recordOpens(page);
     const expandComment = async (): Promise<Locator> => {
@@ -370,7 +372,7 @@ test("a linked picture in a comment is drawn inside its link and follows it, to 
     };
 
     let thread = await expandComment();
-    const otherPicture = thread.getByRole("img", { name: "other badge" });
+    const otherPicture = thread.getByRole("img", { name: "other shot" });
     await expectLoaded(otherPicture);
     await expect(linkAround(otherPicture)).toHaveAttribute("href", `/issues/${other.key}`);
     await otherPicture.click();
@@ -378,7 +380,7 @@ test("a linked picture in a comment is drawn inside its link and follows it, to 
 
     thread = await expandComment();
     const webPicture = thread.getByRole("img", { name: "build status" });
-    await expectLoaded(webPicture);
+    await expectNotLoaded(webPicture);
     const webLink = linkAround(webPicture);
     await expect(webLink).toHaveAttribute("href", BUILD);
     await expect(webLink).toHaveAttribute("title", "Build");
@@ -408,15 +410,14 @@ test("a picture with no link, and one linked to javascript:, have no link to fol
 
   const alice = await asUser(browser, "alice");
   try {
-    await servePictures(alice);
     const page = await alice.newPage();
     const opened = await recordOpens(page);
 
     const expectNothingToFollow = async (scope: Locator): Promise<void> => {
       const plain = scope.getByRole("img", { name: "plain badge" });
       const unsafe = scope.getByRole("img", { name: "unsafe badge" });
-      await expectLoaded(plain);
-      await expectLoaded(unsafe);
+      await expectNotLoaded(plain);
+      await expectNotLoaded(unsafe);
       await expect(linkAround(plain)).toHaveCount(0);
       await expect(unsafe.locator("xpath=ancestor::a[@href][1]")).toHaveCount(0);
       const here = page.url();
@@ -546,7 +547,6 @@ test("a picture copied out of a comment, alone and together with a reference, an
 
   const alice = await asUser(browser, "alice");
   try {
-    await servePictures(alice);
     await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
     const document = await alice.newPage();
     await openSpec(document, issue.key, "Intro.");
@@ -554,9 +554,9 @@ test("a picture copied out of a comment, alone and together with a reference, an
     await page.goto(`/issues/${issue.key}/conversation`);
     const thread = page.locator(`[data-turn="comment:${comment.id}"]`);
     await thread.getByRole("button", { name: "Expand thread" }).click();
-    for (const { alt } of copies) {
+    for (const { alt, markdown } of copies) {
       const picture = thread.getByRole("img", { exact: true, name: alt });
-      await expectLoaded(picture);
+      await (markdown.includes(shot) ? expectLoaded(picture) : expectNotLoaded(picture));
       await thread
         .locator("p")
         .filter({ has: page.getByRole("img", { exact: true, name: alt }) })
@@ -593,7 +593,9 @@ test("a picture copied out of a comment, alone and together with a reference, an
       };
     }
     expect({ shown, written: await pasted() }).toEqual({
-      shown: Object.fromEntries(copies.map(({ alt, link }) => [alt, { drawn: true, link }])),
+      shown: Object.fromEntries(
+        copies.map(({ alt, link, markdown }) => [alt, { drawn: markdown.includes(shot), link }])
+      ),
       written: Object.fromEntries(copies.map(({ alt, markdown }) => [alt, markdown])),
     });
   } finally {
@@ -636,7 +638,6 @@ test("a linked picture copied from a document into another, and cut and pasted i
 
   const alice = await asUser(browser, "alice");
   try {
-    await servePictures(alice);
     await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
     const from = await alice.newPage();
     await openSpec(from, issue.key, "after the document shot.");
