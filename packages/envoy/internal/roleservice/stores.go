@@ -75,8 +75,10 @@ type GroupRecords interface {
 type Side uint8
 
 const (
+	// SideMissing is a group without a record. Nobody serves it.
+	SideMissing Side = iota
 	// SideMoving is a group that nobody serves now.
-	SideMoving Side = iota
+	SideMoving
 	SideListener
 	SideService
 )

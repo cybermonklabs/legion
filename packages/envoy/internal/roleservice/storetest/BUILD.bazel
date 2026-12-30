@@ -5,12 +5,22 @@ go_library(
     srcs = [
         "bucket.go",
         "contract.go",
+        "contract_groups.go",
+        "contract_held.go",
+        "contract_marks.go",
+        "contract_notices.go",
+        "contract_presence.go",
+        "contract_projects.go",
         "facts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/roleservice/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/mailbox/mailboxtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/rolelease",
     ],
 )
@@ -18,7 +28,13 @@ go_library(
 go_test(
     name = "storetest_test",
     size = "small",
-    srcs = ["bucket_test.go"],
+    srcs = [
+        "bucket_test.go",
+        "contract_test.go",
+    ],
     embed = [":storetest"],
-    deps = ["//packages/envoy/internal/roleservice"],
+    deps = [
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/rolelease",
+    ],
 )

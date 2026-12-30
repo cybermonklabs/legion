@@ -26,12 +26,14 @@ type Mark struct {
 	Stands Answer
 	// EndedAt is when the last mark ended, zero if no trace of one is left.
 	EndedAt time.Time
-	// The rest is that of a standing mark: its number, which starts again with each actor, the projects
-	// that it lists, and the subject where the session's owner reads.
-	Number uint64
-	Actor  string
-	Lane   string
-	Sees   native.Visibility
+	// The rest is that of a standing mark: its number, which starts again with each actor and with each
+	// binding of the session to one, the projects that it lists, and the subject where the session's owner
+	// reads.
+	Number  uint64
+	Actor   string
+	Binding uint64
+	Lane    string
+	Sees    native.Visibility
 }
 
 // Facts is what the stores say about one role. A zero Mark and a zero Presence are unknown.
