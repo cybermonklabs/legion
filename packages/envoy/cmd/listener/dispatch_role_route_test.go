@@ -480,6 +480,58 @@ func refusedForRole(t *testing.T, what string, response *httptest.ResponseRecord
 	requireRefusalNaming(t, what, response.Code, response.Body.String(), http.StatusForbidden, "role")
 }
 
+func TestARoleOfAnotherProjectGetsTheMessage(t *testing.T) {
+	t.Parallel()
+	dispatchstoretest.SkipWithoutDatabase(t)
+	rig := newRoleRouteRig(t)
+	stopped := legionAgentEntry("ses_cross_project_reviewer", "INFRA-7347", "reviewer")
+	role := stopped.RoleToken
+	agents := withLegionAgent(t, rig.cold, stopped)
+	stateAnswering(t, agents, "test", false)
+	if holder, err := rig.cold.registry.RoleHolder(role); err != nil || holder != "" {
+		t.Fatalf("role %s is held by %q (%v), want nobody", role, holder, err)
+	}
+	key := rig.issueKey(t, "A message to another project's role")
+	if !strings.HasPrefix(key, "TEST-") {
+		t.Fatalf("the issue is %s, want an issue of TEST rather than the role's project infra", key)
+	}
+	const (
+		body      = "Can the other project's reviewer explain this?"
+		wantTopic = "notifications.role.INFRA.legion-infra-infra-7347-reviewer"
+	)
+	message := rig.roleMessage(t, key, role, body)
+	rig.readRoleMessage(t, &message, "the cross-project role message to settle", settled)
+	if delivery := message.Deliveries[0]; delivery.State != "sent" || delivery.SessionID != stopped.SessionID || delivery.Error != nil {
+		t.Fatalf("message %s of %s to role:%s has delivery %+v, want sent to %s",
+			message.ID, key, role, delivery, stopped.SessionID)
+	}
+	if sends := rig.sends.answered(); len(sends) != 0 {
+		t.Fatalf("Dispatch made direct sends %+v, want the unheld role reached through /v1/messages/publish", sends)
+	}
+	count, data := handoffs(t, rig.cold.client, stopped.SessionID)
+	if count != 1 {
+		t.Fatalf("the listener stored %d hand-offs for %s, want the cross-project message's", count, stopped.SessionID)
+	}
+	handed := decodeHandoff(t, data)
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(handed.Envelope, &envelope); err != nil {
+		t.Fatalf("decode the cross-project message's envelope: %v", err)
+	}
+	if handed.Project != "infra" || handed.RoleToken != role || handed.TargetSession != stopped.SessionID {
+		t.Fatalf("the hand-off is %+v, want role %s handed to %s under infra", handed, role, stopped.SessionID)
+	}
+	if handed.OriginalTopic != wantTopic || envelope.Topic != wantTopic {
+		t.Fatalf("the listener received topic %q and handed off envelope topic %q for issue %s, want %q, the role's project rather than the issue's",
+			handed.OriginalTopic, envelope.Topic, key, wantTopic)
+	}
+	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}
+	if envelope.Source != "dispatch" || envelope.SourceEventID != bus.DispatchPostEventID(post) || envelope.PayloadSummary != body ||
+		!strings.Contains(envelope.Payload, key) {
+		t.Fatalf("the hand-off carries %+v, want Dispatch's message %s about %s: %q", envelope, message.ID, key, body)
+	}
+	assertNothingKept(t, rig.cold.client, role)
+}
+
 func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {
 	t.Parallel()
 	dispatchstoretest.SkipWithoutDatabase(t)

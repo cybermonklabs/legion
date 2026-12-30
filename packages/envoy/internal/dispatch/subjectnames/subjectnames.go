@@ -16,10 +16,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// RoleTopic is the topic that Dispatch sends to role on. Each sender takes it from here, so that the
-// form of the name changes for all of them at once.
+// RoleTopic is the topic that Dispatch sends to role on, under the role's own project and never the
+// event's. Each sender takes it from here, so that all of them write one form. A name that is no
+// role claim stays in the old form, which names no project.
 func RoleTopic(role string) string {
-	return contracts.RoleTopic(role)
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		return contracts.RoleTopicPrefix + role
+	}
+	return contracts.RoleSubject(claim.Project, claim.Role)
 }
 
 // OldForm is the name subject's destination has in the old form, which a copy's publication id

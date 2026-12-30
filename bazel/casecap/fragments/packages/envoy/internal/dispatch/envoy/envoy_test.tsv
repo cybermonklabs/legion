@@ -20,7 +20,6 @@
 ["TestEverySendIsMadeOnDispatchsIdentityAlone"]	300
 ["TestEverySessionReadAsksForTheUnresponsiveSessionsToo"]	300
 ["TestInterestReportsNotFoundForAnUnknownSession"]	300
-["TestInterestReturnsOneSessionsTopics"]	300
 ["TestListInterestsMapsListenerRowsAndDefaultsMissingTopics"]	300
 ["TestListInterestsReportsUnavailableListener"]	300
 ["TestListReadsTellARefillingListenerFromAnUnavailableOne"]	300

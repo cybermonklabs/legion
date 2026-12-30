@@ -53,6 +53,7 @@ _DISPATCH_STORE = [
 _DISPATCH_ROLE_ROUTE = [
     "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
     "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
+    "TestARoleOfAnotherProjectGetsTheMessage",
 ]
 
 # keep
