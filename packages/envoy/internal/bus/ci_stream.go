@@ -44,6 +44,22 @@ func WithCICopyEpoch(ctx context.Context, epoch int64) context.Context {
 	return context.WithValue(ctx, ciCopyEpochKey{}, epoch)
 }
 
+type storeStepKey struct{}
+
+// WithStoreStep marks ctx as one step of a store whose later steps need the time that it leaves.
+// Under ctx, CIStreamInfo waits for the stream's answer at most PublishBound, on the clock of a
+// stored publish's bound, and sends its STREAM.INFO once more where half of that passes with no
+// answer. So a server that never answers holds the read no longer than an unanswered stored publish.
+func WithStoreStep(ctx context.Context) context.Context {
+	return context.WithValue(ctx, storeStepKey{}, true)
+}
+
+func (c *Client) requestStoreStep(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
+	defer cancel()
+	return c.requestRead(ctx, subject, data, PublishBound/2)
+}
+
 type ciCopyFence struct {
 	epoch int64
 	mu    sync.Mutex
@@ -109,7 +125,7 @@ func (c *Client) newCICopyFenceMarker(ctx context.Context, epoch int64) (ciCopyF
 	if err != nil {
 		return ciCopyFenceMarker{}, err
 	}
-	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+ciCopyStream, data)
+	reply, err := c.requestStoreStep(ctx, "$JS.API.STREAM.INFO."+ciCopyStream, data)
 	if err != nil {
 		return ciCopyFenceMarker{}, err
 	}
@@ -234,11 +250,16 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 	return c.CIStreamInfo(ctx, Stream)
 }
 
-// CIStreamInfo reads stream's state with one STREAM.INFO, within ctx's bound. A stream the hub lacks
-// that the topology Job or envoy-infra buckets create makes answers MissingStore's error, which names
-// that maker; the session listener's stream keeps the server's answer.
+// CIStreamInfo reads stream's state with one STREAM.INFO, within ctx's bound, or as WithStoreStep
+// says where ctx carries it. A stream the hub lacks that the topology Job or envoy-infra buckets
+// create makes answers MissingStore's error, which names that maker; the session listener's stream
+// keeps the server's answer.
 func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationStreamState, error) {
-	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+	request := c.requestConfirmed
+	if step, _ := ctx.Value(storeStepKey{}).(bool); step {
+		request = c.requestStoreStep
+	}
+	reply, err := request(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
 		return NotificationStreamState{}, err
 	}

@@ -105,7 +105,7 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 		}
 		return failed(err, item.Topic)
 	}
-	stream, err := store.CIStreamInfo(ctx, cievidence.CopiesStream)
+	stream, err := store.CIStreamInfo(bus.WithStoreStep(ctx), cievidence.CopiesStream)
 	if err == nil && stream.Epoch != epoch {
 		o.refreshAfterFailedCopy(ctx)
 		err = fmt.Errorf("CI copy stream epoch changed from %d to %d before storing the receipt", epoch, stream.Epoch)
