@@ -2251,7 +2251,7 @@ func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
 
 	write := func(head PullRequestHead) {
 		t.Helper()
-		head.PullRequestID = number
+		head.PullRepositoryID, head.PullRequestID = testRepositoryID(parentRepo), number
 		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 			t.Fatalf("write %s#%d: %v", head.Repo, number, err)
 		}

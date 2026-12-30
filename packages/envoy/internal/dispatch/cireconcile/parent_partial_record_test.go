@@ -16,8 +16,8 @@ import (
 // fork's is whole. The pass lists the parent's check runs at the head with the parent's token,
 // writes the parent's record under the row's key, clears the request, and lists none of the fork's
 // check runs there, as main's worker read the parent's pull request under its key (review round 5,
-// finding 3). TestACIReconcileAnswersAnInstalledParentsWholeReadFromItsFork stays the control: with
-// no record of the parent, the pass reads the fork.
+// finding 3). TestACIReconcileAnswersAnInstalledParentsWholeReadFromItsFork stays the control: a
+// row whose CI repair names the fork alone at its head (ci_fork_repair only_fork) is read from the fork.
 //
 // Mutant: the pass answers every whole read of a row whose head is another repository's from that
 // repository (M-ParentPartialRecordReadUnderItsKey).

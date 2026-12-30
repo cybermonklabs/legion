@@ -165,14 +165,17 @@ func TestACIReconcileAnswersAParentsWholeReadFromItsFork(t *testing.T) {
 }
 
 // A whole-read request of an installed parent's pull request whose head is the fork's commit, a
-// row Dispatch keeps under the parent with the fork as its head's repository (head_repo) and no
-// read_via, is answered from the fork, the head's commit repository, as main's worker answered it
-// when it kept that row under the fork: the pass lists the fork's check runs and check suites at
-// the head with the fork's token, writes the fork's record under the parent's pull request number,
-// marks the issue that holds the parent's pull request owed once, clears the request under the
-// row's key, and asks the parent's repository nothing at the head. The control is the parent's own
-// whole read, a row whose head_repo is the parent: the pass lists the parent's check runs at its
-// head and never the fork's, writes the parent's record and clears its request.
+// row Dispatch keeps under the parent with the fork as its head's repository (head_repo), no
+// read_via, and a CI repair that names the fork alone at this head and pull request
+// (ci_fork_repair only_fork: a row known only from the fork's commit read-through, as main kept it
+// under the fork), is answered from the fork, as main's worker answered it when it kept that row
+// under the fork: the pass lists the fork's check runs and check suites at the head with the
+// fork's token, writes the fork's record under the parent's pull request number, marks the issue
+// that holds the parent's pull request owed once, clears the request under the row's key, and asks
+// the parent's repository nothing at the head. The control is the parent's own whole read, a row
+// whose head_repo is the parent: the pass lists the parent's check runs at its head and never the
+// fork's, writes the parent's record and clears its request. A row without that repair is read
+// under the parent, as main read it (TestACIReconcileCompletesAnInstalledParentsPartialRecordUnderItsKey).
 //
 // Mutant: the pass takes the repository of a whole read from read_via alone, so it lists the
 // parent at the fork's head and the fork holds no record of it (M-WholeReadViaReadViaAlone).
@@ -187,9 +190,15 @@ func TestACIReconcileAnswersAnInstalledParentsWholeReadFromItsFork(t *testing.T)
 		pull     fakePull
 		headRepo string
 		headID   int64
-	}{{forked, gitHubRepository, repositoryID}, {own, parent, parentID}} {
+		onlyFork bool
+	}{{forked, gitHubRepository, repositoryID, true}, {own, parent, parentID, false}} {
 		h.seedHead(parent, row.pull.number, row.pull.sha, "open", h.databaseTime(time.Hour))
 		h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4 where repo = $1 and number = $2`, parent, row.pull.number, row.headRepo, row.headID)
+		if row.onlyFork {
+			h.exec(`update pull_request_heads set pull_request_id = $3,
+					ci_fork_repair = jsonb_build_object('repo', lower($4), 'sha', head_sha, 'pull_id', $3::bigint, 'only_fork', true)
+				where repo = $1 and number = $2`, parent, row.pull.number, row.pull.number, row.headRepo)
+		}
 	}
 	h.github.setCheckRuns(gitHubRepository, forked.sha, atHead(gitHubRepository, forked.sha, checkRun(1, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
 	h.github.setCheckRuns(parent, own.sha, atHead(parent, own.sha, checkRun(2, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))

@@ -383,49 +383,6 @@ func TestAReadThroughAskedUnderTheParentKeepsTheForksCredit(t *testing.T) {
 	}
 }
 
-// TestARefreshWhoseParentInstallationIsSuspendedReadsWithTheForksToken shows that a refresh of a
-// row read via its fork, whose parent's installation is suspended, reads the pull request with the
-// fork's installation token (installation 3) rather than giving up.
-func TestARefreshWhoseParentInstallationIsSuspendedReadsWithTheForksToken(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 16)
-	const sha = "2242422424224242242422424224242242422424"
-	at := time.Now().Add(-2 * time.Hour)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: parentRepo, Number: 22424, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
-		URL: parentURL(22424), EventAt: &at, CheckedAt: &at,
-	}); err != nil {
-		t.Fatalf("store (%s, 22424): %v", parentRepo, err)
-	}
-	holdByHeadRepo(t, ctx, pool, parentRepo, 22424)
-	fake := newFakeGitHub(t)
-	fake.suspendInstallation(parentRepo)
-	fake.handle("GET /repos/acme/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, map[string]any{"id": 3, "app_slug": "delivery-test", "permissions": fake.permissions})
-	})
-	var reads []int64
-	var mu sync.Mutex
-	fake.handle("GET /repos/upstream/widgets/pulls/22424", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		reads = append(reads, installationIDFromToken(r))
-		mu.Unlock()
-		mustEncode(t, w, parentPullJSON(22424, "the work", "legion/"+issue, sha, "open"))
-	})
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, parentRepo, 22424, time.Now()); err != nil {
-		t.Fatalf("refresh (%s, 22424): %v", parentRepo, err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if fmt.Sprint(reads) != "[3]" {
-		t.Fatalf("the refresh read %s#22424 with installations %v, want [3]: the fork's, the parent's being suspended", parentRepo, reads)
-	}
-	if row, _ := readParentRow(t, ctx, pool, parentRepo, 22424); creditedTo(row.issueKey) != issue {
-		t.Fatalf("after the refresh (%s, 22424) is credited to %q, want %s", parentRepo, creditedTo(row.issueKey), issue)
-	}
-}
-
 // TestAParentTokenAReadThroughCannotMintSkipsOnlyThatPullRequest shows that where the App is
 // installed on the parent but the parent's installation token cannot be minted, the read-through
 // stores nothing for that pull request and answers the failure, and that a rate limit on the mint

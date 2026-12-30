@@ -351,7 +351,15 @@ func testPreSwitchWholeRead(t *testing.T, throughFork bool) {
 		}
 		before := len(github.Requests())
 		r.Reconciler(t, client, nil).Pass(t.Context())
-		if made := github.Requests()[before:]; len(made) != 0 {
+		// A fresh Reconciler's first Pass also makes its hourly App check (checkApp, GET
+		// /app/installations), as main's does; that request is not this route's.
+		var made []githubtest.Request
+		for _, request := range github.Requests()[before:] {
+			if request.Method != http.MethodGet || request.Path != "/app/installations" {
+				made = append(made, request)
+			}
+		}
+		if len(made) != 0 {
 			t.Errorf("the reconcile sent %v after the route saw only the held parent suite", made)
 		}
 		return
