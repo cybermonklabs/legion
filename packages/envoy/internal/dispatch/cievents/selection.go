@@ -11,16 +11,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Reader reads Dispatch's CI record of one head (Read): the one read of CI evidence the results
-// routes, the check states settler and the merge bot gate make.
+// Reader reads Dispatch's CI record of one head (Read).
 type Reader interface {
 	Read(ctx context.Context, repo, sha string) (Head, error)
+}
+
+// HeadsReader also reads the record of many heads in one pass (ReadHeads), as an issue's results do.
+type HeadsReader interface {
+	Reader
+	ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error)
 }
 
 // ErrReceiptCoverage means Dispatch could not read the broker's CI receipt coverage.
 var ErrReceiptCoverage = errors.New("CI receipt coverage could not be read")
 
-// StoreReader is the Reader of the record in a database.
+// StoreReader is the HeadsReader of the record in a database.
 type StoreReader struct {
 	Queryer         store.Queryer
 	receiptCoverage func(context.Context, store.Queryer) (bool, error)
@@ -38,23 +43,38 @@ func (r StoreReader) AtReceiptBoundary(ctx context.Context) (StoreReader, bool, 
 
 // Read is the record of repo at sha in r's database (Read).
 func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
+	heads, err := r.ReadHeads(ctx, []HeadRef{{Repo: repo, SHA: sha}})
+	if err != nil {
+		return Head{}, err
+	}
+	return heads[0], nil
+}
+
+// ReadHeads is the record of each of refs in r's database (ReadHeads), read after one sample of
+// receipt coverage.
+func (r StoreReader) ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
 	covered := true
 	if r.receiptCoverage != nil {
 		var err error
 		covered, err = r.receiptCoverage(ctx, r.Queryer)
 		if err != nil {
-			return Head{}, fmt.Errorf("%w: %w", ErrReceiptCoverage, err)
+			return nil, fmt.Errorf("%w: %w", ErrReceiptCoverage, err)
 		}
 	}
-	head, err := Read(ctx, r.Queryer, repo, sha)
+	heads, err := ReadHeads(ctx, r.Queryer, refs)
 	if err == nil && !covered {
-		head.Missing = append(head.Missing, Gap{Reason: GapCIReceiptsUnprocessed})
+		for i := range heads {
+			heads[i].Missing = append(heads[i].Missing, Gap{Reason: GapCIReceiptsUnprocessed})
+		}
 	}
-	return head, err
+	return heads, err
 }
 
-// Checks is h as the check selection reads it (SelectionInput): a commit status proves no check
-// (INFRA-7179 spec v28), so the view holds no commit status, no gap a commit status alone holds
+// Checks is h as the check selection reads it (SelectionInput): a commit status proves no check,
+// so the view holds no commit status, no gap a commit status alone holds
 // (Gap.FromStatus) and, where the record holds only statuses of the head (StatusOnly), no row of it.
 // It is the one view of the record the results routes, the merge gate's choice of a check's CI and
 // the check states settler read; the merge window and the backfill read h whole, statuses and their

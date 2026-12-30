@@ -4,8 +4,15 @@ go_test(
     name = "sandboxcanary_test",
     size = "small",
     srcs = ["canary_test.go"],
-    data = ["//:.bazelrc"],
-    tags = ["block-network"],
+    data = [
+        "//:.bazelrc",
+        "//:.github/actions/setup-bazel/name-files/hosts",
+    ],  # keep
+    env = {"LEGION_SANDBOX_HOSTS_RUNFILE": "$(rlocationpath //:.github/actions/setup-bazel/name-files/hosts)"},  # keep
+    tags = [
+        "block-network",
+        "no-remote",
+    ],
     target_compatible_with = ["@platforms//os:linux"],
 )
 
@@ -13,5 +20,5 @@ go_test_part(
     name = "default_network_canary_test",
     of = "sandboxcanary_test",
     args = [],
-    tags = [],
+    tags = ["no-remote"],
 )

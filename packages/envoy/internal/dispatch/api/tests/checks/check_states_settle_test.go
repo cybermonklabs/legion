@@ -472,7 +472,7 @@ func TestJoinedSettlementRetriesAStaleReadWithBackoff(t *testing.T) {
 }
 
 type receiptCoverageQueryer struct {
-	store.Queryer
+	*store.Pool
 	samples int
 }
 
@@ -480,7 +480,7 @@ func (q *receiptCoverageQueryer) QueryRow(ctx context.Context, sql string, args 
 	if strings.Contains(sql, "from ci_event_positions") {
 		q.samples++
 	}
-	return q.Queryer.QueryRow(ctx, sql, args...)
+	return q.Pool.QueryRow(ctx, sql, args...)
 }
 
 func TestTheSettlerRetriesWhileAnotherRepositoryHasAPendingCIReceipt(t *testing.T) {
@@ -507,7 +507,7 @@ func TestTheSettlerRetriesWhileAnotherRepositoryHasAPendingCIReceipt(t *testing.
 	rig.Exec(t, `insert into ci_event_positions
 		(durable, worker, stream_epoch, consumer_created, last_applied_seq, last_applied_published_at, last_commit_at)
 		values ($1, 0, $2, $3, 0, now(), now())`, cievidence.ReceiptsDurable, receipts.Epoch, consumer.Created)
-	coverage := &receiptCoverageQueryer{Queryer: pool}
+	coverage := &receiptCoverageQueryer{Pool: pool}
 	reader := cievents.NewServingReader(coverage, client)
 	(*api.CheckStatesSettlerEvidenceForTest(rig.Settler)) = reader
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)

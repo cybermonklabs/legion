@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -147,17 +147,29 @@ func testHeldCopyRead(t *testing.T, receiptProcessed bool) {
 	reader := NewServingReader(pool, client)
 	read := func(stage, want string) {
 		t.Helper()
-		head, err := reader.Read(ctx, run.repo, run.sha)
-		if err != nil || !head.Known {
-			t.Fatalf("%s: read known=%t, err=%v", stage, head.Known, err)
+		single, err := reader.Read(ctx, run.repo, run.sha)
+		if err != nil {
+			t.Fatalf("%s: read: %v", stage, err)
 		}
-		got := "INCOMPLETE"
-		if head.Whole() {
-			got = "WHOLE"
+		many, err := reader.ReadHeads(ctx, []HeadRef{{Repo: run.repo, SHA: run.sha}})
+		if err != nil || len(many) != 1 {
+			t.Fatalf("%s: read heads: %d heads, err=%v", stage, len(many), err)
 		}
-		t.Logf("%s: %s", stage, got)
-		if got != want {
-			t.Errorf("%s: got %s, want %s (gaps %+v)", stage, got, want, head.Missing)
+		for _, through := range []struct {
+			name string
+			head Head
+		}{{"Read", single}, {"ReadHeads", many[0]}} {
+			if !through.head.Known {
+				t.Fatalf("%s: %s read the head as unknown", stage, through.name)
+			}
+			got := "INCOMPLETE"
+			if through.head.Whole() {
+				got = "WHOLE"
+			}
+			t.Logf("%s: %s: %s", stage, through.name, got)
+			if got != want {
+				t.Errorf("%s: %s got %s, want %s (gaps %+v)", stage, through.name, got, want, through.head.Missing)
+			}
 		}
 	}
 	read("before update", "WHOLE")
@@ -1020,9 +1032,8 @@ func TestCIInteriorErrorsWithUnknownDoNotWrap(t *testing.T) {
 					t.Fatal(err)
 				}
 				rig.fault.Fail(envoybustest.SequenceRead, "", -1)
-				var pgErr *pgconn.PgError
-				if err := rig.pass(t); !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
-					t.Errorf("covered-row database failure = %v, want injected P0001 error", err)
+				if err := rig.pass(t); !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
+					t.Errorf("covered-row database failure = %v, want injected %s error", err, pgerrcode.RaiseException)
 				}
 				if got := rig.info.Detailed() - snapshots; got != 1 {
 					t.Errorf("database failure pass used %d final snapshots, want one", got)
@@ -1228,7 +1239,7 @@ func TestCIStopCauseClaimDatabaseFailureKeepsCheckpoint(t *testing.T) {
 				requireUnresolvedCISequence(t, row.unknown, passErr)
 			}
 			if row.claimError {
-				requireCIStopCauseLoggedError(t, rig, 219, "claim update refused by test", "P0001")
+				requireCIStopCauseLoggedError(t, rig, 219, "claim update refused by test", pgerrcode.RaiseException)
 				requireCIAllowanceRequests(t, rig, 2)
 				if got := rig.objects.Load(); got != 0 {
 					t.Errorf("failed claim sent %d object requests, want zero", got)
@@ -1308,10 +1319,10 @@ func TestCIStopCauseReleaseDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			}
 			if row.releaseError {
 				requireCIStopCauseLoggedError(t, rig, 219,
-					githubreads.ErrBudgetSpent.Error(), "claim release refused by test", "P0001")
+					githubreads.ErrBudgetSpent.Error(), "claim release refused by test", pgerrcode.RaiseException)
 			} else {
 				requireCIStopCauseLoggedError(t, rig, 219, githubreads.ErrBudgetSpent.Error())
-				if strings.Contains(rig.logs.String(), "P0001") {
+				if strings.Contains(rig.logs.String(), pgerrcode.RaiseException) {
 					t.Errorf("successful release logged a database error: %s", rig.logs.String())
 				}
 			}
@@ -1503,17 +1514,15 @@ func TestCIStopCauseEligibilityQueryFailureKeepsCheckpoint(t *testing.T) {
 		if _, err := conn.Exec(ctx, "begin"); err != nil {
 			t.Fatal(err)
 		}
-		var pgErr *pgconn.PgError
-		if _, err := conn.Exec(ctx, "select 1/0"); !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+		if _, err := conn.Exec(ctx, "select 1/0"); !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 			t.Fatalf("prepare failed eligibility transaction: %v", err)
 		}
 		failed = true
 	})
 	passErr := passCIAllowance(t, rig, 132, []uint64{132})
 	requireUnresolvedCISequence(t, 132, passErr)
-	var pgErr *pgconn.PgError
-	if !failed || !errors.As(passErr, &pgErr) || pgErr.Code != "25P02" {
-		t.Errorf("eligibility query failure = %v (injected=%v), want joined 25P02", passErr, failed)
+	if !failed || !store.ReadSQLState(passErr).Is(pgerrcode.InFailedSQLTransaction) {
+		t.Errorf("eligibility query failure = %v (injected=%v), want joined %s", passErr, failed, pgerrcode.InFailedSQLTransaction)
 	}
 	requireCIPageCursor(t, rig, saved)
 	requireCIPageDebts(t, rig, 0, false, 0)

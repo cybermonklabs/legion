@@ -27,28 +27,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// coverageScaleURLEnv names the Postgres server TestCoverageStatementScale builds its corpora on,
-// one database per scale, which it creates and drops: never a server that holds anything else of
-// value, and never CI's, which leaves it unset. Its database path is ignored, as storetest's
-// DISPATCH_TEST_DATABASE_URL's is. coverageScalesEnv lists the scales, space-separated; 1 is
-// production's counts of 2026-11-17.
 const (
 	coverageScaleURLEnv   = "DISPATCH_COVERAGE_SCALE_URL"
 	coverageScalesEnv     = "DISPATCH_COVERAGE_SCALES"
 	coverageScalesDefault = "1 2"
 )
 
-// scaleMeasurementBound is the bound each recount the scale test times runs under in place of
-// coverageRecountTimeout (CountsDeps.recountBound), the go test timeout scripts/coverage-scale.sh
-// sets: what is timed is how long each takes to its end, which the test then judges against the
-// bound the counts loop holds it to.
 const scaleMeasurementBound = 3 * time.Hour
 
-// coverageCorpusIssues, coverageCorpusVersions and coverageCorpusWindows are production's counts
-// of 2026-11-17, the corpus at scale 1, and coverageCorpusSpecSizes the bytes of the 30 sampled
-// INFRA specs each issue's latest spec takes in turn: what testdata/coverage_corpus.sql builds,
-// held here a second time so the test checks the corpus it loaded rather than trusting the
-// script that loaded it.
 const (
 	coverageCorpusIssues   = 11151
 	coverageCorpusVersions = 216414
@@ -71,26 +57,13 @@ var (
 	}
 )
 
-// coverageScale is one scale the corpus is built at: its value, and its text as the corpus
-// script and the database's name read it.
 type coverageScale struct {
 	value float64
 	text  string
 }
 
-// coverageScaleTables are the tables the corpus fills: analyzed before the record step, whose
-// statements are planned on their statistics, and vacuumed for the fresh state.
 const coverageScaleTables = "issues, artifacts, artifact_versions, embeddings, embedding_issue_sources"
 
-// scaleState is one state of embeddings the recount is timed in: its name; identity, the
-// configured embedder's identity in the state, the one the
-// counts are compared for; changeEmbedder, whether the state begins with the configured embedder
-// changing to identity, whose pass's identity step drops every vector another identity made, so
-// that the state is not made unless that step drops a vector; prepare, the statements that then put
-// the table in the state from the one measured before, each run on its own, since VACUUM runs in no
-// transaction block; and lagging, whether the state's statistics record more of the table as
-// all-visible than is, so that the state is not made unless they record at least
-// laggingVisibleShare.
 type scaleState struct {
 	name           string
 	identity       string
@@ -104,50 +77,8 @@ type prepareStep struct {
 	maintain bool
 }
 
-// changedEmbedderIdentity is the identity the scale test's embedder change moves the configured
-// embedder to: another Azure deployment, which made no vector of the corpus.
 const changedEmbedderIdentity = "azure:example.services.ai.azure.com/embed-v-5-0"
 
-// scaleStates are the six states, in the order they are measured, each made from the one before:
-// four of embeddings' visibility map and statistics, then two of an embedder change. Autovacuum
-// is off on embeddings, so nothing else sets its visibility map or statistics. They are the same
-// states main's coverage statement was measured in, and the recount's window statement
-// (windowClasses), the one statement of the counts that reads every window row, reads those rows
-// the way that statement's window arm did, so each is a state the recount's time can turn on.
-//
-//   - fresh: every table vacuumed and analyzed, as a quiet production table is, so nearly every
-//     page of embeddings is all-visible.
-//   - third: one row of every third heap page of embeddings updated, then the table analyzed, so
-//     about a third of its pages are not all-visible and its statistics say so, as an ANALYZE
-//     records them between two vacuums of a table the queue keeps writing. INFRA-4241's tester
-//     found an earlier version of this statement, which left the planner free, reading the
-//     unembedded half of the windows by a Seq Scan of embeddings once a third or more of the pages
-//     were not all-visible (dispatch://INFRA-4241/artifact/tester-scale-job-b3756b91-log).
-//   - all: one row of every page updated the same way, then the table analyzed, so no page is
-//     all-visible and its statistics say so.
-//   - stale: embeddings vacuumed, so every page is all-visible again; one row of every even page
-//     updated, then the table analyzed, so its statistics record about half the pages
-//     all-visible; then one row of every odd page updated with no ANALYZE after it, so no page is
-//     all-visible while the statistics still record about half. Autoanalyze waits for a tenth of
-//     the rows to change, and one row of each of half the pages is fewer (97,369 rows against
-//     99,566 at production's size), so a production table can stand so until its next ANALYZE.
-//     Its statistics must record at least laggingVisibleShare of the pages all-visible; an
-//     earlier version of this statement, which read the windows by index-only scans at that
-//     share, fetched every window row from the heap one at a time in this state
-//     (dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log).
-//   - embedder: the configured embedder changes to changedEmbedderIdentity, and its pass's
-//     identity step drops every vector another identity made, over every covered kind
-//     (dropForeignVectors over coverageKinds, as runIdentitySteps runs it), so every window row
-//     leaves the embedded half for the other until the queue embeds it again, which takes hours at
-//     production's size; with no ANALYZE after it, so the statistics are the stale state's.
-//     INFRA-4241's tester found an earlier version of this statement, which had the bitmap from
-//     the planner's underestimate of the embedded half, reading the windows in this state through
-//     embeddings_kind_project, with the blank test's regex as the heap scan's filter
-//     (dispatch://INFRA-4241/artifact/tester-r3-job-0ec6b4ad-log).
-//   - embedder-analyzed: the same table, then analyzed.
-//
-// From the embedder state on, the statements are compared and timed for the new identity; which
-// items there are stays the fresh state's, since dropping a vector removes no row.
 var scaleStates = []scaleState{
 	{name: "fresh", identity: configuredIdentity, prepare: []prepareStep{{sql: "vacuum (analyze) " + coverageScaleTables, maintain: true}}},
 	{name: "third", identity: configuredIdentity, prepare: []prepareStep{
@@ -165,11 +96,6 @@ var scaleStates = []scaleState{
 	{name: "embedder-analyzed", identity: changedEmbedderIdentity, prepare: []prepareStep{{sql: "analyze embeddings", maintain: true}}},
 }
 
-// updateOneRowOfPages updates one row of each heap page of embeddings that where selects (a WHERE
-// clause on the page's number, (ctid::text::point)[0]; empty for every page), setting
-// pending_since to its own value. The row's new version is one no vacuum has seen, so neither the
-// page that held the row nor the page its new version lands on is all-visible any more, and no
-// row's answer changes.
 func updateOneRowOfPages(where string) string {
 	return `update embeddings e set pending_since = e.pending_since
 		from (select distinct on ((ctid::text::point)[0]) ctid from embeddings ` + where + `
@@ -177,34 +103,16 @@ func updateOneRowOfPages(where string) string {
 		where e.ctid = s.ctid`
 }
 
-// coverageVisibleShare reads the share of embeddings' pages the statistics record as all-visible:
-// pg_class.relallvisible over relpages, which only VACUUM and ANALYZE set. The scale test logs it
-// in each state. A table with no page recorded counts as all-visible.
 const coverageVisibleShare = `select case when relpages > 0 then relallvisible::float8 / relpages else 1 end
 	from pg_class where oid = 'embeddings'::regclass`
 
-// laggingVisibleShare is the least share of embeddings' pages (coverageVisibleShare) that the
-// statistics of a lagging table must record as all-visible while no page is: the scale test's
-// stale state and the table of
-// TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap are not made unless
-// their statistics record at least this share. The planner prices an index-only scan's heap
-// fetches by that record, so on such a table it takes that share of a window index's rows to be
-// read from the index alone, where every one is fetched from the heap. An earlier version of this
-// statement read each window half by an index-only scan of its own index from this share up, and
-// on such a table fetched every window row from the heap one at a time (planCoverage gives its
-// times, dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log).
 const laggingVisibleShare = 0.3
 
-// coverageWindowIndexes are the two window indexes the recount's window statement reads and the
-// report probes, each with the migration that builds it, whose file rebuildWindowIndexes builds it
-// again from.
 var coverageWindowIndexes = []struct{ index, migration string }{
 	{"embeddings_window_embedded_since", "20261124011836_embeddings_window_embedded_since"},
 	{"embeddings_window_unembedded_since", "20261124011835_embeddings_window_unembedded_since"},
 }
 
-// windowIndexBuild is what one build of a window index measured: the index, how long its
-// migration's statement took, and the index's size once built.
 type windowIndexBuild struct {
 	index    string
 	took     time.Duration
@@ -212,10 +120,6 @@ type windowIndexBuild struct {
 	sizeText string
 }
 
-// groupTime is how long one statement of a recount took: a group's statement
-// (recountStatement over the group's classes), or, as "refresh", every statement of the refresh of
-// the issues' state rows that comes before the groups (refreshIssueStates), the finds and the
-// refreshes, summed.
 type groupTime struct {
 	group string
 	took  time.Duration
@@ -226,7 +130,6 @@ type countsRun struct {
 	groups []groupTime
 }
 
-// String is the run as the coverage-scale lines print it.
 func (r countsRun) String() string {
 	parts := make([]string, len(r.groups))
 	for i, group := range r.groups {
@@ -235,10 +138,6 @@ func (r countsRun) String() string {
 	return inMilliseconds(r.whole) + " (" + strings.Join(parts, ", ") + ")"
 }
 
-// statePoint is what one state measured at one scale: how many vectors its embedder change
-// dropped (none in a state that changes no embedder); how many of embeddings' pages its
-// statistics record as all-visible, of how many, and that share (coverageVisibleShare); and the
-// whole recount run in it.
 type statePoint struct {
 	dropped        int64
 	visible, pages int64
@@ -254,44 +153,6 @@ type coverageScalePoint struct {
 	states  []statePoint
 }
 
-// TestCoverageStatementScale times the coverage counts' recount, the statements of the counts that
-// read every row they count, on a synthetic corpus at each scale DISPATCH_COVERAGE_SCALES names,
-// and judges it against the bound the counts loop holds it to: it fails when four times the longest
-// whole recount at the largest scale passes coverageRecountTimeout. The route reads the kept
-// counts and never main's coverage statement (coverageRead), so the route's own time is held
-// elsewhere (TestCoverageReadsTheSameRowsAtTwiceTheCorpus) and not here. It also times the builds of
-// the two window indexes (rebuildWindowIndexes), which a deploy of their migrations waits for
-// before it serves. scripts/coverage-scale.sh runs it in a Job of its own, with a Postgres of its
-// own; a pod's test server is too small and too shared for corpora of production's size, and CI
-// never sets the URL that runs it.
-//
-// Each scale gets a database of its own, migrated by the store's own path (store.Migrate), with
-// autovacuum off on embeddings, so that nothing but the test sets its visibility map or its
-// statistics; the corpus loaded (testdata/coverage_corpus.sql over this repository's prose) with
-// its tables' triggers off, so no count holds anything of it; the record step run to completion
-// (recordSources) as the boot pass leaves a database; and the two window indexes dropped and built
-// again by their migrations' own statements, each build timed.
-// The initial recount (CountsDeps.recount) is timed over counts that hold nothing, so its refresh
-// computes every issue's state row. The recount is then timed in each state of scaleStates in turn:
-// freshly vacuumed; about a third of embeddings' pages not all-visible after an ANALYZE; every page
-// not all-visible after an ANALYZE; every page not all-visible while the statistics still record
-// about half of them all-visible from an earlier ANALYZE; and, once the configured embedder has
-// changed and its identity step has dropped every vector the corpus held, with the statistics of
-// the state before and then after an ANALYZE. After each recount the report's three sides are
-// compared in one snapshot for the state's configured identity (requireMainsAnswerFor), so a time
-// is the time of counts that answer what main's statements answer. The database is dropped before
-// the next scale is built.
-//
-// Each recount runs under scaleMeasurementBound rather than its own bound, through the field of
-// CountsDeps that only this test sets (recountBound), so the time read is its whole length, and on
-// a pool whose statements a tracer times (statementTimer), so each group statement's time is read
-// too. In each state the size at which the whole recount reaches coverageRecountTimeout is taken
-// from the two smallest scales' points, fitted both linearly and as a power law t = a × s^k; the
-// smaller of the two is that state's, and the state with the smallest is the slowest. Each scale
-// prints a line that starts `coverage-scale:` with its recounts, every group statement's time among
-// them, and the last line it prints starts `coverage-scale:` and names every number the verdict
-// rests on, so a reader of the Job's log judges it from its end.
-//
 //nolint:paralleltest // it times statements, and its verdict rests on those times.
 func TestCoverageStatementScale(t *testing.T) {
 	server := os.Getenv(coverageScaleURLEnv)
@@ -321,8 +182,6 @@ func TestCoverageStatementScale(t *testing.T) {
 	judgeCoverageScale(t, scales, points, coverageRecountTimeout)
 }
 
-// coverageScales reads DISPATCH_COVERAGE_SCALES, or its default, as scales above 0, each named
-// once.
 func coverageScales(t *testing.T) []coverageScale {
 	t.Helper()
 	raw := os.Getenv(coverageScalesEnv)
@@ -343,12 +202,6 @@ func coverageScales(t *testing.T) []coverageScale {
 	return scales
 }
 
-// repositoryProse is the English prose the corpus's texts are cut from: every markdown file
-// under this repository's docs/ and skills/ (the module root is three directories up from this
-// package, the repository's two above that), in the order a directory walk reads them, one row
-// (n, line) a line, with no empty line. Real prose is what makes the texts compress and hash
-// as Dispatch's do. A line that is no valid UTF-8, or that holds a NUL, which Postgres text
-// cannot, is left out.
 func repositoryProse(t *testing.T) [][]any {
 	t.Helper()
 	moduleRoot := filepath.Join("..", "..", "..")
@@ -386,19 +239,16 @@ func repositoryProse(t *testing.T) [][]any {
 			t.Fatalf("read the prose under %s: %v", root, err)
 		}
 	}
-	// The corpus script cuts specs of up to 100 KB, each from a start of its own.
 	if len(rows) < 10000 {
 		t.Fatalf("found %d lines of prose under docs/ and skills/ of %s; the corpus needs at least 10,000", len(rows), repository)
 	}
 	return rows
 }
 
-// serverDatabaseURL is raw, the URL of a server, naming database instead of its own.
 func serverDatabaseURL(t *testing.T, raw, database string) string {
 	t.Helper()
 	server, err := url.Parse(raw)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatalf("%s does not parse", coverageScaleURLEnv)
 	}
 	server.Path = "/" + database
@@ -416,18 +266,9 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 		t.Fatalf("create the database of scale %s: %v", scale.text, err)
 	}
 	t.Cleanup(func() { dropScaleDatabase(t, admin, name) })
-	// Every session of the database commits synchronously, whatever the server's setting
-	// (legion-testpg runs synchronous_commit=off). A vacuum marks a page all-visible only once it
-	// can set the committed hint bit of every row on it, and Postgres refuses that bit while the
-	// latest asynchronous commit among the row's transaction's group of 32 in the commit log is
-	// not yet flushed. The analyze and the record step commit in the load's group, so with
-	// asynchronous commits the vacuum after them set no page of embeddings all-visible in two
-	// runs of three on a pod's test server, and neither the fresh state nor the stale one would
-	// be the state it names.
 	if _, err := admin.Exec(ctx, "alter database "+name+" set synchronous_commit = on"); err != nil {
 		t.Fatalf("make %s commit synchronously: %v", name, err)
 	}
-	// The measured database runs without JIT, as production's does.
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		t.Fatalf("turn JIT off on %s: %v", name, err)
 	}
@@ -441,17 +282,11 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate %s: %v", name, err)
 	}
-	// No autovacuum or autoanalyze of embeddings while the test sets its states: one would mark
-	// the pages a state left not all-visible all-visible again, or record a share of them the
-	// state did not set, and the stale state is the statistics recording a share the table no
-	// longer holds.
 	mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)
 
 	started := time.Now()
 	loadCoverageCorpus(t, databaseURL, scale, prose, script)
 	loaded := time.Since(started)
-	// Statistics before the record step, whose statements are planned on them; the fresh state's
-	// vacuum is what sets the visibility map.
 	mustMaintain(t, database.Pool, "analyze "+coverageScaleTables)
 	started = time.Now()
 	recorded := recordOnce(t, database)
@@ -470,13 +305,11 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 		stage := "scale " + scale.text + ", state " + state.name
 		var measured statePoint
 		if state.changeEmbedder {
-			// The new embedder's pass drops every vector another identity made, over every covered
-			// kind, as runIdentitySteps does.
-			for _, kind := range coverageKinds {
-				step := coverStep{&measured.dropped, dropForeignVectors, []any{kind, state.identity, coverageStatementRows}}
-				if err := step.run(ctx, Deps{Store: database}, kind); err != nil {
-					t.Fatalf("%s: drop the vectors of %s another identity than %s made: %v", stage, kind, state.identity, err)
-				}
+			deps, hold := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: newPlaceEmbedder(state.identity)}))
+			measured.dropped, err = coverForeignVectors(ctx, deps)
+			releaseTestQueue(t, hold)
+			if err != nil {
+				t.Fatalf("%s: drop another identity's vectors: %v", stage, err)
 			}
 			t.Logf("%s: the identity step of %s dropped %d vectors another identity made", stage, state.identity, measured.dropped)
 			if measured.dropped == 0 {
@@ -514,9 +347,6 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 		measured.recount = timeRecount(t, timer, stage+": the recount", counts)
 		t.Logf("%s: the whole recount took %s", stage, measured.recount)
 		_, heads := requireMainsAnswerFor(t, database, stage+", after the recount", state.identity)
-		// No state changes which items there are: updateOneRowOfPages changes no row's answer, and
-		// the embedder change drops vectors, not rows. So the fresh state's report counts every
-		// state's items.
 		if i == 0 {
 			var report []string
 			for _, row := range heads {
@@ -538,17 +368,6 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	return point
 }
 
-// rebuildWindowIndexes drops the two window indexes the corpus script built and builds each again
-// by its migration's own statement, read from its file under store/migrations, timing each build
-// and reading the index's size: what a deploy of the two migrations waits for before it serves,
-// since Dispatch runs one replica under a Recreate strategy and migrates before it serves. Each
-// file runs whole, the non-transactional marker and the header with it, which Postgres reads as
-// comments, on a connection of database's pool outside any transaction, over the extended
-// protocol, as the runner runs a non-transactional migration (pgmigrate's execWatched). The table
-// is vacuumed first, which sets the hint bits of the rows the load wrote: without it a build's
-// first scan of the table would set them, writing every page of it, which no build over a
-// production table long since read and vacuumed does. It answers the builds in
-// coverageWindowIndexes' order.
 func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []windowIndexBuild {
 	t.Helper()
 	ctx := context.Background()
@@ -575,9 +394,6 @@ func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []w
 	return builds
 }
 
-// loadCoverageCorpus runs the corpus script at scale on one connection of databaseURL: the prose
-// copied into the temporary table the script reads (COPY FROM STDIN), the scale and the two
-// identities set, then the script as one simple-protocol statement, which commits once.
 func loadCoverageCorpus(t *testing.T, databaseURL string, scale coverageScale, prose [][]any, script string) {
 	t.Helper()
 	ctx := context.Background()
@@ -602,64 +418,8 @@ func loadCoverageCorpus(t *testing.T, databaseURL string, scale coverageScale, p
 	}
 }
 
-// smallCoverageCorpusKey is the key of the template openSmallCoverageCorpus clones
-// (storetest.OpenBuilt).
 const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorpus)"
 
-// openSmallCoverageCorpus returns a store on a new database, dropped after t ends, that holds the
-// corpus at 0.005 x production's size (loadCoverageCorpus), about 4,900 window rows and 56 issues,
-// with the tables it fills analyzed (coverageScaleTables): the table each test of the coverage
-// statement in a state of embeddings builds that state from, on a test server, once it has set
-// what else the state needs. The first test to ask loads the corpus into a copy of the package's
-// migrated template (storetest.OpenBuilt). The template has autovacuum off on embeddings, so no
-// autovacuum or autoanalyze changes its visibility map or statistics while a test sets its state.
-// The loader freezes embeddings until every row is frozen, then analyzes the tables. Each clone
-// keeps the tables, storage parameters and statistics, but not the template's database settings.
-// Its scan counters start at zero.
-//
-// The template freezes embeddings (VACUUM (FREEZE)) once the corpus is loaded, so that a vacuum
-// of a clone marks every page of embeddings all-visible, whatever the server's synchronous_commit
-// and whatever else commits on the server. The load writes every row of embeddings in one
-// transaction, and a row carries that transaction's committed hint bit (HEAP_XMIN_COMMITTED) only
-// once a later read of the row has set the bit. A vacuum marks a page all-visible only where
-// every row carries the bit (heap_prune_record_unchanged_lp_normal in pruneheap.c), and Postgres
-// refuses to set it while the commit log's LSN for the row's transaction is not yet flushed
-// (SetHintBits in heapam_visibility.c). The commit log keeps one such LSN for each group of 32
-// transaction ids, the latest asynchronous commit among them (CLOG_XACTS_PER_LSN_GROUP in
-// clog.c), so a later asynchronous commit of any transaction in the load's group, on any database
-// of the server, makes the load's commit read as unflushed again until the WAL writer flushes
-// that later commit. The checkpoint Postgres forces before it copies a database does not prevent
-// it, since a commit after the copy raises the group's LSN past what that checkpoint flushed. CI's
-// test servers and a pod's (legion-testpg) run synchronous_commit=off, and other tests, of this
-// package and of others, commit on them at the same time. Freezing needs no hint bit: it reads the
-// load's commit from the commit log itself (heap_prepare_freeze_tuple and heap_pre_freeze_checks
-// in heapam.c), and a frozen row's inserting transaction reads as FrozenTransactionId, which every
-// later vacuum counts as committed and as old enough that no transaction can still see it running,
-// so a clone's vacuum marks every page of the loaded table all-visible.
-//
-// One freeze can leave the loaded rows unfrozen while a session on the template holds a snapshot
-// from before the load committed. heap_prepare_freeze_tuple freezes an xmin only if it precedes
-// OldestXmin, which ComputeXidHorizons holds back for sessions on the same database. The fill
-// waits through testwait.Until, repeating the freeze until no row's xmin is as new as or newer
-// than embeddings.relfrozenxid: VACUUM advances that cutoff past the load's transaction only
-// after every loaded row is frozen. The wait's failure reports the last count. Every Postgres
-// name here is from PostgreSQL 18's source (src/backend/access/heap/,
-// src/backend/access/transam/clog.c and src/backend/storage/ipc/procarray.c).
-//
-// So each clone starts with every row of embeddings frozen, but not necessarily with every page
-// all-visible in its visibility map: the template's freeze marks only the pages on which it could
-// set every row's hint bit as it read them, since the same refusal applies to it, and the
-// template's statistics record that share, since its analyze runs after the freeze. A test that
-// needs every page all-visible vacuums its clone first, as
-// TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap does, and a test that
-// needs pages that are not all-visible writes them, as each of the three tests named below does.
-//
-// The three tests that clone it are parallel:
-// TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible,
-// TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector and
-// TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap. The first of the three
-// to ask builds the template while the package's other parallel tests run, and the other two wait
-// in its build, so their leaf times include that wait.
 func openSmallCoverageCorpus(t *testing.T) *store.Store {
 	t.Helper()
 	return storetest.OpenBuilt(t, storetest.Built{Key: smallCoverageCorpusKey, Build: func(ctx context.Context, databaseURL string) error {
@@ -687,10 +447,6 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 	}})
 }
 
-// checkCoverageCorpus fails t unless the database holds the corpus the scale makes: production's
-// counts times the scale, rounded as the script rounds them, of issues, document versions and
-// each window kind's rows; every issue's source recorded; and every issue's latest spec its
-// sampled size in turn, beginning `## Summary`. It logs the counts.
 func checkCoverageCorpus(t *testing.T, database *store.Store, scale coverageScale, recorded int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -764,8 +520,6 @@ func checkCoverageCorpus(t *testing.T, database *store.Store, scale coverageScal
 		scale.text, issues, outsideASCII, versions, strings.Join(windows, ", "), specs-wrong)
 }
 
-// statementTimer times every statement started on the pool it traces (storetest.Traced): the SQL
-// each sent and how long it took from its start to its end, in the order they ended.
 type statementTimer struct {
 	mu    sync.Mutex
 	times []timedStatement
@@ -776,8 +530,6 @@ type timedStatement struct {
 	took time.Duration
 }
 
-// statementStart is the start of a statement the timer saw begin, carried in its context to the
-// end of the statement.
 type statementStart struct {
 	sql string
 	at  time.Time
@@ -799,7 +551,6 @@ func (s *statementTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.T
 	s.times = append(s.times, timedStatement{sql: start.sql, took: time.Since(start.at)})
 }
 
-// take answers the statements timed since the last take, and forgets them.
 func (s *statementTimer) take() []timedStatement {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -808,8 +559,6 @@ func (s *statementTimer) take() []timedStatement {
 	return taken
 }
 
-// countsGroupName is a group of countsGroups as the coverage-scale lines name it: "windows" for
-// the window kinds' group, and otherwise its one kind.
 func countsGroupName(group countsGroup) string {
 	if group.planned {
 		return "windows"
@@ -817,11 +566,6 @@ func countsGroupName(group countsGroup) string {
 	return group.kinds[0]
 }
 
-// timeRecount runs one recount of counts, whose pool timer traces, failing the test with what when
-// it fails, and answers its whole time and each of its statements' (groupTime): every statement of
-// the refresh of the issues' state rows (staleIssueKeys, goneIssueKeys, refreshIssues), summed as
-// "refresh", then each group's statement (recountStatement over the group's classes) in the order
-// sent, which is countsGroups'.
 func timeRecount(t *testing.T, timer *statementTimer, what string, counts CountsDeps) countsRun {
 	t.Helper()
 	timer.take()
@@ -856,11 +600,6 @@ func inMilliseconds(d time.Duration) string {
 	return strconv.FormatFloat(float64(d)/float64(time.Millisecond), 'f', 1, 64) + " ms"
 }
 
-// dropScaleDatabase drops name once pg_stat_activity lists no session connected to it but an
-// autovacuum worker: a backend of the closed pools can still be being torn down when t ends, and
-// Postgres drops no database while another session is connected to it, but ends an autovacuum
-// worker there itself. The wait is the shared one (testwait.Until), whose failure names the
-// sessions counted last. The drop is made once, and an error it answers fails t.
 func dropScaleDatabase(t *testing.T, admin *pgx.Conn, name string) {
 	testwait.Until(t, "no session connected to "+name+", so Postgres drops it (the sessions pg_stat_activity counted last)", func() (int, bool) {
 		var sessions int
@@ -875,22 +614,6 @@ func dropScaleDatabase(t *testing.T, admin *pgx.Conn, name string) {
 	}
 }
 
-// judgeCoverageScale judges the recount at S, the largest scale measured, against the bound the
-// counts loop holds it to, recountBound (coverageRecountTimeout): it fails when four times the
-// longest whole recount at S, of the initial one and every state's, passes recountBound. It fits
-// the whole recount's time in each state of scaleStates to the two smallest scales' points, logging
-// the item count at which it would reach recountBound by a linear fit and by a power law
-// t = a × s^k (k = ln(t2/t1) / ln(s2/s1)), and the smaller of the two as a multiple of the 1 ×
-// corpus's items; the slowest state is the one whose multiple is the smallest, and a state whose
-// recount does not grow between the two scales has no fit. Its last line starts `coverage-scale:`
-// and is printed whatever the verdict, on standard output rather than through t.Log, so the line
-// begins with it in the log. It names S, its items, and the longest whole recount at S, the state
-// it ran in and four times it against recountBound; each window index's build time and size at
-// every scale; for each state the vectors its embedder change dropped at the two smallest scales,
-// where it changes the embedder, the share of embeddings' pages its statistics record as
-// all-visible there, the whole recount there and the fits and their multiple; then the
-// slowest state with the corpus size, in items, at which its whole recount would reach
-// recountBound and that size's multiple, or the states where no fit is defined.
 func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageScalePoint, recountBound time.Duration) {
 	t.Helper()
 	if len(points) < 2 {
@@ -987,7 +710,6 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 	}
 }
 
-// scaleTexts is each point's scale as the corpus script reads it, in the points' order.
 func scaleTexts(points []coverageScalePoint) []string {
 	texts := make([]string, len(points))
 	for i, point := range points {

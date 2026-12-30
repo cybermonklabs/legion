@@ -29,15 +29,17 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/hosttool"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -114,8 +116,8 @@ func newE2ERig(t *testing.T) *e2eRig {
 
 func (r *e2eRig) holds(service, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
-		Active: true, Session: service + "-session", Service: service, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		Active: true, Session: service + "-session", Service: service, ProjectScope: cipheroauth.ProjectScopePerson,
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 }
 
@@ -130,7 +132,7 @@ func e2eRandom(t *testing.T) string {
 
 func e2eCertificates(t *testing.T) (*x509.CertPool, []byte, tls.Certificate) {
 	t.Helper()
-	authority, err := proxyrulestest.NewAuthority("served-addresses e2e CA")
+	authority, err := ciphertest.NewProxyAuthority("served-addresses e2e CA")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,6 +769,7 @@ func TestServedAddressesLive(t *testing.T) {
 		const after = "served-addresses-e2e c-l-record after the sign-in"
 		server.send(t, server.caller, http.MethodGet, e2eServed+"/auth/whoami", http.Header{"User-Agent": {after}}, "")
 		server.requestLineOf(t, after)
+		server.process.awaitLinesQueuedSoFar(t)
 		output := server.process.Output.String()
 		var naming []string
 		for line := range strings.Lines(output[signIn.beforeCallback:]) {
@@ -860,7 +863,7 @@ func TestServedAddressesLive(t *testing.T) {
 			if authorization != "" {
 				header.Set("Authorization", authorization)
 			}
-			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version
+			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
 			peer, err := docspeer.DialContext(context.Background(), address, header, document.Artifact.ID, crdt.New())
 			if err != nil {
 				return "refused: " + err.Error()
@@ -948,10 +951,11 @@ func TestServedAddressesLive(t *testing.T) {
 		written := server.api(t, http.MethodPost, "/api/v1/issues/"+server.issues[owner]+"/artifacts", upload)
 		var document struct {
 			Artifact struct {
+				ID   string `json:"id"`
 				Slug string `json:"slug"`
 			} `json:"artifact"`
 		}
-		if written.status != http.StatusCreated || json.Unmarshal(written.body, &document) != nil || document.Artifact.Slug == "" {
+		if written.status != http.StatusCreated || json.Unmarshal(written.body, &document) != nil || document.Artifact.ID == "" || document.Artifact.Slug == "" {
 			t.Fatalf("write the document: %s", written)
 		}
 		documentRef := "dispatch://" + server.issues[owner] + "/artifact/" + document.Artifact.Slug
@@ -959,6 +963,42 @@ func TestServedAddressesLive(t *testing.T) {
 
 		t.Logf("rebuild-refs: %s", server.rebuildRefs(t))
 		requireCited(t, "the document's references after rebuild-refs", server.citedFrom(t, documentRef, keys, wanted))
+
+		cited := server.api(t, http.MethodPost, "/api/v1/issues/"+keys[0]+"/comments", e2eWrite(map[string]any{"body": documentRef}))
+		if cited.status != http.StatusCreated {
+			t.Fatalf("cite the document from %s: %s", keys[0], cited)
+		}
+		answer := server.api(t, http.MethodGet, "/api/v1/issues/"+keys[0]+"/references", "")
+		var references model.IssueReferences
+		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &references) != nil {
+			t.Fatalf("read the references of %s: %s", keys[0], answer)
+		}
+		linkIndex := slices.IndexFunc(references.Links, func(link model.ReferenceLink) bool {
+			return link.Node.Kind == "artifact" && link.Node.ID == document.Artifact.ID
+		})
+		if linkIndex < 0 {
+			t.Fatalf("the references of %s have no link to %s: %s", keys[0], documentRef, answer.body)
+		}
+		node := references.Links[linkIndex].Node
+		if node.Ref != documentRef {
+			t.Errorf("the artifact link's ref = %q, want %q", node.Ref, documentRef)
+		}
+		if node.State != "live" {
+			t.Errorf("the artifact link's state = %q, want live", node.State)
+		}
+		if node.Visibility != "project" {
+			t.Errorf("the artifact link's visibility = %q, want project", node.Visibility)
+		}
+		if len(references.Members) != 1 || references.Members[0].Artifact.ID != document.Artifact.ID {
+			t.Fatalf("the references of %s have members %#v, want only %s", keys[0], references.Members, documentRef)
+		}
+		member := references.Members[0]
+		if member.Kind != "artifact" {
+			t.Errorf("the artifact member's kind = %q, want artifact", member.Kind)
+		}
+		if member.Address != node.Ref {
+			t.Errorf("the artifact member's address = %q, want its linked node's ref %q", member.Address, node.Ref)
+		}
 
 		for index, link := range links {
 			answer := server.api(t, http.MethodGet, "/api/v1/references?"+url.Values{"to": {pages[index]}}.Encode(), "")

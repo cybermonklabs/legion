@@ -26,6 +26,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
   To repeat a split run, rerun all jobs.
   Results from an earlier attempt cannot complete a later one.
+  A rerun of all jobs tests the head merged into the target branch's current tip, unless that merge conflicts or changes `.github/workflows/ci.yaml`, whose first-attempt copy a rerun runs; `prepare-packages` names the merge it tests, and after a `ci.yaml` change it says to push a new head.
 
 - A push to a pull request cancels the first attempt of `ci` on the head it replaced, also when the new head conflicts with the base and GitHub starts no run for it.
   A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.
@@ -55,8 +56,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
-  Dispatch telemetry runs with the server tests so they share the ClickHouse setup.
+  Dispatch telemetry, the listener and `event-jobs` each run in a job of their own, apart from the server and the other command tests.
   Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
+  The Dispatch API and store packages share a job apart from the other Dispatch packages.
   The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.

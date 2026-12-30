@@ -111,42 +111,47 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 const activationMargin = 5 * time.Minute
 
 type laneState struct {
-	op          string
-	activation  int64
-	activatedAt *time.Time
-	covered     bool
-	heldRow     bool
-	heldByCheck bool
+	isolation         string
+	op                string
+	activation        int64
+	activatedAt       *time.Time
+	covered           bool
+	heldRow           bool
+	heldByCheck       bool
+	receiptContexts   []string
+	receiptFromStatus []bool
 }
 
-const readLaneState = `with latest as (
-		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1
-	), receipt_gaps as (
-		select context, bool_and(kind = $3) as from_status from ci_receipt_uncovered
-		where repo = lower($1) and head_sha = $2 group by context
-	)
-	select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
-		coalesce((select generation from latest), 0), (select recorded_at from latest),
-		exists (select 1 from ci_lane_covers c, latest l where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2),
-		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2),
-		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
-			and h.cause_kind <> $3),
-		array(select context from receipt_gaps order by context),
-		array(select from_status from receipt_gaps order by context)`
+const uncoveredReceipts = `ci_receipt_uncovered where repo = lower(asked.repo) and head_sha = asked.sha`
 
-func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, []Gap, error) {
-	var l laneState
-	var names []string
-	var statuses []bool
-	if err := q.QueryRow(ctx, readLaneState, repo, sha, contracts.GithubStatusKind).
-		Scan(&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck, &names, &statuses); err != nil {
-		return laneState{}, nil, err
-	}
-	gaps := make([]Gap, len(names))
-	for i, name := range names {
-		gaps[i] = Gap{Name: name, FromStatus: statuses[i], Reason: GapCICopyNotApplied}
-	}
-	return l, gaps, nil
+const readLaneStates = `with latest as (
+		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
+	select current_setting('transaction_isolation'), coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
+		coalesce((select generation from latest), 0), (select recorded_at from latest),
+		exists (select 1 from ci_lane_covers c, latest l
+			where c.generation = l.generation and c.repo = lower(asked.repo) and c.head_sha = asked.sha),
+		exists (select 1 from ci_lane_head_holds h, latest l
+			where h.generation = l.generation and h.repo = lower(asked.repo) and h.head_sha = asked.sha),
+		exists (select 1 from ci_lane_head_holds h, latest l
+			where h.generation = l.generation and h.repo = lower(asked.repo) and h.head_sha = asked.sha and h.cause_kind <> $3),
+		receipts.contexts, receipts.from_status
+	from ` + eachAsked + `
+	left join lateral (
+		select coalesce(array_agg(gap.context order by gap.context), '{}'::text[]) as contexts,
+			coalesce(array_agg(gap.from_status order by gap.context), '{}'::boolean[]) as from_status
+		from (
+			select context, bool_and(kind = 'status') as from_status from ` + uncoveredReceipts + ` group by context
+		) gap
+	) receipts on true
+	order by asked.place`
+
+func (l *laneState) scanTargets() []any {
+	return []any{&l.isolation, &l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck,
+		&l.receiptContexts, &l.receiptFromStatus}
+}
+
+func lanesOf(ctx context.Context, q store.Queryer, asked askedHeads) ([]laneState, error) {
+	return collect(ctx, q, readLaneStates, (*laneState).scanTargets, asked.repos, asked.shas, contracts.GithubStatusKind)
 }
 
 const holdOnReplace = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
