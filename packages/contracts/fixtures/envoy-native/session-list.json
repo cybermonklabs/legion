@@ -364,7 +364,7 @@
     },
     {
       "name": "the whole list of a new session",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"remove\":[],\"whole\":true,\"last_write\":null,\"saved\":[],\"new_session\":true,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"remove\":[],\"whole\":true,\"last_write\":null,\"came_by\":null,\"saved\":[],\"new_session\":true,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "start": true,
@@ -373,6 +373,7 @@
         "remove": [],
         "whole": true,
         "last_write": null,
+        "came_by": null,
         "saved": [],
         "new_session": true,
         "presence": {
@@ -404,7 +405,7 @@
     },
     {
       "name": "a whole list on the base that the host remembers",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"came_by\":7,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "start": true,
@@ -417,6 +418,7 @@
         "remove": [],
         "whole": true,
         "last_write": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+        "came_by": 7,
         "saved": [],
         "new_session": false,
         "presence": {
@@ -448,7 +450,7 @@
     },
     {
       "name": "a whole list after a loss of the log",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":null,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":null,\"came_by\":null,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "start": true,
@@ -461,6 +463,7 @@
         "remove": [],
         "whole": true,
         "last_write": null,
+        "came_by": null,
         "saved": [],
         "new_session": false,
         "presence": {
@@ -492,7 +495,7 @@
     },
     {
       "name": "a whole list without the last entry",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"came_by\":null,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "refused": true,
       "reason": "only one of whole and last_write"
     },
@@ -504,15 +507,39 @@
     },
     {
       "name": "a whole list after an entry that is no id",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b\",\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b\",\"came_by\":null,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "refused": true,
       "reason": "last_write is not 32 lowercase hexadecimal characters"
     },
     {
       "name": "a whole list after an entry that is a number",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":7,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":7,\"came_by\":null,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "refused": true,
       "reason": "last_write is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a whole list without its stay on the path",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "only one of whole and came_by"
+    },
+    {
+      "name": "a change with a stay on the path",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":false,\"came_by\":7,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "only one of whole and came_by"
+    },
+    {
+      "name": "a whole list of the stay 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"came_by\":0,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "came_by is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a whole list of a stay that is text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"came_by\":\"7\",\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "came_by is not a whole number from 1 to 9007199254740991"
     },
     {
       "name": "topics that the host has saved, and nothing else",
@@ -650,13 +677,13 @@
     },
     {
       "name": "a whole list on a base at 0",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":0,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":0,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"came_by\":null,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "refused": true,
       "reason": "list_seq is not a whole number from 1 to 9007199254740991"
     },
     {
       "name": "a whole list without a start",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":null,\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"saved\":[],\"new_session\":false}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":null,\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"came_by\":null,\"saved\":[],\"new_session\":false}",
       "refused": true,
       "reason": "a whole list without start"
     },

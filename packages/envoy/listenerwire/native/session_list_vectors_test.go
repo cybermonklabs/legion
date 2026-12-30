@@ -35,7 +35,10 @@ func plainListRequest(c native.SessionListRequest) map[string]any {
 	}
 	set(fields, "path_change_saved", c.PathChangeSaved)
 	if c.Whole {
-		fields["last_write"] = plainLastWrite(c.LastWrite)
+		fields["last_write"], fields["came_by"] = plainLastWrite(c.LastWrite), nil
+		if c.CameBy != 0 {
+			fields["came_by"] = c.CameBy
+		}
 	}
 	return fields
 }
@@ -129,6 +132,8 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		"a start without the presence":   func(c *native.SessionListRequest) { c.Start = true },
 		"a whole list without a start":   func(c *native.SessionListRequest) { c.Whole = true },
 		"a last entry beside a change":   func(c *native.SessionListRequest) { c.LastWrite = c.Base.Write },
+		"a stay beside a change":         func(c *native.SessionListRequest) { c.CameBy = 7 },
+		"the end beside a stay":          func(c *native.SessionListRequest) { c.Base, c.End, c.CameBy = nil, "s1", 7 },
 		"the end beside a last entry":    func(c *native.SessionListRequest) { c.Base, c.End, c.LastWrite = nil, "s1", c.Base.Write },
 		"a base without its log":         func(c *native.SessionListRequest) { c.Base.LogID = "" },
 		"a base without its write":       func(c *native.SessionListRequest) { c.Base.Write = "" },

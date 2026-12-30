@@ -81,6 +81,7 @@ test("an encoder refuses what its decoder refuses", () => {
   expect(refused({ start: true })).toContain("only one of start and presence");
   expect(refused({ whole: true })).toContain("without start");
   expect(refused({ last_write: null })).toContain("only one of whole and last_write");
+  expect(refused({ came_by: null })).toContain("only one of whole and came_by");
   expect(refused({ base: { log_id: "", list_seq: 1n, write: "4f".repeat(16) } })).toContain(
     "log_id"
   );

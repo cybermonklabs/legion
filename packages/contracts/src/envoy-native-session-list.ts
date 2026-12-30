@@ -88,8 +88,9 @@ export interface SessionListBase {
  * end, or null for none. `add` and `remove` are the topics whose change was never answered. With `whole`,
  * only beside `start` after `no_list`, `add` is the list saved under that base, unless `no_list.came_by`
  * differs from the saved list's: then it is what the agent follows now. Unanswered changes follow it.
- * A whole list, and no other, has `last_write`: the one of the `no_list` that it answers. The service takes the
- * list only while that is still the session's last entry, so a late one undoes no end.
+ * A whole list, and no other, has `last_write` and `came_by`: those of the `no_list` that it answers, each null
+ * where that named none. The service takes the list only while both still hold, so a late one undoes no end and
+ * counts for no other stay on the path.
  * `start` is true for a program's first list, which has the `presence` of the session.
  * `saved` are the topics of an earlier answer that the host has saved now.
  * `new_session` is true from a program that starts the session for the
@@ -114,6 +115,7 @@ export interface SessionListChange {
   readonly remove: readonly string[];
   readonly whole: boolean;
   readonly last_write?: string | null;
+  readonly came_by?: bigint | null;
   readonly saved: readonly string[];
   readonly new_session: boolean;
   readonly replaces?: readonly string[];
@@ -251,6 +253,10 @@ function baseTexts(base: SessionListBase): Field[] {
   ];
 }
 
+function readStay(reader: RecordReader): { readonly came_by: bigint | null } {
+  return { came_by: reader.isNull("came_by") ? null : count(reader, "came_by") };
+}
+
 function readLastWrite(reader: RecordReader): { readonly last_write: string | null } {
   return { last_write: reader.isNull("last_write") ? null : hexId(reader, "last_write") };
 }
@@ -292,6 +298,7 @@ export function decodeSessionListRequest(body: string | Uint8Array): SessionList
   const base = reader.isNull("base") ? null : readBase(reader.object("base"));
   if (whole && !start) reader.fail("a whole list without start");
   if (whole !== reader.has("last_write")) reader.fail("only one of whole and last_write");
+  if (whole !== reader.has("came_by")) reader.fail("only one of whole and came_by");
   if (start !== reader.has("presence")) reader.fail("only one of start and presence");
   for (const key of ["path_change", "path_change_saved"]) {
     if (!start && reader.has(key)) reader.fail(`${key} without start`);
@@ -303,7 +310,7 @@ export function decodeSessionListRequest(body: string | Uint8Array): SessionList
     add: texts(reader, "add"),
     remove: texts(reader, "remove"),
     whole,
-    ...(whole ? readLastWrite(reader) : {}),
+    ...(whole ? { ...readLastWrite(reader), ...readStay(reader) } : {}),
     saved: texts(reader, "saved"),
     new_session: reader.boolean("new_session"),
     ...readReplaces(reader),
@@ -329,6 +336,7 @@ export function encodeSessionListRequest(request: SessionListRequest): string {
           ["remove", textsText(request.remove)],
           ["whole", String(request.whole)],
           ...present("last_write", request.last_write, orNull),
+          ...present("came_by", request.came_by, String),
           ["saved", textsText(request.saved)],
           ["new_session", String(request.new_session)],
           ...present("replaces", request.replaces, textsText),
