@@ -3,13 +3,11 @@ package delivery
 import (
 	"fmt"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
@@ -21,9 +19,6 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 	end := days[1].AddDate(0, 0, 1)
 	const bound = 50
 
-	if _, err := pool.Exec(ctx, `alter table delivery_runs disable trigger delivery_runs_changed`); err != nil {
-		t.Fatalf("stop logging the runs' changes: %v", err)
-	}
 	seedFirstDay := func(t *testing.T, from, to int) {
 		t.Helper()
 		for _, seed := range []struct {
@@ -33,19 +28,13 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 			if _, err := pool.Exec(ctx, `
 				insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at,
 					started_at, completed_at, created_at, url, head_branch, event, conclusion)
-				select $1::text, $2::bigint + n, $3::text, case when $3::text = 'pr_checks' then (n % 1000)::int + 1 end,
+				select $1::text, $2::bigint + n, $3::text, case when $3::text = 'pr_checks' then (n % 10)::int + 1 end,
 					lpad(($2::bigint + n)::text, 40, '0'), at, at, at + interval '1 minute', at,
 					'https://github.com/' || $1::text || '/actions/runs/' || ($2::bigint + n), $4::text, $5::text, 'success'
 				from generate_series($6::int, $7::int - 1) n, lateral (select $8::timestamptz + n * interval '500 milliseconds' as at) moment
 			`, settings.DeployRepo, seed.first, seed.kind, seed.branch, seed.event, from, to, days[0].Add(time.Minute)); err != nil {
 				t.Fatalf("seed %d %s runs on the first day: %v", to-from, seed.kind, err)
 			}
-		}
-	}
-	analyze := func(t *testing.T) {
-		t.Helper()
-		if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_runs, delivery_run_jobs`); err != nil {
-			t.Fatalf("analyze the runs: %v", err)
 		}
 	}
 
@@ -68,7 +57,6 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 	`, settings.DeployRepo, second, waitingJob, waitingStep); err != nil {
 		t.Fatalf("seed the second day's jobs: %v", err)
 	}
-	analyze(t)
 
 	t.Run("at the bound", func(t *testing.T) {
 		ci, err := readCIDays(ctx, pool, settings.DeployRepo, days, names, bound)
@@ -109,9 +97,33 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		}
 	})
 
+	t.Run("at the bound with applies, which the next day's first ship joins", func(t *testing.T) {
+		wantDeploys, err := ReadDeploys(ctx, pool, settings, days[0], days[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		const applyRuns = bound + 1
+		answered, err := readDaysDeploys(ctx, pool, settings, days, true, applyRuns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answered.Refused[0] != nil || answered.Refused[1] != nil {
+			t.Errorf("ReadDaysDeploys refused a day at or below the bound: %v, %v", answered.Refused[0], answered.Refused[1])
+		}
+		if len(answered.Deploys[0].Started.Runs) != bound || !reflect.DeepEqual(answered.Deploys[0], wantDeploys) {
+			t.Errorf("first day's deploys hold %d runs, want all %d in ReadDeploys' order and with its jobs", len(answered.Deploys[0].Started.Runs), bound)
+		}
+		refused, err := readDaysDeploys(ctx, pool, settings, days, true, bound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := refused.Refused[0]; got == nil || got.Rows != RefusedApplyRuns {
+			t.Errorf("a day of %d started runs and %d apply runs, read with bound %d, is refused as %v, want %s", bound, applyRuns, bound, got, RefusedApplyRuns)
+		}
+	})
+
 	t.Run("one past the bound", func(t *testing.T) {
 		seedFirstDay(t, bound, bound+1)
-		analyze(t)
 		firstWindow := fmt.Sprintf("[%s, %s)", days[0].Format(time.RFC3339Nano), days[1].Format(time.RFC3339Nano))
 		checkRefusal := func(t *testing.T, got *RefusedWindow, want RefusedRows) {
 			t.Helper()
@@ -119,7 +131,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 				t.Fatalf("first day's refusal is %#v, want %s of %s in %s, bound %d", got, want, settings.DeployRepo, firstWindow, bound)
 			}
 			text := got.String()
-			for _, part := range []string{firstWindow, strconv.Itoa(bound), settings.DeployRepo, string(want)} {
+			for _, part := range []string{firstWindow, fmt.Sprintf("more than %d ", bound), settings.DeployRepo, string(want)} {
 				if !strings.Contains(text, part) {
 					t.Errorf("refusal %q does not name %q", text, part)
 				}
@@ -183,24 +195,48 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		}
 	})
 
-	t.Run("the exported reads ask for one run past the production bound", func(t *testing.T) {
+	t.Run("the exported reads send the production bound", func(t *testing.T) {
 		statements := &storetest.StatementArgsRecorder{}
 		traced := storetest.Traced(t, pool, statements, nil)
-		if _, err := ReadCIDays(ctx, traced, settings.DeployRepo, days, names); err != nil {
+		ci, err := ReadCIDays(ctx, traced, settings.DeployRepo, days, names)
+		if err != nil {
 			t.Fatal(err)
 		}
+		if ci[0].Refused != nil || len(ci[0].Checks.Runs) != bound+1 || len(ci[0].Deploys.Runs) != bound+1 {
+			t.Errorf("ReadCIDays answered %d checks and %d pushes of the first day (refusal: %v), want %d of each",
+				len(ci[0].Checks.Runs), len(ci[0].Deploys.Runs), ci[0].Refused, bound+1)
+		}
 		for _, applies := range []bool{false, true} {
-			if _, err := ReadDaysDeploys(ctx, traced, settings, days, applies); err != nil {
+			deploys, err := ReadDaysDeploys(ctx, traced, settings, days, applies)
+			if err != nil {
 				t.Fatal(err)
 			}
+			if deploys.Refused[0] != nil || len(deploys.Deploys[0].Started.Runs) != bound+1 {
+				t.Errorf("ReadDaysDeploys with applies=%v answered %d deploy runs of the first day (refusal: %v), want %d",
+					applies, len(deploys.Deploys[0].Started.Runs), deploys.Refused[0], bound+1)
+			}
 		}
-		sent := statements.Matching("delivery_runs", "as d(from_at, to_at, i)")
-		if len(sent) != 4 {
-			t.Fatalf("the exported reads sent %d reads of the days' runs, want 4: checks, pushes, and deploys without and with applies", len(sent))
+		if _, err := ReadCIRows(ctx, traced, settings.DeployRepo, days[0], days[1], names); err != nil {
+			t.Fatal(err)
 		}
-		for _, statement := range sent {
-			if got := statement.Args[len(statement.Args)-1]; got != maxRunsPerWindow+1 {
-				t.Errorf("a read of the days' runs asks for at most %v runs a day, want %d:\n%s", got, maxRunsPerWindow+1, statement.SQL)
+		if _, err := ReadDeploys(ctx, traced, settings, days[0], days[1]); err != nil {
+			t.Fatal(err)
+		}
+		for _, reads := range []struct {
+			what, window string
+			sent, limit  int
+		}{
+			{"the days' runs", "as d(from_at, to_at, i)", 4, maxRunsPerWindow + 1},
+			{"one window's runs", "started_at >= $3 and started_at < $4", 3, maxRunsPerWindow},
+		} {
+			sent := statements.Matching("delivery_runs", reads.window)
+			if len(sent) != reads.sent {
+				t.Errorf("the exported reads sent %d reads of %s, want %d", len(sent), reads.what, reads.sent)
+			}
+			for _, statement := range sent {
+				if got := statement.Args[len(statement.Args)-1]; got != reads.limit {
+					t.Errorf("a read of %s is limited to %v runs, want %d:\n%s", reads.what, got, reads.limit, statement.SQL)
+				}
 			}
 		}
 	})
