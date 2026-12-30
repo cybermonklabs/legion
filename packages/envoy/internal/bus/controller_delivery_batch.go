@@ -59,25 +59,11 @@ type deliveryPartsResult struct {
 // copies in input order. Answers report each copy's result. Outcome.Stored counts the accepted
 // prefix, and Outcome.Sent counts effect messages handed to NATS, including staged parts.
 func (c *Client) PublishAutomaticBatchUntil(ctx context.Context, items []AutomaticDeliveryBatchItem, deadline func() time.Time) BatchSends {
-	return c.publishAutomaticBatch(ctx, items, c.automaticDeliveryDeadline(deadline))
+	return c.WindowUntil(deadline).PublishAutomaticBatch(ctx, items)
 }
 
-// PublishAutomaticBatchUntil keeps all forward writes on the reply path's confirmed connection.
-func (rp *ReplyPath) PublishAutomaticBatchUntil(ctx context.Context, items []AutomaticDeliveryBatchItem, deadline func() time.Time) BatchSends {
-	life := rp.confirmedLife()
-	checkDeadline := rp.client.automaticDeliveryDeadline(deadline)
-	return rp.client.publishAutomaticBatch(ctx, items, func() error {
-		if life == 0 || rp.confirmedLife() != life {
-			return ErrReplyPathShut
-		}
-		if strings.HasPrefix(rp.inbox, nats.InboxPrefix) {
-			return ErrSharedInboxTakesNoBatch
-		}
-		return checkDeadline()
-	})
-}
-
-func (c *Client) publishAutomaticBatch(ctx context.Context, items []AutomaticDeliveryBatchItem, check func() error) BatchSends {
+// PublishAutomaticBatch reserves and stores effects on this window's pinned connection.
+func (w *window) PublishAutomaticBatch(ctx context.Context, items []AutomaticDeliveryBatchItem) BatchSends {
 	answers := make([]<-chan error, len(items))
 	effects := make([]automaticDeliveryEffect, len(items))
 	for i := range effects {
@@ -88,7 +74,7 @@ func (c *Client) publishAutomaticBatch(ctx context.Context, items []AutomaticDel
 	items = slices.Clone(items)
 	go func() {
 		outcome := BatchOutcome{}
-		parts, err := c.storeAutomaticBatch(ctx, items, effects, check)
+		parts, err := w.storeAutomaticBatch(ctx, items, effects)
 		for i := range effects {
 			effect := &effects[i]
 			if effect.part != 0 && effect.part <= parts {
@@ -112,14 +98,34 @@ func (c *Client) publishAutomaticBatch(ctx context.Context, items []AutomaticDel
 	return BatchSends{Answers: answers, Outcome: outcomes}
 }
 
-func (c *Client) storeAutomaticBatch(parent context.Context, items []AutomaticDeliveryBatchItem, effects []automaticDeliveryEffect, check func() error) (int, error) {
+func (w *window) storeAutomaticBatch(parent context.Context, items []AutomaticDeliveryBatchItem, effects []automaticDeliveryEffect) (int, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
 	if len(items) > maxAutomaticDeliveryBatch {
 		return 0, fmt.Errorf("an automatic delivery batch holds at most %d effects", maxAutomaticDeliveryBatch)
 	}
+	check := func() error {
+		if err := w.closed(); err != nil {
+			return err
+		}
+		if w.sharedInbox {
+			return &BatchStopError{Cause: ErrSharedInboxTakesNoBatch}
+		}
+		if err := w.expired(); err != nil {
+			return err
+		}
+		return w.pinLost()
+	}
 	if err := check(); err != nil {
+		return 0, err
+	}
+	batchCtx, end, started := w.answers.batch(parent)
+	if !started {
+		return 0, ErrWindowStopped
+	}
+	defer end()
+	if err := w.pinToSend(); err != nil {
 		return 0, err
 	}
 	recipients := make(map[string]*automaticDeliveryRecipient)
@@ -148,11 +154,15 @@ func (c *Client) storeAutomaticBatch(parent context.Context, items []AutomaticDe
 	if len(ordered) == 0 {
 		return 0, nil
 	}
-	ctx, cancel := clock.WithShownTimeout(c.publishAcknowledgementClock, parent, PublishBound)
+	c := w.client
+	ctx, cancel := clock.WithShownTimeout(c.publishAcknowledgementClock, batchCtx, PublishBound)
 	defer cancel()
 	watch, err := c.watchForSend(ctx)
 	if err != nil {
 		return 0, err
+	}
+	if watch.life != w.lifeEnded() {
+		return 0, ErrUnavailable
 	}
 	watch.beforePublish = func() error {
 		if watch.lostRequest() {

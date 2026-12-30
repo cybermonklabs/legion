@@ -88,6 +88,7 @@ var ErrReplyPathShut = fmt.Errorf("%w: the reply path is not confirmed", ErrUnav
 type Sender interface {
 	BatchRefusals(items []contracts.Envelope) (refusals []error, window error)
 	PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends
+	PublishAutomaticBatch(ctx context.Context, items []AutomaticDeliveryBatchItem) BatchSends
 	PublishAsync(item contracts.Envelope) <-chan error
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error

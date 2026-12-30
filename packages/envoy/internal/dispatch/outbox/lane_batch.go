@@ -111,8 +111,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 		return false, nil
 	}
 	guarded := run[0].batchNeedsReservation()
-	automatic, canReserve := deps.Publisher.(automaticBatchPublisher)
-	if guarded && (!deps.ControllerDeliveryGate || !canReserve) {
+	if guarded && !deps.ControllerDeliveryGate {
 		return false, nil
 	}
 	items := make([]contracts.Envelope, len(run))
@@ -167,7 +166,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 			}
 			batch[i] = bus.AutomaticDeliveryBatchItem{SessionID: sessionID, Envelope: item, MessageID: bus.StoredMsgID(item)}
 		}
-		sends = automatic.PublishAutomaticBatchUntil(ctx, batch, deps.holdDeadline)
+		sends = sender.PublishAutomaticBatch(ctx, batch)
 	} else {
 		sends = sender.PublishBatchAsync(ctx, items[:cut])
 	}
@@ -176,7 +175,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	case completed := <-sends.Outcome:
 		deps.countWindow(completed)
 		deps.noteBatches(completed)
-		if !guarded && completed.Sent == 0 && errors.Is(completed.Err, bus.ErrBatchStopped) {
+		if completed.Sent == 0 && errors.Is(completed.Err, bus.ErrBatchStopped) {
 			c.alone = max(c.alone, c.next+cut)
 			return false, nil
 		}

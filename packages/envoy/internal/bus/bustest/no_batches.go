@@ -22,9 +22,18 @@ func (NoBatches) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 
 // PublishBatchAsync answers a stop with nothing sent, as the call returns.
 func (NoBatches) PublishBatchAsync(_ context.Context, items []contracts.Envelope) bus.BatchSends {
+	return stopBatch(len(items))
+}
+
+// PublishAutomaticBatch leaves test copies to the single-publish path.
+func (NoBatches) PublishAutomaticBatch(_ context.Context, items []bus.AutomaticDeliveryBatchItem) bus.BatchSends {
+	return stopBatch(len(items))
+}
+
+func stopBatch(count int) bus.BatchSends {
 	answer := make(chan bus.BatchOutcome, 1)
 	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: errNoBatches}}
-	return FanOutBatch(len(items), answer)
+	return FanOutBatch(count, answer)
 }
 
 // Stop does nothing: the test sender has no batch to stop and no answer to take back.

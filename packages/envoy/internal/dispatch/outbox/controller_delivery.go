@@ -104,10 +104,6 @@ func controllerDeliveryGateUnavailable(item contracts.Envelope, subject string) 
 		item.ControllerDelivery, item.EventID, subject, bus.ControllerDeliveryGateEnvVar)
 }
 
-type automaticBatchPublisher interface {
-	PublishAutomaticBatchUntil(context.Context, []bus.AutomaticDeliveryBatchItem, func() time.Time) bus.BatchSends
-}
-
 func classifyPlannedSessionCopy(send *chainSend, item contracts.Envelope) contracts.Envelope {
 	if send.dest.forward != nil || item.ControllerDelivery != "" || !bus.RequiresControllerDeliveryClass(send.dest.subject, item) {
 		return item

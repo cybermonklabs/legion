@@ -131,16 +131,16 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []cont
 	})
 }
 
-func (p *laneRecordingPublisher) PublishAutomaticBatchUntil(ctx context.Context, batch []bus.AutomaticDeliveryBatchItem, deadline func() time.Time) bus.BatchSends {
+func (s laneRecordingSender) PublishAutomaticBatch(ctx context.Context, batch []bus.AutomaticDeliveryBatchItem) bus.BatchSends {
 	items := make([]contracts.Envelope, len(batch))
 	for i, send := range batch {
 		items[i] = send.Envelope
 	}
-	return p.recordBatch(ctx, items, true, func() bus.BatchSends {
-		if p.beforeAutomaticBatch != nil {
-			p.beforeAutomaticBatch(ctx)
+	return s.publisher.recordBatch(ctx, items, true, func() bus.BatchSends {
+		if hook := s.publisher.beforeAutomaticBatch; hook != nil {
+			hook(ctx)
 		}
-		return p.Publisher.(automaticBatchPublisher).PublishAutomaticBatchUntil(ctx, batch, deadline)
+		return s.Sender.PublishAutomaticBatch(ctx, batch)
 	})
 }
 
@@ -443,7 +443,9 @@ func TestAGuardedBatchSuppressesControllerCopiesAndKeepsOrdinaryCopiesInOrder(t 
 			items = append(items, bus.AutomaticDeliveryBatchItem{SessionID: recipient, Envelope: item, MessageID: bus.StoredMsgID(item)})
 		}
 	}
-	sends := scene.publisher.PublishAutomaticBatchUntil(t.Context(), items, nil)
+	window := scene.publisher.WindowUntil(nil)
+	defer window.Stop()
+	sends := window.PublishAutomaticBatch(t.Context(), items)
 	if len(sends.Answers) != len(items) {
 		t.Fatalf("got %d guarded answers for %d inputs", len(sends.Answers), len(items))
 	}
@@ -520,6 +522,56 @@ func TestAnImplicitRouteBatchRechecksMembershipAfterTheOutboxPlansItsCopies(t *t
 		t.Errorf("the route got reservations %+v, want only the first single's commit", got)
 	}
 	scene.assertPublishedWithoutAttempts(t, written)
+}
+
+func TestAGuardedBatchKeepsTheConnectionPinnedByPreflight(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	path, err := bus.DialReplyPath([]string{scene.proxy.URL()}, "_INBOX_envoy.dispatch.lane-reconnect.outbox", nil,
+		bus.WithReconnectWait(10*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(path.Close)
+	scene.publisher.Publisher = path
+	testwait.Eventually(t, "the original reply path to be confirmed", path.Connected)
+
+	scene.publisher.beforeAutomaticBatch = func(context.Context) {
+		scene.proxy.Cut()
+		defer scene.proxy.Restore()
+		testwait.Eventually(t, "the original reply path to end", func() bool { return !path.Connected() })
+		scene.proxy.Restore()
+		testwait.Eventually(t, "the replacement reply path to be confirmed", path.Connected)
+	}
+	dest := destination{subject: laneReaderSubject(), controllerDelivery: contracts.ControllerDeliveryRoutine}
+	chain := laneStateChainOf("T-1", dest, dest, dest)
+	for _, send := range chain.sends {
+		send.event.item.Source = "dispatch"
+	}
+	deps := scene.outbox.deps
+	sender := scene.publisher.WindowUntil(nil)
+	defer sender.Stop()
+	issued, outcome := issueRun(t.Context(), deps, sender, chain, deps.laneWindow())
+	if !issued {
+		t.Fatal("the outbox did not issue the guarded run")
+	}
+	if outcome != nil {
+		testwait.Receive(t, "the guarded run's outcome", outcome)
+	}
+	calls, _ := scene.publisher.snapshot()
+	if len(calls) != 1 || !calls[0].answered {
+		t.Fatalf("guarded batch calls = %+v, want one answered batch", calls)
+	}
+	if got := calls[0].outcome; got.Sent != 0 || got.Stored != 0 || !errors.Is(got.Err, bus.ErrUnavailable) {
+		t.Errorf("guarded run after the pinned connection ended = %+v, want no handoffs or storage and ErrUnavailable", got)
+	}
+	bySubject, _ := streamOrder(t, scene.conn)
+	if got := bySubject[laneReaderSubject()]; len(got) != 0 {
+		t.Errorf("the route stored %v after the pinned connection ended", got)
+	}
+	if got := scene.reservations(t, laneReader); got != (laneReservations{}) {
+		t.Errorf("the route got reservations %+v after the pinned connection ended", got)
+	}
 }
 
 type laneReservations struct{ pending, committed, canceled int }
