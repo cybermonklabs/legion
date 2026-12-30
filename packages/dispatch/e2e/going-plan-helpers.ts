@@ -41,8 +41,18 @@ export async function issuesOf(
   return keys;
 }
 
-export async function ask(page: Page, words: string): Promise<string> {
+export async function typeRequest(page: Page, words: string): Promise<void> {
   await box(page).fill(words);
+  if ((await bar(page).getByRole("combobox", { exact: true, name: "Search" }).count()) > 0) {
+    await expect(
+      bar(page).locator('[id="search-option-do"]'),
+      `the Do row that Enter takes for “${words}”`
+    ).toHaveAttribute("aria-selected", "true");
+  }
+}
+
+export async function ask(page: Page, words: string): Promise<string> {
+  await typeRequest(page, words);
   const started = runStart(page);
   await page.keyboard.press("Enter");
   const id = await started;
@@ -80,8 +90,13 @@ export function runStart(page: Page): Promise<string | undefined> {
         new URL(response.url()).pathname === "/api/v2/going-runs"
     )
     .then(async (response) => {
-      const body = (await response.json()) as { id?: string };
-      return body.id;
+      const body: unknown = await response.json();
+      return body !== null &&
+        typeof body === "object" &&
+        "id" in body &&
+        typeof body.id === "string"
+        ? body.id
+        : undefined;
     });
 }
 

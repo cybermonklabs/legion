@@ -11,6 +11,7 @@ import {
   planRow,
   priorityOf,
   runStart,
+  typeRequest,
   untick,
 } from "./going-plan-helpers";
 import { expect, test } from "./test";
@@ -77,8 +78,10 @@ test("an untick lives through a second correction typed while the first is plann
   await expect(plan.getByRole("checkbox"), "a tick for each of the two rows").toHaveCount(2);
   await untick(plan, plan.getByRole("checkbox", { name: new RegExp(`${tiller}$`, "u") }));
 
-  const first = ask(page, `also set ${quadrant} to P1`);
+  const first = runStart(page);
   const second = runStart(page);
+  await typeRequest(page, `also set ${quadrant} to P1`);
+  await page.keyboard.press("Enter");
   await box(page).fill(`and keep ${tiller} as it is`);
   await page.keyboard.press("Enter");
   expect(await first, "the run of the first correction").toEqual(expect.any(String));
