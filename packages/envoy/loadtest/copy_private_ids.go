@@ -313,7 +313,7 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		rule := copyRules[table]
 		var cols []copyRepoColumn
 		for _, c := range byTable[table] {
-			if _, kept := rule.KeptCols[c.name]; !copyBranchColumn(table, c.name) && (kept || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
+			if _, kept := rule.KeptCols[c.name]; !copyBranchColumn(table, c.name) && (kept || slices.Contains(copyPathColumns[table], c.name) || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
 				(c.typ == "bytea" && slices.Contains(rule.MetaTextCols, c.name))) {
 				continue
 			}
@@ -711,6 +711,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	for i, key := range held {
 		keyRenames[i] = copyRename{old: key, new: x.keys[key]}
 	}
+	if err := keepCopyOwners(ctx, tx, copyVersionMaps{keys: keyRenames}.names); err != nil {
+		return nil, err
+	}
 	x.keepRoles(roleIDs)
 	documentMaps := copyVersionMaps{ids: x, repos: repos, keys: keyRenames, seed: seed, branches: newCopyBranchMap(publicBranches)}
 	reseed, err := documentMaps.rewrite(ctx, pool, tx, documents, privateProjects)
@@ -1023,6 +1026,10 @@ func (x *copyPrivateIDs) roleAt(part string, i int) string {
 }
 
 func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
+	return x.jsonText(raw, x.text, x.text)
+}
+
+func (x *copyPrivateIDs) jsonText(raw string, key, text func(string) string) (string, bool, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
 	var value any
@@ -1030,8 +1037,8 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 		return "", false, err
 	}
 	changed := false
-	text := func(s string) string {
-		out := x.text(s)
+	rename := func(s string, by func(string) string) string {
+		out := by(s)
 		changed = changed || out != s
 		return out
 	}
@@ -1039,7 +1046,7 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	walk = func(v any) any {
 		switch v := v.(type) {
 		case string:
-			return text(v)
+			return rename(v, text)
 		case []any:
 			for i := range v {
 				v[i] = walk(v[i])
@@ -1053,7 +1060,7 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 					out[k] = x.origin(origin, &changed)
 					continue
 				}
-				out[text(k)] = walk(e)
+				out[rename(k, key)] = walk(e)
 			}
 			return out
 		}
@@ -1312,6 +1319,17 @@ func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, 
 }
 
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
+	key, text := x.text, x.text
+	switch c.table + "." + c.name {
+	case "ci_check_maps.workflows":
+		text = func(path string) string { return path }
+	case "merge_window_code_owners.content":
+		text = x.ownersText
+	case "merge_window_passes.missing_facts":
+		key = x.labelText
+	case "merge_window_verdicts.title":
+		text = x.labelText
+	}
 	one := func(s string) (string, bool, error) {
 		if c.table == "issue_role_session_holders" && c.name == "claim" {
 			if project, issue, role, ok := legionclaim.CutClaimToken(s); ok {
@@ -1320,9 +1338,9 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 			}
 		}
 		if c.typ == "json" || c.typ == "jsonb" {
-			return x.json(s)
+			return x.jsonText(s, key, text)
 		}
-		out := x.text(s)
+		out := text(s)
 		return out, out != s, nil
 	}
 	switch v := v.(type) {
