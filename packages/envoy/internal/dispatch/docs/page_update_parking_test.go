@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -594,7 +595,7 @@ func TestAParkedDeletionRepairsAnAnsweredBlockAfterTheCloseSweepEnds(t *testing.
 	joined, ledger := pair.taskA.Join(closeSweep, tx)
 	defer ledger.Discard()
 	endSweep()
-	if err := pair.taskA.WriteIssueAskStates(joined, "DOC-1", []model.Ask{ask}, model.Actor{Kind: "user", ID: "alice"}, true); !errors.Is(err, context.Canceled) {
+	if err := pair.taskA.WriteIssueAskStates(joined, "DOC-1", []asks.Ask{ask}, model.Actor{Kind: "user", ID: "alice"}, true); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the ended close sweep returned %v, want context.Canceled", err)
 	}
 	ledger.Discard()

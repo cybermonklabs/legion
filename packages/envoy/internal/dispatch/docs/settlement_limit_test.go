@@ -791,38 +791,75 @@ func TestAStoppedDocumentGetsItsNextTryInAMinuteAlsoWhileAPersonTypes(t *testing
 
 func TestAnErrorBeforeTheLockOfALateSettlementKeepsItsTwoSeconds(t *testing.T) {
 	t.Parallel()
-	l := newStoredLimitedSettlement(t, "start\n")
-	l.service.settle = DefaultSettle
-	rename := func(from, to string) {
-		if _, err := l.database.Pool.Exec(context.Background(), "alter table doc_settlements_pending rename column "+from+" to "+to); err != nil {
-			t.Fatalf("rename %s to %s: %v", from, to, err)
+	for name, runs := range map[string]func(t *testing.T, l *limitedSettlement){
+		"on its own": func(_ *testing.T, l *limitedSettlement) { l.fake.Advance(DefaultSettle) },
+		"after a later settlement left it the work": runsAfterALaterOneLeft,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := newStoredLimitedSettlement(t, "start\n")
+			l.service.settle = DefaultSettle
+			rename := func(from, to string) {
+				if _, err := l.database.Pool.Exec(context.Background(), "alter table doc_settlements_pending rename column "+from+" to "+to); err != nil {
+					t.Fatalf("rename %s to %s: %v", from, to, err)
+				}
+			}
+			l.edit(t, "start", "start edited")
+			live := l.service.srv.GetDoc(l.document)
+			before, _, _ := latestDocumentVersion(t, l.database, l.document)
+			state := l.service.room(l.document)
+			state.mu.Lock()
+			state.unsettledSince = l.fake.Now().Add(-2 * defaultSettlementLimits.unsettled)
+			state.mu.Unlock()
+			rename("stops", "stops_away")
+			runs(t, l)
+			l.awaitTry(t, "the first try to fail", func() bool { return l.tries.Load() > 0 })
+			tries := l.tries.Load()
+			rename("stops_away", "stops")
+			if l.service.roomFailed(l.document) || l.service.srv.GetDoc(l.document) != live {
+				t.Fatal("the document closed on one ordinary error")
+			}
+			l.fake.AwaitArmedAt(t, "the try after the error", l.fake.Now().Add(DefaultSettle))
+			l.fake.Advance(DefaultSettle - time.Millisecond)
+			if got := l.tries.Load(); got != tries {
+				t.Fatalf("%d tries ran before 2 s had passed since the error, want %d", got, tries)
+			}
+			l.fake.Advance(time.Millisecond)
+			if after, _, _ := latestDocumentVersion(t, l.database, l.document); after != before+1 {
+				t.Fatalf("the document's latest version is %d 2 s after the error, want %d", after, before+1)
+			}
+			l.requireOpen(t, live)
+			l.requireStoredOnce(t, "start", "edited")
+		})
+	}
+}
+
+func runsAfterALaterOneLeft(t *testing.T, l *limitedSettlement) {
+	t.Helper()
+	slots := l.service.settlementSlots
+	var others []*settlementSlot
+	for range settlementsAtOnce {
+		other := &settlementSlot{slots: slots, place: slots.newPlace(l.fake.Now())}
+		if err := other.take(t.Context(), "", true); err != nil {
+			t.Fatalf("take a place of another settlement: %v", err)
 		}
+		others = append(others, other)
 	}
-	l.edit(t, "start", "start edited")
-	live := l.service.srv.GetDoc(l.document)
-	before, _, _ := latestDocumentVersion(t, l.database, l.document)
-	state := l.service.room(l.document)
-	state.mu.Lock()
-	state.unsettledSince = l.fake.Now().Add(-2 * defaultSettlementLimits.unsettled)
-	state.mu.Unlock()
-	rename("stops", "stops_away")
-	l.fake.Advance(DefaultSettle)
-	l.awaitTry(t, "the first try to fail", func() bool { return l.tries.Load() > 0 })
-	rename("stops_away", "stops")
-	if l.service.roomFailed(l.document) || l.service.srv.GetDoc(l.document) != live {
-		t.Fatal("the document closed on one ordinary error")
+	l.service.settleAfter(l.document, 0)
+	testwait.Until(t, "the settlement to wait for a place", func() (int, bool) {
+		waiting := settlementsWaiting(l.service)
+		return waiting, waiting == 1
+	})
+	l.service.settleAfter(l.document, 0)
+	testwait.Until(t, "the later settlement to leave the work to the one that waits", func() (string, bool) {
+		state := l.service.lockState(l.document)
+		defer l.service.unlockState(l.document, state)
+		tries, armed := l.tries.Load(), l.service.isSettleTimerArmed(state.settle)
+		return fmt.Sprintf("%d started, one more is to start: %t", tries, armed), tries == 2 && !armed
+	})
+	for _, other := range others {
+		other.giveBack()
 	}
-	l.fake.AwaitArmedAt(t, "the try after the error", l.fake.Now().Add(DefaultSettle))
-	l.fake.Advance(DefaultSettle - time.Millisecond)
-	if got := l.tries.Load(); got != 1 {
-		t.Fatalf("%d tries ran before 2 s had passed since the error, want one", got)
-	}
-	l.fake.Advance(time.Millisecond)
-	if after, _, _ := latestDocumentVersion(t, l.database, l.document); after != before+1 {
-		t.Fatalf("the document's latest version is %d 2 s after the error, want %d", after, before+1)
-	}
-	l.requireOpen(t, live)
-	l.requireStoredOnce(t, "start", "edited")
 }
 
 func TestAStopIsCountedWhileTheDocumentsEditsWaitToBeStored(t *testing.T) {

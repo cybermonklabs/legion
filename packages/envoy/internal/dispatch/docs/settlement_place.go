@@ -162,15 +162,12 @@ func (st *settlement) overtakenLocked() bool {
 }
 
 func (st *settlement) countedGeneration() uint64 {
-	if !st.steady {
-		return st.generation
-	}
 	st.state.mu.Lock()
 	defer st.state.mu.Unlock()
-	if st.state.onlyEditsSinceLocked(st.generation) {
-		return st.state.roomGeneration
+	if st.overtakenLocked() {
+		return st.generation
 	}
-	return st.generation
+	return st.state.roomGeneration
 }
 
 func (st *settlement) changes() error {
@@ -210,8 +207,9 @@ func (st *settlement) noteStop(cause error) time.Time {
 	defer cancel()
 	stops := st.limit.stops + 1
 	if err := s.store.Pool.QueryRow(ctx, `
-		insert into doc_settlements_pending as p (artifact_id, stops, retry_at)
-		select a.id, 1, $2 from artifacts a where a.id = $1
+		insert into doc_settlements_pending as p (artifact_id, last_actor, stops, retry_at)
+		select a.id, (select kept.last_actor from doc_closed_edit_sources kept where kept.artifact_id = a.id), 1, $2
+		from artifacts a where a.id = $1
 			and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 		on conflict (artifact_id) do update set stops = p.stops + 1, retry_at = excluded.retry_at
 		returning stops
