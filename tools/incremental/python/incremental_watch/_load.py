@@ -19,7 +19,7 @@ import stat
 import sys
 import time
 import types
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Sequence
 from typing import Any
 
 import incremental_watch._c_code as _c_code
@@ -43,7 +43,15 @@ class _Load:
 
     hears_all = True
 
-    def __init__(self, root: str, until: str, own: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        root: str,
+        until: str,
+        own: tuple[str, ...],
+        counts: Callable[[str, str], bool] | None = None,
+    ) -> None:
+        self._counts = counts
+        self._looked_in: dict[str, bool] = {}  # by the directory: whether a module there can count
         self.under = os.path.join(root, "")
         self._real = os.path.join(os.path.realpath(root), "")
         self._places = places(root)
@@ -58,9 +66,14 @@ class _Load:
         self.began_in: set[types.FrameType] = set()  # the host's calls that go on around it
         self._own = (until, *own)
         self._libraries: dict[str, bool | None] = {}  # None for code that is of neither
+        self._looks_at: tuple[str, str | None] = "", None  # and where that is from the root
 
     def note(self, kind: str, path: str, *, is_python: bool = True) -> None:
-        if (below := self._from_root(path)) is None:
+        looks_at, below = self._looks_at
+        if looks_at != path:
+            below = self._from_root(path)
+        self._looks_at = "", None  # the next look can find a link there
+        if below is None or (self._counts and not self._counts(kind, below)):
             return
         if is_python:
             if (libraries := self._asked_by()) is None:
@@ -73,7 +86,7 @@ class _Load:
         a library, where they lie below the root."""
         inside = path + "/"
         if not inside.startswith(self.under):
-            if self._places.is_installed(inside):
+            if self._places.is_installed(inside) or self._places.is_above(path):
                 return None
             with _hooks.quiet():
                 inside = os.path.join(os.path.realpath(path), "")
@@ -132,11 +145,17 @@ class _Load:
     def list(self, path: str) -> None:
         self.note("dir", path)
 
+    def gave(self, path: str, names: Sequence[_hooks.Name] | None) -> None: ...
+
     def ask(self, path: str) -> None:
         self.note("link", path)
 
     def looks_in(self, folder: str) -> bool:
-        return True
+        if self._counts is None:
+            return True
+        if (can := self._looked_in.get(folder)) is None:
+            can = self._looked_in[folder] = self._counts("link", f"{folder}/module")
+        return can
 
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """A new file in the directory is another answer only where it is one of the module."""
@@ -158,7 +177,12 @@ class _Load:
 
     def found(self, path: str, what: int) -> None: ...
     def make(self, path: str) -> None: ...
+    def makes_place(self, path: str) -> None: ...
     def has_made(self, path: str) -> bool:
+        self._looks_at = path, (below := self._from_root(path))
+        return below is None
+
+    def makes_inside(self, path: str) -> bool:
         return False
 
     def remove(self, path: str) -> None:
@@ -180,6 +204,9 @@ class _Load:
 
     def line_number(self) -> None: ...
 
+    def c_code(self, owner: str) -> None:
+        _c_code.loaded(owner)
+
     def unread(self, program: str, why: str) -> None: ...
 
     def failed(self, error: Exception) -> None:
@@ -190,7 +217,7 @@ _load: _Load | None = None
 _held: _library.Library | None = None
 _missed: dict[str, None] = {}
 _create = importlib.machinery.ExtensionFileLoader.create_module
-_KINDS = {"r": "file", "w": "file", "b": "file", "d": "dir", "s": "link", "l": "link"}
+_KINDS = {"r": "file", "w": "file", "b": "file", "d": "dir", "D": "dir", "s": "link", "l": "link"}
 
 
 def load_begins(
@@ -198,18 +225,23 @@ def load_begins(
     *,
     until: str,
     own: tuple[str, ...] = (),
+    counts: Callable[[str, str], bool] | None = None,
     library: str | None = None,
     scratch: str | None = None,
 ) -> None:
     """Forgets the load before, and notes from now on what is read below `root`. The host calls it
     in the thread that loads the project: its own calls that go on now ask nothing for the project.
-    `until` is a source file of the host's code, and `own` has the directories with more of it. With `library`, the library that `write_library` wrote, C code is heard too, and
-    `scratch` is a directory for its notes."""
+    `until` is a source file of the host's code, and `own` has the directories with more of it.
+    `counts` says of a kind of question and a whole path whether a stage can change the answer. It is
+    asked before it is found out who looks, which takes longer than most looks. With `library`, the
+    library that `write_library` wrote, C code is heard too, and `scratch` is a directory for its
+    notes."""
     global _load, _held
     own = tuple(os.path.join(path, "") for path in own)
     _hooks.install(own)
+    _hooks.put_back()
     load_is_over()
-    _load = load = _Load(root, until, own)
+    _load = load = _Load(root, until, own, counts)
     _missed.clear()
     if library is not None and scratch is not None:
         try:
@@ -280,7 +312,7 @@ def _end_notes(load: _Load) -> None:
             _missed[_library.MODULES.format(text)] = None
         if kind == "a":
             _missed[_hooks.AT_ITS_END.format(load._places.short(normal(text)))] = None
-        if kind == "i":
+        if kind in {"i", "j"}:
             folder, _, module = normal(text).rpartition("/")
             load.modules.setdefault((folder, module), {})
         if kind in _KINDS:
