@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { popPlace } from "../../lib/pop-place";
 import { pageMenu } from "../../theme/classes";
 import { roveFocus } from "../shell/roving";
 import { TREE_WORDS } from "./tree-words";
@@ -40,19 +41,7 @@ export function TreeBulletMenu({
     const bullet = document.querySelector(`[data-tree-bullet="${CSS.escape(row)}"]`);
     if (box === null) return;
     const at = bullet?.getBoundingClientRect();
-    if (at !== undefined) {
-      const width = box.offsetWidth;
-      const height = box.offsetHeight;
-      const page = document.documentElement.clientWidth;
-      const room = window.innerHeight;
-      const below = at.bottom + 4 + height <= room - 4;
-      const above = at.top - 4 - height >= 4;
-      const wanted = below || !above ? at.bottom + 4 : at.top - 4 - height;
-      setPlace({
-        left: window.scrollX + Math.max(8, Math.min(at.left, page - width - 8)),
-        top: window.scrollY + Math.max(4, Math.min(wanted, room - height - 4)),
-      });
-    }
+    if (at !== undefined) setPlace(popPlace(at, box));
     /** The menu takes the focus where it already stands, not where it was drawn first: a focus
         that scrolls would throw a scrolled page to the top and leave the menu off screen. */
     box.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });

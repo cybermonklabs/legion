@@ -29,6 +29,10 @@ function endOf(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
   return box.selectionStart === box.value.length && box.selectionEnd === box.value.length;
 }
 
+function sizesToContent(): boolean {
+  return typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content") === true;
+}
+
 const LINE_FILL: Record<LineKind, string> = {
   check: "bg-page-check",
   post: "bg-page-person",
@@ -77,7 +81,7 @@ function TreeLineView({
   pickRows,
 }: TreeLineProps): ReactNode {
   const field = useRef<MentionFieldHandle | null>(null);
-  const negative = useRef<HTMLInputElement | null>(null);
+  const negative = useRef<HTMLTextAreaElement | null>(null);
   /** A check holds two fields, so the line is left only once the focus stands outside both. */
   const going = useRef<number | undefined>(undefined);
   const leaveSoon = (): void => {
@@ -86,6 +90,17 @@ function TreeLineView({
   };
   const stay = (): void => window.clearTimeout(going.current);
   useLayoutEffect(() => () => window.clearTimeout(going.current), []);
+  /** The Fails when field grows with its words, as the words field does. A browser that cannot
+      size a field to its content is given the height its words take. */
+  const checkOpen = live && line.kind === "check";
+  useLayoutEffect(() => {
+    const box = negative.current;
+    if (!checkOpen || box === null || sizesToContent()) return;
+    box.style.height = "auto";
+    if (box.scrollHeight > 0 && line.negative !== undefined) {
+      box.style.height = `${box.scrollHeight}px`;
+    }
+  }, [checkOpen, line.negative]);
   useLayoutEffect(() => {
     if (!live) return;
     const box = field.current?.textarea();
@@ -158,6 +173,7 @@ function TreeLineView({
               }
               hands.keyDown(line.key, event);
             }}
+            pickerFloats
             writing={WRITING}
           />
         ) : (
@@ -181,27 +197,32 @@ function TreeLineView({
           </span>
         )}
         {line.kind !== "check" || !live ? null : (
-          // biome-ignore lint/plugin/native-control: the check's Fails-when line written as plain row text; the design Input draws a box around it
-          <input
+          // biome-ignore lint/plugin/native-control: the check's Fails-when line written as plain row text; the design field draws a box around it
+          <textarea
             aria-label={TREE_WORDS.fields.failsWhen}
-            className={`${LINE_LOOK} basis-full pt-1 text-xs`}
+            className={`${LINE_LOOK} basis-full pt-1 text-xs field-sizing-content`}
             data-tree-negative=""
             onBlur={leaveSoon}
             onFocus={stay}
             ref={negative}
             onChange={(event) => hands.typeNegative(line.key, event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "ArrowUp") {
+              const box = event.currentTarget;
+              const firstLine = !box.value.slice(0, box.selectionStart).includes("\n");
+              if (event.key === "ArrowUp" && firstLine) {
                 event.preventDefault();
                 field.current?.textarea()?.focus();
                 return;
               }
+              /** Shift+Enter writes a new line in the field; Enter alone ends the check. */
+              if (event.key === "Enter" && event.shiftKey) return;
               if (event.key !== "Enter" && event.key !== "Escape") return;
               event.preventDefault();
               stay();
               hands.leave(line.key);
             }}
             placeholder={TREE_WORDS.failsWhen}
+            rows={1}
             value={line.negative ?? ""}
           />
         )}

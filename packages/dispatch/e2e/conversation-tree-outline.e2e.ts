@@ -287,6 +287,156 @@ test("tree-delete: Delete in the menu takes away the reader's own post, and Ctrl
   expect(words.length, "the post stands again beside the one that was kept").toBeGreaterThan(1);
 });
 
+/** The tops of the rows drawn, by row. */
+async function rowTops(page: Page): Promise<Record<string, number>> {
+  return page.evaluate(() =>
+    Object.fromEntries(
+      [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].map((each) => [
+        each.getAttribute("data-tree-row") ?? each.id,
+        Math.round(each.getBoundingClientRect().top * 10) / 10,
+      ])
+    )
+  );
+}
+
+/** A requirement of a session's under a post of the reader's, a line opened under it, and the [[
+    list opened in that line. */
+async function openPickUnder(page: Page, width: number, height: number, above = 0, rules = 1) {
+  await page.setViewportSize({ height, width });
+  const key = await newIssue(`A list over the rows at ${width} px`);
+  for (let at = 0; at < above; at += 1) {
+    await comment(key, `dispatch://${key}`, `A thought above the one written under, ${at + 1}.`);
+  }
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  /** More requirements that hold the word the list is asked for, so the list is taller. */
+  for (let at = 1; at < rules; at += 1) {
+    await propose(key, `dispatch://${key}/comment/${post}`, `A lease runs out, the ${at} way.`);
+  }
+  const rule = await propose(
+    key,
+    `dispatch://${key}/comment/${post}`,
+    "Each reader reads its own lease."
+  );
+  for (let at = 0; at < 4; at += 1) {
+    await comment(key, `dispatch://${key}`, `A thought below the one written under, ${at + 1}.`);
+  }
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const ruleRow = rowOf(page, nodeRow(rule.address));
+  await expect(ruleRow).toBeVisible();
+  await ruleRow.click();
+  await ruleRow.press("Enter");
+  const field = page.locator("[data-tree-line]").getByRole("textbox").first();
+  await expect(field).toBeVisible();
+  return field;
+}
+
+for (const [width, height] of [
+  [390, 800],
+  [800, 900],
+  [1440, 900],
+] as const) {
+  // SLOW(>=2s): one page load; a line written under a requirement, with the [[ list opened in it.
+  test(`tree-pick-float at ${width} px: the [[ list stands over the rows below the line, moves none of them, and stays in the window`, async ({
+    page,
+  }) => {
+    const field = await openPickUnder(page, width, height);
+    await field.pressSequentially("It follows ");
+    const before = await rowTops(page);
+    await field.pressSequentially("[[lease");
+    const list = page.getByRole("listbox");
+    await expect(list).toBeVisible();
+    expect(await rowTops(page), "no row moved when the list opened").toEqual(before);
+    const box = await list.boundingBox();
+    const room = page.viewportSize();
+    expect(box, "the list is drawn").not.toBeNull();
+    if (box === null || room === null) return;
+    expect(box.x, "the list's left edge stands in the window").toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width, "and its right edge").toBeLessThanOrEqual(room.width);
+    expect(box.y, "and its top").toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height, "and its foot").toBeLessThanOrEqual(room.height);
+    const at = await field.boundingBox();
+    expect(at === null ? -1 : box.y, "it stands under the line").toBeGreaterThanOrEqual(
+      at === null ? 0 : at.y + at.height
+    );
+  });
+}
+
+// SLOW(>=2s): one page load; a line near the window's foot, with the [[ list opened in it.
+test("tree-pick-float-above: where the window has no room under the line, the [[ list stands above it, in the window", async ({
+  page,
+}) => {
+  const field = await openPickUnder(page, 800, 600, 20, 5);
+  const at = await field.boundingBox();
+  expect(at, "the line is drawn").not.toBeNull();
+  if (at === null) return;
+  /** Near the foot, but above the 5rem the page keeps clear under a caret, so typing in the line
+      does not scroll the page by itself. */
+  await page.evaluate((by) => window.scrollBy(0, by), at.y + at.height - (600 - 100));
+  const placed = await field.boundingBox();
+  expect(
+    placed === null ? 0 : 600 - (placed.y + placed.height),
+    "the line stands near the window's foot"
+  ).toBeLessThan(120);
+  const before = await rowTops(page);
+  await field.pressSequentially("[[lease");
+  await expect(page.getByRole("option"), "every requirement that holds the word").toHaveCount(5);
+  expect(await rowTops(page), "no row moved when the list opened").toEqual(before);
+  const box = await page.getByRole("listbox").boundingBox();
+  const now = await field.boundingBox();
+  expect(box, "the list is drawn").not.toBeNull();
+  if (box === null || now === null) return;
+  expect(box.y, "the list's top stands in the window").toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height, "the list stands above the line").toBeLessThanOrEqual(now.y);
+});
+
+// SLOW(>=2s): one page load; a check written under a requirement, with a Fails when of three lines.
+test("tree-fails-when-grows: the Fails when field wraps and grows with its words, Shift+Enter writes a new line in it, and Enter saves the check", async ({
+  page,
+}) => {
+  const field = await openPickUnder(page, 800, 900);
+  await field.pressSequentially("#check ");
+  await expect(page.locator("[data-tree-line]")).toHaveAttribute("data-tree-kind", "check");
+  await field.pressSequentially("The store refuses a read without a lease.");
+  await field.press("Enter");
+  const fails = page.locator("[data-tree-negative]");
+  await expect(fails).toBeFocused();
+  await fails.pressSequentially("A read");
+  const one = await fails.evaluate((box) => box.getBoundingClientRect().height);
+  await fails.pressSequentially(
+    " without a lease that the store answers anyway, with words it holds from before the lease ran out, and a reader that takes them as the store's own."
+  );
+  const sizes = await fails.evaluate((box) => ({
+    client: box.clientHeight,
+    height: box.getBoundingClientRect().height,
+    scroll: box.scrollHeight,
+    scrollWidth: box.scrollWidth,
+    width: box.clientWidth,
+  }));
+  expect(sizes.height, "the field grew to more than one line").toBeGreaterThan(one * 1.5);
+  expect(sizes.scroll, "and shows all its words, with nothing hidden below").toBeLessThanOrEqual(
+    sizes.client + 1
+  );
+  expect(sizes.scrollWidth, "and nothing hidden to the side").toBeLessThanOrEqual(sizes.width + 1);
+
+  await fails.press("Shift+Enter");
+  await fails.pressSequentially("The run fails on such a read.");
+  await expect(fails, "Shift+Enter wrote a new line and kept the field").toBeFocused();
+  await expect(fails).toHaveValue(/\nThe run fails on such a read\.$/u);
+  const grown = await fails.evaluate((box) => box.getBoundingClientRect().height);
+  expect(grown, "the new line grew the field again").toBeGreaterThan(sizes.height);
+
+  await fails.press("Enter");
+  await expect
+    .poll(
+      async () =>
+        (await readNodes(page.url().split("/issues/")[1]?.split("/")[0] ?? "")).some(
+          (node) => node.kind === "check"
+        ),
+      { message: "Enter saved the check" }
+    )
+    .toBe(true);
+});
+
 // SLOW(>=2s): one page load; a row written under another, with the picker opened and pressed.
 test("tree-pick: [[ in a row offers this tree's own rows, and a press on one with the pointer writes its reference", async ({
   page,

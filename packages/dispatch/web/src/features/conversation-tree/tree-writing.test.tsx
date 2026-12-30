@@ -509,7 +509,7 @@ test("a check written in the tree carries how it could fail, and a check with no
     await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
     await user.keyboard("The map holds every row.");
     const fails = await waitFor(() => {
-      const found = line.querySelector<HTMLInputElement>("[data-tree-negative]");
+      const found = line.querySelector<HTMLTextAreaElement>("[data-tree-negative]");
       if (found === null) throw new Error("a check line offers no Fails when field");
       return found;
     });
@@ -840,7 +840,7 @@ test("the Enter that picks the kind of a new row stays in its words, and the Ent
     await user.keyboard("#check ");
     await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
     const words = line.querySelector("textarea");
-    const fails = line.querySelector<HTMLInputElement>("[data-tree-negative]");
+    const fails = line.querySelector<HTMLTextAreaElement>("[data-tree-negative]");
     if (words === null || fails === null) throw new Error("the check line holds one field only");
 
     /** The person presses Enter to pick the kind: the caret stays where the words go. */
