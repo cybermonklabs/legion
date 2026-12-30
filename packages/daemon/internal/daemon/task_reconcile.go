@@ -1460,17 +1460,20 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 		return false, nil
 	}
 	change.Actor = record.StopActorDispatch
+	if change.Parked {
+		change.Actor = stopActorOfRead(snapshot, *local)
+	}
 	if change.Parked && !change.RemovedLabel {
-		park, err := q.parentParkOfRead(ctx, snapshot, *local)
+		park, actor, err := q.parentParkOfRead(ctx, snapshot, *local)
 		if err != nil || park != nil {
 			if err == nil {
 				_, err = q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, park.Issue), snapshot, park.Hint, park.Change, park.Issue)
 			}
 			return false, err
 		}
-	}
-	if change.Parked {
-		change.Actor = stopActorOfRead(snapshot, *local)
+		if actor != "" {
+			change.Actor = actor
+		}
 	}
 	hint := intake.IssueHint{Issue: snapshot.Issue, Revision: fact.Seq, Kind: "issue.updated", Lifecycle: true}
 	// The read is Dispatch's issue at the workflow's revision, applied as that revision's fact: an
@@ -1495,35 +1498,41 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 
 const managingParentWriter = "managing_parent"
 
-func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue) (*intake.TaskStopEvent, error) {
+func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue) (*intake.TaskStopEvent, string, error) {
 	if snapshot.Status != "backlog" || claim.IsTreeRoot(local.Key, local.Tree) {
-		return nil, nil
-	}
-	if status, source := statusSourceOfRead(snapshot, local); source != nil {
-		if status.WriterRole == nil || *status.WriterRole != managingParentWriter {
-			return nil, nil
-		}
-		hint := intake.IssueHint{Issue: snapshot.Issue, Kind: "issue.updated", Event: source.EventID, Revision: source.Sequence, Lifecycle: true}
-		change, fact, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
-		if err != nil || !change.ParentParked || fact.Status != snapshot.Status {
-			return nil, err
-		}
-		return &intake.TaskStopEvent{Hint: hint, Change: change, Issue: fact}, nil
-	}
-	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, local.LastDispatchSeq, snapshot.Revision)
-	if err != nil {
-		return nil, err
+		return nil, "", nil
 	}
 	var park *intake.TaskStopEvent
-	for _, event := range missed {
-		if life := event.Lifecycle; life != nil {
-			park = nil
-			if life.Change.ParentParked && life.Issue.Status == snapshot.Status {
-				park = life
-			}
+	after := local.LastDispatchSeq
+	if status, source := statusSourceOfRead(snapshot, local); source != nil {
+		if status.WriterRole == nil || *status.WriterRole != managingParentWriter || source.Actor.Kind != "session" || source.Actor.ID == "" {
+			return nil, "", nil
+		}
+		hint := intake.IssueHint{Issue: snapshot.Issue, Kind: "issue.updated", Event: source.EventID, Revision: source.Sequence, Lifecycle: true}
+		named, err := intake.ReadTaskStopEvent(ctx, q.work.dispatch.IssueEvent, hint)
+		if err != nil || !provenParentPark(named, snapshot.Status) || named.Issue.ActorSession != source.Actor.ID {
+			return nil, "", err
+		}
+		park, after = &named, source.Sequence
+	}
+	later, err := intake.ReadTaskParks(ctx, q.work.dispatch.EventsPage, snapshot.Issue, after, snapshot.Revision)
+	if err != nil {
+		return nil, "", err
+	}
+	actor := ""
+	for i, event := range later {
+		park, actor = nil, ""
+		if provenParentPark(event, snapshot.Status) {
+			park = &later[i]
+		} else if event.RepeatedPark {
+			actor = event.Change.Actor
 		}
 	}
-	return park, nil
+	return park, actor, nil
+}
+
+func provenParentPark(event intake.TaskStopEvent, status string) bool {
+	return event.Change.ParentParked && event.ActorProven && event.Issue.Status == status
 }
 
 func statusSourceOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) (dispatch.WorkflowStatus, *dispatch.WorkflowPeopleSource) {

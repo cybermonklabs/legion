@@ -86,6 +86,7 @@ type taskLifecyclePayload struct {
 	StatusRole        string   `json:"status_role"`
 	LegionLabelChange string   `json:"legion_label_change"`
 	Labels            []string `json:"labels"`
+	StatusRights      *bool    `json:"status_rights"`
 }
 
 func taskLifecyclePayloadOf(event dispatchEvent) (taskLifecyclePayload, error) {
@@ -468,7 +469,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch lifecycle event %d carries no issue fact", event.ID)
 	}
 	change := TaskIssueLifecycle{ParentChanged: slices.Contains(payload.Changed, "parent")}
-	actor := dispatch.Actor(event.Actor)
+	actor := event.Actor.actor()
 	if payload.LegionLabelChange == "removed" {
 		change.RemovedLabel = true
 		// Dispatch lets only a person or the project's controller remove the label.
@@ -497,9 +498,11 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 // TaskStopEvent is one stored lifecycle event of an issue: a park or the removal of the legion label,
 // which can stop it, or a move to todo that resumes it, with the event's identity and its issue fact.
 type TaskStopEvent struct {
-	Hint   IssueHint
-	Change TaskIssueLifecycle
-	Issue  DispatchIssue
+	Hint         IssueHint
+	Change       TaskIssueLifecycle
+	Issue        DispatchIssue
+	ActorProven  bool
+	RepeatedPark bool
 }
 
 // TaskStopNotice is one stored issue.stopped event of an issue: another issue's stop reaching it, at
@@ -546,6 +549,51 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 		return nil
 	})
 	return missed, err
+}
+
+func ReadTaskStopEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskStopEvent, error) {
+	event, found, err := readTaskIssueEvent(ctx, read, hint)
+	if err != nil {
+		return TaskStopEvent{}, err
+	}
+	if !found {
+		return TaskStopEvent{}, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+	}
+	change, fact, err := decodeTaskIssueLifecycle(event)
+	return TaskStopEvent{Hint: hint, Change: change, Issue: fact, ActorProven: event.Actor.Proven}, err
+}
+
+func ReadTaskParks(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskStopEvent, error) {
+	var parks []TaskStopEvent
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		if event.Type != "issue.updated" {
+			return nil
+		}
+		change, fact, err := decodeTaskIssueLifecycle(event)
+		if err != nil {
+			return err
+		}
+		payload, err := taskLifecyclePayloadOf(event)
+		if err != nil {
+			return err
+		}
+		stop := TaskStopEvent{Change: change, Issue: fact, ActorProven: event.Actor.Proven,
+			Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}
+		stop.RepeatedPark = !change.RemovedLabel && !statusChanged(event.Type, payload.Changed) && payload.Status == "backlog" &&
+			payload.StatusRights != nil && *payload.StatusRights
+		if stop.RepeatedPark {
+			actor, controller := event.Actor.actor(), payload.StatusRole == "controller"
+			stop.Change.Parked, stop.Change.Actor = true, record.StopActorDispatch
+			if controller || personOf(actor) != "" {
+				stop.Change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
+			}
+		}
+		if stop.RepeatedPark || change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel {
+			parks = append(parks, stop)
+		}
+		return nil
+	})
+	return parks, err
 }
 
 // TaskReopenRecovery holds the stored authorized event and the failures in its preceding verified closed period.
@@ -674,7 +722,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 					if err != nil {
 						return TaskReopenRecovery{}, err
 					}
-					authorized := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
+					authorized := personOf(event.Actor.actor()) != "" || payload.StatusRole == "controller"
 					clearsClose := change.Reopened || authorized && taskIssueParked(payload.Status) && slices.Contains(payload.Changed, "closed_at")
 					if !clearsClose {
 						return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not authorize reopening its verified close", event.Seq, issue)

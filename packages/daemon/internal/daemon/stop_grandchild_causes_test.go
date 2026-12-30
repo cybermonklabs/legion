@@ -744,12 +744,14 @@ func (r *gcRig) requireGrandchildStopped(stage string) map[string]int {
 type gcBoard struct {
 	dispatch.Client
 	dispatch.TaskIssueClient
-	mu     sync.Mutex
-	issues map[string]*gcBoardIssue
-	events map[gcEventKey]json.RawMessage
-	nextID int64
-	people map[string]*dispatch.WorkflowPeople
-	pages  map[string]int
+	mu       sync.Mutex
+	issues   map[string]*gcBoardIssue
+	events   map[gcEventKey]json.RawMessage
+	nextID   int64
+	people   map[string]*dispatch.WorkflowPeople
+	pages    map[string]int
+	reads    map[string]int
+	unproven map[string]bool
 }
 
 type gcBoardIssue struct {
@@ -802,9 +804,13 @@ func (b *gcBoard) store(key, eventType string, actor dispatch.Actor, payload map
 	issue := b.issues[key]
 	issue.seq++
 	b.nextID++
+	author := map[string]any{"kind": actor.Kind, "id": actor.ID}
+	if !b.unproven[actor.ID] {
+		author["proven"] = true
+	}
 	raw, err := json.Marshal(map[string]any{
 		"id": b.nextID, "issue_key": key, "seq": issue.seq, "type": eventType, "notify": true,
-		"actor": map[string]any{"kind": actor.Kind, "id": actor.ID}, "created_at": time.Date(2026, 12, 27, 12, 0, int(issue.seq), 0, time.UTC),
+		"actor": author, "created_at": time.Date(2026, 12, 27, 12, 0, int(issue.seq), 0, time.UTC),
 		"payload": payload,
 	})
 	if err != nil {
@@ -835,6 +841,10 @@ func (b *gcBoard) missing(key string) error {
 func (b *gcBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.reads == nil {
+		b.reads = map[string]int{}
+	}
+	b.reads[key]++
 	raw, found := b.events[gcEventKey{issue: key, id: id}]
 	return raw, found, nil
 }
