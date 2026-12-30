@@ -30,6 +30,8 @@ func (g *graph) pkg(dir string) (*source, error) {
 
 func (g *graph) structOf(src *source, file *ast.File, e ast.Expr) (structRef, bool, error) {
 	switch x := e.(type) {
+	case *ast.StarExpr:
+		return g.structOf(src, file, x.X)
 	case *ast.Ident:
 		ts, gd := src.typeSpec(x.Name)
 		if ts == nil {

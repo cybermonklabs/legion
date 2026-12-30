@@ -195,6 +195,20 @@ func (r *accountRig) googleForm(token, session, scope string) url.Values {
 	return form
 }
 
+func (r *accountRig) signInForm(t *testing.T, actor string) url.Values {
+	t.Helper()
+	now := time.Now()
+	person := r.issuer.Mint(t, r.key, map[string]any{
+		"iss": r.issuer.URL(), "sub": "109ada", "aud": ciphertest.GooglePersonAudience, "iat": now.Add(-time.Minute).Unix(), "exp": now.Add(30 * time.Minute).Unix(),
+		"email": "ada@example.com", "email_verified": true, "hd": "example.com",
+	})
+	return url.Values{
+		"grant_type": {cipherclient.GrantTypeTokenExchange}, "client_id": {oauthwire.ExchangeClientID},
+		"subject_token": {person}, oauth.FormSubjectTokenType: {oauthwire.SubjectTokenTypePerson},
+		"actor_token": {actor}, "actor_token_type": {oauthwire.ActorTokenTypeMachine}, oauthwire.FormSession: {"ada-box"},
+	}
+}
+
 func (r *accountRig) trades(t *testing.T, what string, key *ecdsa.PrivateKey, form url.Values) string {
 	t.Helper()
 	answer, token := r.tradeForm(t, key, form)
@@ -255,18 +269,7 @@ func tokensOfAnAccountEnd(t *testing.T) {
 		"the token of a person who signed in on it":   "",
 		"what an older release makes of an old token": "",
 	}
-	signIn := func(actor string) url.Values {
-		now := time.Now()
-		person := issuer.Mint(t, r.key, map[string]any{
-			"iss": issuer.URL(), "sub": "109ada", "aud": ciphertest.GooglePersonAudience, "iat": now.Add(-time.Minute).Unix(), "exp": now.Add(30 * time.Minute).Unix(),
-			"email": "ada@example.com", "email_verified": true, "hd": "example.com",
-		})
-		return url.Values{
-			"grant_type": {cipherclient.GrantTypeTokenExchange}, "client_id": {oauthwire.ExchangeClientID},
-			"subject_token": {person}, oauth.FormSubjectTokenType: {oauthwire.SubjectTokenTypePerson},
-			"actor_token": {actor}, "actor_token_type": {oauthwire.ActorTokenTypeMachine}, oauthwire.FormSession: {"ada-box"},
-		}
-	}
+	signIn := func(actor string) url.Values { return r.signInForm(t, actor) }
 	box := newSigningKey(t)
 	tokens["the token of a person who signed in on it"] = r.trades(t, "a person's sign-in on the machine", box, signIn(older))
 	tokens["what an older release makes of an old token"] = r.trades(t, "a trade by an older release", key, r.googleForm(older, ciphertest.GoogleMachineSession, ""))
@@ -290,6 +293,11 @@ func tokensOfAnAccountEnd(t *testing.T) {
 	r.trades(t, "a sign-in beside the account's newer token", box, signIn(newer))
 	if status, body := r.paneOfGoogle(t, older, "another-pane", pane); status != http.StatusForbidden || decode[wireError](t, body).Code != serviceEndedCode {
 		t.Errorf("a pane registration with a token from before the end = %d %s, want 403 %s", status, body, serviceEndedCode)
+	}
+	const unlisted = "example-unlisted@example-project.iam.gserviceaccount.com"
+	storeEnd(t, r.Store, serviceends.KindAccount, unlisted, cutoff)
+	if status, body := r.paneOfGoogle(t, r.googleToken(t, unlisted, "110"+unlisted, cutoff.Add(-time.Minute)), "another-pane", pane); status != http.StatusForbidden || decode[wireError](t, body).Code != serviceEndedCode {
+		t.Errorf("a pane registration of an ended machine that no entry lists = %d %s, want 403 %s before anything is decided about it", status, body, serviceEndedCode)
 	}
 	if status, body := r.paneOfGoogle(t, newer, "another-pane", pane); status != http.StatusOK {
 		t.Errorf("a pane registration with a newer token = %d %s, want 200", status, body)

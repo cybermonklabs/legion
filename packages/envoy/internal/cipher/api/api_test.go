@@ -74,6 +74,7 @@ type testServer struct {
 	handler http.Handler
 
 	deps api.Deps
+	ends *endsAndOne
 }
 
 const podAudience = "legion-broker-pod"
@@ -118,7 +119,8 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 	mux := http.NewServeMux()
 	registry := metrics.New()
 	handler := answer.MiddlewareOn(mux, answer.NewAnswers(registry), clk)
-	open := openanswer.New(serviceends.Store{Pool: st.Pool})
+	ends := &endsAndOne{Store: serviceends.Store{Pool: st.Pool}}
+	open := openanswer.New(ends)
 	srv := httptest.NewUnstartedServer(handler)
 	open.Watch(srv.Config)
 	srv.Start()
@@ -191,7 +193,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 	adjust(&deps)
 	api.Register(mux, deps)
 
-	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler, deps: deps}
+	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler, deps: deps, ends: ends}
 	ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
 	return ts
 }
