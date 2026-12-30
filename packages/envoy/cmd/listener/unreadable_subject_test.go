@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -209,15 +210,15 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 				record := r.write(t, miss.record(r.first))
 				reads.Fail(miss.kind, unread, -1)
 				if miss.listed {
-					mail, err := listFormMail(testwait.Context(t), harness.client)
-					if err != nil || !slices.Equal(mail.forms[r.previous], []string{stored}) {
-						t.Fatalf("UNKNOWN: the list of the forms that hold a message = %+v, %v; want it to name %s", mail, err, stored)
+					mail, err := listAllMail(testwait.Context(t), harness.client)
+					if err != nil || !slices.Equal(mail.bySession[r.previous], []string{stored}) {
+						t.Fatalf("UNKNOWN: the list of the mail = %+v, %v; want it to name %s", mail, err, stored)
 					}
-					r.harness.config.formMail = &formMail{last: mail.last}
+					r.harness.config.mailList = &mailList{last: mail.last}
 					if _, err := runTakeoverPass(testwait.Context(t), r.harness.config, record); err != nil {
-						t.Fatalf("UNKNOWN: a pass whose list leaves %s out answered %v; want nil, since it reads no form that its list leaves out", stored, err)
+						t.Fatalf("UNKNOWN: a pass whose list leaves %s out answered %v; want nil, since it reads no subject that its list leaves out", stored, err)
 					}
-					r.harness.config.formMail = mail
+					r.harness.config.mailList = mail
 				}
 				r.requireNotFinishedOnTheMiss(t, record)
 				lines := linesIn(logs.String(), "envoy nats the stream's leader lists a message on the subject but cannot read it", nil)
@@ -810,17 +811,23 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 
 func requireUnreadableOwnerLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, sequence uint64) {
 	t.Helper()
+	requireUnreadableReadLine(t, output, subject, kind, ownerKey, owner, writer, map[string]any{"read": "sequence", "sequence": float64(sequence)})
+}
+
+func requireUnreadableReadLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, read map[string]any) {
+	t.Helper()
 	const line = "envoy nats the stream's leader lists a message on the subject but cannot read it"
 	lines := linesIn(output, line, nil)
 	if len(lines) != 1 {
 		t.Errorf("the production caller logged %d persistent-miss lines; want exactly one:\n%s", len(lines), output)
 		return
 	}
-	for key, want := range map[string]any{
+	fields := map[string]any{
 		"level": "ERROR", "stream": "ENVOY_NOTIFICATIONS", "subject": subject,
-		"kind": kind, ownerKey: owner, "writer": writer, "read": "sequence",
-		"sequence": float64(sequence),
-	} {
+		"kind": kind, ownerKey: owner, "writer": writer,
+	}
+	maps.Copy(fields, read)
+	for key, want := range fields {
 		if got := lines[0][key]; got != want {
 			t.Errorf("the production caller's persistent-miss ERROR has %s=%v; want %v:\n%s", key, got, want, output)
 		}

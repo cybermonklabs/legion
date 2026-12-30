@@ -146,6 +146,10 @@ func TestAMessageInABlockTheServerCannotOpenIsUnreadableAndCountsOnce(t *testing
 			stored, err := client.StoredMessageAt(ctx, subject, from)
 			return stored.Sequence, err
 		}},
+		storedRead{"StoredCopyAt with the copy's subject named last", bustest.NextRead, false, func(ctx context.Context, client *bus.Client, subject string, from uint64, _ time.Time) (uint64, error) {
+			stored, err := client.StoredCopyAt(ctx, from, block.ended, subject)
+			return stored.Sequence, err
+		}},
 		storedRead{"ReadSubject", bustest.LastRead, true, func(ctx context.Context, _ *bus.Client, subject string, _ uint64, _ time.Time) (uint64, error) {
 			read, err := bus.ReadSubject(ctx, guard, bus.Stream, subject, unopenableGuardWriter)
 			return read.Seq, err
@@ -207,7 +211,7 @@ func TestAMessageInABlockTheServerCannotOpenIsUnreadableAndCountsOnce(t *testing
 			_, err := bus.NextValue(ctx, guard, bus.Stream, block.spans, block.first)
 			return err
 		}},
-		{"StoredCopyAt", natsgo.ErrMsgNotFound, func(ctx context.Context) error {
+		{"StoredCopyAt with no subject named", natsgo.ErrMsgNotFound, func(ctx context.Context) error {
 			_, err := client.StoredCopyAt(ctx, block.first)
 			return err
 		}},

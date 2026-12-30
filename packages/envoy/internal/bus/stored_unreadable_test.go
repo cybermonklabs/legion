@@ -809,6 +809,10 @@ func TestAReadByItsSequenceTellsARemovedMessageFromADamagedOne(t *testing.T) {
 		if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("%s the read of the damaged message = %+v, %v; want bus.ErrUnreadableSubject, never nats.ErrMsgNotFound", when, stored, err)
 		}
+		copied, err := client.StoredCopyAt(ctx, damaged, subject)
+		if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, natsgo.ErrMsgNotFound) {
+			t.Fatalf("%s the read of the damaged copy, which a later message on its subject hides from a search = %+v, %v; want bus.ErrUnreadableSubject, never nats.ErrMsgNotFound", when, copied, err)
+		}
 	}
 	requireAbsent := func(what string, seq uint64) {
 		t.Helper()
@@ -827,6 +831,9 @@ func TestAReadByItsSequenceTellsARemovedMessageFromADamagedOne(t *testing.T) {
 	}
 	requireDamaged("with a message removed beside it")
 	requireAbsent("the removed message", removed)
+	if copied, err := client.StoredCopyAt(ctx, removed, subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("the read of the removed copy, with later messages on its subject = %+v, %v; want nats.ErrMsgNotFound", copied, err)
+	}
 	requireStored("beside the damage", sound, soundBody)
 }
 

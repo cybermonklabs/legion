@@ -113,7 +113,7 @@ func (c *Client) storedEnvelopeAt(ctx context.Context, item contracts.Envelope, 
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, err)
+		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, contracts.DecodeFault(err))
 	}
 	if held.DedupeKey != item.DedupeKey {
 		return contracts.Envelope{}, fmt.Errorf("sequence %d of %s holds dedupe key %q, not %q", seq, item.Topic, held.DedupeKey, item.DedupeKey)
@@ -162,24 +162,28 @@ func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetS
 	return c.publishAckOn(ctx, item, jetStream, nil)
 }
 
-func (c *Client) PublishAckByKeyWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (StoredAck, error) {
-	return c.publishAckOnAs(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header(), KeyedMsgID(item, item.Topic))
+// PublishAckAsKeptFor publishes item on subject under msgID, whatever subject item's topic names:
+// through the stream where the stream stores subject, with keep's headers, and on core NATS
+// elsewhere. A publisher that moves to another subject keeps msgID, so the stream stores one copy of
+// a message sent on both.
+func (c *Client) PublishAckAsKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
+	return c.publishAckOnAs(ctx, subject, item, c.PublishTakesJetStream(ctx, subject), keep.header(), msgID)
 }
 
 func (c *Client) PublishAckByKeyOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
-	return c.publishAckOnAs(ctx, item, jetStream, nil, KeyedMsgID(item, item.Topic))
+	return c.publishAckOnAs(ctx, item.Topic, item, jetStream, nil, KeyedMsgID(item, item.Topic))
 }
 
 func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
-	return c.publishAckOnAs(ctx, item, jetStream, header, "")
+	return c.publishAckOnAs(ctx, item.Topic, item, jetStream, header, "")
 }
 
-func (c *Client) publishAckOnAs(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header, msgID string) (StoredAck, error) {
-	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
-		return StoredAck{}, subjectNotDeployed(item.Topic)
+func (c *Client) publishAckOnAs(ctx context.Context, subject string, item contracts.Envelope, jetStream bool, header nats.Header, msgID string) (StoredAck, error) {
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return StoredAck{}, subjectNotDeployed(subject)
 	}
 	if !jetStream {
-		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
+		return StoredAck{}, c.PublishCoreContext(ctx, subject, item)
 	}
-	return c.publishJetStream(ctx, item, header, msgID)
+	return c.publishJetStream(ctx, subject, item, header, msgID)
 }

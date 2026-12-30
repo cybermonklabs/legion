@@ -522,12 +522,18 @@ func (c *Client) StoredMessageAtInTurn(ctx context.Context, seq uint64) (StoredM
 }
 
 // StoredCopyAt reads the message at stream sequence seq, on whatever subject it lies, for a caller
-// that was told of that message. The read names the sequence alone, so the server searches nothing for
-// it. A server that returns none (LeaderReturnedNoMessage) can be one that no longer leads the stream,
-// so a miss asks the leader how far the stream reaches and reads once more: nats.ErrMsgNotFound then
-// says that the server returns no message there, since it left the stream or cannot be read, and
-// ErrStreamWentBack that the stream ends before seq.
-func (c *Client) StoredCopyAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+// that was told of that message and names the subjects, or the filters, that it can lie on. The read
+// names the sequence alone, so the server searches nothing for it. A server that returns none
+// (LeaderReturnedNoMessage) can be one that no longer leads the stream, so a miss asks the leader how
+// far the stream reaches and reads once more: ErrStreamWentBack says that the stream ends before seq.
+//
+// After a second miss the leader's state judges seq, by StoredMessageAt's rule: nats.ErrMsgNotFound
+// says that the message left the stream. For one that stands, each filter in subjects is listed with
+// StoredSubjects first and only names that ConcreteSubject accepts are kept, so NextStoredMessage
+// reads concrete subjects alone from seq, and ErrUnreadableSubject names the subject that holds it.
+// Where a later message on that subject hides it, the error names the first of subjects. A caller
+// that names none gets nats.ErrMsgNotFound for both.
+func (c *Client) StoredCopyAt(ctx context.Context, seq uint64, subjects ...string) (StoredMessage, error) {
 	read := func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
 			Seq uint64 `json:"seq"`
@@ -542,17 +548,59 @@ func (c *Client) StoredCopyAt(ctx context.Context, seq uint64) (StoredMessage, e
 		case info.State.LastSeq < seq:
 			return StoredMessage{}, fmt.Errorf("%w: %s ends at %d, before %d", ErrStreamWentBack, Stream, info.State.LastSeq, seq)
 		}
+		ctx = WithStreamReach(ctx, info.State.LastSeq)
 		stored, err = read()
 	}
+	if LeaderReturnedNoMessage(err) {
+		stored, err = c.missedMessageAt(ctx, seq, subjects)
+	}
 	switch {
-	case LeaderReturnedNoMessage(err):
-		return StoredMessage{}, nats.ErrMsgNotFound
 	case err != nil:
 		return StoredMessage{}, err
 	case stored.Sequence != seq:
 		return StoredMessage{}, otherSequence(seq, stored.Sequence)
 	}
 	return stored, nil
+}
+
+func (c *Client) missedMessageAt(ctx context.Context, seq uint64, subjects []string) (StoredMessage, error) {
+	if len(subjects) == 0 {
+		return StoredMessage{}, nats.ErrMsgNotFound
+	}
+	held, err := c.holdsSequence(ctx, seq)
+	switch {
+	case err != nil:
+		return StoredMessage{}, err
+	case !held:
+		return StoredMessage{}, nats.ErrMsgNotFound
+	}
+	for _, subject := range subjects {
+		names := []string{subject}
+		if strings.ContainsAny(subject, "*>") {
+			listed, end, err := c.StoredSubjects(ctx, subject)
+			if err != nil {
+				return StoredMessage{}, err
+			}
+			ctx = WithStreamReach(ctx, end.Sequence)
+			names = nil
+			for _, name := range listed {
+				if ConcreteSubject(name) {
+					names = append(names, name)
+				}
+			}
+			slices.Sort(names)
+		}
+		for _, name := range names {
+			next, err := c.NextStoredMessage(ctx, name, seq)
+			switch {
+			case err == nil && next.Sequence == seq:
+				return next, nil
+			case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
+				return StoredMessage{}, err
+			}
+		}
+	}
+	return c.StoredMessageAt(ctx, subjects[0], seq)
 }
 
 // StoredMessageExists reports whether the notification stream answers with the message at stream
