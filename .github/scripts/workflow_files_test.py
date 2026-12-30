@@ -144,6 +144,7 @@ def shell_run(step):
 
 
 STOP_RECORD = "Record why the job stopped"
+NOTE_RECORD = "Note the cancellation"
 UPLOADS = (
     (".github/workflows/test-target-run.yaml", "test-target", "Upload commit-bound evidence"),
     (".github/workflows/test-target.yaml", "trust", "Upload the request and the decision"),
@@ -191,6 +192,33 @@ class StopRecordTest(unittest.TestCase):
                               "the record keeps the step outcomes when the checkout is missing")
                 self.assertNotIn("$GITHUB_WORKSPACE", script,
                                  "the tested checkout may never have happened")
+                self.assertIn('runner="$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py"', script)
+                self.assertIn('python3 "$runner" stopped --reason=cancelled --steps-env=STOP_STEPS', script,
+                              "the step must call the collector's stopped command by its own name")
+                self.assertIn('--output "$STOP_DIR"', script,
+                              "the record must be written where the upload reads")
+
+    def test_a_cancellation_is_noted_before_teardown_can_use_up_the_cancellation_window(self):
+        path, job = UPLOADS[0][0], UPLOADS[0][1]
+        steps = self.steps_of(path, job)
+        names = [step.get("name") for step in steps]
+        self.assertEqual(1, names.count(NOTE_RECORD), f"expected one step named {NOTE_RECORD!r}")
+        note = steps[names.index(NOTE_RECORD)]
+        self.assertEqual("cancelled()", note.get("if"))
+        self.assertEqual(1, note.get("timeout-minutes"), "the note must not take time the record needs")
+        self.assertLess(names.index(NOTE_RECORD), names.index("Stop isolated test Docker"),
+                        "Docker teardown and evidence collection can use the whole cancellation window")
+        self.assertLess(names.index("Test exact labels"), names.index(NOTE_RECORD))
+        script = shell_run(note)
+        self.assertIn("stop-reason.txt", script)
+        self.assertNotIn("python3", script, "the note may not need the workflow checkout")
+        self.assertEqual(
+            steps[names.index(STOP_RECORD)]["env"]["STOP_DIR"], note["env"]["STOP_DIR"],
+            "the note and the record must land in the same directory",
+        )
+        for name in ("Stop isolated test Docker", "Collect and verify test evidence"):
+            self.assertTrue(steps[names.index(name)].get("id"),
+                            f"{name} needs an id so the record can name its outcome")
 
 
 class BackgroundStepsTest(unittest.TestCase):

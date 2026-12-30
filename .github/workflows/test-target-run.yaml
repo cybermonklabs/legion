@@ -135,7 +135,21 @@ jobs:
           python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" run \
             --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
 
+      - name: Note the cancellation
+        if: cancelled()
+        timeout-minutes: 1
+        env:
+          STOP_DIR: ${{ runner.temp }}/bazel-bep
+        run: |
+          set -euo pipefail
+          mkdir -p "$STOP_DIR"
+          seen_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          printf 'cancellation seen at %s in run %s attempt %s, before Docker teardown and evidence collection\n' \
+            "$seen_at" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            > "$STOP_DIR/stop-reason.txt"
+
       - name: Stop isolated test Docker
+        id: stop-docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
         run: |
           if ! timeout --kill-after=5s 30s bazel shutdown; then
@@ -145,6 +159,7 @@ jobs:
           bash bazel/tools/test-docker.sh stop
 
       - name: Collect and verify test evidence
+        id: collect-evidence
         if: always()
         timeout-minutes: 4
         env:
@@ -168,9 +183,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$STOP_DIR"
-          printf 'cancelled at %s in run %s attempt %s\n' \
-            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
-            > "$STOP_DIR/stop-reason.txt"
+          stopped_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          printf 'record written at %s in run %s attempt %s\n' \
+            "$stopped_at" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            >> "$STOP_DIR/stop-reason.txt"
           runner="$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py"
           if [[ ! -f "$runner" ]]; then
             printf '%s\n' "$STOP_STEPS" > "$STOP_DIR/stop-steps.json"

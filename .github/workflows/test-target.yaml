@@ -98,8 +98,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$STOP_DIR"
+          stopped_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           printf 'cancelled at %s in run %s attempt %s\n' \
-            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            "$stopped_at" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             > "$STOP_DIR/stop-reason.txt"
           runner="$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py"
           if [[ ! -f "$runner" ]]; then
