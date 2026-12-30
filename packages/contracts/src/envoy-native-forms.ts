@@ -153,11 +153,11 @@ export function numberRange(field: FormField): NumberRange | undefined {
 export interface Standing {
   readonly field: FormField;
   readonly always: boolean;
-  readonly gate?: FormField;
-  readonly unless?: FormField;
-  readonly optionalWith?: FormField;
-  readonly zeroUnless?: FormField;
-  readonly absentWith?: readonly [word: FormField, holding: string];
+  readonly gate?: FormField | undefined;
+  readonly unless?: FormField | undefined;
+  readonly optionalWith?: FormField | undefined;
+  readonly zeroUnless?: FormField | undefined;
+  readonly absentWith?: readonly [word: FormField, holding: string] | undefined;
 }
 
 function formOf(forms: Forms, name: string): readonly FormField[] {
@@ -243,11 +243,10 @@ function readStandings(forms: Forms, name: string): readonly Standing[] {
       refuse(field, `stands by ${gate.name}, which is no uint`);
     if (field.openWords !== undefined && (field.kind !== "word" || !wordsOf(field).every(isWord)))
       refuse(field, "reads open words but is no word field whose words are open words");
+    const { readOptional, ...rest } = field;
     if (
-      field.readOptional !== undefined &&
-      (!(field.kind in forms) ||
-        field.exactly !== undefined ||
-        !standsAlways({ ...field, readOptional: undefined }))
+      readOptional !== undefined &&
+      (!(field.kind in forms) || field.exactly !== undefined || !standsAlways(rest))
     )
       refuse(field, "is read as not known but is no nested form that every value holds");
     const zeroUnless =

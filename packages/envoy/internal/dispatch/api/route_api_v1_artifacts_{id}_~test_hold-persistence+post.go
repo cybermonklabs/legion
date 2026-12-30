@@ -13,7 +13,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern:     "/api/v1/artifacts/{id}/_test/hold-persistence",
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
-	Description: "Test hook: hold this process's appends of a document's browser updates for a duration, or until another process's flush query for the document arrives.",
+	Description: "Test hook: hold this process's appends of a document's browser updates for a duration. An until_flush hold can also end through release=true or an older build's flush query.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).holdRoomPersistence(arg0, arg1)
 	},

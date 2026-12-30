@@ -527,6 +527,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
 		}
+		if o.workflowRecords != nil {
+			o.workflowRecords(workflow.records)
+		}
 	}
 
 	startedAt := time.Now().UTC()
