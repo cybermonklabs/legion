@@ -43,6 +43,12 @@ export async function issuesOf(
 
 export async function ask(page: Page, words: string): Promise<string> {
   await box(page).fill(words);
+  if ((await bar(page).getByTestId("plan-run").count()) === 0) {
+    await expect(
+      bar(page).locator("#search-option-do"),
+      `the Do row, chosen for “${words}” before Enter`
+    ).toHaveAttribute("aria-selected", "true");
+  }
   const started = runStart(page);
   await page.keyboard.press("Enter");
   const id = await started;

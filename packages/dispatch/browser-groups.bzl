@@ -140,6 +140,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/going-first-line.e2e.ts",
             "e2e/going-new-issue.e2e.ts",
             "e2e/going-history.e2e.ts",
+            "e2e/going-page-context.e2e.ts",
             "e2e/going-page-parts.e2e.ts",
             "e2e/going-panel.e2e.ts",
             "e2e/going-plan-card.e2e.ts",
