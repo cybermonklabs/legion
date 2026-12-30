@@ -482,6 +482,19 @@ test("a stored task keeps its attestation target, which the editor of the versio
   );
 });
 
+test("this manifest's editor adds an attestation target to a task", async () => {
+  const target = "dispatch://ACME-1/artifact/plan-md#b-build";
+  await withMarksEditor(
+    ":::plan_task{#review}\nReview it.\n:::\n",
+    ({ handle, view }) => {
+      expect(handle.setBlockAttributes("review", { attests: [target] })).toBe(true);
+      expect(blockOfType(view.state.doc, "plan_task").attrs.attests).toEqual([target]);
+      expect(handle.getMarkdown()).toContain(`attests="${target}"`);
+    },
+    { blockSchema: manifest }
+  );
+});
+
 test("a size a task holds as a build of 16 stored it is kept, which a version-18 editor cannot change and this manifest's editor changes", async () => {
   await withMarksEditor(
     ':::plan_task{#task size="90m"}\nBody.\n:::',
