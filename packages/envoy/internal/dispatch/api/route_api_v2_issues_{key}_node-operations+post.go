@@ -19,7 +19,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"move {node, under}, settle, unsettle, delete or restore {node}. under is the node's source on this issue: an ask a " +
 			"person answered, a person's comment or message, on a document's text or not, an agent's comment or message a person " +
 			"replied to, a constraint every reader of the issue sees, or for a check a requirement it serves; a check with no " +
-			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. fields are a " +
+			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. In serves and " +
+			"under of a create, op:N names the node that op N of the same write made, N counting from 1, so one write proposes " +
+			"a requirement and the check that serves it. fields are a " +
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
 			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). informed_by is a " +
 			"requirement's alone: the asks, comments, messages and constraints of this issue that informed it beside its " +
