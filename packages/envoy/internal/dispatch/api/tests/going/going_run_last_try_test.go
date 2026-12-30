@@ -280,3 +280,35 @@ func TestALastTryWithMoreChangesThanItsTimeAllowsStoresEachAsFailedWithItsReason
 	}
 	w.Unchanged(t, before)
 }
+
+func TestTheFinalWriteOfALastTryEndsInTimeToKeepItsOwnRefusal(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	before := w.Issues(t)
+	w.LastTryOf(t, path)
+	var writes sync.Mutex
+	calls := 0
+	busy := http.NewServeMux()
+	busy.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		writes.Lock()
+		calls++
+		final := calls > 1
+		writes.Unlock()
+		<-r.Context().Done()
+		if !final {
+			core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+			return
+		}
+		core.WriteJSON(out, apicode.EditQueueFull.Status(), core.ErrorBodyForTest{Code: apicode.EditQueueFull.Name(), Error: "the issue stayed busy until the write's time ended"})
+	})
+	*api.ServerGoingWritesForTest(w.Server) = busy
+	planner, run := w.PlannerClaims(t, time.Minute)
+	*core.AgentListenerRunTimeForTest(planner) = 6 * time.Second
+	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	if row := w.Reaches(t, path, "done").Plan.Rows[0]; row.State != "failed" || row.Reason != "the issue stayed busy until the write's time ended" {
+		t.Fatalf("a final write answered only as its time ended left the change %s %q, want failed with that answer's refusal", row.State, row.Reason)
+	}
+	w.Unchanged(t, before)
+}
