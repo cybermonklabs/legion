@@ -119,23 +119,44 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 }
 
 func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
-	if len(reads.observed) == 0 {
-		return nil
-	}
-	repositories := make([]string, 0, len(reads.observed))
-	numbers := make([]int, 0, len(reads.observed))
+	repositories, args := make([]string, 0, len(reads.observed)), make([]string, 0, len(reads.observed))
 	for ref := range reads.observed {
 		repositories = append(repositories, ref.Repository)
-		numbers = append(numbers, ref.Number)
+		args = append(args, refs.PullRequestHeadLockArg(ref.Repository, ref.Number))
 	}
 	if err := delivery.LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
 		return err
 	}
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("p.repo")+` as key
-		      from unnest($1::text[], $2::bigint[]) p(repo, number) order by key offset 0) locked`,
-		repositories, numbers)
+	return store.LockAdvisories(ctx, tx, refs.PullRequestHeadAdvisoryKey, args)
+}
+
+func (reads taskPullReads) toldOwners(ctx context.Context, tx pgx.Tx) (owners []store.Owner, err error) {
+	if len(reads.observed) == 0 {
+		return nil, nil
+	}
+	pulls := make([]delivery.PullRequestHead, 0, len(reads.observed))
+	for ref, observed := range reads.observed {
+		pull := delivery.PullRequestHead{Repo: ref.Repository, Number: ref.Number}
+		if observed != nil {
+			pull.State, pull.BaseRef, pull.HeadSHA = observed.State, observed.BaseRef, observed.HeadSHA
+		}
+		pulls = append(pulls, pull)
+	}
+	err = store.AsOwner(ctx, tx, store.OwnerAttributesTaskPulls, func(tx pgx.Tx) error {
+		landed, err := delivery.IssuesLandedThrough(ctx, tx, pulls)
+		if err != nil {
+			return err
+		}
+		notices, err := events.IssueEligibilityNotices(ctx, tx, landed, delivery.FinalizedEventActor)
+		if err != nil {
+			return err
+		}
+		for _, notice := range notices {
+			owners = append(owners, store.IssueOwner(*notice.IssueKey))
+		}
+		return nil
+	})
+	return owners, err
 }
 
 func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) error {
