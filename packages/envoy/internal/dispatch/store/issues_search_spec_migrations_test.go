@@ -333,14 +333,7 @@ func TestTheSpecTriggersDownFileReadsAgainAfterWaitingForAnIssue(t *testing.T) {
 			store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
 			seedCoreWithADefaultAssignee(t, store)
 			key := seedIssueWithSpec(t, ctx, store, 1, "Tide tables", "The Tyrrhenian portolan.")
-			writer, err := store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = writer.Rollback(context.Background()) }()
-			if _, err := writer.Exec(ctx, "select 1 from issues where key = $1 for no key update", key); err != nil {
-				t.Fatal(err)
-			}
+			writer := holdOwnerRow(t, store, IssueOwner(key))
 			conn := connectForTest(t, ctx, store)
 			if _, err := conn.Exec(ctx, "set default_transaction_isolation = 'repeatable read'"); err != nil {
 				t.Fatal(err)
@@ -384,12 +377,6 @@ func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *test
 	key := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
 	holder := holdLock(t, store, "artifact_versions", "row exclusive")
 	conn := connectForTest(t, ctx, store)
-	ran := make(chan error, 1)
-	text := readMigrationText(t, downCommitsInItsDo)
-	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
-	if err, early := awaitBlockedBy(t, store, holder, conn.PgConn().PID(), ran); early {
-		t.Fatalf("rollback answered before waiting for the version writer: %v", err)
-	}
 	writer, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -397,6 +384,12 @@ func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *test
 	defer func() { _ = writer.Rollback(context.Background()) }()
 	if _, err := writer.Exec(ctx, "set local lock_timeout = '4s'"); err != nil {
 		t.Fatal(err)
+	}
+	ran := make(chan error, 1)
+	text := readMigrationText(t, downCommitsInItsDo)
+	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
+	if err, early := awaitBlockedBy(t, store, holder, conn.PgConn().PID(), ran); early {
+		t.Fatalf("rollback answered before waiting for the version writer: %v", err)
 	}
 	_, writeErr := writer.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		select id, 2, 'Soundings off the Dalmatian coast.', '[]' from artifacts where issue_key = $1 and is_primary`, key)
@@ -474,14 +467,7 @@ func TestTheSpecTriggersDownFileNamesTheIssueAWriterKeepsLocked(t *testing.T) {
 	seedCoreWithADefaultAssignee(t, store)
 	locked := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
 	free := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")
-	writer, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Rollback(context.Background()) }()
-	if _, err := writer.Exec(ctx, "select 1 from issues where key = $1 for no key update", locked); err != nil {
-		t.Fatal(err)
-	}
+	writer := holdOwnerRow(t, store, IssueOwner(locked))
 	conn := connectForTest(t, ctx, store)
 	if _, err := conn.Exec(ctx, "set statement_timeout = '1s'"); err != nil {
 		t.Fatal(err)
@@ -489,7 +475,7 @@ func TestTheSpecTriggersDownFileNamesTheIssueAWriterKeepsLocked(t *testing.T) {
 	text := readMigrationText(t, downCommitsInItsDo)
 	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	err = runDownFile(bounded, conn, downCommitsInItsDo, text)
+	err := runDownFile(bounded, conn, downCommitsInItsDo, text)
 	if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), locked) || strings.Contains(err.Error(), free) {
 		t.Fatalf("the down file beside a writer of %s answered %v, want an error that names that issue alone", locked, err)
 	}
@@ -589,14 +575,7 @@ func TestTheSpecTriggersDownFileRepairsAnIssueItsWriterReleasesInTime(t *testing
 	locked := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
 	free := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")
 	interceptSpecReads(t, ctx, store, `if p_issue_key = 'CORE-2' then perform pg_advisory_xact_lock(736411); end if;`)
-	writer, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Rollback(context.Background()) }()
-	if _, err := writer.Exec(ctx, "select 1 from issues where key = $1 for no key update", locked); err != nil {
-		t.Fatal(err)
-	}
+	writer := holdOwnerRow(t, store, IssueOwner(locked))
 	gate, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -661,7 +640,7 @@ func TestTheSpecTriggersDownFileFailsForAnIssueThatGoesStaleBehindIt(t *testing.
 func TestTheSpecTriggersDownFileResumesAfterARepairCommit(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	first := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
 	second := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")
