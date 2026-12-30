@@ -185,13 +185,28 @@ func (readBack AskReadBack) Commit(ctx context.Context, ledger *docs.Ledger, id 
 	})
 }
 
+func AskLineFed(options []model.AskOption) []model.AskOption {
+	lined := make([]model.AskOption, len(options))
+	for index, option := range options {
+		lined[index] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
+	}
+	return lined
+}
+
+func askOwnerProject(ctx context.Context, q Queryer, path PathValues, owner Owner) func() (string, error) {
+	return func() (string, error) {
+		if HidesPathTarget(ctx, path) {
+			return "", nil
+		}
+		project, _, err := graphstore.ScopeOf(ctx, q, owner.IssueKey, owner.ArtifactID)
+		return project, err
+	}
+}
+
 func (s *Server) OpenAsk(
 	w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, readBack AskReadBack, people *[]string,
 ) (model.Ask, *WriteAdvice, *displaymodel.Suggestions, bool) {
-	for index := range input.Options {
-		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
-		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
-	}
+	input.Options = AskLineFed(input.Options)
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, nil, nil, false
@@ -209,9 +224,6 @@ func (s *Server) OpenAsk(
 	if err := ValidateAskQuestion(input.Question); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
-	}
-	if input.Options == nil {
-		input.Options = []model.AskOption{}
 	}
 	if err := ValidateAskOptions(input.Options); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -234,13 +246,7 @@ func (s *Server) OpenAsk(
 	}
 	var askedOf *string
 	if input.AskedOf != nil {
-		canonical, err := s.AllowedProjectLogin(r.Context(), *input.AskedOf, func() (string, error) {
-			if HidesPathTarget(r) {
-				return "", nil
-			}
-			project, _, err := graphstore.ScopeOf(r.Context(), s.Deps.Store.Pool, owner.IssueKey, owner.ArtifactID)
-			return project, err
-		})
+		canonical, err := AllowedProjectLogin(r.Context(), s.Deps.Store.Pool, *input.AskedOf, askOwnerProject(r.Context(), s.Deps.Store.Pool, r, owner))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false

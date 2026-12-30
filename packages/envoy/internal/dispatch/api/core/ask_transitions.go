@@ -46,39 +46,11 @@ func AnswerTransition(actor model.Actor, selected []string, text *string, option
 		EventType:      "ask.answered",
 		ReplacesAnswer: options.ReplacesAnswer,
 		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
-			if options.Revision != nil && !StringPointersEqual(options.Revision.EditedAt, ask.EditedAt) {
-				return model.Ask{}, Errorf(
-					apicode.AskEdited,
-					"the question changed after you reviewed it; review the latest version and confirm your answer",
-				)
+			if err := AnswerRefusal(ask, actor, selected, text, options.Revision, options.ReplacesAnswer); err != nil {
+				return model.Ask{}, err
 			}
 			if ask.State == "answered" {
-				switch {
-				case ask.Kind == "approval":
-					return model.Ask{}, Errorf(apicode.AskApprovalReview, "an approval is a review of a document version; record a new review on the document instead")
-				case !ask.Answer.At.Equal(*options.ReplacesAnswer):
-					return model.Ask{}, Errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
-				case model.CanonicalLogin(ask.Answer.User) != model.CanonicalLogin(actor.ID):
-					return model.Ask{}, Errorf(apicode.NotAnswerer, "only the person who gave the current answer may change it")
-				}
 				previousAnswer = ask.Answer
-			}
-			hasText := text != nil && strings.TrimSpace(*text) != ""
-			switch ask.Kind {
-			case "approval":
-				if _, _, err := ReviewFromAnswer(selected, text); err != nil {
-					return model.Ask{}, err
-				}
-			default:
-				if !ask.Multiple && len(selected) > 1 {
-					return model.Ask{}, Errorf(apicode.InvalidAnswer, "single-select asks accept at most one selected answer")
-				}
-				if len(selected) > 0 && !selectedOptions(ask.Options, selected) {
-					return model.Ask{}, Errorf(apicode.InvalidAnswer, "selected answers must be ask option labels")
-				}
-				if len(selected) == 0 && !hasText {
-					return model.Ask{}, Errorf(apicode.InvalidAnswer, "answer requires a selected option or free-text answer")
-				}
 			}
 			if selected == nil {
 				selected = []string{}
@@ -113,6 +85,43 @@ func AnswerTransition(actor model.Actor, selected []string, text *string, option
 			}
 		},
 	}
+}
+
+func AnswerRefusal(ask model.Ask, actor model.Actor, selected []string, text *string, revision *AnswerRevision, replacesAnswer *time.Time) error {
+	if revision != nil && !StringPointersEqual(revision.EditedAt, ask.EditedAt) {
+		return Errorf(
+			apicode.AskEdited,
+			"the question changed after you reviewed it; review the latest version and confirm your answer",
+		)
+	}
+	if ask.State == "answered" {
+		switch {
+		case ask.Kind == "approval":
+			return Errorf(apicode.AskApprovalReview, "an approval is a review of a document version; record a new review on the document instead")
+		case !ask.Answer.At.Equal(*replacesAnswer):
+			return Errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
+		case model.CanonicalLogin(ask.Answer.User) != model.CanonicalLogin(actor.ID):
+			return Errorf(apicode.NotAnswerer, "only the person who gave the current answer may change it")
+		}
+	}
+	hasText := text != nil && strings.TrimSpace(*text) != ""
+	switch ask.Kind {
+	case "approval":
+		if _, _, err := ReviewFromAnswer(selected, text); err != nil {
+			return err
+		}
+	default:
+		if !ask.Multiple && len(selected) > 1 {
+			return Errorf(apicode.InvalidAnswer, "single-select asks accept at most one selected answer")
+		}
+		if len(selected) > 0 && !selectedOptions(ask.Options, selected) {
+			return Errorf(apicode.InvalidAnswer, "selected answers must be ask option labels")
+		}
+		if len(selected) == 0 && !hasText {
+			return Errorf(apicode.InvalidAnswer, "answer requires a selected option or free-text answer")
+		}
+	}
+	return nil
 }
 
 func (s *Server) CloseAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, actor model.Actor, transition AskTransition) (model.Ask, []*model.Event, error) {
@@ -206,25 +215,32 @@ func (s *Server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	if err := document.DeletedError(); err != nil {
 		return model.Ask{}, "", false, err
 	}
-	switch ask.State {
-	case "open":
-		if transition.ReplacesAnswer != nil {
-			return model.Ask{}, "", false, Errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
-		}
-	case "answered":
-		switch {
-		case transition.EventType != "ask.answered":
-			return model.Ask{}, "", false, Errorf(apicode.AskAnswered, "ask is already answered")
-		case transition.ReplacesAnswer == nil:
-			return model.Ask{}, "", false, Errorf(apicode.AskClosed, "ask is already answered")
-		}
-	case "resolved":
-		return model.Ask{}, "", false, Errorf(apicode.AskResolved, "ask is already resolved")
-	default:
-		return model.Ask{}, "", false, Errorf(apicode.AskStateInvalid, "ask has an invalid state")
+	if err := AskStateRefusal(ask.State, transition.EventType, transition.ReplacesAnswer); err != nil {
+		return model.Ask{}, "", false, err
 	}
 	applied, err := transition.Apply(ctx, tx, ledger, ask, held)
 	return applied, scope, blockHeld, err
+}
+
+func AskStateRefusal(state, eventType string, replacesAnswer *time.Time) error {
+	switch state {
+	case "open":
+		if replacesAnswer != nil {
+			return Errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
+		}
+	case "answered":
+		switch {
+		case eventType != "ask.answered":
+			return Errorf(apicode.AskAnswered, "ask is already answered")
+		case replacesAnswer == nil:
+			return Errorf(apicode.AskClosed, "ask is already answered")
+		}
+	case "resolved":
+		return Errorf(apicode.AskResolved, "ask is already resolved")
+	default:
+		return Errorf(apicode.AskStateInvalid, "ask has an invalid state")
+	}
+	return nil
 }
 
 func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string) (model.Ask, *AskDocument, string, bool, error) {

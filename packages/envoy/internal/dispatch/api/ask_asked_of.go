@@ -43,11 +43,11 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	if s.refusePersonPodDecision(w, r, "handing the ask to another person") {
 		return model.Ask{}, false
 	}
-	if named == "" {
-		core.WriteError(w, r, apicode.InvalidAsk, "asked_of must be a person's email")
+	if err := askedOfRefusal(named); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	askedOf, err := s.AllowedProjectLogin(r.Context(), named, func() (string, error) {
+	askedOf, err := core.AllowedProjectLogin(r.Context(), s.Deps.Store.Pool, named, func() (string, error) {
 		if core.HidesID(r.Context(), askID) {
 			return "", nil
 		}
@@ -79,8 +79,8 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if ask.State != "open" {
-		core.WriteError(w, r, apicode.AskNotOpen, "only open asks may be handed to another person")
+	if err := handOnRefusal(ask); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	var waitedOn string
@@ -138,4 +138,18 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	}
 	s.Publish(r.Context(), event)
 	return answer, true
+}
+
+func askedOfRefusal(named string) error {
+	if named == "" {
+		return core.Errorf(apicode.InvalidAsk, "asked_of must be a person's email")
+	}
+	return nil
+}
+
+func handOnRefusal(ask model.Ask) error {
+	if ask.State != "open" {
+		return core.Errorf(apicode.AskNotOpen, "only open asks may be handed to another person")
+	}
+	return nil
 }

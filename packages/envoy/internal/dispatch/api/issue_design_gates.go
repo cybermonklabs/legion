@@ -95,6 +95,12 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 }
 
 func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]core.IssueDesignGate, error) {
+	return designGatesOf(published, func(field string, values ...string) {
+		core.WarnOfALoneCR(r, field, values...)
+	})
+}
+
+func designGatesOf(published []issueDesignGateInput, warn func(string, ...string)) ([]core.IssueDesignGate, error) {
 	gates := make([]core.IssueDesignGate, 0, len(published))
 	for _, entry := range published {
 		gates = append(gates, core.IssueDesignGate(entry))
@@ -113,7 +119,9 @@ func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]core
 			return nil, core.Errorf(apicode.InvalidIssue,
 				"%q names no document: artifact_id is the document that step's gate recorded", gate.Step)
 		}
-		core.WarnOfALoneCR(r, "artifact_id", gate.ArtifactID)
+		if warn != nil {
+			warn("artifact_id", gate.ArtifactID)
+		}
 	}
 	// kept for one release: steps-write-admits
 	gates = slices.DeleteFunc(gates, func(gate core.IssueDesignGate) bool { return gate.Step == inboxsql.RetiredDecisionsStep })
