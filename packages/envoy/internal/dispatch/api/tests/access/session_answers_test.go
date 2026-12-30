@@ -381,7 +381,8 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 // receipt alone), and not_known for one still running whose only reply is the notice that it runs,
 // one accepted with no reply, and one the listener only stored (queued) and the session never
 // accepted. A direct Send that the unavailable listener has not taken is marked while its delivery is
-// still pending. A message on the routed issue that names no target, one on an issue the session
+// still pending; it is sent as the web app sends it, which waits for no delivery, since the
+// server's wait ends on its clock and the clock stands still here. A message on the routed issue that names no target, one on an issue the session
 // claims, a person's reply to a message the session wrote on an issue with neither, and a person's
 // reply on an ask the session follows each reach the session through that route alone, and none is
 // marked. A message has no follow route (a follow routes ask and comment events alone), so the
@@ -586,7 +587,15 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	}
 	f.PublishedRecipient(t, "message.created", bothSources, apitest.AnswersSession)
 	unavailable.Store(true)
-	undelivered := direct("Are you there?", "btw")
+	send := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/agents/"+apitest.AnswersSession+"/messages",
+		map[string]any{"body": "Are you there?", "delivery": "btw"}, "alice")
+	send.Header.Set(contracts.DispatchWebCapabilitiesHeader, contracts.WebCapabilitySendAtCommit)
+	response := httptest.NewRecorder()
+	f.Handler.ServeHTTP(response, send)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("send a message no listener takes: status=%d body=%s", response.Code, response.Body.String())
+	}
+	undelivered := apitest.DecodeBody[model.Message](t, response).ID
 	cases["a direct Send no listener took yet"] = targetedCase{ID: undelivered, Targeted: true}
 	requirePending := func(when string) {
 		t.Helper()
