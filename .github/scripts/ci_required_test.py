@@ -794,13 +794,22 @@ sh_test rule //pkg/new:moved
             self.assertIn('$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}', step['run'])
         self.assertIn("github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required')",
                       job['env']['LEGION_PACKAGE_TESTS'])
+        steps = {step.get('id'): step for step in job['steps']}
         inventory, = [step for step in job['steps'] if step.get('name', '').startswith('Check test inventory')]
-        self.assertNotIn('if', inventory)
+        self.assertIs(steps['inventory'], inventory)
+        # The required run checks the inventory of a pull request; the larger run and the package parts skip it.
+        for name in ('bun-inventory-capture', 'inventory'):
+            self.assertEqual("github.job != 'package-part' && env.LEGION_PACKAGE_TESTS != 'larger'", steps[name]['if'])
+        self.assertEqual("${{ !cancelled() && steps.bun-inventory-capture.outcome == 'success' }}",
+                         steps['bun-action-budgets']['if'])
+        env = {name: value for name, value in self.env.items() if name != 'LEGION_BASE_SHA'}
         for mode in ('required', 'larger'):
-            result = subprocess.run(['bash', '-c', inventory['run']], cwd=self.root, text=True, capture_output=True,
-                                    env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertIn('Main cache checks the test inventory on pushes to main.', result.stdout)
+            for name in ('bun-inventory-capture', 'inventory', 'bun-action-budgets'):
+                result = subprocess.run(['bash', '-c', steps[name]['run']], cwd=self.root, text=True,
+                                        capture_output=True, env=dict(env, LEGION_PACKAGE_TESTS=mode))
+                with self.subTest(mode=mode, step=name):
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn('Missing CI comparison base', result.stderr)
 
     def test_migration_only_change_requires_both_migration_checks(self):
         self.check_migration_selection(change_envoy=False)
