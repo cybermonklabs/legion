@@ -151,9 +151,11 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner Owner) (Comment
 	}
 	basis.settle()
 	basis.CreatedAt = timeOrZero(createdAt)
-	if ViewerHidesRows(ctx) {
-		basis.Sight = listAnswerSight(ctx)
+	agents, err := s.hiddenCommentAgents(ctx, owner)
+	if err != nil {
+		return CommentListBasis{}, err
 	}
+	basis.Sight = listAnswerSight(ctx) + agents
 	return basis, nil
 }
 
@@ -522,7 +524,8 @@ var scopedCommentSideTablesQuery = `
 		` + refs.CommentScopesReaderBound("ids.id", "ids.replies_to_block") + `
 	from ` + refs.CommentScopes(4, "$3") + ` ids
 	order by comment_id, target, attempt
-`
+` + asof.ListAsks(`array(`+refs.CommentScopeAsks(4)+`)`) + asof.ListComments(`array(`+refs.CommentScopeParents(4)+`
+	union select d.reply_id::text from public.comment_deliveries d where d.comment_id = any($1::uuid[]) and d.reply_id is not null)`)
 
 type CommentSideRows struct {
 	Mentions   []model.Mention         `json:"-" dispatch:"private"`

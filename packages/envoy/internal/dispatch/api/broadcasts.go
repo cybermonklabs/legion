@@ -195,9 +195,35 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	excluded := point.Excluded
-	if excluded == nil {
-		excluded = []core.BroadcastExclusion{}
+	excluded := make([]core.BroadcastExclusion, 0, len(point.Excluded))
+	if len(point.Excluded) != 0 {
+		viewer, err := s.RequestViewer(ctx)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		ids := make([]string, len(point.Excluded))
+		for i, item := range point.Excluded {
+			ids[i] = item.SessionID
+		}
+		seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		titles, err := s.VisibleSessionTitles(ctx, ids)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		for _, item := range point.Excluded {
+			if !seen[item.SessionID] {
+				item.Title, item.Reason = "", contracts.NoLiveSession
+			} else if titles != nil {
+				item.Title = titles[item.SessionID]
+			}
+			excluded = append(excluded, item)
+		}
 	}
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
 }
@@ -276,6 +302,9 @@ func (s *server) writeBroadcast(
 	if err := core.HoldRequestKeyUntilBound(ctx, tx); err != nil {
 		return broadcastRead{}, nil, err
 	}
+	if err := core.RefuseSenderOfHiddenProject(ctx, tx, actor); err != nil {
+		return broadcastRead{}, nil, err
+	}
 	sent := broadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
 		insert into broadcasts (author, body, delivery)
@@ -290,6 +319,14 @@ func (s *server) writeBroadcast(
 	for position, recipient := range recipients {
 		target := "session:" + recipient.sessionID
 		messageID := uuid.NewString()
+		message, err := core.ScanMessage(tx.QueryRow(ctx, `
+			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
+			values ($1, null, $2, $3, $4, $5, $6)
+			returning `+core.MessageColumns+`
+		`, messageID, author, body, target, sent.ID, position))
+		if err != nil {
+			return broadcastRead{}, nil, err
+		}
 		messageNode, err := core.PlanMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
 		if err != nil {
 			return broadcastRead{}, nil, err
@@ -298,14 +335,6 @@ func (s *server) writeBroadcast(
 			graphstore.QueueNodes(b, messageNode)
 			return nil
 		}); err != nil {
-			return broadcastRead{}, nil, err
-		}
-		message, err := core.ScanMessage(tx.QueryRow(ctx, `
-			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
-			values ($1, null, $2, $3, $4, $5, $6)
-			returning `+core.MessageColumns+`
-		`, messageID, author, body, target, sent.ID, position))
-		if err != nil {
 			return broadcastRead{}, nil, err
 		}
 		if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, message.Body, s.Deps.Origins, message.CreatedAt, nil, nil); err != nil {
@@ -398,6 +427,7 @@ func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offs
 		from broadcasts b
 		left join messages m on m.broadcast_id = b.id
 		left join message_deliveries d on d.message_id = m.id and d.reply_id is not null
+			and exists (select from messages answer where answer.id = d.reply_id offset 0)
 		group by b.id
 		order by b.created_at desc, b.id desc
 		limit $1 offset $2

@@ -153,7 +153,7 @@ func (s *server) judgeMessageEdit(ctx context.Context, q core.Queryer, caller co
 	if err != nil {
 		return nil, err
 	}
-	if err := messageCorrectionRefusal(message, actor, "edit", "edited"); err != nil || !bodySent {
+	if err := messageCorrectionRefusal(ctx, q, message, actor, "edit", "edited"); err != nil || !bodySent {
 		return nil, err
 	}
 	index, err := refs.ReadItemIndex(ctx, q, refs.ItemMessage, message.ID)
@@ -174,5 +174,5 @@ func (s *server) judgeMessageDelete(ctx context.Context, q core.Queryer, caller 
 	if err != nil {
 		return nil, err
 	}
-	return nil, messageCorrectionRefusal(message, actor, "delete", "deleted")
+	return nil, messageCorrectionRefusal(ctx, q, message, actor, "delete", "deleted")
 }

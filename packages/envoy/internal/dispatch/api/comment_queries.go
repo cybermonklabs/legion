@@ -93,37 +93,55 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 	if principal == "" {
 		return "", nil
 	}
-	for _, delivery := range comment.Deliveries {
-		old := delivery.SessionID
-		if delivery.Target != target || delivery.Attempt != attempt {
-			continue
-		}
-		if delivery.State == model.DeliveryStatePending {
-			return "", core.Errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
-		}
-		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
-			return "", nil
-		}
-		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, caller, principal)
-		if err != nil {
-			return "", err
-		}
-		if !holder.allows(target) {
-			return "", core.Errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
-		}
-		successors, err := s.Deps.Envoy.Successors(r.Context(), *old)
-		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
-			return "", core.Errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
-		}
-		if err != nil || (successors.Principal != "" && successors.Principal != principal) {
-			return "", nil
-		}
-		if !slices.Contains(successors.Successors, session) || successors.Principal == "" {
-			return "", core.Errorf(apicode.EnvoyUnavailable, "the listener has not confirmed the role delivery handover")
-		}
-		return *old, nil
+	at := slices.IndexFunc(comment.Deliveries, func(delivery model.CommentDelivery) bool {
+		return delivery.Target == target && delivery.Attempt == attempt
+	})
+	if at < 0 {
+		return "", nil
 	}
-	return "", nil
+	shown := &comment.Deliveries[at]
+	// The answer can leave out a holder whom the caller may not see, and the listener is asked about that one too.
+	delivery, err := loadCommentDelivery(r.Context(), s.Deps.Store.Pool, comment.ID, target, attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read who received delivery attempt %d of comment %s: %w", attempt, comment.ID, err)
+	}
+	old := delivery.SessionID
+	if shown.State == model.DeliveryStatePending || delivery.State == model.DeliveryStatePending {
+		return "", core.Errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
+	}
+	if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
+		return "", nil
+	}
+	holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, caller, principal)
+	if err != nil {
+		return "", err
+	}
+	if !holder.allows(target) {
+		return "", core.Errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
+	}
+	successors, err := s.Deps.Envoy.Successors(r.Context(), *old)
+	if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
+		return "", core.Errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
+	}
+	if err != nil || (successors.Principal != "" && successors.Principal != principal) {
+		return "", nil
+	}
+	if !slices.Contains(successors.Successors, session) || successors.Principal == "" {
+		return "", core.Errorf(apicode.EnvoyUnavailable, "the listener has not confirmed the role delivery handover")
+	}
+	return replacedHolder(shown), nil
+}
+
+// replacedHolder names the session that an attempt went to for the one that took its role over. The new holder's
+// plugin answers the attempt where both name the same, so a holder left out of the attempt gets one word in both.
+func replacedHolder(shown *model.CommentDelivery) string {
+	if shown.SessionID == nil {
+		shown.SessionID = new(contracts.DispatchHiddenWorkflowActorID)
+	}
+	return *shown.SessionID
 }
 
 type commentThreadOptions struct {

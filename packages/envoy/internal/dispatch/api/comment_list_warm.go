@@ -24,7 +24,6 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 	if s.CommentLists == nil || s.Deps.Store == nil {
 		return
 	}
-	ctx = core.AsServer(ctx)
 	clock := s.Clock()
 	if plan.spread > 0 && clock.Sleep(ctx, rand.N(plan.spread)) != nil {
 		return
@@ -32,6 +31,7 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 	started := clock.Now()
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select i.key from issues i
+		join projects p on p.key = i.project_key and p.visibility = 'public'
 		cross join lateral (select count(*) as comments from comments c where c.issue_key = i.key) counted
 		where i.last_event_at > $1 and counted.comments >= $2
 		order by counted.comments desc, i.key
@@ -52,10 +52,11 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 			break
 		}
 		built := clock.Now()
+		reader := s.commentListWarmReader(ctx)
 		owner := core.IssueOwner(key)
-		basis, err := s.ReadCommentListBasis(ctx, owner)
+		basis, err := s.ReadCommentListBasis(reader, owner)
 		if err == nil {
-			_, err = s.CommentListAnswer(ctx, core.EveryReader, owner, "", key, true, basis)
+			_, err = s.CommentListAnswer(reader, core.EveryReader, owner, "", key, true, basis)
 		}
 		if ctx.Err() != nil {
 			return
@@ -70,4 +71,8 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 		}
 	}
 	slog.Info("dispatch: warmed comment lists", "lists", warmed, "counted", len(keys), "elapsed_ms", clock.Now().Sub(started).Milliseconds())
+}
+
+func (s *server) commentListWarmReader(ctx context.Context) context.Context {
+	return s.RequestContext(core.WithRequestViewer(ctx, model.Actor{Credential: &model.Credential{}}))
 }

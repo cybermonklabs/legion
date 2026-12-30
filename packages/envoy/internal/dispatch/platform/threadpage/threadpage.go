@@ -170,6 +170,6 @@ func Read(ctx context.Context, q store.Queryer, statement string, args ...any) (
 func AuthorMatches(actor string) string {
 	return fmt.Sprintf(`(case %[1]s->>'kind'
   when 'user' then user_threads_login(%[1]s->>'id') = user_threads_login($2)
-  when 'session' then %[1]s->>'id' = $2
-  else false end)`, actor)
+  when 'session' then %[1]s->>'id' = $2 and %[2]s
+  else false end)`, actor, store.NamesAgentSQL(actor, "$2::text"))
 }

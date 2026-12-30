@@ -40,7 +40,7 @@ func (s *server) lockedMessageForCorrection(
 			return model.Message{}, time.Time{}, err
 		}
 	}
-	if err := messageCorrectionRefusal(message, actor, verb, past); err != nil {
+	if err := messageCorrectionRefusal(r.Context(), tx, message, actor, verb, past); err != nil {
 		return model.Message{}, time.Time{}, err
 	}
 	return message, now.UTC(), nil
@@ -50,8 +50,8 @@ func (s *server) requireMessageReads(w http.ResponseWriter, r *http.Request) boo
 	return s.RequireCallerReads(w, r, pgx.ErrNoRows, core.ProjectPathMessageForAPI)
 }
 
-func messageCorrectionRefusal(message model.Message, actor model.Actor, verb, past string) error {
-	if err := notTheAuthorRefusal("message", verb, message.Author, actor); err != nil {
+func messageCorrectionRefusal(ctx context.Context, q store.Queryer, message model.Message, actor model.Actor, verb, past string) error {
+	if err := notTheAuthorRefusal(ctx, q, "message", verb, message.Author, actor); err != nil {
 		return err
 	}
 	if message.IssueKey == nil {

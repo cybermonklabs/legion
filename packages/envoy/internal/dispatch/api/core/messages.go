@@ -264,6 +264,17 @@ func (s *Server) PrepareStoredMessage(
 			return nil, err
 		}
 	}
+	var marksAgentRead bool
+	var login string
+	if chosenID == "" && input.InReplyTo != nil && issueKey == nil {
+		login = threads.DirectLogin(actor)
+		marksAgentRead = login != "" && slices.Contains(directLogins, login)
+		if marksAgentRead {
+			if err := LockPersonMarks(ctx, tx, login, MarksBesideTheInbox); err != nil {
+				return nil, err
+			}
+		}
+	}
 	cites := issueKey != nil
 	var referenceChanges model.ReferenceChanges
 	var indexWrite writequeue.Step
@@ -283,27 +294,21 @@ func (s *Server) PrepareStoredMessage(
 			return nil, err
 		}
 	}
-	messageNode, err := PlanMessageNode(ctx, tx, messageID, issueKey, input.InReplyTo, actor, input.Target, createdAt)
-	if err != nil {
-		return nil, err
-	}
-	var marksAgentRead bool
-	var login string
-	if chosenID == "" && input.InReplyTo != nil && issueKey == nil {
-		login = threads.DirectLogin(actor)
-		marksAgentRead = login != "" && slices.Contains(directLogins, login)
-		if marksAgentRead {
-			if err := LockPersonMarks(ctx, tx, login, MarksBesideTheInbox); err != nil {
-				return nil, err
-			}
-		}
-	}
 	quote, occurrence := ReplyQuote(message.ReplyBlock)
 	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.MentionPeople != nil {
 		mentionTargets, err = VisiblePersonMentions(ctx, tx, mention, threads.PeopleIn(input.Body, s.Deps.Origins), nil)
 		if err != nil {
+			return nil, err
+		}
+	}
+	messageNode, err := PlanMessageNode(ctx, tx, messageID, issueKey, input.InReplyTo, actor, input.Target, createdAt)
+	if err != nil {
+		return nil, err
+	}
+	if issueKey == nil {
+		if err := RefuseSenderOfHiddenProject(ctx, tx, actor); err != nil {
 			return nil, err
 		}
 	}
@@ -318,11 +323,11 @@ func (s *Server) PrepareStoredMessage(
 		if block != nil {
 			parentRepair.Queue(b)
 		}
-		graphstore.QueueNodes(b, messageNode)
 		b.Queue("", `
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
+		graphstore.QueueNodes(b, messageNode)
 		if len(mentionTargets) != 0 {
 			threads.Record(b, mention, mentionTargets, nil, mentionedPeople(input.MentionPeople))
 		}

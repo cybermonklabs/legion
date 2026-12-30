@@ -44,6 +44,11 @@ var messageThreadPageQuery = `
  )` + threadpage.Select
 
 func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadpage.Page, trees bool) (messageThreadPage, error) {
+	author, err := s.SessionToRead(ctx, page.Author)
+	if err != nil {
+		return messageThreadPage{}, err
+	}
+	page.Author = author
 	pool := s.Deps.Store.Pool
 	selected, err := threadpage.Read(ctx, pool, messageThreadPageQuery, append(page.Args(key), page.Person, core.LegionDaemonSessionOf(key))...)
 	if err != nil {

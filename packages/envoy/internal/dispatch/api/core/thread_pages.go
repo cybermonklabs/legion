@@ -51,6 +51,11 @@ const scopedCommentThreadRows = `
 var commentThreadPageQuery = commentThreadsWith + threadpage.Select
 
 func (s *Server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadpage.Page, trees bool) (CommentThreadPage, error) {
+	author, err := s.SessionToRead(ctx, page.Author)
+	if err != nil {
+		return CommentThreadPage{}, err
+	}
+	page.Author = author
 	pool := s.Deps.Store.Pool
 	selected, err := threadpage.Read(ctx, pool, commentThreadPageQuery, page.CommentArgs(key, artifact)...)
 	if err != nil {

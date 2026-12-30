@@ -318,7 +318,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	ctx := r.Context()
 	var rootID string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, core.MessageThreadCTE+`
-		select id::text from thread where in_reply_to is null
+		select id::text from thread top where not exists (select from thread above where above.id = top.in_reply_to)
 	`, id).Scan(&rootID); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return messageRead{}, false
@@ -351,8 +351,18 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	}
 	read := reads[0]
 	if needsParticipant {
-		if !read.hasSession(session) {
-			replaced, err := s.threadReplacedSession(r, read, session, caller)
+		named, err := s.SessionToRead(ctx, session)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+		inside, err := s.threadNamesSession(ctx, read, named)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+		if !inside {
+			replaced, err := s.threadReplacedSession(r, read, named, caller)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return messageRead{}, false
@@ -390,16 +400,21 @@ func (s *server) threadReplacedSession(r *http.Request, read messageRead, sessio
 	return target.ID, nil
 }
 
-func (read messageRead) hasSession(session string) bool {
+func (s *server) threadNamesSession(ctx context.Context, read messageRead, session string) (bool, error) {
 	if core.MessageTarget(read.Message.Target) == "session:"+session {
-		return true
+		return true, nil
 	}
+	var writers []model.Actor
 	for _, reply := range read.Replies {
 		if reply.Author.Kind == "session" && reply.Author.ID == session {
-			return true
+			writers = append(writers, reply.Author)
 		}
 	}
-	return false
+	hides, err := core.HiddenActorsOf(ctx, s.Deps.Store.Pool, writers...)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(writers, func(writer model.Actor) bool { return !hides(writer) }), nil
 }
 
 func (s *server) readMessage(ctx context.Context, who model.Actor, issueKey, id string, trees bool) (messageRead, error) {
@@ -498,16 +513,15 @@ var agentConversationRootsCTE = `
 		targeted as (
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
 			from messages m
-			where m.in_reply_to is null and m.target = 'session:' || $3::text
+			where m.in_reply_to is null and m.target = 'session:' || $3::text and ` + messageOfListSQL("m", "$4::boolean") + `
 			union
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
 			from messages m
 			join message_deliveries d on d.message_id = m.id
-			where m.in_reply_to is null and d.session_id = $3::text
+			where m.in_reply_to is null and d.session_id = $5::text and ` + messageOfListSQL("m", "$4::boolean") + `
 		),
 		candidates as (
 			select m.* from targeted m
-			where m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4") + `
 		),
 		-- One walk down every candidate's replies, not one per candidate. A lateral per root
 		-- estimates at the recursive walk's cost times the number of roots, which put the plan
@@ -566,21 +580,13 @@ var agentConversationWindow = agentConversationRootsCTE + `,
 var agentConversationPage = agentConversationRootsCTE + `
 	select ` + core.MessageColumns + `, unread
 	from roots
-	where not $5::boolean or unread
+	where not $6::boolean or unread
 	order by moved desc, id desc
-	limit $6 offset $7`
+	limit $7 offset $8`
 
-func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
-	caller, _, ok := core.AdmittedCallerIn(ctx)
-	if !ok {
-		return nil, core.ErrNoAdmittedCaller
-	}
-	_, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(ctx, caller), q)
-	if err != nil {
-		return nil, err
-	}
-	return access.VisibilityArgument(viewer), nil
-}
+const conversationSidesScope = "A caller who may not see the session gets only the messages that were sent to its id by writers who " +
+	"could not see it, as for an id that nobody has. The session itself, and a caller who may see it, get the others. " +
+	"A caller from whom nothing is hidden gets both. "
 
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
 	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -588,19 +594,27 @@ func (s *server) agentConversations(ctx context.Context, actor model.Actor, sess
 		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
-	visibility, err := conversationVisibility(ctx, tx)
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
 	if err != nil {
 		return nil, 0, err
 	}
+	read, err := core.SessionReadBy(ctx, tx, viewer, session)
+	if err != nil {
+		return nil, 0, err
+	}
+	var seen *bool
+	if !access.SeesEveryRow(viewer) {
+		seen = new(read == session)
+	}
 	statement := agentConversationWindow
-	args := append(core.UnreadDirectRepliesArgs(actor.ID, &session), visibility)
+	args := append(core.UnreadDirectRepliesArgs(actor.ID, &session), seen, read)
 	var total int
 	if query != nil {
 		statement = agentConversationPage
 		args = append(args, query.Unread, query.Limit, query.Offset)
 		if err := tx.QueryRow(ctx, agentConversationRootsCTE+`
-			select count(*) from roots where not $5::boolean or unread
-		`, args[:5]...).Scan(&total); err != nil {
+			select count(*) from roots where not $6::boolean or unread
+		`, args[:6]...).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count the session's conversations: %w", err)
 		}
 	}

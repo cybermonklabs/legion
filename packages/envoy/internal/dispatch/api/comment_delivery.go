@@ -550,7 +550,8 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, co
 	var event model.Event
 	var actor, payload []byte
 	if err := q.QueryRow(ctx, core.EventSelect+`
-		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
+		where e.`+ownerColumn+` = $1
+		  and e.id = any(array(select found.id from public.dispatch_comment_created_event_keys(array[$2::text]) found))
 		order by e.seq desc
 		limit 1
 	`, ownerID, comment.ID).Scan(
@@ -799,6 +800,7 @@ type commentReplyPlan struct {
 	replyRowPlan
 	thread core.CommentThreadTarget
 	stored core.CommentStoreWrite
+	author []byte
 }
 
 func (s *server) planCommentReply(
@@ -825,6 +827,10 @@ func (s *server) planCommentReply(
 		plan.replyBlock = block.ReplyBlock(issueKey, project, slug)
 	}
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, clock_timestamp()`).Scan(&plan.id, &plan.createdAt); err != nil {
+		return plan, err
+	}
+	plan.author, err = core.EncodeJSON(who)
+	if err != nil {
 		return plan, err
 	}
 	replyProject, replyParties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
@@ -1095,11 +1101,6 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		core.WriteJSON(w, http.StatusOK, attempt)
 		return
 	}
-	author, err := json.Marshal(actor)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if plan.refusal != nil {
 		s.WriteHandlerError(w, r, plan.refusal)
 		return
@@ -1121,7 +1122,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			returning `+inboxsql.CommentColumns+`
-		`, plan.id, comment.IssueKey, comment.ArtifactID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
+		`, plan.id, comment.IssueKey, comment.ArtifactID, plan.author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
 			plan.thread.ReplyBlock.NodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = core.ScanComment(row)
@@ -1231,10 +1232,12 @@ func queueAnsweredDelivery(
 	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
 		return nil
 	}
-	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
-		ToKind: graphstore.KindSession, ToID: session,
-		At: at, Who: actor, SourceEvent: event, Asserted: true,
-	}})
+	store.QueueAsOwner(b, store.OwnerRecordsReachedSession, func(b *store.WriteBatch) {
+		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
+			FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
+			ToKind: graphstore.KindSession, ToID: session,
+			At: at, Who: actor, SourceEvent: event, Asserted: true,
+		}})
+	})
 	return nil
 }

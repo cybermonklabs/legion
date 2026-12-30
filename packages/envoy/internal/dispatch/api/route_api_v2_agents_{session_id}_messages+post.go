@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -11,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
 		Method:     http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightFilteredForAPI,
 		Description: "Send an issue-less targeted message to a session" +
 			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
 			"of this session's conversation in in_reply_to. Answers 201 the message with its attempt " +
@@ -25,13 +26,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Send or Aside whose whole body is one /model or /effort line always does. A repeat under its Idempotency-Key " +
 			"answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a " +
 			"message it refuses, the second for an in_reply_to outside this session's conversation among others. " +
-			core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
+			core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE") + core.HiddenSenderText,
 		Handler:  (&server{Server: s}).createAgentMessageV2,
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createAgentMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
 		Replay:   core.ReplayRecovered(s, (&server{Server: s}).replayAgentMessage),
-		Refusals: core.MessageWriteRefusals(core.RecoveryUnreadableRefusal),
+		Refusals: core.MessageWriteRefusals(core.RecoveryUnreadableRefusal, apicode.Refusal{Condition: apicode.SenderProjectHidden, Code: apicode.SessionProjectHidden}),
 	}
 })

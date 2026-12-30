@@ -10,7 +10,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/broadcasts",
 	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
-	Sight:       core.SightUntilPrivateForAPI,
+	Sight:       core.SightFilteredForAPI,
 	Description: "Recent broadcasts, newest first, with their recipient and reply counts.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).listBroadcasts(arg0, arg1)

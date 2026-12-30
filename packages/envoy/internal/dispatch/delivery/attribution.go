@@ -275,6 +275,8 @@ type attributionColumns struct {
 	// repository id attributionHeld holds the pull request by (pullIdentity.heldID): its head
 	// repository's for a pull request held to its head repository, else RepositoryID.
 	PullID, RepositoryID, HeldRepositoryID string
+
+	Links string
 }
 
 const attributionCandidateBound = 25
@@ -285,7 +287,7 @@ func attributionCandidates(c attributionColumns) string {
 		` + attributionBindings(c) + `
 		union all
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
-			from issue_external_links l where lower(l.url) = any(array[lower(` + c.URL + `)])
+			from ` + c.Links + ` l where lower(l.url) = any(array[lower(` + c.URL + `)])
 		union all
 		select k.key, '` + string(sourceGitHubIssueLink) + `', ` + strconv.Itoa(rankCitedIssue) + `, k.n
 			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
@@ -336,7 +338,7 @@ func attributionCitedHeld(c attributionColumns) string {
 			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.n, l.issue_key as key
 			from ` + c.From + ` unnest(` + c.CitedIssues + `) with ordinality u(url, n)
 				cross join lateral unnest(array[lower(u.url)]) s(spelling)
-				join issue_external_links l on lower(l.url) = s.spelling
+				join ` + c.Links + ` l on lower(l.url) = s.spelling
 		), subjects as (select distinct key from cited), ` + refs.IssueRepoTerms + `
 		select c.pr_repo, c.pr_number,
 			pg_catalog.array_agg(c.key order by c.n, c.key collate "C") as keys,
@@ -446,6 +448,9 @@ var attributionOneColumns = attributionColumns{
 	PullID:           "$10::bigint",
 	RepositoryID:     "$12::bigint",
 	HeldRepositoryID: "$13::bigint",
+	Links: `(select link.issue_key, link.url from issue_external_links link
+				where link.url = any(array(select found.url from public.dispatch_external_link_keys(
+					array(select lower(named.url) from unnest(array_append($3::text[], $1::text)) named(url))) found)))`,
 }
 
 const attributionOneRepo = "$6"
@@ -479,6 +484,7 @@ var attributionRowColumns = attributionColumns{
 	PullID:           attributionStoredIdentity("h.pull_request_id"),
 	RepositoryID:     attributionStoredIdentity("h.pull_repository_id"),
 	HeldRepositoryID: attributionStoredIdentity("coalesce(h.held_repository_id, h.pull_repository_id)"),
+	Links:            "issue_external_links",
 }
 
 // attributionStoredIdentity is the id a stored row's own head holds, of the expression column over

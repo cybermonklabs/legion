@@ -9,7 +9,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/broadcasts", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightFilteredForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/broadcasts"),
 		Description: "The broadcasts, which need the person scope, newest first, each " +
 			"with recipients, how many sessions it reached, and replies, how many of them answered. limit 1 " +

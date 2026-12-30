@@ -40,6 +40,20 @@ func (s *Server) ResolveBroadcastSessions(
 	budget := s.broadcastResolveAllowance()
 	ctx, cancel := s.Clock().WithTimeout(ctx, budget)
 	defer cancel()
+	readFailure := func(err error) error {
+		if ctx.Err() == nil {
+			return err
+		}
+		return fmt.Errorf("%w: selected sessions were not resolved within %s: %w", dispatchenvoy.ErrUnavailable, budget, err)
+	}
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, readFailure(err)
+	}
+	visible, err := s.projectVisibleSessions(ctx, requested, viewer)
+	if err != nil {
+		return nil, readFailure(err)
+	}
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
 	decided := 0
@@ -50,6 +64,12 @@ func (s *Server) ResolveBroadcastSessions(
 			break
 		}
 		group.Go(func() error {
+			if !visible[sessionID] {
+				mu.Lock()
+				decided++
+				mu.Unlock()
+				return nil
+			}
 			session, err := s.Deps.Envoy.SessionIncludingStopped(groupCtx, sessionID)
 			if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
 				return err
@@ -71,6 +91,21 @@ func (s *Server) ResolveBroadcastSessions(
 			"%w: decided %d of %d selected sessions within the %s resolution budget (%v)",
 			dispatchenvoy.ErrUnavailable, decided, len(requested), budget, ctx.Err(),
 		)
+	}
+	titles, err := s.VisibleSessionTitles(ctx, requested)
+	if err != nil {
+		return nil, readFailure(err)
+	}
+	for id, title := range titles {
+		if session, held := live[id]; held {
+			session.Title = title
+			live[id] = session
+		}
+	}
+	for _, sessionID := range requested {
+		if session, titled := live[sessionID]; titled && session.Title != "" {
+			NoteRefusalItem(ctx, RefusalItem{Table: "session_titles", ID: sessionID})
+		}
 	}
 	return live, nil
 }

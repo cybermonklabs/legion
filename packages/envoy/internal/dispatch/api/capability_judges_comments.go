@@ -93,7 +93,7 @@ func (s *server) correctedComment(ctx context.Context, q core.Queryer, id string
 	if _, _, err := core.OwnerStatus(ctx, core.OwnerOf(comment.IssueKey, comment.ArtifactID), core.PooledOwnerRead(q), core.ReadsDeleted); err != nil {
 		return model.Comment{}, err
 	}
-	return comment, commentCorrectionRefusal(comment, writer, verb)
+	return comment, commentCorrectionRefusal(ctx, q, comment, writer, verb)
 }
 
 func (s *server) judgeCommentState(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {

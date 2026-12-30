@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
 		Method:     http.MethodPost, Pattern: "/broadcasts", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightFilteredForAPI,
 		Description: "Send one message to many sessions, which needs the person scope: one " +
 			"targeted message per recipient under a shared broadcast, answered 201 once it is committed while each " +
 			"recipient's delivery runs behind the answer. A selected session the Envoy listener knows and that is not " +
@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"none of whose sessions can take it is 400 BROADCAST_EMPTY. A repeat under its Idempotency-Key answers 201 the " +
 			"broadcast the key made, every recipient's attempts as they stand and the first answer's exclusions. 400 " +
 			"BROADCAST_INPUT, INVALID_MESSAGE, CAP_EXCEEDED or DECISION_BLOCK_IN_BODY for a send it refuses, 503 " +
-			"ENVOY_UNAVAILABLE without a listener.",
+			"ENVOY_UNAVAILABLE without a listener." + core.HiddenSenderText,
 		Handler:  (&server{Server: s}).createBroadcastV2,
 		Resource: "broadcasts", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createBroadcastV2Input{}},

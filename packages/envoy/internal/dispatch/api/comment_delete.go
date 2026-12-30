@@ -48,6 +48,14 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
+	var pending []model.CommentDelivery
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		queueDeletedPostSettlement(b, comment.ID, commentPostAttempts.read(pending))
+		return nil
+	}); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	documentCtx = docs.WithCommentMarks(documentCtx)
 	artifactName, err := s.CommentArtifactName(r.Context(), tx, comment)
 	if err != nil {
@@ -165,7 +173,6 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var pending []model.CommentDelivery
 	var receipts []model.Event
 	for index := range answer.Deliveries {
 		attempt := &answer.Deliveries[index]
@@ -175,13 +182,6 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		pending = append(pending, *attempt)
 		attempt.State, attempt.Error = deliveryOutcome(deletedPostDeliveryError, false)
 		receipts = append(receipts, commentDeliveryReceipt(comment, comment.Author, *attempt))
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		queueDeletedPostSettlement(b, comment.ID, commentPostAttempts.read(pending))
-		return nil
-	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
 	}
 	events := make([]*model.Event, 0, len(receipts)+1)
 	for _, receipt := range receipts {
@@ -249,7 +249,8 @@ func renameAcceptedVersion(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, 
 			select v.number from artifact_versions v
 			where v.artifact_id = $3 and v.named and v.created_at in (
 				select e.created_at from events e
-				where e.`+ownerColumn+` = $1 and e.type = 'suggestion.accepted' and e.payload ->> 'id' = $2
+				where e.`+ownerColumn+` = $1 and e.type = 'suggestion.accepted'
+				  and e.id = any(array(select found.id from public.dispatch_comment_state_event_keys(array[$2::text]) found))
 			)
 		`, ownerID, comment.ID, artifactID)
 		if err != nil {

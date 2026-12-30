@@ -74,15 +74,15 @@ func (s *server) lockedCommentForCorrection(
 		s.WriteHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
-	if err := commentCorrectionRefusal(comment, actor, verb); err != nil {
+	if err := commentCorrectionRefusal(r.Context(), tx, comment, actor, verb); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
 	return comment, true
 }
 
-func commentCorrectionRefusal(comment model.Comment, writer model.Actor, verb string) error {
-	if err := notTheAuthorRefusal("comment", verb, comment.Author, writer); err != nil {
+func commentCorrectionRefusal(ctx context.Context, q store.Queryer, comment model.Comment, writer model.Actor, verb string) error {
+	if err := notTheAuthorRefusal(ctx, q, "comment", verb, comment.Author, writer); err != nil {
 		return err
 	}
 	if comment.DeletedAt != nil {
@@ -91,9 +91,13 @@ func commentCorrectionRefusal(comment model.Comment, writer model.Actor, verb st
 	return nil
 }
 
-func notTheAuthorRefusal(kind, verb string, author, writer model.Actor) error {
+func notTheAuthorRefusal(ctx context.Context, q store.Queryer, kind, verb string, author, writer model.Actor) error {
 	if author.SameAs(writer) {
 		return nil
+	}
+	author, err := core.NamedActorOn(ctx, q, author)
+	if err != nil {
+		return err
 	}
 	return core.Errorf(apicode.NotAuthor,
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
@@ -311,15 +315,24 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.QueueExec(ledger, `
-		update comments
-		set body = $2, edited_at = $3
-		where id = $1
-	`, comment.ID, input.Body, editedAt); err != nil {
+	previousBody := comment.Body
+	history, err := postBodyHistoryStep(refs.ItemComment, comment.ID, previousBody, actor)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	previousBody := comment.Body
+	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		if err := history(b); err != nil {
+			return err
+		}
+		b.Queue("", `
+			update comments set body = $2, edited_at = $3 where id = $1
+		`, comment.ID, input.Body, editedAt)
+		return nil
+	}); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	comment.Body = input.Body
 	comment.EditedAt = apiform.TimestampPtr(&editedAt)
 	comment.Mentions = allMentions
@@ -336,10 +349,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-	}
-	if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
 	}
 	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
 	if err != nil {
