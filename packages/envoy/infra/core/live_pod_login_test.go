@@ -206,6 +206,15 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 	for _, store := range podStores(t) {
 		stream, err := h.js.Stream(rigContext(t), store.Name())
 		require.NoError(t, err)
+		if store.Name() == "KV_"+bus.ListenerStateBucket {
+			info, err := stream.Info(rigContext(t), jetstream.WithSubjectFilter(">"))
+			require.NoError(t, err)
+			lease := "$KV." + bus.ListenerStateBucket + ".lease." + bus.ListenerDurable(rigListener)
+			require.Contains(t, info.State.Subjects, lease, "the lease that the listener renews by itself")
+			delete(info.State.Subjects, lease)
+			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease, ", info.State.Subjects)
+			continue
+		}
 		state := stream.CachedInfo().State
 		wholes[store.Name()] = fmt.Sprintf("%d messages of %d bytes up to sequence %d, ", state.Msgs, state.Bytes, state.LastSeq)
 	}
