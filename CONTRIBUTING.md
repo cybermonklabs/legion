@@ -45,6 +45,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
+  Dispatch telemetry runs with the server tests so they share the ClickHouse setup.
+  Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
   One `main-cache` job builds and tests each nonempty part.
@@ -54,6 +56,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Releases do not wait for these GitHub checks.
   Run a named Go test yourself with [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md).
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
+
+- `Full CI` runs when a pull request is opened, reopened or marked ready for review, and not on each later push.
+  A run of it holds a GitHub-hosted runner for most of an hour, and the organisation runs at most 360 hosted jobs at once, so a run of it on every push leaves the required `ci` check waiting for a runner.
+  To get it for a later head, convert the pull request to a draft and mark it ready for review again.
 
 - Every tracked path has a `quality-class` in `.gitattributes`.
   Lint and format checks use Bazel test targets.
