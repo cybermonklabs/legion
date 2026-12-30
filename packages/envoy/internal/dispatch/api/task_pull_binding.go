@@ -23,8 +23,11 @@ import (
 
 type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
+	bound         map[report.ResultPullRequest]bool
 	inherited     string
 	callerProject string
+	finalizing    []delivery.PullRequestHead
+	heldOwners    []store.Owner
 }
 
 func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue string, tasks []workflowstore.PlanTask) (inherited string, until int, err error) {
@@ -81,6 +84,10 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 			if err := reads.checkTaskPullBinding(ctx, pool, issue, task, boundIssue, boundTask); err != nil {
 				return reads, err
 			}
+			if reads.bound == nil {
+				reads.bound = make(map[report.ResultPullRequest]bool)
+			}
+			reads.bound[ref] = true
 			continue
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -95,6 +102,11 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		}
 		headKnown := commitid.Valid(current.Head) && current.Branch != "" && current.InRepository != nil
 		if headKnown && current.Identified() {
+			if current.State == "merged" || current.State == "closed" {
+				reads.finalizing = append(reads.finalizing, delivery.PullRequestHead{
+					Repo: ref.Repository, Number: ref.Number, State: current.State,
+				})
+			}
 			continue
 		}
 		pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
@@ -114,6 +126,9 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 			return reads, anotherIssuesTaskPull(ref.Repository, ref.Number)
 		}
 		reads.observed[ref] = &pull
+		if pull.State == "merged" || pull.State == "closed" {
+			reads.finalizing = append(reads.finalizing, pull)
+		}
 	}
 	return reads, normalizeErr
 }
@@ -124,12 +139,18 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 	}
 	repositories := make([]string, 0, len(reads.observed))
 	numbers := make([]int, 0, len(reads.observed))
+	var binding []string
 	for ref := range reads.observed {
 		repositories = append(repositories, ref.Repository)
 		numbers = append(numbers, ref.Number)
+		if !reads.bound[ref] {
+			binding = append(binding, ref.Repository)
+		}
 	}
-	if err := delivery.LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
-		return err
+	if len(binding) != 0 {
+		if err := delivery.LockRepositoryHeadWrites(ctx, tx, binding); err != nil {
+			return err
+		}
 	}
 	return store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(key)
@@ -174,6 +195,9 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	if reads.bound[report.ResultPullRequest{Repository: repository, Number: task.PullRequest}] {
+		return core.ErrReportStale
 	}
 	if observed != nil {
 		if err := delivery.RecordObservedTaskPullHead(ctx, tx, *observed); err != nil {
@@ -224,7 +248,11 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if err := reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask); err != nil {
 		return err
 	}
-	return delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue)
+	err = delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue, reads.heldOwners...)
+	if delivery.FinalizationOwnersChanged(err) {
+		return core.ErrReportStale
+	}
+	return err
 }
 
 func unknownTaskPull(task workflowstore.PlanTask, repository string) error {

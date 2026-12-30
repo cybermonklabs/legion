@@ -214,6 +214,7 @@ type attributionFacts struct {
 
 type commitKeys struct {
 	keys, trailerKeys []string
+	whole             bool
 }
 
 func (f *attributionFacts) bodyInputs() attributiontext.BodyInputs {
@@ -275,16 +276,29 @@ type attributionColumns struct {
 	// repository id attributionHeld holds the pull request by (pullIdentity.heldID): its head
 	// repository's for a pull request held to its head repository, else RepositoryID.
 	PullID, RepositoryID, HeldRepositoryID string
+	// ByName holds an issue by its repository's name, reads none of the ids and leaves out the task bindings.
+	ByName bool
+}
+
+func (c attributionColumns) held(repo, repoID string) string {
+	if c.ByName {
+		return attributionNamed(repo)
+	}
+	return attributionCandidateHeld(repo, repoID)
 }
 
 const attributionCandidateBound = 25
 
 func attributionCandidates(c attributionColumns) string {
+	bindings := ""
+	if !c.ByName {
+		bindings = attributionBindings(c) + `
+		union all
+		`
+	}
 	return `select s.key, s.source, s.rank, s.n from (
 	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
-		` + attributionBindings(c) + `
-		union all
-		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
+		` + bindings + `select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
 			from issue_external_links l where lower(l.url) = any(array[lower(` + c.URL + `)])
 		union all
 		select k.key, '` + string(sourceGitHubIssueLink) + `', ` + strconv.Itoa(rankCitedIssue) + `, k.n
@@ -344,7 +358,7 @@ func attributionCitedHeld(c attributionColumns) string {
 		from cited c
 			left join issues i on i.key = c.key
 			` + refs.IssueRepoJoin + `
-		where ` + attributionHeld("c.pr_repo", "c.pr_repo_id") + `
+		where ` + c.held("c.pr_repo", "c.pr_repo_id") + `
 		group by c.pr_repo, c.pr_number
 	)`
 }
@@ -359,7 +373,7 @@ func attributionKeysHeld(c attributionColumns) string {
 		from named n
 			join issues i on i.key = n.key
 			` + refs.IssueRepoJoin + `
-		where ` + attributionHeld("n.pr_repo", "n.pr_repo_id") + `
+		where ` + c.held("n.pr_repo", "n.pr_repo_id") + `
 		group by n.pr_repo, n.pr_number
 	)`
 }
@@ -400,7 +414,8 @@ var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRu
 		where b.repository_id = coalesce(held_repository_id, pull_repository_id)
 			and coalesce(b.recorded_at > facts_at - interval '1 minute', true)))`
 
-// attributionNamed holds a repository by its name alone, for links that attribute nothing.
+// attributionNamed holds a repository by its name alone, for links that attribute nothing and for the claims
+// (pull_request_item_pick).
 func attributionNamed(repo string) string {
 	return `coalesce(not ` + refs.IssueRepoTooDeep +
 		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
@@ -460,14 +475,18 @@ const candidateAndStoredSubjects = `subjects as (
 	select key from stored where key is not null
 )`
 
-var attributionCandidatesQuery = `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
-	` + attributionCandidates(attributionOneColumns) + `
+var attributionCandidatesQuery = `with recursive ` + attributionCandidatesOf(attributionOneColumns)
+
+func attributionCandidatesOf(c attributionColumns) string {
+	return attributionCitedHeld(c) + `, ` + attributionKeysHeld(c) + `, candidates as (
+	` + attributionCandidates(c) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld(attributionOneRepo, attributionOneColumns.HeldRepositoryID) + ` as held
+select c.key, c.source, c.rank, c.n, ` + c.held(c.Repo, c.HeldRepositoryID) + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
 order by c.n, c.key collate "C"`
+}
 
 var attributionRowColumns = attributionColumns{
 	URL: "src.url", TitleKeys: "src.attribution_title_keys", CitedIssues: "src.attribution_cited_issues",

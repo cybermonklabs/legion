@@ -83,7 +83,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectInBodyForAPI,
 		Refusals: issueFieldRefusals(core.MarkdownWriteRefusals(
-			dependencyLoopRefusal, issueRefInvalidRefusal,
+			dependencyLoopRefusal, issueRefInvalidRefusal, core.TransactionPastBoundRefusal,
 			parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.IssueCreateWithoutScope, Code: apicode.IssueCreateScopeRequired},
 			apicode.Refusal{Condition: apicode.IssueRefAmbiguous, Code: apicode.AmbiguousIssueRef},

@@ -83,6 +83,7 @@
 20261229080119_content_columns_embedding_window_states.up.sql
 20261229080120_item_claim_columns_pull_request_heads.up.sql
 20261229080121_item_claim_columns_other.up.sql
+20261229080705_pull_request_item_claim_triggers.up.sql
 20261229080124_delivery_intents_writer_projects.up.sql
 20261229080125_repository_event_columns.up.sql
 20261229080128_legion_read_projects.up.sql
