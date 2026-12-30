@@ -35,8 +35,8 @@ const copyQuietTriggersSQL = `select c.relname::text as table_name, t.tgname::te
 	where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgenabled <> 'D'
 	  and (c.relname = any($1::text[]) and t.tgtype & 2 = 0 and p.prosrc not like '%search_coverage_deltas%' or t.tgname = any($2::text[]))`
 
-func copyVectorTriggers() []string {
-	var names []string
+func copyQuietTriggers() []string {
+	names := []string{"check_states_owe_verification_approval", "workflow_step_link_insert", "workflow_step_node_insert"}
 	for _, vector := range copyTextVectors {
 		names = append(names, vector.trigger)
 	}
@@ -50,7 +50,7 @@ func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "create table loadtest_copy.paused_triggers (table_name text, name text, enabled text)"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, copyVectorTriggers()); err != nil {
+		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, copyQuietTriggers()); err != nil {
 			return fmt.Errorf("list the triggers the multiply pauses: %w", err)
 		}
 		return eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" })

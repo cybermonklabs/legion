@@ -21,6 +21,7 @@ var copySchemas = []struct {
 	{"this branch's schema", false, false, func(t testing.TB) *store.Store { return storetest.Open(t) }},
 	{"the newer schema", true, false, openNewerSchema},
 	{"the schema with person_answers", true, false, openPersonAnswersSchema},
+	{"the schema with the step order", true, false, openStepOrderSchema},
 }
 
 func openNewerSchema(t testing.TB) *store.Store {
@@ -34,6 +35,17 @@ func openPersonAnswersSchema(t testing.TB) *store.Store {
 	t.Helper()
 	database := openNewerSchema(t)
 	applyNewerMigrations(t, database, "testdata/person-answers/*.up.sql")
+	return database
+}
+
+func openStepOrderSchema(t testing.TB) *store.Store {
+	t.Helper()
+	database := openPersonAnswersSchema(t)
+	if _, err := database.Pool.Exec(context.Background(),
+		`do $$ begin create role dispatch_reader nologin; exception when duplicate_object or unique_violation then null; end $$`); err != nil {
+		t.Fatalf("make the role that the server's migrations grant to: %v", err)
+	}
+	applyNewerMigrations(t, database, "testdata/step-order/*.up.sql")
 	return database
 }
 

@@ -257,7 +257,7 @@ func requireTriggerOwnersInOrder(t *testing.T, database *store.Store) {
 
 func copyPausedNames(t *testing.T, ctx context.Context, pool *store.Pool) map[[2]string]bool {
 	t.Helper()
-	rows, err := pool.Query(ctx, copyQuietTriggersSQL, copyQuietTables, copyVectorTriggers())
+	rows, err := pool.Query(ctx, copyQuietTriggersSQL, copyQuietTables, copyQuietTriggers())
 	if err != nil {
 		t.Fatalf("read the triggers the multiply pauses: %v", err)
 	}
@@ -312,6 +312,19 @@ func requirePausedTriggersCovered(t *testing.T, database *store.Store) {
 	for table := range copyWrittenForPaused {
 		if !read[table] {
 			t.Errorf("copyWrittenForPaused names %s, which no paused trigger writes", table)
+		}
+	}
+}
+
+// TestTheMultiplyPausesTheTriggersOfTheStepOrder holds the multiply to pausing the two triggers that
+// index a run as its node and its link are inserted. Each locks its issue's count, and several
+// connections write the shards of one table, so two of them would wait for each other's issues.
+func TestTheMultiplyPausesTheTriggersOfTheStepOrder(t *testing.T) {
+	t.Parallel()
+	paused := copyPausedNames(t, t.Context(), openStepOrderSchema(t).Pool)
+	for table, name := range map[string]string{"workflow_nodes": "workflow_step_node_insert", "workflow_tuples": "workflow_step_link_insert"} {
+		if !paused[[2]string{table, name}] {
+			t.Errorf("the multiply leaves the trigger %s of %s on", name, table)
 		}
 	}
 }

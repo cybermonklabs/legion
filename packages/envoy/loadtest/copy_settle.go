@@ -101,6 +101,28 @@ func settlePersonAnswers(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+var copySettledNewerTables = []struct{ what, table, sql string }{
+	{"order each task's runs", "workflow_step_order", `select workflow_sync_step(id) from workflow_nodes where kind = 'step'`},
+	{"start the version pass's unfinished sweep again", "artifact_version_pass_sweep",
+		`update artifact_version_pass_sweep set after_artifact = null, marked = 0 where finished_at is null`},
+}
+
+func settleNewerTables(ctx context.Context, tx pgx.Tx) error {
+	for _, settled := range copySettledNewerTables {
+		var held bool
+		if err := tx.QueryRow(ctx, `select to_regclass('public.' || $1::text) is not null`, settled.table).Scan(&held); err != nil {
+			return fmt.Errorf("look for the table %s: %w", settled.table, err)
+		}
+		if !held {
+			continue
+		}
+		if _, err := tx.Exec(ctx, settled.sql); err != nil {
+			return fmt.Errorf("%s: %w", settled.what, err)
+		}
+	}
+	return nil
+}
+
 const (
 	copyTreeShardBlocks   = 10
 	copyTreeReplicaShards = 64
