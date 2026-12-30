@@ -334,9 +334,7 @@ const refreshLogSinceMark = "AND query_kind = 'Insert' AND query LIKE 'INSERT IN
 
 func refreshReads(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	rows := count(t, store, "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark)
 	store.Query(t, telemetrytest.Admin, "SELECT 'refresh mark'")
 	return rows
@@ -344,9 +342,7 @@ func refreshReads(t *testing.T, store *telemetrytest.Store) int {
 
 func refreshPeak(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') "+refreshLogSinceMark)
 }
 
@@ -373,9 +369,7 @@ func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 			t.Fatalf("%s as %s: %v", query, login.User, err)
 		}
 	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	answer := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupArray(query_duration_ms))[2], max(read_rows), max(read_bytes), count() "+
 		"FROM system.query_log WHERE log_comment = '"+comment+"' AND type = 'QueryFinish'")
 	fields := strings.Split(answer, "\t")

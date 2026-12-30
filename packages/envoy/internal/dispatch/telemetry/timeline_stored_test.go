@@ -556,7 +556,7 @@ FROM numbers(%d, %d) WHERE number != 7007`, first, count))
 SETTINGS log_comment = '%s'
 SELECT '%s', '%s', '', 'acme/history-%d', 'pr', 'synchronize', %d, now64(3, 'UTC'), '{"state":"open"}', '', '', now64(3)`,
 			comment, comment, comment, number%50, number))
-		exec("SYSTEM FLUSH LOGS")
+		store.FlushLogs(t)
 		rows := count(t, store, "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' AND log_comment = '"+comment+"'")
 		if rows <= 0 {
 			t.Fatalf("the delivery of pull request %d recorded no positive read count for its insert", number)
