@@ -792,7 +792,7 @@ func (p copyProgress) endMeaningVectorMoves(ctx context.Context, database *store
 			return fmt.Errorf("read whether the copy has committed its rename: %w", err)
 		}
 	}
-	if !renamed {
+	if !renamed && left < 0 {
 		return fmt.Errorf("the source's server left a move of meaning vectors halfway (tables outside meaning_vectors: %d), and a copy would lose the vectors in them, so it writes nothing: "+
 			"run that server's Dispatch on the restored database until its pass over the meaning vector partitions has ended, or take another recovery point, and then start the copy", left)
 	}
@@ -813,7 +813,7 @@ func requireNoOldKeyInNames(ctx context.Context, tx pgx.Tx, olds []string) error
 		return fmt.Errorf("read whether a name of meaning_vectors holds an old key: %w", err)
 	}
 	if held > 0 {
-		return fmt.Errorf("a name or a bound of a meaning vector partition still holds the old key of a private project (such projects: %d)", held)
+		return fmt.Errorf("a name or a bound of a meaning vector partition still holds the old key of a private project (such projects: %d of %v)", held, olds)
 	}
 	return nil
 }
