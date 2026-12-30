@@ -10,6 +10,7 @@ interface ExtensionApi {
   ): void;
 }
 
+/** An extension that takes from Oh My Pi the function that tells when a line is saved, before a plugin that loads later looks for it. */
 export default function olderBuild(pi: ExtensionApi): void {
   const evidence = process.env.LEGION_HOST_RECORDS_PROOF_DIR;
   if (evidence === undefined) throw new Error("LEGION_HOST_RECORDS_PROOF_DIR names no directory");
