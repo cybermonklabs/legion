@@ -218,7 +218,8 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
             unordered(engine, &plan, &mut now);
             return Ok(now);
         }
-        for (unit, verdict) in ready.iter().zip(engine.hold(&ready)?) {
+        let verdicts = engine.hold(&ready)?;
+        for (unit, verdict) in in_order(engine, &mut plan, ready.into_iter().zip(verdicts).collect())? {
             let mut settles = false;
             // It rests on what an output that is put back holds, and nothing can say that before it is back.
             let untold = engine.untold(&unit.unit);
@@ -361,6 +362,21 @@ fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[Str
     let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())))?;
     plan.add(maker, &units, &reads, is_wanted)?;
     Ok(units)
+}
+
+/// Those of these units, which were decided just now, that were decided after all that they read. One that turned out by its
+/// decision to read what a unit without an end can still write goes back into the plan, and is decided again after that one.
+fn in_order(
+    engine: &mut Engine,
+    plan: &mut Plan,
+    mut decided: Vec<(Listed, Verdict)>,
+) -> Result<Vec<(Listed, Verdict)>> {
+    for (unit, reads) in engine.reads_learned(&decided) {
+        if plan.wait_too(&unit, &reads)? {
+            decided.retain(|(one, _)| one.unit != unit);
+        }
+    }
+    Ok(decided)
 }
 
 /// Those of these units that are wanted, with all that they need.
@@ -789,7 +805,8 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
         }
         let verdicts = self.engine.hold(&units)?;
-        self.take(units.into_iter().zip(verdicts).collect(), None)?;
+        let decided = in_order(self.engine, &mut self.plan, units.into_iter().zip(verdicts).collect())?;
+        self.take(decided, None)?;
         Ok(true)
     }
 
