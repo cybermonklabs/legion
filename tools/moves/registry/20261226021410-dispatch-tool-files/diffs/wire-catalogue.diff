@@ -712,34 +712,6 @@ index 80da6c0a3942735cff24156b2cb9f7d39638447a..9eb5292377ec7b0ab163498a51ccf46d
 +  WRITE_RECIPIENTS_RULE,
 +  WRITE_REFUSAL_RETRY,
 +};
-diff --git a/packages/contracts/src/dispatch-tools.test.ts b/packages/contracts/src/dispatch-tools.test.ts
-index d7204ead705c8841ed36c4126ecbda2f183254e9..830540c666d568c241110afa9ae0d427ebdc010c 100644
---- a/packages/contracts/src/dispatch-tools.test.ts
-+++ b/packages/contracts/src/dispatch-tools.test.ts
-@@ -2,19 +2,21 @@ import { describe, expect, test } from "bun:test";
- import { namesMissing } from "@legion/test-fixtures/names-whole";
- import { z } from "zod";
- import { ISSUE_TITLE_MAX } from "./dispatch-api";
-+import { dispatchToolSpecs } from "./dispatch-tools/catalogue";
- import {
-   DISPATCH_HANDOFF_BODY_MAX,
-   type DispatchToolSpec,
-   dispatchToolSchema,
--  dispatchToolSpecs,
-   ISSUE_STATUS_OPTIONS,
-   ISSUE_UPDATE_PATCH_FIELDS,
-   PROJECT_KEY_RULE,
-+} from "./dispatch-tools/shared";
-+import {
-   pathKeepsBytesOf,
-   SEARCH_QUERY_MAX,
-   uploadExtensionOf,
-   uploadTypeFrom,
--} from "./dispatch-tools";
-+} from "./dispatch-tools-constants";
- import { type SchemaApi, type SchemaNode, zodSchemaApi } from "./tool-schema";
- 
- const schemaApi = zodSchemaApi(z);
 diff --git a/packages/contracts/src/dispatch-tools.ts b/packages/contracts/src/dispatch-tools.ts
 index 14cfd8d276d99cfe53611c6319f50c3f2aae2176..522cacc6c3aedac3dcdd0abb7e29637c1e47981d 100644
 --- a/packages/contracts/src/dispatch-tools.ts
