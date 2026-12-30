@@ -1,14 +1,16 @@
-import { expect, spyOn, test } from "bun:test"
+import { expect, jest, spyOn, test } from "bun:test"
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_REPLAY_WAIT_MS,
   type AgentStreamFrame,
   agentStreamControlSubject,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { TRANSCRIPT_READ_FAILED } from "../src/claude-transcript"
@@ -397,6 +399,195 @@ test("a failed native restore cursor pages earlier turns without another replay 
   } finally {
     live.runner.stop()
     live.mod.close()
+  }
+})
+
+async function writeReplayTranscript(configDir: string, sessionId: string, uuid: string) {
+  const directory = join(configDir, "projects", "-workspace")
+  const path = join(directory, `${sessionId}.jsonl`)
+  await mkdir(directory, { recursive: true })
+  const row = {
+    message: { content: [{ text: `Native prompt ${uuid}.`, type: "text" }], role: "user" },
+    parentUuid: null,
+    sessionId,
+    timestamp: "2026-01-01T00:00:00.000Z",
+    type: "user",
+    uuid,
+  }
+  await writeFile(path, `${JSON.stringify(row)}\n`)
+  return path
+}
+
+interface NativeReadGate {
+  readonly path: string
+  readonly opened: PromiseWithResolvers<void>
+  readonly release: PromiseWithResolvers<Error | undefined>
+}
+
+function nativeReadGate(path: string): NativeReadGate {
+  return {
+    path,
+    opened: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<Error | undefined>(),
+  }
+}
+
+function holdNativeReads(...gates: readonly NativeReadGate[]) {
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const gate = gates.find(({ path }) => args[0] === path)
+    if (gate !== undefined) {
+      gate.opened.resolve()
+      const error = await gate.release.promise
+      if (error !== undefined) throw error
+    }
+    return realOpen(...args)
+  })
+  return () => {
+    for (const gate of gates) gate.release.resolve(new Error("the test ended"))
+    opens.mockRestore()
+  }
+}
+
+function holdFollowerUntilAbort(_configDir: string, _session: string, signal: AbortSignal) {
+  const { promise, reject } = Promise.withResolvers<string>()
+  signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+  return promise
+}
+
+test("T15e the first replay waits for native restore before arming and returns restored rows", async () => {
+  const configDir = temp()
+  const native = nativeReadGate(await writeReplayTranscript(configDir, SESSION, "restored"))
+  const releaseReads = holdNativeReads(native)
+  const live = running(undefined, SESSION, {
+    transcript: { configDir, discover: holdFollowerUntilAbort, sessionId: SESSION },
+  })
+  try {
+    const inbox = "_INBOX.first-replay"
+    await live.control(SESSION, replayRequest, inbox)
+    await settled("the first replay opening its native transcript", native.opened.promise)
+    expect(live.nats.repliesOn(inbox)).toEqual([])
+    expect(live.frames(SESSION)).toEqual([])
+
+    native.release.resolve(undefined)
+    const replay = await until("the first replay with restored rows", () => live.answered(inbox))
+    expect(replay).toMatchObject({ session_id: SESSION, v: AGENT_STREAM_PROTOCOL })
+    expect(conversationFrames(replay.frames).map(({ message }) => message)).toMatchObject([
+      { id: "u:restored", parts: [{ text: "Native prompt restored.", type: "text" }], role: "user" },
+    ])
+    expect(live.nats.repliesOn(inbox)).toHaveLength(1)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+    releaseReads()
+  }
+})
+
+test("T15e a native restore past the replay deadline sends an empty reply and one newer recovery notice", async () => {
+  const configDir = temp()
+  const native = nativeReadGate(await writeReplayTranscript(configDir, SESSION, "restored"))
+  const releaseReads = holdNativeReads(native)
+  const live = running(undefined, SESSION, {
+    transcript: { configDir, discover: holdFollowerUntilAbort, sessionId: SESSION },
+  })
+  const notices = () => live.frames(SESSION).filter(({ kind }) => kind === "replay-needed")
+  try {
+    const inbox = "_INBOX.expired-replay"
+    let priorNotice: number
+    jest.useFakeTimers()
+    const clock = spyOn(performance, "now").mockReturnValue(0)
+    try {
+      await live.control(SESSION, watchRequest)
+      await settledInRealTime("the watch opening its native transcript", native.opened.promise)
+      expect(notices()).toHaveLength(1)
+      const [announced] = notices()
+      if (announced === undefined) throw new Error("Expected the watch's replay-needed notice")
+      priorNotice = announced.seq
+
+      await live.control(SESSION, replayRequest, inbox)
+      clock.mockReturnValue(AGENT_STREAM_REPLAY_WAIT_MS - 1)
+      jest.advanceTimersByTime(AGENT_STREAM_REPLAY_WAIT_MS - 1)
+      await settle()
+      expect(live.nats.repliesOn(inbox)).toEqual([])
+
+      clock.mockReturnValue(AGENT_STREAM_REPLAY_WAIT_MS)
+      jest.advanceTimersByTime(1)
+      await settle()
+      expect(live.answered(inbox)).toEqual({
+        frames: [],
+        session_id: SESSION,
+        transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
+        v: AGENT_STREAM_PROTOCOL,
+      })
+      expect(notices().map(({ seq }) => seq)).toEqual([priorNotice])
+    } finally {
+      clock.mockRestore()
+      jest.useRealTimers()
+    }
+
+    native.release.resolve(undefined)
+    const recovered = await until("the replay-needed notice after restore", () =>
+      notices().find(({ seq }) => seq > priorNotice),
+    )
+    const followup = "_INBOX.recovered-replay"
+    await live.control(SESSION, replayRequest, followup)
+    const replay = await until("the replay after the recovery notice", () => live.answered(followup))
+    expect(replay).toMatchObject({ session_id: SESSION, unwatchedThrough: recovered.seq })
+    expect(conversationFrames(replay.frames).map(({ message }) => message.id)).toEqual(["u:restored"])
+    expect(notices().map(({ seq }) => seq)).toEqual([priorNotice, recovered.seq])
+    expect(live.nats.repliesOn(inbox)).toHaveLength(1)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+    releaseReads()
+  }
+})
+
+test("T15e stale native readiness cannot arm or publish on the same route after a clear", async () => {
+  const configDir = temp()
+  const oldNative = nativeReadGate(await writeReplayTranscript(configDir, SESSION, "old"))
+  const newNative = nativeReadGate(await writeReplayTranscript(configDir, CLEARED, "new"))
+  const releaseReads = holdNativeReads(oldNative, newNative)
+  const route = "fixed-envoy-route"
+  const subject = agentStreamControlSubject(route)
+  const live = running(undefined, route, {
+    followsSessionId: false,
+    transcript: { configDir, discover: holdFollowerUntilAbort, sessionId: SESSION },
+  })
+  try {
+    const subscription = live.nats.subscriptions.get(subject)
+    expect(subscription).toBeDefined()
+    const stale = "_INBOX.stale-replay"
+    const current = "_INBOX.new-replay"
+    await live.control(route, replayRequest, stale)
+    await settled("the old replay opening its transcript", oldNative.opened.promise)
+    expect(live.nats.repliesOn(stale)).toEqual([])
+
+    live.mod.moveSession(CLEARED)
+    await live.control(route, replayRequest, current)
+    await settled("the new replay opening its transcript", newNative.opened.promise)
+    expect(live.nats.subscriptions.get(subject)).toBe(subscription)
+    const before = live.frames(route)
+
+    oldNative.release.resolve(new Error("the old transcript could not be opened"))
+    await settle()
+    expect(live.nats.repliesOn(stale)).toEqual([])
+    expect(live.nats.repliesOn(current)).toEqual([])
+    expect(live.frames(route)).toEqual(before)
+    await live.control(route, historyRequest(AGENT_STREAM_HISTORY_PROBE), "_INBOX.unarmed-probe")
+    expect(live.nats.repliesOn("_INBOX.unarmed-probe")).toEqual([])
+
+    newNative.release.resolve(undefined)
+    const replay = await until("the replay on the new conversation", () => live.answered(current))
+    expect(replay).toMatchObject({ conversation: { id: CLEARED }, session_id: route })
+    expect(conversationFrames(replay.frames).map(({ message }) => message.id)).toEqual(["u:new"])
+    await live.control(route, historyRequest(AGENT_STREAM_HISTORY_PROBE), "_INBOX.armed-probe")
+    expect(live.answered("_INBOX.armed-probe")).toMatchObject({ kind: "history", session_id: route })
+    expect(live.nats.repliesOn(stale)).toEqual([])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+    releaseReads()
   }
 })
 

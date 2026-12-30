@@ -2307,19 +2307,26 @@ test("the session takes its control subject as it starts", () => {
   live.runner.stop()
 })
 
-test("a replay before any viewer attached answers an empty history", async () => {
+test("a replay before any viewer attached returns the conversation in its first reply", async () => {
   const live = running()
-  live.mod.push(prompt("row-1", "what is 391?"))
-  await settle()
+  try {
+    live.mod.push(prompt("row-1", "what is 391?"))
+    await settle()
+    expect(live.frames(SESSION)).toEqual([])
 
-  await live.control(SESSION, replayRequest, "_INBOX.first")
-  expect(live.answered("_INBOX.first")).toEqual({
-    frames: [],
-    session_id: SESSION,
-    transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
-    v: AGENT_STREAM_PROTOCOL,
-  })
-  live.runner.stop()
+    const reply = await replayOf(live, "_INBOX.first")
+    expect(reply).toMatchObject({
+      session_id: SESSION,
+      transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
+      v: AGENT_STREAM_PROTOCOL,
+    })
+    expect(conversation(reply.frames)).toMatchObject([
+      { id: "u:row-1", parts: [{ text: "what is 391?", type: "text" }], role: "user" },
+    ])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
 })
 
 test("a watch sends the state again only once the sources of the transcript changed", async () => {
@@ -2699,9 +2706,16 @@ test("a valid interrupt answers with Dispatch message ids without arming a viewe
       outcome: "stopped",
       withdrawn: [WITHDRAWN],
     })
+    live.mod.push(prompt("after-stop", "A new prompt after the interrupt."))
+    await settle()
     expect(live.frames(SESSION)).toEqual([])
-    await live.control(SESSION, replayRequest, "_INBOX.first")
-    expect(live.answered("_INBOX.first")?.frames).toEqual([])
+    const replay = await replayOf(live, "_INBOX.first")
+    expect(conversation(replay.frames).map(({ id }) => id)).toEqual(["e:after-stop"])
+    expect(replay.frames.find(isAgentStreamTurnFrame)).toMatchObject({
+      running: true,
+      stoppable: true,
+      turnId: TURN,
+    })
   } finally {
     live.runner.stop()
   }
@@ -2720,8 +2734,16 @@ test("interrupts without a reply or with invalid versions or turn ids neither ac
     await live.control(SESSION, interruptRequest(longId), "_INBOX.invalid")
     expect(stop.calls).toEqual([])
     expect(live.nats.published).toEqual([])
-    await live.control(SESSION, replayRequest, "_INBOX.unarmed")
-    expect(live.answered("_INBOX.unarmed")?.frames).toEqual([])
+    live.mod.push(prompt("after-invalid", "A prompt after the invalid controls."))
+    await settle()
+    expect(live.nats.published).toEqual([])
+    const replay = await replayOf(live, "_INBOX.unarmed")
+    expect(conversation(replay.frames).map(({ id }) => id)).toEqual(["e:after-invalid"])
+    expect(replay.frames.find(isAgentStreamTurnFrame)).toMatchObject({
+      running: true,
+      stoppable: true,
+      turnId: TURN,
+    })
   } finally {
     live.runner.stop()
   }
@@ -2775,11 +2797,21 @@ test("queued controls from a replaced connection or a cleared session cannot sto
     live.mod.moveSession(CLEARED)
     await settle()
     expect(swapped.repliesOn("_INBOX.old-session")).toEqual([])
+    live.mod.push(prompt("cleared-row", "A prompt in the new session."))
+    await settle()
+    expect(swapped.repliesOn(agentStreamFramesSubject(SESSION))).toEqual([])
+    expect(swapped.repliesOn(agentStreamFramesSubject(CLEARED))).toEqual([])
     swapped.emit(cleared, JSON.stringify(replayRequest), "_INBOX.unarmed")
     await settle()
     expect(swapped.repliesOn("_INBOX.unarmed").map((answer) => JSON.parse(answer))).toEqual([
       {
-        frames: [],
+        frames: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "message",
+            message: expect.objectContaining({ id: "e:cleared-row" }),
+          }),
+          expect.objectContaining({ kind: "turn", running: false, stoppable: true }),
+        ]),
         session_id: CLEARED,
         transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
         v: AGENT_STREAM_PROTOCOL,

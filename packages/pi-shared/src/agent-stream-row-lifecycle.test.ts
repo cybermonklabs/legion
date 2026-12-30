@@ -424,3 +424,26 @@ test("T19 finds a quoted Unicode tool id without rereading either host", () => {
   expect(message(stream.replay(SESSION).frames, "a11").message.parts[1]).not.toHaveProperty("status");
   expect([wanted.probe.reads.count, decoy.probe.reads.count]).toEqual(reads);
 });
+
+test("a cold tool part keeps no tool arguments after rendering even while the host owns the part", async () => {
+  const { stream } = fixture({
+    describeTools: { call: () => ({ kind: "execute" }), result: () => ({}) },
+  });
+  let reference: WeakRef<object> | undefined;
+  const part = {
+    type: "toolCall",
+    id: "cold-arguments",
+    name: "bash",
+    get arguments() {
+      const args = { command: "x".repeat(200_000) };
+      reference = new WeakRef(args);
+      return args;
+    },
+  };
+  stream.record(SUBJECT, { role: "assistant", timestamp: 10, content: [part] }, false);
+  expect(reference?.deref()).toBeDefined();
+  await collect();
+  expect(reference?.deref()).toBeUndefined();
+  expect(part.id).toBe("cold-arguments");
+  expect(ids(stream.replay(SESSION).frames)).toEqual(["a10"]);
+});

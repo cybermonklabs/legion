@@ -16,7 +16,6 @@ import {
   readAgentStreamToolStatus,
   readAgentStreamToolTime,
 } from "@legion/contracts/agent-stream-tools";
-import { STORED_SOURCE } from "./read-once";
 
 export type AgentStreamToolCallFields = Partial<
   Pick<Extract<AgentStreamPart, { type: "tool-call" }>, "kind" | "status" | "startedAt" | "view">
@@ -51,17 +50,10 @@ export interface AgentStreamToolDescriber {
   readonly result: (result: AgentStreamToolOutcome) => AgentStreamToolResultFields;
 }
 
-interface DescribedCall {
-  readonly name: string;
-  readonly arguments: unknown;
-  readonly described: AgentStreamToolCallDescription;
-}
-
 export interface AgentStreamToolFrames {
   readonly describer: AgentStreamToolDescriber | undefined;
   readonly started: ReadonlyMap<string, number>;
   readonly ended: ReadonlySet<string>;
-  readonly calls: WeakMap<object, DescribedCall>;
 }
 
 export const TOOL_STARTS_KEPT = 1_024;
@@ -81,22 +73,12 @@ export function callsTool(content: unknown, toolCallId: string): boolean {
   );
 }
 
-function storedKey(stored: object): object {
-  const source: unknown = Reflect.get(stored, STORED_SOURCE);
-  return typeof source === "object" && source !== null ? source : stored;
-}
-
-function describedOnce(
+export function describeCall(
   tools: AgentStreamToolFrames,
-  describer: AgentStreamToolDescriber,
-  stored: object,
   call: AgentStreamToolCall
 ): AgentStreamToolCallDescription {
-  const key = storedKey(stored);
-  const known = tools.calls.get(key);
-  if (known !== undefined && known.name === call.name && known.arguments === call.arguments) {
-    return known.described;
-  }
+  const { describer } = tools;
+  if (describer === undefined) return {};
   let fields: AgentStreamToolCallDescription;
   try {
     fields = describer.call(call);
@@ -106,32 +88,11 @@ function describedOnce(
   const kind = readAgentStreamToolKind(fields.kind);
   const view = fitAgentStreamToolCallView(fields.view);
   const status = readAgentStreamToolStatus(fields.status);
-  const described = {
+  return {
     ...(kind !== undefined && { kind }),
     ...(status !== undefined && { status }),
     ...(view !== undefined && view.kind === kind && { view }),
   };
-  tools.calls.set(key, { arguments: call.arguments, described, name: call.name });
-  return described;
-}
-
-export function describedCallOnce(
-  tools: AgentStreamToolFrames | undefined,
-  stored: object,
-  call: AgentStreamToolCall
-): AgentStreamToolCallDescription {
-  const describer = tools?.describer;
-  if (tools === undefined || describer === undefined) return {};
-  return describedOnce(tools, describer, stored, call);
-}
-
-export function describedCall(
-  tools: AgentStreamToolFrames | undefined,
-  stored: object,
-  call: AgentStreamToolCall
-): AgentStreamToolCallFields {
-  if (tools?.describer === undefined) return {};
-  return describedProgress(tools, call.id, describedCallOnce(tools, stored, call));
 }
 
 export function describedProgress(

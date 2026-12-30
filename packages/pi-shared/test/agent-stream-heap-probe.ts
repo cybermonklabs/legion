@@ -59,7 +59,6 @@ function measureRowFixedBytes(): number {
       role: "assistant",
       timestamp: index,
       settled: true,
-      readable: true,
       body,
     });
     rows.set(row.key, row);

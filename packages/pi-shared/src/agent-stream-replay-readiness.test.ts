@@ -1,0 +1,100 @@
+import { expect, jest, spyOn, test } from "bun:test";
+import { AGENT_STREAM_REPLAY_WAIT_MS, type AgentStreamReplay } from "@legion/contracts";
+import { assistant, ids, materializedHistory, SESSION } from "../test/history-pages";
+import { AgentStreamPublisher } from "./agent-stream";
+
+const SUBJECT = `agentstream.${SESSION}.frames`;
+
+type Reply = ReturnType<AgentStreamPublisher["requestReplay"]>;
+
+function request(stream: AgentStreamPublisher, ready: Promise<unknown>): Reply {
+  stream.trackReady(ready);
+  return stream.requestReplay(SESSION);
+}
+
+function frames(wire: string | undefined): AgentStreamReplay["frames"] | undefined {
+  return wire === undefined ? undefined : (JSON.parse(wire) as AgentStreamReplay).frames;
+}
+
+function fixture(use: (facts: {
+  readonly stream: AgentStreamPublisher;
+  readonly notices: number[];
+  readonly expire: () => void;
+  readonly attach: () => void;
+}) => Promise<void>): Promise<void> {
+  jest.useFakeTimers();
+  let time = 0;
+  const notices: number[] = [];
+  const stream = new AgentStreamPublisher({
+    monotonic: () => time,
+    now: () => 1_000,
+    publish: (_, payload) => {
+      const frame = JSON.parse(payload);
+      if (frame.kind === "replay-needed") notices.push(frame.seq);
+    },
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  const facts = {
+    stream,
+    notices,
+    expire: () => {
+      time += AGENT_STREAM_REPLAY_WAIT_MS;
+      jest.advanceTimersByTime(AGENT_STREAM_REPLAY_WAIT_MS);
+    },
+    attach: () => stream.attachHistory(SESSION, { read: () => materializedHistory([]) }),
+  };
+  facts.attach();
+  return use(facts).finally(() => {
+    stream.reset();
+    jest.useRealTimers();
+  });
+}
+
+test("T15d a ready-only replay waits before arming and announces recovery after expiry", () =>
+  fixture(async ({ stream, notices, expire }) => {
+    const read = Promise.withResolvers<void>();
+    const reply = request(stream, read.promise);
+    expect(stream.watched).toBe(false);
+    expire();
+    expect(frames(await reply)).toEqual([]);
+    expect(notices).toEqual([]);
+    const row = assistant(2, "ready row");
+    stream.record(SUBJECT, row, false, undefined, "journal");
+    read.resolve();
+    await Promise.resolve();
+    expect(notices).toHaveLength(1);
+    expect(ids(stream.replay(SESSION).frames)).toEqual(["a2"]);
+  }));
+
+test("T15d readiness from before reset cannot arm or publish for a newer generation", () =>
+  fixture(async ({ stream, notices, attach }) => {
+    const old = Promise.withResolvers<void>();
+    const reply = request(stream, old.promise);
+    stream.reset();
+    attach();
+    const current = Promise.withResolvers<void>();
+    for (let index = 0; index < 9; index++) request(stream, current.promise);
+    old.resolve();
+    await Promise.resolve();
+    expect(notices).toEqual([]);
+    expect(stream.watched).toBe(false);
+    expect(await reply).toBeUndefined();
+  }));
+
+test("T15d repeated expiry and overflow subscribe to each readiness promise once", () =>
+  fixture(async ({ stream, notices, expire }) => {
+    const read = Promise.withResolvers<void>();
+    const observe = spyOn(read.promise, "then");
+    for (let round = 0; round < 20; round++) {
+      const replies = Array.from({ length: 10 }, () => request(stream, read.promise));
+      expect(replies.filter((reply) => reply instanceof Promise)).toHaveLength(8);
+      expire();
+      expect((await Promise.all(replies)).map(frames)).toEqual(
+        Array.from({ length: 10 }, () => [])
+      );
+    }
+    expect(observe).toHaveBeenCalledTimes(1);
+    read.reject(new Error("read failed"));
+    await Promise.resolve();
+    expect(notices).toHaveLength(1);
+  }));

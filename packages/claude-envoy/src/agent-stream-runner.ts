@@ -148,21 +148,19 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     warn,
     answer: answerControl,
     answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),
-    history: async (request, forSession) => {
-      const page =
-        childPages?.owns(request.before) === true
-          ? publisher.watched
-            ? await childPages.history(forSession, request.before)
-            : undefined
-          : await publisher.history(forSession, request.before)
-      return page === undefined ? undefined : JSON.stringify(page)
-    },
+    history: (request, forSession) =>
+      childPages?.owns(request.before) === true
+        ? publisher.watched
+          ? childPages.historyReply(forSession, request.before)
+          : Promise.resolve(undefined)
+        : publisher.historyReply(forSession, request.before),
     interrupt: answerInterrupt,
   })
   let statedSources: TranscriptSources | undefined
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
+    failed: (error, work) => warn(`${LIVE_VIEW_READ_FAILED}${work} — ${messageFor(error)}`),
     transcriptSources: () => options.transcriptSources(session, runtimeSession),
   })
   const stateBeforeRows = (): void => {
@@ -641,11 +639,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
     const wantsReplay = request.type === "replay" && replying
     const arming = !publisher.watched
-    if (!wantsReplay) publisher.noteViewer()
     viewerAttached = true
     const reader = nativeTranscript
+    const generation = publisher.generation
     const attempt = restoreTranscript()
-    const replay = wantsReplay ? publisher.requestReplay(forSession, attempt) : undefined
+    if (attempt !== undefined) publisher.trackReady(attempt)
+    const replay = wantsReplay ? publisher.requestReplay(forSession) : undefined
+    if (!wantsReplay) publisher.noteViewer()
     if (arming || reannounce) statedSources = undefined
     stateChangedSources(agentStreamFramesSubject(forSession))
     if (reannounce) {
@@ -654,11 +654,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
     if (replay instanceof Promise) {
       return replay.then((answer) => {
-        if (nativeTranscript !== reader) return undefined
-        return JSON.stringify(answer)
+        if (answer === undefined || nativeTranscript !== reader || publisher.generation !== generation) {
+          return undefined
+        }
+        return answer
       })
     }
-    return replay === undefined ? undefined : JSON.stringify(replay)
+    return replay
   }
 
   const moveTo = (next: string): void => {

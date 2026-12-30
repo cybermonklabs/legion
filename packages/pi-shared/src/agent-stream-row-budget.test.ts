@@ -53,17 +53,22 @@ function replyCharge({ content, streamId }: IdentifiedReply): number {
   return charge(`m:${streamId}`, Buffer.byteLength(JSON.stringify(body)));
 }
 
-function expectRetainedBytes(stream: Publisher, heldPictureBytes: number, step: string): void {
+function expectRetainedBytes(
+  stream: Publisher,
+  heldPictureBytes: number,
+  step: string,
+  pictureStateBytes = 0
+): void {
   const rows = stream.retainedRows?.();
   expect(rows, step).toBeDefined();
   if (rows === undefined) return;
   const rowBytes = Array.from(rows, ({ key, bytes }) => charge(key, bytes));
-  const total = rowBytes.reduce((sum, bytes) => sum + bytes, heldPictureBytes);
+  const total = rowBytes.reduce((sum, bytes) => sum + bytes, heldPictureBytes + pictureStateBytes);
   expect(stream.retainedBytes, step).toBe(total);
 }
 
 function start(stream: Publisher, transcript: readonly unknown[] = []): void {
-  stream.attachHistory(SESSION, { resolvesCommitted: true, read: () => materializedHistory(transcript) }, () => false, SECRET);
+  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => false, SECRET);
   stream.replaceConversation(SUBJECT, undefined, undefined, false);
   stream.noteViewer();
 }
@@ -97,6 +102,34 @@ test("T4 evicts only the oldest row at one byte over budget and pages it from th
   expect(AGENT_STREAM_RING_BYTES).toBe(4 * historyBytes);
 });
 
+test("T4 refuses one row independently of frame fitting and reports it if no transcript can page it", async () => {
+  const olderRow = row("older-fit", 0, "paged with the refused row");
+  const large = row("oversized-for-ring", 1, "a".repeat(1_000));
+  const tail = row("tail", 2, "tail");
+  const budget = replyCharge(large) - 1;
+  const withHistory = publisher(budget);
+  start(withHistory, [olderRow, large, tail]);
+  journal(withHistory, olderRow);
+  journal(withHistory, large);
+  journal(withHistory, tail);
+  expect(ids(withHistory.replay(SESSION).frames)).toEqual(["tail"]);
+  const page = await older(withHistory, withHistory.replay(SESSION).earlier);
+  expect(ids(page.frames)).toEqual(["older-fit", "oversized-for-ring"]);
+
+  const failed: string[] = [];
+  const withoutHistory = new agentStream.AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    failed: (_error, work) => failed.push(work),
+    ringBytes: budget,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  withoutHistory.noteViewer();
+  journal(withoutHistory, large);
+  expect(failed).toEqual(["row-over-budget"]);
+  expect(withoutHistory.retained().rows.count).toBe(0);
+});
+
 function generator(seed: number): () => number {
   let state = seed;
   return () => {
@@ -105,12 +138,11 @@ function generator(seed: number): () => number {
   };
 }
 
-test("T5 keeps the running byte total exact through 2,000 seeded operations", () => {
+test("T5 keeps the running byte total exact through 2,000 seeded operations", async () => {
   const large = Buffer.alloc(2_048, 0x61).toString();
   const budget = 2 * replyCharge(row("evict-2", 2, large));
   const withOrder = publisher(budget, true);
   const withoutOrder = publisher(budget, false);
-  start(withOrder);
   start(withoutOrder);
 
   const image = {
@@ -119,11 +151,16 @@ test("T5 keeps the running byte total exact through 2,000 seeded operations", ()
     streamId: "with-picture",
     timestamp: 1,
   };
+  start(withOrder, [image]);
   withOrder.record(SUBJECT, image, false);
-  expectRetainedBytes(withOrder, 3, "before the picture commits");
+  expectRetainedBytes(withOrder, 3, "before the picture commits", 1);
   expect(typeof ROW_FIXED_BYTES).toBe("number");
   journal(withOrder, image);
-  expectRetainedBytes(withOrder, 0, "after the picture commits");
+  const pictured = withOrder.replay(SESSION).frames.find((frame) => frame.kind === "message");
+  const cursor = pictured?.kind === "message" ? pictured.message.images?.[0]?.cursor : undefined;
+  if (cursor === undefined) throw new Error("The journalled picture has no cursor");
+  expect(await withOrder.history(SESSION, cursor)).toBeDefined();
+  expectRetainedBytes(withOrder, 0, "after the picture is verified", 1);
   withOrder.replaceConversation(SUBJECT, undefined, undefined, false);
   expectRetainedBytes(withOrder, 0, "after clearing the pictured row");
 
@@ -315,19 +352,42 @@ test("T17 reads only the retained tail of 5,000 ascending journal rows", () => {
   expect(replay.earlier).toBeString();
 });
 
-test("T17 skips all content reads for positioned inputs older than a full ring", () => {
-  const stream = publisher(4 * historyBytes);
-  start(stream);
-  const kept = fillRing(stream, 10_000);
-  const { messages, reads } = countedReplies(1_000, "out of range");
-  for (const raw of messages) {
-    stream.record(SUBJECT, raw, false, undefined, { at: raw.timestamp });
+test.each(["batch", "unwatched", "watched"] as const)(
+  "T17 handles positioned inputs older than a full ring when %s",
+  (path) => {
+    let now = 1_000;
+    const published: string[] = [];
+    const stream = new agentStream.AgentStreamPublisher({
+      journalOrder: true,
+      now: () => now,
+      publish: (_, payload) => {
+        const frame = JSON.parse(payload);
+        if (frame.kind === "message") published.push(frame.message.id);
+      },
+      transcriptSources: () => ({ kind: "none" }),
+    });
+    start(stream);
+    const kept = fillRing(stream, 10_000);
+    published.length = 0;
+    const { messages, reads } = countedReplies(1_000, "out of range");
+    if (path === "batch") {
+      Reflect.apply(stream.commitBatch, stream, [
+        SUBJECT, messages, () => undefined, (raw: IdentifiedReply) => ({ at: raw.timestamp }),
+      ]);
+    } else {
+      if (path === "unwatched") now += 1_000_000;
+      for (const raw of messages) {
+        stream.record(SUBJECT, raw, false, undefined, { at: raw.timestamp });
+      }
+    }
+    expect(reads()).toBe(path === "watched" ? BULK_ROWS : 0);
+    expect(published).toEqual(path === "watched" ? messages.map(({ streamId }) => streamId) : []);
+    stream.noteViewer();
+    const replay = stream.replay(SESSION);
+    expect(ids(replay.frames)).toEqual(kept);
+    expect(replay.earlier).toBeString();
   }
-  expect(reads()).toBe(0);
-  const replay = stream.replay(SESSION);
-  expect(ids(replay.frames)).toEqual(kept);
-  expect(replay.earlier).toBeString();
-});
+);
 
 test("T17 restores only the newest bodies that fit the byte budget", () => {
   const kept = 8;
@@ -345,4 +405,35 @@ test("T17 restores only the newest bodies that fit the byte budget", () => {
   expect(ids(replay.frames)).toEqual(expected);
   expect(replay.earlier).toBeString();
   expect(reads()).toBe(kept);
+});
+
+test.each(["batch", "restore"] as const)("T17 %s walks past 200 hidden notes to the visible row", (path) => {
+  const stream = publisher(AGENT_STREAM_RING_BYTES ?? 2 * 1024 * 1024);
+  const transcript = [
+    row("visible", 1, "kept"),
+    ...Array.from({ length: 200 }, (_, index) => ({
+      content: "", hiddenWhenEmpty: true, role: "event", timestamp: index + 2,
+      id: `note-${index}`, note: true, origin: "runtime",
+    })),
+  ];
+  start(stream, transcript);
+  if (path === "batch") stream.commitBatch(SUBJECT, transcript, () => undefined);
+  else stream.restore(transcript);
+  expect(ids(stream.replay(SESSION).frames)).toEqual(["visible"]);
+});
+
+test("T17 a watched batch without history publishes older rows that cannot be paged", () => {
+  const published: string[] = [];
+  const stream = new agentStream.AgentStreamPublisher({
+    now: () => 1_000,
+    publish: (_, payload) => published.push(payload),
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  const rows = Array.from({ length: 201 }, (_, index) => row(`batch-${index}`, index + 1, "once"));
+  stream.noteViewer();
+  stream.commitBatch(SUBJECT, rows, () => undefined);
+  expect(published.map((payload) => JSON.parse(payload).message?.id)).toEqual(
+    rows.map(({ streamId }) => streamId)
+  );
+  expect(stream.retained().rows.count).toBe(200);
 });

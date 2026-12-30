@@ -5,7 +5,6 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_REPLAY_WAIT_MS,
-  AGENT_STREAM_REPLY_MAX_BYTES,
   AGENT_STREAM_TRANSCRIPT_SEQ,
   AGENT_STREAM_WATCH_TTL_MS,
   AGENT_STREAM_WORK_LIMITS,
@@ -49,8 +48,8 @@ import {
   type OrderedHistoryEntry,
   placedLast,
   readHistoryCursor,
+  sealAgentStreamReply,
   selectHistoryPage,
-  selectRestoreTail,
   type TranscriptEntry,
   TranscriptRows,
   type UncountedRows,
@@ -63,6 +62,7 @@ import {
   isImageCursor,
   type MintImageCursor,
   PictureHold,
+  type PlannedPicture,
   readImageCursor,
   rowImageData,
 } from "./agent-stream-images";
@@ -137,12 +137,33 @@ interface RingEntry extends OrderedHistoryEntry {
   readonly settled: boolean;
   readonly publishedAt?: number | undefined;
   readonly startDue?: string | undefined;
-  readonly readable: boolean;
+  readonly token: object;
+  readonly pictures?: RowPictures | undefined;
   readonly charge: number;
 }
 
+interface RowPictures {
+  readonly state: Uint8Array;
+  verifiedIn: number;
+}
+
+interface PictureTarget {
+  readonly key: string;
+  readonly token: object;
+  readonly index: number;
+  readonly place: ImagePlace;
+}
+
+function pictureState(body: RenderedBody | undefined, fromSource: boolean): RowPictures | undefined {
+  const count = storedPictures(body).images?.length ?? 0;
+  if (count === 0) return undefined;
+  const state = new Uint8Array(count);
+  if (fromSource) state.fill(2);
+  return { state, verifiedIn: -1 };
+}
+
 export const AGENT_STREAM_RING_BYTES = 4 * AGENT_STREAM_LIMITS.historyBytes;
-export const ROW_FIXED_BYTES = 384;
+export const ROW_FIXED_BYTES = 448;
 const TOOL_ID_MAX_CHARS = 256;
 const MAX_DEFERRED_REPLIES = 8;
 
@@ -150,7 +171,9 @@ function bodyBytes(body: RenderedBody | undefined): number {
   return body === undefined ? 0 : body.plain.byteLength + (body.described?.byteLength ?? 0) + (body.pictures?.byteLength ?? 0);
 }
 
-export function storedAgentStreamRow(row: Omit<RingEntry, "historyTie" | "charge">): RingEntry {
+export function storedAgentStreamRow(
+  row: Omit<RingEntry, "historyTie" | "charge" | "token"> & { readonly token?: object | undefined }
+): RingEntry {
   const key = copied(row.key);
   const tie = copied(historyTie(row));
   const { body, live } = row;
@@ -158,20 +181,25 @@ export function storedAgentStreamRow(row: Omit<RingEntry, "historyTie" | "charge
   const liveIds = live?.supersedes?.reduce((size, id) => size + id.length, 0) ?? 0;
   const charge = ROW_FIXED_BYTES +
     2 * (key.length + tie.length + (body?.noteSource?.length ?? 0) + liveId + liveIds) +
-    bodyBytes(body) + 8 * (body?.markers?.texts.length ?? 0);
-  return { ...row, key, historyTie: tie, charge };
+    bodyBytes(body) + 8 * (body?.markers?.texts.length ?? 0) + (row.pictures?.state.byteLength ?? 0);
+  return { ...row, key, historyTie: tie, charge, token: row.token ?? {} };
 }
 
 interface DeferredReplay {
   readonly sessionID: string;
   readonly deadline: number;
-  readonly resolve: (reply: AgentStreamReplay) => void;
-  ready: boolean;
+  readonly resolve: (reply: string | undefined) => void;
+}
+
+interface ReplayReadiness {
+  readonly ready: Promise<unknown>;
+  readonly generation: number;
 }
 
 export interface AgentStreamPublisherDeps {
   readonly publish: (subject: string, payload: string) => void;
   readonly now: () => number;
+  readonly monotonic?: () => number;
   readonly transcriptSources: () => TranscriptSources;
   readonly journalOrder?: boolean;
   readonly failed?: (error: unknown, work: "ordering" | "starts" | RenderFailure) => void;
@@ -191,9 +219,9 @@ interface AttachedHistory {
   readonly framesSubject: string;
   readonly sessionID: string;
   readonly readPage: (boundary: HistoryBoundary) => Promise<AgentStreamHistoryPage | undefined>;
-  readonly readImage: (place: ImagePlace) => Promise<ImageRead | undefined>;
+  readonly readImage: (place: ImagePlace, watch?: boolean) => Promise<ImageRead | undefined>;
   readonly hasEarlier: () => boolean;
-  readonly resolvesCommitted: boolean;
+  readonly generation: number;
   readonly secret: Uint8Array;
   readonly cursorPrefix: string;
   unwatchedThrough: number;
@@ -414,10 +442,15 @@ export class AgentStreamPublisher {
   readonly #deps: AgentStreamPublisherDeps;
   readonly #history = new Map<string, RingEntry>();
   readonly #pictures = new PictureHold();
+  readonly #picturesToVerify = new Map<string, object>();
+  #verifyingPictures = false;
+  #historyGeneration = 0;
   readonly #budget: number;
   #ringBytes = 0;
   #liveKey: string | undefined;
   #generation = 0;
+  #historyRevision = 0;
+  #ready: ReplayReadiness | undefined;
   readonly #deferred = new Set<DeferredReplay>();
   #replayTimer: ReturnType<typeof setTimeout> | undefined;
   #owesRecovery = false;
@@ -427,7 +460,7 @@ export class AgentStreamPublisher {
   #order = new ConversationOrder();
   #pendingOrder: (() => Iterable<unknown> | undefined) | undefined;
   #ordering: Generator<undefined, boolean> | undefined;
-  #armWhenOrdered = false;
+  #armWhenReady = false;
   #observedThrough = 0;
   #pageIndex: PageIndex | undefined;
   #conversation: AgentStreamConversationFrame | undefined;
@@ -460,7 +493,6 @@ export class AgentStreamPublisher {
     if (!Number.isSafeInteger(this.#budget) || this.#budget <= 0) throw new RangeError("Invalid agent stream ring budget");
     this.#seq = Math.trunc(deps.now()) * SEQ_PER_MS;
     this.#tools = {
-      calls: new WeakMap(),
       describer: deps.describeTools,
       ended: this.#toolEnds,
       started: this.#toolStarts,
@@ -489,39 +521,60 @@ export class AgentStreamPublisher {
     };
   }
 
-  noteViewer(): void {
-    if (this.#pendingOrder === undefined) {
-      this.#arm();
-      return;
-    }
-    this.#armWhenOrdered = true;
-    if (this.#ordering === undefined) this.#continueOrdering(false);
+  get generation(): number {
+    return this.#generation;
   }
 
-  requestReplay(sessionID: string, ready?: Promise<unknown>): AgentStreamReplay | Promise<AgentStreamReplay> {
-    this.noteViewer();
-    if (ready === undefined && this.#pendingOrder === undefined && this.watched) return this.replay(sessionID);
+  trackReady(ready: Promise<unknown>): void {
+    if (this.#ready?.ready === ready) return;
+    const operation = { ready, generation: this.#generation };
+    this.#ready = operation;
+    const settle = () => {
+      if (this.#ready !== operation || operation.generation !== this.#generation) return;
+      this.#ready = undefined;
+      this.#transition();
+    };
+    void ready.then(settle, settle);
+  }
+
+  #waiting(): boolean {
+    return this.#pendingOrder !== undefined || this.#ready !== undefined;
+  }
+
+  #queueArm(): void {
+    this.#armWhenReady = true;
+    if (this.#pendingOrder !== undefined && this.#ordering === undefined) {
+      this.#continueOrdering(false);
+    }
+  }
+
+  noteViewer(): void {
+    this.#queueArm();
+    if (this.#pendingOrder === undefined) this.#arm();
+  }
+
+  requestReplay(sessionID: string): string | undefined | Promise<string | undefined> {
+    this.#queueArm();
+    if (!this.#waiting()) {
+      this.#arm();
+      return this.#replayReply(sessionID);
+    }
     if (this.#deferred.size >= MAX_DEFERRED_REPLIES) {
       this.#owesRecovery = true;
-      return this.#emptyReplay(sessionID);
+      return this.#sealReply(this.#emptyReplay(sessionID));
     }
-    return new Promise((resolve) => {
-      const entry = { sessionID, resolve, deadline: performance.now() + AGENT_STREAM_REPLAY_WAIT_MS, ready: ready === undefined };
-      this.#deferred.add(entry);
-      this.#scheduleReplayDeadline();
-      if (ready !== undefined) {
-        const restored = () => {
-          entry.ready = true;
-          if (!this.#deferred.has(entry) && !this.#owesRecovery) return;
-          this.noteViewer();
-          if (this.watched && this.#pendingOrder === undefined) {
-            this.#recoveryNotice();
-            this.#resolveReplays();
-          }
-        };
-        void ready.then(restored, restored);
-      }
+    const { promise, resolve } = Promise.withResolvers<string | undefined>();
+    this.#deferred.add({
+      sessionID,
+      resolve,
+      deadline: this.#monotonic() + AGENT_STREAM_REPLAY_WAIT_MS,
     });
+    this.#scheduleReplayDeadline();
+    return promise;
+  }
+
+  #monotonic(): number {
+    return this.#deps.monotonic?.() ?? performance.now();
   }
 
   #emptyReplay(sessionID: string): AgentStreamReplay {
@@ -533,40 +586,60 @@ export class AgentStreamPublisher {
     this.#replayTimer = undefined;
     const first = this.#deferred.values().next().value;
     if (first === undefined) return;
-    this.#replayTimer = setTimeout(() => {
-      const at = performance.now();
-      for (const entry of this.#deferred) {
-        if (entry.deadline > at) break;
-        this.#deferred.delete(entry);
-        this.#owesRecovery = true;
-        entry.resolve(this.#emptyReplay(entry.sessionID));
-      }
+    this.#replayTimer = setTimeout(
+      () => this.#transition(),
+      Math.max(0, Math.ceil(first.deadline - this.#monotonic()))
+    );
+  }
+
+  #transition(reset = false, announce = true): boolean {
+    if (reset) {
+      for (const entry of this.#deferred) entry.resolve(undefined);
+      this.#deferred.clear();
+      this.#ready = undefined;
+      this.#armWhenReady = false;
+      this.#owesRecovery = false;
       this.#scheduleReplayDeadline();
-    }, Math.max(0, Math.ceil(first.deadline - performance.now())));
-  }
-
-  #resolveReplays(reset = false): void {
-    for (const entry of this.#deferred) {
-      if (!reset && !entry.ready) continue;
-      this.#deferred.delete(entry);
-      if (reset) this.#owesRecovery = true;
-      entry.resolve(reset ? this.#emptyReplay(entry.sessionID) : this.replay(entry.sessionID));
+      return false;
     }
-    this.#scheduleReplayDeadline();
-  }
 
-  #recoveryNotice(publish = true): void {
-    if (!this.#owesRecovery || this.#historySource === undefined) return;
-    this.#historySource.unwatchedThrough = ++this.#seq;
-    this.#owesRecovery = false;
-    if (publish) this.publishState(this.#historySource.framesSubject);
+    const now = this.#monotonic();
+    for (const entry of this.#deferred) {
+      if (entry.deadline > now) break;
+      this.#deferred.delete(entry);
+      this.#owesRecovery = true;
+      entry.resolve(this.#sealReply(this.#emptyReplay(entry.sessionID)));
+    }
+    if (this.#waiting()) {
+      this.#scheduleReplayDeadline();
+      return false;
+    }
+
+    const history = this.#attachedHistory();
+    const wasWatched = this.watched;
+    if (this.#armWhenReady || this.#deferred.size > 0) this.#arm();
+    const recovery = this.#owesRecovery && history !== undefined;
+    if (recovery) {
+      history.unwatchedThrough = ++this.#seq;
+      this.#owesRecovery = false;
+    }
+    for (const entry of this.#deferred) entry.resolve(this.#replayReply(entry.sessionID));
+    this.#deferred.clear();
+    this.#scheduleReplayDeadline();
+
+    if (history === undefined || !(recovery || (announce && !wasWatched && this.watched))) {
+      return false;
+    }
+    this.publishState(history.framesSubject);
+    this.publishReplacement(history.framesSubject);
+    return true;
   }
 
   #arm(): void {
     if (!this.watched) this.#pageIndex = undefined;
     this.#watchedUntil = this.#deps.now() + AGENT_STREAM_WATCH_TTL_MS;
     this.#observedThrough = this.#seq;
-    this.#armWhenOrdered = false;
+    this.#armWhenReady = false;
   }
 
   publishState(subject: string): void {
@@ -640,24 +713,23 @@ export class AgentStreamPublisher {
     const history: AttachedHistory = {
       framesSubject: agentStreamFramesSubject(sessionID),
       hasEarlier,
-      resolvesCommitted: source.resolvesCommitted === true,
+      generation: ++this.#historyGeneration,
       readPage: async (boundary) => {
-        const generation = this.#generation;
+        const revision = this.#historyRevision;
         const transcript = await source.read();
-        if (transcript === undefined || generation !== this.#generation || this.#attachedHistory() !== history || !this.watched) {
+        if (transcript === undefined || revision !== this.#historyRevision || this.#attachedHistory() !== history || !this.watched) {
           return undefined;
         }
         const page = await this.#transcriptPage(history, boundary, transcript);
         if (page === undefined || transcript.transcriptSources === undefined) return page;
         return { ...page, transcriptSources: transcript.transcriptSources() };
       },
-      readImage: async (place) => {
-        const generation = this.#generation;
+      readImage: async (place, watch = true) => {
         const transcript = await source.read();
-        if (transcript === undefined || generation !== this.#generation || this.#attachedHistory() !== history || !this.watched) {
+        if (transcript === undefined || this.#attachedHistory() !== history || (watch && !this.watched)) {
           return undefined;
         }
-        const data = await this.#transcriptImage(history, place, transcript);
+        const data = await this.#transcriptImage(history, place, transcript, watch);
         if (data === undefined || transcript.transcriptSources === undefined) return { data };
         return { data, transcriptSources: transcript.transcriptSources() };
       },
@@ -667,9 +739,12 @@ export class AgentStreamPublisher {
       unwatchedThrough: this.#seq,
       announcedUnwatchedThrough: undefined,
     };
-    this.#generation += 1;
+    this.#historyRevision += 1;
     this.#historySource = history;
     this.#pageIndex = undefined;
+    for (const row of this.#history.values()) {
+      if (row.committed) this.#queuePictureVerification(row.key);
+    }
   }
 
   #attachedHistory(framesSubject?: string): AttachedHistory | undefined {
@@ -707,7 +782,6 @@ export class AgentStreamPublisher {
   reset(): void {
     this.resetConversation();
     this.#watchedUntil = 0;
-    this.#armWhenOrdered = false;
     this.#listedCommands = undefined;
     this.#commands = undefined;
     this.#fitListed = undefined;
@@ -738,11 +812,13 @@ export class AgentStreamPublisher {
 
   #forgetConversation(): void {
     this.#generation += 1;
+    this.#historyRevision += 1;
+    this.#transition(true);
     for (const key of this.#history.keys()) this.#drop(key);
     this.#pictures.clear();
+    this.#picturesToVerify.clear();
     this.#toolStarts.clear();
     this.#toolEnds.clear();
-    this.#resolveReplays(true);
     this.#order.reset();
     this.#pendingOrder = undefined;
     this.#ordering = undefined;
@@ -775,7 +851,7 @@ export class AgentStreamPublisher {
       if (body === undefined) continue;
       const row = this.#fitRow(storedAgentStreamRow({
         at: position.at, key, body, committed: false, role: "event", seq: ++this.#seq,
-        timestamp: slot.message.timestamp, written: true, settled: true, readable: true,
+        timestamp: slot.message.timestamp, written: true, settled: true,
       }));
       if (row !== undefined) this.#put(row);
     }
@@ -991,11 +1067,24 @@ export class AgentStreamPublisher {
     source?: "journal" | "update" | AgentStreamPosition,
     written = true
   ): boolean {
+    return this.#record(subject, raw, streaming, dispatchMessageId, source, written);
+  }
+
+  #record(
+    subject: string,
+    raw: unknown,
+    streaming: boolean,
+    dispatchMessageId: string | undefined,
+    source: "journal" | "update" | AgentStreamPosition | undefined,
+    written: boolean,
+    batchAt?: number
+  ): boolean {
     if (this.#pageIndex !== undefined && !this.watched) this.#pageIndex = undefined;
     const committed = source === "journal";
     const position = typeof source === "object" ? source.at : undefined;
     const kind = this.#kindOf(written, committed);
-    const slot = position === undefined ? this.#slot(raw, kind) : readSlot(raw, position);
+    const slot = batchAt !== undefined ? readSlot(raw, batchAt)
+      : position === undefined ? this.#slot(raw, kind) : readSlot(raw, position);
     if (slot === null) return false;
     const { key, message } = slot;
     const previous = this.#history.get(key);
@@ -1009,7 +1098,7 @@ export class AgentStreamPublisher {
       (dispatchMessageId === undefined || dispatchMessageId === current.dispatchMessageId)) return false;
     if (live && this.#liveKey !== undefined && this.#liveKey !== key) this.finishLive(subject);
     const firstCommit = committed && previous?.committed !== true;
-    const at = this.#position(slot, kind, position, previous, firstCommit, subject);
+    const at = batchAt ?? this.#position(slot, kind, position, previous, firstCommit, subject);
     if (!live && previous === undefined && (committed || position !== undefined) && this.#wouldDrop(key, at)) {
       this.#historyEvicted = true;
       return false;
@@ -1019,24 +1108,21 @@ export class AgentStreamPublisher {
     const sameId = dispatchId === current.dispatchMessageId;
     const keepFinished = !newNote && previous?.body !== undefined && (committed || previous.committed);
     let body: RenderedBody | undefined;
-    let readable = previous?.readable ?? false;
+    const planned: PlannedPicture[] = [];
+    let pictures = keepFinished ? previous.pictures : undefined;
     if (!live) {
       if (keepFinished) {
         body = sameId || previous.body?.idFrom !== "entry"
           ? previous.body
           : this.#replaceBody(previous, dispatchId, supersedes);
       } else {
-        if (previous !== undefined) this.#pictures.release(previous.key);
-        readable = written && (committed || position !== undefined);
-        body = this.#render(message, key, dispatchId, supersedes, !readable);
+        const fromSource = written && (committed || position !== undefined);
+        body = this.#render(message, key, dispatchId, supersedes, fromSource ? false : planned);
+        pictures = pictureState(body, fromSource);
       }
       if (body === undefined) {
         this.#drop(key);
-        this.#pictures.release(key);
         return false;
-      }
-      if (committed && previous !== undefined && keepFinished) {
-        readable = this.#commitPictures(previous, message) || readable;
       }
     }
     const publish = !firstCommit || previous === undefined || position !== undefined ||
@@ -1052,7 +1138,8 @@ export class AgentStreamPublisher {
         ...(supersedes.length > 0 && { supersedes }),
       } }),
       publishedAt: previous?.publishedAt,
-      readable,
+      pictures,
+      token: keepFinished ? previous.token : undefined,
       role: message.role,
       seq: publish || previous === undefined ? ++this.#seq : previous.seq,
       settled: !live,
@@ -1061,13 +1148,14 @@ export class AgentStreamPublisher {
     }));
     if (entry === undefined) {
       this.#drop(key, true);
-      this.#pictures.release(key);
       return false;
     }
     if (!this.#put(entry)) return false;
+    this.#admitPictures(entry, planned);
+    if (entry.committed) this.#queuePictureVerification(entry.key);
     if (message.role === "toolResult") this.#noteEnd(message.toolCallId);
     if (!publish) return false;
-    this.#show(subject, entry);
+    this.#show(subject, entry, live);
     return true;
   }
 
@@ -1075,9 +1163,10 @@ export class AgentStreamPublisher {
     slot: Slot,
     kind: ConversationRow,
     position: number | undefined,
-    previous: RingEntry | undefined,
+    previous: Pick<RingEntry, "at"> | undefined,
     firstCommit: boolean,
-    subject: string
+    subject: string,
+    onMove?: (row: RingEntry) => void
   ): number {
     const { key, message } = slot;
     if (position !== undefined) {
@@ -1091,7 +1180,8 @@ export class AgentStreamPublisher {
       for (const { at: place, draft } of this.#order.take({ at, key }, uncounted.drafts)) {
         const moved = { ...draft, at: place, seq: ++this.#seq };
         this.#put(moved);
-        this.#show(subject, moved);
+        if (onMove === undefined) this.#show(subject, moved);
+        else onMove(moved);
       }
     }
     return at;
@@ -1110,12 +1200,12 @@ export class AgentStreamPublisher {
     key: string,
     id: string | undefined,
     supersedes: readonly string[],
-    hold: boolean
+    planned: PlannedPicture[] | false
   ): RenderedBody | undefined {
     const result = renderBody(
       { kind: "message", message },
       this.#facts(key, id, supersedes),
-      hold ? { picked: ({ digest }, data) => { this.#pictures.admit(key, digest, data); } } : {}
+      planned === false ? {} : { picked: (picture) => planned.push(picture) }
     );
     if (result.kind === "unshowable") {
       this.#historyEvicted = true;
@@ -1134,21 +1224,78 @@ export class AgentStreamPublisher {
     return result.kind === "body" ? result.body : undefined;
   }
 
-  #commitPictures(previous: RingEntry, message: ReadableMessage): boolean {
-    if (this.#historySource?.resolvesCommitted !== true) return false;
-    const pictures = storedPictures(previous.body).images;
-    if (pictures === undefined) return true;
-    const host = {
-      role: message.role,
-      content: message.host.content,
-      details: message.role === "toolResult" ? message.host.details : undefined,
-    };
-    let readable = true;
-    for (const picture of pictures) {
-      if (rowImageData(host, picture) === undefined) readable = false;
-      else this.#pictures.release(previous.key, picture.digest);
+  #admitPictures(row: RingEntry, planned: readonly PlannedPicture[]): void {
+    for (const { digest, data, decoded } of planned) {
+      this.#pictures.admit(row.token, digest, data, decoded);
     }
-    return readable;
+  }
+
+  #queuePictureVerification(key: string): void {
+    const row = this.#history.get(key);
+    if (this.#attachedHistory() === undefined || row?.pictures === undefined) return;
+    if (!row.pictures.state.some((state) => state !== 2)) return;
+    this.#picturesToVerify.set(row.key, row.token);
+    if (this.#verifyingPictures) return;
+    this.#verifyingPictures = true;
+    queueMicrotask(() => void this.#verifyPictures());
+  }
+
+  #picturesToRead(key: string, history: AttachedHistory): PictureTarget[] {
+    const row = this.#history.get(key);
+    if (row?.committed !== true || row.pictures === undefined) return [];
+    const { state, verifiedIn } = row.pictures;
+    return (storedPictures(row.body).images ?? []).flatMap(({ digest, part }, index) =>
+      state[index] === 2 || (verifiedIn === history.generation && state[index] === 1)
+        ? []
+        : [{ key, token: row.token, index, place: { digest, part, offset: 0, tie: row.historyTie } }]
+    );
+  }
+
+  async #verifyPictures(): Promise<void> {
+    try {
+      for (const [key, token] of this.#picturesToVerify) {
+        this.#picturesToVerify.delete(key);
+        if (this.#history.get(key)?.token !== token) continue;
+        const history = this.#attachedHistory();
+        if (history === undefined) continue;
+        const generation = this.#generation;
+        for (const target of this.#picturesToRead(key, history)) {
+          if (generation !== this.#generation || history !== this.#attachedHistory() ||
+              this.#history.get(key)?.token !== target.token) break;
+          try {
+            const read = await history.readImage(target.place, false);
+            if (generation === this.#generation && history === this.#attachedHistory()) {
+              this.#confirmPicture(history, target, read?.data);
+            }
+          } catch {
+            continue;
+          }
+        }
+      }
+    } finally {
+      this.#verifyingPictures = false;
+    }
+  }
+
+  #confirmPicture(history: AttachedHistory, target: PictureTarget, data: string | undefined): boolean {
+    const row = this.#history.get(target.key);
+    if (row?.token !== target.token || row.pictures === undefined) return false;
+    const { state, verifiedIn } = row.pictures;
+    const images = storedPictures(row.body).images;
+    if (images?.[target.index]?.digest !== target.place.digest) return false;
+    if (data !== undefined && imageDigest(data) === target.place.digest) {
+      if (verifiedIn !== history.generation) {
+        for (let index = 0; index < state.length; index++) {
+          if (state[index] === 1) state[index] = 0;
+        }
+        row.pictures.verifiedIn = history.generation;
+      }
+      this.#pictures.release(row.token, target.place.digest);
+      for (const [index, image] of images.entries()) {
+        if (image.digest === target.place.digest) state[index] = 1;
+      }
+    }
+    return true;
   }
 
   discardLive(): void {
@@ -1162,16 +1309,19 @@ export class AgentStreamPublisher {
     this.#drop(previous.key);
     try {
       const { message, dispatchMessageId, supersedes } = previous.live;
-      const body = this.#render(message, previous.key, dispatchMessageId, supersedes ?? [], true);
+      const planned: PlannedPicture[] = [];
+      const body = this.#render(message, previous.key, dispatchMessageId, supersedes ?? [], planned);
       if (body === undefined) return;
       const row = this.#fitRow(storedAgentStreamRow({
         ...previous, body, live: undefined, seq: ++this.#seq, settled: true,
+        pictures: pictureState(body, false), token: undefined,
       }));
-      if (row !== undefined && this.#put(row)) this.#show(subject, row);
+      if (row !== undefined && this.#put(row)) {
+        this.#admitPictures(row, planned);
+        this.#show(subject, row);
+      }
     } catch (error) {
       this.#deps.failed?.(error, "frame-size");
-    } finally {
-      if (!this.#history.has(previous.key)) this.#pictures.release(previous.key);
     }
   }
 
@@ -1238,7 +1388,11 @@ export class AgentStreamPublisher {
     else if (this.#put(entry)) this.#show(subject, entry);
   }
 
-  #fitRow(entry: RingEntry, room = this.#budget - this.#liveChargeExcept(entry.key)): RingEntry | undefined {
+  #fitRow(
+    entry: RingEntry,
+    room = this.#budget - this.#liveChargeExcept(entry.key),
+    skippedMayBePublished = false
+  ): RingEntry | undefined {
     if (entry.charge <= room) return entry;
     if (entry.body?.described !== undefined) {
       const stripped = storedAgentStreamRow({
@@ -1246,8 +1400,11 @@ export class AgentStreamPublisher {
       });
       if (stripped.charge <= room) return stripped;
     }
-    this.#historyEvicted = true;
-    if (!entry.written) this.#fail("row-over-budget", entry.key);
+    if (this.#historySource !== undefined && (entry.committed || entry.written)) {
+      this.#historyEvicted = true;
+    } else if (!skippedMayBePublished) {
+      this.#fail("row-over-budget", entry.key);
+    }
     return undefined;
   }
 
@@ -1258,6 +1415,7 @@ export class AgentStreamPublisher {
 
   #put(entry: RingEntry, evict = true): boolean {
     const previous = this.#history.get(entry.key);
+    if (previous !== undefined && previous.token !== entry.token) this.#pictures.release(previous.token);
     this.#ringBytes += entry.charge - (previous?.charge ?? 0);
     this.#history.set(entry.key, entry);
     if (entry.live !== undefined) this.#liveKey = entry.key;
@@ -1272,7 +1430,8 @@ export class AgentStreamPublisher {
     this.#pageIndex?.rows.move(entry.historyTie, entry.at);
     this.#ringBytes -= entry.charge;
     this.#history.delete(key);
-    this.#pictures.release(key);
+    this.#pictures.release(entry.token);
+    this.#picturesToVerify.delete(key);
     if (this.#liveKey === key) this.#liveKey = undefined;
     this.#historyEvicted ||= evicted;
   }
@@ -1311,11 +1470,15 @@ export class AgentStreamPublisher {
     return frameOf({ ...entry, body, streaming: live !== undefined }, {
       ...options, cleared: this.#cleared,
       hasHistory: history !== undefined, images: this.#images(history), tools: this.#tools,
-      pictureAvailable: options.pictureAvailable ?? ((digest) => live !== undefined || entry.readable || this.#pictures.has(digest)),
+      pictureAvailable: options.pictureAvailable ?? ((digest, index) => {
+        const state = entry.pictures?.state[index];
+        return live !== undefined || this.#pictures.owns(entry.token, digest) || state === 2 ||
+          (state === 1 && entry.pictures?.verifiedIn === history?.generation);
+      }),
     });
   }
 
-  #show(subject: string, entry: RingEntry): void {
+  #show(subject: string, entry: RingEntry, snapshot = false): void {
     if (!this.watched) {
       const history = this.#attachedHistory(subject);
       if (history !== undefined) history.unwatchedThrough = entry.seq;
@@ -1323,7 +1486,7 @@ export class AgentStreamPublisher {
     }
     this.#observedThrough = entry.seq;
     const now = this.#deps.now();
-    if (entry.live !== undefined && entry.publishedAt !== undefined &&
+    if (snapshot && entry.publishedAt !== undefined &&
         now - entry.publishedAt < AGENT_STREAM_LIMITS.snapshotIntervalMs) return;
     if (this.#history.get(entry.key) === entry) this.#put({ ...entry, publishedAt: now });
     const history = this.#attachedHistory(subject);
@@ -1346,21 +1509,18 @@ export class AgentStreamPublisher {
     dispatchMessageIdOf?: (message: M) => string | undefined,
     whole?: () => Iterable<M> | undefined
   ): boolean {
-    this.#generation += 1;
+    this.#historyRevision += 1;
     const walk = transcriptWalk();
     const inBranch = new Set<string>();
-    const placed = this.#placed(messages, walk, undefined, inBranch);
-    const { evicted, latest } = selectRestoreTail(placed);
-    this.#historyEvicted ||= evicted;
+    const latest = this.#placedForRestore(messages, walk, undefined, inBranch);
     this.#order.adopt(walk.order);
-    if (whole === undefined) this.#removeDeparted(inBranch, latest[0]?.at);
     const rows: RingEntry[] = [];
     let room = this.#budget - this.#liveChargeExcept("");
     for (let index = latest.length - 1; index >= 0; index -= 1) {
       const slot = latest[index];
       if (slot === undefined) continue;
       if (this.#history.get(slot.key)?.live !== undefined) continue;
-      if (room <= ROW_FIXED_BYTES) {
+      if (rows.length >= AGENT_STREAM_LIMITS.historyMessages || room <= ROW_FIXED_BYTES) {
         this.#historyEvicted = true;
         break;
       }
@@ -1371,16 +1531,16 @@ export class AgentStreamPublisher {
       room -= fit.charge;
       rows.push(fit);
     }
+    if (whole === undefined) this.#removeDeparted(inBranch, rows.at(-1)?.at);
     this.#installRestore(rows);
-    if (whole !== undefined && this.#attachedHistory() !== undefined) this.#pendingOrder = whole;
+    this.#pendingOrder = this.#attachedHistory() === undefined ? undefined : whole;
     this.#ordering = undefined;
-    if (!this.watched && !this.#armWhenOrdered) return false;
+    if (!this.watched && !this.#armWhenReady) return false;
     if (this.#pendingOrder === undefined) {
-      if (!this.watched) return this.#ordered(true, true);
-      this.#observedThrough = this.#seq;
-      return false;
+      if (this.watched) this.#observedThrough = this.#seq;
+      return this.#transition();
     }
-    this.#armWhenOrdered = true;
+    this.#armWhenReady = true;
     return this.#continueOrdering(true);
   }
 
@@ -1391,13 +1551,13 @@ export class AgentStreamPublisher {
   ): Promise<boolean> {
     const history = this.#attachedHistory();
     if (history === undefined || !isCurrent()) return false;
-    const generation = ++this.#generation;
-    const current = () => this.#generation === generation && isCurrent() && this.#attachedHistory() === history;
+    const revision = ++this.#historyRevision;
+    const current = () => this.#historyRevision === revision && isCurrent() && this.#attachedHistory() === history;
     const walk = transcriptWalk(priorTo);
     const inBranch = new Set<string>();
-    const { evicted, latest } = selectRestoreTail(this.#placed(transcript.messages, walk, transcript.positionOf, inBranch));
+    const latest = this.#placedForRestore(transcript.messages, walk, transcript.positionOf, inBranch);
     const rows: RingEntry[] = [];
-    let skipped = evicted;
+    let skipped = false;
     let room = this.#budget - this.#liveChargeExcept("");
     const collected = await transcript.withMessageBodies(async (materialize) => {
       for (let index = latest.length - 1; index >= 0; index -= 1) {
@@ -1406,13 +1566,13 @@ export class AgentStreamPublisher {
         if (!current()) return false;
         const prior = this.#history.get(slot.key);
         if (prior?.live !== undefined) continue;
-        if (room <= ROW_FIXED_BYTES) {
+        if (rows.length >= AGENT_STREAM_LIMITS.historyMessages || room <= ROW_FIXED_BYTES) {
           skipped = true;
           break;
         }
         let row: RingEntry | undefined;
         if (prior?.body !== undefined && prior.body.noteSource === undefined) {
-          row = { ...prior, at: slot.at, committed: true, readable: true };
+          row = { ...prior, at: slot.at, committed: true };
         } else {
           const raw = await materialize(slot.raw);
           if (!current()) return false;
@@ -1432,7 +1592,7 @@ export class AgentStreamPublisher {
     if (collected !== true || !current()) return false;
     this.#order.adopt(walk.order);
     this.#historyEvicted ||= skipped;
-    if (!Number.isFinite(priorTo)) this.#removeDeparted(inBranch, latest[0]?.at);
+    if (!Number.isFinite(priorTo)) this.#removeDeparted(inBranch, rows.at(-1)?.at);
     this.#installRestore(rows);
     return true;
   }
@@ -1449,12 +1609,7 @@ export class AgentStreamPublisher {
   ): RingEntry | undefined {
     const previous = this.#history.get(key);
     if (previous?.body !== undefined && previous.body.noteSource === undefined) {
-      if (!previous.committed) {
-        const message = storedPictures(previous.body).images === undefined ? null : readMessage(raw, at);
-        const readable = message === null || this.#commitPictures(previous, message);
-        return { ...previous, at, committed: true, readable: readable || previous.readable };
-      }
-      return { ...previous, at };
+      return { ...previous, at, committed: true };
     }
     const message = readMessage(raw, at);
     if (message === null) return undefined;
@@ -1467,7 +1622,7 @@ export class AgentStreamPublisher {
     }
     return storedAgentStreamRow({
       at, key, body, committed: true, role: message.role, seq: 0,
-      timestamp: message.timestamp, written: true, settled: true, readable: true,
+      timestamp: message.timestamp, written: true, settled: true, pictures: pictureState(body, true),
     });
   }
 
@@ -1475,53 +1630,70 @@ export class AgentStreamPublisher {
     for (const row of rows.reverse()) {
       if (this.#history.get(row.key)?.live !== undefined) continue;
       this.#put(row.seq === 0 ? { ...row, seq: ++this.#seq } : row, false);
+      if (row.pictures?.state.includes(0)) this.#queuePictureVerification(row.key);
     }
     this.#evict();
   }
 
   commitBatch<M>(subject: string, messages: Iterable<M>, dispatchIdOf: (message: M) => string | undefined): void {
-    const publisher = this;
-    const candidates = (function* () {
-      for (const raw of messages) {
-        const id = dispatchIdOf(raw);
-        const slot = publisher.#slot(raw, "counted");
-        if (slot === null) continue;
-        if (publisher.#history.has(slot.key)) {
-          publisher.record(subject, raw, false, id, "journal");
-          continue;
-        }
-        const at = publisher.#position(slot, "counted", undefined, undefined, true, subject);
-        yield { ...slot, at, raw, id };
-      }
-    })();
-    const { evicted, latest } = selectRestoreTail(candidates);
-    let skipped = evicted;
+    const candidates = new Map<string, TranscriptEntry<M> & { readonly id: string | undefined }>();
+    const moved: RingEntry[] = [];
+    for (const raw of messages) {
+      const id = dispatchIdOf(raw);
+      const slot = this.#slot(raw, "counted");
+      if (slot === null) continue;
+      const previous = candidates.get(slot.key) ?? this.#history.get(slot.key);
+      const firstCommit = !candidates.has(slot.key) && this.#history.get(slot.key)?.committed !== true;
+      const at = this.#position(slot, "counted", undefined, previous, firstCommit, subject, (row) => moved.push(row));
+      if (slot.message.role === "toolResult") this.#noteEnd(slot.message.toolCallId);
+      candidates.set(slot.key, { at, key: slot.key, raw, id });
+    }
+    for (const row of moved) this.#show(subject, row);
+
+    const history = this.#attachedHistory(subject);
+    for (const [key, { raw, at, id }] of candidates) {
+      if (!this.#history.has(key)) continue;
+      this.#record(subject, raw, false, id, "journal", true, at);
+      candidates.delete(key);
+    }
+    const latest = [...candidates.values()];
+    if (history !== undefined) latest.sort(compareHistory);
+    let first = latest.length;
+    let refused: RingEntry | undefined;
     const rows: RingEntry[] = [];
     let room = this.#budget - this.#liveChargeExcept("");
-    for (let index = latest.length - 1; index >= 0; index -= 1) {
+    for (let index = latest.length - 1; index >= 0; index--) {
       const slot = latest[index];
       if (slot === undefined) continue;
-      if (room <= ROW_FIXED_BYTES || this.#wouldDrop(slot.key, slot.at)) {
-        skipped = true;
-        break;
-      }
+      if (rows.length >= AGENT_STREAM_LIMITS.historyMessages || room <= ROW_FIXED_BYTES ||
+          this.#wouldDrop(slot.key, slot.at)) break;
       const row = this.#restoredRow(slot, () => slot.id);
-      if (row === undefined) continue;
-      const fit = this.#fitRow(row, room);
-      if (fit === undefined) {
-        skipped = true;
-        break;
+      if (row !== undefined) {
+        const fit = this.#fitRow(row, room, history === undefined);
+        if (fit === undefined) {
+          refused = row;
+          break;
+        }
+        room -= fit.charge;
+        rows.push(fit);
       }
-      room -= fit.charge;
-      rows.push(fit);
+      first = index;
     }
-    this.#historyEvicted ||= skipped;
+    if (first > 0) {
+      if (history !== undefined) this.#historyEvicted = true;
+      else if (this.watched) {
+        for (const slot of latest.slice(0, first)) {
+          const row = refused?.key === slot.key ? refused : this.#restoredRow(slot, () => slot.id);
+          if (row !== undefined) this.#show(subject, { ...row, seq: ++this.#seq });
+        }
+      }
+    }
     for (const row of rows.reverse()) {
       const entry = { ...row, seq: ++this.#seq };
       if (this.#put(entry)) this.#show(subject, entry);
     }
-    if (skipped && this.watched && this.#historySource !== undefined) {
-      this.#historySource.unwatchedThrough = ++this.#seq;
+    if (first > 0 && this.watched && history !== undefined) {
+      history.unwatchedThrough = ++this.#seq;
       this.publishState(subject);
     }
   }
@@ -1557,16 +1729,7 @@ export class AgentStreamPublisher {
   #ordered(ready: boolean, announce: boolean): boolean {
     this.#ordering = undefined;
     if (!ready) this.#pendingOrder = undefined;
-    const wasWatched = this.watched;
-    this.#arm();
-    const recovery = this.#owesRecovery;
-    this.#recoveryNotice(false);
-    this.#resolveReplays();
-    const history = this.#attachedHistory();
-    if ((!announce || wasWatched) && !recovery || history === undefined) return false;
-    this.publishState(history.framesSubject);
-    this.publishReplacement(history.framesSubject);
-    return true;
+    return this.#transition(false, announce);
   }
 
   *#orderWalk(pending: () => Iterable<unknown> | undefined): Generator<undefined, boolean> {
@@ -1663,6 +1826,17 @@ export class AgentStreamPublisher {
     }
   }
 
+  #placedForRestore<M>(
+    messages: Iterable<M>,
+    walk: TranscriptWalk,
+    positionOf: ((message: M) => AgentStreamPosition | undefined) | undefined,
+    inBranch: Set<string>
+  ): TranscriptEntry<M>[] {
+    const rows = new Map<string, TranscriptEntry<M>>();
+    for (const entry of this.#placed(messages, walk, positionOf, inBranch)) rows.set(entry.key, entry);
+    return [...rows.values()].sort(compareHistory);
+  }
+
   #placeNext<M>(
     walk: TranscriptWalk,
     raw: M,
@@ -1721,6 +1895,11 @@ export class AgentStreamPublisher {
     if (!this.watched) return this.#emptyReplay(sessionID);
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
     return this.#replay(sessionID, history);
+  }
+
+  #replayReply(sessionID: string): string | undefined {
+    const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
+    return this.#sealReply(this.replay(sessionID), history);
   }
 
   #replay(
@@ -1785,17 +1964,7 @@ export class AgentStreamPublisher {
         transcriptSources,
       };
     };
-    let response = reply();
-    if (jsonBytes(response) > AGENT_STREAM_REPLY_MAX_BYTES) {
-      this.#fail("reply-size", sessionID);
-      while (kept.length > 0 && jsonBytes(response) > AGENT_STREAM_REPLY_MAX_BYTES) {
-        kept.shift();
-        cut = true;
-        response = reply();
-      }
-      if (jsonBytes(response) > AGENT_STREAM_REPLY_MAX_BYTES)
-        return { frames: [], session_id: sessionID, v: AGENT_STREAM_PROTOCOL };
-    }
+    const response = reply();
     for (const { shown } of kept) jsonBySeq?.set(shown.frame.seq, shown.json);
     return response;
   }
@@ -1829,6 +1998,43 @@ export class AgentStreamPublisher {
     return { transcriptSources: this.#deps.transcriptSources(), ...page };
   }
 
+  async historyReply(sessionID: string, before: string): Promise<string | undefined> {
+    const generation = this.#generation;
+    const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
+    if (history === undefined) return undefined;
+    const page = await this.history(sessionID, before);
+    if (page === undefined || this.#generation !== generation || this.#attachedHistory() !== history) return undefined;
+    const answer = page.earlier === undefined || history.cursorPrefix === "" ? page : {
+      ...page, earlier: `${history.cursorPrefix}${page.earlier}`,
+    };
+    return this.#sealReply(answer, history, before);
+  }
+
+  #sealReply(
+    answer: AgentStreamHistoryPage | AgentStreamReplay,
+    history?: AttachedHistory,
+    before?: string
+  ): string | undefined {
+    const rowFrame = (frame: AgentStreamFrame) => frame.kind === "message" || frame.kind === "tool-result";
+    const frames = [...answer.frames];
+    const json = sealAgentStreamReply(answer, () => {
+      const index = frames.findIndex(rowFrame);
+      if (index === -1) return undefined;
+      frames.splice(index, 1);
+      if (history === undefined) return { ...answer, frames };
+      const oldest = frames.find(rowFrame);
+      let boundary = before ?? historyCursor(history.secret, undefined);
+      if (oldest?.kind === "message" && oldest.message.historyTie !== undefined) {
+        boundary = historyCursor(history.secret, { at: oldest.message.at, tie: oldest.message.historyTie });
+      } else if (oldest?.kind === "tool-result") {
+        boundary = historyCursor(history.secret, { at: oldest.result.at, key: `t:${oldest.result.toolCallId}` });
+      }
+      return { ...answer, frames, earlier: `${history.cursorPrefix}${boundary}` };
+    });
+    if (json === undefined) this.#fail("reply-envelope", answer.session_id);
+    return json;
+  }
+
   #ringPage(
     history: AttachedHistory,
     boundary: HistoryBoundary
@@ -1843,10 +2049,11 @@ export class AgentStreamPublisher {
   async #indexed<M>(
     history: AttachedHistory,
     messages: readonly M[],
-    positionOf: ((message: M) => { readonly at: number } | undefined) | undefined
+    positionOf: ((message: M) => { readonly at: number } | undefined) | undefined,
+    watch = true
   ): Promise<PageIndex | undefined> {
     let index = this.#pageIndex;
-    const generation = this.#generation;
+    const generation = this.#historyRevision;
     if (index === undefined || index.history !== history || index.source.deref() !== messages ||
         messages.length < index.read || index.generation !== generation) {
       index = {
@@ -1864,7 +2071,7 @@ export class AgentStreamPublisher {
       index.read = position + 1;
       if (!slice.spent) continue;
       await slice.next();
-      if (this.#generation !== generation || this.#attachedHistory() !== history || !this.watched) return undefined;
+      if (this.#historyRevision !== generation || this.#attachedHistory() !== history || (watch && !this.watched)) return undefined;
     }
     return index;
   }
@@ -1874,22 +2081,25 @@ export class AgentStreamPublisher {
     boundary: HistoryBoundary,
     transcript: AgentStreamHistoryRead<M, Body>
   ): Promise<AgentStreamHistoryPage | undefined> {
-    const generation = this.#generation;
+    const generation = this.#historyRevision;
     const messages = transcript.messages;
     const index = await this.#indexed(history, messages, transcript.positionOf);
-    if (index === undefined || generation !== this.#generation) return undefined;
-    const rows = [...this.#history.values()];
+    if (index === undefined || generation !== this.#historyRevision) return undefined;
+    const rows = Array.from(this.#history.values(), ({ key, at, historyTie }) => ({ key, at, historyTie }));
     const kept = new Set(rows.map(({ historyTie: tie }) => tie));
     const selection = selectHistoryPage([...rows, ...index.rows.page(boundary, kept)], boundary);
     if (selection === undefined) return undefined;
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
         const presentation = { page: "earlier" as const, remainingBytes };
-        if (!("position" in entry)) return this.#frame(entry, history, presentation);
+        if (!("position" in entry)) {
+          const row = this.#history.get(entry.key);
+          return row === undefined ? { kind: "hidden" } : this.#frame(row, history, presentation);
+        }
         const raw = messages[entry.position];
         if (raw === undefined) return undefined;
         return materialize(raw).then((data) => {
-          if (generation !== this.#generation || this.#attachedHistory() !== history || !this.watched) return undefined;
+          if (generation !== this.#historyRevision || this.#attachedHistory() !== history || !this.watched) return undefined;
           const slot = readSlot(data, entry.at);
           if (slot === null) return { kind: "hidden" } as const;
           const body = this.#render(slot.message, slot.key, transcript.dispatchMessageIdOf?.(data), [], false);
@@ -1914,30 +2124,44 @@ export class AgentStreamPublisher {
     return undefined;
   }
 
+  #pictureReadStart(place: ImagePlace): {
+    readonly heldOrLive: string | undefined;
+    readonly target: PictureTarget | undefined;
+  } {
+    const row = this.#heldByTie(place.tie);
+    const host = row?.live?.message.host;
+    const held = row !== undefined && this.#pictures.owns(row.token, place.digest)
+      ? this.#pictures.read(place.digest)
+      : undefined;
+    const heldOrLive = row?.committed === true
+      ? undefined
+      : (host === undefined ? undefined : rowImageData(host, place)) ?? held;
+    const index = storedPictures(row?.body).images?.findIndex(({ digest }) => digest === place.digest) ?? -1;
+    return {
+      heldOrLive,
+      target: row === undefined || index < 0 ? undefined : { key: row.key, token: row.token, index, place },
+    };
+  }
+
   async #imagePiece(history: AttachedHistory, before: string): Promise<AgentStreamHistoryPage | undefined> {
     const place = readImageCursor(history.secret, before);
     if (place === undefined) return undefined;
     const generation = this.#generation;
-    const row = this.#heldByTie(place.tie);
-    const current = () => generation === this.#generation && this.#attachedHistory() === history && this.watched;
+    const { heldOrLive, target } = this.#pictureReadStart(place);
     let read: ImageRead | undefined;
-    const held = this.#pictures.read(place.digest);
-    if (row?.committed === true && this.#pictures.heldDigest(row.key, place.digest)) {
-      read = await history.readImage(place);
-      if (!current()) return undefined;
-      if (read?.data !== undefined && imageDigest(read.data) === place.digest) {
-        this.#pictures.release(row.key, place.digest);
-        const latest = this.#history.get(row.key);
-        if (latest !== undefined) this.#put({ ...latest, readable: true });
-      } else if (held !== undefined) read = { data: held };
-    } else if (held !== undefined) {
-      read = { data: held };
+    if (heldOrLive !== undefined) {
+      read = { data: heldOrLive };
     } else {
-      const host = row?.live?.message.host;
-      const image = host === undefined ? undefined : rowImageData(host, place);
-      read = image === undefined ? await history.readImage(place) : { data: image };
+      read = await history.readImage(place);
+      if (generation !== this.#generation || this.#attachedHistory() !== history || !this.watched) return undefined;
+      if (target !== undefined) {
+        const current = this.#confirmPicture(history, target, read?.data);
+        if (current && read?.data === undefined && this.#pictures.owns(target.token, place.digest)) {
+          read = { data: this.#pictures.read(place.digest) };
+        }
+      }
     }
-    if (read?.data === undefined || !current()) return undefined;
+    if (read?.data === undefined) return undefined;
     const piece = imagePiece(history.sessionID, read.data, place, (offset) =>
       `${history.cursorPrefix}${imageCursor(history.secret, { ...place, offset })}`
     );
@@ -1947,17 +2171,18 @@ export class AgentStreamPublisher {
   async #transcriptImage<M, Body>(
     history: AttachedHistory,
     place: ImagePlace,
-    transcript: AgentStreamHistoryRead<M, Body>
+    transcript: AgentStreamHistoryRead<M, Body>,
+    watch: boolean
   ): Promise<string | undefined> {
-    const generation = this.#generation;
-    const index = await this.#indexed(history, transcript.messages, transcript.positionOf);
-    if (index === undefined || generation !== this.#generation) return undefined;
+    const generation = this.#historyRevision;
+    const index = await this.#indexed(history, transcript.messages, transcript.positionOf, watch);
+    if (index === undefined || generation !== this.#historyRevision) return undefined;
     const position = index.rows.positionOfTie(place.tie);
     const raw = position === undefined ? undefined : transcript.messages[position];
     if (raw === undefined) return undefined;
     return transcript.withMessageBodies(async (materialize) => {
       const body: unknown = await materialize(raw);
-      if (generation !== this.#generation || this.#attachedHistory() !== history || !this.watched) return undefined;
+      if (generation !== this.#historyRevision || this.#attachedHistory() !== history || (watch && !this.watched)) return undefined;
       return typeof body === "object" && body !== null ? rowImageData(body, place) : undefined;
     });
   }

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
-import type { AgentStreamSubagent } from "@legion/contracts/agent-stream";
+import {
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  AGENT_STREAM_WORK_LIMITS,
+  type AgentStreamSubagent,
+} from "@legion/contracts/agent-stream";
 import { latestPlan, SessionSubagents, SessionWork } from "./agent-stream-work";
 
 const PARENT = "/sessions/2026-12-28T20-22-40-349Z_parent.jsonl";
@@ -120,6 +124,52 @@ describe("a session's to-do list and subagents together", () => {
       todoResult([phase("Plan", { content: "Open", status: "in_progress" })]),
     ]);
     expect(published.at(-1)?.plan).toHaveLength(1);
+  });
+
+  test("keeps the bounded plan when the only open task is beyond the display limit and a read fails", () => {
+    const { published, session } = work();
+    const { planEntries, textChars } = AGENT_STREAM_WORK_LIMITS;
+    const full = "x".repeat(textChars + 10);
+    const cut = `${"x".repeat(textChars)}${AGENT_STREAM_TRUNCATION_SUFFIX}`;
+    const done = { blocker: full, content: full, status: "completed" };
+    const branch = [
+      todoResult([
+        phase(full, ...Array(planEntries).fill(done), { content: "Still open", status: "pending" }),
+      ]),
+    ];
+
+    session.restore(() => branch, true);
+    session.turnStarted(unreadable);
+    expect(published.at(-1)?.plan).toHaveLength(planEntries + 1);
+    expect(published.at(-1)?.plan[0]).toEqual({
+      blocker: cut,
+      content: cut,
+      phase: cut,
+      status: "completed",
+    });
+  });
+
+  test("a finished plan shows again when a change is beyond the text displayed", () => {
+    const { published, session } = work();
+    const prefix = "x".repeat(AGENT_STREAM_WORK_LIMITS.textChars);
+    const plan = (tail: string) =>
+      todoResult([phase("Plan", { content: `${prefix}${tail}`, status: "completed" })]);
+    const first = plan("first");
+    const visible = [
+      {
+        content: `${prefix}${AGENT_STREAM_TRUNCATION_SUFFIX}`,
+        phase: "Plan",
+        status: "completed",
+      },
+    ];
+
+    session.messageEnded(first.message);
+    session.turnStarted(unreadable);
+    session.refresh(() => [first]);
+    expect(published.at(-1)?.plan).toEqual([]);
+
+    session.messageEnded(plan("second").message);
+    expect(published.at(-1)?.plan).toEqual(visible);
   });
 
   test("a todo result is the list as it ends, before the host writes it to the branch, and no other message publishes", () => {
@@ -511,6 +561,25 @@ describe("a session's subagents", () => {
     expect(subagents.list()[0]).not.toHaveProperty("activity");
     subagents.progress(progress("s", { currentTool: "read" }));
     expect(subagents.list()[0]).not.toHaveProperty("activity");
+  });
+
+  test("caps a subagent's title at start, during progress and at end, and caps its activity", () => {
+    jest.useFakeTimers();
+    const { subagents } = tracker();
+    const { textChars } = AGENT_STREAM_WORK_LIMITS;
+    const description = "x".repeat(textChars + 10);
+    const title = `${"x".repeat(textChars)}${AGENT_STREAM_TRUNCATION_SUFFIX}`;
+    subagents.lifecycle(lifecycle("s", "started", { description }));
+    expect(subagents.list()[0]?.title).toBe(title);
+    subagents.progress(
+      progress("s", { description, currentTool: "bash", currentToolArgs: description })
+    );
+    expect(subagents.list()[0]).toMatchObject({
+      title,
+      activity: `bash: ${"x".repeat(textChars - 6)}${AGENT_STREAM_TRUNCATION_SUFFIX}`,
+    });
+    subagents.lifecycle(lifecycle("s", "completed", { description }));
+    expect(subagents.list()[0]?.title).toBe(title);
   });
 
   test("progress is published at most once a second, and the last of it always goes out", () => {

@@ -1,10 +1,15 @@
+import { heapStats } from "bun:jsc";
 import { describe, expect, test } from "bun:test";
+import { Buffer } from "node:buffer";
+import { setImmediate } from "node:timers/promises";
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamToolKind,
 } from "@legion/contracts/agent-stream-tools";
+import { ROW_FIXED_BYTES } from "@legion/pi-shared/agent-stream";
 import type { AgentStreamToolOutcome } from "@legion/pi-shared/agent-stream-tools";
 import { type DefaultTreeAdapterMap, parse } from "parse5";
+import { latestPlan } from "./agent-stream-work";
 import { askFormView, askFormViewOf } from "./ask-form-question";
 import { ompCallView, ompResultView, ompToolDescriber, ompToolKind } from "./omp-tool-kinds";
 
@@ -577,27 +582,35 @@ describe("an Oh My Pi result's view", () => {
     });
   });
 
-  test("reads the list before a call once for each entry, however many results look back to it", () => {
-    let reads = 0;
-    const first = todoResult("call-0", [{ content: "Write", status: "in_progress" }]);
-    const stored = {
-      ...first,
-      message: {
-        ...first.message,
-        get details() {
-          reads += 1;
-          return first.message.details;
+  test("indexes snapshot presence once and reads each requested plan from the branch", () => {
+    const reads = [0, 0, 0];
+    const entries = ["in_progress", "completed", "pending"].map((status, index) => {
+      const entry = todoResult(`call-${index}`, [{ content: "Write", status }]);
+      return {
+        ...entry,
+        message: {
+          ...entry.message,
+          get details() {
+            reads[index] = (reads[index] ?? 0) + 1;
+            return index === 2 ? { ...entry.message.details, op: "view" } : entry.message.details;
+          },
         },
-      },
-    };
+      };
+    });
     const later = todoResult("call-1", [{ content: "Write", status: "completed" }]);
+    const turn = { type: "message", message: { role: "user" } };
     for (let page = 0; page < 3; page += 1) {
-      const branch = () => [{ ...later, type: `page-${page}` }, stored, later];
-      expect(ompResultView(outcome("todo", later.message.details), branch)).toMatchObject({
+      const branch = [{ type: `page-${page}` }, ...entries, turn];
+      expect(ompResultView(outcome("todo", later.message.details), () => branch)).toMatchObject({
         changes: [{ content: "Write", from: "in_progress", to: "completed" }],
       });
+      expect(reads).toEqual([page + 2, 1, 1]);
     }
-    expect(reads).toBe(1);
+    expect(latestPlan([{ type: "restore" }, ...entries, turn])).toEqual({
+      plan: [{ content: "Write", phase: "Ship", status: "completed" }],
+      followed: true,
+    });
+    expect(reads).toEqual([4, 2, 1]);
   });
 
   test("carries the to-do list alone when the branch cannot be read, and nothing for a view or a refusal", () => {
@@ -631,6 +644,46 @@ describe("an Oh My Pi result's view", () => {
       ompToolDescriber({ branch: noBranch, now: ticking }).result(outcome("edit", details))
     ).toEqual({});
   });
+});
+
+test("the plan index retains fixed facts per row for both small and large cold snapshots", async () => {
+  const count = 200;
+  const heapBytes = () => {
+    for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
+    return heapStats().heapSize;
+  };
+  const measure = async (chars: number) => {
+    const branch = Array.from({ length: count }, (_, index) =>
+      todoResult(`plan-${index}`, [
+        {
+          get content() {
+            const bytes = Buffer.alloc(chars, 0x70);
+            bytes.write(`${index}:`, "ascii");
+            return bytes.toString("latin1");
+          },
+          status: "completed",
+        },
+      ])
+    );
+    const render = () => {
+      const result = outcome("todo", { phases: [] }, { toolCallId: "plan-1" });
+      expect(ompResultView(result, () => branch)).toMatchObject({
+        kind: "plan",
+        plan: { entries: [] },
+        changes: [{ content: expect.stringMatching(/^0/), from: "completed" }],
+      });
+    };
+    const before = heapBytes();
+    render();
+    await setImmediate();
+    const after = heapBytes();
+    render();
+    return after - before;
+  };
+  await measure(1);
+  const small = await measure(1);
+  const large = await measure(200_000);
+  expect(large - small).toBeLessThanOrEqual(ROW_FIXED_BYTES * count);
 });
 
 test("the describer gives a call its kind and view, and a result its view", () => {
@@ -675,6 +728,15 @@ describe("the describer's start time for a call", () => {
     expect(describer.started?.("call-2")).toBeUndefined();
     expect(ompToolDescriber({ branch: noBranch }).started?.("call-1")).toBeUndefined();
     expect(describer.call(bash("call-1"))).not.toHaveProperty("startedAt");
+  });
+
+  test("tracks a 256-code-unit start id and ignores a longer id with the same prefix", () => {
+    const id = "🙂".repeat(128);
+    const stamp = "2026-12-29T05:01:02.345Z";
+    const oversized = started(`${id}x`, "2026-12-29T05:01:03.000Z");
+    const describer = ompToolDescriber({ branch: () => [oversized, started(id, stamp)] });
+    expect(describer.started?.(id)).toBe(Date.parse(stamp));
+    expect(describer.started?.(`${id}x`)).toBeUndefined();
   });
 
   test("reads each start record once, and the branch once for all the calls described together", async () => {

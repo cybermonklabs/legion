@@ -347,7 +347,7 @@ describe("an image in an Oh My Pi conversation", () => {
     expect(await stream.history(SESSION, cursor)).toBeUndefined();
   });
 
-  test("a picture is decoded and hashed once however many replays and reads name it, and its old cursor answers nothing once its data changes", async () => {
+  test("an unwritten picture keeps its owned bytes until a replacement row is recorded", async () => {
     const { stream } = harness();
     attached(stream);
     const part = image(png(3_000));
@@ -364,18 +364,23 @@ describe("an image in an Oh My Pi conversation", () => {
       expect([decodes(), hashed.mock.calls.length]).toEqual([0, 0]);
 
       part.data = png(3_000);
+      expect(listed(stream.replay(SESSION).frames)[0]?.cursor).toBe(listedOnce?.cursor);
+      expect((await joined(stream, listedOnce?.cursor ?? "")).data).toBe(first);
+      expect(stream.record(SUBJECT, readResult(10, "read-1", part), false)).toBe(true);
+      const hashesAfterRecording = hashed.mock.calls.length;
+      expect(hashesAfterRecording).toBeGreaterThan(0);
       const [listedAgain] = listed(stream.replay(SESSION).frames);
       expect(listedAgain?.cursor).not.toBe(listedOnce?.cursor);
       expect(await stream.history(SESSION, listedOnce?.cursor ?? "")).toBeUndefined();
       expect((await joined(stream, listedAgain?.cursor ?? "")).data).toBe(part.data);
-      expect([decodes(), hashed.mock.calls.length]).toEqual([1, 1]);
+      expect([decodes(), hashed.mock.calls.length]).toEqual([0, hashesAfterRecording]);
     } finally {
       decoded.mockRestore();
       hashed.mockRestore();
     }
   });
 
-  test("the first read of an older picture hashes the transcript's rows in slices, not in one pass", async () => {
+  test("reading an older picture indexes a new transcript projection in slices", async () => {
     const { stream } = harness();
     const data = png(40);
     const rows = 40;
@@ -383,7 +388,7 @@ describe("an image in an Oh My Pi conversation", () => {
       readResult(1, "read-1", image(data)),
       ...Array.from({ length: rows - 1 }, (_, at) => assistant(2 + at, "seen")),
     ];
-    stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+    stream.attachHistory(SESSION, { read: () => materializedHistory([...transcript]) }, () => true);
     stream.noteViewer();
     stream.record(SUBJECT, assistant(1_000, "next"), false);
     const [picture] = listed((await older(stream, stream.replay(SESSION).earlier)).frames);
@@ -489,8 +494,11 @@ describe("an image in an Oh My Pi conversation", () => {
     ["on a card", "commits", cardRow],
     ["on a card", "restores", cardRow],
     ["of a command's output", "commits", (at: number, data: string) => shellEvent(at, image(data))],
-  ] as const)("the ring keeps no bytes of a picture %s in a row it %s", async (_, way, rowOf) => {
+  ] as const)("raw bytes of a picture %s leave the ring when it %s the row", async (_, way, rowOf) => {
     const picture = { bytes: 4_500_000, encoded: 6_000_000 };
+    const held = way === "reports" ? picture.bytes : 0;
+    const listedCount = way === "reports" ? 1 : 4;
+    const limit = held + picture.encoded / 2;
     const rowsKept = async () => {
       const { stream } = harness();
       attached(stream);
@@ -515,14 +523,15 @@ describe("an image in an Oh My Pi conversation", () => {
           return frame.kind === "message" ? (frame.message.images ?? []) : [];
         })
         .map((listedImage) => listedImage.bytes);
-      expect(listedSizes).toEqual(Array.from({ length: 4 }, () => picture.bytes));
+      expect(listedSizes).toEqual(Array.from({ length: listedCount }, () => picture.bytes));
+      expect(stream.retained().pictures.bytes).toBe(held);
       return kept;
     };
     let least = await rowsKept();
-    for (let again = 0; again < 3 && least >= picture.encoded / 2; again += 1) {
+    for (let again = 0; again < 3 && least >= limit; again += 1) {
       least = Math.min(least, await rowsKept());
     }
-    expect(least).toBeLessThan(picture.encoded / 2);
+    expect(least).toBeLessThan(limit);
   });
 
   test("a row outside a message lists the first 16 pictures and counts every one past them", () => {

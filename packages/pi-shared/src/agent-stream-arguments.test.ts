@@ -66,6 +66,22 @@ test("T12 matches main's argument JSON on 500 seeded inputs", () => {
   }
 });
 
+test("T12 passes a callable array element's receiver and index to toJSON", () => {
+  let receiver: unknown;
+  let key: string | undefined;
+  const callable = Object.assign(() => 1, {
+    toJSON(this: unknown, index: string) {
+      receiver = this;
+      key = index;
+      return index;
+    },
+  });
+  expect(boundedArguments([callable])).toBe('[\n  "0"\n]');
+  expect(receiver).toBe(callable);
+  expect(key).toBe("0");
+  expect(boundedArguments([Symbol("symbol"), undefined])).toBe("[\n  null,\n  null\n]");
+});
+
 test("T12 visits only the displayed prefix of a plain array", () => {
   const args = Array.from({ length: 100_000 }, () => ({ value: 1 }));
   const expected = main(args);

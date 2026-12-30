@@ -1,17 +1,26 @@
+import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import {
   AGENT_STREAM_PLAN_STATUSES,
+  AGENT_STREAM_WORK_LIMITS,
   type AgentStreamPlanEntry,
   type AgentStreamSubagent,
   type AgentStreamSubagentState,
   agentStreamSubagentEnded,
+  capAgentStreamText,
 } from "@legion/contracts/agent-stream";
+import type { AgentStreamPlan } from "@legion/contracts/agent-stream-tools";
+import { agentStreamPlan } from "@legion/pi-shared/agent-stream-tools";
+import { grownFold } from "@legion/pi-shared/grown-fold";
 import { fields } from "./transcript-messages";
 
 export const SUBAGENT_LIFECYCLE = "task:subagent:lifecycle";
 export const SUBAGENT_PROGRESS = "task:subagent:progress";
 
 const PROGRESS_INTERVAL_MS = 1_000;
+const TOOL_ID_MAX_CHARS = 256;
+const EMPTY_PLAN: AgentStreamPlan = { entries: [] };
 
 export const PLAN_REREAD_MS = 100;
 
@@ -34,6 +43,20 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
+function copyText(value: string): string {
+  return Buffer.from(value, "utf16le").toString("utf16le");
+}
+
+function copyWorkText(value: string): string {
+  return copyText(capAgentStreamText(value, AGENT_STREAM_WORK_LIMITS.textChars));
+}
+
+export function copiedToolCallId(value: unknown): string | undefined {
+  return typeof value === "string" && value.length <= TOOL_ID_MAX_CHARS && value.trim() !== ""
+    ? copyText(value)
+    : undefined;
+}
+
 function snapshotPhases(raw: unknown): unknown[] | undefined {
   const entry = fields(raw);
   if (entry?.type === "custom" && entry.customType === "user_todo_edit") {
@@ -46,7 +69,8 @@ function snapshotPhases(raw: unknown): unknown[] | undefined {
   }
   const details = fields(message.details);
   if (details === undefined || details.op === "view") return undefined;
-  return Array.isArray(details.phases) ? details.phases : undefined;
+  const phases = details.phases;
+  return Array.isArray(phases) ? phases : undefined;
 }
 
 function startsTurn(raw: unknown): boolean {
@@ -55,9 +79,9 @@ function startsTurn(raw: unknown): boolean {
   return entry?.type === "message" && fields(entry.message)?.role === "user";
 }
 
-function planOf(phases: readonly unknown[]): AgentStreamPlanEntry[] {
+export function planOfPhases(phases: readonly unknown[] | undefined): AgentStreamPlanEntry[] {
   const entries: AgentStreamPlanEntry[] = [];
-  for (const raw of phases) {
+  for (const raw of phases ?? []) {
     const phase = fields(raw);
     const name = text(phase?.name);
     for (const item of Array.isArray(phase?.tasks) ? phase.tasks : []) {
@@ -77,19 +101,52 @@ function planOf(phases: readonly unknown[]): AgentStreamPlanEntry[] {
   return entries;
 }
 
+const snapshotPresence = new WeakMap<object, boolean>();
+
+function isPlanSnapshot(entry: object): boolean {
+  const known = snapshotPresence.get(entry);
+  if (known !== undefined) return known;
+  const present = snapshotPhases(entry) !== undefined;
+  snapshotPresence.set(entry, present);
+  return present;
+}
+
+interface PlansBefore {
+  readonly before: Map<string, number>;
+  length: number;
+  latest: number;
+  followed: boolean;
+}
+
+export const plansBefore = grownFold<PlansBefore>(
+  () => ({ before: new Map(), length: 0, latest: -1, followed: false }),
+  (plans, raw) => {
+    if (typeof raw === "object" && raw !== null) {
+      const message = fields(fields(raw)?.message);
+      const toolCallId =
+        message?.role === "toolResult" ? copiedToolCallId(message.toolCallId) : undefined;
+      const snapshot = isPlanSnapshot(raw);
+      const followed = !snapshot && plans.latest >= 0 && (plans.followed || startsTurn(raw));
+      if (toolCallId !== undefined) plans.before.set(toolCallId, plans.latest);
+      if (snapshot) plans.latest = plans.length;
+      plans.followed = followed;
+    }
+    plans.length += 1;
+  }
+);
+
+export function planAt(branch: readonly unknown[], index: number): readonly AgentStreamPlanEntry[] {
+  return index < 0 ? [] : planOfPhases(snapshotPhases(branch[index]));
+}
+
 interface PlanSnapshot {
   readonly plan: readonly AgentStreamPlanEntry[];
   readonly followed: boolean;
 }
 
 export function latestPlan(branch: readonly unknown[]): PlanSnapshot {
-  let followed = false;
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const phases = snapshotPhases(branch[index]);
-    if (phases !== undefined) return { plan: planOf(phases), followed };
-    followed ||= startsTurn(branch[index]);
-  }
-  return { plan: [], followed: false };
+  const { latest, followed } = plansBefore(branch);
+  return { plan: planAt(branch, latest), followed };
 }
 
 function finished(plan: readonly AgentStreamPlanEntry[]): boolean {
@@ -129,7 +186,9 @@ export class SessionSubagents {
     const id = text(frame?.id);
     if (frame === undefined || id === undefined) return;
     const row = this.#rows.get(id);
-    const title = text(frame.description) ?? row?.title ?? id;
+    const description = text(frame.description);
+    const title =
+      description === undefined ? (row?.title ?? copyWorkText(id)) : copyWorkText(description);
     if (frame.status === "started") {
       const sessionFile = text(frame.sessionFile);
       const parent = this.#deps.sessionFile();
@@ -173,12 +232,13 @@ export class SessionSubagents {
     const detail = (text(progress.currentToolIntent) ?? text(progress.currentToolArgs))
       ?.trim()
       .split("\n", 1)[0];
+    const description = text(progress.description);
     const { activity: _activity, toolCount: _toolCount, ...rest } = row;
     const toolCount = progress.toolCount;
     this.#rows.set(row.id, {
       ...rest,
-      title: text(progress.description) ?? row.title,
-      ...(tool !== undefined && { activity: detail ? `${tool}: ${detail}` : tool }),
+      title: description === undefined ? row.title : copyWorkText(description),
+      ...(tool !== undefined && { activity: copyWorkText(detail ? `${tool}: ${detail}` : tool) }),
       ...(Number.isSafeInteger(toolCount) && (toolCount as number) >= 0
         ? { toolCount: toolCount as number }
         : row.toolCount !== undefined && { toolCount: row.toolCount }),
@@ -250,8 +310,10 @@ export class SessionWork {
   readonly #deps: SessionWorkDeps;
   readonly #subagents: SessionSubagents;
   readonly #failing = new Set<SessionWorkAction>();
-  #known: readonly AgentStreamPlanEntry[] = [];
-  #plan: readonly AgentStreamPlanEntry[] = [];
+  #known = EMPTY_PLAN;
+  #knownFinished = false;
+  #knownDigest: string | undefined;
+  #plan = EMPTY_PLAN;
   #clearedPlan: string | undefined;
   #switchReason: unknown;
 
@@ -267,7 +329,12 @@ export class SessionWork {
   }
 
   publish(): void {
-    this.#attempt("publish", () => this.#deps.publish(this.#plan, this.#subagents.list()));
+    this.#attempt("publish", () => {
+      const { entries, omitted } = this.#plan;
+      const plan = entries.slice();
+      plan.length += omitted ?? 0;
+      this.#deps.publish(plan, this.#subagents.list());
+    });
   }
 
   switching(reason: unknown): void {
@@ -279,31 +346,30 @@ export class SessionWork {
     if (moved) this.#switchReason = undefined;
     if (!kept) {
       this.#clearedPlan = undefined;
-      this.#known = [];
+      this.#known = EMPTY_PLAN;
+      this.#knownFinished = false;
+      this.#knownDigest = undefined;
     }
-    const { plan, followed } = this.#latest(branch);
-    if (followed && finished(plan)) this.#clearedPlan = JSON.stringify(plan);
-    this.#show(plan);
+    const read = this.#latest(branch);
+    this.#show(read?.plan, read?.followed);
     if (kept) this.publish();
     else this.#subagents.clear();
   }
 
   refresh(branch: () => readonly unknown[]): void {
-    this.#show(this.#latest(branch).plan);
+    this.#show(this.#latest(branch)?.plan);
     this.publish();
   }
 
   messageEnded(message: unknown): void {
     const phases = snapshotPhases({ type: "message", message });
     if (phases === undefined) return;
-    this.#show(planOf(phases));
+    this.#show(planOfPhases(phases));
     this.publish();
   }
 
   turnStarted(branch: () => readonly unknown[]): void {
-    const { plan } = this.#latest(branch);
-    if (finished(plan)) this.#clearedPlan = JSON.stringify(plan);
-    this.#show(plan);
+    this.#show(this.#latest(branch)?.plan, true);
     this.#subagents.turnStarted();
     this.publish();
   }
@@ -324,9 +390,8 @@ export class SessionWork {
     this.#subagents.stop();
   }
 
-  #latest(branch: () => readonly unknown[]): PlanSnapshot {
-    const read = this.#attempt("read", () => latestPlan(branch()));
-    return read ?? { plan: this.#known, followed: false };
+  #latest(branch: () => readonly unknown[]): PlanSnapshot | undefined {
+    return this.#attempt("read", () => latestPlan(branch()));
   }
 
   #attempt<Result>(action: SessionWorkAction, run: () => Result): Result | undefined {
@@ -341,10 +406,24 @@ export class SessionWork {
     }
   }
 
-  #show(plan: readonly AgentStreamPlanEntry[]): void {
-    this.#known = plan;
-    const json = JSON.stringify(plan);
-    if (json !== this.#clearedPlan) this.#clearedPlan = undefined;
-    this.#plan = json === this.#clearedPlan ? [] : plan;
+  #show(plan: readonly AgentStreamPlanEntry[] | undefined, clearFinished = false): void {
+    if (plan !== undefined) {
+      const digest = createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+      const capped = agentStreamPlan(plan);
+      this.#known = {
+        ...capped,
+        entries: capped.entries.map(({ blocker, content, phase, status }) => ({
+          content: copyText(content),
+          status,
+          ...(phase !== undefined && { phase: copyText(phase) }),
+          ...(blocker !== undefined && { blocker: copyText(blocker) }),
+        })),
+      };
+      this.#knownFinished = finished(plan);
+      this.#knownDigest = digest;
+    }
+    if (clearFinished && this.#knownFinished) this.#clearedPlan = this.#knownDigest;
+    if (this.#knownDigest !== this.#clearedPlan) this.#clearedPlan = undefined;
+    this.#plan = this.#clearedPlan === undefined ? this.#known : EMPTY_PLAN;
   }
 }

@@ -1,6 +1,5 @@
 import { readdir, readFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
-import type { AgentStreamHistoryPage } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream"
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children"
@@ -129,13 +128,16 @@ function childSource(transcript: ClaudeTranscript): AgentStreamHistorySource<unk
 
 export class ClaudeChildPages {
   readonly #options: ClaudeChildPagesOptions
-  readonly #children = new AgentStreamChildren()
+  readonly #children: AgentStreamChildren
   readonly #sources = new Map<string, AgentStreamHistorySource<unknown>>()
   #record: { readonly transcript: string; readonly sessionId: string } | undefined
   #generation = 0
 
   constructor(options: ClaudeChildPagesOptions) {
     this.#options = options
+    this.#children = new AgentStreamChildren({
+      failed: (error) => options.warn(`Live view could not answer child history — ${messageFor(error)}`),
+    })
   }
 
   reads(transcript: string, sessionId: string): void {
@@ -167,10 +169,10 @@ export class ClaudeChildPages {
     return this.#children.owns(before)
   }
 
-  async history(sessionId: string, before: string): Promise<AgentStreamHistoryPage | undefined> {
+  async historyReply(sessionId: string, before: string): Promise<string | undefined> {
     const generation = this.#generation
-    const page = await this.#children.history(sessionId, before)
-    return this.#generation === generation ? page : undefined
+    const reply = await this.#children.historyReply(sessionId, before)
+    return this.#generation === generation ? reply : undefined
   }
 
   clear(): void {

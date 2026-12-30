@@ -239,6 +239,20 @@ test("T10b a transcript page of hidden notes advances to the older visible row",
   expect(hidden.map(({ reads }) => reads())).toEqual(hidden.map(() => 1));
 });
 
+test("T10 an already-read hidden runtime note never opens its data in the batch or restore", () => {
+  const empty = coldEntry("empty-runtime", RUNTIME_CONTEXT_ENTRY, () => runtimeData(""));
+  const direct = transcriptMessage(empty.entry);
+  expect(empty.reads()).toBe(0);
+  runtimeTranscriptOrder([empty.entry], 0, true);
+  expect(empty.reads()).toBe(1);
+  const stream = ring();
+  stream.noteViewer();
+  stream.commitBatch(SUBJECT, [direct], () => undefined);
+  stream.restore([direct]);
+  expect(empty.reads()).toBe(1);
+  expect(textRows(stream.replay(SESSION).frames)).toEqual([]);
+});
+
 const HEAP_NOTES = 100;
 const KIB = 1024;
 

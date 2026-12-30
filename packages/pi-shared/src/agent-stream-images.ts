@@ -40,6 +40,13 @@ export interface PictureRef {
   readonly part: number;
 }
 
+export interface PlannedPicture {
+  readonly i: number;
+  readonly digest: string;
+  readonly data: string;
+  readonly decoded: number;
+}
+
 export interface RenderedPictures {
   readonly images?: readonly PictureRef[];
   readonly imagesOmitted?: number;
@@ -162,7 +169,7 @@ function detailImages(details: unknown): readonly unknown[] | undefined {
 export function scanPictures(
   content: unknown,
   details: unknown,
-  picked?: (picture: PictureRef, data: string) => void,
+  picked?: (picture: PlannedPicture) => void,
   contentLimit = Infinity
 ): RenderedPictures {
   const images: PictureRef[] = [];
@@ -182,7 +189,7 @@ export function scanPictures(
         part: base + index,
       };
       images.push(picture);
-      picked?.(picture, inline.data);
+      picked?.({ i: images.length - 1, digest: picture.digest, data: inline.data, decoded: inline.bytes });
     }
   };
   const parts: readonly unknown[] | undefined = Array.isArray(content) ? content : undefined;
@@ -276,7 +283,7 @@ export function rowImageData(
 
 interface HeldPicture {
   readonly data: Buffer;
-  readonly owners: Set<string>;
+  readonly owners: Set<object>;
 }
 
 export class PictureHold {
@@ -298,46 +305,42 @@ export class PictureHold {
     this.#maxBytes = bytes;
   }
 
-  admit(owner: string, digest: string, data: string): boolean {
-    if (this.#maxEntries === 0 || this.#maxBytes === 0) return false;
-    const bytes = canonicalBase64Bytes(data);
-    if (bytes === undefined || bytes > this.#maxBytes) return false;
-    const checkedDigest = imageDigest(data);
-    if (checkedDigest !== digest) return false;
+  admit(owner: object, digest: string, data: string, bytes: number): "held" | "skipped" {
+    if (this.#maxEntries === 0 || bytes > this.#maxBytes) return "skipped";
 
     const existing = this.#pictures.get(digest);
     if (existing !== undefined) {
       existing.owners.add(owner);
-      return true;
+      return "held";
     }
-    while (this.#pictures.size >= this.#maxEntries || this.#bytes + bytes > this.#maxBytes) {
-      const oldest = this.#pictures.entries().next();
-      if (oldest.done) return false;
-      const [oldDigest, picture] = oldest.value;
-      this.#drop(oldDigest, picture);
+    const evict: Array<[string, HeldPicture]> = [];
+    let count = this.#pictures.size;
+    let used = this.#bytes;
+    for (const entry of this.#pictures) {
+      if (count < this.#maxEntries && used + bytes <= this.#maxBytes) break;
+      if (entry[1].owners.has(owner)) continue;
+      evict.push(entry);
+      count -= 1;
+      used -= entry[1].data.length;
     }
+    if (count >= this.#maxEntries || used + bytes > this.#maxBytes) return "skipped";
+    for (const [oldDigest, picture] of evict) this.#drop(oldDigest, picture);
     const owned = Buffer.alloc(bytes);
-    if (owned.write(data, "base64") !== bytes || owned.toString("base64") !== data) {
-      return false;
-    }
-    this.#pictures.set(checkedDigest, { data: owned, owners: new Set([owner]) });
+    if (owned.write(data, "base64") !== bytes) return "skipped";
+    this.#pictures.set(digest, { data: owned, owners: new Set([owner]) });
     this.#bytes += bytes;
-    return true;
+    return "held";
   }
 
-  release(owner: string, digest?: string): void {
+  release(owner: object, digest?: string): void {
     for (const [key, picture] of this.#pictures) {
       if (digest !== undefined && digest !== key) continue;
       if (picture.owners.delete(owner) && picture.owners.size === 0) this.#drop(key, picture);
     }
   }
 
-  heldDigest(owner: string, digest: string): boolean {
+  owns(owner: object, digest: string): boolean {
     return this.#pictures.get(digest)?.owners.has(owner) ?? false;
-  }
-
-  has(digest: string): boolean {
-    return this.#pictures.has(digest);
   }
 
   read(digest: string): string | undefined {

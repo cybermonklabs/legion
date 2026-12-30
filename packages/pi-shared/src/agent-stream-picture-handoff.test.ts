@@ -40,7 +40,6 @@ function harness() {
     transcriptSources: () => ({ kind: "none" }),
   });
   stream.attachHistory(SESSION, {
-    resolvesCommitted: true,
     read: () => {
       reads += 1;
       return materializedHistory(transcript);
@@ -131,9 +130,9 @@ test("one picture cursor answers after source collection and after transcript co
   expect(holdBytes(stream)).toBe(size);
 
   fixture.commit(1, size);
-  expect(holdBytes(stream)).toBe(0);
   expect(await pictureDigest(stream, cursor)).toBe(digest);
-  expect(fixture.transcriptReads).toBe(3);
+  expect(holdBytes(stream)).toBe(0);
+  expect(fixture.transcriptReads).toBe(4);
 });
 
 test.each([
@@ -187,6 +186,7 @@ test("a picture larger than 6 MiB skips the hold without evicting a smaller pict
   expect(holdBytes(stream)).toBe(size);
 
   commit(2, oversized);
+  await setImmediate();
   const cursor = replayToolResult(stream, raw.toolCallId).result.images?.[0]?.cursor;
   if (cursor === undefined) throw new Error("the committed oversized picture was not listed");
   expect(await pictureDigest(stream, cursor)).toBe(expectedDigest(2, oversized));
@@ -215,4 +215,60 @@ test("a picture's original cursor survives replacement and repositioning of its 
   expect(replayToolResult(stream, replacement.toolCallId).seq).toBeGreaterThan(frame.seq);
   expect(await pictureDigest(stream, cursor)).toBe(digest);
   expect(holdBytes(stream)).toBe(2 * size);
+});
+
+test("T9 verifying one digest does not list a different digest after hold pressure", async () => {
+  const stream = new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  const size = 48;
+  const raw = toolResult(1, size, [1, 2]);
+  const partial = toolResult(1, size, [1]);
+  stream.attachHistory(SESSION, { read: () => materializedHistory([partial]) });
+  stream.noteViewer();
+  stream.record(SUBJECT, raw, false);
+  const first = replayToolResult(stream, raw.toolCallId).result.images?.[0];
+  if (first === undefined) throw new Error("The first digest was not listed");
+  stream.record(SUBJECT, partial, false, undefined, "journal");
+  expect(await pictureDigest(stream, first.cursor)).toBe(expectedDigest(1, size));
+  for (let index = 3; index <= 34; index++) recordPicture(stream, index, size);
+  const result = replayToolResult(stream, raw.toolCallId).result;
+  expect(result.images).toHaveLength(1);
+  expect(result.imagesOmitted).toBe(1);
+});
+
+test("T9 a late transcript read does not release a replacement row's picture", async () => {
+  const stream = new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  const entering = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const size = 48;
+  const raw = toolResult(1, size);
+  stream.attachHistory(SESSION, {
+    read: async () => {
+      entering.resolve();
+      await released.promise;
+      return materializedHistory([raw]);
+    },
+  });
+  stream.noteViewer();
+  const { cursor } = recordPicture(stream, 1, size);
+  stream.record(SUBJECT, raw, false, undefined, "journal");
+  const reading = pictureDigest(stream, cursor);
+  await entering.promise;
+  for (let index = 2; index <= 201; index++) {
+    stream.record(SUBJECT, {
+      role: "assistant", timestamp: index, content: [{ type: "text", text: "older filler" }],
+    }, false);
+  }
+  stream.record(SUBJECT, { ...raw, timestamp: 202 }, false);
+  expect(holdBytes(stream)).toBe(size);
+  released.resolve();
+  await reading;
+  expect(holdBytes(stream)).toBe(size);
 });

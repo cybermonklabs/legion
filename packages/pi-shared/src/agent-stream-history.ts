@@ -3,11 +3,14 @@ import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_REPLY_MAX_BYTES,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
+  type AgentStreamReplay,
   type AgentStreamPart,
   compareAgentStreamHistoryPosition,
   type TranscriptSources,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts";
 import type { DescribedFrame, FrameResult } from "./agent-stream-render";
 
@@ -24,7 +27,6 @@ export interface AgentStreamHistoryRead<M, Body = M> {
 }
 
 export interface AgentStreamHistorySource<M, Body = M> {
-  readonly resolvesCommitted?: boolean;
   readonly read: () =>
     | AgentStreamHistoryRead<M, Body>
     | undefined
@@ -138,8 +140,11 @@ export class ConversationOrder {
   }
 
   count(entry: OrderedHistoryEntry): void {
-    this.#first ??= entry.key;
-    if (this.#newest === undefined || compareHistory(entry, this.#newest) > 0) this.#newest = entry;
+    const key = Buffer.from(entry.key, "utf16le").toString("utf16le");
+    this.#first ??= key;
+    if (this.#newest === undefined || compareHistory(entry, this.#newest) > 0) {
+      this.#newest = { key, at: entry.at, ...(entry.historyTie !== undefined && { historyTie: entry.historyTie }) };
+    }
   }
 
   adopt(walk: ConversationOrder): void {
@@ -227,6 +232,24 @@ export const JSON_ARRAY_BYTES = 2;
 
 export function jsonBytes(value: unknown): number {
   return encoder.encode(JSON.stringify(value)).length;
+}
+
+type AgentStreamReply = AgentStreamHistoryPage | AgentStreamReplay;
+
+export function sealAgentStreamReply(
+  answer: AgentStreamReply,
+  trim?: () => AgentStreamReply | undefined
+): string | undefined {
+  let current = answer;
+  for (;;) {
+    const json = JSON.stringify(current);
+    if (Buffer.byteLength(json) <= AGENT_STREAM_REPLY_MAX_BYTES) return json;
+    const next = trim?.();
+    if (next === undefined) break;
+    current = next;
+  }
+  const json = JSON.stringify({ ...current, transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES });
+  return Buffer.byteLength(json) <= AGENT_STREAM_REPLY_MAX_BYTES ? json : undefined;
 }
 
 class JsonArrayBudget {

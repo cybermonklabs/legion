@@ -49,6 +49,11 @@ test("T13 title matches main's whitespace and surrogate handling", () => {
   }
 });
 
+test("T13 keeps the title prefix before 10 MiB of whitespace", () => {
+  const source = `a${Buffer.alloc(10 * mib, 32).toString()}b`;
+  expect(toolCallTitle({ command: source })).toBe("a");
+});
+
 test("T13 bounds characters examined in a 10 MiB whitespace title", () => {
   const source = Buffer.alloc(10 * mib, 32).toString();
   const cap = AGENT_STREAM_LIMITS.toolChars + AGENT_STREAM_LIMITS.toolTitleChars;

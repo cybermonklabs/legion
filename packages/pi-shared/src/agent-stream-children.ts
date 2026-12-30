@@ -4,6 +4,7 @@ import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
   AgentStreamPublisher,
+  type AgentStreamPublisherDeps,
 } from "./agent-stream";
 import { historyCursor } from "./agent-stream-history";
 import type { AgentStreamToolDescriber } from "./agent-stream-tools";
@@ -30,6 +31,7 @@ interface Child {
 
 export interface AgentStreamChildrenOptions {
   readonly describeTools?: (record: string) => AgentStreamToolDescriber;
+  readonly failed?: AgentStreamPublisherDeps["failed"];
 }
 
 export class AgentStreamChildren {
@@ -37,9 +39,11 @@ export class AgentStreamChildren {
   readonly #byToken = new Map<string, Child>();
   readonly #paged = new Set<Child>();
   readonly #describeTools: ((record: string) => AgentStreamToolDescriber) | undefined;
+  readonly #failed: AgentStreamChildrenOptions["failed"];
 
   constructor(options: AgentStreamChildrenOptions = {}) {
     this.#describeTools = options.describeTools;
+    this.#failed = options.failed;
   }
 
   cursor(record: string, source: AgentStreamHistorySource<unknown>): string {
@@ -90,6 +94,15 @@ export class AgentStreamChildren {
     return { ...page, earlier: `${CHILD_PREFIX}${token}.${page.earlier}` };
   }
 
+  async historyReply(sessionID: string, before: string): Promise<string | undefined> {
+    const [, token = "", position] = CHILD_CURSOR.exec(before) ?? [];
+    const child = this.#byToken.get(token);
+    if (child === undefined) return undefined;
+    const publisher = this.#publisher(child, sessionID);
+    const answer = await publisher.historyReply(sessionID, position ?? historyCursor(child.secret, undefined));
+    return this.#byToken.get(token) === child && child.pages?.publisher === publisher ? answer : undefined;
+  }
+
   #publisher(child: Child, sessionID: string): AgentStreamPublisher {
     clearTimeout(child.idle);
     child.idle = setTimeout(() => this.#drop(child), IDLE_MS);
@@ -106,6 +119,7 @@ export class AgentStreamChildren {
         now: Date.now,
         publish: () => undefined,
         transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+        ...(this.#failed !== undefined && { failed: this.#failed }),
         ...(this.#describeTools !== undefined && {
           describeTools: this.#describeTools(child.record),
         }),

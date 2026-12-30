@@ -1,4 +1,3 @@
-import type { AgentStreamPlanEntry } from "@legion/contracts/agent-stream";
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamDiffFile,
@@ -19,7 +18,7 @@ import {
 import { grownFold } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
 import { structuredPatch } from "diff";
-import { latestPlan } from "./agent-stream-work";
+import { copiedToolCallId, planAt, planOfPhases, plansBefore } from "./agent-stream-work";
 import { askFormView } from "./ask-form-question";
 import { fields } from "./transcript-messages";
 
@@ -280,51 +279,9 @@ function editedFiles(
   return files;
 }
 
-function planOfPhases(phases: readonly unknown[]): readonly AgentStreamPlanEntry[] {
-  return latestPlan([
-    { message: { details: { phases }, role: "toolResult", toolName: "todo" }, type: "message" },
-  ]).plan;
-}
-
-const planSnapshot = readOnce(
-  (raw: object): { readonly plan: readonly AgentStreamPlanEntry[] } | undefined => {
-    const entry = fields(raw);
-    let phases: unknown;
-    if (entry?.type === "custom" && entry.customType === "user_todo_edit") {
-      phases = fields(entry.data)?.phases;
-    } else {
-      const message = entry?.type === "message" ? fields(entry.message) : undefined;
-      if (message?.role !== "toolResult" || message.toolName !== "todo" || message.isError) {
-        return undefined;
-      }
-      const details = fields(message.details);
-      if (details?.op === "view") return undefined;
-      phases = details?.phases;
-    }
-    return Array.isArray(phases) ? { plan: planOfPhases(phases) } : undefined;
-  }
-);
-
-interface PlansBefore {
-  readonly before: Map<string, readonly AgentStreamPlanEntry[]>;
-  plan: readonly AgentStreamPlanEntry[];
-}
-
-const plansBefore = grownFold<PlansBefore>(
-  () => ({ before: new Map(), plan: [] }),
-  (plans, raw) => {
-    if (typeof raw !== "object" || raw === null) return;
-    const message = fields(fields(raw)?.message);
-    const toolCallId = message?.role === "toolResult" ? text(message.toolCallId) : undefined;
-    if (toolCallId !== undefined) plans.before.set(toolCallId, plans.plan);
-    const snapshot = planSnapshot(raw);
-    if (snapshot !== undefined) plans.plan = snapshot.plan;
-  }
-);
-
 function planBefore(branch: readonly unknown[], toolCallId: string) {
-  const plans = plansBefore(branch);
-  return plans.before.get(toolCallId) ?? plans.plan;
+  const { before, latest } = plansBefore(branch);
+  return planAt(branch, before.get(toolCallId) ?? latest);
 }
 
 export function ompResultView(
@@ -351,7 +308,8 @@ export function ompResultView(
     }
     case "plan": {
       if (outcome.isError || details.op === "view") return undefined;
-      const after = Array.isArray(details.phases) ? planOfPhases(details.phases) : [];
+      const phases = details.phases;
+      const after = planOfPhases(Array.isArray(phases) ? phases : undefined);
       const held = branch();
       if (held === undefined) {
         const { plan } = agentStreamPlanUpdate(after, after);
@@ -369,7 +327,7 @@ const recordedStart = readOnce(
     const entry = fields(raw);
     if (entry?.type !== "custom" || entry.customType !== "tool_execution_start") return undefined;
     const data = fields(entry.data);
-    const toolCallId = text(data?.toolCallId);
+    const toolCallId = copiedToolCallId(data?.toolCallId);
     const stamp = text(data?.startedAt) ?? text(entry.timestamp);
     const at = stamp === undefined ? Number.NaN : Date.parse(stamp);
     return toolCallId === undefined || !Number.isFinite(at) ? undefined : { at, toolCallId };

@@ -1457,6 +1457,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ...cardsPart,
       ...writtenMessagesPart,
       ...unwrittenFramesPart,
+      ...agentStreamPublishersPart,
       ...agentStreamPart,
       ...dispatchTitlePart,
       ...subagentRelaysPart,
@@ -6399,7 +6400,6 @@ function installAgentStream(
       ring.attachHistory(
         session,
         {
-          resolvesCommitted: true,
           read: () => {
             const messages = readActive(projection.messages);
             if (messages === undefined) return undefined;
@@ -6697,6 +6697,7 @@ function installAgentStream(
 
   const agentStreamChildren = new AgentStreamChildren({
     describeTools: () => ompToolDescriber({ branch: () => undefined }),
+    failed: (error, work) => logger.warn("envoy: agent stream child history failed", { error: messageFor(error), work }),
   });
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
   const subagentTranscripts = new SubagentTranscripts({
@@ -6837,6 +6838,7 @@ function installAgentStream(
     ) {
       return;
     }
+    const generation = ring.generation;
     const current = (): boolean => {
       if (
         vars.shuttingDown ||
@@ -6847,6 +6849,7 @@ function installAgentStream(
         vars.activeSessionContext !== context ||
         !sessionOpen(session) ||
         agentStreams.get(session) !== ring ||
+        ring.generation !== generation ||
         restoredAgentStreams.get(session) !== branch ||
         !ring.watched
       ) {
@@ -6857,10 +6860,10 @@ function installAgentStream(
     };
     if (!current()) return;
     const answer = agentStreamChildren.owns(before)
-      ? await agentStreamChildren.history(session, before)
-      : await ring.history(session, before);
+      ? await agentStreamChildren.historyReply(session, before)
+      : await ring.historyReply(session, before);
     if (answer !== undefined && current()) {
-      transport.publish(reply, codec.encode(JSON.stringify(answer)));
+      transport.publish(reply, codec.encode(answer));
     }
   };
 
@@ -7312,6 +7315,7 @@ function installAgentStream(
           }
           const reply = message.reply;
           const context = vars.activeSessionContext;
+          const generation = ring.generation;
           const arming = !ring.watched;
           const replay =
             request.type === "replay" && reply !== undefined && reply !== ""
@@ -7329,13 +7333,14 @@ function installAgentStream(
           void Promise.resolve(replay)
             .then((answer) => {
               if (
+                answer === undefined || ring.generation !== generation ||
                 !current() ||
                 vars.activeSessionContext !== context ||
                 agentStreams.get(session) !== ring
               ) {
                 return;
               }
-              transport.publish(reply, codec.encode(JSON.stringify(answer)));
+              transport.publish(reply, codec.encode(answer));
               ring.publishWork(subject);
             })
             .catch(warn);
@@ -10087,6 +10092,7 @@ function installRunHooks(
     WrittenMessagesPart &
     UnwrittenFramesPart &
     AgentStreamPart &
+    Pick<AgentStreamPublishersPart, "agentStreams"> &
     DispatchTitlePart &
     SubagentRelaysPart,
   vars: EnvoyExtensionState,
@@ -10112,6 +10118,7 @@ function installRunHooks(
     settleAgentStreamTurn,
     eventSessionID,
     agentStreamWork,
+    agentStreams,
     dispatchTitleWriter,
     isSubagent,
   } = scope;

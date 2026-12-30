@@ -23,6 +23,7 @@ import {
   mintPictures,
   type MintImageCursor,
   type PictureRef,
+  type PlannedPicture,
   type RenderedPictures,
   scanPictures,
 } from "./agent-stream-images";
@@ -31,7 +32,7 @@ import {
   type AgentStreamToolCallDescription,
   type AgentStreamToolFrames,
   type AgentStreamToolResultFields,
-  describedCallOnce,
+  describeCall,
   describedProgress,
   describedResult,
 } from "./agent-stream-tools";
@@ -102,7 +103,7 @@ export interface FramePresentation {
   readonly publishedAt?: number | undefined;
   readonly page?: "replay" | "earlier" | undefined;
   readonly images?: MintImageCursor | undefined;
-  readonly pictureAvailable?: (digest: string) => boolean;
+  readonly pictureAvailable?: (digest: string, index: number) => boolean;
   readonly onFailure?: (reason: RenderFailure) => void;
 }
 
@@ -195,8 +196,8 @@ export function boundedArguments(raw: unknown): string {
         const property = Object.getOwnPropertyDescriptor(value, key);
         if (property === undefined ? key in value : !("value" in property)) throw NON_JSON;
         const child: unknown = property?.value;
-        const omitted = child === undefined || typeof child === "function" || typeof child === "symbol";
-        if (omitted && !array) throw NON_JSON;
+        const omitted = child === undefined || typeof child === "symbol";
+        if (typeof child === "function" || (omitted && !array)) throw NON_JSON;
         append(`${first ? "\n" : ",\n"}${deeper}`);
         first = false;
         if (!array && !stopped) {
@@ -517,14 +518,14 @@ type Overlay =
   | { readonly calls: readonly (AgentStreamToolCallDescription | null)[] }
   | { readonly result: AgentStreamToolResultFields };
 
-export type RenderFailure = "unshowable" | "frame-size" | "reply-size" | "row-over-budget";
+export type RenderFailure = "unshowable" | "frame-size" | "reply-envelope" | "row-over-budget";
 export type Rendered =
   | { readonly kind: "body"; readonly body: RenderedBody }
   | { readonly kind: "hidden" }
   | { readonly kind: "unshowable"; readonly reason: "unshowable" | "frame-size" };
 
 interface RenderOptions {
-  readonly picked?: (picture: PictureRef, data: string) => void;
+  readonly picked?: (picture: PlannedPicture) => void;
 }
 
 const noFrame = { kind: "hidden" } as const;
@@ -722,7 +723,7 @@ function partCandidate(raw: unknown, room: number): PartCandidate | "cut" | unde
     if (jsonBytes(empty) > room) return "cut";
     return {
       part: { ...empty, argsText: boundedArguments(args) },
-      describe: (tools) => describedCallOnce(tools, part, { arguments: args, id, name }),
+      describe: (tools) => describeCall(tools, { arguments: args, id, name }),
     };
   }
   return typeof part.type === "string"
@@ -753,6 +754,23 @@ function fitParts(candidates: PartCandidate[], room: number, cut: boolean): bool
   }
   candidates.push({ part: marker });
   return true;
+}
+
+function callOverlay(
+  candidates: readonly PartCandidate[],
+  tools: AgentStreamToolFrames | undefined,
+  room: number
+): Overlay | undefined {
+  if (tools?.describer === undefined) return undefined;
+  const calls: AgentStreamToolCallDescription[] = [];
+  for (const { part, describe } of candidates) {
+    if (part.type !== "tool-call") continue;
+    const fields = describe?.(tools) ?? {};
+    room -= jsonBytes({ ...part, ...fields, status: fields.status ?? "in_progress", startedAt: WIDE }) - jsonBytes(part);
+    if (room < 0) return undefined;
+    calls.push(fields);
+  }
+  return calls.length === 0 ? undefined : { calls };
 }
 
 function renderConversation(
@@ -797,17 +815,12 @@ function renderConversation(
   const pictures = scanPictures(content, undefined, options.picked, visited);
   if (!fitParts(candidates, emptyRoom("conversation", body, facts, pictures), cut)) return unshowable;
   const kept = candidates.map(({ part }) => part);
-  const calls = facts.tools?.describer === undefined
-    ? undefined
-    : candidates.flatMap((candidate) =>
-        candidate.part.type === "tool-call" && facts.tools !== undefined
-          ? [candidate.describe?.(facts.tools) ?? null]
-          : []
-      );
+  const descriptionRoom = emptyRoom("conversation", { ...body, parts: kept }, facts, pictures) +
+    DESCRIBED_LIMIT - FRAME_LIMIT;
   return storeBody(
     "conversation",
     { ...body, parts: kept },
-    calls === undefined || calls.length === 0 ? undefined : { calls },
+    callOverlay(candidates, facts.tools, descriptionRoom),
     pictures,
     facts,
     "entry",
@@ -1096,8 +1109,8 @@ function usablePictures(body: RenderedBody, row: RowView, presentation: FramePre
     return mintPictures(pictures, row.historyTie, presentation.images);
   const images: PictureRef[] = [];
   let imagesOmitted = pictures.imagesOmitted ?? 0;
-  for (const picture of pictures.images) {
-    if (available(picture.digest)) images.push(picture);
+  for (const [index, picture] of pictures.images.entries()) {
+    if (available(picture.digest, index)) images.push(picture);
     else imagesOmitted += 1;
   }
   return mintPictures({
@@ -1193,6 +1206,7 @@ export function frameOf(row: RowView, presentation: FramePresentation): FrameRes
 }
 
 export function bodyCallsTool(body: RenderedBody | undefined, id: string): boolean {
-  return body !== undefined && body.calls > 0 &&
-    (readPlain(body) as ConversationData).parts.some((part) => part.type === "tool-call" && part.toolCallId === id);
+  if (body === undefined || body.calls === 0) return false;
+  const bytes = Buffer.from(body.plain.buffer, body.plain.byteOffset, body.plain.byteLength);
+  return bytes.includes(`,"toolCallId":${JSON.stringify(id)},"toolName":`);
 }
