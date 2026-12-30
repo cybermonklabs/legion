@@ -269,9 +269,6 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 			return err
 		}
 		identity := deps.Embedder.Identity()
-		if _, err := tx.Exec(ctx, restoreSettledText, kinds, ids, hashes, identity); err != nil {
-			return err
-		}
 		tag, err := tx.Exec(ctx, settleStoredQueueRows, kinds, ids, hashes, identity)
 		settled = tag.RowsAffected()
 		return err
