@@ -41,16 +41,10 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	if err != nil {
 		return err
 	}
-	again := false
+	unread := tree
 	keepsTurn, err := underDocumentSchema(ctx, artifactID, func() (bool, error) {
-		read := tree
-		if again && read != nil {
-			var err error
-			if read, err = pmdoc.ParseRendering(stored.Text); err != nil {
-				return false, err
-			}
-		}
-		again = true
+		read := unread
+		unread = nil
 		if !bySettlement || moved.RequestedVersion != moved.Version {
 			return false, nil
 		}

@@ -392,7 +392,10 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	if open != nil {
 		request = open.Approval
 	}
-	if breaks, err := gate(ctx, tx, request, model.AskApprovalDocument{ArtifactID: artifactID, Version: number}); err != nil || breaks {
+	breaks, err := underDocumentSchema(ctx, artifactID, func() (bool, error) {
+		return gate(ctx, tx, request, model.AskApprovalDocument{ArtifactID: artifactID, Version: number})
+	})
+	if err != nil || breaks {
 		return err
 	}
 	artifact, err := reviewedArtifact(ctx, tx, artifactID)
