@@ -120,11 +120,8 @@ func (b *gcBoard) reparent(key, parent string) {
 // held at the move end stopped by gcStopped: the child sjaEarly, the root sjaBefore put under it
 // before the move, and the grandchild beneath the closed or unrecorded intermediate. The issue worker
 // reads the move and the notices with the lifecycle handlers production composes (readWithAdmission):
-// admission records the move on gcStopped, its status and sequence. With the workflow engine alone
-// that record stays behind Dispatch after the managing parent's park, which leaves no stop mark on
-// gcStopped itself. The daemon's walk then reads the park as a stop whose event may have been lost
-// (recoverTaskStopFromRead, R53) and stops gcStopped and the open descendants Dispatch shows now,
-// the issues that joined after the move among them.
+// admission records the move on gcStopped, its status and sequence, as on production's issue worker.
+// The managing parent's park leaves no stop mark on gcStopped itself.
 func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
@@ -263,3 +260,87 @@ func (r *gcRig) requireJoinedUntouched(stage, key string) {
 		r.t.Errorf("%s: %s holds the stop fence of %s at %d, which joined beneath it after the stop; want none", stage, key, gcStopped, seen.BySeq)
 	}
 }
+
+// TestADelayedStopReadBeforeItIsDeliveredLeavesWorkThatJoinedAfterItRunning is the read-first order of
+// the test above: the daemon reads gcStopped at its stop before the move and the notices are delivered,
+// through the listing pass, a reload at the revision or a reload with no revision. The read takes the
+// stop from Dispatch's event log up to the revision it shows (recoverTaskStop, recoverMissedTaskStop), so
+// the stop's own event scopes it, and the work that joined beneath gcStopped after the move keeps running
+// after the read and after the delivery. The control delivers first.
+func TestADelayedStopReadBeforeItIsDeliveredLeavesWorkThatJoinedAfterItRunning(t *testing.T) {
+	t.Parallel()
+	const (
+		listing   = "the listing pass reads it first"
+		revision  = "a reload at the revision reads it first"
+		noRev     = "a reload with no revision reads it first"
+		delivered = "control, delivered first"
+	)
+	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
+		for _, recorded := range []bool{false, true} {
+			for _, door := range []string{listing, revision, noRev, delivered} {
+				t.Run(fmt.Sprintf("%s/recorded=%t/%s", cause.name, recorded, door), func(t *testing.T) {
+					t.Parallel()
+					r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
+					r.queue.lifecycleHandlers = r.admitted
+					r.runningRoot(sjaEarly, gcStopped, "Y3")
+					r.runningRoot(sjaBefore, "", "Y6")
+					r.runningRoot(sjaLate, "", "Y4")
+					r.runningMember(sjaLateChild, sjaLate, "Y7")
+					r.runningRoot(sjaLateBelow, "", "Y5")
+					r.runningRoot(sjaCreated, "", "Y8")
+					r.board.reparent(sjaBefore, gcStopped)
+					if recorded {
+						r.recordUnder(sjaBefore, gcStopped)
+					}
+					move, notices := r.localStop(cause)
+					notices = append(notices, r.notices(cause.actor, "backlog", move.Revision, sjaEarly, sjaBefore)...)
+					r.joinAfterStop(sjaLate, gcStopped, recorded)
+					r.joinAfterStop(sjaLateBelow, gcMiddle, recorded)
+					r.createAfterStop(sjaCreated, gcStopped, recorded)
+					deliver := func() {
+						for _, hint := range slices.Concat([]intake.IssueHint{move}, notices) {
+							r.read(hint)
+						}
+					}
+					check := func(stage string) {
+						cause.requireSourceMark(r)(stage)
+						for _, key := range []string{sjaLate, sjaLateChild, sjaLateBelow, sjaCreated} {
+							r.requireJoinedUntouched(stage, key)
+						}
+					}
+					if door == delivered {
+						deliver()
+					}
+					switch door {
+					case listing, delivered:
+						row, err := r.board.IssueRow(t.Context(), gcStopped)
+						if err != nil {
+							t.Fatal(err)
+						}
+						fact := intake.ListedIssue(summaryOf(row))
+						behind := readIssue(t, r.pool, gcStopped).Behind(fact.Seq)
+						if behind && !fact.AdmissionBound() {
+							if err := r.queue.work.applyUnseenListedStatus(t.Context(), fact); err != nil {
+								t.Fatal(err)
+							}
+						}
+						r.settle()
+					case revision:
+						r.read(intake.IssueHint{Issue: gcStopped, Revision: r.board.revision(gcStopped), Reload: true})
+					case noRev:
+						r.read(intake.IssueHint{Issue: gcStopped, Reload: true})
+					}
+					check("after the read")
+					if door != delivered {
+						deliver()
+					}
+					check("after the delivery")
+					r.requireRootStopped("after the delivery", sjaEarly)
+					r.requireRootStopped("after the delivery", sjaBefore)
+					r.requireGrandchildStopped("after the delivery")
+				})
+			}
+		}
+	}
+}
+
