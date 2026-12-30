@@ -244,6 +244,7 @@ func TestClaimTaskRaisesTheFirstEntryOfALiveRootArchitectWhoseRowNamesNoEntryAnd
 // The pass holds the issue's row, as one that admits the root does, and asks for what the root is owed once the request
 // waits. The architect has no row in this run yet, so the request inserts one, and that needs the issue's row.
 func TestClaimTaskOfARootArchitectAndAPassOfAdmissionDoNotWaitForEachOther(t *testing.T) {
+	t.Parallel()
 	h, architect := rootArchitectBeforeItsFirstEntry(t)
 	records := record.NewStore()
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {

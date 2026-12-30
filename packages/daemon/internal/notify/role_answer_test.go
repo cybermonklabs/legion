@@ -39,6 +39,7 @@ func sharedSendAnswers(t *testing.T) map[string]native.RoleSendAnswer {
 }
 
 func TestEachAnswerOfTheRoleServiceHasTheOutcomeOfItsTwin(t *testing.T) {
+	t.Parallel()
 	const topic = RoleTopicPrefix + "legion-demo-demo-1-tester"
 	type outcome struct {
 		want    Published

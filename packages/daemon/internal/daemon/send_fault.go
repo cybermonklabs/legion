@@ -18,7 +18,7 @@ const (
 	undecidedAlertAfter  = 15 * time.Minute
 )
 
-func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.OutboxRow, cause error) error {
+func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time, cause error) error {
 	if !row.Kind.WaitsForRole() {
 		return nil
 	}
@@ -26,11 +26,11 @@ func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.Outb
 	setup, undecided := (*notify.SetupError)(nil), (*notify.UndecidedError)(nil)
 	switch {
 	case errors.As(cause, &setup):
-		met = &record.SendFault{Fault: setup.Fault, Role: setup.Role, Since: r.now().UTC()}
+		met = &record.SendFault{Fault: setup.Fault, Role: setup.Role, Since: now}
 	case errors.As(cause, &undecided):
-		met = &record.SendFault{Fault: record.FaultUndecided, Role: undecided.Role, Answer: undecided.Answer, Since: r.now().UTC()}
+		met = &record.SendFault{Fault: record.FaultUndecided, Role: undecided.Role, Answer: undecided.Answer, Since: now}
 		if undecided.AfterMS > 0 {
-			met.NotBefore = undecided.NotBefore(met.Since)
+			met.NotBefore = undecided.NotBefore(now)
 		}
 	}
 	return r.records.SettleSendFault(ctx, tx, row.ID, row.LeaseToken, met)

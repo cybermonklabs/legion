@@ -391,7 +391,7 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if r.hold != nil && r.hold(listed) {
 		now := r.nowFor(listed.Kind)
-		if err := r.retryAt(ctx, listed, now.Add(outboxHoldRecheck), errOutboxRowHeld); err != nil {
+		if err := r.retryAt(ctx, listed, now, now.Add(outboxHoldRecheck), errOutboxRowHeld); err != nil {
 			r.log.Error("outbox row hold not recorded; it waits for a wake or the sweep", "row", listed.ID, "error", err)
 			return err
 		}
@@ -454,12 +454,12 @@ func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
 		level = slog.LevelInfo
 	}
 	r.logWait(ctx, level, row, held)
-	nextAt := r.now().UTC().Add(releaseHoldSpacing)
+	now := r.now().UTC()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.settleSendFault(ctx, tx, row, nil); err != nil {
+		if err := r.settleSendFault(ctx, tx, row, now, nil); err != nil {
 			return err
 		}
-		return r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, held)
+		return r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, now.Add(releaseHoldSpacing), held)
 	}); err != nil {
 		r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 	}

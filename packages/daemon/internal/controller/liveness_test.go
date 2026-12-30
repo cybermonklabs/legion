@@ -241,6 +241,7 @@ func TestProbeReadsTheHolderOfAStackWithoutListenerRoles(t *testing.T) {
 }
 
 func TestARoleServiceThatDecidesNothingNeverSaysThatTheControllerIsGone(t *testing.T) {
+	t.Parallel()
 	service := rolestandin.New(t, "demo", rolestandin.Delivers("ses_ctl", 7))
 	prober := NewProber(ProberOptions{Project: "demo", Log: slog.New(slog.DiscardHandler), RoleHolder: service.Client().RoleHolder})
 	want := func(when string, state Liveness) {

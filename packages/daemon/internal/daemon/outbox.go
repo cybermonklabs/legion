@@ -685,7 +685,7 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		return r.finishing(ctx, row, write)
 	}
-	if dropsFence && !record.NamesKept(row) {
+	if dropsFence {
 		finish = r.settling
 	}
 	if err := finish(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -813,20 +813,19 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if undecided := (*notify.UndecidedError)(nil); errors.As(cause, &undecided) && undecided.NotBefore(now).After(nextAt) {
 		nextAt = undecided.NotBefore(now)
 	}
-	return r.retryAt(ctx, row, nextAt, cause)
+	return r.retryAt(ctx, row, now, nextAt, cause)
 }
 
-func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
+func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, now, nextAt time.Time, cause error) error {
 	var awaitsPodAt *time.Time
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
-		now := r.now().UTC()
 		awaitsPodAt = &now
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
+		if err := r.settleSendFault(ctx, tx, row, now, cause); err != nil {
 			return err
 		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)

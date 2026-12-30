@@ -26,6 +26,7 @@ const (
 func undecided(err error) bool { return errors.As(err, new(*notify.UndecidedError)) }
 
 func TestASendReachesTheRoleServiceWhole(t *testing.T) {
+	t.Parallel()
 	service := rolestandin.New(t, "Demo", rolestandin.Delivers("ses_a", 7))
 	payload := map[string]any{"text": "<b> & \u2028", "n": 1}
 	for range 2 {
@@ -44,6 +45,7 @@ func TestASendReachesTheRoleServiceWhole(t *testing.T) {
 }
 
 func TestWhatDoesNotLeaveTheDaemonIsARefusalOfTheMessage(t *testing.T) {
+	t.Parallel()
 	service := rolestandin.New(t, "demo", rolestandin.Delivers("ses_a", 0))
 	for _, tc := range []struct {
 		name, key string
@@ -69,6 +71,7 @@ func TestWhatDoesNotLeaveTheDaemonIsARefusalOfTheMessage(t *testing.T) {
 }
 
 func TestWhatDecidesNothingKeepsTheSendOpen(t *testing.T) {
+	t.Parallel()
 	unheard, another := rolestandin.Delivers("ses_a", 7), rolestandin.Delivers("ses_a", 7)
 	unheard.Unheard, another.About = true, "k-0"
 	for _, tc := range []struct {
@@ -127,6 +130,7 @@ func TestWhatDecidesNothingKeepsTheSendOpen(t *testing.T) {
 }
 
 func TestWhoHoldsARoleAtTheRoleService(t *testing.T) {
+	t.Parallel()
 	service := rolestandin.New(t, "demo", rolestandin.Delivers("ses_a", 7))
 	client := service.Client()
 	want := func(when string, holder notify.Holder) {
@@ -172,6 +176,7 @@ func TestWhoHoldsARoleAtTheRoleService(t *testing.T) {
 }
 
 func TestEachWaitThatTheRoleServiceNamesKeepsItsLength(t *testing.T) {
+	t.Parallel()
 	service := rolestandin.New(t, "demo", rolestandin.Delivers("ses_a", 7))
 	client := service.Client()
 	now := time.Date(2026, 12, 31, 23, 59, 59, 999_600_000, time.UTC)
@@ -195,6 +200,7 @@ func TestEachWaitThatTheRoleServiceNamesKeepsItsLength(t *testing.T) {
 }
 
 func TestEachTopicGoesToItsOwnSide(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var asked []string
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

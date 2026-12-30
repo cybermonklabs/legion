@@ -1,10 +1,15 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const keptForgottenVersion = 20261229143831
@@ -44,10 +49,15 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
 		values ('LEGION-1', 'LEGION-1', 'LEGION', 'The root in the fifth run of its tree', 'done', 9, 'done', 'A', 1, 5)`,
 		`insert into processed_events (source, event_id) values
-			('kept-forgotten', 'legion-outbox:41 LEGION-1 approval criteria 3/4 run 4 of artifact-criteria'),
 			('kept-approval-decided', 'LEGION-1 spec 5'), ('kept-approval-decided', 'LEGION-1 criteria 4'), ('kept-approval-decided', 'LEGION-1 criteria 6'),
 			('kept-unread', 'legion-outbox:4'), ('outbox-notice-published', 'legion-outbox:4:7')`,
 		`insert into processed_events (source, event_id, processed_at) values ('outbox-notice-published', 'legion-outbox:41:8', now() - interval '30 days')`)
+	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.MarkKeptForgotten(ctx, tx, record.NewStore(), "LEGION-1", "legion-outbox:41", 4,
+			record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepCriteria, Artifact: "artifact-criteria", Approved: 3, Latest: 4}})
+	}); err != nil {
+		t.Fatalf("record the approval that the earlier run's message told: %v", err)
+	}
 	for _, lost := range []struct{ name, state, undo string }{
 		{"whose message ended unread", `insert into processed_events (source, event_id) values ('kept-unread', 'legion-outbox:41')`,
 			`delete from processed_events where source = 'kept-unread' and event_id = 'legion-outbox:41'`},

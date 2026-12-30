@@ -62,6 +62,7 @@ func TestScopedNATSIntakeIsOptIn(t *testing.T) {
 }
 
 func TestTheRoleServiceIsOptInAndNeedsDispatch(t *testing.T) {
+	t.Parallel()
 	const scoped = "scoped_nats_intake: true\n"
 	for _, row := range []struct {
 		yaml string

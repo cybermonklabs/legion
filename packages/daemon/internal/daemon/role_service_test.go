@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,7 +116,6 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 			{serviceUnavailable, twin(row, answeredBusDown)}, {serviceLimited, twin(row, answeredBusDown)}, {serviceMaybeStored, twin(row, answeredMaybe)},
 			{serviceBroken, twin(row, answeredClaimUnread)}, {serviceSilent, twin(row, answeredNot)},
 			{serviceCaller, newKey}, {serviceProject, newKey}, {serviceUnreadable, newKey}, {serviceForbidden, newKey}, {serviceConflict, newKey},
-			{serviceStored, ends}, {serviceEnded, ends},
 		} {
 			t.Run(row.name+", "+tc.reply.Name, func(t *testing.T) {
 				t.Parallel()
@@ -221,6 +221,9 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 				r.run(t, 0)
 				if sends := r.service.Sends(); len(sends) != 1 || r.waits(t) {
 					t.Fatalf("the send went out %d times and the row waits: %t; want one send and the row finished", len(sends), r.waits(t))
+				}
+				if published, asked := r.listener.topics(); len(published) != 0 || len(asked) != 0 {
+					t.Errorf("the listener got the publishes %v and the questions %v, want none", published, asked)
 				}
 				for _, event := range told {
 					if event.Session != "" {
@@ -953,6 +956,27 @@ func TestNothingGoesOutBeforeTheTimeThatTheRoleServiceNames(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("the clock moves on between the answer and its record", func(t *testing.T) {
+		t.Parallel()
+		r := rowNamed(t, "an architect's notice").served(t, limited(tenMinutes))
+		queued, ok := outboxRowOf(t, r.runner.pool, r.id)
+		if !ok {
+			t.Fatal("UNKNOWN: the notice is not in the outbox, so there is nothing to run")
+		}
+		start, reads := r.runner.now(), atomic.Int64{}
+		r.runner.now = func() time.Time { return start.Add(time.Duration(reads.Add(1)) * time.Second) }
+		if err := r.runner.runRow(t.Context(), queued); err != nil {
+			t.Fatal(err)
+		}
+		var next, named time.Time
+		if err := r.runner.pool.QueryRow(t.Context(), `select next_at, (send_fault->>'not_before')::timestamptz from outbox where id = $1`, r.id).Scan(&next, &named); err != nil {
+			t.Fatal(err)
+		}
+		if !named.Equal(next) {
+			t.Fatalf("the message goes out again at %s, and no wake sends it before %s; want one time, the one that the answer names", next, named)
+		}
+	})
 
 	t.Run("control: its architect is ready, and the message waited for a holder", func(t *testing.T) {
 		t.Parallel()
