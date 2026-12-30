@@ -40,6 +40,12 @@ func TestASkippedUseHidesTheSessionOnceItsProjectIsPrivate(t *testing.T) {
 	uses(retried, "LATER")
 	mend()
 	service := served.deps.SessionUses
+	requireComplete := func(when string, want bool) {
+		t.Helper()
+		if complete, err := service.Complete(t.Context(), database.Pool); err != nil || complete != want {
+			t.Errorf("the uses count as complete %s: %t (%v), want %t", when, complete, err, want)
+		}
+	}
 	maps.DeleteFunc(service.pending, func(_ string, use *pendingSessionUse) bool { return use.session == lost })
 	if len(service.pending) != 1 {
 		t.Fatalf("%d uses wait for another try, want the one of %s", len(service.pending), retried)
@@ -49,7 +55,9 @@ func TestASkippedUseHidesTheSessionOnceItsProjectIsPrivate(t *testing.T) {
 	seedMember(t, database, served.deps, "bob", "full", "")
 	seedExec(t, database, "make the later project private", `update projects set visibility = 'private', owner = 'alice' where key = 'LATER'`)
 	uses(lost, "OPEN")
+	requireComplete("while one waits for another try", false)
 	service.RetryPending(t.Context())
+	requireComplete("once it is recorded", true)
 	viewer, err := access.Resolve(store.WithSystemWork(t.Context()), database.Pool, model.BrowserActor("bob"))
 	if err != nil {
 		t.Fatal(err)

@@ -73,14 +73,18 @@ func (s *SessionUseService) HubObserved() bool {
 	return s.observed && s.DatabaseGeneration != nil && s.generation == s.DatabaseGeneration()
 }
 
-// Complete joins process-local hub observation with the caller's database snapshot.
+// Complete joins process-local hub observation with the caller's database snapshot. A use that this process still tries to
+// record leaves the evidence incomplete.
 func (s *SessionUseService) Complete(ctx context.Context, q store.Queryer) (bool, error) {
+	s.mu.Lock()
+	observed, generation, floor, unrecorded := s.observed, s.generation, s.floor, len(s.pending) != 0
+	s.mu.Unlock()
+	if unrecorded {
+		return false, nil
+	}
 	if !s.BrokerConfigured {
 		return store.SessionUseEvidenceReady(ctx, q, 0, nil, false)
 	}
-	s.mu.Lock()
-	observed, generation, floor := s.observed, s.generation, s.floor
-	s.mu.Unlock()
 	if !observed || s.DatabaseGeneration == nil || generation != s.DatabaseGeneration() {
 		return false, nil
 	}

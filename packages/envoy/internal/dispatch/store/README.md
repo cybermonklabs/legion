@@ -1230,6 +1230,7 @@ The words of an error that a session reported on a delivery stand in the event t
 Everyone who reads the post has to read the state of its delivery, while the event can take the projects of the session.
 `ReportedErrorSQL` gives the words to who may read the event, so each statement that shows or compares `error` goes through it.
 Where a reader of the post may not read the words, an event with the general text precedes the one with the words, and tells that reader of the failure.
+Where a reader of the post may not read the answer to it, an event of the delivery follows the answer, and tells that reader that the failure is over.
 The last step of the key fill moves the words of a delivery whose event holds the same words.
 A delivery whose event is missing or holds other words keeps its own, and takes the projects of the session itself.
 The walk moves the words that an earlier release writes while both run.
@@ -1243,6 +1244,8 @@ Two writers stamp a row again without a request:
 Both leave the dependants of a row with more than 200 of them to `session_use_propagation`, which the job empties in batches, and no preparation is complete while a row stands there.
 A request never does: what it writes has its keys, and so have its dependants, when it commits.
 A line from before a restore closed its session (`session_use_closures`) is never decided, so its row stays hidden.
+No row is decided while a process still tries to record a use that it let pass while everything was public (`SessionUseService.Complete`).
+A process that ends before it has recorded that use loses it.
 
 What the stamps hold to:
 
