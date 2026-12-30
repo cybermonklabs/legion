@@ -484,7 +484,7 @@
     "Function": "KeyValue.ReadLeadersState",
     "Helper": "KeyValue.ReadStreamState",
     "Calls": 1,
-    "RecoversIn": "HeldEntries, which goes on with another copy, privateProjects.refresh or PrivateProjects.Sync; returns the failed stream read",
+    "RecoversIn": "HeldEntries, which goes on with another copy, privateProjects.refresh, PrivateProjects.Sync or Writer.ReadMarks; returns the failed stream read",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",

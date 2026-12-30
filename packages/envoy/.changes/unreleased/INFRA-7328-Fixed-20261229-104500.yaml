@@ -10,8 +10,8 @@ body: |-
   of a listed CI record ask again, for up to a second. That does not reach the leader from a client
   of that server itself, or of a server that is nearer to it than to the leader. A new CI record is
   then still made, since the leader judges the create. An event for a record that exists reads from
-  any copy again until one gives the record. The records of one webhook share that second. A
-  listener's list of private projects ends after 30 seconds.
+  any copy again until one gives the record. Once one record of a webhook has used up that second,
+  its later ones take the first answer. A listener's list of private projects ends after 30 seconds.
   Once the leader has listed a key, no failure of the read after it counts as a missing key.
   A listing asks the leader for up to 16 keys at a time.
   Listeners fully read unchanged streams again after 3 seconds. A complete list serves for 30

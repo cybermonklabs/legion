@@ -22,22 +22,22 @@ var ErrNoLeaderAnswered = errors.New("no server that leads the stream answered")
 
 type leaderAsksKey struct{}
 
-// LeaderAsks is the second that the reads of one caller share.
+// LeaderAsks records, for the reads of one caller, whether one of them has used up its second of questions.
 //
 // A client takes the first answer to a request. A server whose copy of a stream had a write error stays in
 // the stream's group, knows no leader and answers at once, until it is restarted. So a read whose first
 // answer is not the leader's is asked again, for up to a second. That reaches the leader from a client whose
 // server is not nearer to the broken one than to the leader. From there, and from the broken server itself,
-// the broken one answers first each time. Once one read of the caller used up its second, the others take
-// the first answer.
+// the broken one answers first each time. Once one read of the caller has used up its second, the later ones
+// take the first answer. A read that reaches the leader after a few questions adds its own short wait.
 type LeaderAsks struct{ unanswered atomic.Bool }
 
 func (a *LeaderAsks) Share(ctx context.Context) context.Context {
 	return context.WithValue(ctx, leaderAsksKey{}, a)
 }
 
-// ShareLeaderAsks is ctx for a caller whose reads share one second (LeaderAsks). It is ctx itself where they
-// share one already.
+// ShareLeaderAsks is ctx for a caller whose reads take the first answer once one of them has used up its second
+// (LeaderAsks). It is ctx itself where that holds already.
 func ShareLeaderAsks(ctx context.Context) context.Context {
 	if _, shared := ctx.Value(leaderAsksKey{}).(*LeaderAsks); shared {
 		return ctx
