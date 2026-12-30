@@ -317,7 +317,7 @@ func TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert(t *t
 			if fired := clock.fireAt(turn); fired != 1 {
 				t.Fatalf("UNKNOWN: %d timers fired at the turn of the start, want one", fired)
 			}
-			registeredLaunchOn(t, r.runner, machine, "ses_live")
+			registeredLaunchOn(t, r.runner, machine, machine.Claim().Session)
 			before := asked(r)
 			a.at(100 * time.Minute)
 			if now := asked(r); now != before+1 || !r.waits(t) {
