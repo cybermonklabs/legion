@@ -141,12 +141,8 @@ const before = {
 type Form = "before_after" | "two_selections";
 
 const comparisonPath = "/api/v2/activity/experiment-comparison";
-/** The route's result for `measure` comparing [00:00, 04:00) with [04:00, 08:00) in `form`. */
-async function compareShare(
-  model: Model,
-  measure = "part_share:work",
-  form: Form = "before_after"
-) {
+/** The route's answer comparing [00:00, 04:00) with [04:00, 08:00) in `form`. */
+async function comparison(model: Model, form: Form = "before_after") {
   const url = new URL(comparisonPath, "http://activity.test");
   for (const [key, value] of Object.entries({
     experiment: label,
@@ -160,11 +156,21 @@ async function compareShare(
   const response = await createHandler(routes({ model } as unknown as SurfaceDependencies))(
     new Request(url, { headers: { "Tailscale-User-Login": "operator@example.com" } })
   );
-  const body = await response.json();
   expect(response.status).toBe(200);
-  return (body.measures as Record<string, unknown>[]).find(
-    (entry) => entry.measure === measure
-  ) as Record<string, unknown>;
+  return (await response.json()) as {
+    method: { smallest_open_hours: Record<string, number | null> };
+    measures: Record<string, unknown>[];
+  };
+}
+
+/** The route's result for `measure` comparing [00:00, 04:00) with [04:00, 08:00) in `form`. */
+async function compareShare(
+  model: Model,
+  measure = "part_share:work",
+  form: Form = "before_after"
+) {
+  const { measures } = await comparison(model, form);
+  return measures.find((entry) => entry.measure === measure) as Record<string, unknown>;
 }
 
 /** A fit of `measure`'s comparison in `form` over 4 hours that meets both limits. */
@@ -237,6 +243,70 @@ test("through the route, the produced contributions decide real and too small to
     null,
   ]);
 });
+
+/** The after hours of the route test's first model: 12/14.4 and 13/14.4 of the open time works. */
+const after = {
+  first: [2_800_000, 3_200_000, 3_000_000, 3_000_000],
+  second: [3_100_000, 3_400_000, 3_200_000, 3_300_000],
+};
+
+test.each([
+  ["before_after", "baseline", "before and after"],
+  ["two_selections", "compared", "two-selection"],
+] as const)(
+  "through the route, %s: a %s selection 1 ms under the work share's open-hours minimum is not verifiable, and one at it has a verdict",
+  async (form, under, formName) => {
+    const apart = routeHours(
+      [...before.first, ...after.first],
+      [...before.second, ...after.second]
+    );
+    using at = await issueModel(routeSessions, apart);
+    // The same sessions with one open 1 ms less, so that its selection holds 8 hours less 1 ms.
+    // That hour's split holds its open time exactly, so the issue samples do not change.
+    const cut =
+      under === "baseline"
+        ? { sessionId: "route-1", span: [hourAt(0) + 1, hourAt(8)] as const, hour: hourAt(0) }
+        : { sessionId: "route-2", span: [hourAt(0), hourAt(8) - 1] as const, hour: hourAt(7) };
+    using lacking = await issueModel(
+      routeSessions.map((session) =>
+        session.sessionId === cut.sessionId ? { ...session, span: cut.span } : session
+      ),
+      apart.map((entry) =>
+        entry.sessionId !== cut.sessionId || entry.hour !== cut.hour
+          ? entry
+          : {
+              ...entry,
+              parts: [entry.parts[0], hour - entry.parts[0] - 1, 0, 0, 0, 0, 0],
+              rows: entry.rows.map(([key, attribution, issues]) => [
+                key,
+                attribution,
+                issues,
+                hour - 1,
+              ]),
+            }
+      )
+    );
+    const shipped = design.smallestOpenHours;
+    design.smallestOpenHours = { ...shipped, [form]: { "part_share:work": 8 } };
+    try {
+      const [atMinimum, underMinimum] = await withQualifyingFit(
+        async () => [await comparison(at, form), await comparison(lacking, form)],
+        "part_share:work",
+        form
+      );
+      expect(atMinimum.method.smallest_open_hours["part_share:work"]).toBe(8);
+      const work = ({ measures }: typeof atMinimum) =>
+        measures.find((entry) => entry.measure === "part_share:work") as Record<string, unknown>;
+      expect([work(atMinimum).verdict, work(atMinimum).reason]).toEqual(["real", null]);
+      expect([work(underMinimum).verdict, work(underMinimum).reason]).toEqual([
+        "not_verifiable",
+        `The ${under} selection has 7.99 hours of agent time, fewer than 8, the smallest number for part_share:work in the ${formName} form.`,
+      ]);
+    } finally {
+      design.smallestOpenHours = shipped;
+    }
+  }
+);
 
 test("a role or tool class that only the other selection lists has the study's zero contributions", async () => {
   // The study run on the parity data set with the roles implementer, planner and reviewer and the
