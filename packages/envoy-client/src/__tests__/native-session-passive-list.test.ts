@@ -311,3 +311,53 @@ test.each([
   rig.advance(10 * MINUTE);
   expect(signIns(rig)).toBe(3);
 });
+
+for (const [when, pause] of [
+  ["at the same moment", 0],
+  ["half a second later", 500],
+  ["a minute later", MINUTE],
+] as const) {
+  function afterOtherNumber(): Rig {
+    const rig = contended().advance(2 * MINUTE);
+    const lists = rig.calls("list").length;
+    hear(rig, 5n);
+    expect(rig.calls("list")).toHaveLength(lists);
+    expect(signIns(rig)).toBe(1);
+    return rig.advance(rig.now + pause);
+  }
+
+  test(`FO24.19: after a heartbeat with another number, one that says ${when} that no list is in force makes the request due at once`, () => {
+    const rig = afterOtherNumber();
+    const lists = rig.calls("list").length;
+    hear(rig, null);
+    expect(signIns(rig)).toBe(2);
+    expect(rig.calls("list")).toHaveLength(lists);
+    signedIn(rig);
+    expect(rig.calls("list")).toHaveLength(lists + 1);
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: false, whole: false, base: { list_seq: 4n }, add: [], remove: [] },
+    });
+    saveAll(rig.answer("list", stored(6n)));
+    hear(rig, 6n).advance(rig.now + HOUR);
+    expect(rig.calls("list")).toHaveLength(lists + 1);
+    expect(signIns(rig)).toBe(2);
+  });
+
+  test(`FO24.20: after a heartbeat with another number, one that names another log ${when} makes a start go at once`, () => {
+    const rig = afterOtherNumber();
+    const lists = rig.calls("list").length;
+    hear(rig, 3n, { log_id: "l2" });
+    expect(signIns(rig)).toBe(2);
+    expect(rig.calls("list")).toHaveLength(lists);
+    signedIn(rig);
+    expect(rig.calls("list")).toHaveLength(lists + 1);
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: true, whole: false, base: null, add: [], remove: [] },
+    });
+    const mine = stored(4n);
+    saveAll(rig.answer("list", { ...mine, list: { ...mine.list, log_id: "l2" } }));
+    hear(rig, 4n, { log_id: "l2" }).advance(rig.now + HOUR);
+    expect(rig.calls("list")).toHaveLength(lists + 1);
+    expect(signIns(rig)).toBe(2);
+  });
+}
