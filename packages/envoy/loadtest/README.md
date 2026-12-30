@@ -539,11 +539,13 @@ Let a roll end before its step does.
 Three measures go with `open-docs`:
 
 - `--markers` proves that no acknowledged edit is lost or stored twice.
-  Each edit types a text of its own, the sockets of a document spread over the Dispatch pods, and at the end the drive counts each marker in the stored text and compares the copies of each document.
-  It needs Dispatch's test hooks, which are on for that run alone.
+  Each edit types a text of its own, and the sockets of a document spread over the Dispatch pods.
+  At the end, while its pages are still open, the drive reads the copy that each serving process holds, through one more socket to that process, and the document's updates from PostgreSQL.
+  Each acknowledged marker must be once in the stored text and in each copy, and all state vectors must be equal; a process that served a page and could not be read fails the run.
+  The run uses the image of its commit as production runs it.
   `loadgen open-docs -recount` counts again from the files of an earlier run; as its control, delete one acknowledged marker from a copy of `stored-text.jsonl`, and the recount names it.
   A roll lowers single readings of the open documents, so a marker run reports their lowest share and does not fail on it.
-  `--qualify-handover` also demands that a document changed its owner in the measured window, with acknowledged edits before and after: run `cluster.sh roll` beside it.
+  `--qualify-handover` also demands one document whose serving process ended and whose owner changed in the measured window, with acknowledged edits before and after: run `cluster.sh roll` beside it, so that the whole roll falls inside the window.
 
 - `--nats-down` stops NATS for a time inside the window, and reports PostgreSQL's CPU and the awareness messages that Dispatch sent through PostgreSQL.
   It judges neither figure.
@@ -551,7 +553,10 @@ Three measures go with `open-docs`:
 
 - `--count-notifications` counts the PostgreSQL notifications of the document rooms' channels, and reads `pg_stat_statements`.
   `cluster.sh` refuses it beside `--nats-down`: the count is of a run with NATS up.
+  A roll that the count is meant to cover must fall inside the count's time, which `notifications.json` gives as `began` and `ended`.
+  Its `pg_stat_statements_dealloc` above 0 says that PostgreSQL dropped statements in the count, so their calls are a lower bound.
 
+An outage or a count that did not begin and end inside the drive's measured window fails its run.
 `loadgen open-docs --help` gives the files of a marker run, and `cluster.sh --help` those of each measure.
 
 ### What a run writes

@@ -115,18 +115,22 @@
 #       whole number of them, an --updates-per-minute not above 0, a step directory that exists,
 #       and a pod whose metadata server names no GCP project.
 #       --markers: each edit types a marker of its own over sockets spread across the Dispatch pods.
-#       The drive checks acknowledged markers, duplicate markers, live copies and state vectors.
-#       Dispatch's test hooks are on for that run alone. markers.json and stored-text.jsonl retain
-#       the integrity evidence. Without --qualify-handover, handover is not judged.
-#       --qualify-handover requires --markers and adds handover.json: two serving processes per
-#       document with multiple sockets, an owner change with an increasing fence, a process end
-#       inside the measured window and acknowledged markers before and after that owner's move.
+#       The drive checks that each acknowledged marker is once in the stored text, in the copy each
+#       Dispatch process served while its pages were open and in each browser's copy, and that all
+#       their state vectors are equal. It reads the stored text from the copy's Postgres.
+#       markers.json and stored-text.jsonl retain the evidence. Without --qualify-handover, handover
+#       is not judged.
+#       --qualify-handover requires --markers, reads the documents' owners through the measured
+#       window and writes handover.json: those owners, the Dispatch processes that a roll ended and
+#       those that still ran. loadgen open-docs -recount judges it (loadgen open-docs -help). Roll
+#       the copy inside the measured window, and inside the count's or the outage's time beside one.
 #       --nats-down: after the warm-up the StatefulSet nats goes to 0 for DURATION and back to 3;
 #       outage/ and outage.json hold the window, Postgres's CPU and the server awareness NOTIFY
 #       counter increase. Missing, invalid, changed or zero counters fail. Refused with less than
 #       5 minutes of --duration beside it. --count-notifications: for half of --duration, 10 minutes
 #       at most, one psql session counts the notifications of Dispatch's room channels
-#       (notifications.json, pg-stat-statements.json).
+#       (notifications.json, pg-stat-statements.json). Either one fails the run where it did not
+#       begin and end inside the drive's measured window.
 #   cluster.sh collect --namespace NS [--upload-issue KEY]
 #       Every step in the order the steps ran (meta.json start): the cross-step STORED-ORDER.md
 #       (with each step's browser typing) and TABLES.md, loadgen curves into <run>/curves over
@@ -486,7 +490,6 @@ PG_QUOTA_STORAGE_GI=300
 NATS_VOLUME_GI=60
 PG_VOLUME_MAX_GI=$((PG_QUOTA_STORAGE_GI - NATS_VOLUME_GI))
 DISPATCH_MEMORY_DEFAULT=32Gi
-DISPATCH_TEST_HOOKS=0
 ROLL_SECONDS=1800
 ROLL_HOLD_SECONDS=60
 ROLL_REMOVAL_SECONDS=120
@@ -538,7 +541,10 @@ DRIVE_POLL_SECONDS=10
 DRIVE_STOP_POLL_SECONDS=1
 GCP_PROJECT_URL=http://metadata.google.internal/computeMetadata/v1/project/project-id
 DRIVE_MARKERS=""
+DRIVE_HANDOVER=""
 NATS_DOWN=""
+NOTIFICATION_COUNTER=""
+ROLL_HOLDS=""
 NATS_DOWN_SLACK_SECONDS=300
 NOTIFICATION_CHANNELS=(dispatch_doc_head dispatch_doc_changed dispatch_doc_awareness dispatch_issue_open_changed
   dispatch_doc_removed dispatch_doc_query dispatch_doc_answer)
@@ -774,7 +780,7 @@ declare -A PLACEHOLDER_KIND=(
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256
-  [DISPATCH_MEMORY]=dispatch_memory [DISPATCH_TEST_HOOKS]=switch [DRIVE_DEADLINE]=drive_deadline
+  [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
 )
 
 BILLING_LABEL_MARKER='^([[:blank:]]*)[-A-Za-z0-9_.\/]+: __OMP_SESSION__$'
@@ -841,7 +847,6 @@ manifest_values() {
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
     "PG_VOLUME=\(.postgres.volume)", "DISPATCH_MEMORY=\(.dispatch_memory // $dispatch_memory)",
-    "DISPATCH_TEST_HOOKS=\(.dispatch_test_hooks // "0")",
     "PG_MAX_CONNECTIONS=\(.postgres.settings.max_connections)",
     "PG_SHARED_BUFFERS=\(.postgres.settings.shared_buffers)",
     "PG_EFFECTIVE_CACHE_SIZE=\(.postgres.settings.effective_cache_size)",
@@ -1007,18 +1012,20 @@ state_set() {
   mv -- "$tmp" "$STATE"
 }
 
+dispatch_patch() { workload_patch deployment dispatch "$1"; }
+
 # shellcheck disable=SC2016 # jq's variables
-dispatch_patch() {
-  local patch=$1 deployment version guarded out try
+workload_patch() {
+  local kind=$1 name=$2 patch=$3 workload version guarded out try
   for try in 1 2 3 4 5; do
-    deployment=$(kube_read get deployment dispatch -o json) || return 1
-    version=$(jq -er --arg run "$RUN" '.metadata | select(.labels["dispatch-loadtest/run"] == $run) | .resourceVersion | select(type == "string" and length > 0)' <<<"$deployment") || {
-      note "deployment dispatch does not name run $RUN or has no resourceVersion. Refusing its patch."
+    workload=$(kube_read get "$kind" "$name" -o json) || return 1
+    version=$(jq -er --arg run "$RUN" '.metadata | select(.labels["dispatch-loadtest/run"] == $run) | .resourceVersion | select(type == "string" and length > 0)' <<<"$workload") || {
+      note "$kind $name does not name run $RUN or has no resourceVersion. Refusing its patch."
       return 1
     }
     guarded=$(jq -c --arg version "$version" '.metadata.resourceVersion = $version' <<<"$patch") || return 1
-    copy_is_ours "deployment dispatch" || return 1
-    if out=$(kube patch deployment dispatch --type strategic -p "$guarded" 2>&1); then
+    copy_is_ours "$kind $name" || return 1
+    if out=$(kube patch "$kind" "$name" --type strategic -p "$guarded" 2>&1); then
       return 0
     fi
     if [[ $out != *"the object has been modified"* ]] || ((try == 5)); then
@@ -1834,14 +1841,6 @@ reset_from_template() {
   started=$(utc_now) t0=$EPOCHREALTIME
   seed_template_check psql_at "$template" "$(commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)")"
   stop_copy
-  if [ "$(state '.dispatch_test_hooks // "0"')" != "$DISPATCH_TEST_HOOKS" ]; then
-    dispatch_patch "$(jq -nc --arg hooks "$DISPATCH_TEST_HOOKS" '{spec: {template: {spec: {containers: [
-      {name: "envoy-dispatch", env: [{name: "DISPATCH_TEST_HOOKS", value: $hooks}]}]}}}}')" ||
-      die "kubectl could not patch Dispatch test hooks to $DISPATCH_TEST_HOOKS. Local state is unchanged."
-    copy_is_ours "deployment dispatch" || die "refusing to record Dispatch test hooks after losing the copy's lock"
-    # shellcheck disable=SC2016 # jq's variable
-    state_set '.dispatch_test_hooks = $h' --arg h "$DISPATCH_TEST_HOOKS"
-  fi
   psql_write postgres 'drop database if exists dispatch with (force)' >/dev/null || die "drop database dispatch failed"
   psql_write postgres "create database dispatch template $template" >/dev/null || die "create database dispatch from $template failed"
   if [ "$template" = "$REPLAY_TEMPLATE" ]; then
@@ -2550,7 +2549,7 @@ typing_stop() {
 
 
 # shellcheck disable=SC2016 # expanded by the drive pod's sh
-DRIVE_START='secrets=$1; shift; mkdir -p /work/logs /work/out && rm -f /work/logs/drive.rc || exit 1; (umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; (umask 077 && IFS= read -r v && printf "%s\n" "$v" >"$secrets/dispatch-token") || { rm -rf -- "$secrets"; exit 1; }; trap - HUP INT TERM; ( '"$RUNNER_SECRETS_CLEANUP"'cd /work || exit 1; "$@" >/work/logs/drive.log 2>&1 & child=$!; echo "$child" >/work/logs/drive.pid; wait "$child"; echo "$?" >/work/logs/drive.rc ) </dev/null >/dev/null 2>&1 &'
+DRIVE_START='secrets=$1; shift; mkdir -p /work/logs /work/out && rm -f /work/logs/drive.rc || exit 1; (umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; (umask 077 && IFS= read -r v && printf "%s\n" "$v" >"$secrets/dispatch-token" && { ! IFS= read -r v || printf "%s\n" "$v" >"$secrets/database-url"; }) || { rm -rf -- "$secrets"; exit 1; }; trap - HUP INT TERM; ( '"$RUNNER_SECRETS_CLEANUP"'cd /work || exit 1; "$@" >/work/logs/drive.log 2>&1 & child=$!; echo "$child" >/work/logs/drive.pid; wait "$child"; echo "$?" >/work/logs/drive.rc ) </dev/null >/dev/null 2>&1 &'
 
 # shellcheck disable=SC2016 # expanded by the drive pod's sh
 DRIVE_STATE_SCRIPT='if [ -f /work/logs/drive.rc ]; then echo "ended $(cat /work/logs/drive.rc)"; elif grep -q "^open-docs: holding " /work/logs/drive.log 2>/dev/null; then echo holding; else echo starting; fi'
@@ -2614,9 +2613,13 @@ drive_sample_start() {
 }
 
 drive_sample_stop() {
-  local pid=$DRIVE_SAMPLER kids=()
-  [ -n "$pid" ] || return 0
+  background_stop "$DRIVE_SAMPLER"
   DRIVE_SAMPLER=""
+}
+
+background_stop() {
+  local pid=$1 kids=()
+  [ -n "$pid" ] || return 0
   read -ra kids 2>/dev/null <"/proc/$pid/task/$pid/children" || true
   kill -TERM -- "$pid" "${kids[@]}" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
@@ -2643,10 +2646,7 @@ drive_create() {
 }
 
 drive_start() {
-  local name=$1 multiple=$2 project=$3 warmup=$4 duration=$5 rate=$6 token secrets url=http://dispatch.$NS.svc:8766 extra=()
-  if [ -n "${7:-}" ]; then
-    DRIVE_MARKERS=1 url=http://dispatch-pods.$NS.svc:8766 extra=(-markers)
-  fi
+  local name=$1 multiple=$2 project=$3 warmup=$4 duration=$5 rate=$6 token secrets url=http://dispatch.$NS.svc:8766 extra=() input
   drive_put "$LOADGEN" /work/loadgen || return 1
   drive_exec chmod 755 /work/loadgen || {
     note "chmod of /work/loadgen in the drive's pod failed"
@@ -2659,9 +2659,13 @@ drive_start() {
     note "$STATE holds no Dispatch agent token of the copy's shape"
     return 1
   }
+  input=$token
+  if [ -n "$DRIVE_MARKERS" ]; then
+    url=http://dispatch-pods.$NS.svc:8766 extra=(-markers -pg-file "$secrets/database-url") input+=$'\n'$(pg_url)
+  fi
   drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "$url" \
     -multiple "$multiple" -mix "$DRIVE_MIX_POD" -project "$project" -token-file "$secrets/dispatch-token" \
-    -warmup "$warmup" -duration "$duration" -updates-per-minute "$rate" "${extra[@]}" -out /work/out <<<"$token" || {
+    -warmup "$warmup" -duration "$duration" -updates-per-minute "$rate" "${extra[@]}" -out /work/out <<<"$input" || {
     note "open-docs $name: the drive was not started in its pod $DRIVE_POD"
     return 1
   }
@@ -2704,7 +2708,7 @@ drive_wait_measured() {
 }
 
 drive_owner_snapshot() {
-  [ -n "${qualify_handover:-}" ] || return 0
+  [ -n "$DRIVE_HANDOVER" ] || return 0
   local rows
   if rows=$(psql_at dispatch "select coalesce(json_agg(s), '[]') from (
     select artifact_id::text as doc, to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as at,
@@ -2713,43 +2717,36 @@ drive_owner_snapshot() {
     return 0
   fi
   note "could not read document owners for the marker run. See $DRIVE_DIR/owners.jsonl."
-  : >"$DRIVE_DIR/owners-failed"
+  utc_now >>"$DRIVE_DIR/owners-failed"
 }
 
 drive_handover() {
-  local dir=$1 files=() file
-  [ ! -e "$dir/owners-failed" ] || {
-    note "reading document owners failed during the marker run ($dir/owners.jsonl)"
-    return 1
-  }
+  local dir=$1 files=() file unread=0
   for file in "$RUN_DIR"/rolls/*.tsv.json; do
     [ ! -f "$file" ] || [ ! "$file" -nt "$dir/containers-before.tsv" ] || files+=("$file")
   done
-  ((${#files[@]} > 0)) || {
-    note "handover unproven: no process end was observed"
+  [ ! -f "$dir/owners-failed" ] || unread=$(wc -l <"$dir/owners-failed")
+  # shellcheck disable=SC2016 # jq's variables
+  cat -- /dev/null "${files[@]}" | jq -n --slurpfile owners "$dir/owners.jsonl" --rawfile after "$dir/containers-after.tsv" --argjson unread "$unread" '
+    {ends: [inputs | select(.type == "DELETED") | .object | .metadata.name as $process | .status.containerStatuses[]?
+        | select(.name == "envoy-dispatch" and .state.terminated.finishedAt != null) | {process: $process, ended: .state.terminated.finishedAt}],
+      running: [$after | split("\n")[] | split("\t") | select(.[0] == "dispatch") | .[1]],
+      owners: $owners, owners_unread: $unread}' >"$dir/handover.json" || return 1
+  loadgen_local open-docs -recount "$dir" -handover "$dir/handover.json"
+}
+
+# shellcheck disable=SC2016 # jq's variables
+STAMP_JQ='def stamp: capture("^(?<s>[0-9T:-]+)(?<f>\\.[0-9]+)?Z$") | (.s + "Z" | fromdateiso8601) + ("0" + (.f // "") | tonumber);'
+
+measured_in_window() {
+  local dir=$1 what=$2 from=$3 to=$4
+  # shellcheck disable=SC2016 # jq's variables
+  jq -en --slurpfile drive "$dir/open-docs.json" --arg from "$from" --arg to "$to" "$STAMP_JQ"'
+    $drive[0] as $d | (($d.started | stamp) + $d.warmup_s) as $begins
+    | ($from | stamp) >= $begins and ($to | stamp) <= $begins + $d.duration_s' >/dev/null || {
+    note "$what ran from $from to $to, not inside the measured window of $dir/open-docs.json"
     return 1
   }
-  jq -s '[.[] | select(.type == "DELETED") | .object
-    | .metadata.name as $process | .status.containerStatuses[]?
-    | select(.name == "envoy-dispatch" and .state.terminated.finishedAt != null)
-    | {process: $process, ended: .state.terminated.finishedAt}]' "${files[@]}" >"$dir/process-ends.json" || return 1
-  # shellcheck disable=SC2016 # jq's variables
-  jq -n --slurpfile drive "$dir/open-docs.json" --slurpfile ends "$dir/process-ends.json" \
-    --slurpfile markers "$dir/markers.json" --slurpfile owners "$dir/owners.jsonl" --rawfile after "$dir/containers-after.tsv" '
-    def stamp: capture("^(?<s>[0-9T:-]+)(?<f>\\.[0-9]+)?Z$") as $t
-      | ($t.s + "Z" | fromdateiso8601) + ("0" + ($t.f // "") | tonumber);
-    $drive[0] as $d | (($d.started | stamp) + $d.warmup_s) as $from | ($from + $d.duration_s) as $to
-    | ($after | split("\n") | map(split("\t") | select(.[0] == "dispatch") | .[1])) as $running
-    | {processes: (([$d.sockets[] | select((.opened | stamp) <= $to and ((.closed // "") == "" or (.closed | stamp) >= $from))
-        | .process] + [$markers[0].documents[]?.serving[]?]) | map(select(. != "")) | unique | map(. as $p
-          | {process: $p, ended: ([$ends[0][] | select(.process == $p and (.ended | stamp) >= $from and (.ended | stamp) <= $to)
-            | .ended] | first // "")})),
-      owners: [$owners[] | select((.at | stamp) >= $from and (.at | stamp) <= $to)]}
-    | if any(.processes[]; .ended != "" and (.ended | stamp) > $from and (.ended | stamp) < $to)
-      then . else error("handover unproven: no serving process ended inside the measured window") end
-    | if any(.processes[]; .ended == "" and (.process as $p | $running | index($p) == null))
-      then error("a serving process disappeared without an in-window container end timestamp") else . end' >"$dir/handover.json" || return 1
-  loadgen_local open-docs -recount "$dir" -handover "$dir/handover.json"
 }
 
 drive_wait_holding() {
@@ -2841,7 +2838,7 @@ drive_delete() {
   else
     note "kubectl delete of the drive's Job $DRIVE_JOB failed; cluster.sh down --namespace $NS removes it with the run"
   fi
-  DRIVE_DIR="" DRIVE_POD="" DRIVE_ENDS_AT="" DRIVE_MARKERS=""
+  DRIVE_DIR="" DRIVE_POD="" DRIVE_ENDS_AT=""
 }
 
 drive_finish() {
@@ -2882,15 +2879,18 @@ drive_at_exit() {
 DRIVE_REPORT_JQ='def n: if . == null then "-" else tostring end;
   def pct($a; $b): if $a == null or $b == null or $b == 0 then "-" else "\($a * 10000 / $b | round / 100)%" end;
   def inband($v): .min <= $v and (.max == null or (if .by == "size" then $v < .max else $v <= .max end));
-  $s[0] as $s | $d[0] as $d | $m[0] as $m
+  $s[0] as $s | $d[0] as $d | $m[0] as $m | ($f[0].reasons // []) as $failed
   | ([$d.sockets[] | {doc, caller}] | group_by(.doc) | map({key: .[0].doc, value: (map(.caller) | unique | length)}) | from_entries) as $open
   | [$d.documents[] | {bytes: .stored_bytes, sockets: ($open[.id] // 0)}] as $held
   | [$c[] | select(.error == "" and .memory_current != null and .inactive_file != null)
       | . + {ws: (.memory_current - .inactive_file)}] as $mem
   | "# Open documents: \($name)",
     "",
-    "Run \($run), namespace \($ns): loadgen open-docs held \($multiple) × the \($m.rows | length) documents of the reading `\($mix)` (its peak: \($m.peak.documents) documents and \($m.peak.sockets) sockets at \($m.peak.at)) open on the copy of Dispatch, a target of \($target) documents. Verdict: \($verdict) (`judge.txt`, `open-docs-judge.json`).",
+    "Run \($run), namespace \($ns): loadgen open-docs held \($multiple) × the \($m.rows | length) documents of the reading `\($mix)` (its peak: \($m.peak.documents) documents and \($m.peak.sockets) sockets at \($m.peak.at)) open on the copy of Dispatch, a target of \($target) documents. The judge\u0027s verdict: \($verdict) (`judge.txt`, `open-docs-judge.json`)."
+      + (if $failed == [] then "" else " The run failed, whatever the judge says." end),
     "",
+    (if $failed == [] then empty else
+      "## Why the run failed", "", ($failed[] | "- \(.kind)\(if .role then " of \(.role)" else "" end): \(.detail)"), "" end),
     "## The judge",
     "",
     "```",
@@ -2933,6 +2933,7 @@ drive_report() {
   verdict=$(jq -r '.verdict // empty' "$dir/open-docs-judge.json" 2>/dev/null) || verdict=""
   if jq -nr --slurpfile s "$dir/series.json" --slurpfile d "$dir/open-docs.json" --slurpfile m "$DRIVE_MIX" \
     --slurpfile c <(cat -- "$dir/drive-cgroup.jsonl" 2>/dev/null || true) --rawfile judge <(cat -- "$dir/judge.txt" 2>/dev/null || true) \
+    --slurpfile f <(cat -- "$dir/step-failed.json" 2>/dev/null || true) \
     --arg name "$name" --arg run "$RUN" --arg ns "$NS" --arg mix "${DRIVE_MIX##*/}" --argjson multiple "$3" --argjson target "$4" \
     --arg verdict "${verdict:-none, open-docs-judge wrote no open-docs-judge.json}" "$DRIVE_REPORT_JQ" >"$dir/REPORT.md.tmp"; then
     mv -- "$dir/REPORT.md.tmp" "$dir/REPORT.md"
@@ -2943,7 +2944,7 @@ drive_report() {
 }
 
 drive_verdict() {
-  local name=$1 dir=$2 gcp=$3 multiple=$4 target rc=0 judge_args=()
+  local name=$1 dir=$2 gcp=$3 multiple=$4 target rc=0
   shift 4
   [ ! -f "$dir/containers-rolled.tsv" ] || set -- -snapshot-rolled "$dir/containers-rolled.tsv" "$@"
   drive_rows
@@ -2953,13 +2954,12 @@ drive_verdict() {
     return 2
   fi
   if [ -f "$dir/markers.json" ]; then
-    judge_args=(-markers)
-    if [ -n "${qualify_handover:-}" ]; then
-      drive_handover "$dir" || record_failure "$dir" open_docs "" "marker handover evidence or recount failed (handover.json, markers.json)"
+    if [ -n "$DRIVE_HANDOVER" ]; then
+      drive_handover "$dir" || record_failure "$dir" open_docs "" "the recount of the markers or of the handover failed (above; markers.json, stored-text.jsonl, handover.json)"
     else
       note "open-docs $name: handover not judged"
       loadgen_local open-docs -recount "$dir" ||
-        record_failure "$dir" open_docs "" "marker integrity recount failed (markers.json, stored-text.jsonl)"
+        record_failure "$dir" open_docs "" "the recount of the markers failed (above; markers.json, stored-text.jsonl)"
     fi
   fi
   if ! loadgen_local open-docs-series -cgroup "$RUN_DIR/cgroup.jsonl" -role dispatch -drive "$dir/open-docs.json" \
@@ -2968,7 +2968,7 @@ drive_verdict() {
     note "open-docs $name: loadgen open-docs-series failed (above), so the drive has no series and no verdict"
     return 2
   fi
-  loadgen_local open-docs-judge -series "$dir/series.json" -target "$target" "${judge_args[@]}" -out "$dir" || rc=$?
+  loadgen_local open-docs-judge -series "$dir/series.json" -target "$target" -out "$dir" || rc=$?
   drive_report "$name" "$dir" "$multiple" "$target" || note "open-docs $name: writing $dir/REPORT.md failed"
   case $rc in
     0)
@@ -3034,10 +3034,7 @@ drive_beside_verdict() {
   esac
 }
 
-nats_scale() {
-  copy_is_ours "the statefulset nats" || return 1
-  kube scale statefulset nats --replicas "$1" >/dev/null
-}
+nats_scale() { workload_patch statefulset nats "{\"spec\":{\"replicas\":$1}}"; }
 
 nats_back() {
   nats_scale 3 || {
@@ -3111,9 +3108,17 @@ outage_awareness_delta() {
 }
 
 nats_outage() {
-  local name=$1 dir=$2/outage seconds=$3 deadline pods start end early=""
+  local name=$1 dir=$2/outage rc=0
   mkdir -p -- "$dir"
   NATS_DOWN=1
+  nats_outage_measure "$name" "$dir" "$3" || rc=1
+  note "open-docs $name: NATS starts again at $(utc_now)"
+  nats_back || rc=1
+  return "$rc"
+}
+
+nats_outage_measure() {
+  local name=$1 dir=$2 seconds=$3 deadline pods start end early=""
   nats_scale 0 || {
     note "open-docs $name: kubectl did not scale NATS to 0"
     return 1
@@ -3124,7 +3129,6 @@ nats_outage() {
     [ -n "$pods" ] || break
     (($(now) < deadline)) || {
       note "open-docs $name: NATS still has pods 180 s after it was scaled to 0: $(tr '\n' ' ' <<<"$pods")"
-      nats_back
       return 1
     }
     sleep 2
@@ -3132,7 +3136,6 @@ nats_outage() {
   start=$(utc_now)
   outage_awareness_snapshot "$dir/before" || {
     note "open-docs $name: reading awareness notification counters before the outage failed ($dir/before)"
-    nats_back
     return 1
   }
   deadline=$(($(now) + seconds))
@@ -3149,7 +3152,6 @@ nats_outage() {
   done
   outage_awareness_snapshot "$dir/after" || {
     note "open-docs $name: reading awareness notification counters after the outage failed ($dir/after)"
-    nats_back
     return 1
   }
   end=$(utc_now)
@@ -3157,8 +3159,6 @@ nats_outage() {
   jq --arg start "$start" --arg end "$end" --argjson requested "$seconds" '{window_start: $start, window_end: $end, end: $end,
     requested_s: $requested, run, namespace, dispatch_commit, dispatch_image: .images.dispatch,
     dispatch_replicas: (.dispatch_replicas // 1)}' "$STATE" >"$dir/meta.json" || return 1
-  note "open-docs $name: NATS starts again at $end"
-  nats_back || return 1
   [ -z "$early" ] || {
     note "open-docs $name: the drive ended in the NATS outage"
     return 1
@@ -3166,8 +3166,9 @@ nats_outage() {
 }
 
 outage_report() {
-  local dir=$1 restarts
-  [ -f "$dir/outage/meta.json" ] || return 1
+  local dir=$1 restarts from to
+  { read -r from && read -r to; } < <(jq -r '.window_start, .window_end' "$dir/outage/meta.json") || return 1
+  measured_in_window "$dir" "the NATS outage" "$from" "$to" || return 1
   outage_awareness_delta "$dir" || {
     note "the outage has no proven awareness notification delta (see $dir/outage/{before,after})"
     return 1
@@ -3198,48 +3199,59 @@ outage_report() {
 NOTIFICATION_COUNT_SCRIPT='seconds=$1; shift
 {
   for channel in "$@"; do printf "listen \"%s\";\n" "$channel"; done
-  echo "select \$\$began \$\$ || now();"
+  at="to_char(now() at time zone \$\$UTC\$\$, \$\$YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"\$\$)"
+  echo "select \$\$began \$\$ || $at;"
   end=$(($(date +%s) + seconds))
   while [ "$(date +%s)" -lt "$end" ]; do echo "select 1;"; sleep 1; done
-  echo "select \$\$ended \$\$ || now();"
+  echo "select \$\$ended \$\$ || $at;"
 } | psql -X -q -U dispatch -d dispatch -At -v ON_ERROR_STOP=1 | awk -F \" "
   /^(began|ended) / { print }
   /^Asynchronous notification / { count[\$2]++ }
   END { for (name in count) print \"count\", name, count[name] }"'
 
 notification_count() {
-  local name=$1 dir=$2 seconds=$3 got statements=$2/pg-stat-statements.json
+  local name=$1 dir=$2 seconds=$3 got=$2/notification-count.txt dealloc statements=$2/pg-stat-statements.json
   if ! psql_write postgres 'create extension if not exists pg_stat_statements' >/dev/null ||
     ! psql_write postgres 'select pg_stat_statements_reset()' >/dev/null; then
     note "open-docs $name: pg_stat_statements could not be reset"
     return 1
   fi
   note "open-docs $name: counting the notifications of ${#NOTIFICATION_CHANNELS[@]} channels for $seconds s"
-  got=$(postgres_exec -t $((seconds + 120)) sh -c "$NOTIFICATION_COUNT_SCRIPT" sh "$seconds" "${NOTIFICATION_CHANNELS[@]}") || got=""
-  grep -q '^ended ' <<<"$got" || {
+  postgres_exec -t $((seconds + 120)) sh -c "$NOTIFICATION_COUNT_SCRIPT" sh "$seconds" "${NOTIFICATION_CHANNELS[@]}" >"$got" &
+  NOTIFICATION_COUNTER=$!
+  while kill -0 "$NOTIFICATION_COUNTER" 2>/dev/null; do
+    drive_owner_snapshot
+    sleep "$DRIVE_POLL_SECONDS"
+  done
+  wait "$NOTIFICATION_COUNTER" || : >"$got"
+  NOTIFICATION_COUNTER=""
+  grep -q '^ended ' "$got" || {
     note "open-docs $name: the listening session ended before its $seconds s"
     return 1
   }
-  psql_at postgres "select coalesce(json_agg(s order by s.total_exec_ms desc), '[]') from (select d.datname as database, t.calls, t.rows, t.total_exec_time as total_exec_ms, t.query from pg_stat_statements t join pg_database d on d.oid = t.dbid) s" >"$statements" || {
+  psql_at postgres "select coalesce(json_agg(s order by s.total_exec_ms desc), '[]') from (select d.datname as database, t.calls, t.rows, t.total_exec_time as total_exec_ms, t.query from pg_stat_statements t join pg_database d on d.oid = t.dbid) s" >"$statements" &&
+    dealloc=$(psql_at postgres 'select dealloc from pg_stat_statements_info') && [[ $dealloc =~ ^[0-9]+$ ]] || {
     note "open-docs $name: pg_stat_statements could not be read"
     return 1
   }
   # shellcheck disable=SC2016 # jq's program
-  jq -Rn --arg channels "${NOTIFICATION_CHANNELS[*]}" --argjson seconds "$seconds" --slurpfile statements "$statements" '
+  jq -Rn --arg channels "${NOTIFICATION_CHANNELS[*]}" --argjson dealloc "$dealloc" --slurpfile statements "$statements" "$STAMP_JQ"'
     [inputs | split(" ")] as $lines
     | ([$lines[] | select(.[0] == "count") | {key: .[1], value: (.[2] | tonumber)}] | from_entries) as $counted
     | (reduce ($channels | split(" ") | .[]) as $name ({}; .[$name] = ($counted[$name] // 0))) as $by
-    | {began: ([$lines[] | select(.[0] == "began") | .[1:] | join(" ")] | .[0]),
-        ended: ([$lines[] | select(.[0] == "ended") | .[1:] | join(" ")] | .[0]),
-        seconds: $seconds, channels: $by, total: ([$by[]] | add),
+    | ([$lines[] | select(.[0] == "began") | .[1]][0]) as $began | ([$lines[] | select(.[0] == "ended") | .[1]][0]) as $ended
+    | {began: $began, ended: $ended, seconds: ((($ended | stamp) - ($began | stamp)) * 1000 | round / 1000),
+        channels: $by, total: ([$by[]] | add), pg_stat_statements_dealloc: $dealloc,
         pg_stat_activity_calls: ([$statements[0][] | select(.query | test("pg_stat_activity"; "i")) | .calls] | add // 0),
         pg_stat_activity_statements: [$statements[0][] | select(.query | test("pg_stat_activity"; "i"))]}' \
-    <<<"$got" >"$dir/notifications.json.tmp" || return 1
+    "$got" >"$dir/notifications.json.tmp" || return 1
   mv -- "$dir/notifications.json.tmp" "$dir/notifications.json"
-  note "open-docs $name: $(jq -r .total "$dir/notifications.json") notifications in $seconds s ($dir/notifications.json)"
+  note "open-docs $name: $(jq -r .total "$dir/notifications.json") notifications in $(jq -r .seconds "$dir/notifications.json") s ($dir/notifications.json)"
+  ((dealloc == 0)) || note "open-docs $name: pg_stat_statements dropped its least used statements $dealloc times in the count, so its calls are a lower bound"
 }
 
 open_docs_at_exit() {
+  background_stop "$NOTIFICATION_COUNTER"
   if [ -n "$NATS_DOWN" ]; then
     NATS_DOWN=""
     nats_scale 3 || note "NATS is still stopped; start it with: kubectl -n $NS scale statefulset nats --replicas 3"
@@ -3248,7 +3260,8 @@ open_docs_at_exit() {
 }
 
 open_docs_run() {
-  local name=$1 multiple=$2 warmup=$3 duration=$4 rate=$5 nats_down=$6 count=$7 markers=$8 qualify_handover=$9 dir=$RUN_DIR/steps/$1 gcp seconds wait_s verdict=0
+  local name=$1 multiple=$2 warmup=$3 duration=$4 rate=$5 nats_down=$6 count=$7 dir=$RUN_DIR/steps/$1 gcp seconds wait_s verdict=0
+  DRIVE_MARKERS=$8 DRIVE_HANDOVER=$9
   [ ! -e "$dir" ] || die "$dir exists: name another step, or remove it"
   [ -f "$RUN_DIR/seed.json" ] || die "no $RUN_DIR/seed.json: cluster.sh seed first (the drive seeds its issues into the seed's project $DRIVE_PROJECT)"
   run_billing_label_key >/dev/null || return 1
@@ -3259,14 +3272,13 @@ open_docs_run() {
   printf '%s\n' "$name" >>"$RUN_DIR/phases/open-docs"
   drive_rows
   note "open-docs $name: the drive alone at multiple $multiple, the target $((multiple * DRIVE_ROWS)) documents, in project $DRIVE_PROJECT"
-  [ -z "$markers" ] || DISPATCH_TEST_HOOKS=1
   reset_copy "$dir/reset.json"
   container_snapshot "$dir/containers-before.tsv"
   trap open_docs_at_exit EXIT
   drive_create "$dir" "$seconds" || die "open-docs $name: the drive's Job did not start (above)"
-  drive_start "$name" "$multiple" "$DRIVE_PROJECT" "$warmup" "$duration" "$rate" "$markers" || die "open-docs $name: the drive did not start (above)"
-  [ -z "$qualify_handover" ] || : >"$dir/owners.jsonl"
-  if [ -n "$nats_down$count$qualify_handover" ]; then
+  drive_start "$name" "$multiple" "$DRIVE_PROJECT" "$warmup" "$duration" "$rate" || die "open-docs $name: the drive did not start (above)"
+  [ -z "$DRIVE_HANDOVER" ] || : >"$dir/owners.jsonl"
+  if [ -n "$nats_down$count$DRIVE_HANDOVER" ]; then
     warmup=$(duration_seconds "$warmup") seconds=$(($(duration_seconds "$duration") / 2))
     if ! drive_wait_holding "$name" $((warmup + DRIVE_HOLD_MARGIN_SECONDS)) ||
       ! drive_wait_measured "$name" $((warmup + DRIVE_HOLD_MARGIN_SECONDS)); then
@@ -3292,6 +3304,10 @@ open_docs_run() {
   container_snapshot "$dir/containers-after.tsv"
   crash_check "$dir/containers-before.tsv" "$dir/containers-after.tsv" "$dir" "$nats_down"
   [ -z "$nats_down" ] || outage_report "$dir" || record_failure "$dir" open_docs "" "the NATS outage has no complete measure of Postgres's CPU and awareness notifications (above)"
+  if [ -f "$dir/notifications.json" ]; then
+    measured_in_window "$dir" "the notification count" "$(jq -r .began "$dir/notifications.json")" "$(jq -r .ended "$dir/notifications.json")" ||
+      record_failure "$dir" open_docs "" "the notification count did not run inside the drive's measured window (above)"
+  fi
   drive_verdict "$name" "$dir" "$gcp" "$multiple" || verdict=$?
   ((verdict != 2)) || die "open-docs $name: the drive has no verdict (above); its files are in $dir"
   if [ -e "$dir/step-failed.json" ]; then
@@ -4522,6 +4538,20 @@ roll_watch_stop() {
   fi
 }
 
+roll_hold_clear() {
+  [ -n "$ROLL_HOLDS" ] || return 0
+  ROLL_HOLDS=""
+  dispatch_patch '{"spec":{"minReadySeconds":null}}' || {
+    note "kubectl could not clear minReadySeconds on deployment dispatch. Later starts still require $ROLL_HOLD_SECONDS s more."
+    return 1
+  }
+}
+
+roll_at_exit() {
+  roll_hold_clear || true
+  roll_watch_stop
+}
+
 cmd_roll() {
   parse "namespace run dispatch-commit" "" "$@"
   positional 0 "no positional arguments"
@@ -4540,7 +4570,7 @@ cmd_roll() {
   copy_is_ours "deployment dispatch" ||
     die "refusing to roll deployment dispatch in $NS: the lock does not give this run that deployment (above)"
   : >"$events"
-  trap roll_watch_stop EXIT
+  trap roll_at_exit EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   exec {watched}< <(exec timeout $((ROLL_SECONDS + 600)) kubectl -n "$NS" get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" \
@@ -4558,6 +4588,7 @@ cmd_roll() {
   # shellcheck disable=SC2016 # jq's variables
   patch=$(jq -nc --arg image "$image" --arg at "$at" --argjson hold "$ROLL_HOLD_SECONDS" '{spec: {minReadySeconds: $hold, template: {
     metadata: {annotations: {"kubectl.kubernetes.io/restartedAt": $at}}, spec: {containers: [{name: "envoy-dispatch", image: $image}]}}}}')
+  ROLL_HOLDS=1
   dispatch_patch "$patch" || die "kubectl could not patch deployment dispatch to $image. Local state is unchanged."
   copy_is_ours "deployment dispatch" || die "refusing to record Dispatch's image after losing the copy's lock"
   # shellcheck disable=SC2016 # jq's variables
@@ -4565,10 +4596,7 @@ cmd_roll() {
   note "Dispatch rolls to $image (commit $commit), one pod at a time, each new pod ready for $ROLL_HOLD_SECONDS s before the next one stops"
   stored_order_deployed roll "$commit"
   kube_for $((ROLL_SECONDS + 60)) rollout status deployment/dispatch --timeout="${ROLL_SECONDS}s" >/dev/null || rc=$?
-  if ! dispatch_patch '{"spec":{"minReadySeconds":null}}'; then
-    note "kubectl could not clear minReadySeconds on deployment dispatch. Later starts still require $ROLL_HOLD_SECONDS s more."
-    rc=1
-  fi
+  roll_hold_clear || rc=1
   ((rc == 0)) ||
     die "deployment dispatch did not complete its roll and cleanup. See kubectl -n $NS describe deployment dispatch. The database is kept."
   wait_dispatch_healthy

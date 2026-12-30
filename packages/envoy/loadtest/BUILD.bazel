@@ -83,6 +83,7 @@ go_library(
         "metrics.go",
         "oidcmint.go",
         "opendocs.go",
+        "opendocs_copies.go",
         "opendocs_day.go",
         "opendocs_handover.go",
         "opendocs_judge.go",
@@ -391,9 +392,12 @@ go_test(
         "loopseed_check_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
+        "opendocs_copies_test.go",
         "opendocs_day_test.go",
-        "opendocs_dispatch_db_hooks_test.go",
+        "opendocs_dispatch_db_test.go",
+        "opendocs_handover_test.go",
         "opendocs_lines_test.go",
+        "opendocs_markers_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
         "opendocs_series_test.go",
@@ -1022,6 +1026,12 @@ go_test(
 exports_files(
     ["cluster/cluster.sh"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["cluster/manifests/dispatch.yaml"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # gazelle:exclude cgroup_test.go

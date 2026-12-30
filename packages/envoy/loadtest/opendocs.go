@@ -37,9 +37,11 @@ const (
 	openDocsSeedWorkers       = 8
 	openDocsCloseWait         = 5 * time.Second
 	openDocsHoldPoll          = 20 * time.Millisecond
+	openDocsAwarenessEvery    = 15 * time.Second
 	openDocsHoldPastWindow    = time.Second
 	openDocsTargetsRefresh    = 5 * time.Second
 	openDocsMarkersPoll       = time.Second
+	openDocsLiveReadWait      = 10 * time.Second
 	openDocsMarkersDeadline   = 2 * time.Minute
 	openDocsMarkerFaultsNamed = 20
 	openDocsTimeLayout        = "2006-01-02T15:04:05.000000Z07:00"
@@ -106,6 +108,7 @@ type openDocsDrive struct {
 	api              *api
 	targets          *openDocsTargets
 	markers          *openDocsMarkers
+	stored           openDocsStoredRead
 	project, prefix  string
 	docsFile, out    string
 	multiple, dials  int
@@ -133,9 +136,14 @@ type openDocsDriveSocket struct {
 	place   int
 	login   string
 	path    string
+	schema  string
 	ed      *editorDoc
 	current atomic.Pointer[editorConn]
 	moving  atomic.Pointer[editorConn]
+}
+
+func (s *openDocsDriveSocket) dial(ctx context.Context, base string, ed *editorDoc, stats *editorStats) (*editorConn, error) {
+	return dialEditor(ctx, "ws"+strings.TrimPrefix(base, "http")+s.path, s.login, s.schema, ed, stats)
 }
 
 func (s *openDocsDriveSocket) awaitsAnswers() bool {
@@ -175,21 +183,33 @@ null.
   awareness_sent, awareness_received
                               the awareness frames that the sockets sent and received over the whole
                               drive, the warm-up and the reconnects included
-With -markers the drive exits 1 where an acknowledged marker is not in the stored text, a marker is
-there twice or in another document, the copies of a document differ, a process that serves a document
-of several sockets has no live copy of it, or no update was acknowledged. An unanswered marker can
-be stored or not. The drive writes:
+With -markers the drive reads every copy of each document once its last update is answered, while its
+own sockets are still open: the stored one, folded from doc_updates in PostgreSQL; the live one of
+each process that serves a socket, which it reads through one more socket to that process; and each
+socket's own. It reads them again for up to two minutes until they agree, closes its sockets, and
+then reads the stored text. It exits 1 where an acknowledged marker is not in the stored text or in
+a copy read after its answer, a marker is there twice or in another document, the copies of a
+document differ, the live copy of a process that serves it could not be read, or no update was
+acknowledged. An unanswered marker can be stored or not. The drive writes:
   markers.json                nonce, and for each document: id, sockets, its acknowledged, refused and
                               unanswered marker numbers, acknowledged_at (when each was acknowledged),
-                              copies (source, process and state_vector) and serving (the processes
-                              that served it at the end)
+                              serving (the processes that served it when its copies were read),
+                              copies (source, process, read_at, state_vector and markers, the marker
+                              numbers in its text; a source "live <address>" is the process's own
+                              copy), unread (each process whose copy could not be read, and why)
+                              and left_out (each socket whose own copy is not compared, and why: it
+                              had an update refused or unanswered)
   stored-text.jsonl           each document's id and stored text
--recount reads those two files. -handover adds a file with processes (process and ended, an RFC 3339
-time inside the measured window or empty for one that stayed) and owners (doc, at, owner and fence,
-each a row of doc_room_state). The recount then fails unless a document of several sockets changed
-its owner with a raised fence inside the window, a process that served it ended there, and markers
-of it were acknowledged before and after that change. markers.json keeps this evidence, and a later
--recount judges it again; without it, a recount says that the handover is not judged.`
+-recount reads those two files, and refuses a stored-text.jsonl without exactly one row of each
+document. -handover adds a file with ends (process and ended, the time a Dispatch process ended),
+running (the processes that still ran after the drive), owners (doc, at, owner and fence, each an
+observed row of doc_room_state) and owners_unread (how many observations failed). The recount then
+fails unless one document of several sockets meets all of this inside the measured
+window: a process that served it ended, two processes or more serve it at the end, its owner changed
+with a raised fence, and markers of it were acknowledged before and after that change. It also fails
+where an observation failed, or where a process that served a document is gone and nothing saw it
+end. markers.json keeps this evidence, and a later -recount judges it again; without it, a recount
+says that the handover is not judged.`
 
 func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDriveDeps) error {
 	fs := newCommandFlagSet("open-docs", flag.ExitOnError)
@@ -212,8 +232,9 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	dials := fs.Int("dial-concurrency", 16, "socket dials in flight at most")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the specs' text and of every socket's typing schedule")
 	markers := fs.Bool("markers", false, "type a unique marker at a paragraph's end in each edit, spread each document's sockets over every address "+
-		"that an http -url's host resolves to, and at the end count each marker in the stored text and compare the copies' state vectors "+
-		"(needs a Dispatch with DISPATCH_TEST_HOOKS=1); writes markers.json and stored-text.jsonl")
+		"that an http -url's host resolves to, and at the end count each marker in the stored text and in every copy, and compare the copies' state vectors "+
+		"(needs -pg-file); writes markers.json and stored-text.jsonl")
+	pgFile := fs.String("pg-file", "", "with -markers, file holding the URL of Dispatch's PostgreSQL database, which the drive reads each document's stored updates from (never printed)")
 	recount := fs.String("recount", "", "count the markers of an earlier run again from the markers.json and stored-text.jsonl of this directory, and drive nothing")
 	handover := fs.String("handover", "", "with -recount, read process end times and owner observations from this JSON file. Use the measured window in open-docs.json")
 	out := fs.String("out", "", "directory to write open-docs.json in (required)")
@@ -259,6 +280,8 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 		return fmt.Errorf("-updates-per-minute must be a finite 0 or more")
 	case *markers && *perMinute == 0:
 		return fmt.Errorf("-markers needs an -updates-per-minute above 0")
+	case *markers != (*pgFile != ""):
+		return fmt.Errorf("-markers and -pg-file go together: the count reads the stored documents from PostgreSQL")
 	case *dials < 1:
 		return fmt.Errorf("-dial-concurrency must be at least 1")
 	}
@@ -274,8 +297,8 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	if err != nil {
 		return err
 	}
-	var token string
-	if err := readCredentials(credentialFile{"-token", "-token-file", *tokenFile, &token}); err != nil {
+	var token, pg string
+	if err := readCredentials(credentialFile{"-token", "-token-file", *tokenFile, &token}, credentialFile{"-pg", "-pg-file", *pgFile, &pg}); err != nil {
 		return err
 	}
 	var ids []string
@@ -308,6 +331,12 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	if *markers {
 		dr.targets.lookup = deps.lookup
 		dr.markers = newOpenDocsMarkers(len(dr.docs))
+		pool, err := workerPool(ctx, pg, openDocsSeedWorkers)
+		if err != nil {
+			return errors.New("-pg-file holds no postgres:// or postgresql:// URL that pgx accepts")
+		}
+		defer pool.Close()
+		dr.stored = openDocsStoredFrom(pool)
 	}
 	dr.report.SeedingStarted = openDocsStamp(time.Now())
 	if ids == nil {
@@ -526,14 +555,14 @@ func (dr *openDocsDrive) hold(ctx context.Context) error {
 	schema := strconv.Itoa(pmdoc.SchemaVersion())
 	var sockets []*openDocsDriveSocket
 	for d, doc := range dr.docs {
-		ed := &editorDoc{key: doc.id, artifactID: doc.id, editors: doc.sockets, anyParagraph: true}
+		ed := &editorDoc{key: doc.id, artifactID: doc.id, editors: doc.sockets, anyParagraph: true, awarenessEvery: openDocsAwarenessEvery}
 		if dr.markers != nil {
 			ed.atEnd = true
 			ed.answered = func(marker int64, applied bool) { dr.markers.answer(d, marker, applied) }
 		}
 		path := "/ws/doc/" + doc.id + "?schema_version=" + schema
 		for k := range doc.sockets {
-			sockets = append(sockets, &openDocsDriveSocket{doc: d, place: d + k, login: fmt.Sprintf("%s-%d-%d", dr.prefix, d, k), path: path, ed: ed})
+			sockets = append(sockets, &openDocsDriveSocket{doc: d, place: d + k, login: fmt.Sprintf("%s-%d-%d", dr.prefix, d, k), path: path, schema: schema, ed: ed})
 		}
 	}
 	stats := newEditorStats()
@@ -556,7 +585,7 @@ func (dr *openDocsDrive) hold(ctx context.Context) error {
 	inFlight := make(chan struct{}, dr.dials)
 	var typing, wg sync.WaitGroup
 	for i, s := range sockets {
-		wg.Go(func() { dr.keepOpen(holdCtx, s, schema, inFlight, stats) })
+		wg.Go(func() { dr.keepOpen(holdCtx, s, inFlight, stats) })
 		if dr.perMinute > 0 {
 			typing.Go(func() { dr.typeOn(holdCtx, i, s, started, end, stats) })
 		}
@@ -600,7 +629,7 @@ func (dr *openDocsDrive) hold(ctx context.Context) error {
 	return checked
 }
 
-func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, schema string, inFlight chan struct{}, stats *editorStats) {
+func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, inFlight chan struct{}, stats *editorStats) {
 	shift := 0
 	for ctx.Err() == nil {
 		select {
@@ -609,7 +638,7 @@ func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, s
 			return
 		}
 		base, changed := dr.targets.at(s.place + shift)
-		c, err := dialEditor(ctx, "ws"+strings.TrimPrefix(base, "http")+s.path, s.login, schema, s.ed, stats)
+		c, err := s.dial(ctx, base, s.ed, stats)
 		<-inFlight
 		if err != nil {
 			shift++
@@ -646,7 +675,7 @@ func (dr *openDocsDrive) holdOpen(ctx context.Context, s *openDocsDriveSocket, c
 			if place, changed = dr.targets.at(s.place); place != base {
 				s.moving.Store(c)
 				s.current.Store(nil)
-				openDocsAwaitAnswers(ctx, time.Now().Add(openDocsCloseWait), c.awaitsAnswer)
+				openDocsAwait(ctx, time.Now().Add(openDocsCloseWait), func() bool { return !c.awaitsAnswer() })
 				openDocsCloseCleanly(c)
 				s.moving.Store(nil)
 				return true

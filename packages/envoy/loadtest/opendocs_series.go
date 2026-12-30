@@ -61,6 +61,7 @@ type openDocsSeriesDrive struct {
 	DurationS    float64 `json:"duration_s"`
 	Sockets      int     `json:"sockets"`
 	LinesMissing int     `json:"lines_missing"`
+	Markers      bool    `json:"markers,omitempty"`
 }
 
 type openDocsDocumentReading struct {
@@ -380,6 +381,7 @@ func openDocsSeriesRunWith(ctx context.Context, args []string, deps openDocsSeri
 			DurationS:    report.DurationS,
 			Sockets:      len(report.Sockets),
 			LinesMissing: missing,
+			Markers:      report.Markers,
 		},
 		Documents: documents,
 		Processes: processes,

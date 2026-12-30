@@ -8,12 +8,14 @@ import (
 )
 
 type openDocsHandover struct {
-	Measured  openDocsSeriesWindow      `json:"measured"`
-	Processes []openDocsHandoverProcess `json:"processes"`
-	Owners    []openDocsHandoverOwner   `json:"owners"`
+	Measured     openDocsSeriesWindow    `json:"measured"`
+	Ends         []openDocsHandoverEnd   `json:"ends"`
+	Running      []string                `json:"running"`
+	Owners       []openDocsHandoverOwner `json:"owners"`
+	OwnersUnread int                     `json:"owners_unread"`
 }
 
-type openDocsHandoverProcess struct {
+type openDocsHandoverEnd struct {
 	Process string `json:"process"`
 	Ended   string `json:"ended"`
 }
@@ -92,109 +94,127 @@ func openDocsHandoverFaults(file openDocsMarkersFile) []string {
 		return []string{"handover measured.to must be a timestamp after measured.from"}
 	}
 	var faults []string
-	lifetimes := map[string]openDocsHandoverProcess{}
-	for _, process := range h.Processes {
-		if process.Process == "" {
-			faults = append(faults, "handover process has no name")
-			continue
-		}
-		if _, exists := lifetimes[process.Process]; exists {
-			faults = append(faults, "handover process "+process.Process+" has more than one lifetime")
-		}
-		lifetimes[process.Process] = process
-		if process.Ended != "" {
-			at, err := time.Parse(time.RFC3339Nano, process.Ended)
-			if err != nil || at.Before(from) || at.After(to) {
-				faults = append(faults, "handover process "+process.Process+" ended outside the measured window")
-			}
-		}
+	if h.OwnersUnread > 0 {
+		faults = append(faults, fmt.Sprintf("handover: the owners of the documents could not be read %d times", h.OwnersUnread))
 	}
-	ended := false
-	type ownerAt struct {
-		at time.Time
-		openDocsHandoverOwner
-	}
-	owners := map[string][]ownerAt{}
-	for _, owner := range h.Owners {
-		at, err := time.Parse(time.RFC3339Nano, owner.At)
-		if err != nil {
-			faults = append(faults, fmt.Sprintf("handover owner observation of %s: %v", owner.Doc, err))
-			continue
-		}
-		if at.Before(from) || at.After(to) || owner.Owner == "" {
-			continue
-		}
-		if owner.Doc == "" || owner.Fence < 1 {
-			faults = append(faults, "handover owner observation needs a document, owner and positive fence")
-			continue
-		}
-		owners[owner.Doc] = append(owners[owner.Doc], ownerAt{at, owner})
-	}
-	moved, proven := false, false
-	multi := 0
+	ends, endFaults := openDocsHandoverEnds(h.Ends)
+	owners, ownerFaults := openDocsHandoverOwners(h.Owners, from, to)
+	faults = slices.Concat(faults, endFaults, ownerFaults)
+	documents, lost, moved, whole := 0, 0, 0, 0
 	for _, doc := range file.Documents {
 		if doc.Sockets < 2 {
 			continue
 		}
-		multi++
-		processes := slices.Clone(doc.Serving)
-		slices.Sort(processes)
-		processes = slices.Compact(processes)
-		processes = slices.DeleteFunc(processes, func(process string) bool { return process == "" })
-		if len(processes) < 2 {
-			faults = append(faults, fmt.Sprintf("document %s: only %d process served its sockets", doc.ID, len(processes)))
+		documents++
+		serving := slices.DeleteFunc(slices.Clone(doc.Serving), func(process string) bool { return process == "" })
+		if len(serving) < 2 {
+			faults = append(faults, fmt.Sprintf("document %s: only %d process served its sockets at the end", doc.ID, len(serving)))
 		}
-		for _, process := range slices.Concat(doc.Processes, processes) {
-			if _, ok := lifetimes[process]; !ok {
-				faults = append(faults, fmt.Sprintf("document %s: process %s has no lifetime", doc.ID, process))
-			}
-		}
-		for _, process := range doc.Processes {
-			if lifetime, ok := lifetimes[process]; ok && lifetime.Ended != "" {
-				at, err := time.Parse(time.RFC3339Nano, lifetime.Ended)
-				if err == nil && at.After(from) && at.Before(to) {
-					ended = true
-				}
+		lostProcess := false
+		for _, process := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(doc.Processes, serving)))) {
+			at, ended := ends[process]
+			switch {
+			case ended && at.After(from) && at.Before(to):
+				lostProcess = true
+			case ended:
+				faults = append(faults, fmt.Sprintf("document %s: process %s ended outside the measured window", doc.ID, process))
+			case !slices.Contains(h.Running, process):
+				faults = append(faults, fmt.Sprintf("document %s: process %s is gone, and nothing saw it end", doc.ID, process))
 			}
 		}
-		observations := owners[doc.ID]
-		slices.SortFunc(observations, func(a, b ownerAt) int { return a.at.Compare(b.at) })
-		for i := 1; i < len(observations); i++ {
-			before, after := observations[i-1], observations[i]
-			if before.Owner == after.Owner {
-				continue
-			}
-			if !after.at.After(before.at) || after.Fence <= before.Fence {
-				faults = append(faults, "document "+doc.ID+": changed owner without a later observation and raised fence")
-				continue
-			}
-			moved = true
-			hasBefore, hasAfter := false, false
-			for _, marker := range doc.Acknowledged {
-				at, err := time.Parse(time.RFC3339Nano, doc.AcknowledgedAt[marker])
-				if err != nil {
-					continue
-				}
-				if at.Before(from) || at.After(to) {
-					continue
-				}
-				hasBefore = hasBefore || at.Before(before.at)
-				hasAfter = hasAfter || at.After(after.at)
-			}
-			proven = proven || hasBefore && hasAfter
+		move, moveFaults := openDocsHandoverMove(doc, owners[doc.ID], from, to)
+		faults = append(faults, moveFaults...)
+		if lostProcess {
+			lost++
+		}
+		if move != openDocsNoMove {
+			moved++
+		}
+		if lostProcess && len(serving) > 1 && move == openDocsMoveBetweenEdits {
+			whole++
 		}
 	}
-	if multi == 0 {
-		faults = append(faults, "handover has no document with multiple sockets")
-	}
-	if !moved {
-		faults = append(faults, "handover: no owner moved in the measured window")
-	}
-	if moved && !proven {
-		faults = append(faults, "handover unproven: no acknowledged markers before and after an observed owner move on the same document")
-	}
-	if !ended {
-		faults = append(faults, "handover unproven: no serving process ended inside the measured window")
+	if whole == 0 {
+		faults = append(faults, fmt.Sprintf("handover unproven: of %d documents with several sockets, %d lost a serving process inside the measured window and %d changed its owner there, "+
+			"and none did both with an acknowledged edit before and after its owner's change", documents, lost, moved))
 	}
 	return faults
+}
+
+func openDocsHandoverEnds(rows []openDocsHandoverEnd) (map[string]time.Time, []string) {
+	ends := map[string]time.Time{}
+	var faults []string
+	for _, row := range rows {
+		at, err := time.Parse(time.RFC3339Nano, row.Ended)
+		if err != nil || row.Process == "" {
+			faults = append(faults, fmt.Sprintf("handover: the end %q of process %q cannot be read", row.Ended, row.Process))
+			continue
+		}
+		if last, ended := ends[row.Process]; !ended || at.After(last) {
+			ends[row.Process] = at
+		}
+	}
+	return ends, faults
+}
+
+type openDocsOwnerAt struct {
+	at    time.Time
+	owner string
+	fence int64
+}
+
+func openDocsHandoverOwners(rows []openDocsHandoverOwner, from, to time.Time) (map[string][]openDocsOwnerAt, []string) {
+	owners := map[string][]openDocsOwnerAt{}
+	var faults []string
+	for _, row := range rows {
+		at, err := time.Parse(time.RFC3339Nano, row.At)
+		if err != nil || row.Doc == "" || row.Owner == "" || row.Fence < 1 {
+			faults = append(faults, fmt.Sprintf("handover: an observation needs a time, a document, an owner and a positive fence, not %+v", row))
+			continue
+		}
+		if !at.Before(from) && !at.After(to) {
+			owners[row.Doc] = append(owners[row.Doc], openDocsOwnerAt{at, row.Owner, row.Fence})
+		}
+	}
+	for _, observed := range owners {
+		slices.SortFunc(observed, func(a, b openDocsOwnerAt) int { return a.at.Compare(b.at) })
+	}
+	return owners, faults
+}
+
+type openDocsMove int
+
+const (
+	openDocsNoMove openDocsMove = iota
+	openDocsMoveSeen
+	openDocsMoveBetweenEdits
+)
+
+func openDocsHandoverMove(doc openDocsMarkersDocument, observed []openDocsOwnerAt, from, to time.Time) (openDocsMove, []string) {
+	move := openDocsNoMove
+	var faults []string
+	for i := 1; i < len(observed); i++ {
+		before, after := observed[i-1], observed[i]
+		if before.owner == after.owner {
+			continue
+		}
+		if !after.at.After(before.at) || after.fence <= before.fence {
+			faults = append(faults, "document "+doc.ID+": changed owner without a later observation and raised fence")
+			continue
+		}
+		move = max(move, openDocsMoveSeen)
+		earlier, later := false, false
+		for _, marker := range doc.Acknowledged {
+			at, err := time.Parse(time.RFC3339Nano, doc.AcknowledgedAt[marker])
+			if err != nil || at.Before(from) || at.After(to) {
+				continue
+			}
+			earlier = earlier || at.Before(before.at)
+			later = later || at.After(after.at)
+		}
+		if earlier && later {
+			move = openDocsMoveBetweenEdits
+		}
+	}
+	return move, faults
 }
