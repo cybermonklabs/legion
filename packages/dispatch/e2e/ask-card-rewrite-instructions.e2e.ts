@@ -164,7 +164,27 @@ async function expectRuleLine(page: Page, hand: Hand, rule: string): Promise<voi
     await expect(line).toHaveText(new RegExp(`^${literal(rule)}`));
     const drawn = await line.boundingBox();
     const badge = await badgeOf(hand.frame).boundingBox();
-    expect(drawn !== null && badge !== null && drawn.y >= badge.y + badge.height - 1).toBe(true);
+    const at = await page.evaluate(() => performance.now());
+    await page.waitForTimeout(1_000);
+    const rows = (await page.evaluate(
+      () => (window as unknown as { __probe: number[][] }).__probe
+    )) as number[][];
+    const moves = rows.filter((row, index) => index === 0 || row.slice(1).join() !== rows[index - 1]?.slice(1).join());
+    console.log(
+      `PROBE-LINE line.y=${drawn?.y} badge.bottom=${badge === null ? null : badge.y + badge.height} read by ${Math.round(at)}; [t, line, badge, scroll] ${JSON.stringify(moves)}; frames with the line above the badge: ${rows.filter((row) => (row[1] ?? 0) < (row[2] ?? 0) - 1).length} of ${rows.length}`
+    );
+    const verdict = (a: typeof drawn, b: typeof badge) => a !== null && b !== null && a.y >= b.y + b.height - 1;
+    const scroller = `(() => { let at = document.querySelector("[data-ask-rewrite-rule]"); while (at && !(at.scrollHeight > at.clientHeight + 4 && getComputedStyle(at).overflowY !== "visible")) at = at.parentElement; return at ?? document.scrollingElement; })()`;
+    const plantedLine = await line.boundingBox();
+    const by = await page.evaluate(`(() => { const s = ${scroller}; const from = s.scrollTop; s.scrollTop = from - 60; if (s.scrollTop === from) s.scrollTop = from + 60; const moved = s.scrollTop - from; window.__back = () => { s.scrollTop = from; }; return moved; })()`);
+    const plantedBadge = await badgeOf(hand.frame).boundingBox();
+    const together = await hand.frame.evaluate((frame) => ({
+      badge: frame.querySelector("[data-ask-rewrite]")?.getBoundingClientRect().bottom,
+      line: frame.querySelector("[data-ask-rewrite-rule]")?.getBoundingClientRect().top,
+    }));
+    console.log(`PROBE-PLANT scrolled by ${by}: two reads ${verdict(plantedLine, plantedBadge)} (${plantedLine?.y} against ${plantedBadge === null ? null : plantedBadge.y + plantedBadge.height}), one read ${JSON.stringify(together)}`);
+    await page.evaluate("window.__back()");
+    expect(verdict(drawn, badge)).toBe(true);
   } else {
     await expect(line).toBeHidden();
   }
@@ -256,6 +276,18 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   expect(JSON.parse((await answered).request().postData() ?? "null")).toEqual({
     instructions: RELABEL,
   });
+  await hand.frame.evaluate((frame) => {
+    const rows: unknown[] = [];
+    (window as unknown as { __probe: unknown[] }).__probe = rows;
+    const read = (t: number) => {
+      const line = frame.querySelector("[data-ask-rewrite-rule]")?.getBoundingClientRect();
+      const badge = frame.querySelector("[data-ask-rewrite]")?.getBoundingClientRect();
+      if (line !== undefined && badge !== undefined && line.height > 0)
+        rows.push([Math.round(t), Math.round(line.top), Math.round(badge.bottom), Math.round(window.scrollY)]);
+      requestAnimationFrame(read);
+    };
+    requestAnimationFrame(read);
+  });
   const badge = badgeOf(hand.frame);
   await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
   await expect(badge).toHaveAttribute(
@@ -273,9 +305,10 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   expect((await askNow(seeded.askId)).question).toContain(BY_SHORTER);
 }
 
+for (let run = 1; run <= 10; run += 1)
 for (const surface of INSTRUCTION_SURFACES) {
   // SLOW(>=2s): a seed, a page, three rewrites the stand-in holds for a moment each, and a refused
-  test(`Rewrite with instructions on the ${surface} opens its box above the question, sends what it holds, and offers back what the rules stopped @phone`, async ({
+  test(`${run} Rewrite with instructions on the ${surface} opens its box above the question, sends what it holds, and offers back what the rules stopped @phone`, async ({
     browser,
   }) => {
     const alice = await asUser(browser, "alice");
@@ -287,7 +320,7 @@ for (const surface of INSTRUCTION_SURFACES) {
   });
 
   // SLOW(>=2s): a seed, a page and a rewrite the stand-in holds for a moment.
-  test(`r on the ${surface} sends a Rewrite with no instructions @phone`, async ({ browser }) => {
+  test(`${run} r on the ${surface} sends a Rewrite with no instructions @phone`, async ({ browser }) => {
     await seedProject();
     const seeded = await seedSurface(surface);
     await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: 1_000 })]);

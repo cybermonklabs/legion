@@ -119,6 +119,8 @@ referencesTest(
       "href",
       new RegExp(`^/issues/${scene.issue}/artifacts/source-doc#b-`)
     );
+    await page.waitForTimeout(3_000);
+    console.log("PROBE", JSON.stringify(await page.getByRole("link").evaluateAll((links) => links.filter((l) => (l as HTMLAnchorElement).href.includes("CORE-2") || l.textContent?.includes("Diagram") || l.textContent?.includes("diagram")).map((l) => l.outerHTML.slice(0, 400)))));
   }
 );
 
