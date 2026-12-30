@@ -1020,9 +1020,6 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := auditLiveUse(ctx, tx.Tx, grantID, checked, detail); err != nil {
 		return err
 	}
-	if m.legacyOwnerEnded(legacyUntil) {
-		return ErrGrantNotLive
-	}
 	if dry {
 		return nil
 	}
