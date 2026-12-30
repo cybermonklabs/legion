@@ -1422,7 +1422,7 @@ func TestTheKeywordFillPassesADirectPostOnEitherBuild(t *testing.T) {
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 2)
 	base := roll.startBase(t)
-	base.awaitLog(t, keywordFillTookLine)
+	base.awaitLoggedLine(t, keywordFillTookLine)
 	head := roll.startHead(t)
 	issue := roll.makeIssue(t, base, "RKF")
 	s := releaseOneSessionID()
@@ -1446,7 +1446,7 @@ func TestTheKeywordFillPassesADirectPostOnEitherBuild(t *testing.T) {
 	}
 	check("the base", base)
 	stop(t, base)
-	head.awaitLog(t, keywordFillTookLine)
+	head.awaitLoggedLine(t, keywordFillTookLine)
 	check("release 1", head)
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
