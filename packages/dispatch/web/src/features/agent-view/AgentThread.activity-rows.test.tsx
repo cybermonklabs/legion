@@ -156,6 +156,23 @@ describe("a to-do update's line", () => {
     expect(planChangeWords([])).toBe("no change");
   });
 
+  test("an update whose changes were all left out counts them, and never says it made no change", () => {
+    expect(planChangeWords([], 1)).toBe("1 change");
+    draw(
+      [planCall("plan-1")],
+      [
+        {
+          isError: false,
+          output: "Updated the list",
+          status: "completed",
+          toolCallId: "plan-1",
+          view: { changes: [], changesOmitted: 100, kind: "plan", plan: PLAN },
+        },
+      ]
+    );
+    expect(screen.getByTestId("agent-tool-call").textContent).toBe("To-do · 100 changes");
+  });
+
   test("draws an update with several changes as one plain line where it happened, with no tool box", () => {
     draw(
       [
