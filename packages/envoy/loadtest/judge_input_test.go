@@ -795,6 +795,7 @@ func TestJudgeInputCarriesTheShapesReadings(t *testing.T) {
 		QueueCount: &pgQueueCount{Table: "search_items_queue", IntervalS: 1, Seconds: []queueCountSecond{{At: winStart.Add(time.Second), Count: 6}},
 			Missed: []time.Time{winStart.Add(2 * time.Second)}},
 		QueueCountStatements: []rankedStatement{{QueryID: 9, CallsIncrease: 2}},
+		RecountStatements:    &recountStatements{Coverage: []rankedStatement{{QueryID: 10}}, Upkeep: []rankedStatement{{QueryID: 11}, {QueryID: 12}}},
 	})
 	search := mixEntryRecord{Name: "GET /api/v1/search", Method: "GET", Route: "/api/v1/search", Family: familySearch, Kind: kindRead,
 		PerSecond: 1, RequestsPerDay: 86400, Offered: 10, Sent: 10, Answered: 10, SearchAnswers: 9, SearchFound: 6, SearchUnlisted: 1}
@@ -826,7 +827,7 @@ func TestJudgeInputCarriesTheShapesReadings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if in.DatabaseBytes == nil || in.Activity == nil || in.SearchStatements == nil || in.SearchFound == nil || len(in.SearchMinutes) != 2 || len(in.Extensions) != 1 ||
-		in.QueueCount == nil || len(in.QueueCountStatements) != 1 {
+		in.QueueCount == nil || len(in.QueueCountStatements) != 1 || in.RecountStatements == nil || len(in.RecountStatements.Coverage) != 1 || len(in.RecountStatements.Upkeep) != 2 {
 		t.Errorf("the judge read %+v, want each of judge-input.json's readings", in)
 	}
 }
