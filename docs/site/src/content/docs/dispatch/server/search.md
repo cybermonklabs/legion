@@ -11,11 +11,10 @@ A condition that no text meets can leave an operator query with no match, althou
 Do not rely on broadening to search a single-dash flag: the retry ranks by the excluded word only where the query also writes its stem without the dash.
 The separate `/api/v1/search/results` path makes a build older than that route refuse a search narrowed by more than `project` rather than silently return unnarrowed results during a rolling release; a build that serves the route but predates the `kind` filter still drops `kind`.
 
-Use `dispatch search: broadened read ended at its bound` warnings to count broadened reads that had their whole half of the time and reach that bound, or that an administrator cancels.
-Their search records do not distinguish that timed-out retry from a retry that found nothing.
-A search by an author runs its capped count before each read, in all of the time left, and its broadened read then has half of the time that was left before that count, or what the count left, if that is less.
-Where a count runs out of time, or a broadened read that had less than its half does, the search times out, because the first, empty answer would hide items that the search may hold.
+The broadened read has all of the time that the first read left.
+Where it runs out of time, or an administrator cancels it, the search times out, because the first, empty answer would hide items that the search may hold.
 A keywords-only search then ends in a 503; a full search runs its keyword fallback first, answers what that finds marked `degraded: meaning_timeout`, and ends in a 503 only where that finds nothing.
+A search by an author runs its capped count before each read, in the same time, and times out in the same way where a count runs out.
 
 Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
 In the joined meaning statement, a project-label test on an ask window can make the planner reread windows for each candidate.
