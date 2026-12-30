@@ -363,10 +363,10 @@ var (
 		Why:        "Dependency paths can cross projects not named by a write, and a read before locking cannot determine the projects the check must protect.",
 		Statements: []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}},
 	}
-	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
-	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
-	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
-	// were captured.
+	// A create and a move take the IssueRank key of each project whose ranks they set, after their
+	// last owner lock, and only try it. A move between equal neighbours takes those of the moved
+	// issue's project and of each project of the run it renumbers. The try was added after the row's
+	// keys were captured.
 	IssueRank = Row{
 		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move between equal neighbours gives the run it renumbers.", ChanceMeeting: chance32,
