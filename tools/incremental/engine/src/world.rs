@@ -2916,7 +2916,7 @@ mod tests {
             fs::write(root.join("a"), "3").unwrap();
             fs::write(root.join("dir/newer"), "3").unwrap();
             fs::remove_file(root.join("dir/newer")).unwrap();
-            let look_late = false;
+            let look_late = true;
             if look_late {
                 std::thread::sleep(2 * TICK);
             }
