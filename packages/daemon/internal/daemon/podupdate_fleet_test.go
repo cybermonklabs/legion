@@ -552,7 +552,6 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 		fleetIssue{key: fleetIssueB, phase: phase.Planning, pod: fleetPodB,
 			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner}},
 	)
-	rig.importPlannerLaunch(fleetIssueB)
 	rig.drifts(fleetIssueA, fleetDrift)
 	rig.drifts(fleetIssueB, fleetDrift)
 
@@ -640,7 +639,6 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 		fleetIssue{key: fleetIssueB, phase: phase.Planning, pod: fleetPodB,
 			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner}},
 	)
-	rig.importPlannerLaunch(fleetIssueB)
 	before := rig.claimOf(fleetIssueB, claim.RolePlanner)
 	m, ok := rig.sup.Machine(before.Token)
 	if !ok {
