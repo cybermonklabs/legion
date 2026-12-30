@@ -130,8 +130,9 @@ func (s Store) selectRowAndNewestChange() string {
 	return `select p.session is not null, coalesce(p.path, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
 			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
-			case when p.session is null then (select p.path from unnest($3::text[]) with ordinality as replaced (session, place)
-				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and ` + countsAtTheStart + `
+			case when p.session is null then (select stored.path from unnest($3::text[]) with ordinality as replaced (session, place)
+				cross join lateral (select p.path from ` + s.table("session_paths") + ` p where p.session = replaced.session and p.holder = $2
+					and ` + countsAtTheStart + ` limit 1) stored
 				order by replaced.place limit 1) end
 		from (select $1::text as session) asked
 		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + countsAtTheStart + `
