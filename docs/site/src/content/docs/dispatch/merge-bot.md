@@ -785,20 +785,21 @@ The landing then stops after the departure, and the lower layer stays merged.
 
 A member leaves the landing, with the stack layers above it, when its head, state or base changed,
 when it is read not ready, when it no longer merges cleanly into `main`, and when GitHub refuses
-its merge for a reason of its own (a 4xx answer that is not a rate limit, a 429 or the airlock
-proxy's 407) or fails its stack merge: that departure is `refused`, with GitHub's reason as its
+its merge for a reason of its own (a 4xx answer that is not a 401, a 429, a rate limit or the
+airlock proxy's 407) or fails its stack merge: that departure is `refused`, with GitHub's reason as its
 test, and keeps no head out
 of a later group. The bot sets `merge-bot` back to failure on each such head where it posted
 success, and the other members merge on the default branch as it is then. The staging ends as
 landed once every member merged or left, and each departure gets its one comment.
 
-On a GitHub fault, a call whose answer was lost, or a call that never reached GitHub, such as one
-the airlock proxy refused, the bot first reads whether the merge happened
+On a GitHub fault, a call whose answer was lost, a call GitHub answered without acting on it (a
+401, a 429 or a rate limit), or a call that never reached GitHub, such as one the airlock proxy
+refused, the bot first reads whether the merge happened
 and starts no other merge until it knows. A unit that did not merge is called again after a wait:
 15 seconds after the first such call, then twice as long after each later one, up to 16 minutes.
-The bot measures each wait from the time its journal stored for the call, against the database
-clock of the step, and sets no timer. A call that never reached GitHub posts no detail of the
-proxy on the head; the bot logs it.
+The bot measures each wait from the database time at which the failed call returned, which its
+journal stores, against the database clock of the step, and sets no timer. A call that never
+reached GitHub posts no detail of the proxy on the head; the bot logs it.
 
 A stack that merged only in part, a squash with wrong trailers and a stack merge in doubt still
 stop the landing. The bot records the reason, waits while GitHub still runs a stack merge of the
