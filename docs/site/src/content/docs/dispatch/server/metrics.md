@@ -15,6 +15,8 @@ The [access log page](/legion/dispatch/server/access-log/#access-writer) says wh
 Dispatch's request, committed-event, room-sync and room-bus counters count each process's own work and restart with that process.
 For a deployment-wide counter rate, take each process's rate before summing, so a restart is handled before the values are combined.
 Room and socket gauges describe each process alone.
+`envoy_dispatch_room_bus_sends_total{kind,result}` counts messages taken off the room bus's sending queue, with `result` set to `sent` or `failed`.
+`envoy_dispatch_room_bus_drops_total{kind}` counts room messages dropped at a queue or subscription bound, and messages the room bus refuses.
 `envoy_dispatch_horizon_lag_seconds` comes from a process with the `api` or `worker` role, the roles that read the event log up to its horizon.
 Each of them observes the log every 5 seconds for it, and an observation takes one transaction id: up to 17,280 a day for each process from these observations alone.
 The observations that live readers ask for take more, and so does each write of the stored horizon, at most one a second for each process that stores it.
