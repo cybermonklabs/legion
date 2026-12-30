@@ -29,6 +29,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "export_test.go",
+        "listing_linux_test.go",
         "resolve_test.go",
         "tsbridge_test.go",
     ],

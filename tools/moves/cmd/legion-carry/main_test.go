@@ -624,7 +624,8 @@ exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
 		t.Fatalf("legion-carry did not send work to its bridge: %v", err)
 	}
 	defer conn.Close()
-	if len(bridgeDirs(t, tmp)) == 0 {
+	runs := filepath.Join(cache, "legion-carry", "run")
+	if len(bridgeDirs(t, runs)) == 0 {
 		t.Fatal("the bridge acknowledged a parse without a temporary directory")
 	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -634,8 +635,8 @@ exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
 	if state := cmd.ProcessState; !state.Exited() || state.ExitCode() == 0 {
 		t.Errorf("after SIGTERM, legion-carry specifiers ended as %s, want an exit of its own with a non-zero code:\n%s", state, stderr.String())
 	}
-	if left := bridgeDirs(t, tmp); len(left) > 0 {
-		t.Errorf("after SIGTERM, %s still holds %s:\n%s", tmp, strings.Join(left, ", "), stderr.String())
+	if left := bridgeDirs(t, runs); len(left) > 0 {
+		t.Errorf("after SIGTERM, %s still holds %s:\n%s", runs, strings.Join(left, ", "), stderr.String())
 	}
 }
 

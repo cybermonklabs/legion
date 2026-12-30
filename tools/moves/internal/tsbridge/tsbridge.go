@@ -200,7 +200,7 @@ func start(ctx context.Context) (*Bridge, error) {
 		}
 		tsPath = typescriptJS(modules)
 	}
-	dir, err := os.MkdirTemp("", "legion-carry-ts-")
+	dir, err := runDir()
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +209,18 @@ func start(ctx context.Context) (*Bridge, error) {
 		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	return b, nil
+}
+
+func runDir() (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return os.MkdirTemp("", "legion-carry-ts-")
+	}
+	runs := filepath.Join(cache, "legion-carry", "run")
+	if err := os.MkdirAll(runs, 0o755); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(runs, "legion-carry-ts-")
 }
 
 func launch(bun, dir, tsPath string) (*Bridge, error) {
