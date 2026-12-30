@@ -239,6 +239,8 @@ type observedAnswer struct {
 
 func (o observedAnswer) AnswerObservation() *AnswerObservation { return o.answer }
 
+func (o observedAnswer) BeginLastFlush() {}
+
 // TestTheRowReadsTheAnswersOneOutcome records each row's outcomes on the answer of a request its
 // client closed, in the row's order, a ClientClosed step being the handler's MarkClosedByClient
 // and a statementEnded step the store's MarkClientEnded, and reads the line: the outcome that ranks highest names it, a recovered panic's 500, then a

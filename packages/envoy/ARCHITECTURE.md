@@ -338,7 +338,7 @@ The three share one module, which pins their dependency versions, and one image;
   A download is copied through a buffer, so each write's budget, and the read deadline its commitment sets, start after its source read, and only a write or flush to the client counts as a cut.
   Every `text/event-stream` answer, the going-request, going-run and model-draft streams, is an event stream: each frame has one budget, which its writes and its flush share, with no total stream duration bound.
   A download arms a fresh write deadline before each write and each flush, and an event stream arms one where its header is committed and where each frame begins, so a pause between frames cuts nothing.
-  The boundary's last flush arms both kinds again, so what net/http sends after the handler returns goes out under a deadline that has not passed.
+  Each flush after the handler returns, the access log's and then the boundary's own, arms both kinds again, so that flush and what net/http sends after it go out under a deadline that has not passed.
   The unpaged issue listing ends every write at one absolute end, counted from the listing's start.
   It declares that end at its first write, so an error it answers before then is a whole answer.
   An upgrade is a whole answer until its hijack; each socket then bounds its own writes, its 101 among them (below).

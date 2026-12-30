@@ -60,10 +60,15 @@ type answerLine struct {
 	shares   *Shares
 }
 
-func observeAnswer(w http.ResponseWriter) *AnswerObservation {
+type boundary interface {
+	AnswerObservation() *AnswerObservation
+	BeginLastFlush()
+}
+
+func boundaryOf(w http.ResponseWriter) boundary {
 	for w != nil {
-		if answer, ok := w.(interface{ AnswerObservation() *AnswerObservation }); ok {
-			return answer.AnswerObservation()
+		if answer, ok := w.(boundary); ok {
+			return answer
 		}
 		layer, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {

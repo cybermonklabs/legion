@@ -8,9 +8,10 @@
 // and, where the request body has not reached io.EOF, its read deadline: the answer's due, or an
 // inner layer's earlier read deadline that the layer has not lifted. A download arms again before
 // each write and each flush. An event stream arms again where a frame begins, and the writes and
-// the flush of that frame share the budget. The boundary's last flush arms both kinds again, so
-// what net/http sends after the handler returns goes out under a deadline that has not passed. An
-// abort sets both deadlines to the moment it aborts.
+// the flush of that frame share the budget. Each flush after the handler returns, the access
+// log's and then the boundary's own, arms both kinds again, so that flush and what net/http
+// sends after it go out under a deadline that has not passed. An abort sets both deadlines to
+// the moment it aborts.
 package httpanswer
 
 import (
@@ -304,10 +305,16 @@ func (w *writer) flushLast(head bool) {
 		w.WriteHeader(http.StatusOK)
 	}
 	w.setLength(head)
-	if w.kind == EventStream && w.armFresh() != nil {
-		return
-	}
+	w.BeginLastFlush()
 	_ = w.FlushError()
+}
+
+// BeginLastFlush gives a flush made after the handler returned a budget of its own on an event
+// stream, whose last frame's budget can have passed by then.
+func (w *writer) BeginLastFlush() {
+	if w.kind == EventStream {
+		_ = w.armFresh()
+	}
 }
 
 func (w *writer) AnswerObservation() *accesslog.AnswerObservation { return &w.observation }

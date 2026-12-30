@@ -640,7 +640,11 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	if !resolved {
 		caller = callerFacts{kind: KindAnonymous}
 	}
-	answer := observeAnswer(w)
+	bounded := boundaryOf(w)
+	var answer *AnswerObservation
+	if bounded != nil {
+		answer = bounded.AnswerObservation()
+	}
 	if answer != nil && answer.Route == "" {
 		answer.Route = route
 	}
@@ -679,6 +683,9 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	if rec.hijacked || (!rec.flushed && rec.written <= BufferBeforeChunkingSize) {
 		completed = true
 		return
+	}
+	if bounded != nil {
+		bounded.BeginLastFlush()
 	}
 	err := rec.FlushError()
 	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient.Load() || MarkClosedByClient(rec) {
