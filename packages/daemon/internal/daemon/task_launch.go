@@ -573,18 +573,32 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			if launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" {
 				return nil
 			}
-			previous := launch.TaskLaunch
-			previous.Launch--
-			ended, err := w.bootStore.ReadTaskLaunch(ctx, previous, launch.TeamRun)
-			if errors.Is(err, store.ErrTaskCustodyChanged) {
-				return nil
+			ended := launch
+			for {
+				previous := ended.TaskLaunch
+				previous.Launch--
+				ended, err = w.bootStore.ReadTaskLaunch(ctx, previous, launch.TeamRun)
+				if errors.Is(err, store.ErrTaskCustodyChanged) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if ended.ProcessGeneration != 0 {
+					break
+				}
+				if ended.Launch <= 1 || ended.Claim != c.Token || ended.RecoveryNotice != c.Pending.ID ||
+					ended.EndedAt == nil || ended.ProcessLocator != nil || ended.Session != "" {
+					return nil
+				}
 			}
-			if err != nil {
-				return err
+			reservation := launch
+			if ended.Launch+1 < launch.Launch && reservation.RecoveryNotice == "" {
+				reservation.RecoveryNotice = c.Pending.ID
 			}
 			recoverNotice = func(current supervise.Claim) bool {
 				return (taskRecoveryNoticeMatches(current, ended, c.Pending.ID) ||
-					taskRecoveryReplacementMatches(current, launch, ended, c.Pending.ID)) &&
+					taskRecoveryReplacementMatches(current, reservation, ended, c.Pending.ID)) &&
 					current.Session == c.Session && current.SessionFile == c.SessionFile && current.Role == c.Role
 			}
 			if !recoverNotice(c) {
@@ -594,9 +608,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
-		retained, err := w.revisionlessImportedPull(ctx, snapshot, attempt, issue, launch, binding)
-		if err != nil {
-			return err
+		retained := false
+		if !podRuntime {
+			retained, err = w.revisionlessImportedPull(ctx, snapshot, attempt, issue, launch, binding)
+			if err != nil {
+				return err
+			}
 		}
 		if !retained {
 			if launch.ProcessGeneration == 0 || sessionOwed {
@@ -902,18 +919,13 @@ func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, n
 	return !inTurn && !death.IsZero() && ended.EndedAt.UnixMicro() == death.UnixMicro()
 }
 
-// taskRecoveryReplacementMatches answers whether this exact reservation already carries the
-// standalone recovery notice the queued claim still owes. store.MarkTaskRecoveryNotice writes that
-// mark while the claim holds the predecessor's exact end, before the claim's own launch write
-// advances the generation and takes that end with it, so the mark names the reservation, its
-// attempt, team and binding, the predecessor it replaces and the notice that owned the advance. A
-// generation this claim advanced for anything else leaves the mark empty and is refused here. The
-// caller reads the reservation as unbound, which after a bind only the runtime's own search can
-// make it say, so a nil locator is never read as process absence on its own.
+// taskRecoveryReplacementMatches checks the claim after its launch write cleared the exact
+// process end. The reservation must carry the notice marked at that end or passed through
+// intervening reservations that ended without a process. A nil locator alone proves no custody.
 func taskRecoveryReplacementMatches(c supervise.Claim, reservation, ended store.SavedTaskLaunch, notice string) bool {
 	if notice == "" || reservation.RecoveryNotice != notice || reservation.Claim != c.Token ||
 		reservation.EndedAt != nil || reservation.ProcessGeneration != 0 || reservation.ProcessLocator != nil ||
-		reservation.Session != "" || reservation.Launch != ended.Launch+1 || reservation.Issue != ended.Issue ||
+		reservation.Session != "" || reservation.Launch <= ended.Launch || reservation.Issue != ended.Issue ||
 		reservation.Task != ended.Task || reservation.Attempt != ended.Attempt || reservation.TeamRun != ended.TeamRun {
 		return false
 	}

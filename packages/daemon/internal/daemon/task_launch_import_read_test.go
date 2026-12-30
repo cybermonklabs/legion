@@ -210,8 +210,10 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 		name         string
 		sealed       bool
 		matchBinding bool
+		podRuntime   bool
 	}{
 		{name: "sealed retained pull", sealed: true, matchBinding: true},
+		{name: "sealed retained pull with an older Sandbox runtime", sealed: true, matchBinding: true, podRuntime: true},
 		{name: "different binding", sealed: true},
 		{name: "native pull"},
 	} {
@@ -220,6 +222,9 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 			ctx := t.Context()
 			st, rig := taskCustodyTestStore(t), newIssueRig(t)
 			rig.sup.store, rig.sup.deps.Store = st, st
+			if row.podRuntime {
+				rig.sup.deps.Runtime = &productionPodRuntime{Runtime: rig.rt}
+			}
 			rig.sup.deps.Specs = custodyPlacementSpecs{}
 			const task, repo, pull = "build", "acme/widgets", 41
 			worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
@@ -270,7 +275,7 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 				t.Fatal(err)
 			}
 			spawns := len(rig.rt.CallsOf("Spawn"))
-			if row.matchBinding {
+			if row.matchBinding && !row.podRuntime {
 				if client.confirmations == 0 || spawns != 1 {
 					t.Fatalf("the retained pull reached %d confirmations and %d spawns, want a confirmed launch", client.confirmations, spawns)
 				}

@@ -3,6 +3,8 @@ package workspace
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -381,12 +383,30 @@ func located(workspace Workspace) bool {
 	return err == nil && want.Clone == workspace.Clone
 }
 
+const nativeTaskSuffix = ".native"
+
+// NativeTaskWorktree names the copy for a native placement key in a namespace
+// that no legacy task branch can occupy.
+func NativeTaskWorktree(issue, placeKey string) string {
+	key := sha256.Sum256([]byte(placeKey))
+	return claim.TaskBranch(issue, fmt.Sprintf("task-%x", key[:16])) + nativeTaskSuffix
+}
+
 func workspaceName(branch string) (string, error) {
-	_, name, ok := claim.BranchName(branch)
-	if !ok {
-		return "", fmt.Errorf("%q is no branch of an issue or of a task of one", branch)
+	if _, name, ok := claim.BranchName(branch); ok {
+		return name, nil
 	}
-	return name, nil
+	if base, native := strings.CutSuffix(branch, nativeTaskSuffix); native {
+		if _, name, ok := claim.BranchName(base); ok {
+			_, part, _ := strings.Cut(name, ".")
+			if digest, ok := strings.CutPrefix(part, "task-"); ok && len(digest) == 32 {
+				if _, err := hex.DecodeString(digest); err == nil {
+					return name + nativeTaskSuffix, nil
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("%q is no branch of an issue or of a task of one", branch)
 }
 
 func TaskDir(issueWorkspace, branch string) (string, error) {

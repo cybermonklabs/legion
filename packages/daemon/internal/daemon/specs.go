@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -196,8 +195,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
 			name := task.ImportedWorktree
 			if name == "" {
-				key := sha256.Sum256([]byte(task.Placement.PlaceKey))
-				name = claim.TaskBranch(c.Issue, fmt.Sprintf("task-%x", key[:16]))
+				name = workspace.NativeTaskWorktree(c.Issue, task.Placement.PlaceKey)
 			}
 			spec.TaskWorktree = &runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}
 		}
