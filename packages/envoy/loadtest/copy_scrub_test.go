@@ -53,7 +53,8 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	t.Parallel()
 	database := openPersonAnswersSchema(t)
 	ctx := context.Background()
-	handler := newCopyTestServer(t, database)
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
 
 	const (
 		marker      = "PrivateSentinel7159Alpha"
@@ -294,6 +295,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	privateKeys := []string{"PRIVDB", "PRIVFLG"}
 	owned := readOwnedSchema(t, ctx, database)
 	censusOfPrivateText(t, owned)
+	settleWhilePlanting = stop
 	plantedCols := plantEveryOwnedTable(t, ctx, database, owned, privateKeys, privateKeys, privDBIssue.Key, marker, privateRepo)
 	valueTuples := plantPrivateValueTuples(t, ctx, database, owned, []string{"PRIVDB", "PRIVFLG"}, marker)
 	if len(valueTuples) == 0 {

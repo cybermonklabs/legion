@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -49,6 +50,7 @@ func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatch
 		Store:    database,
 		Events:   broker,
 		Identity: ident,
+		Settle:   time.Hour,
 	})
 	input := dispatchapi.DepsInput{
 		Store:    database,

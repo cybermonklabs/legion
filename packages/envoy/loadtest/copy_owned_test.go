@@ -614,6 +614,8 @@ func plantDeliveryAttributionInputs(t *testing.T, ctx context.Context, database 
 	}
 }
 
+var settleWhilePlanting func()
+
 func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private, keys []string, issueKey, marker, repo string) []plantedColumn {
 	t.Helper()
 	plantPrivateNativeRows(t, ctx, database, s, private, issueKey, marker)
@@ -787,6 +789,9 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 			}
 		}
 		t.Logf("planting table end table=%s elapsed=%s", table, time.Since(tableStart))
+		if table == "pull_request_former_heads" && settleWhilePlanting != nil {
+			settleWhilePlanting()
+		}
 	}
 	plantTriggerSources(t, ctx, database, s, private, issueKey, marker, repo)
 	out = append(out, plantPrivateNodes(t, ctx, database, s, private, keys, issueKey, marker, len(tables))...)
