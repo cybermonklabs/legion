@@ -1311,6 +1311,7 @@ go_test(
         "role_late_forward_window_test.go",
         "role_live_holder_handoff_test.go",
         "role_pass_dispatch_test.go",
+        "role_pass_mail_test.go",
         "role_pass_rig_test.go",
         "role_pass_start_test.go",
         "role_pass_test.go",

@@ -103,6 +103,8 @@ func TestAnEventTellsItsReaderNoMoreThanTheListenerWould(t *testing.T) {
 		results  = `{"check":"b1","state":"passing","results":["r1","r2","r3"],"roles":["tester","reviewer"]`
 		sourced  = results + `,"result_sources":[{"project":"ACME","role":"tester"},{"project":"SECRET","role":"reviewer"},{"project":"OPEN","role":"reviewer"}]}`
 		noResult = `{"check":"b1","state":"passing","results":[],"roles":[]}`
+		listed   = `{"title":"one","references_changed":[{"kind":"issue","id":"ACME-2"}]`
+		cutList  = listed + `,"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"]}`
 	)
 	naming := func(projects ...string) rolelease.Caller {
 		by := agent(sessionA)
@@ -121,6 +123,8 @@ func TestAnEventTellsItsReaderNoMoreThanTheListenerWould(t *testing.T) {
 		{"results of projects that the token names", "check.state_changed", sourced, naming("ACME", "SECRET", "OPEN"), results + `}`},
 		{"results that do not say where they were recorded", "check.state_changed", results + `}`, naming("ACME"), noResult},
 		{"the same, for a reader of everything", "check.state_changed", results + `}`, everything, results + `}`},
+		{"a list of references that was cut", "issue.updated", cutList, naming("ACME"), listed + `}`},
+		{"the same list, for a reader of everything", "issue.updated", cutList, everything, cutList},
 		{"another session's id", "step.recorded", `{"step":"spec","session":"` + sessionB + `"}`, naming("ACME"), `{"step":"spec","session":""}`},
 		{"the reader's own id", "step.recorded", `{"step":"spec","session":"` + sessionA + `"}`, naming("ACME"), `{"step":"spec","session":"` + sessionA + `"}`},
 	} {
