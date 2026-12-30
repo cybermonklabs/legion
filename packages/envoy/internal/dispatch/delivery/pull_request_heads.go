@@ -334,10 +334,11 @@ func markHeadNotStored(err error) error {
 // repository, leaves the row unread too. A row that waits for a repository id can wait because of its
 // current text, and no read settles it before that id is recorded, so an older write neither credits
 // it nor leaves it unread. The guard refuses an older write, so one that replaces the credit writes
-// the row's issue and source alone (replaceCutListCredit), and then files its keys and digest, appends the move and follows the
-// delivery row as an applied write does. The row keeps its other columns as the guard left them, its
-// event time and read time included, so its event time never moves back; the guard still orders two
-// credits of the same kind. An incomplete merged write clears a certified cut-list credit,
+// its verdict alone (replaceCutListCredit): the issue, the source, whether the attribution is
+// complete, the digest of its inputs and the rule. It then files its keys, appends the move and
+// follows the delivery row as an applied write does. The row keeps its other columns as the guard
+// left them, its event time and read time included, so its event time never moves back; the guard
+// still orders two credits of the same kind. An incomplete merged write clears a certified cut-list credit,
 // a negative one included, and so does a failed delivery history read (applyHistoryFailure),
 // whether or not the pull request's ids are known. A write that the guard refuses as older clears
 // one only where its read of the commits failed. The write that clears one stamps the row read
@@ -349,8 +350,8 @@ func markHeadNotStored(err error) error {
 // other row keeps its read time and rule, and is unread where the refusal cleared its cut-list
 // credit;
 // unknown legacy credit is not inferred to be cut. A row whose cut-list credit is cleared while an
-// id is unknown keeps creditCut (cutListCredit.cleared), which the last statement of each write
-// stores again, since a statement that names the credit ends it. No write clears that row a second
+// id is unknown keeps creditCut (cutListCredit.cleared), which each write stores again, since a
+// statement that names the credit ends it. No write clears that row a second
 // time: a clear leaves the row unread and its delivery inputs stale, so each event would bring
 // another whole read. A pull request keeps any other issue it holds
 // while an id is unknown (AttributionRuleVersion), and a complete write that only keeps an issue so
@@ -443,8 +444,10 @@ func markHeadNotStored(err error) error {
 //     often, overtook before its write (the write judges the pull request again in its own
 //     transaction), one whose whole history GitHub refused for good included.
 //
-// Every write that asks for another read marks the row with the next number of the sequence
-// pull_request_unread_marks, on a row that is unread already too. A read of GitHub
+// A write that clears checked_at to ask for another read (leaveHeadUnread, LeaveClosedHeadsUnread)
+// marks the row with the next number of the sequence pull_request_unread_marks, on a row that is
+// unread already too. A write that carries no read, such as an incomplete envelope's, leaves the
+// row unread and takes no number. A read of GitHub
 // takes the sequence's newest number before it asks (unreadMarksMade), and its write leaves unread
 // a row that holds a higher one (headLaidRules), as its stamp does (MarkPullRequestHeadChecked and
 // applyFailedHistory): GitHub can have answered before the change that the mark tells of.
