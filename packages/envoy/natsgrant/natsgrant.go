@@ -1097,11 +1097,11 @@ func Operator(phase OperatorPhase) Permissions {
 	var publish []string
 	switch phase {
 	case OperatorPhasePrepare:
-		publish = operatorPrepare()
+		publish = append(operatorPrepare(), roleServiceStoreDeletes()...)
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
 	default:
-		publish = operatorReleased()
+		publish = append(operatorReleased(), roleServiceStoreDeletes()...)
 	}
 	return operatorGrant(phase, publish)
 }
