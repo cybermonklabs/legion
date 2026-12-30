@@ -31,7 +31,7 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 	return false
 }
 
-func answerRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string, keep bus.Keep) *keyedRepeat {
+func answerRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder, keyed string, keep bus.Keep) *keyedRepeat {
 	if request.ConnectedOnly {
 		refuseConnectedRoleMiss(w, record, item.Role)
 		return nil
@@ -47,10 +47,10 @@ func answerRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter,
 			return nil
 		}
 	}
-	return handOffOrKeepRoleSend(ctx, r, w, d, record, charge, item, sender, request, target, keep, result)
+	return handOffOrKeepRoleSend(ctx, r, w, d, record, charge, item, sender, request, target, keyed, keep, result)
 }
 
-func resolveMarkedKeepSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep) (roles.Resolution, *keyedRepeat, bool) {
+func resolveMarkedKeepSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, keyed string, keep bus.Keep) (roles.Resolution, *keyedRepeat, bool) {
 	result, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
 	if err != nil {
 		refuseRoleClaimRead(w, record, item.Role, err)
@@ -66,7 +66,7 @@ func resolveMarkedKeepSend(ctx context.Context, r *http.Request, w http.Response
 	case request.ConnectedOnly:
 		refuseConnectedRoleMiss(w, record, item.Role)
 	default:
-		return roles.Resolution{}, handOffOrKeepRoleSend(ctx, r, w, d, record, charge, item, sender, request, target, keep, result), false
+		return roles.Resolution{}, handOffOrKeepRoleSend(ctx, r, w, d, record, charge, item, sender, request, target, keyed, keep, result), false
 	}
 	return roles.Resolution{}, nil, false
 }
@@ -140,11 +140,11 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 	return keepFor, false
 }
 
-func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) *keyedRepeat {
+func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, keyed string, keep bus.Keep, result roles.Resolution) *keyedRepeat {
 	if result.State != roles.Live {
 		handed, repeat, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
-			optedOut: optedOutOfHandoff(request.MessageBody), msgID: keyedSendMsgID(*item, request.IdempotencyKey),
+			optedOut: optedOutOfHandoff(request.MessageBody), msgID: keyed,
 		}, record, sender, item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
@@ -174,7 +174,7 @@ func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.Response
 }
 
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
-	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, bus.ForwardKeep(item.Topic, keep))
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)

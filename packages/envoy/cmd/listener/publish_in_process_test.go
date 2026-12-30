@@ -618,7 +618,7 @@ func TestAKeyedHandoffLookupRetainsAnEarlierBuildsInProcessUncertainty(t *testin
 				go func() { answers <- keyedBoundaryServe(sendHandler(resender.d, resender.logger), request) }()
 				current := awaitHanded(t, lookups, 1)[0]
 				pending := awaitHanded(t, lookups, 1)[0]
-				if current.Header.Get(natsgo.MsgIdHdr) != keyedSendMsgID(item, key) || pending.Header.Get(natsgo.MsgIdHdr) != oldID {
+				if current.Header.Get(natsgo.MsgIdHdr) != bus.KeyedMsgID(item, item.Topic) || pending.Header.Get(natsgo.MsgIdHdr) != oldID {
 					t.Fatalf("lookup ids = %q then %q; want the current keyed id then %q", current.Header.Get(natsgo.MsgIdHdr), pending.Header.Get(natsgo.MsgIdHdr), oldID)
 				}
 				if len(current.Data) != 0 || len(pending.Data) != 0 || current.Header.Get(natsgo.MsgRollup) == "" || pending.Header.Get(natsgo.MsgRollup) == "" {
@@ -725,7 +725,7 @@ func TestAKeyedLookupKeepsEarlierInProcessEvidenceAfterItsGrantIsRevoked(t *test
 				item := contracts.AgentSendEnvelope(target, key, contracts.Message{
 					Source: "agent", SourceSession: sender, Text: "the earlier pending proposal",
 				})
-				pendingSubject, pendingID := subject, keyedSendMsgID(item, key)
+				pendingSubject, pendingID := subject, bus.KeyedMsgID(item, item.Topic)
 				pendingData, err := json.Marshal(item)
 				if err != nil {
 					t.Fatalf("encode the earlier proposal: %v", err)
@@ -813,7 +813,7 @@ func TestAKeyedLookupKeepsEarlierInProcessEvidenceAfterItsGrantIsRevoked(t *test
 				if positive {
 					for n := int32(1); n <= lookupNumber; n++ {
 						lookup := awaitHanded(t, lookups, 1)[0]
-						wantID := keyedSendMsgID(item, key)
+						wantID := bus.KeyedMsgID(item, item.Topic)
 						if n == lookupNumber {
 							wantID = pendingID
 						}

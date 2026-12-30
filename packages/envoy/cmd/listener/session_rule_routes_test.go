@@ -998,7 +998,7 @@ func TestAKeyedMarkedSendKeepsItsHandOffOnceItsRolesClaimIsReaped(t *testing.T) 
 	}
 }
 
-// One keyed message takes one message id whichever route hands it off (keyedSendMsgID), so the
+// One keyed message takes one message id whichever route hands it off (placeSessionCopy), so the
 // lookup finds a hand-off the role route made too. Dispatch's send marked with a role, aimed at the
 // role's stopped Legion agent while no claim of the role stands, is handed off by the role route on
 // the role token. Once the claim names the agent again, the same send would reach the session

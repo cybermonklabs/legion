@@ -211,7 +211,7 @@ func TestStoredCopyFailuresKeepTheirDiagnosticsServerSide(t *testing.T) {
 				charge := &senderCharge{sender: "ses_stored_copy_sender"}
 				record := &requestRecord{logger: logging.NewWithWriter("test", &logs), line: "listener send", laneKey: "target_session", item: &item, charge: charge}
 				if path == "keyed_message_publish" {
-					_, _, err = publishSend(t.Context(), reader, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+					_, _, err = publishSend(t.Context(), reader, item.Topic, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
 						return ack, nil
 					}, record, requestSender{}, &item, true)
 				} else {
