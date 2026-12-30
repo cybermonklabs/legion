@@ -83,7 +83,7 @@ func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
 		}
 		r.requireNoRun(t, "a second before the bound", head)
 		r.later(time.Second)
-		r.requireRun(t, "at the bound", head, "failure", "Not judged: the checks of #1")
+		r.requireRun(t, "at the bound", head, "failure", "Not judged: #1 waits for its checks")
 	})
 
 	t.Run("the pull request's own fact, read in time", func(t *testing.T) {
@@ -117,7 +117,7 @@ func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
 			t.Errorf("the check run changed from %+v to %+v", before, after)
 		}
 		r.later(bound)
-		r.requireRun(t, "at the bound", head, "failure", "Not judged: the merge bot's groups")
+		r.requireRun(t, "at the bound", head, "failure", "Not judged: #1 waits for the merge bot's groups")
 	})
 
 	t.Run("the conflict worker's answer", func(t *testing.T) {
@@ -136,7 +136,7 @@ func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
 		r.requireNotJudged(t, "with the worker down", 2, "the conflict of #2 with #1")
 		r.requireNoRun(t, "with the worker down", low)
 		r.later(bound)
-		r.requireRun(t, "with the worker down for the bound", low, "failure", "Not judged: the conflict of #2 with #1")
+		r.requireRun(t, "with the worker down for the bound", low, "failure", "Not judged: #2 waits for its conflict with #1")
 		r.h.Evaluator.Worker = worker
 		r.later(time.Minute)
 		r.requireRun(t, "with the worker back", low, "failure", "Held by #1")
@@ -178,7 +178,7 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 		}
 	}
 	r.later(mergewindow.GitHubReadBound - 10*time.Minute)
-	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: the checks of #5")
+	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: #1 waits for whether #5 holds it; the checks of #5")
 }
 
 // The time a fact has been missing from is the repository's, not a process's: replicas take the
@@ -212,7 +212,7 @@ func TestTheBoundCountsAcrossReplicas(t *testing.T) {
 		r.later(bound - time.Second)
 		r.requireRun(t, "the second replica's pass a second before the bound", head, "success", freeTitle(1))
 		r.later(time.Second)
-		r.requireRun(t, "the second replica's pass at the bound", head, "failure", "Not judged: the merge bot's groups")
+		r.requireRun(t, "the second replica's pass at the bound", head, "failure", "Not judged: #1 waits for the merge bot's groups")
 	})
 
 	t.Run("a fact the other replica read counts afresh", func(t *testing.T) {
@@ -254,7 +254,7 @@ func TestAPassWithoutTheBotsFactsKeepsTheOtherTimes(t *testing.T) {
 	r.requireNotJudged(t, "with the bot's facts read again", 1, "the checks of #1")
 	r.requireNoRun(t, "with the bot's facts read again", head)
 	r.later(bound - 11*time.Minute)
-	r.requireRun(t, "at the bound", head, "failure", "Not judged: the checks of #1")
+	r.requireRun(t, "at the bound", head, "failure", "Not judged: #1 waits for its checks")
 }
 
 // A pass that cannot read the merge bot's facts names other facts than those where a pull request
@@ -281,7 +281,7 @@ func TestAPassWithoutTheBotsFactsWaitsForTheOtherFactsItNames(t *testing.T) {
 	r.requireNotJudged(t, "with five peers and the bot's facts unread", 9, "the checks of #1")
 	r.requireRun(t, "with five peers and the bot's facts unread", head, "success", freeTitle(9))
 	r.later(mergewindow.GitHubReadBound)
-	r.requireRun(t, "at the bound", head, "failure", "Not judged: the checks of #1")
+	r.requireRun(t, "at the bound", head, "failure", "Not judged: #9 waits for the checks of #1")
 }
 
 // A hold the worker confirmed is posted at once and named, also while another conflict question of
@@ -377,6 +377,9 @@ func TestOnlyAHoldNoUnreadFactCanLiftIsNamed(t *testing.T) {
 			if v.Kind != mergewindow.NotJudged || h.Conclusion != "failure" || !strings.HasPrefix(h.Title, row.title) {
 				t.Fatalf("#%d is kind %d in %+v, want Not judged in a failure titled %q", row.subject, v.Kind, h, row.title)
 			}
+			if v.Named != nil {
+				t.Errorf("#%d's partial hold names %v; want unknown names for its copied holder and unread text", row.subject, v.Named)
+			}
 		})
 	}
 }
@@ -399,7 +402,7 @@ func TestTheTimesOfBeforeAStopAreDropped(t *testing.T) {
 	r.requireNotJudged(t, "after the stop", 1, "the merge bot's groups")
 	r.requireRun(t, "after the stop", head, "success", freeTitle(1))
 	r.later(mergewindow.GitHubReadBound)
-	r.requireRun(t, "at the bound after the stop", head, "failure", "Not judged: the merge bot's groups")
+	r.requireRun(t, "at the bound after the stop", head, "failure", "Not judged: #1 waits for the merge bot's groups")
 }
 
 // A pass that cannot read the stored times posts nothing it is not sure of, has the
@@ -421,7 +424,7 @@ func TestAPassThatCannotReadTheTimesRunsAgainInAMinute(t *testing.T) {
 	r.requireNoRun(t, "without the times", head)
 	r.h.Exec(`alter table merge_window_passes rename column missing_facts_away to missing_facts`)
 	r.later(time.Minute)
-	r.requireRun(t, "with the times again", head, "failure", "Not judged: the checks of #1")
+	r.requireRun(t, "with the times again", head, "failure", "Not judged: #1 waits for its checks")
 }
 
 // A pass that cannot write the stored times has the repository judged again in a minute too, and a
@@ -445,7 +448,7 @@ func TestAPassThatCannotWriteTheTimesRunsAgainInAMinute(t *testing.T) {
 	r.later(time.Minute)
 	r.requireNoRun(t, "a minute later", head)
 	r.later(mergewindow.GitHubReadBound)
-	r.requireRun(t, "a bound after that", head, "failure", "Not judged: the checks of #1")
+	r.requireRun(t, "a bound after that", head, "failure", "Not judged: #1 waits for its checks")
 }
 
 func workerWithoutAnswersOn(t *testing.T, worker *conflicts.Client, protected string) *conflicts.Client {
@@ -483,7 +486,7 @@ func TestARequiredCheckDoesNotWaitForAFact(t *testing.T) {
 	r.requireRun(t, "the first pass", head, "success", freeTitle(1))
 	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
 	r.later(time.Second)
-	r.requireRun(t, "with the bot's facts unread", head, "failure", "Not judged: the merge bot's groups")
+	r.requireRun(t, "with the bot's facts unread", head, "failure", "Not judged: #1 waits for the merge bot's groups")
 }
 
 type botWithNoFacts struct{ mergewindow.BotView }

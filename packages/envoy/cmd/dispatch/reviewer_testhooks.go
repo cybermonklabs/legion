@@ -16,7 +16,7 @@ func testHookModels(built *routes.AppContextOptions, cfg writingSettings, pacer 
 	if err != nil {
 		return err
 	}
-	built.TestModels = models
+	built.TestHooks.Models = models
 	return nil
 }
 

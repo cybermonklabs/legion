@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -324,7 +325,7 @@ func (p *seedPlan) planComponents() {
 func (p *seedPlan) planAsks() {
 	s := p.sizes
 	p.asks = make([]askPlan, s.Asks)
-	states := []string{"open", "answered", "resolved"}
+	states := pmdoc.AskStateChoices
 	var pickIssue func() int
 	if s.expertPress {
 		pickIssue = p.expertPressIssuePicker(true)
