@@ -6,6 +6,7 @@ import {
   type Node as ProseMirrorNode,
   type Schema,
   Slice,
+  type TagParseRule,
 } from "@milkdown/kit/prose/model";
 import type { MarkSchema, NodeSchema } from "@milkdown/kit/transformer";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
@@ -116,8 +117,44 @@ function dispatchAddress(element: Element, attribute: string): string | undefine
   return address?.startsWith("dispatch://") ? address : undefined;
 }
 
+// A copy out of Chromium holds, right after a picture that did not load, the browser's own drawing
+// of it: a line break, a picture with no address, and the picture's alternative text, or its title
+// where it has none. Pasted HTML can come from any page, so only that whole shape is the drawing.
+function drawsMissingPicture(element: Element): boolean {
+  if (element.nodeName !== "SPAN" || element.id !== "alttext-container") return false;
+  const before = element.previousSibling;
+  if (before?.nodeName !== "IMG") return false;
+  const picture = before as Element;
+  if (!picture.hasAttribute("src")) return false;
+  const parts = Array.from(element.children).filter(
+    (part) =>
+      part.nodeName !== "BR" &&
+      !(part.nodeName === "IMG" && part.id === "alttext-image" && !part.hasAttribute("src"))
+  );
+  const words = picture.getAttribute("alt") ?? picture.getAttribute("title") ?? "";
+  return (
+    parts.length === 1 &&
+    parts[0].nodeName === "SPAN" &&
+    parts[0].id === "alttext" &&
+    parts[0].childElementCount === 0 &&
+    collapsed(element.textContent ?? "") === collapsed(words)
+  );
+}
+
+function collapsed(words: string): string {
+  return words.replace(/\s+/g, " ").trim();
+}
+
+const missingPictureRule: TagParseRule = {
+  tag: "span#alttext-container",
+  ignore: true,
+  getAttrs: (element) => (drawsMissingPicture(element) ? null : false),
+};
+
 function onlyPicture(element: Element): Element | undefined {
-  const only = element.childNodes.length === 1 ? element.firstElementChild : null;
+  const last = element.lastElementChild;
+  const drawings = last !== null && drawsMissingPicture(last) ? 1 : 0;
+  const only = element.childNodes.length - drawings === 1 ? element.firstElementChild : null;
   if (only?.nodeName === "IMG" && only.hasAttribute("src")) return only;
   return only !== null && drawnAddress(only) !== undefined ? onlyPicture(only) : undefined;
 }
@@ -211,15 +248,18 @@ export function linkedImageNodeSpec(
       link: { default: null, validate: "string|null" },
       linkTitle: { default: null, validate: "string|null" },
     },
-    parseDOM: image.parseDOM?.map((rule) => ({
-      ...rule,
-      getAttrs: (picture: HTMLElement) => {
-        const attrs = rule.getAttrs === undefined ? {} : rule.getAttrs(picture);
-        return attrs === false
-          ? false
-          : { ...attrs, ...drawnAttributes(picture), ...pictureLink(picture, nativePath) };
-      },
-    })),
+    parseDOM: [
+      missingPictureRule,
+      ...(image.parseDOM ?? []).map((rule) => ({
+        ...rule,
+        getAttrs: (picture: HTMLElement) => {
+          const attrs = rule.getAttrs === undefined ? {} : rule.getAttrs(picture);
+          return attrs === false
+            ? false
+            : { ...attrs, ...drawnAttributes(picture), ...pictureLink(picture, nativePath) };
+        },
+      })),
+    ],
     toDOM: (node) => {
       const { src, alt, title, link, linkTitle } = node.attrs;
       const picture = [
