@@ -4,6 +4,7 @@ import type {
   AskRead,
   AskThread,
   CommentWithTrees,
+  DispatchEvent,
   InboxRow,
   MessageWithTrees,
   MyReplyRow,
@@ -11,6 +12,8 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isDecisionAsk } from "../inbox/ask-decision";
+import { writtenEntry } from "../issue-page/threads/thread-marks";
+import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
 
 export type IssueOfThreads = NonNullable<MyReplyRow["issue"]>;
@@ -96,6 +99,41 @@ function sourceId(source: IssueThreadSource): string {
     case "message":
       return source.row.message.id;
   }
+}
+
+function sourceEntries(source: IssueThreadSource): string[] {
+  switch (source.kind) {
+    case "ask":
+      return [source.row.id, ...(source.row.thread.replies ?? []).map((reply) => reply.id)];
+    case "comment":
+      return [source.row.comment.id, ...(source.row.replies ?? []).map((reply) => reply.id)];
+    case "message":
+      return [source.row.message.id, ...(source.row.replies ?? []).map((reply) => reply.id)];
+  }
+}
+
+export function issueEventMarks(
+  streams: readonly IssueThreadStream[],
+  events: readonly DispatchEvent[] | undefined,
+  lastRead: number | undefined,
+  reader: string | undefined
+): ReadonlyMap<string, number> {
+  const marks = new Map<string, number>();
+  if (events === undefined || lastRead === undefined || reader === undefined) return marks;
+  const threadOf = new Map<string, string>();
+  for (const stream of streams) {
+    for (const source of stream.sources) {
+      const thread = sourceId(source);
+      for (const entry of sourceEntries(source)) threadOf.set(entry, thread);
+    }
+  }
+  for (const event of events) {
+    const entry = writtenEntry(event);
+    const thread = entry === undefined ? undefined : threadOf.get(entry);
+    if (thread === undefined || event.seq <= lastRead || isViewer(event.actor, reader)) continue;
+    marks.set(thread, (marks.get(thread) ?? 0) + 1);
+  }
+  return marks;
 }
 
 export function sourcePosition(source: IssueThreadSource): string {

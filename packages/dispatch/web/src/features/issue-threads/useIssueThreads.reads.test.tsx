@@ -49,6 +49,7 @@ import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
+import { threadEventsQuery } from "../issue-page/threads/thread-reads";
 import { askQuery, commentQuery } from "../refs/reference-target";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
@@ -100,6 +101,7 @@ function handoff(id: string, created_at: string, issue_key = ISSUE.key): Handoff
 function seededClient(seed: {
   readonly asks?: readonly AskRead[];
   readonly comments?: CommentThreadPage["threads"];
+  readonly events?: readonly DispatchEvent[];
   readonly handoffs?: readonly HandoffSummary[];
   readonly more?: boolean;
   readonly replies?: readonly MyReplyRow[];
@@ -148,6 +150,10 @@ function seededClient(seed: {
   client.setQueryData(userStateQuery().queryKey, {});
   client.setQueryData(["events", ISSUE.key, "head"], []);
   client.setQueryData(["events", ISSUE.key, "unread-boundary", 0], []);
+  client.setQueryData(threadEventsQuery(ISSUE.key).queryKey, {
+    pageParams: [null],
+    pages: [[...(seed.events ?? [])]],
+  });
   return client;
 }
 
@@ -1485,6 +1491,106 @@ function issueEvent(seq: number, created_at: string): DispatchEvent {
 function issueState(lastReadSeq: number): UserIssueState {
   return { dismissed: [], last_read_seq: lastReadSeq, pinned: false, seq: 0 };
 }
+
+function writtenBy(
+  seq: number,
+  entry: string,
+  actor: DispatchEvent["actor"] = { id: "bob", kind: "user" }
+): DispatchEvent {
+  return {
+    ...issueEvent(seq, "2026-11-26T12:05:00Z"),
+    actor,
+    payload: { id: entry },
+  } as DispatchEvent;
+}
+
+function othersThread(id: string, minute: number, replies: readonly string[]) {
+  const thread = commentThread(id, minute);
+  const author = { id: "bob", kind: "user" as const };
+  return {
+    ...thread,
+    comment: { ...thread.comment, author },
+    replies: replies.map((reply) => ({ ...thread.comment, author, id: reply, reply_to: id })),
+  };
+}
+
+test("All marks a thread the reader is not in from the issue's read mark: the events past it in that thread's entries that others wrote, and only on its list row", () => {
+  const theirs = othersThread("theirs", 5, ["theirs-1", "theirs-2"]);
+  const joined = othersThread("joined", 4, []);
+  const read = othersThread("read", 3, []);
+  const session = { id: "session-1", kind: "session" as const };
+  const client = seededClient({
+    comments: [theirs, joined, read],
+    events: [
+      writtenBy(9, "joined"),
+      writtenBy(8, "theirs-2", { id: "alice", kind: "user" }),
+      writtenBy(7, "theirs-1", session),
+      writtenBy(6, "elsewhere"),
+      writtenBy(5, "theirs"),
+      writtenBy(3, "read"),
+    ],
+    replies: [
+      {
+        ...issueThreadRow(ISSUE, {
+          kind: "comment",
+          row: { comment: joined.comment, last_activity_at: joined.last_activity_at, replies: [] },
+        }),
+        unread: false,
+        unread_count: 0,
+      },
+    ],
+  });
+  client.setQueryData(userStateQuery().queryKey, { [ISSUE.key]: issueState(4) });
+
+  const list = hookOf("all", client).current;
+
+  const marks = list.rows.map((entry) =>
+    "thread" in entry && entry.thread !== undefined && entry.row.kind === "thread"
+      ? [entry.thread.thread_id, entry.row.thread.unread, entry.row.thread.unread_count]
+      : []
+  );
+  expect(marks, "the list rows' marks").toEqual([
+    ["theirs", true, 2],
+    ["joined", false, 0],
+    ["read", false, 0],
+  ]);
+  const opened = list.rows.flatMap((entry) =>
+    "thread" in entry && entry.thread !== undefined ? [entry.thread.unread] : []
+  );
+  expect(opened, "the records the pane opens carry no mark").toEqual([false, false, false]);
+});
+
+test("All marks no thread from the issue's events while the reader's own replies are unread or hold more threads than they list", () => {
+  const seed = {
+    comments: [othersThread("theirs", 5, [])],
+    events: [writtenBy(5, "theirs")],
+  };
+  const marksOf = (client: QueryClient) =>
+    hookOf("all", client).current.rows.map((entry) =>
+      entry.row.kind === "thread" ? entry.row.thread.unread : undefined
+    );
+  const whole = seededClient(seed);
+  expect(marksOf(whole), "a whole set of the reader's replies").toEqual([true]);
+
+  const longer = seededClient(seed);
+  longer.setQueryData(myRepliesOwnerQuery({ issue: ISSUE.key }).queryKey, {
+    as_of: "2026-11-26T12:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows: [],
+    total: 201,
+  });
+  expect(marksOf(longer), "a set that lists fewer threads than it holds").toEqual([false]);
+
+  const pending = spyOn(api, "listMyReplies").mockReturnValue(new Promise(() => {}));
+  try {
+    const unread = seededClient(seed);
+    unread.removeQueries({ queryKey: myRepliesOwnerQuery({ issue: ISSUE.key }).queryKey });
+    expect(marksOf(unread), "a set not yet read").toEqual([false]);
+  } finally {
+    pending.mockRestore();
+  }
+});
 
 async function rowDrawn(id: string): Promise<HTMLElement> {
   return waitFor(() => {

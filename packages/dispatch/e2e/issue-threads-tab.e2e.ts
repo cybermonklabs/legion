@@ -22,6 +22,7 @@ import {
   getComment,
   getIssueEvents,
   getMyState,
+  listMyReplies,
   putIssueState,
   resolveAsk,
   resolveComment,
@@ -37,6 +38,8 @@ import {
 } from "./filters";
 import { nextFrames } from "./frames";
 import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -1760,6 +1763,77 @@ test("sorted by Type, the newest thread's row a pixel inside the list's lower ed
       })
       .toBe(head?.seq ?? -1);
     expect(marks).toHaveLength(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds two threads of another person, opens one, waits out the dwell and reloads.
+test("a thread the reader took no part in shows the issue's mark, opening it writes no personal Inbox row, read mark or dismissal version and keeps that mark, and the mark goes without a reload once the newest thread marks the issue read", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const theirs = await createComment(
+    issue.key,
+    { body: "Mirror two replays from its checkpoint." },
+    { login: "bob" }
+  );
+  await createComment(
+    issue.key,
+    { body: "Its checkpoint is two minutes old.", reply_to: theirs.id },
+    asSession()
+  );
+  const newer = await createComment(
+    issue.key,
+    { body: "Mirror three is current." },
+    { login: "bob" }
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() !== "GET" && pathname.startsWith("/api/v1/me/")) {
+        writes.push(`${request.method()} ${pathname}`);
+      }
+    });
+    const marked = row(page, theirs.id).locator('[aria-label="Unread"]');
+    await page.goto(`${threadsAt(issue.key)}&q=${encodeURIComponent("Mirror two")}`);
+    await expect(row(page, theirs.id), "All lists the thread").toHaveCount(1);
+    await expect(marked, "the issue's mark on a thread the reader took no part in").toHaveCount(1);
+    await expect(row(page, newer.id), "the search leaves the newest thread out").toHaveCount(0);
+    await row(page, theirs.id).locator("time").first().click();
+    await expect(pane(page).getByText("Its checkpoint is two minutes old.")).toBeVisible();
+    await page.waitForTimeout(DWELL_MS * 3);
+
+    expect(writes, "the reader's own writes while the thread is open").toEqual([]);
+    expect(
+      await sql(
+        `select count(*) from user_threads where login = 'alice' and thread_id = ${sqlLiteral(theirs.id)}::uuid`
+      ),
+      "the reader's own row of the thread, with its read mark and dismissal version"
+    ).toBe("0");
+    const replies = await listMyReplies({ issue: issue.key }, { login: "alice" });
+    expect((replies.rows ?? []).map((one) => one.thread_id)).not.toContain(theirs.id);
+    expect((await getMyState("alice"))[issue.key]?.last_read_seq ?? 0).toBe(0);
+    await expect(marked, "the mark stays once the thread is open").toHaveCount(1);
+    await page.reload();
+    await expect(marked, "the mark stays after a reload").toHaveCount(1);
+    await page.getByRole("searchbox", { name: "Search threads" }).fill("");
+    await expect(row(page, newer.id)).toHaveCount(1);
+    await expect
+      .poll(async () => (await getMyState("alice"))[issue.key]?.last_read_seq ?? 0, {
+        message: "the newest thread on screen marks the issue read",
+      })
+      .toBeGreaterThan(0);
+    await expect(row(page, theirs.id)).toHaveCount(1);
+    await expect(
+      marked,
+      "the mark goes once the issue is read through its newest event"
+    ).toHaveCount(0);
   } finally {
     await alice.close();
   }
