@@ -915,10 +915,11 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // and left pending it would hold every overlapping ask to ErrRequestPending until it expired, or
 // wait beside the request kept or the one decided at once until then. The broker cancels it in this
 // transaction, once the policy's evaluation has answered, through endPendingRequests
-// (brokerMovedEnd, BrokerMovedDetail). A request that needs a decision can join only the oldest
-// request it kept for the same session, and only when the names, lifetime and target join. If
-// they differ it refuses ErrRequestPending. With none kept for that session, it writes the new
-// request only if it fits the enrollment's cap. A request decided at once is written as it is.
+// (brokerMovedEnd, BrokerMovedDetail). A request that needs a decision joins the oldest request
+// it kept for the same session with matching names, lifetime and target. When no request matches
+// but one overlaps in that session, ErrRequestPending names the oldest overlap. With none kept for
+// that session, it writes a new request if it fits the enrollment's cap. A request decided at once
+// is written as it is.
 // The ends commit on each of those paths, the refusal's included, since a refusal writes
 // no row and the transaction then holds the ends alone, and each end is logged once that commit
 // has succeeded (logBrokerMoved, RequestEndedBrokerMovedMessage, naming the request the session
