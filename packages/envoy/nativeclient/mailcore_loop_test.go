@@ -465,6 +465,65 @@ func TestMailCore_EN6_TheEndWaitsForNoReceiptThatCannotGo(t *testing.T) {
 	})
 }
 
+func TestMailCore_EN1_TheEndOfTheListWaitsForTheRoles(t *testing.T) {
+	t.Parallel()
+	ends := func(t *testing.T, copies uint64) *coreCase {
+		w := signedCore(t)
+		if copies > 0 {
+			w.hears(copies)
+			w.page(pageOf(copies, copies))
+		}
+		w.list, w.c.awaitsRoles = nil, true
+		w.c.ends(w.now.Add(10*time.Second), time.Second)
+		w.pump()
+		w.passes(4 * time.Second)
+		return w
+	}
+	want := func(t *testing.T, w *coreCase, goes bool, when string) {
+		t.Helper()
+		if isOut := w.list != nil && w.list.End != ""; isOut != goes {
+			t.Fatalf("%s the list %+v is out, want its end %t", when, w.list, goes)
+		}
+	}
+	t.Run("they are through", func(t *testing.T) {
+		t.Parallel()
+		w := ends(t, 0)
+		want(t, w, false, "while a role is open")
+		w.c.awaitsRoles = false
+		w.pump()
+		want(t, w, true, "after the roles")
+	})
+	t.Run("a role is open at the bound", func(t *testing.T) {
+		t.Parallel()
+		w := ends(t, 0)
+		w.passes(6*time.Second - time.Millisecond)
+		want(t, w, false, "just before the bound")
+		w.passes(time.Millisecond)
+		want(t, w, true, "at the bound")
+	})
+	t.Run("the own mail is open longer", func(t *testing.T) {
+		t.Parallel()
+		w := ends(t, 1)
+		w.c.awaitsRoles = false
+		w.pump()
+		want(t, w, false, "while the own message is open")
+		w.handles(nameOf(1))
+		want(t, w, false, "while its receipt has no answer")
+		w.confirmReceipt()
+		want(t, w, true, "after both")
+	})
+	t.Run("the own mail is through first", func(t *testing.T) {
+		t.Parallel()
+		w := ends(t, 1)
+		w.handles(nameOf(1))
+		w.confirmReceipt()
+		want(t, w, false, "while a role is open")
+		w.c.awaitsRoles = false
+		w.pump()
+		want(t, w, true, "after both")
+	})
+}
+
 func TestMailCore_EN6_TheEndWaitsForTheReceiptOfAGapThatAnUnsavedListNamesToo(t *testing.T) {
 	t.Parallel()
 	w := signedCore(t)

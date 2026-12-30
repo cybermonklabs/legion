@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -72,6 +73,8 @@ type callTo struct {
 type boxRefusal struct {
 	boxCall
 	store  string
+	left   uint64
+	leftAs callTo
 	seq    uint64
 	reason native.SessionRefuseReason
 }
@@ -207,6 +210,9 @@ func (b *inbox) restart(now time.Time, sameConnection bool) {
 	}
 	for _, r := range b.refusals {
 		if sameConnection {
+			if r.number != 0 {
+				r.left, r.leftAs = r.number, callTo{aRefusal, r.store}
+			}
 			r.number = 0
 		} else {
 			r.connected(now)
@@ -269,12 +275,22 @@ func (b *inbox) readsWhatIsHeardOf(now time.Time) {
 
 func (b *inbox) put(c native.SessionMailCopy, page bool, now time.Time) {
 	item := &boxItem{key: c.MessageID, copy: &c, page: page}
-	item.fault = b.limits.judge(c)
-	if item.fault != nil && item.fault.silent {
-		b.refuse(item, item.fault.reason, now)
-		return
+	if !b.refusesUnasked(item, now) {
+		b.items = append(b.items, item)
 	}
-	b.items = append(b.items, item)
+}
+
+func (b *inbox) refusesUnasked(i *boxItem, now time.Time) bool {
+	i.fault = b.limits.judge(*i.copy)
+	// The host of an earlier program can have finished what a page brings, so this host decides on it first.
+	if i.fault != nil && i.fault.isMode && i.page && !b.known[i.key].isHad {
+		i.fault = nil
+	}
+	if i.fault == nil || !i.fault.silent {
+		return false
+	}
+	b.refuse(i, i.fault.reason, now)
+	return true
 }
 
 func (b *inbox) refuse(i *boxItem, reason native.SessionRefuseReason, now time.Time) {
@@ -338,12 +354,14 @@ func (b *inbox) mayGo(kind callKind, now time.Time) bool {
 	return !now.Before(b.sentAway[callTo{kind, b.store}].at)
 }
 
-func (b *inbox) readNamesStore() bool { return b.reading == readingStands || b.reach != 0 }
+func (b *inbox) readNamesStore(now time.Time) bool {
+	return b.reading == readingStands || b.reach != 0 && (b.reading != noReading || b.mayGo(aRead, now))
+}
 
 func (b *inbox) readDue(now time.Time) bool {
 	isForOther := b.otherStore || b.readForOther
 	if !b.online || !b.reads || b.listDue || !b.read.isDue(now) || now.Before(b.restUntil) && !isForOther || now.Before(b.until) ||
-		b.readNamesStore() && !b.mayGo(aRead, now) {
+		b.readNamesStore(now) && !b.mayGo(aRead, now) {
 		return false
 	}
 	if b.reading == noReading {
@@ -383,7 +401,8 @@ func (b *inbox) next(now time.Time) (due boxDue) {
 	if !b.online || b.reading == noReading {
 		return due
 	}
-	for _, id := range slices.Sorted(maps.Keys(b.refusals)) {
+	longest := func(x, y string) int { return cmp.Or(b.refusals[x].at.Compare(b.refusals[y].at), cmp.Compare(x, y)) }
+	for _, id := range slices.SortedFunc(maps.Keys(b.refusals), longest) {
 		r, seq := b.refusals[id], b.numberOf(id)
 		if seq != 0 && r.store != b.store {
 			r.boxCall, r.store = boxCall{at: r.earliest(now), until: r.until}, b.store
@@ -420,19 +439,22 @@ func (b *inbox) countsRead() {
 
 func (b *inbox) nextRead(now time.Time) *native.SessionMailRequest {
 	b.countsRead()
+	if !now.Before(b.restUntil) {
+		b.restUntil = time.Time{}
+	}
 	b.readAfter = nil
-	request := native.SessionMailRequest{Reach: b.reach, After: map[string]uint64{}}
+	request := native.SessionMailRequest{After: map[string]uint64{}}
 	if b.reading == readingStands {
 		after := b.number.Seq
 		b.readAfter, request.After[b.session] = &after, after
 	}
-	if b.readNamesStore() {
-		request.MailboxID = b.store
+	if b.readNamesStore(now) {
+		request.MailboxID, request.Reach = b.store, b.reach
 		b.goesTo(callTo{aRead, b.store}, now)
 	}
 	b.readForOther = b.readForOther || b.otherStore
 	b.gapHeard, b.otherStore = false, false
-	b.readWanted, b.readReach, b.readStore = true, b.reach, b.store
+	b.readWanted, b.readReach, b.readStore = true, request.Reach, b.store
 	request.RequestID = callID(b.call(&b.read, now))
 	return &request
 }
@@ -517,7 +539,8 @@ func (b *inbox) giveNext(now time.Time) (gives []boxGive) {
 		}
 	}
 	calls := b.count(open)
-	for _, i := range b.items {
+	for at := 0; at < len(b.items); at++ {
+		i := b.items[at]
 		if calls == b.limits.open {
 			break
 		}
@@ -526,6 +549,11 @@ func (b *inbox) giveNext(now time.Time) (gives []boxGive) {
 		}
 		if now.Before(b.pauses[i.key]) {
 			break
+		}
+		if i.copy != nil && b.refusesUnasked(i, now) {
+			b.items = slices.Delete(b.items, at, at+1)
+			at--
+			continue
 		}
 		i.state = open
 		b.countsCopy(i)
@@ -631,7 +659,11 @@ func (b *inbox) putsOff(i *boxItem, now time.Time) {
 	i.state = putOff
 	if i.old || b.reading == readingAgain {
 		b.oldsPutOff = true
-		b.readsAgain(b.pauses[i.key])
+		at := b.pauses[i.key]
+		if b.reading == readingAgain && !b.restUntil.IsZero() {
+			at = b.restUntil
+		}
+		b.readsAgain(at)
 	}
 }
 
@@ -680,7 +712,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		if b.store == "" {
 			b.enters(a.Result.MailboxID)
 		}
-		b.pageIsDropped(*a.Result, b.readAfter, b.calls, b.isHeld)
+		b.pageIsDropped(*a.Result, b.readAfter, b.calls)
 		b.gapsStand(a.Result.Gaps)
 		b.read = boxCall{at: now}
 		if b.store == a.Result.MailboxID {
@@ -694,6 +726,9 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		return false, err
 	}
 	b.readWanted, b.readForOther = false, false
+	if b.reading == readingStands {
+		b.restUntil = time.Time{}
+	}
 	if store != "" && store != b.store {
 		b.entersStore(now)
 	}
@@ -840,15 +875,19 @@ func (b *inbox) isReceived(p native.SessionPlaces, now time.Time) {
 
 func (b *inbox) refusalAnswered(id string, number uint64, a *native.SessionCallAnswer[native.SessionRefuseResult], now time.Time) {
 	r := b.refusals[id]
+	if r != nil && a != nil && number == r.left && a.Refusal == nil {
+		delete(b.sentAway, r.leftAs)
+		if r.number == 0 {
+			r.boxCall = boxCall{at: now}
+		}
+	}
 	if r == nil || a == nil || !r.ends(number) {
 		return
 	}
 	switch refusal := a.Refusal; {
 	case refusal != nil && refusal.Code == native.SessionCallRefusalOtherMailbox:
 		b.isSentAway(callTo{aRefusal, r.store}, now)
-		if b.isElsewhere(&r.boxCall, number, refusal.MailboxID, now) {
-			r.at = now
-		}
+		b.isElsewhere(&r.boxCall, number, refusal.MailboxID, now)
 	case refusal != nil:
 		r.refused(*refusal, now, b.limits.spread)
 	default:

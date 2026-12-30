@@ -107,7 +107,7 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 	if c.store != m.store {
 		m.otherStore = true
 		if !c.isGap && c.id != "" {
-			m.isTold(c.id, c.store, c.spot, read, isHeld)
+			m.isTold(c.id, c.store, c.spot, read)
 		}
 		return dropped
 	}
@@ -115,7 +115,7 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 		c.list.logID == first.logID && c.list.seq >= first.seq
 	if fits && free {
 		isNew := m.isNew(c.id, isHeld)
-		m.shows(c.id, c.spot, read, isHeld)
+		m.shows(c.id, c.spot, read)
 		m.number = c.spot
 		if isNew {
 			return nextInLine
@@ -123,9 +123,8 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 		return alreadyKnown
 	}
 	m.hears(c.Seq)
-	isBelow := c.Seq <= m.answered()
-	if !c.isGap && c.id != "" && (!isBelow || !m.isNew(c.id, isHeld)) {
-		m.isTold(c.id, m.store, c.spot, read, isHeld).isPassed = isBelow
+	if !c.isGap && c.id != "" {
+		m.isTold(c.id, m.store, c.spot, read)
 	}
 	return dropped
 }
@@ -168,7 +167,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 		if m.isNew(c.MessageID, isHeld) && !slices.ContainsFunc(fresh, func(f native.SessionMailCopy) bool { return f.MessageID == c.MessageID }) {
 			fresh = append(fresh, c)
 		}
-		m.shows(c.MessageID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read, isHeld)
+		m.shows(c.MessageID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read)
 	}
 	m.more, m.until = more, until
 	if named && m.reach <= m.number.Seq {
@@ -177,7 +176,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 	return fresh, nil
 }
 
-func (m *mailbox) pageIsDropped(p native.SessionMailPage, after *uint64, read uint64, isHeld func(string) bool) {
+func (m *mailbox) pageIsDropped(p native.SessionMailPage, after *uint64, read uint64) {
 	isPresent := p.MailboxID == m.store
 	if _, named := p.Through[m.session]; named && after == nil && isPresent {
 		m.standsBelow(p)
@@ -189,7 +188,7 @@ func (m *mailbox) pageIsDropped(p native.SessionMailPage, after *uint64, read ui
 		if isPresent {
 			m.hears(c.Seq)
 		}
-		m.isTold(c.MessageID, p.MailboxID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read, isHeld)
+		m.isTold(c.MessageID, p.MailboxID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read)
 	}
 }
 

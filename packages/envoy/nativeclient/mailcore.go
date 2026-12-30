@@ -15,6 +15,7 @@ type mailCore struct {
 	projects []string
 	saving   *mailSave
 
+	awaitsRoles bool
 	hadPage     bool
 	lastHandled *native.SessionHandled
 }
@@ -171,7 +172,7 @@ func (c *mailCore) isSaved(save uint64, now time.Time) {
 func (c *mailCore) isPutOff(save uint64, now time.Time) { c.list.isPutOff(save, now) }
 
 func (c *mailCore) next(now time.Time) mailDue {
-	due := mailDue{list: c.list.next(now, c.list.state() == listWaitsToEnd && c.isBusy())}
+	due := mailDue{list: c.list.next(now, c.list.state() == listWaitsToEnd && (c.awaitsRoles || c.isBusy()))}
 	if n := due.list.news; n != nil {
 		due.list.news = nil
 		if c.saving == nil || c.saving.number != n.number {

@@ -804,15 +804,22 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where a receipt's answer and a page from the start cross, the lower place counts, since a restore may have set the service back: a message that comes twice is known by its id, and one below a place that no longer stands would never come.
 
 - What a session of `nativeclient` knows of its messages stands in one part (`messages.go`), and the place of a receipt, the numbers of the refusals, the number at the host and the forgetting are asked there alone.
-  Each fact on a message stands once. Its numbers and its end are on its record, and what waits, is with the host or was put off stands in the row: a number that a second list repeats stays behind there when only one of the two hears of a change.
+  Each fact on a message stands once.
+  Its numbers and its end are on its record, and what waits, is with the host or was put off stands in the row: a number that a second list repeats stays behind there when only one of the two hears of a change.
   A message can have several numbers in one mailbox, and its lowest and its highest answer different questions: the lowest holds the place until the message has ended, the highest says when its id may go.
   Each number carries its mailbox, so a change of the mailbox changes no record, and what was known holds again when that mailbox comes back.
   What a page or a live copy that was dropped has said counts too, since nobody else says it: such a message holds the place until a page has gone over its number whose read went out after that word, and until then one read from the start is owed.
-  A copy that comes late with a number at or below the answered place holds nothing and brings no read. Only a message that has ended keeps that number, so that it is still known if the service is set back.
+  That also holds for a number at or below the answered place, since the service can have been set back without the part's knowing.
+  Whether the host takes the mode of a message is asked when the message comes and again each time it goes to the host, since the modes can change while it waits.
+  The library refuses by the mode only what came live and what this program's host has put off.
+  What a page brings goes to the host first, since the host of an earlier program can have finished it.
   A message that was refused, and a gap that was saved, are known while the program runs, so neither reaches the host again when the service is set back.
   Two copies of the service can differ for minutes, as in a rollout: one answers a call with another mailbox, and the page of the next read names the first one again.
-  So a call that was sent elsewhere goes to the same mailbox again only with growing pauses. They are counted for each kind of call and each mailbox, and only an answer that says how such a call went ends them. No page does, since it comes from the other copy.
-  A page of another mailbox than its read named, and another mailbox for a read that named none, count as answers that cannot be read, and a page that ends below the number that its read asked for counts like one that says `more`. A right service sends none of them, and one that is wrong must not be asked as fast as it answers.
+  So a call that was sent elsewhere goes to the same mailbox again only with growing pauses.
+  They are counted for each kind of call and each mailbox, and only an answer that says how such a call went ends them.
+  The page of a read that names no mailbox does not, since it can come from the other copy.
+  A page of another mailbox than its read named, and another mailbox for a read that named none, count as answers that cannot be read, and a page that ends below the number that its read asked for counts like one that says `more`.
+  A right service sends none of them, and one that is wrong must not be asked as fast as it answers.
   All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
   Of the messages that it has forgotten the part keeps the last 256 numbers and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
 

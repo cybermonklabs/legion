@@ -16,6 +16,7 @@ type mailFault struct {
 	reason native.SessionRefuseReason
 	format float64
 	silent bool
+	isMode bool
 }
 
 func wireFormat(format float64) uint64 {
@@ -54,7 +55,9 @@ func mailJudge(session string, capabilities []string) func(native.SessionMailCop
 		}
 		_, _, dispatch := native.ParseDispatchAgentSubject(c.OriginSubject)
 		if (strings.HasPrefix(c.OriginSubject, contracts.AgentTopicPrefix) || dispatch) && !mailModeAllowed(envelope.Payload, capabilities) {
-			return refuse(native.RefuseKindHostRefused, true)
+			fault := refuse(native.RefuseKindHostRefused, true)
+			fault.isMode = true
+			return fault
 		}
 		return nil
 	}

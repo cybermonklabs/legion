@@ -53,14 +53,11 @@ func (m *messages) isNew(id string, isHeld func(string) bool) bool {
 	return (k == nil || k.end == endNone) && !isHeld(id)
 }
 
-func (m *messages) isTold(id, store string, at spot, read uint64, isHeld func(string) bool) *messageCopy {
+func (m *messages) isTold(id, store string, at spot, read uint64) *messageCopy {
 	k := m.known[id]
 	if k == nil {
 		k = &message{}
 		m.known[id] = k
-	}
-	if store == m.store && m.isNew(id, isHeld) {
-		m.losesPlace(at.Seq)
 	}
 	heard := messageCopy{spot: at, store: store, heardWith: read}
 	if i := slices.IndexFunc(k.copies, func(c messageCopy) bool { return c.store == store && c.Seq == at.Seq }); i >= 0 {
@@ -80,9 +77,9 @@ func (m *messages) losesPlace(seq uint64) {
 	}
 }
 
-func (m *messages) shows(id string, at spot, read uint64, isHeld func(string) bool) {
+func (m *messages) shows(id string, at spot, read uint64) {
 	m.losesPlace(at.Seq)
-	c := m.isTold(id, m.store, at, read, isHeld)
+	c := m.isTold(id, m.store, at, read)
 	c.spot, c.isShown = at, true
 }
 

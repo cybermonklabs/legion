@@ -54,7 +54,10 @@ HOST_WORDS = [
 ]
 
 # keep
-EVENT_ORDERS = ["TestEveryOrderOfEventsOnARole"]
+EVENT_ORDERS = [
+    "TestEveryOrderOfEventsOnARole",
+    "TestInbox_NoCallGoesRoundWhileAnAnswerStaysWrong",
+]
 
 go_test(
     name = "nativeclient_test",

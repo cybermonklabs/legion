@@ -72,7 +72,7 @@ func TestMailCore_LO3_WhatSaysNothingOfTheLogStartsNoSignIn(t *testing.T) {
 		{"a bad list number", 41, func(_ *coreCase, l *liveCopy, _ *native.SessionMailCopy) { l.list.seq = 0 }, true},
 		{"a bad kind", 41, func(_ *coreCase, _ *liveCopy, whole *native.SessionMailCopy) { whole.Kind = "" }, true},
 		{"another mailbox", 41, func(_ *coreCase, l *liveCopy, _ *native.SessionMailCopy) { l.store = storeTwo }, true},
-		{"a copy that a page has passed", 40, func(*coreCase, *liveCopy, *native.SessionMailCopy) {}, false},
+		{"a copy that a page has passed", 40, func(*coreCase, *liveCopy, *native.SessionMailCopy) {}, true},
 		{"a closed connection", 41, func(w *coreCase, _ *liveCopy, _ *native.SessionMailCopy) { w.c.disconnect() }, false},
 	} {
 		t.Run(run.name, func(t *testing.T) {
