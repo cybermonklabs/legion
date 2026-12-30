@@ -1,13 +1,14 @@
 import type {
   SessionHandled,
   SessionLiveCopy,
+  SessionMailCopy,
   SessionMailGap,
   SessionMailPage,
   SessionMailPageGap,
   SessionMailRequest,
-  SessionMessageCopy,
   SessionPlace,
 } from "@legion/contracts/envoy-native";
+import { copyOf, type Kind } from "./mailbox-order-copies";
 
 export const SESSION = "s";
 
@@ -17,11 +18,24 @@ const WAIT_LONG_MS = 30 * 24 * 60 * 60_000;
 
 interface Stored {
   readonly spot: SessionPlace;
-  readonly copy?: SessionMessageCopy;
+  readonly copy?: SessionMailCopy;
   isHidden: boolean;
 }
 
-/** What a receipt says, and the mailbox in which its numbers count. */
+interface Box {
+  readonly store: string;
+  readonly stored: Stored[];
+  readonly before: { readonly place: bigint; readonly gaps: readonly SessionMailPageGap[] }[];
+  place: bigint;
+}
+
+interface Log {
+  readonly name: string;
+  readonly places: Map<string, bigint>;
+  seq: bigint;
+  list: bigint;
+}
+
 export interface Receipt {
   readonly store: string;
   readonly spot?: SessionPlace;
@@ -29,114 +43,127 @@ export interface Receipt {
   readonly gaps: readonly SessionMailGap[];
 }
 
-/** All fields of a gap's name, without `open_start`. */
+export type How =
+  | "whole"
+  | "waits before a copy"
+  | "waits long before a copy"
+  | "behind"
+  | "says more in vain";
+
 export function gapName(gap: SessionMailGap): string {
   const { kind, session, mailbox_id, last_lost, since, to } = gap;
   return JSON.stringify([kind, session, mailbox_id, `${last_lost}`, since, to]);
 }
 
-/** Whether `next` replaces `old` as the last copy that the host handled, for a service or a library with `log`. */
 export function isNewer(next: SessionHandled, old: SessionHandled | null, log: string): boolean {
   if (old === null) return true;
   return next.log_id === old.log_id ? next.log_seq > old.log_seq : next.log_id === log;
 }
 
-/**
- * The mailbox of one session with its record, and the log and the list from which fan-out copies. A copy made again
- * keeps the message's old place in the log.
- */
 export class MailService {
-  store = "m1";
-  log = "l1";
-  list = 1n;
-  last = 0n;
-  place = 0n;
   handled: SessionHandled | null = null;
   gaps: SessionMailPageGap[] = [];
   late?: SessionLiveCopy;
-  #stored: Stored[] = [];
-  readonly #logPlaces = new Map<string, bigint>();
+  #box: Box = { store: "m1", stored: [], before: [], place: 0n };
+  #log: Log = { name: "l1", places: new Map(), seq: 0n, list: 1n };
+  readonly #leftBoxes: Box[] = [];
+  readonly #leftLogs: Log[] = [];
   #lost: string[] = [];
   #ids = 0;
-  #logSeq = 0n;
+  #boxes = 1;
+  #logs = 1;
   #losses = 0;
   #isFallUntold = false;
 
-  get visible(): readonly SessionMessageCopy[] {
-    return this.#stored.flatMap(({ copy, isHidden }) =>
+  get store(): string {
+    return this.#box.store;
+  }
+
+  get place(): bigint {
+    return this.#box.place;
+  }
+
+  get last(): bigint {
+    return this.#box.stored.at(-1)?.spot.seq ?? 0n;
+  }
+
+  get log(): string {
+    return this.#log.name;
+  }
+
+  get list(): bigint {
+    return this.#log.list;
+  }
+
+  get visible(): readonly SessionMailCopy[] {
+    return this.#box.stored.flatMap(({ copy, isHidden }) =>
       copy === undefined || isHidden ? [] : [copy]
     );
   }
 
-  stores(id = `x${++this.#ids}`, list_seq = this.list): SessionLiveCopy {
-    const spot = this.#next(this.#logPlaces.get(id));
-    this.#logPlaces.set(id, spot.log_seq);
-    const copy: SessionMessageCopy = {
-      ...spot,
-      session: SESSION,
-      message_id: id,
-      before: spot.seq - 1n,
-      list_seq,
-      kind: "message",
-      first_at: 0,
-      publication_digest: "",
-      publisher: "",
-      mention_dedupe_keys: new Map(),
-      origin_subject: "",
-      origin_project: "",
-      body: "",
-    };
-    this.#stored.push({ spot, copy, isHidden: false });
+  storesList(): void {
+    this.#log.list += 1n;
+  }
+
+  losesList(): boolean {
+    if (this.#log.list === 1n) return false;
+    this.#log.list -= 1n;
+    return true;
+  }
+
+  stores(kind: Kind = "message", list_seq = this.list, id = `x${++this.#ids}`): SessionLiveCopy {
+    const spot = this.#next(this.#log.places.get(id));
+    this.#log.places.set(id, spot.log_seq);
+    const name = { ...spot, session: SESSION, message_id: id, before: spot.seq - 1n, list_seq };
+    const copy = copyOf(kind, name);
+    this.#box.stored.push({ spot, copy, isHidden: false });
     return { mailbox_id: this.store, copy };
   }
 
-  storesAgain(which: "first" | "last"): SessionLiveCopy | undefined {
-    const ids = this.visible
-      .map(({ message_id: id }) => id)
-      .filter((id) => this.#logPlaces.has(id));
-    const id = ids.at(which === "first" ? 0 : -1);
-    return id === undefined ? undefined : this.stores(id);
+  storesAgain(which: 0 | -1): SessionLiveCopy | undefined {
+    const known = this.visible.filter(({ message_id: id }) => this.#log.places.has(id));
+    return this.#copiesAgain(known.at(which)?.message_id);
   }
 
   storesLost(): SessionLiveCopy | undefined {
     const id = this.#lost.shift();
-    return id === undefined || !this.#logPlaces.has(id) ? undefined : this.stores(id);
+    return id !== undefined && this.#log.places.has(id) ? this.#copiesAgain(id) : undefined;
   }
 
   storesGap(): SessionLiveCopy {
     const spot = this.#next();
-    this.#stored.push({ spot, isHidden: false });
+    this.#box.stored.push({ spot, isHidden: false });
     this.notesGap();
     return { mailbox_id: this.store, copy: { kind: "gap", seq: spot.seq } };
   }
 
-  notesGap(): void {
+  notesGap(): SessionMailPageGap {
     this.#losses += 1;
     const since = this.#losses;
-    this.gaps.push({ kind: "lost", session: SESSION, mailbox_id: this.store, since });
+    const gap = { kind: "lost", session: SESSION, mailbox_id: this.store, since };
+    this.gaps.push(gap);
+    return gap;
   }
 
   hides(isHidden: boolean): boolean {
-    const one = this.#stored.find(
+    const one = this.#box.stored.find(
       (other) => other.copy !== undefined && other.isHidden !== isHidden
     );
     if (one !== undefined) one.isHidden = isHidden;
     return one !== undefined;
   }
 
-  page(
-    request: Omit<SessionMailRequest, "request_id">,
-    how: "whole" | "waits before a copy" | "waits long before a copy" | "behind"
-  ): SessionMailPage | undefined {
+  page(request: Omit<SessionMailRequest, "request_id">, how: How): SessionMailPage | undefined {
     if (request.mailbox_id !== undefined && request.mailbox_id !== this.store) return undefined;
     const from = request.after.get(SESSION) ?? this.place;
     const known = how === "behind" && this.last > from ? this.last - 1n : this.last;
     const all = this.visible.filter(({ seq }) => seq > from && seq <= known);
     const isLong = how === "waits long before a copy";
     const unjudged = isLong || how === "waits before a copy" ? all.pop() : undefined;
-    const copies = all.slice(0, PAGE_MAX);
-    const more = all.length > copies.length;
-    const end = more ? copies.at(-1)?.seq : unjudged?.before;
+    const isStuck = how === "says more in vain";
+    const copies = isStuck ? [] : all.slice(0, PAGE_MAX);
+    const more = isStuck || all.length > copies.length;
+    const end = more ? (copies.at(-1)?.seq ?? from) : unjudged && unjudged.seq - 1n;
     const through = this.spotAt(end ?? known);
     const waits = !more && (unjudged !== undefined || through.seq < (request.reach ?? 0n));
     return {
@@ -154,8 +181,10 @@ export class MailService {
 
   receives(receipt: Receipt, isHeldBack: boolean): SessionPlace | undefined {
     if (receipt.store !== this.store) return undefined;
-    if (!isHeldBack && receipt.spot !== undefined && receipt.spot.seq > this.place)
-      this.place = receipt.spot.seq;
+    this.#remembers();
+    const { spot } = receipt;
+    if (spot !== undefined) this.#isFallUntold = false;
+    if (!isHeldBack && spot !== undefined && spot.seq > this.place) this.#box.place = spot.seq;
     if (receipt.handled !== null && isNewer(receipt.handled, this.handled, this.log))
       this.handled = receipt.handled;
     const named = new Set(receipt.gaps.map(gapName));
@@ -165,7 +194,8 @@ export class MailService {
 
   confirmsElsewhere(which: "one" | "all"): boolean {
     if (this.place === this.last) return false;
-    this.place = which === "one" ? this.place + 1n : this.last;
+    this.#remembers();
+    this.#box.place = which === "one" ? this.place + 1n : this.last;
     return true;
   }
 
@@ -176,51 +206,84 @@ export class MailService {
     return isGap;
   }
 
-  /**
-   * Whether a library can know that the place fell. Once another program took the gap that tells it, only a page from the
-   * place does, and only by a copy that is visible behind it.
-   */
   showsFall(isFromPlace: boolean): boolean {
     const isShown = isFromPlace && this.visible.some(({ seq }) => seq > this.place);
     return isShown || !this.#isFallUntold;
   }
 
   restoresRecords(): boolean {
-    if (this.place === 0n) return false;
-    this.place -= 1n;
+    const before = this.#box.before.pop();
+    if (before === undefined) return false;
+    const present = new Set(this.gaps.map(gapName));
+    this.#box.place = before.place;
+    this.gaps.push(...before.gaps.filter((gap) => !present.has(gapName(gap))));
     this.notesGap();
     return true;
   }
 
   restoresMailboxes(): boolean {
-    const copy = this.visible.at(-1);
-    if (copy !== undefined) this.late = { mailbox_id: this.store, copy };
-    this.store = `m${Number(this.store.slice(1)) + 1}`;
-    const lost = this.#stored.splice(-2);
-    this.#lost = lost.flatMap(({ copy }) => (copy === undefined ? [] : [copy.message_id]));
-    this.last = this.#stored.at(-1)?.spot.seq ?? 0n;
-    this.place = 0n;
+    this.#boxes += 1;
+    const stored = this.#box.stored.slice(0, -2).map((one) => ({ ...one }));
+    this.#leaves({ store: `m${this.#boxes}`, stored, before: [], place: 0n });
+    return true;
+  }
+
+  returnsMailbox(): boolean {
+    const box = this.#leftBoxes.pop();
+    if (box !== undefined) this.#leaves(box);
+    return box !== undefined;
+  }
+
+  restoresLog(): boolean {
+    this.#logs += 1;
+    const { places, seq } = this.#log;
+    this.#leftLogs.push(this.#log);
+    const kept = [...places].filter(([, place]) => place <= seq / 2n);
+    this.#log = { name: `l${this.#logs}`, places: new Map(kept), seq: seq / 2n, list: 1n };
     this.notesGap();
     return true;
   }
 
-  restoresLog(): boolean {
-    this.log = `l${Number(this.log.slice(1)) + 1}`;
-    this.#logSeq /= 2n;
-    for (const [id, place] of this.#logPlaces) if (place > this.#logSeq) this.#logPlaces.delete(id);
-    this.list = 1n;
+  returnsLog(): boolean {
+    const log = this.#leftLogs.pop();
+    if (log === undefined) return false;
+    this.#leftLogs.push(this.#log);
+    this.#log = log;
     this.notesGap();
     return true;
   }
 
   spotAt(seq: bigint): SessionPlace {
     const none = { seq: 0n, log_seq: 0n, log_id: this.log };
-    return this.#stored.find(({ spot }) => spot.seq === seq)?.spot ?? none;
+    return this.#box.stored.find(({ spot }) => spot.seq === seq)?.spot ?? none;
+  }
+
+  #leaves(next: Box): void {
+    const left = this.#box;
+    const copy = this.visible.at(-1);
+    if (copy !== undefined) this.late = { mailbox_id: left.store, copy };
+    const kept = new Set(next.stored.map((one) => one.copy?.message_id));
+    const ids = left.stored.flatMap(({ copy: one }) => (one === undefined ? [] : [one.message_id]));
+    this.#lost = [...new Set(ids)].filter((id) => !kept.has(id));
+    this.#leftBoxes.push(left);
+    this.#box = next;
+    this.notesGap();
+  }
+
+  #remembers(): void {
+    this.#box.before.push({ place: this.place, gaps: [...this.gaps] });
+  }
+
+  #copiesAgain(id: string | undefined): SessionLiveCopy | undefined {
+    if (id === undefined) return undefined;
+    const kind = [this.#box, ...this.#leftBoxes]
+      .flatMap(({ stored }) => stored)
+      .find(({ copy }) => copy?.message_id === id)?.copy?.kind;
+    return this.stores(kind === "project_removed" ? "message" : kind, this.list, id);
   }
 
   #next(place?: bigint): SessionPlace {
-    this.last += 1n;
-    if (place === undefined) this.#logSeq += 5n;
-    return { seq: this.last, log_seq: place ?? this.#logSeq, log_id: this.log };
+    if (place === undefined) this.#log.seq += 5n;
+    return { seq: this.last + 1n, log_seq: place ?? this.#log.seq, log_id: this.log };
   }
 }
