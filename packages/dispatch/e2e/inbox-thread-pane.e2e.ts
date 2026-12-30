@@ -473,8 +473,15 @@ for (const kind of ["comment", "ask"] as const) {
       id = await seedAskThread(issue.key, "How far back does a replay go?", "One hour.");
     }
     const alice = await asUser(browser, "alice");
+    const marks: string[] = [];
+    const held = Promise.withResolvers<void>();
     try {
       const page = await alice.newPage();
+      await page.route("**/api/v1/me/threads/*/read", async (route) => {
+        marks.push(new URL(route.request().url()).pathname);
+        await held.promise;
+        await route.fallback();
+      });
       await page.setViewportSize({ height: 420, width: 1280 });
       await page.goto("/");
       await selectRow(page, replyRowId(id));
@@ -485,13 +492,20 @@ for (const kind of ["comment", "ask"] as const) {
         "false"
       );
       await page.waitForTimeout(2_000);
+      expect(marks, "the folded thread sends no read mark").toEqual([]);
       expect((await listedThread(id))?.unread, "the folded thread").toBe(true);
       await expect(line.getByRole("img", { exact: true, name: "Unread" })).toBeVisible();
 
       await line.click();
       await expectUnreadFromTheFirst(pane, 1, "One hour.");
+      await expect
+        .poll(() => marks, { message: "the open conversation marks its thread read" })
+        .toEqual([`/api/v1/me/threads/${id}/read`]);
+      await expectUnreadFromTheFirst(pane, 1, "One hour.");
+      held.resolve();
       await expectKeptRead(page, id, replyRowId(id));
     } finally {
+      held.resolve();
       await alice.close();
     }
   });
