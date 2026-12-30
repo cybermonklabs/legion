@@ -151,7 +151,7 @@ func giveWayAt(s Snapshot, watched time.Time) time.Time {
 	case s.GiveWay:
 		return time.Time{}
 	case s.readAt != nil:
-		return sooner(s.readAt.Add(GitHubReadBound+time.Nanosecond), s.owedReadDue)
+		return s.readAt.Add(GitHubReadBound + time.Nanosecond)
 	case s.Unread == notReadYet:
 		return watched.Add(GitHubReadBound + time.Nanosecond)
 	}
