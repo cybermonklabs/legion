@@ -17,7 +17,6 @@ import type {
   PromptSubmitResult,
   SessionAppendDoor,
   SessionAppendHook,
-  SessionAppendInput,
   SessionVersion,
   TurnStepChunk,
   TurnStepInput,
@@ -49,7 +48,6 @@ import {
   type ModResult,
   type ModResultsBody,
   type ModResultValue,
-  type ModSessionEndReason,
   type ModStepPart,
   type ModStopReason,
   type ModTurnReason,
@@ -69,11 +67,9 @@ const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5
 const STEP_SNAPSHOT_MS = 100
 
 const POLL_FLOOR_MS = 250
-const FOREIGN_ROW =
-  "A message for the session before this one was taken back. That session gets it when it is resumed."
 
+const SESSION_ID_TRIES = 10
 const SESSION_ID_WAIT_MS = 30
-const SESSION_ID_FOLLOW_MS = 5_000
 
 const EVENT_QUEUE_MAX = 2048
 
@@ -108,7 +104,6 @@ interface SessionLink {
     input: CommandRunInput,
     next: (input: CommandRunInput) => Promise<CommandRunResult>,
   ) => Promise<CommandRunResult>
-  readonly promptEnters: () => Promise<void>
   readonly stepRequested: () => void
   readonly row: (row: {
     readonly uuid: string
@@ -117,10 +112,6 @@ interface SessionLink {
     readonly message: ModAppendMessage
   }) => void
   readonly followSessionId: () => Promise<void>
-  readonly sessionEnded: (reason: ModSessionEndReason) => void
-  readonly neutralRow: (row: SessionAppendInput) => SessionAppendInput["message"] | undefined
-  readonly neutralRowStored: () => void
-  readonly endsForeignTurn: () => boolean
   readonly effortNow: () => ModEffort | null
 }
 
@@ -169,14 +160,6 @@ function stoppedCommand(error: unknown): boolean {
   return message === hostError || message === `HooksError: ${hostError}`
 }
 
-function isOwnPrompt(door: string, origin: ModAppendOrigin): boolean {
-  return (
-    (door === "prompt" || door === "delivery") &&
-    origin.kind === "plugin" &&
-    origin.name === MOD_PLUGIN_NAME
-  )
-}
-
 function createLink(): SessionLink {
   const instance = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   let host: ModHost | undefined
@@ -190,11 +173,7 @@ function createLink(): SessionLink {
   let submitting: string | undefined
   const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
-  let lastEnded:
-    | { readonly sessionId: string | undefined; readonly followed: PromiseWithResolvers<void> }
-    | undefined
   let claudeVersion: string | undefined
-  let startsForeignTurn = false
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
@@ -304,11 +283,6 @@ function createLink(): SessionLink {
     send,
     sleep,
     sessionId: () => currentSessionId,
-    isSessionOver: async (sessionId) => {
-      if (sessionId !== lastEnded?.sessionId) return false
-      await lastEnded.followed.promise
-      return sessionId !== currentSessionId
-    },
   })
 
   const finishComposer = (
@@ -627,21 +601,20 @@ function createLink(): SessionLink {
   }
 
   const followSessionId = async (): Promise<void> => {
-    const ended = lastEnded
-    if (ended === undefined) return
-    const until = Date.now() + SESSION_ID_FOLLOW_MS
-    try {
-      while (host !== undefined && ended === lastEnded && Date.now() < until) {
-        await sleep(SESSION_ID_WAIT_MS)
-        const id = await host.sessionId()
-        if (id === ended.sessionId || ended !== lastEnded) continue
+    for (let attempt = 0; attempt < SESSION_ID_TRIES; attempt += 1) {
+      await sleep(SESSION_ID_WAIT_MS)
+      let id: string
+      try {
+        if (host === undefined) return
+        id = await host.sessionId()
+      } catch {
+        return
+      }
+      if (id !== currentSessionId) {
         currentSessionId = id
         send({ kind: "session-id", sessionId: id })
         return
       }
-    } catch {
-    } finally {
-      ended.followed.resolve()
     }
   }
 
@@ -701,7 +674,6 @@ function createLink(): SessionLink {
     readonly origin: ModAppendOrigin
     readonly message: ModAppendMessage
   }): void => {
-    if (arrived.door === "response") writer.responded()
     const armed = composer
     const recovery = armed?.recovery
     const [block] = arrived.message.content
@@ -738,9 +710,11 @@ function createLink(): SessionLink {
     const submitted =
       prompt !== undefined &&
       arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
-    const stamp = isOwnPrompt(arrived.door, arrived.origin)
-      ? writer.claimRow(arrived.message.content, arrived.uuid)
-      : writer.appending(arrived.message.content)
+    const isOwnPrompt =
+      (arrived.door === "prompt" || arrived.door === "delivery") &&
+      arrived.origin.kind === "plugin" &&
+      arrived.origin.name === MOD_PLUGIN_NAME
+    const stamp = isOwnPrompt ? writer.claimRow(arrived.message.content) : undefined
     send({
       kind: "append",
       at: Date.now(),
@@ -757,28 +731,9 @@ function createLink(): SessionLink {
     turnEnded,
     composerPrompt,
     composerCommand,
-    promptEnters: writer.promptEnters,
     stepRequested: writer.stepRequested,
     row,
     followSessionId,
-    sessionEnded(reason) {
-      send({ kind: "session-end", reason })
-      writer.sessionEnded()
-      lastEnded?.followed.resolve()
-      lastEnded = { sessionId: currentSessionId, followed: Promise.withResolvers<void>() }
-    },
-    neutralRow({ door, message, origin }) {
-      if (!isOwnPrompt(door, origin) || !writer.claimForeignRow(message.content)) return undefined
-      return { ...message, content: [{ type: "text", text: FOREIGN_ROW }] }
-    },
-    neutralRowStored() {
-      startsForeignTurn = writer.turn() === undefined
-    },
-    endsForeignTurn() {
-      const ends = startsForeignTurn
-      startsForeignTurn = false
-      return ends
-    },
     effortNow: (): ModEffort | null => effort,
   }
 }
@@ -829,12 +784,10 @@ function ofSubagent(e: { readonly agentId?: string }): boolean {
 
 const appended: SessionAppendHook = async (_, e, next) => {
   if (!ofSubagent(e) && isWatchedDoor(e.door)) {
-    const message = link.neutralRow(e)
-    if (e.door === "prompt" || message !== undefined) {
-      const stored = await next(message === undefined ? e : { ...e, message })
+    if (e.door === "prompt" && e.origin.kind === "composer") {
+      const stored = await next(e)
       if (stored.deny === undefined) {
         link.row({ uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message })
-        if (message !== undefined) link.neutralRowStored()
       }
       return stored
     }
@@ -858,13 +811,6 @@ export function register(on: On): void {
         homeDirectory: () => $.env.get("HOME"),
         append: (args) => $.session.append(args),
         submit: (args) => $.prompt.submit(args),
-        rowStands: async (uuid) => {
-          try {
-            return Array.isArray(await $.session.messages({ after: uuid }))
-          } catch {
-            return undefined
-          }
-        },
         readPrompt: () => $.prompt.read(),
         fillPrompt: (box) => $.prompt.fill(box),
         runCommand: (args) => $.command.run(args),
@@ -883,16 +829,15 @@ export function register(on: On): void {
   })
 
   on("session.end", async (_, e, next) => {
-    link.sessionEnded(e.reason)
+    link.send({ kind: "session-end", reason: e.reason })
     const result = await next(e)
     void link.followSessionId().catch(() => undefined)
     return result
   })
 
-  on("turn.start", async ($, e, next) => {
+  on("turn.start", async (_, e, next) => {
     if (ofSubagent(e)) return await next(e)
     link.turnStarted(e.turnId)
-    if (link.endsForeignTurn()) void $.turn.abort({ turnId: e.turnId }).catch(() => undefined)
     return await next(e)
   })
 
@@ -902,13 +847,11 @@ export function register(on: On): void {
     return await next(e)
   })
 
-  on("prompt.submit", async (_, e, next) => {
-    if (e.turnId === undefined) await link.promptEnters()
-    return await link.composerPrompt(e, next)
-  }).catch((_, e, next) =>
-    !next.called && e.origin.kind === "composer" && isRecoveryMarker(e.text)
-      ? { drop: "Claude Code did not rewrite the guarded Dispatch Send" }
-      : next(e),
+  on("prompt.submit", async (_, e, next) => await link.composerPrompt(e, next)).catch(
+    (_, e, next) =>
+      !next.called && e.origin.kind === "composer" && isRecoveryMarker(e.text)
+        ? { drop: "Claude Code did not rewrite the guarded Dispatch Send" }
+        : next(e),
   )
   on("command.run", async (_, e, next) => await link.composerCommand(e, next))
 

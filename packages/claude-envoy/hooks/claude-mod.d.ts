@@ -293,12 +293,6 @@ declare module "claude-code" {
       version: () => Promise<SessionVersion>
       model: () => Promise<string>
       append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
-      messages: (args: {
-        readonly after: string
-      }) => Promise<readonly unknown[] | { readonly deny: string }>
-    }
-    readonly turn: {
-      readonly abort: (input: { readonly turnId: string }) => Promise<void>
     }
     readonly prompt: {
       submit: (input: PromptSubmitArgs) => Promise<PromptSubmitResult>

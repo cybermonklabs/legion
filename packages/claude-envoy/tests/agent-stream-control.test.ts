@@ -55,7 +55,6 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
-import { NO_TRANSCRIPT } from "./no-transcript"
 
 const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
@@ -290,7 +289,6 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   })
   const warned: string[] = []
   const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     inbox: async () => "taken",
