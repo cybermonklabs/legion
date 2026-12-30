@@ -71,11 +71,12 @@ func TestACreationThatEndsInADeadlockRunsOnceMoreUnderItsKey(t *testing.T) {
 				ctx := testwait.Context(t)
 				handler, database := testserver.NewTestHandlerWithStore(t)
 				apitest.CreateTestProject(t, handler, "MEET")
+				blocker := testserver.CreateTestIssue(t, handler, "WAIT", "Comes first")
 				goal := apitest.CreateTestPriority(t, handler, map[string]any{"id": "one-goal", "title": "One goal"}, "alice").ID
 				tries := deadlockInserts(t, ctx, database, table, 1)
 				body := map[string]any{
 					"project": "MEET", "title": "Named before it exists", "spec": "What it is for.\n",
-					"labels": []string{"twice", "twice"}, "advances": []string{goal, goal},
+					"labels": []string{"twice", "twice"}, "advances": []string{goal, goal}, "blocked_by": []string{blocker, blocker},
 				}
 
 				created := apitest.KeyedRequest(t, handler, http.MethodPost, route, body, "alice", "press-1")

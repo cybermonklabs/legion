@@ -81,7 +81,8 @@ To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retentio
 
 A document that is no longer a project's owns no receipt, so the settle of an owed delivery attempt on it fails and logs an ERROR line: the attempt stays pending, and is never sent, until an operator deletes its rows or restores its document in time (`model.DeliveryIntent.RetryDeadline` for an attempt with a delivery intent).
 
-The create of an issue whose transaction a deadlock ends runs once more inside the same request, under the same key: the first run stored nothing, so the second is no repeat, and a second deadlock answers a 5xx (`writeAgainAfterDeadlock` in `api/write_again.go`).
+The create of an issue whose transaction a deadlock ends runs once more inside the same request, under the same key: the first run stored nothing, so the second is no repeat, and a second deadlock answers a 5xx (`WriteAgainAfterDeadlock` in `api/core/write_again.go`).
+
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
 The `403 THREAD_FORBIDDEN` of a comment with no issue and no document names no key and is not stored, so that the client does not take it as final: a later build can still run the write under the same key.
 
