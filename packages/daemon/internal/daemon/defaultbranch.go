@@ -93,11 +93,10 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 
 	d.mu.Lock()
 	kept, hasKept := d.read[key]
-	current := d.pending[key] == waiting
-	if current {
+	if d.pending[key] == waiting {
 		delete(d.pending, key)
 	}
-	d.end(waiting, repository, err, current)
+	d.end(waiting, repository, err)
 	var held *limitedRead
 	if answer, wait, limited := defaultBranchLimit(err); limited && hasKept {
 		until := d.now().Add(wait)
@@ -135,11 +134,10 @@ func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (gh
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	current := d.pending[key] == waiting
-	if current {
+	if d.pending[key] == waiting {
 		delete(d.pending, key)
 	}
-	d.end(waiting, repository, err, current)
+	d.end(waiting, repository, err)
 	return repository, err
 }
 
@@ -150,16 +148,16 @@ func (d *defaultBranches) begin(key string, started time.Time) *pendingDefaultBr
 	return waiting
 }
 
-func (d *defaultBranches) end(waiting *pendingDefaultBranch, repository ghbranch.Repository, err error, current bool) {
+func (d *defaultBranches) end(waiting *pendingDefaultBranch, repository ghbranch.Repository, err error) {
 	delete(d.inFlight, waiting)
 	kept := d.read[waiting.key]
 	if err == nil && !waiting.invalidated && !waiting.invalidatedIDs[repository.ID] && kept.order < waiting.order {
-		d.remember(waiting, repository, kept, current)
+		d.remember(waiting, repository, kept)
 	}
 }
 
 // remember runs with d.mu held.
-func (d *defaultBranches) remember(waiting *pendingDefaultBranch, repository ghbranch.Repository, kept defaultBranchRead, current bool) {
+func (d *defaultBranches) remember(waiting *pendingDefaultBranch, repository ghbranch.Repository, kept defaultBranchRead) {
 	now := d.now()
 	event := d.events[defaultBranchEventKey{name: waiting.key}]
 	for _, alias := range []defaultBranchEventKey{{name: strings.ToLower(repository.Name.String())}, {id: repository.ID}} {
@@ -169,9 +167,6 @@ func (d *defaultBranches) remember(waiting *pendingDefaultBranch, repository ghb
 	}
 	next := defaultBranchRead{repository: repository, at: now, holdUntil: kept.holdUntil, order: waiting.order}
 	if event.needsRecheck(waiting.started, repository.DefaultBranch) {
-		if !current {
-			return
-		}
 		next.recheckAt = now.Add(min(d.ttl, repositoryCacheRecheckWait))
 	}
 	d.read[waiting.key] = next
