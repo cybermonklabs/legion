@@ -704,27 +704,28 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     await gotoIssue(page, planPath(seeded.key));
     await expectOpeningLanded(page);
     await expect(planView(page, "chart")).toHaveAttribute("aria-pressed", "true");
+    await expect(planView(page, "steps")).toHaveAccessibleName("Tasks");
     await expect.poll(() => chartOrder(page)).toEqual(charted);
     await planView(page, "chart").focus();
     await page.keyboard.press("Tab");
-    await expect(planView(page, "steps"), 'Tab from "Chart" does not reach "Steps"').toBeFocused();
+    await expect(planView(page, "steps"), 'Tab from "Chart" does not reach "Tasks"').toBeFocused();
     await page.keyboard.press("Tab");
     await expect(
       planChart(page).locator('[data-node-row][tabindex="0"]'),
-      'Tab from "Steps" does not reach the chart'
+      'Tab from "Tasks" does not reach the chart'
     ).toBeFocused();
     expect(await focusedNodeId(page), "the chart's tab stop is not its first step").toBe(
       step(T.third)
     );
     await planView(page, "steps").focus();
     await page.keyboard.press("Enter");
-    await expect(planView(page, "steps"), 'Enter on "Steps" does not press it').toHaveAttribute(
+    await expect(planView(page, "steps"), 'Enter on "Tasks" does not press it').toHaveAttribute(
       "aria-pressed",
       "true"
     );
     await expect
       .poll(async () => idsOf(await drawnRows(page)), {
-        message: 'Enter on "Steps" does not draw the steps',
+        message: 'Enter on "Tasks" does not draw the tasks',
       })
       .toEqual(stepped);
     await planView(page, "chart").focus();
@@ -746,12 +747,12 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     await page.keyboard.press("Enter");
     await expect
       .poll(async () => idsOf(await drawnRows(page)), {
-        message: `Enter on "Steps" under #b-${T.first} does not draw the steps`,
+        message: `Enter on "Tasks" under #b-${T.first} does not draw the tasks`,
       })
       .toEqual(stepped);
     await expect(
       planView(page, "steps"),
-      `Enter on "Steps" under #b-${T.first} moves the focus off it`
+      `Enter on "Tasks" under #b-${T.first} moves the focus off it`
     ).toBeFocused();
     await planView(page, "chart").focus();
     await page.keyboard.press("Space");

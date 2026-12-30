@@ -228,18 +228,18 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 				defer tx.Rollback(ctx)
 				return site.read(tx, caller, key)
 			}
-			var refused, missing *core.ApiErrorForTest
+			var refused, missing *apicode.Refused
 			if err := answer(apitest.BrokerTestProject, private); !errors.As(err, &refused) {
 				t.Fatalf("%s of the private key %s answered %v, want the error of a key that no issue holds", site.name, private, err)
 			}
 			if err := answer(apitest.BrokerTestProject, apitest.MissingIssue); !errors.As(err, &missing) {
 				t.Fatalf("%s of the missing key %s answered %v, want its 400 %s", site.name, apitest.MissingIssue, err, site.code)
 			}
-			want := strings.ReplaceAll(core.ApiErrorMessageForTest(missing), apitest.MissingIssue, private)
-			if core.ApiErrorCodeForTest(refused).Status() != http.StatusBadRequest || core.ApiErrorCodeForTest(refused).V1Name() != site.code ||
-				core.ApiErrorCodeForTest(refused) != core.ApiErrorCodeForTest(missing) || core.ApiErrorMessageForTest(refused) != want {
+			want := strings.ReplaceAll(missing.Message, apitest.MissingIssue, private)
+			if refused.Code.Status() != http.StatusBadRequest || refused.Code.V1Name() != site.code ||
+				refused.Code != missing.Code || refused.Message != want {
 				t.Errorf("%s answers %d %s %q for the private key and %d %s %q for a missing key, want one 400 %s",
-					site.name, core.ApiErrorCodeForTest(refused).Status(), core.ApiErrorCodeForTest(refused).V1Name(), core.ApiErrorMessageForTest(refused), core.ApiErrorCodeForTest(missing).Status(), core.ApiErrorCodeForTest(missing).V1Name(), core.ApiErrorMessageForTest(missing), site.code)
+					site.name, refused.Code.Status(), refused.Code.V1Name(), refused.Message, missing.Code.Status(), missing.Code.V1Name(), missing.Message, site.code)
 			}
 			if err := answer(apitest.PrivateTestProject, private); err != nil {
 				t.Errorf("%s for a caller that names %s answered %v, want the key taken", site.name, apitest.PrivateTestProject, err)
@@ -282,7 +282,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 				return api.RefuseRetractionOfUncoveredCheckForTest(ctx, tx, caller, parent)
 			},
 			missing: func(t *testing.T) (int, string) {
-				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+missingResult+"/retract",
+				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+apitest.MissingResult+"/retract",
 					map[string]any{"reason": "The run was against the wrong commit."})
 				return absent.Code, absent.Body.String()
 			},
@@ -399,8 +399,8 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 			}
 		}
 		for _, reason := range []string{"The run was against the wrong commit.", " "} {
-			rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result, missingResult,
-				retract(apitest.ScopedToken, result, reason), retract(apitest.ScopedToken, missingResult, reason))
+			rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result, apitest.MissingResult,
+				retract(apitest.ScopedToken, result, reason), retract(apitest.ScopedToken, apitest.MissingResult, reason))
 		}
 		keyed := func(id, key, reason string) *httptest.ResponseRecorder {
 			request := rig.Caller.Presenting(t, http.MethodPost, "/api/v1/results/"+id+"/retract", apitest.ScopedToken, map[string]any{"reason": reason})
@@ -410,11 +410,11 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		for _, key := range []string{uuid.NewString(), "not a key"} {
 			for _, reason := range []string{"The run was against the wrong commit.", "Another reason under the same key."} {
 				before := rig.Written(t, own, parent)
-				private, missing := keyed(result, key, reason), keyed(missingResult, key, reason)
+				private, missing := keyed(result, key, reason), keyed(apitest.MissingResult, key, reason)
 				if after := rig.Written(t, own, parent); after != before {
 					t.Errorf("the keyed retractions under %q changed %s to %s, want nothing written", key, before, after)
 				}
-				want := strings.ReplaceAll(missing.Body.String(), missingResult, result)
+				want := strings.ReplaceAll(missing.Body.String(), apitest.MissingResult, result)
 				if private.Code != http.StatusForbidden || private.Code != missing.Code || private.Body.String() != want ||
 					private.Header().Get("Idempotency-Key") != missing.Header().Get("Idempotency-Key") {
 					t.Errorf("under the key %q the private check's retraction answers %d %s (key %q), and a missing result's %d %s (key %q), want one 403",
@@ -440,8 +440,8 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 				return rig.Send(t, unlisted, http.MethodPost, "/api/v1/results/"+id+"/retract", map[string]any{"reason": "The run was against the wrong commit."})
 			}
 		}
-		rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result.ID, missingResult,
-			retract(result.ID), retract(missingResult))
+		rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result.ID, apitest.MissingResult,
+			retract(result.ID), retract(apitest.MissingResult))
 	})
 }
 

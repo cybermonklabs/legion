@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  An Oh My Pi session also lists the pictures it keeps outside a plain message, each with its type and
+  size and a cursor for its bytes: the output of a `!command`, an `@file` mention, an Envoy card, context
+  a plug-in or a hook writes, and a picture a tool made and recorded in its own facts, as `generate_image`
+  does. The session keeps a description of each such picture and none of its bytes: it reads the row's facts
+  once for the description, and again when the view asks for the picture itself.
+time: 2026-12-29T11:06:06Z
+custom:
+  Issue: LINUX-2501

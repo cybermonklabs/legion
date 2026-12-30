@@ -125,7 +125,6 @@
 ["TestAReplysQuoteOfAnEditedPostCarriesThePostsEdit"]	300
 ["TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGivenBeforeIt"]	300
 ["TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator"]	300
-["TestARestoredDecidedWordingMovesTheCommentListsValidator"]	300
 ["TestAResumeOfTheWrongShapeIsAnInvalidFrame"]	300
 ["TestAResumedRoleMessageKeepsItsOriginalRecipient"]	300
 ["TestARetryIsAnsweredWhileTheListenerIsDown"]	300

@@ -341,6 +341,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/modelreplay",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/procchildren",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
@@ -419,6 +420,59 @@ go_tagged_test(
     tools = [
         "jj",
         "quint",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "step_records_writer_live_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(["TestStepRecordsWriterLive"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = _DAEMON_TEST_ENV,
+    gotags = ["e2e"],
+    images = [],
+    race = "off",
+    services = ["postgres_dispatch"],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "step_records_read_live_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(["TestStepRecordsReadLive"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA + ["//packages/dispatch-client:dispatch_js"],
+    deadline = 60,
+    env = dict(
+        _DAEMON_TEST_ENV,
+        LEGION_TEST_STEP_RECORDS_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_js)/dispatch.js",
+    ),
+    gotags = ["e2e"],
+    images = [],
+    race = "off",
+    services = ["postgres_dispatch"],
+    tools = [
+        "bun",
+        "git",
+        "jj",
+        "tmux",
     ],
 )
 

@@ -15,6 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
@@ -203,7 +205,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		refKeys, ref = slices.DeleteFunc(named, func(key string) bool { return !ViewerReads(viewer, LegionProjectOf(key)) }), nil
+		refKeys, ref = slices.DeleteFunc(named, func(key string) bool { return !viewer.Reads(LegionProjectOf(key)) }), nil
 	} else if ref != nil {
 		if err := validateIssueRef(*ref); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -237,7 +239,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
 		return
 	}
-	WarnOfALoneCR(r, "label", filters.Label...)
+	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
 	labels, err := NormalizeLabels(filters.Label, LabelFilterLimit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
