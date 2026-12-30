@@ -41,6 +41,6 @@ export function decideTake({ row, place, thread, isPod, role }: TakeFacts): Take
   if (row === "found") return "shown"
   if (row === "not known" || isWithCodex(place)) return "wait"
   if (thread === "current") return "again"
-  if (isPod || role === "held") return "next"
-  return role === "none" ? "leave" : "wait"
+  if (isPod) return "next"
+  return role === "not known" ? "wait" : "leave"
 }
