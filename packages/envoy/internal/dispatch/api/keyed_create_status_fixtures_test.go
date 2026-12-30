@@ -5,15 +5,23 @@ package api
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 func statusCreateProofFixtures() []createProofFixture {
-	request := func(rig statusChangeRig, key string, body map[string]any) (*routeTour, tourRequest) {
-		return &routeTour{handler: rig.handler, database: rig.database, served: rig.served}, tourRequest{
-			Path: map[string]string{"key": key}, Body: body, As: tourPerson("alice"),
-		}
+	open := func(t *testing.T) (*routeTour, ruleRig) {
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+			parentStatusRuleProjects: []string{ruleProject}, documentClock: clocktest.New(time.Now()),
+		})
+		createTestProject(t, handler, ruleProject)
+		return &routeTour{handler: handler, database: database, served: served}, ruleRig{handler: handler, database: database}
+	}
+	request := func(key string, body map[string]any) tourRequest {
+		return tourRequest{Path: map[string]string{"key": key}, Body: body, As: tourPerson("alice")}
 	}
 	var fixtures []createProofFixture
 	for _, endpoint := range []struct {
@@ -34,7 +42,7 @@ func statusCreateProofFixtures() []createProofFixture {
 			Route:   endpoint.route,
 			Variant: "reopen-closed-parent-comment",
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-				rig := newStatusChangeRig(t, true)
+				tour, rig := open(t)
 				parent := rig.file(t, "Parent reopened with its child", "in_progress", "")
 				child := rig.file(t, "Closed child reopened under its closed parent", "done", parent)
 				setIssueStatus(t, rig.handler, parent, "done")
@@ -43,7 +51,7 @@ func statusCreateProofFixtures() []createProofFixture {
 					body["expected_sequence"] = issueLastSeq(t, rig.database, child)
 					body["write_id"] = uuid.NewString()
 				}
-				return request(rig, child, body)
+				return tour, request(child, body)
 			},
 			Status: http.StatusOK,
 			Stores: stores,
@@ -77,10 +85,10 @@ func statusCreateProofFixtures() []createProofFixture {
 				Route:   route,
 				Variant: variant.name,
 				Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-					rig := newStatusChangeRig(t, true)
+					tour, rig := open(t)
 					parent := rig.file(t, "Parent changed with its open child", variant.parentStatus, "")
 					rig.file(t, "Open child changed with its parent", variant.childStatus, parent)
-					return request(rig, parent, map[string]any{"status": variant.status, variant.option: true})
+					return tour, request(parent, map[string]any{"status": variant.status, variant.option: true})
 				},
 				Status: http.StatusOK,
 				Stores: map[string]int{"comments": 2},

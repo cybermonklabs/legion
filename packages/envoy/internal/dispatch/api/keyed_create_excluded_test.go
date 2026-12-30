@@ -178,7 +178,7 @@ func createProofUntouredCalls() []createProofFixture {
 		{
 			Route: "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", Variant: "answered-wait", Status: http.StatusOK,
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-				f := newPeopleReviewFixture(t)
+				f := createProofPeople(t)
 				ask, wait := f.wait(t)
 				f.answer(t, ask, f.person, "Ship the release branch.", nil)
 				answer := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered")
@@ -217,7 +217,8 @@ func createProofUntouredCalls() []createProofFixture {
 			Route: "POST " + version + "/agents/{session_id}/interrupts", Variant: "withdraws-a-message", Status: http.StatusOK,
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
 				stream := agentstream.NewMemory()
-				handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+				listener := newQueueingListener(t, map[string]fakeSession{interruptTestSession: {title: "stop target", capabilities: []string{"steer"}}})
+				handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: listener.url})
 				message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 				setStopped(t, stream, interruptTestSession, message.ID)
 				return &routeTour{handler: handler, database: database, served: served}, tourRequest{

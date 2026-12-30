@@ -75,7 +75,7 @@ var createProofAuxiliary = []createProofTables{
 	{"a trigger writes it from a row that the case counts", []string{
 		"person_answers", "issue_sessions", "issue_last_event", "issue_resolved", "issue_folds", "user_threads",
 		"artifact_version_counts", "ask_block*", "comment_block*", "message_block*", "comment_list_marks", "comment_watermarks",
-		"question_*_revisions",
+		"question_*_revisions", "issue_list_times", "workflow_step_order", "workflow_step_groups", "workflow_step_counts",
 	}},
 	{"a projection of a document or a reference", []string{
 		"document_block*", "document_indexed_versions", "document_search", "artifact_version_forms", "file_text",
@@ -92,7 +92,7 @@ var createProofAuxiliary = []createProofTables{
 		"document_edit_notices", "doc_compaction_owed", "doc_room_state", "refs_*_owed", "check_states_owed",
 		"check_state_pull_scope_owed", "check_state_serials", "ci_check_maps", "ci_check_map_heads", "push_waits",
 		"push_deliveries", "merge_window_dispatch_changes", "block_grammar_owed", "reference_excerpt_owed",
-		"delivery_rank_order_wakes", "machine_login_revocations",
+		"delivery_rank_order_wakes", "machine_login_revocations", "artifact_version_pass_owed",
 	}},
 	{"what a document's room and its settlement still hold", []string{
 		"doc_settlements_pending", "doc_pending_authors", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_guarded_ranges",

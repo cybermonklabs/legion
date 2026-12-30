@@ -202,8 +202,8 @@ func workflowCreateProofFixtures() []createProofFixture {
 			Route:   "PUT /api/v2/going-runs/{id}/reversal",
 			Variant: "reject-landed-suggestion-document-update",
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-				fixture := newCommandDocument(t)
-				plan := fixture.approveDocument(t, commandDocumentWords, fixture.suggestChange(t), 0)
+				fixture := seedCommandDocument(t, newCommandWitness(t))
+				plan := fixture.approveDocument(t, "Put the current ferry map before the new opening time.", fixture.suggestChange(t), 0)
 				return &routeTour{handler: fixture.alice, database: fixture.db, served: fixture.server}, tourRequest{
 					Path: map[string]string{"id": plan.Run},
 				}

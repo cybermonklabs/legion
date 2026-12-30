@@ -8,6 +8,13 @@ import (
 	"testing"
 )
 
+func createProofPeople(t *testing.T) peopleReviewFixture {
+	t.Helper()
+	tour := newRouteTour(t)
+	issue := tour.issue(t)
+	return peopleReviewFixtureFor(t, tour, issue, tourSession, peopleSession(t, tour, issue, tourSession))
+}
+
 func conversationCreateProofFixtures() []createProofFixture {
 	anchor := map[string]any{"artifact": "spec", "quote": "A passage"}
 	mentions := []map[string]any{{"target": "session:" + tourRecipient}}
@@ -54,7 +61,7 @@ func conversationCreateProofFixtures() []createProofFixture {
 				Route: "POST " + version + "/issues/{key}/asks", Variant: "opened-by-a-session", Status: http.StatusCreated,
 				Stores: map[string]int{"asks": 1, "ask_followers": 1},
 				Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-					f := newPeopleReviewFixture(t)
+					f := createProofPeople(t)
 					return f.tour, tourRequest{Path: map[string]string{"key": f.issue.Key}, Body: map[string]any{"question": "Which branch should ship?"}, As: f.architect}
 				},
 			},

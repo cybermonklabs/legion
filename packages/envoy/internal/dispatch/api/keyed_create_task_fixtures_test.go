@@ -54,7 +54,7 @@ func taskCreateProofFixtures() []createProofFixture {
 			Route: "PUT /api/v2/issues/{key}/workflow/waits/{id}", Variant: "person-answer-wait", Status: http.StatusOK,
 			Stores: map[string]int{"workflow_people_waits": 1},
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-				f := newPeopleReviewFixture(t)
+				f := createProofPeople(t)
 				ask := f.open(t)
 				opened := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.opened")
 				return f.tour, tourRequest{Path: map[string]string{"key": f.issue.Key, "id": uuid.NewString()}, As: f.architect,

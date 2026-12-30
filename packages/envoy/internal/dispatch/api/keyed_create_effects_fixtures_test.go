@@ -342,7 +342,7 @@ func importEffectCreateProofFixtures() []createProofFixture {
 				}
 			},
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-				f := newPeopleReviewFixture(t)
+				f := createProofPeople(t)
 				ask := f.open(t)
 				return f.tour, tourRequest{Path: map[string]string{"key": f.issue.Key}, As: f.daemon, Body: map[string]any{
 					"import_id": uuid.NewString(), "attempts": []any{},
