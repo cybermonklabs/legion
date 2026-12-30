@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,9 +17,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 const replayDSN = "LEGION_ROLLBACK_MIGRATION_DSN"
@@ -28,6 +33,16 @@ const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
 const replayCatalogManifest = ".rollback-catalog.json"
+
+// replayHarnessDSN names the harness database the replay builds from the previous release's
+// sessionlog migrations, whose schema_version records which of them it applied.
+const replayHarnessDSN = "LEGION_ROLLBACK_HARNESS_DSN"
+
+// replayDatabases are the databases the replay reads: the daemon store's test template, which the
+// candidate migrates, and the harness database, nil when the replay has none.
+type replayDatabases struct {
+	store, harness *pg.Pool
+}
 
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)
@@ -47,10 +62,21 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 		return fmt.Errorf("open rollback test template: %w", err)
 	}
 	defer pool.Close()
-	if err := checkReplayCatalog(ctx, out, pool, dir); err != nil {
-		return err
+	databases := replayDatabases{store: pool}
+	if harnessDSN := os.Getenv(replayHarnessDSN); harnessDSN != "" {
+		harness, err := pg.Open(ctx, harnessDSN)
+		if err != nil {
+			return fmt.Errorf("open the harness database for rollback replay: %w", err)
+		}
+		defer harness.Close()
+		databases.harness = harness
 	}
-	applied, err := pool.Migrate(ctx, all)
+	var applied int
+	err = replayCandidate(ctx, out, databases, dir, func(ctx context.Context) error {
+		var err error
+		applied, err = pool.Migrate(ctx, all)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -61,7 +87,10 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	return nil
 }
 
-func checkReplayCatalog(ctx context.Context, out io.Writer, pool *pg.Pool, dir string) error {
+// replayCandidate judges the candidate's catalog checks against the previous schema, applies the
+// candidate migrations with migrate, then refuses each relation or type PostgreSQL created with a
+// new table whose name an older relation or type has.
+func replayCandidate(ctx context.Context, out io.Writer, databases replayDatabases, dir string, migrate func(context.Context) error) error {
 	data, err := os.ReadFile(filepath.Join(dir, replayCatalogManifest))
 	if err != nil {
 		return fmt.Errorf("read catalog checks for rollback replay: %w", err)
@@ -70,10 +99,41 @@ func checkReplayCatalog(ctx context.Context, out io.Writer, pool *pg.Pool, dir s
 	if err := json.Unmarshal(data, &catalog); err != nil {
 		return fmt.Errorf("read catalog checks for rollback replay: %w", err)
 	}
+	ctx = pg.InClass(ctx, pg.ClassBoot)
+	before, err := readCatalogObjects(ctx, databases.store)
+	if err != nil {
+		return fmt.Errorf("read the previous schema's relations and types for rollback replay: %w", err)
+	}
+	if err := checkReplayCatalog(ctx, out, databases, catalog); err != nil {
+		return err
+	}
+	if err := migrate(ctx); err != nil {
+		return err
+	}
+	return checkCompanionNames(ctx, out, databases.store, catalog, before)
+}
+
+func checkReplayCatalog(ctx context.Context, out io.Writer, databases replayDatabases, catalog replayCatalog) error {
+	pool := databases.store
 	if len(catalog.Indexes) == 0 && len(catalog.Triggers) == 0 && len(catalog.ForeignKeys) == 0 {
 		return nil
 	}
 	ctx = pg.InClass(ctx, pg.ClassBoot)
+	// The pg package opens no transaction inside another, so the harness database's versions are
+	// read before the store's transaction.
+	var harness *recordedVersions
+	if databases.harness != nil && len(catalog.migrationsOf(harnessDatabase)) > 0 {
+		var versions recordedVersions
+		err := databases.harness.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+			var err error
+			versions, err = readRecordedVersions(ctx, tx)
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("read the harness database's schema_version for rollback replay: %w", err)
+		}
+		harness = &versions
+	}
 	var accepted []string
 	check := func(ctx context.Context, tx pg.Tx) error {
 		accepted = accepted[:0]
@@ -101,10 +161,15 @@ func checkReplayCatalog(ctx context.Context, out io.Writer, pool *pg.Pool, dir s
 		if len(catalog.Triggers)+len(catalog.ForeignKeys) == 0 {
 			return errors.Join(problems...)
 		}
-		release, err := readPreviousRelease(ctx, tx, catalog)
+		exempt, err := exemptMigrations(ctx, tx, harness, catalog.Migrations)
+		if err != nil {
+			return errors.Join(append(problems, fmt.Errorf("read the replay databases' schema_version for rollback replay: %w", err))...)
+		}
+		release, err := readPreviousRelease(ctx, tx, catalog.without(exempt))
 		if err != nil {
 			return errors.Join(append(problems, fmt.Errorf("read the previous schema's functions and rules for rollback replay: %w", err))...)
 		}
+		release.exempt = len(exempt)
 		for _, trigger := range catalog.Triggers {
 			judged(checkReplayTrigger(ctx, tx, trigger, release))
 		}
@@ -113,6 +178,7 @@ func checkReplayCatalog(ctx context.Context, out io.Writer, pool *pg.Pool, dir s
 		}
 		return errors.Join(problems...)
 	}
+	var err error
 	if !slices.ContainsFunc(catalog.Indexes, func(index indexCheck) bool { return index.EarlierTempTable }) {
 		err = pool.Read(ctx, pg.RepeatableRead, check)
 	} else {
@@ -132,6 +198,339 @@ func checkReplayCatalog(ctx context.Context, out io.Writer, pool *pg.Pool, dir s
 		fmt.Fprintln(out, line)
 	}
 	return err
+}
+
+// exemptMigrations lists the embedded migrations of the previous release that the replay leaves
+// out: each that its database's schema_version records as applied, with the same checksum where
+// that table keeps one. The store's is read in tx; harness is what the harness database records,
+// nil when the replay has none, which leaves none of its migrations out.
+func exemptMigrations(ctx context.Context, store pg.Tx, harness *recordedVersions, embedded []embeddedMigration) (map[migrationFile]bool, error) {
+	recorded := map[string]recordedVersions{}
+	if harness != nil {
+		recorded[harnessDatabase] = *harness
+	}
+	if slices.ContainsFunc(embedded, func(migration embeddedMigration) bool { return migration.Database == storeDatabase }) {
+		versions, err := readRecordedVersions(ctx, store)
+		if err != nil {
+			return nil, fmt.Errorf("store database: %w", err)
+		}
+		recorded[storeDatabase] = versions
+	}
+	exempt := map[migrationFile]bool{}
+	for _, migration := range embedded {
+		versions := recorded[migration.Database]
+		sum, found := versions.sums[migration.Version]
+		if found && (!versions.checksum || sum == migration.SHA256) {
+			exempt[migration.migrationFile] = true
+		}
+	}
+	return exempt, nil
+}
+
+// recordedVersions is what a schema_version table records: each version, with the SHA-256 of the
+// migration when the table keeps a checksum column, or the migration's text in a sql column.
+type recordedVersions struct {
+	checksum bool
+	sums     map[int64]string
+}
+
+func readRecordedVersions(ctx context.Context, tx pg.Tx) (recordedVersions, error) {
+	var table int64
+	var checksum, text bool
+	err := tx.QueryRow(ctx, pg.Read(`
+		select coalesce(t.oid::oid::bigint, 0),
+		       coalesce(bool_or(a.attname = 'checksum'), false), coalesce(bool_or(a.attname = 'sql'), false)
+		from (select pg_catalog.to_regclass('schema_version') as oid) t
+		left join pg_catalog.pg_attribute a on a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped
+		group by t.oid
+	`)).Scan(&table, &checksum, &text)
+	if err != nil {
+		return recordedVersions{}, err
+	}
+	versions := recordedVersions{checksum: checksum || text, sums: map[int64]string{}}
+	if table == 0 {
+		return versions, nil
+	}
+	query := pg.Read(`select version::bigint, '' from schema_version`)
+	switch {
+	case checksum:
+		query = pg.Read(`select version::bigint, coalesce(checksum::text, '') from schema_version`)
+	case text:
+		query = pg.Read(`select version::bigint, coalesce(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(sql::text, 'UTF8')), 'hex'), '') from schema_version`)
+	}
+	rows, err := tx.Query(ctx, query)
+	if err != nil {
+		return recordedVersions{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var version int64
+		var sum string
+		if err := rows.Scan(&version, &sum); err != nil {
+			return recordedVersions{}, err
+		}
+		versions.sums[version] = sum
+	}
+	return versions, rows.Err()
+}
+
+// relationKind names a pg_class row's kind, for the queries that name relations.
+const relationKind = `case c.relkind
+	when 'r' then 'table' when 'p' then 'partitioned table' when 'v' then 'view'
+	when 'm' then 'materialized view' when 'f' then 'foreign table' when 'S' then 'sequence'
+	when 'i' then 'index' when 'I' then 'partitioned index' when 'c' then 'composite type'
+	when 't' then 'TOAST table' else 'relation' end`
+
+// catalogObjects are the oids of the store database's relations and types before the candidate
+// migrations, which tell what those migrations created.
+type catalogObjects struct {
+	relations, types map[int64]bool
+}
+
+func readCatalogObjects(ctx context.Context, pool *pg.Pool) (catalogObjects, error) {
+	var relations, types []int64
+	err := pool.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`
+			select array(select c.oid::bigint from pg_catalog.pg_class c), array(select t.oid::bigint from pg_catalog.pg_type t)
+		`)).Scan(&relations, &types)
+	})
+	objects := catalogObjects{relations: map[int64]bool{}, types: map[int64]bool{}}
+	for _, oid := range relations {
+		objects.relations[oid] = true
+	}
+	for _, oid := range types {
+		objects.types[oid] = true
+	}
+	return objects, err
+}
+
+// checkCompanionNames reads, after the candidate migrations, each relation and type PostgreSQL
+// created with a new table that carries a trigger or foreign key: the table, its row and array
+// types, its indexes, those of its constraints and the sequences of its serial and identity
+// columns. It refuses each one that shares its name with an older relation or type in any schema,
+// which an unqualified older statement can reach.
+func checkCompanionNames(ctx context.Context, out io.Writer, pool *pg.Pool, catalog replayCatalog, before catalogObjects) error {
+	type newTable struct{ schema, table, migration string }
+	var tables []newTable
+	seen := map[newTable]bool{}
+	add := func(table newTable) {
+		if !seen[table] {
+			seen[table] = true
+			tables = append(tables, table)
+		}
+	}
+	for _, trigger := range catalog.Triggers {
+		add(newTable{trigger.Schema, trigger.Table, trigger.Migration})
+	}
+	for _, fk := range catalog.ForeignKeys {
+		add(newTable{fk.Schema, fk.Table, fk.Migration})
+		add(newTable{fk.ParentSchema, fk.ParentTable, fk.Migration})
+	}
+	if len(tables) == 0 {
+		return nil
+	}
+	var problems []error
+	var accepted []string
+	err := pool.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		problems, accepted = nil, nil
+		for _, table := range tables {
+			found, err := previousRelation(ctx, tx, table.schema, table.table)
+			if err != nil {
+				return err
+			}
+			name := column{relation: named(table.schema, table.table)}
+			if found.oid == 0 {
+				problems = append(problems, fmt.Errorf("migration %s: the candidate migrations leave no %s, so the replay cannot read the names PostgreSQL created with it", table.migration, name))
+				continue
+			}
+			if before.relations[found.oid] {
+				continue
+			}
+			name = column{relation: named(found.schema, found.table)}
+			created, err := createdWith(ctx, tx, found.oid, before)
+			if err != nil {
+				return err
+			}
+			var names []string
+			clash := false
+			for _, object := range created {
+				names = append(names, object.description)
+				older, err := olderNamed(ctx, tx, object.name, before)
+				if err != nil {
+					return err
+				}
+				for _, other := range older {
+					clash = true
+					problems = append(problems, fmt.Errorf("migration %s: PostgreSQL creates %s with %s, and the previous catalog's %s shares its name, which an unqualified older statement can reach",
+						table.migration, object.description, name, other))
+				}
+			}
+			if !clash {
+				accepted = append(accepted, fmt.Sprintf("%sthe names PostgreSQL created with %s (%s): the previous catalog has no relation or type named like %s in any schema",
+					replayAccepted, name, table.migration, strings.Join(names, ", ")))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("read the names the candidate migrations created for rollback replay: %w", err)
+	}
+	for _, line := range accepted {
+		fmt.Fprintln(out, line)
+	}
+	return errors.Join(problems...)
+}
+
+type createdObject struct {
+	name, description string
+}
+
+// createdWith lists the relations and types that depend on the table, which PostgreSQL created
+// with it, leaving out its row type, which is the table's own name.
+func createdWith(ctx context.Context, tx pg.Tx, table int64, before catalogObjects) ([]createdObject, error) {
+	rows, err := tx.Query(ctx, pg.Read(`
+		with recursive objects(classid, objid) as (
+			select 'pg_catalog.pg_class'::pg_catalog.regclass::oid, $1::bigint::oid
+			union
+			select d.classid, d.objid
+			from pg_catalog.pg_depend d
+			join objects o on d.refclassid = o.classid and d.refobjid = o.objid
+			where d.deptype in ('a', 'i')
+		)
+		select c.oid::bigint, false, c.relname::text, pg_catalog.format('%s %I.%I', `+relationKind+`, n.nspname, c.relname)
+		from objects o
+		join pg_catalog.pg_class c on c.oid = o.objid
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where o.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+		union all
+		select t.oid::bigint, true, t.typname::text, pg_catalog.format('type %I.%I', n.nspname, t.typname)
+		from objects o
+		join pg_catalog.pg_type t on t.oid = o.objid
+		join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+		where o.classid = 'pg_catalog.pg_type'::pg_catalog.regclass and t.typrelid = 0
+		order by 4
+	`, table))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var created []createdObject
+	for rows.Next() {
+		var oid int64
+		var isType bool
+		var object createdObject
+		if err := rows.Scan(&oid, &isType, &object.name, &object.description); err != nil {
+			return nil, err
+		}
+		if isType && !before.types[oid] || !isType && !before.relations[oid] {
+			created = append(created, object)
+		}
+	}
+	return created, rows.Err()
+}
+
+// olderNamed lists the relations and types of the previous schema with the name, in any schema.
+func olderNamed(ctx context.Context, tx pg.Tx, name string, before catalogObjects) ([]string, error) {
+	rows, err := tx.Query(ctx, pg.Read(`
+		select c.oid::bigint, false, pg_catalog.format('%s %I.%I', `+relationKind+`, n.nspname, c.relname)
+		from pg_catalog.pg_class c
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where c.relname = $1::text
+		union all
+		select t.oid::bigint, true, pg_catalog.format('type %I.%I', n.nspname, t.typname)
+		from pg_catalog.pg_type t
+		join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+		where t.typname = $1::text and t.typrelid = 0
+		order by 3
+	`, name))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var older []string
+	for rows.Next() {
+		var oid int64
+		var isType bool
+		var description string
+		if err := rows.Scan(&oid, &isType, &description); err != nil {
+			return nil, err
+		}
+		if isType && before.types[oid] || !isType && before.relations[oid] {
+			older = append(older, description)
+		}
+	}
+	return older, rows.Err()
+}
+
+// buildHarnessDatabase builds the harness database on the replay's PostgreSQL server as the
+// previous release's sessionlog does: it applies each of that release's sessionlog migrations in
+// version order, each with its schema_version row in one transaction. It returns the database's
+// DSN and a function that drops it.
+func buildHarnessDatabase(ctx context.Context, serverDSN string, embedded []embeddedMigration) (string, func(), error) {
+	if serverDSN == "" {
+		return "", nil, errors.New("the harness database requires a PostgreSQL server in LEGION_TEST_PG_DSN")
+	}
+	admin, err := testdb.DatabaseURL(serverDSN, "postgres")
+	if err != nil {
+		return "", nil, err
+	}
+	name, err := testdb.RandomName("rollback_harness")
+	if err != nil {
+		return "", nil, err
+	}
+	dsn, err := testdb.DatabaseURL(serverDSN, name)
+	if err != nil {
+		return "", nil, err
+	}
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return "", nil, fmt.Errorf("connect to the admin database: %w", err)
+	}
+	if _, err := conn.Exec(ctx, "create database "+name); err != nil {
+		_ = conn.Close(ctx)
+		return "", nil, fmt.Errorf("create %s: %w", name, err)
+	}
+	drop := func() {
+		dropCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_ = testdb.Drop(dropCtx, conn, name)
+		_ = conn.Close(dropCtx)
+	}
+	ctx = pg.InClass(ctx, pg.ClassBoot)
+	pool, err := pg.Open(ctx, dsn)
+	if err != nil {
+		drop()
+		return "", nil, fmt.Errorf("open %s: %w", name, err)
+	}
+	defer pool.Close()
+	ordered := slices.Clone(embedded)
+	slices.SortFunc(ordered, func(a, b embeddedMigration) int { return cmp.Compare(a.Version, b.Version) })
+	for _, migration := range ordered {
+		err := pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			if _, err := tx.Exec(ctx, pg.Write(migration.SQL)); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, pg.Write(`insert into schema_version (version) values ($1)`, migration.Version))
+			return err
+		})
+		if err != nil {
+			pool.Close()
+			drop()
+			return "", nil, fmt.Errorf("apply %s: %w", migration.Path, err)
+		}
+	}
+	return dsn, drop, nil
+}
+
+// migrationsOf lists the embedded migrations of one database.
+func (catalog replayCatalog) migrationsOf(database string) []embeddedMigration {
+	var found []embeddedMigration
+	for _, migration := range catalog.Migrations {
+		if migration.Database == database {
+			found = append(found, migration)
+		}
+	}
+	return found
 }
 
 func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int64) error {
@@ -248,19 +647,29 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 		return err
 	}
 	tree := filepath.Join(previousTree, daemon)
+	harnessDSN := ""
+	if harness := catalog.migrationsOf(harnessDatabase); len(harness) > 0 {
+		dsn, drop, err := buildHarnessDatabase(context.Background(), os.Getenv("LEGION_TEST_PG_DSN"), harness)
+		if err != nil {
+			return fmt.Errorf("build the harness database from the previous release's sessionlog migrations for rollback replay: %w", err)
+		}
+		defer drop()
+		harnessDSN = dsn
+		fmt.Fprintf(out, "The replay built the harness database from the previous release's %d sessionlog migrations\n", len(harness))
+	}
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
-	baseline, baselineErr := runReplayTests(out, tree, overlay, binary, "", pending)
+	baseline, baselineErr := runReplayTests(out, tree, overlay, binary, "", "", pending)
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
-	migrated, migratedErr := runReplayTests(out, tree, overlay, binary, migrationsDir, pending)
+	migrated, migratedErr := runReplayTests(out, tree, overlay, binary, migrationsDir, harnessDSN, pending)
 	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
 
-func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir string, pending int) (replaySuite, error) {
+func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir, harnessDSN string, pending int) (replaySuite, error) {
 	// These two tests compare the original release's exact catalog, even when later migrations exist.
 	cmd := exec.Command("go", "test", "-json", "-timeout=30m", "-count=1", "-skip", replayTestSkip, "-overlay", overlay, "./internal/store", "./internal/record")
 	cmd.Dir = tree
 	cmd.Env = append(os.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
-		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending))
+		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayHarnessDSN+"="+harnessDSN)
 	cmd.Stderr = out
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -580,24 +989,4 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 		}
 	}
 	return errors.Join(problems...)
-}
-
-// replayDatabases are the databases the replay reads: the daemon store's test template, which the
-// candidate migrates, and the harness database, nil when the replay has none.
-type replayDatabases struct {
-	store, harness *pg.Pool
-}
-
-// replayCandidate judges the candidate's catalog checks against the previous schema, then applies
-// the candidate migrations with migrate.
-func replayCandidate(ctx context.Context, out io.Writer, databases replayDatabases, dir string, migrate func(context.Context) error) error {
-	if err := checkReplayCatalog(ctx, out, databases.store, dir); err != nil {
-		return err
-	}
-	return migrate(ctx)
-}
-
-// buildHarnessDatabase builds no harness database yet.
-func buildHarnessDatabase(context.Context, string, []embeddedMigration) (string, func(), error) {
-	return "", nil, errors.New("the rollback replay builds no harness database")
 }

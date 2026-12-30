@@ -148,11 +148,10 @@ func keyChange(definition string, keys []string) (string, error) {
 		return "", fmt.Errorf("the PL/pgSQL parser returned %d functions", len(functions))
 	}
 	function := functions[0]
+	// The parser builds OLD's row right after NEW's for a trigger function, so a function with NEW
+	// has OLD too.
 	if _, ok := function["new_varno"]; !ok {
 		return "", errors.New("the function has no NEW row")
-	}
-	if _, ok := function["old_varno"]; !ok {
-		return "", errors.New("the function has no OLD row")
 	}
 	newRow, oldRow := number(function["new_varno"]), number(function["old_varno"])
 	row := func(index int) string {

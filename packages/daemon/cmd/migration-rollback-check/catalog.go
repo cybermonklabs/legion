@@ -17,13 +17,23 @@ import (
 const replayAccepted = "rollback replay accepted "
 
 // replayCatalog is what the replay checks against the previous schema before it applies the
-// candidate migrations.
+// candidate migrations, with what the previous release's shipped code writes and names, the part
+// of its source that code is, and the migrations it embeds.
 type replayCatalog struct {
 	Indexes     []indexCheck
 	Triggers    []triggerCheck
 	ForeignKeys []foreignKeyCheck
 	Writes      []previousWrite
 	Names       []previousName
+	Shipped     shippedSummary
+	Migrations  []embeddedMigration
+}
+
+// without leaves out the writes and names of the embedded migrations in exempt.
+func (catalog replayCatalog) without(exempt map[migrationFile]bool) replayCatalog {
+	catalog.Writes = slices.DeleteFunc(slices.Clone(catalog.Writes), func(write previousWrite) bool { return exempt[write.Migration] })
+	catalog.Names = slices.DeleteFunc(slices.Clone(catalog.Names), func(name previousName) bool { return exempt[name.Migration] })
+	return catalog
 }
 
 // newTableFacts is what the previous schema and release say about a table a migration creates:
@@ -230,12 +240,15 @@ func previousRelation(ctx context.Context, tx pg.Tx, schema, table string) (prev
 }
 
 // previousRelease is what the previous release runs that the replay judges new tables against:
-// the writes and table names of its Go SQL and of its schema's functions and rules.
+// the writes and table names of its shipped Go SQL and embedded files and of its schema's functions
+// and rules, with how much of its source it read and how many embedded migrations it left out.
 type previousRelease struct {
 	writes    []previousWrite
 	names     []previousName
 	functions int
 	rules     int
+	shipped   shippedSummary
+	exempt    int
 }
 
 // readPreviousRelease adds the writes and table names of the previous schema's functions and
@@ -321,7 +334,7 @@ func readPreviousRelease(ctx context.Context, tx pg.Tx, catalog replayCatalog) (
 			reader.statement(statement.GetStmt().ProtoReflect(), r.at)
 		}
 	}
-	release.functions, release.rules = len(functions), len(rules)
+	release.functions, release.rules, release.shipped = len(functions), len(rules), catalog.Shipped
 	release.writes = append(slices.Clone(catalog.Writes), reader.use.Writes...)
 	release.names = append(slices.Clone(catalog.Names), reader.use.Names...)
 	return release, nil
@@ -373,8 +386,16 @@ func (release previousRelease) unknown() []previousWrite {
 
 // read says what the replay read of the previous release, for its acceptance lines.
 func (release previousRelease) read() string {
-	return fmt.Sprintf(" (read %d distinct writes and %d table names in the previous release's Go SQL and the previous schema's %d functions and %d rules)",
-		len(release.writes), len(release.names), release.functions, release.rules)
+	shipped := release.shipped
+	scope := fmt.Sprintf("the %d Go files and %d embedded files of the %d packages that its %d main packages (%s) import",
+		shipped.Files, shipped.Embedded, shipped.Packages, len(shipped.Mains), strings.Join(shipped.Mains, ", "))
+	if shipped.Unknown != "" {
+		scope = fmt.Sprintf("the %d Go files and %d embedded files of every package of its module, since %s matches no package",
+			shipped.Files, shipped.Embedded, shipped.Unknown)
+	}
+	return fmt.Sprintf(" (read %d distinct writes and %d table names in %s, leaving out %d embedded migrations its databases record as applied, "+
+		"and in the previous schema's %d functions and %d rules)",
+		len(release.writes), len(release.names), scope, release.exempt, release.functions, release.rules)
 }
 
 // newTable reads what the previous schema and release say about a table a migration creates.
@@ -474,8 +495,20 @@ func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, re
 			return "", fk.refusal(fmt.Sprintf("could not read the foreign keys of %s in the previous release: %v", fk.parent(), err))
 		}
 		// The parent's own keys are its referenced columns; a source's are those whose updates
-		// cascade into the parent.
-		reached := append([]cascadeSource{{Schema: parent.schema, Table: parent.table, Keys: facts.Columns, oid: parent.oid}}, facts.Sources...)
+		// cascade into the parent. A path back to the parent adds the keys whose updates cascade
+		// round it to the parent's own.
+		reached := []cascadeSource{{Schema: parent.schema, Table: parent.table, Keys: slices.Clone(facts.Columns), oid: parent.oid}}
+		for _, source := range facts.Sources {
+			if source.oid != parent.oid {
+				reached = append(reached, source)
+				continue
+			}
+			for _, key := range source.Keys {
+				if !slices.Contains(reached[0].Keys, key) {
+					reached[0].Keys = append(reached[0].Keys, key)
+				}
+			}
+		}
 		for _, table := range reached {
 			name := column{relation: named(table.Schema, table.Table)}
 			blockers, err := previousBlockers(ctx, tx, table.oid, name)
@@ -644,6 +677,8 @@ func previousBeforeTriggers(ctx context.Context, tx pg.Tx, oid int64, keys []str
 
 // previousCascadeSources walks the previous schema's foreign keys up from the parent. A table is
 // a cascading source when each step from it down to the parent cascades deletes or key updates.
+// A cascading path back to the parent, through its own foreign key or a cycle of tables, makes
+// the parent a source of its own.
 func previousCascadeSources(ctx context.Context, tx pg.Tx, parent int64) ([]cascadeSource, error) {
 	type step struct {
 		oid       int64
@@ -665,7 +700,7 @@ func previousCascadeSources(ctx context.Context, tx pg.Tx, parent int64) ([]casc
 			from pg_catalog.pg_constraint c
 			join pg_catalog.pg_class p on p.oid = c.confrelid
 			join pg_catalog.pg_namespace n on n.oid = p.relnamespace
-			where c.conrelid = $1::bigint::oid and c.contype = 'f' and c.confrelid <> c.conrelid
+			where c.conrelid = $1::bigint::oid and c.contype = 'f'
 			order by c.conname
 		`, current.oid))
 		if err != nil {
@@ -680,7 +715,8 @@ func previousCascadeSources(ctx context.Context, tx pg.Tx, parent int64) ([]casc
 				rows.Close()
 				return nil, err
 			}
-			if oid == parent {
+			cascading := current.cascading && (deletes || updates)
+			if oid == parent && !cascading {
 				continue
 			}
 			i, known := position[oid]
@@ -689,7 +725,6 @@ func previousCascadeSources(ctx context.Context, tx pg.Tx, parent int64) ([]casc
 				position[oid] = i
 				sources = append(sources, cascadeSource{Schema: schema, Table: table, oid: oid})
 			}
-			cascading := current.cascading && (deletes || updates)
 			sources[i].Cascades = sources[i].Cascades || cascading
 			if current.cascading && updates {
 				for _, key := range keys {

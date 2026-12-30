@@ -153,14 +153,19 @@ func catalogOf(loaded []migration) replayCatalog {
 	return catalog
 }
 
-// readPrevious reads what the previous release's Go SQL writes and which tables it names, for the
-// replay to judge.
+// readPrevious reads what the previous release's shipped code writes and which tables it names,
+// for the replay to judge: the Go SQL and embedded files of the packages its main packages import.
 func (catalog *replayCatalog) readPrevious(sources map[string]string) error {
-	use, err := previousUse(sources)
+	code, err := shippedSources(sources)
+	if err != nil {
+		return err
+	}
+	use, err := code.use()
 	if err != nil {
 		return err
 	}
 	catalog.Writes, catalog.Names = use.Writes, use.Names
+	catalog.Shipped, catalog.Migrations = code.summary, code.migrations()
 	return nil
 }
 
@@ -229,7 +234,7 @@ func daemonSources(ref string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") {
+		if file.Typeflag != tar.TypeReg || strings.HasSuffix(file.Name, "_test.go") {
 			continue
 		}
 		content, err := io.ReadAll(reader)

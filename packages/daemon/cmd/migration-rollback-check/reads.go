@@ -11,7 +11,6 @@ import (
 	"go/types"
 	"maps"
 	"path"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,10 +19,43 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-var queryPrefix = regexp.MustCompile(`(?is)^(?:[\s(]+|--[^\n]*\n|/\*.*?\*/)*(?:select|with|update|insert|delete|merge|copy|table|truncate|explain|prepare|do)\b`)
+// sqlStatements splits text into the statements PostgreSQL would run. Text that parses whole gives
+// its statements. Otherwise each statement PostgreSQL's scanner splits off is parsed alone, and one
+// that does not parse is nil. Text none of whose statements parses is not SQL and gives none.
+func sqlStatements(text string) []*pgquery.Node {
+	if parsed, err := pgquery.Parse(text); err == nil {
+		statements := make([]*pgquery.Node, 0, len(parsed.GetStmts()))
+		for _, statement := range parsed.GetStmts() {
+			statements = append(statements, statement.GetStmt())
+		}
+		return statements
+	}
+	pieces, err := pgquery.SplitWithScanner(text, true)
+	if err != nil || len(pieces) < 2 {
+		return nil
+	}
+	var statements []*pgquery.Node
+	sql := false
+	for _, piece := range pieces {
+		parsed, err := pgquery.Parse(piece)
+		if err != nil {
+			statements = append(statements, nil)
+			continue
+		}
+		sql = true
+		for _, statement := range parsed.GetStmts() {
+			statements = append(statements, statement.GetStmt())
+		}
+	}
+	if !sql {
+		return nil
+	}
+	return statements
+}
 
-// previousSQL visits each statement of each SQL string constant in the previous release's Go
-// source, with the file:line:column of the constant.
+// previousSQL visits each statement of each string constant in the previous release's Go source
+// that holds SQL, with the file:line:column of the constant. It reads every string constant,
+// whatever its first word, and visits a statement of one that PostgreSQL cannot parse as nil.
 func previousSQL(sources map[string]string, visit func(statement *pgquery.Node, at string)) error {
 	fileset := token.NewFileSet()
 	packages := map[string][]*ast.File{}
@@ -52,18 +84,15 @@ func previousSQL(sources map[string]string, visit func(statement *pgquery.Node, 
 					return true
 				}
 				sql := staticString(expr, &info)
-				if seen[sql] || !queryPrefix.MatchString(sql) {
+				if sql == "" || seen[sql] {
 					return true
 				}
 				seen[sql] = true
-				parsed, err := pgquery.Parse(sql)
-				if err != nil {
-					return true
-				}
-				parsedStatements += len(parsed.GetStmts())
+				statements := sqlStatements(sql)
+				parsedStatements += len(statements)
 				at := fileset.Position(expr.Pos()).String()
-				for _, statement := range parsed.GetStmts() {
-					visit(statement.GetStmt(), at)
+				for _, statement := range statements {
+					visit(statement, at)
 				}
 				return true
 			})
@@ -78,6 +107,9 @@ func previousSQL(sources map[string]string, visit func(statement *pgquery.Node, 
 func previousReads(sources map[string]string, targets []columnChange) (map[column]string, error) {
 	reads := map[column]string{}
 	err := previousSQL(sources, func(statement *pgquery.Node, at string) {
+		if statement == nil {
+			return
+		}
 		for _, c := range queryReads(statement, targets) {
 			if reads[c] == "" {
 				reads[c] = at
@@ -95,6 +127,8 @@ func previousReads(sources map[string]string, targets []columnChange) (map[colum
 // schema, so it reaches a table of that name in whichever schema the search path finds first.
 // Unknown, when set, names SQL whose writes the check cannot read, such as dynamic SQL, which can
 // write any table. Catalog says the write is in a function or rule of the previous schema.
+// Migration names the embedded migration the write is in, which the replay leaves out when its
+// database records that migration as applied.
 type previousWrite struct {
 	Schema      string
 	Table       string
@@ -104,14 +138,16 @@ type previousWrite struct {
 	Unknown     string
 	Catalog     bool
 	At          string
+	Migration   migrationFile
 }
 
 // previousName is a table the previous release's SQL names, at the first place it does. Schema is
-// empty when the SQL names the table without one.
+// empty when the SQL names the table without one. Migration is as for previousWrite.
 type previousName struct {
-	Schema string
-	Table  string
-	At     string
+	Schema    string
+	Table     string
+	At        string
+	Migration migrationFile
 }
 
 func (name previousName) String() string {
@@ -175,12 +211,14 @@ func (write previousWrite) place(target relation) string {
 const dynamicSQL = "dynamic SQL (EXECUTE)"
 
 // sqlReader collects each distinct write in the statements it reads, at its first place, and each
-// table they name. Catalog marks the writes as those of the previous schema's functions and rules.
+// table they name. Catalog marks the writes as those of the previous schema's functions and rules,
+// and migration the embedded migration it reads.
 type sqlReader struct {
-	use     sqlUse
-	catalog bool
-	writes  map[previousWrite]bool
-	names   map[previousName]bool
+	use       sqlUse
+	catalog   bool
+	migration migrationFile
+	writes    map[previousWrite]bool
+	names     map[previousName]bool
 }
 
 func newSQLReader(catalog bool) *sqlReader {
@@ -188,7 +226,7 @@ func newSQLReader(catalog bool) *sqlReader {
 }
 
 func (reader *sqlReader) write(write previousWrite, at string) {
-	write.Catalog = reader.catalog
+	write.Catalog, write.Migration = reader.catalog, reader.migration
 	if reader.writes[write] {
 		return
 	}
@@ -200,6 +238,15 @@ func (reader *sqlReader) write(write previousWrite, at string) {
 // unknown records SQL whose writes the check cannot read.
 func (reader *sqlReader) unknown(what, at string) {
 	reader.write(previousWrite{Unknown: what}, at)
+}
+
+// read reads one statement of the previous release's SQL; nil is one PostgreSQL cannot parse.
+func (reader *sqlReader) read(statement *pgquery.Node, at string) {
+	if statement == nil {
+		reader.unknown("a statement the check cannot parse", at)
+		return
+	}
+	reader.statement(statement.ProtoReflect(), at)
 }
 
 // statement reads one parsed statement: its writes, the tables it names, and the statements of a
@@ -215,7 +262,7 @@ func (reader *sqlReader) statement(statement protoreflect.Message, at string) {
 	walkSQL(statement, func(message protoreflect.ProtoMessage) {
 		switch item := message.(type) {
 		case *pgquery.RangeVar:
-			name := previousName{Schema: item.GetSchemaname(), Table: item.GetRelname()}
+			name := previousName{Schema: item.GetSchemaname(), Table: item.GetRelname(), Migration: reader.migration}
 			if !reader.names[name] {
 				reader.names[name] = true
 				name.At = at
@@ -267,14 +314,11 @@ func (reader *sqlReader) doBlock(block *pgquery.DoStmt, at string) {
 	reader.plpgsql("do "+tag+body+tag, at)
 }
 
-// previousUse lists each distinct write in the previous release's Go SQL, at its first place, and
-// each table that SQL names.
+// previousUse lists each distinct write in the Go SQL of the given previous release's source, at its
+// first place, and each table that SQL names.
 func previousUse(sources map[string]string) (sqlUse, error) {
 	reader := newSQLReader(false)
-	err := previousSQL(sources, func(statement *pgquery.Node, at string) {
-		reader.statement(statement.ProtoReflect(), at)
-	})
-	if err != nil {
+	if err := previousSQL(sources, reader.read); err != nil {
 		return sqlUse{}, err
 	}
 	return reader.use, nil
