@@ -215,22 +215,28 @@ type TourContract struct {
 
 func NewTourContract(t *testing.T) *TourContract {
 	t.Helper()
-	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(api.OpenAPIV2DocumentPath)))
+	return NewTourContractOf(t, core.ApiV2ForTest)
+}
+
+func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContract {
+	t.Helper()
+	path := api.OpenAPIDocumentPathOfForTest(version)
+	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(CommittedOpenAPIOf(t, core.ApiV2ForTest)))
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(CommittedOpenAPIOf(t, version)))
 	if err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+		t.Fatalf("read the committed %s: %v", path, err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		t.Fatalf("the committed /api/v2 document is no JSON object")
+		t.Fatalf("the committed %s is no JSON object", path)
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		t.Fatalf("load the committed /api/v2 document: %v", err)
+		t.Fatalf("load the committed %s: %v", path, err)
 	}
 	return &TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}
 }

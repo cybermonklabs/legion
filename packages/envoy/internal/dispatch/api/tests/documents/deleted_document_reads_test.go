@@ -690,6 +690,10 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 
 	f.deleteSubjects(t)
 
+	contracts := map[core.ApiVersionForTest]*testserver.TourContract{}
+	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
+		contracts[version] = testserver.NewTourContractOf(t, version)
+	}
 	for _, route := range routes {
 		walk := deletedRoutes[route]
 		subjects := f.subjects(walk.kinds)
@@ -702,6 +706,8 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 			switch deletedDocumentAnswers[route] {
 			case answer410:
 				apitest.RequireDeletedAnswer(t, what, response)
+				row := testserver.TableRoute(t, route)
+				contracts[row.Version].Hold(t, row, response)
 			case answerLive:
 				was, now := before[route+" "+subject.name], deletedAnswerOf(response)
 				if now.status != was.status {
