@@ -57,8 +57,11 @@ func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, status int, bo
 	if err != nil {
 		return nil, false, err
 	}
+	if kept, err = hideKeptClaimHolders(ctx, q, status, kept); err != nil {
+		return nil, false, err
+	}
 	projected, changed, err := ProjectKeptIssueKeys(ctx, q, status, kept)
-	return projected, changed || len(kept) != len(body), err
+	return projected, changed || !bytes.Equal(kept, body), err
 }
 
 func withoutKeptIssueEligibility(ctx context.Context, status int, body []byte) ([]byte, error) {
@@ -66,28 +69,66 @@ func withoutKeptIssueEligibility(ctx context.Context, status int, body []byte) (
 	if !mounted || route.Version != ApiV1 {
 		return body, nil
 	}
-	root, statusChange, _ := keptIssueAnswerShapes(route.Shape, status)
+	return rewriteKeptIssues(route.Shape, status, body, withoutIssueEligibility)
+}
+
+func hideKeptClaimHolders(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, error) {
+	route, mounted := mountedRoute(ctx)
+	if !mounted || !ViewerHidesRows(ctx) {
+		return body, nil
+	}
+	eachClaim := func(rewrite func(stored []byte) ([]byte, error)) ([]byte, error) {
+		return rewriteKeptIssues(route.Shape, status, body, func(issue []byte) ([]byte, error) {
+			return rewriteTopLevelMember(issue, "claim", rewrite)
+		})
+	}
+	var kept []*model.IssueClaim
+	if _, err := eachClaim(func(stored []byte) ([]byte, error) {
+		var claim *model.IssueClaim
+		err := json.Unmarshal(stored, &claim)
+		kept = append(kept, claim)
+		return stored, err
+	}); err != nil {
+		return nil, err
+	}
+	shown, held := slices.Clone(kept), make([]HeldClaim, len(kept))
+	for index := range shown {
+		held[index].Claim = &shown[index]
+	}
+	HideWrittenClaimHolders(ctx, q, held...)
+	index := -1
+	return eachClaim(func(stored []byte) ([]byte, error) {
+		index++
+		if shown[index] == kept[index] {
+			return stored, nil
+		}
+		return json.Marshal(shown[index])
+	})
+}
+
+func rewriteKeptIssues(shape RouteShape, status int, body []byte, rewrite func(issue []byte) ([]byte, error)) ([]byte, error) {
+	root, statusChange, _ := keptIssueAnswerShapes(shape, status)
 	switch {
 	case root:
-		return withoutIssueEligibility(body)
+		return rewrite(body)
 	case statusChange:
-		kept, err := rewriteTopLevelMember(body, "issue", withoutIssueEligibility)
+		kept, err := rewriteTopLevelMember(body, "issue", rewrite)
 		if err != nil {
 			return nil, err
 		}
-		return rewriteTopLevelMember(kept, "changed", withoutChangedIssuesEligibility)
+		return rewriteTopLevelMember(kept, "changed", func(changed []byte) ([]byte, error) { return rewriteChangedIssues(changed, rewrite) })
 	}
 	return body, nil
 }
 
-func withoutChangedIssuesEligibility(changed []byte) ([]byte, error) {
+func rewriteChangedIssues(changed []byte, rewrite func(issue []byte) ([]byte, error)) ([]byte, error) {
 	var entries []json.RawMessage
 	if err := json.Unmarshal(changed, &entries); err != nil {
 		return nil, err
 	}
 	modified := false
 	for index, entry := range entries {
-		kept, err := rewriteTopLevelMember(entry, "issue", withoutIssueEligibility)
+		kept, err := rewriteTopLevelMember(entry, "issue", rewrite)
 		if err != nil {
 			return nil, err
 		}

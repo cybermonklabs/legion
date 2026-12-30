@@ -17,6 +17,7 @@ func visibleIssueKeyColumn(key, viewerParam string) string {
 
 func ProjectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {
 	ProjectIssueKeys(ctx, q, []*[]string{&issue.UnmetBlockers}, &issue.Parent, &issue.PriorityFrom)
+	HideWrittenClaimHolders(ctx, q, HeldClaim{Claim: &issue.Claim})
 }
 
 func projectIssueKeyFields(ctx context.Context, q store.Queryer, fields ...**string) {

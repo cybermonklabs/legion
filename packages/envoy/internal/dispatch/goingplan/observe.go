@@ -215,6 +215,36 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 	return nil
 }
 
+// FilterHolders displays each holder of the issue's claim as told answers it.
+func (shown *Observation) FilterHolders(told func(Holder) Holder) error {
+	if shown.Claim != nil {
+		holder := told(*shown.Claim)
+		shown.Claim = &holder
+	}
+	if !slices.Contains(shown.Fields, "claim") {
+		return nil
+	}
+	for _, value := range [...]*json.RawMessage{&shown.Before, &shown.After} {
+		var holder *Holder
+		if err := json.Unmarshal(*value, &holder); err != nil {
+			return err
+		}
+		if holder == nil {
+			continue
+		}
+		kept := told(*holder)
+		if kept == *holder {
+			continue
+		}
+		encoded, err := json.Marshal(kept)
+		if err != nil {
+			return err
+		}
+		*value = encoded
+	}
+	return nil
+}
+
 func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args arguments, answer *Response) (Observation, error) {
 	shown := row.Observation
 	if shown.Item == "" {

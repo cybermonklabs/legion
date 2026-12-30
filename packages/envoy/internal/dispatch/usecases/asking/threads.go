@@ -208,6 +208,9 @@ type Completing struct {
 
 func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Completing, threads *Threads, show Showing) (err error) {
 	threads.of = threads.histories()
+	if err := a.Server.HideClaimants(ctx, tx, completing.Viewer, threads.of); err != nil {
+		return err
+	}
 	completing.At = func(int) string { return "" }
 	routed := false
 	if _, past := asof.CutFrom(ctx); past && show.ThreadAt != nil {

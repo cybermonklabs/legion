@@ -262,6 +262,9 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 				reads[index].Ask.ApprovalGate = gates[issue.Key]
 			}
 		}
+		if err := s.hideInboxClaimants(groupCtx, reads); err != nil {
+			return err
+		}
 		reader := s.ReadDisplayTrees(groupCtx, request.Trees)
 		if request.Trees {
 			stored, err := decodeInboxTrees(page.Trees)

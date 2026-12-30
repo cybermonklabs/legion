@@ -550,6 +550,14 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		reader.TextOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
 		reader.Resolve()
 	}
+	var liveness *model.IssueClaimLiveness
+	if answer.Reach != nil {
+		liveness = &answer.Reach.IssueClaimLiveness
+	}
+	if err := s.hideIssueHolders(r.Context(), &answer.Issue.Claim, liveness, parts.children); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 

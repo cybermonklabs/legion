@@ -413,7 +413,7 @@ var RowOpenAsksUnchecked = `(select a.id, a.issue_key from asks a where ` + RowO
 // role that the issue is routed to, for asks.ScanReach.
 var ReachesUnchecked = `
 		select a.id::text,
-			case when i.claimed_by->>'kind' = 'session' then nullif(i.claimed_by->>'id', '') end,
+			case when i.claimed_by->>'kind' = 'session' and i.claimed_by->>'id' <> '' then i.claimed_by end,
 			nullif(i.route, '')
 		from ` + Judged(ID, IssueKey) + ` a
 		left join issues i on i.key = a.issue_key

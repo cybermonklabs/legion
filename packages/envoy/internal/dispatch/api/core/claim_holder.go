@@ -2,11 +2,14 @@ package core
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -14,8 +17,8 @@ import (
 // HeldClaim is the place in an answer of an issue's claim, and that of the state of its holder where
 // the answer tells it.
 type HeldClaim struct {
-	Claim    **model.IssueClaim
-	Liveness *model.IssueClaimLiveness
+	Claim    **model.IssueClaim        `json:"-" dispatch:"private"`
+	Liveness *model.IssueClaimLiveness `json:"-" dispatch:"private"`
 }
 
 // HideClaimHolders leaves out of the claims of an answer what the request's viewer may not be told of
@@ -46,6 +49,55 @@ func HideClaimHolders(ctx context.Context, q Queryer, now time.Time, held ...Hel
 		*place.Claim = claimShownTo(claim, sight)
 	}
 	return err
+}
+
+// HideListedClaimHolders is HideClaimHolders for the rows of an issue list.
+func HideListedClaimHolders(ctx context.Context, q Queryer, now time.Time, issues []displaymodel.IssueSummary) error {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	held := make([]HeldClaim, len(issues))
+	for index := range issues {
+		held[index] = HeldClaim{Claim: &issues[index].Claim, Liveness: issues[index].ClaimLiveness}
+	}
+	return HideClaimHolders(ctx, q, now, held...)
+}
+
+// HideWrittenClaimHolders is HideClaimHolders for the reply of a write that has been committed, which
+// answers without the holders where what the viewer may be told of them is not read.
+func HideWrittenClaimHolders(ctx context.Context, q Queryer, held ...HeldClaim) {
+	if err := HideClaimHolders(ctx, q, time.Time{}, held...); err != nil {
+		slog.WarnContext(ctx, "dispatch: omit unverified claim holders from a write reply", "route", RouteName(ctx), "error", err)
+	}
+}
+
+// HideClaimants takes from the reaches of asks each session that claimed an issue and that the
+// request's viewer may not be told of, with one question for all of them.
+func HideClaimants(ctx context.Context, q Queryer, reaches ...*asks.Reach) error {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	var agents []string
+	for _, reach := range reaches {
+		if reach.Claimant != nil {
+			agents = append(agents, reach.Claimant.ID)
+		}
+	}
+	if len(agents) == 0 {
+		return nil
+	}
+	slices.Sort(agents)
+	viewer, _ := ViewerFrom(ctx)
+	sight, err := ReadAgentSight(asof.WithoutCut(ctx), q, viewer, slices.Compact(agents))
+	if err != nil {
+		return err
+	}
+	for _, reach := range reaches {
+		if reach.Claimant != nil && sight.HidesActor(*reach.Claimant) {
+			reach.Claimant = nil
+		}
+	}
+	return nil
 }
 
 func claimAgents(claim *model.IssueClaim) []string {

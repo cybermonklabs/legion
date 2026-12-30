@@ -76,6 +76,11 @@ type Server interface {
 	// them. They are there once the batch has closed.
 	QueueReplies(b *store.ReadBatch, ids []string) *Replies
 
+	// HideClaimants takes from the histories of asks each session that claimed an issue and that the
+	// reader may not be told of, with one question for all of them. viewer is as in Completing, and tx
+	// may be nil.
+	HideClaimants(ctx context.Context, tx store.Tx, viewer *model.Viewer, histories map[string]asks.History) error
+
 	// CompleteReplies gives the replies what a reader may see of them beside their own rows, in one
 	// round trip, and looks up the routes with it where the read asks for them. tx may be nil. Where
 	// the look-up alone fails as it runs, the routes returned say so and the read goes on; tx has ended

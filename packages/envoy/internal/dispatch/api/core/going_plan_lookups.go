@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -351,6 +352,9 @@ func (b *PlanBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	if before == after {
 		return shown, goingplan.Refusal{Reason: "the operation does not change the document"}
 	}
+	if err := b.hideHolder(ctx, &issue); err != nil {
+		return shown, err
+	}
 	shown.Item, shown.Issue = artifact.ID, issue.Key
 	shown.Fields = []string{string(goingtools.DocumentEdit)}
 	if issue.Claim != nil {
@@ -364,16 +368,21 @@ func (b *PlanBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	}{descriptor, summary, text.UnifiedDiff(before, after)})
 	return shown, nil
 }
+
+func (b *PlanBackend) hideHolder(ctx context.Context, issue *model.Issue) error {
+	return HideClaimHolders(WithHeldViewer(ctx, b.viewer), b.Q, time.Time{}, HeldClaim{Claim: &issue.Claim})
+}
+
 func (b *PlanBackend) ReleaseForAPI(ctx context.Context, plan *goingplan.Plan) error {
 	for i := range plan.Rows {
-		if err := b.ReleaseRow(ctx, &plan.Rows[i]); err != nil {
+		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
 			return err
 		}
 	}
-	return nil
+	return b.hideRowHolders(ctx, plan.Rows)
 }
 
-func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error {
+func (b *PlanBackend) releaseRow(ctx context.Context, row *goingplan.Row) error {
 	if err := goingplan.CheckVisibility(ctx, b.Lookups, *row); err != nil {
 		var refused goingplan.Refusal
 		if errors.As(err, &refused) {
@@ -382,6 +391,60 @@ func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error 
 		return err
 	}
 	return row.FilterRelationships(ctx, b.VisibleIssues)
+}
+
+func (b *PlanBackend) hideRowHolders(ctx context.Context, rows []goingplan.Row) error {
+	if access.SeesEveryRow(b.viewer) {
+		return nil
+	}
+	each := func(told func(goingplan.Holder) goingplan.Holder) error {
+		for index := range rows {
+			if err := rows[index].FilterHolders(told); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	holders := map[goingplan.Holder]model.Actor{}
+	if err := each(func(holder goingplan.Holder) goingplan.Holder {
+		if holder.Kind == "session" {
+			holders[holder] = model.Actor{Kind: holder.Kind, ID: holder.ID}
+		}
+		return holder
+	}); err != nil || len(holders) == 0 {
+		return err
+	}
+	issues := make([]string, len(rows))
+	for index := range rows {
+		issues[index] = rows[index].Issue
+	}
+	claims, err := b.Q.Query(ctx, `select claimed_by from issues where key = any($1) and claimed_by is not null`, issues)
+	if err != nil {
+		return fmt.Errorf("read who holds the issues of a plan: %w", err)
+	}
+	held, err := pgx.CollectRows(claims, pgx.RowTo[model.Actor])
+	if err != nil {
+		return fmt.Errorf("read who holds the issues of a plan: %w", err)
+	}
+	for _, actor := range held {
+		if holder := (goingplan.Holder{Kind: actor.Kind, ID: actor.ID}); holders[holder].ID != "" {
+			holders[holder] = actor
+		}
+	}
+	agents := make([]string, 0, len(holders))
+	for holder := range holders {
+		agents = append(agents, holder.ID)
+	}
+	sight, err := ReadAgentSight(ctx, b.Q, b.viewer, agents)
+	if err != nil {
+		return err
+	}
+	return each(func(holder goingplan.Holder) goingplan.Holder {
+		if sight.HidesActor(holders[holder]) {
+			return goingplan.Holder{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+		}
+		return holder
+	})
 }
 
 func (b *PlanBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {
@@ -432,6 +495,9 @@ func (b *PlanBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 	case "issue":
 		issue, err := b.IssueForAPI(ctx, ref)
 		if err != nil {
+			return nil, err
+		}
+		if err := b.hideHolder(ctx, &issue); err != nil {
 			return nil, err
 		}
 		return json.Marshal(issue)

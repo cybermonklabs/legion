@@ -76,7 +76,10 @@ type History struct {
 
 // Reach is the session that claimed the ask's issue and the role that the issue is routed to, each
 // nil where there is none.
-type Reach struct{ Claimant, Route *string }
+type Reach struct {
+	Claimant *model.Actor
+	Route    *string
+}
 
 // ScanReach reads a row of rows.ReachesUnchecked: the id of an ask and its reach.
 func ScanReach(row pgx.Row) (string, Reach, error) {

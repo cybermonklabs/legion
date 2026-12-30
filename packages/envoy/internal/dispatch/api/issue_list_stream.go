@@ -127,7 +127,9 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		if len(issues) > 0 {
 			stream.line.RowsAfterFirstByte()
 		}
-		projectIssueSummaries(ctx, issues)
+		if err := projectIssueSummaries(ctx, read.conn, stream.now, issues); err != nil {
+			return accesslog.StreamEndDatabase, err
+		}
 		stream.s.shapeComponentsReasons(shapingRequest, issues)
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err

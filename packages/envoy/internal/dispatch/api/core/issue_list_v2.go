@@ -71,6 +71,16 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 			return
 		}
 	}
+	if ViewerHidesRows(r.Context()) {
+		held := make([]HeldClaim, len(page.Items))
+		for index := range page.Items {
+			held[index] = HeldClaim{Claim: &page.Items[index].Claim, Liveness: page.Items[index].ClaimLiveness}
+		}
+		if err := HideClaimHolders(r.Context(), s.Deps.Store.Pool, s.Clock().Now(), held...); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	if link != "" {
 		w.Header().Add("Link", link)
 	}

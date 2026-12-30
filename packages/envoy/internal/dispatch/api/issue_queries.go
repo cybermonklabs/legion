@@ -431,6 +431,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) finishIssueListing(w http.ResponseWriter, r *http.Request, issues []displaymodel.IssueSummary, paged bool, roster *core.RouteRoster) bool {
+	now := s.Clock().Now()
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		prefix := ""
 		if paged {
@@ -445,12 +446,14 @@ func (s *server) finishIssueListing(w http.ResponseWriter, r *http.Request, issu
 			current := s.RouteRosterOrUnknown(r.Context())
 			roster = &current
 		}
-		now := s.Clock().Now()
 		for index := range issues {
 			roster.Judge(&issues[index], now)
 		}
 	}
-	projectIssueSummaries(r.Context(), issues)
+	if err := projectIssueSummaries(r.Context(), s.Deps.Store.Pool, now, issues); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
 	return true
 }
 
@@ -858,6 +861,10 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		roster := s.RouteRosterOrUnknown(r.Context())
 		read.IssueRouteReach = roster.Reach(read.Route)
 		read.IssueClaimLiveness = roster.ClaimLiveness(read.Claim, time.Now())
+	}
+	if err := s.hideIssueHolders(r.Context(), &read.Claim, &read.IssueClaimLiveness, read.Children); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusOK, read)
 }

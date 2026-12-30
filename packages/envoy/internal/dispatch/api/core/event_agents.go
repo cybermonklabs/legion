@@ -180,3 +180,11 @@ func (s *Server) EventPageAgents(ctx context.Context, page string, arguments []a
 	sight, err := s.EventAgentSight(ctx, viewer, slices.Values(events))
 	return &sight, err
 }
+
+// OfAgents is key for a list answer that also depends on what its reader may be told of agents.
+func (key ListAnswerKey) OfAgents(sight *AgentSight) ListAnswerKey {
+	if sight != nil {
+		key.Sight += sight.digest()
+	}
+	return key
+}

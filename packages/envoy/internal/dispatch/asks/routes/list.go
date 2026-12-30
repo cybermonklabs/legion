@@ -76,7 +76,10 @@ func ShapedThread(thread asking.Thread, reader *texttrees.Reader) displaymodel.A
 		Edits:     texttrees.AskEdits(thread.Edits, reader),
 		Answers:   texttrees.AskAnswers(thread.Answers, reader),
 		Followers: thread.Followers,
-		AskReach:  displaymodel.AskReach{Claimant: thread.Claimant, Route: thread.Route},
+		AskReach:  displaymodel.AskReach{Route: thread.Route},
+	}
+	if thread.Claimant != nil {
+		shaped.Claimant = &thread.Claimant.ID
 	}
 	if shaped.Answers == nil {
 		shaped.Answers = []displaymodel.AskAnswerWithTree{}

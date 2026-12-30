@@ -129,11 +129,7 @@ type eventFeedBasis struct {
 }
 
 func (basis eventFeedBasis) listKey(r *http.Request, route, issue string) core.ListAnswerKey {
-	key := core.ListAnswerKeyFor(r, route, issue, "")
-	if basis.agents != nil {
-		key.Sight += basis.agents.Digest()
-	}
-	return key
+	return core.ListAnswerKeyFor(r, route, issue, "").OfAgents(basis.agents)
 }
 
 func (s *server) issueEventBasis(ctx context.Context, page string, arguments []any) (eventFeedBasis, error) {

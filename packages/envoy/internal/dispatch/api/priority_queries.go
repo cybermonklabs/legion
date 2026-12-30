@@ -264,6 +264,15 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 		})
 	}
 	answer.fill(&body, at)
+	var claims []core.HeldClaim
+	for _, issues := range [][]model.PriorityIssue{body.WorkUnderNoPriority.Issues, body.PriorityWorkParked.Issues} {
+		for index := range issues {
+			claims = append(claims, core.HeldClaim{Claim: &issues[index].Claim})
+		}
+	}
+	if err := core.HideClaimHolders(ctx, s.Deps.Store.Pool, time.Time{}, claims...); err != nil {
+		return displaymodel.Priorities{}, 0, err
+	}
 	return body, len(nodes), nil
 }
 

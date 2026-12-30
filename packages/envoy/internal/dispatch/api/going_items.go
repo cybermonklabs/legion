@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -24,7 +25,7 @@ var goingItemTextQuery = `with wanted as (
     from unnest($1::text[], $2::text[], $3::text[]) as w(kind, id, block)
 )
 select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
-       null::text, null::text, null::int, null::text[], null::text, null::text, null::text
+       null::text, null::text, null::int, null::text[], null::jsonb, null::text
   from wanted w
   join lateral (select ` + versions.TextOf("a") + ` as markdown from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
   join lateral (select b.text from document_block_history b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
@@ -32,7 +33,7 @@ select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.tex
 union all
 select 'issue', i.key, null, i.status, i.assignee,
        children.open, children.elsewhere,
-       i.claimed_by->>'kind', i.claimed_by->>'id',
+       i.claimed_by,
        (select string_agg('#' || p.number || coalesce(' (' || p.state || ')', ''), ', ' order by p.number desc)
                  filter (where p.place <= 10)
                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
@@ -75,25 +76,28 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 		return nil, nil, err
 	}
 	defer rows.Close()
+	var issues []goingIssueText
 	for rows.Next() {
 		var kind, id string
-		var passage, status, assignee, claimKind, claimID, pulls *string
+		var passage, status, assignee, pulls *string
 		var openChildren *int32
 		var elsewhere []string
-		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &elsewhere, &claimKind, &claimID, &pulls); err != nil {
+		var holder *model.Actor
+		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &elsewhere, &holder, &pulls); err != nil {
 			return nil, nil, err
 		}
 		counted = append(counted, elsewhere...)
 		key := going.Hit{Kind: kind, ID: id}.Key()
 		switch {
 		case kind == "issue":
-			open := 0
+			issue := goingIssueText{hit: key, status: core.Deref(status), assignee: core.Deref(assignee), pulls: core.Deref(pulls)}
 			if openChildren != nil {
-				open = int(*openChildren)
+				issue.open = int(*openChildren)
 			}
-			body := texts[key]
-			body.Fields = issueFields(core.Deref(status), core.Deref(assignee), open, core.Deref(claimKind), core.Deref(claimID), core.Deref(pulls))
-			texts[key] = body
+			if holder != nil && holder.ID != "" {
+				issue.claim = &model.IssueClaim{Actor: *holder}
+			}
+			issues = append(issues, issue)
 		case passage != nil && strings.TrimSpace(*passage) != "":
 			texts[key] = going.Body{Passage: *passage}
 		}
@@ -101,16 +105,34 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	claims := make([]core.HeldClaim, len(issues))
+	for index := range issues {
+		claims[index].Claim = &issues[index].claim
+	}
+	if err := core.HideClaimHolders(core.WithHeldViewer(ctx, viewer), pool, time.Time{}, claims...); err != nil {
+		return nil, nil, err
+	}
+	for _, issue := range issues {
+		body := texts[issue.hit]
+		body.Fields = issueFields(issue.status, issue.assignee, issue.open, issue.claim, issue.pulls)
+		texts[issue.hit] = body
+	}
 	return texts, counted, nil
 }
 
-func issueFields(status, assignee string, openChildren int, claimKind, claimID, pulls string) string {
+type goingIssueText struct {
+	hit, status, assignee, pulls string
+	open                         int
+	claim                        *model.IssueClaim
+}
+
+func issueFields(status, assignee string, openChildren int, held *model.IssueClaim, pulls string) string {
 	if assignee == "" {
 		assignee = "none"
 	}
 	claim := "nobody"
-	if claimID != "" {
-		claim = strings.TrimSpace(claimKind + " " + claimID)
+	if held != nil {
+		claim = strings.TrimSpace(held.Actor.Kind + " " + held.Actor.ID)
 	}
 	if pulls == "" {
 		pulls = "none"

@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
@@ -44,6 +48,28 @@ func (s askServer) QueueReplies(b *pgx.Batch, askIDs []string) *asking.Replies {
 		return nil
 	})
 	return replies
+}
+
+func (s askServer) HideClaimants(ctx context.Context, tx pgx.Tx, viewer *model.Viewer, histories map[string]asks.History) error {
+	if viewer != nil {
+		ctx = WithHeldViewer(ctx, *viewer)
+	}
+	var q Queryer = s.Deps.Store.Pool
+	if tx != nil {
+		q = tx
+	}
+	reaches := make(map[string]*asks.Reach, len(histories))
+	for id, history := range histories {
+		reaches[id] = &history.Reach
+	}
+	if err := HideClaimants(ctx, q, slices.Collect(maps.Values(reaches))...); err != nil {
+		return err
+	}
+	for id, history := range histories {
+		history.Reach = *reaches[id]
+		histories[id] = history
+	}
+	return nil
 }
 
 func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *asking.Replies, completing asking.Completing) (asking.Routes, error) {

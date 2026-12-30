@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -95,24 +97,23 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
-	for i := range plan.Rows {
-		row := &plan.Rows[i]
-		before, after := row.Before, row.After
-		err := reader.ReleaseRow(r.Context(), row)
-		var hidden goingplan.Refusal
-		switch {
-		case errors.As(err, &hidden):
-			core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-			return false
-		case err != nil:
-			s.WriteHandlerError(w, r, err)
-			return false
-		case !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After):
-			core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-			return false
-		}
+	stored := slices.Clone(plan.Rows)
+	err := reader.ReleaseForAPI(r.Context(), &plan)
+	var hidden goingplan.Refusal
+	switch {
+	case errors.As(err, &hidden), err == nil && !slices.EqualFunc(stored, plan.Rows, shownAlike):
+		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+		return false
 	}
 	return true
+}
+
+func shownAlike(stored, released goingplan.Row) bool {
+	return bytes.Equal(stored.Before, released.Before) && bytes.Equal(stored.After, released.After) &&
+		reflect.DeepEqual(stored.Claim, released.Claim)
 }
 
 func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {

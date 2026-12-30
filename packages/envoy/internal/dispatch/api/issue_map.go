@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -71,6 +72,14 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 				Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", found, limit),
 				Found: found, Limit: limit}
 		})
+		return
+	}
+	claims := make([]core.HeldClaim, len(rows.nodes))
+	for index := range rows.nodes {
+		claims[index].Claim = &rows.nodes[index].Claim
+	}
+	if err := core.HideClaimHolders(ctx, s.Deps.Store.Pool, time.Time{}, claims...); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
