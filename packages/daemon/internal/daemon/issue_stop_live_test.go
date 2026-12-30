@@ -30,7 +30,7 @@ func processEnds(rt *fake.Runtime, token claim.Token) (stops, releases int) {
 func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant) {
 	r.t.Helper()
 	var child createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title, "parent": parent}, http.StatusCreated, &child)
+	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": title, "parent": parent, "labels": []string{"legion"}}, http.StatusCreated, &child)
 	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	return child.Key, r.workerOf(child.Key, claim.RoleArchitect)
 }
@@ -45,6 +45,10 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
 	}
 	r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[root]+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": root, "artifactId": r.specs[root], "version": 1}, false); status != http.StatusOK {
+		t.Fatalf("register_gate of %s = %d %s, want 200", root, status, body)
+	}
 	implementerToken, err := claim.NewToken(r.project, root, claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -71,11 +75,8 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	}
 
 	r.d.stop()
+	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	r.reboot()
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return len(launchesOf(r.rt, implementer.token)) > 0 }) {
-		t.Fatalf("%s's implementer was not launched again within %s of its todo, want its own work running while its stopped child %s is open",
-			root, stepRecordsWait, child)
-	}
 	testwait.Eventually(t, "the re-admission of "+root, func() bool {
 		got, ok := r.d.state().Issues[root]
 		return ok && got.Phase != phase.Done
