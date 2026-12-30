@@ -318,6 +318,30 @@ test("Escape before the code has come puts the focus back on the row a key opene
   expect(row).toHaveFocus();
 });
 
+for (const [when, ready] of Object.entries({
+  "before its code has come": async () => expect(screen.queryByRole("dialog")).toBeNull(),
+  "once its code has come": async () => {
+    await arrives();
+    expect(screen.getByRole("dialog", { name: "Columns" })).toBeVisible();
+  },
+})) {
+  test(`a held Escape closes the panel ${when} and acts no more, so the focus stays on the row it was opened from`, async () => {
+    const { row, trigger, user } = openRowPage();
+    row.focus();
+    await user.keyboard("{Escape}");
+    expect(row).not.toHaveFocus();
+
+    row.focus();
+    await user.keyboard("o");
+    await ready();
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    await user.keyboard("{Escape>2/}");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(row).toHaveFocus();
+  });
+}
+
 function Ring() {
   const [open, setOpen] = useState(false);
   return (

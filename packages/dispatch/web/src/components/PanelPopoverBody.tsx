@@ -6,6 +6,7 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
+import { appKeymap } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { firstFocusableIn } from "./focus-place";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
@@ -77,6 +78,7 @@ export function PanelPopoverBody({
       details.cancel();
       return;
     }
+    if (escaped && event instanceof KeyboardEvent) appKeymap.suppressRepeatsFor(event);
     if (popup?.contains(document.activeElement) || (escaped && escapeAnywhere))
       (returnFocusRef?.current ?? anchorRef.current)?.focus();
     onOpenChange(next);
