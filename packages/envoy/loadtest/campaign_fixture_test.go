@@ -170,7 +170,9 @@ func (f *fakeCampaignCluster) CollectRecall(_ context.Context, claim, dst string
 	executable, identity := testPreparedRecallExecutable(v, env["CB_RECALL_HEAD_SHA"], env["CB_RECALL_MAIN_SHA"], argAfter(args, "--check-stage"))
 	maps.Copy(files, executable)
 	rec := fakeRecallRecord(j.outcome, args)
-	files["output/evidence.jsonl"] = recallRetentionEvidence(f.t, identity, "")
+	if j.outcome != "recall-graphs-stop" {
+		files["output/evidence.jsonl"] = recallRetentionEvidence(f.t, identity, "")
+	}
 	files["outcome/stdout"] = []byte(strings.Join(rec["post"].([]string), "\n") + "\n")
 	files["outcome/stderr"] = []byte(recallRetentionStderr + "\n")
 	if exit := rec["exit_status"]; exit != nil {
@@ -188,8 +190,10 @@ func (f *fakeCampaignCluster) CollectRecall(_ context.Context, claim, dst string
 		writeRecallRetention(f.t, filepath.Join(dst, path), data, 0o600)
 		receipt.Files = append(receipt.Files, recallCollectedFile{Name: path, Bytes: int64(len(data)), SHA256: recallRetentionHash(data)})
 	}
-	evidence := files["output/evidence.jsonl"]
-	receipt.Bytes, receipt.SHA256 = int64(len(evidence)), recallRetentionHash(evidence)
+	evidence, written := files["output/evidence.jsonl"]
+	if receipt.Absent = !written; written {
+		receipt.Bytes, receipt.SHA256 = int64(len(evidence)), recallRetentionHash(evidence)
+	}
 	return receipt, nil
 }
 
@@ -978,6 +982,7 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 	lines = append(lines, "V|"+verdict, "E|wall_seconds|2700|exit|0")
 	var exit any = 0
 	reason := ""
+	stop := map[string]string{"recall-setup-stop": "pass_index:search_items(project_key,kind,issue_key)", "recall-graphs-stop": "graphs"}[outcome]
 	switch outcome {
 	case "recall-input-fault":
 		exit, reason = 3, "the check exited 3"
@@ -1009,9 +1014,9 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 	case "recall-no-verdict":
 		reason, verdict = "no verdict line", ""
 		lines = append(slices.Clone(lines[:len(lines)-2]), lines[len(lines)-1])
-	case "recall-setup-stop":
+	case "recall-setup-stop", "recall-graphs-stop":
 		exit, verdict = 4, ""
-		lines, readings = []string{"STOPPED|not_ready|pass_index:search_items(project_key,kind,issue_key)", "E|wall_seconds|30|exit|4|version|" + strings.Repeat("c", 12)}, []any{}
+		lines, readings = []string{"STOPPED|not_ready|" + stop, "E|wall_seconds|30|exit|4|version|" + strings.Repeat("c", 12)}, []any{}
 		if !slices.Contains(args, "--dry-run") {
 			reason = "the check stopped at setup on a copy the readiness wait found ready: " + lines[0]
 		}
@@ -1049,8 +1054,8 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 		rec["verdict"] = verdict
 	}
 	switch outcome {
-	case "recall-setup-stop":
-		rec["not_ready"] = "pass_index:search_items(project_key,kind,issue_key)"
+	case "recall-setup-stop", "recall-graphs-stop":
+		rec["not_ready"] = stop
 		rec["outcome"] = "setup_stop"
 	case "recall-not-ready":
 		rec["not_ready"] = "search_items_fill"
