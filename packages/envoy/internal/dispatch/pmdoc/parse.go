@@ -183,6 +183,26 @@ func ParseWritten(markdown string, live *Node) (*Node, *StandIns, WrittenReadBac
 	return doc, stands, read, nil
 }
 
+// ParseWrittenWithoutImageLinks reads an upload as ParseWritten does, each image without the link
+// around it. The links go before the blocks take the ids of live, which the caller gives without
+// its image links too, so a block with an image matches the live one that differs in the link alone.
+func ParseWrittenWithoutImageLinks(markdown string, live *Node) (*Node, *StandIns, WrittenReadBack, error) {
+	doc, definitions, err := parseWrite(markdown, dropLeadingMark, true, "", NewWriteBudget())
+	if err != nil {
+		return nil, nil, WrittenReadBack{}, err
+	}
+	doc, _ = WithoutImageLinks(doc)
+	doc, stands, err := identifiedForWrite(doc, live, live, definitions.found)
+	if err != nil {
+		return nil, nil, WrittenReadBack{}, err
+	}
+	doc, read, err := withWrittenReadBack(doc)
+	if err != nil {
+		return nil, nil, WrittenReadBack{}, err
+	}
+	return doc, stands, read, nil
+}
+
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
 	doc, definitions, err := parseWrite(markdown, dropLeadingMark, true, "", NewWriteBudget())
 	if err != nil {
@@ -257,26 +277,31 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err != nil {
 		return nil, nil, found, err
 	}
+	doc, stands, err = identifiedForWrite(doc, live, held, found)
+	return doc, stands, found, err
+}
+
+func identifiedForWrite(doc, live, held *Node, found bool) (*Node, *StandIns, error) {
 	if err := writtenContentError(doc); err != nil {
-		return nil, nil, found, err
+		return nil, nil, err
 	}
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
-		return nil, nil, found, fmt.Errorf("%w: %w", ErrSchema, err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	refuse := refuseUncreatable
 	if live != held {
 		refuse = refuseUncreatableFragment
 	}
 	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
-		return nil, nil, found, err
+		return nil, nil, err
 	}
 	doc = settledWithoutDefinitions(doc, found)
-	stands, err = carryBlockIDs(doc, live, writtenBlockIDs(doc))
+	stands, err := carryBlockIDs(doc, live, writtenBlockIDs(doc))
 	if err != nil {
-		return nil, nil, found, err
+		return nil, nil, err
 	}
 	EnsureBlockIDs(doc)
-	return doc, stands, found, nil
+	return doc, stands, nil
 }
 
 func LineFeeds(text string) string {
@@ -1181,6 +1206,35 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 	}}}, nil
 }
 
+func wholeImage(link *ast.Link) (*ast.Image, bool) {
+	image, first := link.FirstChild().(*ast.Image)
+	return image, first && link.ChildCount() == 1 && writableAddress(decodeMarkdownText(link.Destination))
+}
+
+func writableAddress(href string) bool {
+	return href != "" && !strings.ContainsFunc(href, func(char rune) bool {
+		return asciiControl(char) && numericReferenceCharacter(int(char)) != char
+	})
+}
+
+func linkedImage(link *ast.Link, href string, source []byte, footnotes map[int]string) (*Node, error) {
+	image, whole := wholeImage(link)
+	if !whole {
+		return nil, nil
+	}
+	node, err := parseImage(image, source, footnotes)
+	if err != nil {
+		return nil, err
+	}
+	core := attrsOf[ImageAttrs](node.Attrs.Core)
+	core.Link = Some(href)
+	if title, titled := titleOrNil(link.Title).Get(); titled {
+		core.LinkTitle = Some(title)
+	}
+	node.Attrs.Core = core
+	return node, nil
+}
+
 func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) ([]*Node, error) {
 	children, _, err := parseInlineMarks(parent, source, initial, footnotes)
 	return children, err
@@ -1268,6 +1322,14 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			children = append(children, content...)
 		case *ast.Link:
 			href := decodeMarkdownText(current.Destination)
+			image, err := linkedImage(current, href, source, footnotes)
+			if err != nil {
+				return nil, nil, err
+			}
+			if image != nil {
+				children = append(children, image)
+				continue
+			}
 			content, err := within(current, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: titleOrNil(current.Title)}}})
 			if err != nil {
 				return nil, nil, err

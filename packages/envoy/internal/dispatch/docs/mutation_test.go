@@ -424,7 +424,7 @@ func TestClosedIssueTakesOnlyCommentMarksUnderWithCommentMarks(t *testing.T) {
 		if anchored, err = service.MarkQuote(ctx, artifactID, comment, "before", nil); err != nil {
 			return err
 		}
-		record := MarkRecord{Kind: "comment", By: ActorRef(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
+		record := MarkRecord{Kind: "comment", By: MarkAuthorOf(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
 		if err := service.ProjectMark(ctx, artifactID, comment.ID, record, actor); err != nil {
 			return err
 		}
@@ -1272,7 +1272,7 @@ func TestPlanTaskMarkdownRefusalNamesConstructAndLine(t *testing.T) {
 
 	const qualified = "dispatch://EXAMPLE-1/spec#b-r-read"
 	markdown := func(reference, command string) string {
-		return "# Read the result\n\n:::plan_task{#read role=\"implementer\" serves=\"" + reference + "\"}\nRead the result.\n\n" + command + "\n:::\n"
+		return "# Read the result\n\n:::plan_task{#read serves=\"" + reference + "\"}\nRead the result.\n\n" + command + "\n:::\n"
 	}
 	for _, test := range []struct {
 		name     string

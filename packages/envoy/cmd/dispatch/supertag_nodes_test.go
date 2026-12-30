@@ -217,6 +217,110 @@ func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
 
+const (
+	linkedImagesTypeMigration = 20261229064000
+	releaseBeforeLinkedImages = 20261228105606
+	linkedImagesMigrationFile = "20261229064000_graph_supertags_linked_images"
+
+	stagedTaskAttributesMigration     = 20261229081757
+	stagedTaskAttributesMigrationFile = "20261229081757_graph_supertags_stage_task_attributes"
+)
+
+func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
+	}
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 25)
+	before, err := schemanodes.Read(ctx, pool)
+	if err != nil {
+		t.Fatalf("build the schema of the release before from its nodes: %v", err)
+	}
+	if before.Version != 25 {
+		t.Fatalf("the store of the release before builds schema version %d, want 25", before.Version)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
+	}
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 26)
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
+func TestEachSchemaMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(t *testing.T) {
+	t.Parallel()
+	for _, migration := range []struct {
+		file            string
+		version, before int
+		types, back     int
+	}{
+		{linkedImagesMigrationFile, linkedImagesTypeMigration, releaseBeforeLinkedImages, 26, 25},
+		{stagedTaskAttributesMigrationFile, stagedTaskAttributesMigration, linkedImagesTypeMigration, 26, 26},
+	} {
+		t.Run(migration.file, func(t *testing.T) {
+			t.Parallel()
+			database := openAtTheBackfill(t)
+			ctx := context.Background()
+			pool := database.Pool
+
+			writeRowsBeforeTheStore(t, ctx, pool)
+			runTheBackfill(t, ctx, database)
+			backfilled := backfilledRows(t, ctx, pool)
+			if err := database.MigrateThrough(ctx, migration.before); err != nil {
+				t.Fatalf("apply the migrations through %d over the backfilled store: %v", migration.before, err)
+			}
+			before := encodedStoreSchema(t, ctx, pool)
+			if err := database.MigrateThrough(ctx, migration.version); err != nil {
+				t.Fatalf("apply %d over the migrations before it: %v", migration.version, err)
+			}
+			if migrated := encodedStoreSchema(t, ctx, pool); migrated == before {
+				t.Fatalf("%s.up.sql left the schema the nodes build as it was, so a comparison with its way back cannot fail:\n%s", migration.file, migrated)
+			}
+			down, err := os.ReadFile(filepath.Join(storeMigrationsDir, "migrations", migration.file+".down.sql"))
+			if err != nil {
+				t.Fatalf("read %s.down.sql: %v", migration.file, err)
+			}
+			if _, err := pool.Exec(ctx, string(down)); err != nil {
+				t.Fatalf("run %s.down.sql: %v", migration.file, err)
+			}
+			requireEveryBlockTypeCarriesVersion(t, ctx, pool, migration.back)
+			if back := encodedStoreSchema(t, ctx, pool); back != before {
+				t.Fatalf("after %s.down.sql the nodes build\n%s\nwant the schema %d left\n%s", migration.file, back, migration.before, before)
+			}
+			requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
+			if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1", migration.version); err != nil {
+				t.Fatalf("delete the version row of %s after its down file: %v", migration.file, err)
+			}
+			if err := database.Migrate(ctx); err != nil {
+				t.Fatalf("apply %d again after its down file: %v", migration.version, err)
+			}
+			requireEveryBlockTypeCarriesVersion(t, ctx, pool, migration.types)
+
+			requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+		})
+	}
+}
+
+func encodedStoreSchema(t *testing.T, ctx context.Context, pool *store.Pool) string {
+	t.Helper()
+	built, err := schemanodes.Read(ctx, pool)
+	if err != nil {
+		t.Fatalf("build the schema from the store's nodes: %v", err)
+	}
+	encoded, err := json.Marshal(built)
+	if err != nil {
+		t.Fatalf("encode the schema the store's nodes build: %v", err)
+	}
+	return string(encoded)
+}
+
 const backfillComments = 20
 
 func writeRowsBeforeTheStore(t *testing.T, ctx context.Context, pool *store.Pool) {

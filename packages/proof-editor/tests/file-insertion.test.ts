@@ -80,7 +80,7 @@ function attrs(doc: Node) {
 }
 
 function pendingAttrs({ address, name }: PendingPicture) {
-  return { src: address, alt: name, title: "" };
+  return { src: address, alt: name, title: "", link: null, linkTitle: null };
 }
 
 function host(handle: ProofEditorHandle) {
@@ -260,7 +260,7 @@ for (const outcome of ["refusal and Retry", "PDF settlement"] as const) {
           .children.slice(1)
           .map((node) => node.toJSON());
         expect(others).toHaveLength(2);
-        const check = (expected: Record<string, string>[], question: string) => {
+        const check = (expected: Record<string, string | null>[], question: string) => {
           for (const doc of [
             alice.state.doc,
             bob.state.doc,
@@ -462,6 +462,8 @@ test("P16: a copied pending image and the moved original both settle in both edi
             src: STORED,
             alt: picture.name,
             title: "",
+            link: null,
+            linkTitle: null,
           });
         }
         expect(images(view.state.doc)).toHaveLength(2);

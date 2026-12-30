@@ -34,14 +34,14 @@ type MarkSpec struct {
 }
 
 type MarkReply struct {
-	By   string `json:"by"`
-	Text string `json:"text"`
-	At   string `json:"at"`
+	By   MarkAuthor `json:"by"`
+	Text string     `json:"text"`
+	At   string     `json:"at"`
 }
 
 type MarkRecord struct {
 	Kind      string      `json:"kind"`
-	By        string      `json:"by"`
+	By        MarkAuthor  `json:"by"`
 	CreatedAt string      `json:"createdAt"`
 	Text      string      `json:"text"`
 	Resolved  bool        `json:"resolved"`
@@ -60,20 +60,24 @@ func ActorRef(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
-// MarkWriter names the writer of a mark or of its record. Everybody who opens the document gets both as they are
-// stored, and some may not see the agent, so an agent gets the word that the editor has for a mark without a writer.
-func MarkWriter(actor model.Actor) string {
+// MarkAuthor names who wrote a mark or its record. It is a type of its own so that ActorRef, which names an agent,
+// cannot be stored in its place.
+type MarkAuthor string
+
+// MarkAuthorOf names actor for a mark or its record. Everybody who opens the document gets both as they are stored,
+// and some may not see the agent, so an agent gets the word that the editor has for a mark without a writer.
+func MarkAuthorOf(actor model.Actor) MarkAuthor {
 	if actor.Kind == "session" {
 		return "unknown"
 	}
-	return ActorRef(actor)
+	return MarkAuthor(ActorRef(actor))
 }
 
 func (m MarkSpec) pmMark() pmdoc.Mark {
 	if m.Attrs != nil {
 		return pmdoc.Mark{Type: string(m.Kind), Attrs: *m.Attrs}
 	}
-	id, by := pmdoc.Some(m.ID), pmdoc.Some(MarkWriter(m.By))
+	id, by := pmdoc.Some(m.ID), pmdoc.Some(string(MarkAuthorOf(m.By)))
 	var core pmdoc.CoreMarkAttrs = pmdoc.RecordMarkAttrs{ID: id, By: by}
 	if m.Kind == MarkSuggestion {
 		core = pmdoc.SuggestionMarkAttrs{ID: id, By: by, Kind: pmdoc.Some("replace")}

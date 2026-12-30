@@ -31,6 +31,7 @@ import { marksPaste } from "./authored-tracker";
 import { htmlTableCells } from "./clipboard-html";
 import { BLOCK_ID_ATTR, blockIdOf, withKeptIds } from "./editor/schema/block-ids";
 import { pastedBlockIdKeeps } from "./editor/schema/block-ids-plugin";
+import { withoutImageLinkMarks } from "./editor/schema/linked-image";
 import { cellsWithoutCopiedMarks, withoutCopiedMarks } from "./record-mark-copies";
 import type { CellAlignment } from "./table-cell-alignment";
 import { arrivingIn, pasteEventOf, prefersPlainPaste } from "./transfers";
@@ -278,7 +279,12 @@ function copiedCells(html: string, schema: Schema, keeps: (id: string) => boolea
     row.create(
       null,
       cells.map(({ attrs, content }) =>
-        fitCell(cell, inlineSlice(content, schema), attrs, firstParagraphId(content))
+        fitCell(
+          cell,
+          withoutImageLinkMarks(inlineSlice(content, schema), schema),
+          attrs,
+          firstParagraphId(content)
+        )
       )
     )
   );
