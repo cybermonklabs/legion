@@ -601,8 +601,8 @@ async function pickerRefusal(context: Context): Promise<void> {
     seq: top + 1_000_000,
   };
   await services.publishFrame(S, injected);
-  await page.rowsUntil(rig.unkeyedModel, SHOWN_WITHIN_MS, "Model", (rows) =>
-    rows.includes(rig.unkeyedModel)
+  await page.modelsUntil(rig.unkeyedModel, SHOWN_WITHIN_MS, (offered) =>
+    offered.includes(rig.unkeyedModel)
   );
   note(
     `a bare bus client published on agentstream.${S}.frames a reported settings frame at seq ${injected.seq} (the replay's highest is ${top}) listing the session's ${models.length} models and ${rig.unkeyedModel}`
@@ -625,17 +625,11 @@ async function pickerRefusal(context: Context): Promise<void> {
     `picked ${rig.unkeyedModel}: the switch line read "${picked.status}"; get_state ${after.model} and /effort ${effortText(after.effort)}, as before; header ${headerText(header)}`
   );
   await page.reload();
-  const listed = await main.models();
-  await page.headerUntil(
-    `${before.model} after a reload`,
+  const own = (await main.models()).sort().join("\n");
+  const restored = await page.modelsUntil(
+    `the session's own models, at ${before.model}, after a reload`,
     60_000,
-    (h) => h.model === before.model && h.modelPicker
-  );
-  const restored = await page.rowsUntil(
-    "the session's own models after a reload",
-    60_000,
-    "Model",
-    (rows) => !rows.includes(rig.unkeyedModel) && rows.length === listed.length
+    (offered, h) => h.model === before.model && [...offered].sort().join("\n") === own
   );
   note(`after a reload the header offers the session's own ${restored.length} models again`);
 }

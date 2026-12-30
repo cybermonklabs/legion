@@ -1516,15 +1516,12 @@ test("Tab goes past the Status of a closed issue, from Reopen to Priority", asyn
     const stateActions = await screen.findByTestId("issue-state-actions");
     const status = within(stateActions).getByRole("combobox", { name: "Status" });
     expect(status).toHaveAttribute("aria-disabled", "true");
-    const stops: Element[] = [];
-    for (let press = 0; press < 40; press += 1) {
-      await user.tab();
-      const active = document.activeElement;
-      if (active === null || active === document.body || stops.includes(active)) break;
-      stops.push(active);
-    }
-    const names = stops.map((stop) => stop.getAttribute("aria-label") ?? stop.textContent);
-    expect(names.slice(-2)).toEqual(["Reopen into Backlog", "Priority"]);
+    await user.click(screen.getByRole("button", { name: "Issue actions" }));
+    act(() => screen.getByRole("button", { name: "Reopen into Backlog" }).focus());
+    await user.tab();
+    expect(
+      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
+    ).toHaveFocus();
   } finally {
     view.unmount();
     restore();

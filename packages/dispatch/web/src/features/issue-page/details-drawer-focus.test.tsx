@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@legion/design/ui";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
+import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { openChoices } from "../../__tests__/issue-picks";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
@@ -128,6 +131,32 @@ test("an Escape in a list beside Details closes the list alone, and one on its b
     restoreMatchMedia();
   }
 });
+
+test.each(COMPOSITION_MARKS)(
+  "an Escape that an input method takes on a row of an open list, marked by %s, leaves the list and Details open",
+  async (_mark, marked) => {
+    const user = userEvent.setup();
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const view = renderBesideDetails();
+    try {
+      const details = await screen.findByTestId("desktop-margin-shell");
+      await user.click(screen.getByTestId("issue-details-control"));
+      expect(details.hasAttribute("hidden"), "the Details control opened no Details").toBe(false);
+      const step = screen.getByRole("combobox", { name: "Step" });
+      const row = within(await openChoices(user, step)).getByRole("option", { name: "Todo" });
+      await waitFor(() => expect(row).toHaveFocus());
+      const leftToInputMethod = pressInputMethodKey(row, "Escape", marked);
+      await afterFrameAndTasks();
+      expect(details.hasAttribute("hidden"), "that Escape closed Details").toBe(false);
+      expect(step).toHaveAttribute("aria-expanded", "true");
+      expect(row).toHaveFocus();
+      expect(leftToInputMethod).toBe(true);
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+    }
+  }
+);
 
 test("the shell keeps only this following's reader close, through owner invalidation and automatic continuation", () => {
   const held: { drawer?: MarginDrawer; following?: string; navigate?: NavigateFunction } = {};
