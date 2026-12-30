@@ -1995,8 +1995,18 @@ for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
       };
       await openSpec();
       await expectHeld(spec());
+      const phoneThread = page.getByRole("dialog", { exact: true, name: "Thread" });
+      if (width === PHONE_WIDTH) {
+        await phoneThread
+          .locator(`[data-issue-comment-result="${textReply}"]`)
+          .getByText("Yes, the larger id comes first.", { exact: true })
+          .click();
+      }
       await page.goBack();
       await expect(page).toHaveURL(endsWith(address));
+      await expect(phoneThread, "the recovered thread stayed open after leaving Spec").toHaveCount(
+        0
+      );
       await closeDetails(page);
       await expectHeld(outline());
       await openSpec();

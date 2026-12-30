@@ -153,10 +153,17 @@ export function useMarginSheet(
     readerClosed.current.review = false;
     setExpandedOwnerId(ownerId);
   }, []);
-  const openThread = useCallback((key: string, visit?: string) => {
-    readerClosed.current.thread = false;
-    setSheetThread({ key, visit });
-  }, []);
+  const openThread = useCallback(
+    (key: string, visit?: string) => {
+      readerClosed.current.thread = false;
+      setSheetThread((open) =>
+        open?.key === key && (open.visit === visit || open.visit === locationKey)
+          ? open
+          : { key, visit }
+      );
+    },
+    [locationKey]
+  );
   const heldReplyKeys = useMarginHeldReplyIds();
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({
