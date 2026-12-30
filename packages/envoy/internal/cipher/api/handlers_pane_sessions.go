@@ -105,7 +105,7 @@ type paneSessionResponse struct {
 // ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable); and a verified token the
 // exchange's own decision refuses, an identity no entry lists among them, is 403 MACHINE_REFUSED,
 // with the decision's words, which name the identity and never repeat the token. A machine that the
-// operator has ended is 403 service_ended.
+// operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE while nobody can read that.
 func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (machine exchange.Claims, from serviceends.Origin, ok bool) {
 	recorder := answer.FromContext(r.Context())
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
@@ -113,7 +113,7 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (machine ex
 		return exchange.Claims{}, from, false
 	}
 	machine, from, err := s.deps.OAuth.VerifyMachineToken(r.Context(), r.Header.Get(subjectTokenTypeHeader), bearer(r))
-	if writeEndedOrigin(w, err) {
+	if refuseJudged(w, err) {
 		return exchange.Claims{}, from, false
 	}
 	switch {
@@ -186,7 +186,7 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stored, err := s.deps.OAuth.RegisterPaneSession(r.Context(), machine.Principal, from, body.Session, body.Thumbprint, body.Generation)
-	if writeEndedOrigin(w, err) {
+	if refuseJudged(w, err) {
 		return
 	}
 	var held *oauthstore.PaneSessionHeldError

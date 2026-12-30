@@ -1,0 +1,14 @@
+# service-end-launcher-states-its-pod-alone: the open answer of a launcher names the pod of its login and leaves out the account.
+# package: ./internal/cipher/api/
+# must fail: TestTheOpenAnswerOfAProofClosesWithItsOrigin/a_launcher_of_a_Google_account
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -617,7 +617,7 @@
+ 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read launcher credential", err)
+ 		return caller{}, false
+ 	}
+-	openanswer.State(r.Context(), cred.Origin)
++	openanswer.State(r.Context(), serviceends.Origin{Pod: cred.PodUID})
+ 	return caller{launcher: cred}, true
+ }
+ 

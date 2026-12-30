@@ -617,7 +617,7 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read launcher credential", err)
 		return caller{}, false
 	}
-	openanswer.State(r.Context(), serviceends.Origin{Pod: cred.PodUID})
+	openanswer.State(r.Context(), cred.Origin)
 	return caller{launcher: cred}, true
 }
 

@@ -97,7 +97,7 @@ func (s *server) renewActorBinding(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeActorBindingError(w http.ResponseWriter, err error) {
-	if writeEndedOrigin(w, err) {
+	if refuseJudged(w, err) {
 		return
 	}
 	switch {

@@ -3,20 +3,28 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/openanswer"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -131,6 +139,118 @@ func TestTheBrokerClosesTheOpenAnswerOfAnEndedAccount(t *testing.T) {
 	}
 	if got := testwait.Receive(t, "the answer of the other account", answers[sound]); got.err != nil || got.status != http.StatusOK {
 		t.Errorf("the account beside it got %d %s, %v, want 200", got.status, got.body, got.err)
+	}
+}
+
+// TestTheAPIAndTheAirlockCloseTheirOwnConnections runs the compiled broker. One pod waits for an answer of the API
+// while it has a WebSocket through the airlock. The end of the socket's grant closes the socket alone. The end of
+// the pod, stored while a second grant stands, closes the answer alone.
+func TestTheAPIAndTheAirlockCloseTheirOwnConnections(t *testing.T) {
+	t.Parallel()
+	const boundHost = "socket.airlock.test"
+	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{boundHost}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(upstream.Close)
+	upstream.AnswerWith((&liveSocket{ended: make(chan error, 2)}).Answer)
+	r := startAirlockRereadWith(t, airlockRereadExtras{upstream: upstream, secrets: []string{
+		`{"name": "` + testSecretsPrefix + `example-shared-key", "tags": {"owner": "` + policy.OwnerShared + `", "tier": "human"}, "value": "example-value"}`,
+	}}, []string{boundHost})
+
+	type answered struct {
+		status int
+		body   string
+		err    error
+	}
+	waitForDecision := func() (string, <-chan answered) {
+		t.Helper()
+		status, body := r.api.askRaw(r.pod, "EXAMPLE_SHARED_KEY")
+		var asked struct {
+			RequestID string `json:"request_id"`
+			State     string `json:"state"`
+		}
+		r.api.decode(body, &asked)
+		if status != http.StatusOK || asked.State != "pending" {
+			t.Fatalf("the pod's request = %d %s, want one that waits for a person", status, body)
+		}
+		url := r.api.base + "/v1/requests/" + asked.RequestID
+		signed, err := proof.Sign(r.pod.key, r.pod.enrollmentID, http.MethodGet, url, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent, answer := make(chan struct{}), make(chan answered, 1)
+		trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { close(sent) }}
+		request, err := http.NewRequestWithContext(httptrace.WithClientTrace(testwait.Context(t), trace), http.MethodGet,
+			fmt.Sprintf("%s?wait=%d", url, record.MaxRequestWaitSeconds), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Proof", signed)
+		go func() {
+			response, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(request)
+			if err != nil {
+				answer <- answered{err: err}
+				return
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			answer <- answered{response.StatusCode, string(body), err}
+		}()
+		testwait.Receive(t, "the pod's wait for the decision to be sent", sent)
+		return asked.RequestID, answer
+	}
+	socket := func() (string, *websocket.Conn) {
+		t.Helper()
+		token := r.grant("AIRLOCK_TOKEN")
+		transport := token.client.Transport.(*http.Transport)
+		dialer := websocket.Dialer{Proxy: transport.Proxy, TLSClientConfig: transport.TLSClientConfig}
+		conn, _, err := dialer.DialContext(testwait.Context(t), "wss://"+boundHost+carriedSocketPath, http.Header{"Authorization": {"Bearer " + token.placeholder}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		liveExchange(t, conn, "a message while the grant lives")
+		return token.grantID, conn
+	}
+
+	requestID, decision := waitForDecision()
+	grantID, conn := socket()
+	if status, body := r.api.signed(r.pod, "/v1/grants/"+grantID+"/revoke", nil); status != http.StatusOK {
+		t.Fatalf("the revocation of the grant = %d %s, want 200", status, body)
+	}
+	if _, _, err := conn.ReadMessage(); err == nil {
+		t.Fatal("the socket of the revoked grant read a message, want its end")
+	}
+	r.broker.AwaitRecord(t, joinedConnectionLine, map[string]any{"grant": grantID})
+	select {
+	case got := <-decision:
+		t.Fatalf("the open answer ended with the airlock's connection: %+v", got)
+	default:
+	}
+	if status, body := r.api.signed(r.pod, "/v1/requests/"+requestID+"/cancel", nil); status != http.StatusOK {
+		t.Fatalf("the cancellation of the request = %d %s, want 200", status, body)
+	}
+	if got := testwait.Receive(t, "the answer to the pod's wait", decision); got.err != nil || got.status != http.StatusOK || !json.Valid([]byte(got.body)) {
+		t.Errorf("the pod's wait = %d %q, %v, want 200 and its answer whole", got.status, got.body, got.err)
+	}
+
+	_, decision = waitForDecision()
+	grantID, conn = socket()
+	err = pgx.BeginTxFunc(t.Context(), r.db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		_, err := serviceends.StoreEnd(t.Context(), tx, serviceends.End{Kind: serviceends.KindPod, Record: r.pod.runtimeID, Reason: "its token leaked", By: "operator"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the open answer of the ended pod to close", decision); got.err == nil {
+		t.Errorf("the ended pod got %d %s, want a closed connection", got.status, got.body)
+	}
+	r.broker.AwaitRecord(t, openanswer.ClosedMessage, map[string]any{"pod": r.pod.runtimeID})
+	liveExchange(t, conn, "a message after the API closed its own connection")
+	if cut := recordsWith(r.broker.Log(), joinedConnectionLine, map[string]any{"grant": grantID}); len(cut) != 0 {
+		t.Errorf("the airlock closed the connection of a grant that stands: %v", cut)
 	}
 }
 
