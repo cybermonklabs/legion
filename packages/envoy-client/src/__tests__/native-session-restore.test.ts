@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   ack,
   copy,
@@ -9,6 +9,7 @@ import {
   messages,
   page,
   Rig,
+  reconnect,
   STORED,
   saveAll,
   session,
@@ -337,4 +338,59 @@ test("FO27 v34: changed rights preserve a nonempty whole recovery through its re
   expect(rig.calls("list")).toHaveLength(lists + 1);
   expect(rig.last("list").request).toEqual(before);
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
+});
+
+describe("rule 13: the pause of a put-off copy holds no first read of another mailbox", () => {
+  const moved = (rig: Rig, mailbox_id = "m2"): Rig =>
+    rig
+      .event({
+        kind: "heartbeat",
+        fence: heartbeatFence(rig.state),
+        mail: { ...known(), mailbox_id },
+      })
+      .run();
+  const reads = (rig: Rig) => rig.calls("mail").length;
+
+  test("where the host put it off before the mailbox changed", () => {
+    const rig = reconnect(new Rig().start().answer("mail", page([copy(1), copy(2)])));
+    rig.answer("list", STORED).answer("mail", page([copy(1), copy(2)]));
+    const before = reads(rig);
+    rig.advance(10_000).word("m2", "not-now").advance(11_000);
+    expect(reads(rig)).toBe(before);
+    moved(rig);
+    expect(reads(rig)).toBe(before + 1);
+    expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+  });
+
+  test("where the host puts it off after that, while the read waits for a sign-in", () => {
+    const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+    rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+    moved(rig);
+    const before = reads(rig);
+    rig.word("m2", "not-now").answer("list", STORED);
+    expect(reads(rig)).toBe(before + 1);
+  });
+
+  test("nor the read that asks which is the present one, once a mailbox that was left is named again", () => {
+    const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+    moved(rig).answer("mail", page([copy(1, { message_id: "x" })], 1n, { mailbox_id: "m2" }));
+    const before = reads(rig);
+    rig.word("m2", "not-now");
+    expect(reads(rig)).toBe(before);
+    moved(rig, "m1");
+    expect(reads(rig)).toBe(before + 1);
+    expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+  });
+
+  test("and the message that was put off still comes five seconds later", () => {
+    const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+    rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+    moved(rig);
+    rig.advance(1_000).word("m2", "not-now").answer("list", STORED);
+    rig.answer("mail", page([copy(4, { message_id: "m2" })], 4n, { mailbox_id: "m2" }));
+    rig.advance(5_999);
+    expect(messages(rig)).toEqual(["m1", "m2"]);
+    rig.advance(6_000);
+    expect(messages(rig)).toEqual(["m1", "m2", "m2"]);
+  });
 });

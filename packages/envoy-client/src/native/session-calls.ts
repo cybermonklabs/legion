@@ -72,7 +72,7 @@ export function callRead(turn: Turn): void {
     isFree: free(turn.state),
     hasWaiting: hasWaiting(turn.state),
     listDue: isSignInOwed(turn.state.follows),
-    until: turn.state.hostPause,
+    until: turn.state.mailbox.otherStore === undefined ? turn.state.hostPause : undefined,
     gaps: turn.state.gapDemand !== undefined,
   });
   if (demand === undefined) {
