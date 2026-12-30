@@ -161,6 +161,13 @@ WAYS = {
                 globals().setdefault("text", open("table.txt").read())
             return globals()["text"]
         """,
+    "a list that is an attribute of a function": """
+        def use():
+            if not use.texts:
+                use.texts.append(open("table.txt").read())
+            return use.texts[0]
+        use.texts = []
+        """,
     "an attribute of a function": """
         def use():
             if not hasattr(use, "text"):
@@ -965,6 +972,13 @@ def test_a_stage_gets_what_its_code_leads_to(
 # What a module has at first, what a stage does with it, and whether it can have it from the file
 # where nothing else came out than what was there.
 ASSIGNS = {
+    "an attribute of what a slot holds": (
+        "class Inner: pass\nclass Table: __slots__ = ('inner',)\n"
+        "table = Table()\nit = table.inner = Inner()\nit.a = 3",
+        "table.inner.a = int(said())",
+        "3",
+        True,
+    ),
     "a number": ("it = 5", "global it; it = int(said())", "5", True),
     "a truth": ("it = True", "global it; it = said() == 'yes'", "yes", True),
     "nothing": ("it = None", "global it; it = said() or None", "", True),
@@ -1679,6 +1693,111 @@ def test_a_stage_can_put_something_into_a_module_that_it_imports(
         """)
     stage(tables.puts)
     assert "table.txt" in stage(tables.asks)["files"]
+
+
+def test_what_a_stage_did_before_an_import_is_left_whatever_that_brings(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    load("texts = []", "base")
+    (root / "brings.py").write_text("from base import texts\n")
+    tables = load("""
+        from base import texts
+        def puts():
+            texts.append(open("table.txt").read())
+            import brings
+            return brings.texts
+        def asks(): return texts
+        """)
+    stage(tables.puts)
+    assert "table.txt" in stage(tables.asks)["files"]
+
+
+@pytest.mark.parametrize("more", ["", "import comes_later"])
+@pytest.mark.parametrize("name", ["made", "was_there"])
+def test_where_a_stage_puts_a_module_somewhere_itself_it_leaves_to_all(
+    name: str,
+    more: str,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody hears of such a module. `was_there` takes the place of another one."""
+    load("", "was_there")
+    (root / "comes_later.py").write_text("")
+    monkeypatch.delitem(sys.modules, "made", raising=False)
+    tables = load(f"""
+        import sys, types
+        def puts():
+            new = types.ModuleType("{name}")
+            new.__file__ = "{root}/{name}.py"
+            new.text = open("table.txt").read()
+            sys.modules["{name}"] = new
+            {more}
+        def asks_nothing(): return 1
+        """)
+    stage(tables.puts)
+    assert "table.txt" in stage(tables.asks_nothing)["files"]
+    sys.modules.pop("comes_later", None)
+    monkeypatch.delitem(sys.modules, "made", raising=False)
+
+
+def test_a_name_that_a_stage_took_away_is_a_change(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load("""
+        text = "some"
+        def use(): return open("table.txt").read() == "old" and globals().pop("text")
+        def asks(): return globals().get("text")
+        """)
+    stage(tables.use)
+    assert stage(tables.asks)["files"] == ["table.txt"]
+
+
+def test_what_is_read_between_two_stages_counts_where_something_was_left_too(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def asks_nothing(): return 1\n")
+    stage(tables.use)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    read_own()
+    assert stage(tables.asks_nothing)["files"] == ["own.txt"]
+
+
+def test_what_is_used_between_two_stages_again_is_as_the_stage_before_saw_it(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OWN", "")
+    tables = load("""
+        import os
+        def sets(): os.environ["OWN"] = open("own.txt").read()
+        def asks_nothing(): return 1
+        """)
+    first = stage(tables.sets)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    read_own()
+    assert stage(tables.asks_nothing)["as_of"] == {"own.txt": first["began"]}
+
+
+def test_the_look_at_what_a_stage_assigns_runs_no_property(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load("""
+        class Inner: level = 0
+        class Table:
+            runs, held = [], Inner()
+            @property
+            def inner(self):
+                self.runs.append(1)
+                return self.held
+        table = Table()
+        def use(): table.inner.level = len(open("table.txt").read())
+        """)
+    stage(tables.use)
+    assert tables.table.runs == [1]
 
 
 def test_what_an_import_put_into_its_own_things_is_not_left_by_the_stage(
