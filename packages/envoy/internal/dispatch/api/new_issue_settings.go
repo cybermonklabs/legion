@@ -30,8 +30,8 @@ func newIssueSettingsFrom(label, session string) (core.NewIssueSettings, string)
 }
 
 func (s *server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, error) {
-	if set := s.NewIssueOverride.Load(); set != nil {
-		return *set, nil
+	if set, overridden := s.newIssueOverride(); overridden {
+		return set, nil
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -51,32 +51,6 @@ func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
-}
-
-type newIssueSettingsInput struct {
-	Label   string `json:"label" required:"true"`
-	Session string `json:"session" required:"true"`
-}
-
-func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	var input newIssueSettingsInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	set, problem := newIssueSettingsFrom(input.Label, input.Session)
-	switch problem {
-	case "label":
-		core.WriteError(w, r, apicode.InvalidBody,
-			"label must be a label an issue may carry, or empty for none")
-		return
-	case "session":
-		core.WriteError(w, r, apicode.InvalidBody,
-			"session must be a session id, or empty for no conversation")
-		return
-	}
-	s.NewIssueOverride.Store(&set)
 	core.WriteJSON(w, http.StatusOK, set)
 }
 

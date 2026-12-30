@@ -34,16 +34,20 @@ func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 
 func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	t.Parallel()
-	static := map[core.ApiVersionForTest][]byte{
-		core.ApiV1ForTest: testserver.RenderOpenAPI(t, core.ApiV1ForTest),
-		core.ApiV2ForTest: testserver.RenderOpenAPI(t, core.ApiV2ForTest),
+	rendered, err := testserver.RenderedOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static := map[string][]byte{}
+	for _, file := range rendered {
+		static[file.Path] = file.Bytes
 	}
 	encodings := []string{"", "gzip"}
 	var answers [2][2]*httptest.ResponseRecorder
 	var documents [2]map[string]any
 	for index, declared := range []bool{false, true} {
 		mux := http.NewServeMux()
-		api.Register(mux, t.Context(), core.Deps{TestHooksEnabled: true, InvocationsDeclared: declared})
+		api.Register(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared})
 		for coding, encoding := range encodings {
 			response := testserver.ReadServedOpenAPI(t, mux, "", encoding)
 			answers[index][coding] = response
@@ -110,7 +114,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 			}
 		}
 	}
-	if !bytes.Equal(answers[0][0].Body.Bytes(), static[core.ApiV2ForTest]) {
+	if !bytes.Equal(answers[0][0].Body.Bytes(), static[api.OpenAPIV2DocumentPath]) {
 		t.Error("declaration false changed the static document's bytes")
 	}
 	for _, document := range documents {
@@ -124,8 +128,8 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range files {
-		if !bytes.Equal(file.Bytes, static[core.ApiVersionForTest(file.Version)]) {
-			t.Errorf("serving a declaration changed the static v%d document", file.Version)
+		if !bytes.Equal(file.Bytes, static[file.Path]) {
+			t.Errorf("serving a declaration changed the static %s", file.Path)
 		}
 	}
 }
@@ -141,8 +145,8 @@ func TestServedOpenAPIDocument(t *testing.T) {
 	for i := range mounts {
 		mounted := &mounts[i]
 		mounted.mux = http.NewServeMux()
-		server := api.RegisterForTest(mounted.mux, t.Context(), core.Deps{TestHooksEnabled: mounted.hooks})
-		mounted.rows = api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(server))
+		server := api.RegisterForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
+		mounted.rows = api.ServerServedOpenAPIRoutesForTest(server, api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(server)))
 	}
 	hooked := mounts[1].mux
 
@@ -187,9 +191,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 						}
 					}
 				}
-				if !mounted.hooks {
-					requireRouteNames(t, "the operations carrying x-test-hook", marked, nil)
-				}
+				requireRouteNames(t, "the operations carrying x-test-hook", marked, nil)
 			})
 		}
 	})
@@ -247,7 +249,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 
 	t.Run("two-servers", func(t *testing.T) {
 		second := http.NewServeMux()
-		api.Register(second, t.Context(), core.Deps{TestHooksEnabled: true})
+		api.Register(second, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 		for _, encoding := range []string{"", "gzip"} {
 			first := testserver.ReadServedOpenAPI(t, hooked, "", encoding)
 			other := testserver.ReadServedOpenAPI(t, second, "", encoding)

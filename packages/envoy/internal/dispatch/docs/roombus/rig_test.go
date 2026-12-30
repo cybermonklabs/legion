@@ -37,7 +37,6 @@ func connectRooms(t *testing.T, url, name string) *envoybus.Rooms {
 type process struct {
 	rooms    *envoybus.Rooms
 	bus      *roombus.Bus
-	faults   *roombus.Faults
 	registry *metrics.Registry
 }
 
@@ -48,10 +47,8 @@ func startProcess(t *testing.T, url, name string, hears receiver) *process {
 
 func startProcessWith(t *testing.T, url, name string, hears receiver, options roombus.Options) *process {
 	t.Helper()
-	faults, err := roombus.NewFaults(roombus.FaultSettings{})
-	require.NoError(t, err)
-	p := &process{rooms: connectRooms(t, url, name), faults: faults, registry: metrics.New()}
-	options.Faults, options.Metrics, options.Logger = faults, p.registry, slog.New(slog.DiscardHandler)
+	p := &process{rooms: connectRooms(t, url, name), registry: metrics.New()}
+	options.Metrics, options.Logger = p.registry, slog.New(slog.DiscardHandler)
 	p.bus = roombus.New(roombus.Over(p.rooms), name, options)
 	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
 	ended := make(chan error, 1)
