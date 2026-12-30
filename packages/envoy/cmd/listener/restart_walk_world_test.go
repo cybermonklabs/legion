@@ -394,6 +394,7 @@ const (
 	updateGone          walkUpdate = "is gone at an update"
 	updateMadeAgain     walkUpdate = "is another process's new one at an update"
 	updateGoneMadeAgain walkUpdate = "is gone at an update and another process's new one at the next"
+	updateGoneTwice     walkUpdate = "is gone at an update, and so is another process's new one"
 )
 
 func (w *walkWorld) recreatesGone(a *walkAnswer, call walkCall, deletes walkDelete, end walkEnd) {
@@ -452,6 +453,13 @@ func (w *walkWorld) restarts(pass *walkPass, how walkRestart) (a walkAnswer) {
 	}
 	a.found(w.current)
 	switch how.updates {
+	case updateGoneTwice:
+		a.none(w.pending)
+		w.publish(w.consumer(w.current.name, nil))
+		a.found(w.current)
+		w.pending = true
+		w.recreatesGone(&a, call, deletes, end)
+		return a
 	case updateGone:
 		w.recreatesGone(&a, call, deletes, end)
 		return a
