@@ -83,11 +83,5 @@ go_test(
 )
 
 test_parts(
-    capped_parts = [
-        "no_database_test",
-    ],
-    long_parts = [
-        "no_database_test",
-        "norace_test",
-    ],
+    long_parts = ["norace_test"],
 )
