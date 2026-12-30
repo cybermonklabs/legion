@@ -251,8 +251,30 @@ func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 	return stop
 }
 
+// resumeAsTheIssueWorker is the issue worker's custody write ahead of a todo of the stopped key: it
+// clears the stop before the workflow applies the move.
+func resumeAsTheIssueWorker(t *testing.T, pool *store.Pool, key string) {
+	t.Helper()
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		_, err := records.ResumeStopped(ctx, tx, key)
+		return err
+	})
+}
+
+// deliver applies event as the issue worker applies it: for a root that has run, with the read of
+// its event log since its record, which found no close, and, for a todo the record has not passed
+// that moves a stopped issue back, after the custody write that clears the stop.
 func (r *issueReconcileRig) deliver(t *testing.T, id string, event intake.DispatchIssue) {
 	t.Helper()
+	if recorded := readIssue(t, r.w.pool, event.Key); recorded != nil {
+		if recorded.TaskRootNeedsHistory(event.Seq) {
+			event.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: event.Seq}
+		}
+		if recorded.StoppedBy != "" && recorded.Behind(event.Seq) && workflow.TodoMoveClearsStop(*recorded, event) &&
+			(recorded.StopSeq == 0 || recorded.TodoClearsHold(event.Seq)) {
+			resumeAsTheIssueWorker(t, r.w.pool, event.Key)
+		}
+	}
 	if _, err := intake.ApplyFact(context.Background(), r.w.pool, "dispatch", id, event, r.w.handlers...); err != nil {
 		t.Fatalf("deliver %s: %v", id, err)
 	}

@@ -171,7 +171,17 @@ func (r *markBoot) event(key string, seq int, priority *liveDispatchPriority, ch
 func (r *markBoot) publishIssueEvent(key string, seq int, payload map[string]any, at string) {
 	r.t.Helper()
 	r.board.sequence(key, "U", int64(seq))
-	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
+	r.publishLogged(key, issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
+}
+
+// publishLogged publishes event and keeps it in key's event log too: the issue worker reads that log from the
+// revision it records through the one it is shown, and takes a gap in it as an unread history.
+func (r *markBoot) publishLogged(key string, event map[string]any) (stored json.RawMessage, eventID string) {
+	r.t.Helper()
+	stored, eventID = r.board.storeNext(event)
+	r.board.logEvents(key, stored)
+	r.publishEnvelope("notifications.dispatch.issue."+key+".issue.updated", "dispatch", eventID, string(stored))
+	return stored, eventID
 }
 
 func issueUpdatedEvent(project, key string, seq int, payload map[string]any, at string) map[string]any {
@@ -427,8 +437,7 @@ func TestAnOlderPriorityEventDeliveredAgainLeavesTheNewerPriority(t *testing.T) 
 	subject := "notifications.dispatch.issue." + running + ".issue.updated"
 	payload, at := priorityPayload(r.board, running, 2, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority", "resolved_priority")
 	r.board.sequence(running, "U", 2)
-	older, eventID := r.board.storeNext(issueUpdatedEvent(r.cfg.Project, running, 2, payload, at))
-	r.publishEnvelope(subject, "dispatch", eventID, string(older))
+	stored, eventID := r.publishLogged(running, issueUpdatedEvent(r.cfg.Project, running, 2, payload, at))
 	r.requireResolved(running, "P0", "P0")
 	r.event(running, 3, &liveDispatchPriority{own: new(2), resolved: new(2)}, "priority", "resolved_priority")
 	r.requireResolved(running, "P2", "P2")
@@ -437,7 +446,7 @@ func TestAnOlderPriorityEventDeliveredAgainLeavesTheNewerPriority(t *testing.T) 
 		t.Fatalf("the stored event %s names no number: %v", eventID, err)
 	}
 	reads := len(r.board.idReadsOf(id))
-	r.publishEnvelope(subject, "dispatch", eventID, string(older))
+	r.publishEnvelope(subject, "dispatch", eventID, string(stored))
 	testwait.Eventually(t, "the daemon to read the older event "+eventID+" again", func() bool {
 		return len(r.board.idReadsOf(id)) > reads
 	})
@@ -522,7 +531,7 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 			since := time.Now()
 			r.board.prioritize(child, tc.board)
 			r.board.sequence(child, "U", int64(events[i]["seq"].(float64)))
-			r.publishDispatch("notifications.dispatch.issue."+child+".issue.updated", events[i])
+			r.publishLogged(child, events[i])
 			r.requireResolved(child, "none", tc.want)
 			r.pinnedWrites("resolved-only update "+fmt.Sprint(i+1), child, since)
 		}
@@ -566,8 +575,11 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		first := r.bootIDs()[0]
 		r.d.stop()
 		r.board.lists = true
-		r.board.prioritize(own, liveDispatchPriority{own: new(0), resolved: new(0)})
+		// The change the daemon missed while it was down is in the issue's log at the revision the listing shows.
+		payload, at := priorityPayload(r.board, own, 5, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority", "resolved_priority")
 		r.board.sequence(own, "U", 5)
+		missed, _ := r.board.storeNext(issueUpdatedEvent(r.cfg.Project, own, 5, payload, at))
+		r.board.logEvents(own, missed)
 		r.rt.ScriptGatewayClassDifferences([]runtime.GatewayClassTarget{{Controller: true, SandboxUID: "uid-controller-2"}}, nil)
 		before := len(r.rt.writesOf(own, false))
 		rebindHeldPorts(t, &r.cfg)
