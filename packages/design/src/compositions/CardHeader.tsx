@@ -248,7 +248,7 @@ function PriorityPlace({
         aria-busy={pending || undefined}
         aria-describedby={source === undefined ? undefined : sourceId}
         aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
-        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold ${
+        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-1 ${
           reading ? "@max-card-head-full-gaps/cardhead:max-md:px-0!" : ""
         } ${pending ? "opacity-50" : ""}`}
         render={<button type="button" />}
@@ -392,7 +392,7 @@ function HeaderActions({
     >
       {assign === undefined ? null : (
         <span
-          className={`hidden shrink-0 items-center ${GIVES_WAY.assign}`}
+          className={`hidden shrink-0 items-center ${GIVES_WAY.assign} [&_button]:border-0 [&_button]:px-0`}
           data-gives-way="assign"
         >
           <PlaceActions actions={[assign]} />
@@ -422,7 +422,7 @@ function HeaderActions({
         </span>
       )}
       {dismiss === undefined ? null : (
-        <span className="inline-flex [&>button]:max-md:min-w-9 [&>button]:max-md:border-0 [&>button]:max-md:px-0 max-md:any-pointer-coarse:[&>button]:min-w-11 @max-card-head-full-gaps/cardhead:max-md:any-pointer-coarse:not-first:-ml-1 @max-card-head-full-gaps/cardhead:max-md:any-pointer-coarse:not-last:-mr-1">
+        <span className="inline-flex [&>button]:border-0 [&>button]:px-0 [&>button]:max-md:min-w-9 max-md:any-pointer-coarse:[&>button]:min-w-11 @max-card-head-full-gaps/cardhead:max-md:any-pointer-coarse:not-first:-ml-1 @max-card-head-full-gaps/cardhead:max-md:any-pointer-coarse:not-last:-mr-1">
           <HeadButton action={dismiss}>{dismiss.label}</HeadButton>
         </span>
       )}
@@ -778,7 +778,10 @@ export function CardHeader({
           >
             {stacked ? null : markPlace}
             {urgency === undefined ? null : (
-              <div className="flex shrink-0 items-center gap-2 max-md:gap-1" data-place="urgency">
+              <div
+                className="flex shrink-0 items-center gap-2 max-md:gap-1 @max-card-head-full-gaps/cardhead:gap-1"
+                data-place="urgency"
+              >
                 <PriorityPlace issueKey={issueKey} reading={reading} value={urgency} />
                 {urgencyWord === undefined ? null : (
                   <span
@@ -807,7 +810,7 @@ export function CardHeader({
             )}
             {replied === undefined ? null : (
               <span
-                className="max-w-[40%] min-w-0 truncate text-xs text-text-muted"
+                className="max-w-[40%] min-w-0 truncate text-xs text-text-muted md:@max-card-head-replied-word/cardhead:shrink-0"
                 data-place="replied"
                 title={tooltips ? `${replied} replied` : undefined}
               >
@@ -825,7 +828,7 @@ export function CardHeader({
             {stacked ? null : issuePlace}
             {actions === undefined ? null : <HeaderActions actions={actions} snooze={snooze} />}
             {steps === undefined || stacked ? null : (
-              <div className="flex shrink-0 items-center gap-2" data-place="steps" />
+              <div className="flex shrink-0 items-center gap-2 empty:hidden" data-place="steps" />
             )}
           </div>
           {kind === undefined ? null : (

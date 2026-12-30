@@ -35,7 +35,11 @@ export function Page() {
   const [priority, setPriority] = useState<0 | 1 | 2 | 3 | null>(inherited ? null : 1);
   const [priorityWrite, setPriorityWrite] = useState<"pending" | "failed">();
   const [showingOriginal, setShowingOriginal] = useState(false);
-  const [snoozed, setSnoozed] = useState(params.get("snooze") === "indefinite");
+  const [snoozed, setSnoozed] = useState<"indefinite" | "until" | null>(
+    params.get("snooze") === "indefinite" || params.get("snooze") === "until"
+      ? (params.get("snooze") as "indefinite" | "until")
+      : null
+  );
   const [pinned, setPinned] = useState(false);
   const [marked, setMarked] = useState(false);
   const narrow = useSyncExternalStore(subscribeToPhoneSize, () => matchMedia(phone).matches);
@@ -49,10 +53,16 @@ export function Page() {
         ? { kind: "item" as const, title: issue.title }
         : issue;
   const closed = surface === "closed";
+  const head = params.get("head");
+  const settled = head === "settled" || head === "restore";
   const word = states[current];
   const urgency = {
     level: inherited && priority === null ? (0 as const) : priority,
-    ...(!closed ? { urgency: "high" as const } : {}),
+    ...(!closed
+      ? {
+          urgency: params.get("urgency") === "blocking" ? ("blocking" as const) : ("high" as const),
+        }
+      : {}),
     ...(inherited && priority === null
       ? {
           source: {
@@ -147,7 +157,7 @@ export function Page() {
           urgency={urgency}
           status={{
             issue: { domain: "issue", state: "todo" },
-            ...(!reading || closed ? { record: { word: "Answered" } } : {}),
+            ...(settled || closed ? { record: { word: params.get("record") ?? "Answered" } } : {}),
             ...byline,
           }}
           {...(reading ? {} : { replied: "Rae" })}
@@ -161,15 +171,23 @@ export function Page() {
                     onPress: () => setResult("Assigned"),
                   },
                 }),
-            snooze: {
+            ...(settled
+              ? {}
+              : {
+                  snooze: {
+                    kind: "button" as const,
+                    label: "Snooze",
+                    onPress: () => {
+                      setSnoozed((value) => (value === null ? "indefinite" : null));
+                      setResult("Snoozed");
+                    },
+                  },
+                }),
+            dismiss: {
               kind: "button",
-              label: "Snooze",
-              onPress: () => {
-                setSnoozed((value) => !value);
-                setResult("Snoozed");
-              },
+              label: head === "restore" ? "Move to Inbox" : "Dismiss",
+              onPress: () => setResult(head === "restore" ? "Moved to Inbox" : "Dismissed"),
             },
-            dismiss: { kind: "button", label: "Dismiss", onPress: () => setResult("Dismissed") },
             pin: {
               kind: "button",
               label: pinned ? "Unpin" : "Pin",
@@ -204,7 +222,16 @@ export function Page() {
               : { kind: { kind: "question" as const, word: "Question" } })}
           who={{ author: { kind: "person", name: "Alice" } }}
           time={{ relative: "2 hours ago", full: "2026-12-18 10:30 UTC" }}
-          {...(snoozed ? { snooze: { kind: "indefinite" as const } } : {})}
+          {...(snoozed === "indefinite"
+            ? { snooze: { kind: "indefinite" as const } }
+            : snoozed === "until"
+              ? {
+                  snooze: {
+                    kind: "until" as const,
+                    at: { relative: "Jan 4", full: "2027-01-04 09:00 UTC" },
+                  },
+                }
+              : {})}
         />
         <p data-testid="card-question">
           {badge !== "toggle"

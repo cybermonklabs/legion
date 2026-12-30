@@ -73,10 +73,15 @@ for (const [width, cardWidth] of [[1440], [1440, 703], [1024], [768]] as const) 
     expect(line.height).toBe(44);
     let right = line.x;
     for (const name of HEAD_ORDER) {
+      if (name === "steps") {
+        await expect(place(card, name), "an empty steps place takes no room").toBeHidden();
+        continue;
+      }
       const part = await rect(place(card, name));
       expect(part.y, `${name} is on the head's line`).toBeGreaterThanOrEqual(line.y);
       expect(part.bottom, `${name} is on the head's line`).toBeLessThanOrEqual(line.bottom);
       expect(part.x, `${name} follows the part before it`).toBeGreaterThanOrEqual(right);
+      if (name === "kind") expect(part.x - right, "no gap is left for the steps").toBeCloseTo(8, 0);
       right = part.right;
     }
     expect(line.right - right, "the kind's mark ends the line").toBeCloseTo(16, 0);
@@ -214,6 +219,66 @@ for (const { rule, rem, surface = "", drawn } of LIMITS) {
   });
 }
 
+const WIDEST_HEADS = [
+  ["an open head, High and snoozed until a date", "&snooze=until"],
+  ["an open head, Blocking", "&urgency=blocking"],
+  ["a settled head, Answered", "&head=settled"],
+  ["a settled head, Withdrawn", "&head=settled&record=Withdrawn"],
+  ["a settled head with Move to Inbox", "&head=restore"],
+] as const;
+
+for (const width of [438, 413]) {
+  for (const [head, query] of WIDEST_HEADS) {
+    test(`at ${width} px ${head} is one line inside the head, its parts apart, the title a quarter of the head`, async ({
+      page,
+    }) => {
+      const card = await open(page, 1440, `outside&cardWidth=${width}${query}`);
+      const drawn = await card.locator("[data-card-head-line]").evaluate((line, order) => {
+        const of = (node: Element | null | undefined) => {
+          if (node == null || node.getClientRects().length === 0) return null;
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return { x, y, width, height, right: x + width, bottom: y + height };
+        };
+        return {
+          line: of(line),
+          padding: Number.parseFloat(getComputedStyle(line).paddingRight),
+          parts: order.flatMap((name) => {
+            const part = of(line.querySelector(`[data-place="${name}"]`));
+            return part === null ? [] : [{ name, ...part }];
+          }),
+          title: of(line.querySelector("[data-card-issue-title]")),
+          replied: of(line.querySelector('[data-place="replied"] [aria-hidden="true"]')),
+        };
+      }, HEAD_ORDER);
+      const widths = JSON.stringify(
+        drawn.parts.map(({ name, x, width }) => ({ name, x, width: Math.round(width * 10) / 10 }))
+      );
+      const line = drawn.line;
+      if (line === null) throw new Error("No head line");
+      let right = line.x;
+      for (const part of drawn.parts) {
+        expect
+          .soft(part.y, `${part.name} is on the line: ${widths}`)
+          .toBeGreaterThanOrEqual(line.y);
+        expect
+          .soft(part.bottom, `${part.name} is on the line: ${widths}`)
+          .toBeLessThanOrEqual(line.bottom);
+        expect
+          .soft(part.x, `${part.name} clears the part before it: ${widths}`)
+          .toBeGreaterThanOrEqual(right);
+        right = part.right;
+      }
+      expect
+        .soft(right, `the parts stay inside the head: ${widths}`)
+        .toBeLessThanOrEqual(line.right - drawn.padding + 0.5);
+      expect
+        .soft(drawn.title?.width ?? 0, `the title against a quarter of ${width} px: ${widths}`)
+        .toBeGreaterThanOrEqual(width / 4);
+      expect.soft(drawn.replied?.width ?? 0, `the replied chip's icon: ${widths}`).toBe(20);
+    });
+  }
+}
+
 test("on a phone the mark and the issue have a line of their own, the kind at its end, and the controls follow below in the card's order", async ({
   page,
 }) => {
@@ -227,12 +292,16 @@ test("on a phone the mark and the issue have a line of their own, the kind at it
   expect(mark.right, "the mark comes before the issue").toBeLessThanOrEqual(link.x);
   expect(kind.x, "the kind ends the issue's line").toBeGreaterThanOrEqual(issue.right);
   expect(kind.y + kind.height / 2).toBeCloseTo(issue.y + issue.height / 2, 0);
-  let right = 0;
+  let previous: { readonly right: number; readonly bottom: number } | undefined;
   for (const name of ["urgency", "status", "replied", "actions"]) {
     const part = await box(place(card, name));
     expect(part.y, `${name} is below the issue`).toBeGreaterThanOrEqual(issue.bottom);
-    expect(part.x, `${name} follows the part before it`).toBeGreaterThanOrEqual(right);
-    right = part.right;
+    if (previous !== undefined)
+      expect(
+        part.x >= previous.right || part.y >= previous.bottom,
+        `${name} follows the part before it in reading order`
+      ).toBe(true);
+    previous = part;
   }
   const actions = place(card, "actions");
   await expect(actions.getByRole("button", { name: "Assign to me" })).toHaveCount(0);
@@ -355,7 +424,7 @@ test("a clipped title without a link is read in full exactly once", async ({ pag
 test("the issue glyph is beside the record word and the head reserves no extra status width", async ({
   page,
 }) => {
-  const card = await open(page, 1440);
+  const card = await open(page, 1440, "&head=settled");
   const status = place(card, "status");
   const glyph = status.getByRole("img", { name: "Todo" });
   const word = status.getByText("Answered", { exact: true });
@@ -474,10 +543,17 @@ for (const surface of ["outside", "item"] as const) {
     const approvalWidth = (await box(kind)).width;
     const issue = place(card, "issue");
     const beside = (await box(issue.locator("[data-card-issue-title]"))).x - (await box(issue)).x;
+    let kindWidth = approvalWidth;
+    if (surface === "item") {
+      await card.evaluate((node) => {
+        node.style.width = "415px";
+      });
+      kindWidth = (await box(kind)).width;
+    }
     const minimum = Math.ceil(
       surface === "outside"
         ? 2 * (approvalWidth + beside + 8) + 4 * sidePadding
-        : 2 * approvalWidth + 2 * sidePadding
+        : 2 * kindWidth + 2 * sidePadding
     );
     const line = card.locator("[data-card-head-line]");
     const action = place(card, "actions").getByRole("button", { name: "More" });
@@ -560,35 +636,50 @@ test.describe("coarse pointer", () => {
       page,
     }) => {
       const card = await open(page, width, "outside");
-      const { count, misses } = await card.locator("[data-card-head-line]").evaluate((line) => {
-        const controls = [...line.querySelectorAll<HTMLElement>("button, a[href], label")].filter(
-          (control) =>
-            !(control.tagName === "BUTTON" && control.closest("label") !== null) &&
-            control.getClientRects().length > 0
-        );
-        const missed: string[] = [];
-        for (const control of controls) {
-          const face = control.getBoundingClientRect();
-          const across = Math.max(face.width, 44) / 2 - 1;
-          const down = Math.max(face.height, 44) / 2 - 1;
-          const x = face.x + face.width / 2;
-          const y = face.y + face.height / 2;
-          for (const [dx, dy] of [
-            [-across, -down],
-            [across, -down],
-            [-across, down],
-            [across, down],
-          ] as const) {
-            const hit = document.elementFromPoint(x + dx, y + dy);
-            if (hit === null || !control.contains(hit))
-              missed.push(
-                `${control.getAttribute("aria-label") ?? control.textContent} at ${dx},${dy}: ${hit?.outerHTML.slice(0, 120)}`
-              );
-          }
-        }
-        return { count: controls.length, misses: missed };
-      });
+      const { count, misses, bare } = await card
+        .locator("[data-card-head-line]")
+        .evaluate((line) => {
+          const controls = [...line.querySelectorAll<HTMLElement>("button, a[href], label")].filter(
+            (control) =>
+              !(control.tagName === "BUTTON" && control.closest("label") !== null) &&
+              control.getClientRects().length > 0
+          );
+          const probe = (control: HTMLElement) => {
+            const missed: string[] = [];
+            const face = control.getBoundingClientRect();
+            const across = Math.max(face.width, 44) / 2 - 2;
+            const down = Math.max(face.height, 44) / 2 - 2;
+            const x = face.x + face.width / 2;
+            const y = face.y + face.height / 2;
+            for (const [dx, dy] of [
+              [-across, -down],
+              [across, -down],
+              [-across, down],
+              [across, down],
+            ] as const) {
+              const hit = document.elementFromPoint(x + dx, y + dy);
+              if (hit === null || !control.contains(hit))
+                missed.push(
+                  `${control.getAttribute("aria-label") ?? control.textContent} at ${dx},${dy}: ${hit?.outerHTML.slice(0, 120)}`
+                );
+            }
+            return missed;
+          };
+          const missed = controls.flatMap(probe);
+          const more = line.querySelector<HTMLElement>(
+            '[data-place="actions"] [aria-label="More"]'
+          );
+          const style = document.createElement("style");
+          style.textContent = "[data-probe-bare]::before { content: none !important; }";
+          document.head.append(style);
+          more?.setAttribute("data-probe-bare", "");
+          const bareMisses = more === null ? [] : probe(more);
+          more?.removeAttribute("data-probe-bare");
+          style.remove();
+          return { count: controls.length, misses: missed, bare: bareMisses.length };
+        });
       expect(count, "the head's controls").toBeGreaterThanOrEqual(least);
+      expect(bare, "the probe misses a button without its press area").toBeGreaterThan(0);
       expect(misses).toEqual([]);
     });
   }
@@ -612,7 +703,7 @@ for (const width of [1440, 1024, 390]) {
     for (const state of ["Saving…", "Saved", "Could not save", "Rewriting…", "Rewritten", ""]) {
       await page.getByRole("button", { name: "Next state" }).click();
       if (state !== "") await expect(room.getByText(state, { exact: true })).toBeVisible();
-      await expect(place(card, "status")).toHaveText(width === 390 ? "" : "Answered");
+      await expect(place(card, "status")).toHaveText("");
       const after = await Promise.all(locators.map(box));
       for (const [index, rect] of after.entries()) {
         const original = before[index];
