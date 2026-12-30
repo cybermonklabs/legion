@@ -238,10 +238,14 @@ func TestTheLossRepairReadsEachStatusContextOnce(t *testing.T) {
 		}
 		return string(body)
 	}
+	activatedLongAgo(t, rig.pool)
 	insertPullRequest(t, rig.pool, 1, readerSHA, "open")
 	held := testStatus{readerSHA, "ci/x", "success", 101, tie, botA}
 	applyEach(t, rig.pool, held.delivery(t, 4))
 	insertLaneGap(t, rig.pool, stamp(51))
+	if gap, ok := readHead(t, rig.pool, testRepo, readerSHA).Touched("ci/x"); !ok || gap.Reason != GapStatusBeforeLaneGap {
+		t.Fatalf("control: ci/x before repair reads gap %+v (%t), want %s", gap, ok, GapStatusBeforeLaneGap)
+	}
 	rig.step.Publisher.Now = func() time.Time { return stamp(52) }
 	rig.receipt("tie-x", "ci/x", 5, tie, 102, true)
 	rig.receipt("tie-y", "ci/y", 6, tie, 202, true)
@@ -359,7 +363,7 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 
 // A context read claims its receipt through the copy boundary. Another receipt of the same
 // context within that boundary can stay unanswered, but it cannot trigger a second read.
-// Mutant: the scan or claim checks for a prior claim by status ID (the newer receipt can be read; fails).
+// Mutant: the claim guard checks for a prior claim by status ID (the newer receipt can be read; fails).
 func TestAStatusContextClaimPreventsAnotherReadWithinItsBoundary(t *testing.T) {
 	t.Parallel()
 	rig := newVersionRig(t)
@@ -375,11 +379,39 @@ func TestAStatusContextClaimPreventsAnotherReadWithinItsBoundary(t *testing.T) {
 		t.Fatalf("the claim of status 301's receipt also answered status 302's receipt: %+v", r)
 	}
 	newer := rig.debt("newer")
-	if !newer.skippable {
-		t.Error("the loss scan offers another read of ci/z within its claimed boundary")
-	}
 	if claimed, err := rig.step.claimExpiredReceipt(ctx, newer.receiptDebt, 6, false); err != nil || claimed {
 		t.Fatalf("claim another read of ci/z through the same boundary: %t, %v; want false, nil", claimed, err)
+	}
+}
+
+// The one context answer settles each receipt it proves within the read's copy boundary.
+// A receipt from the answer's own second, another context, or beyond that boundary stays open.
+func TestOneStatusContextAnswerSettlesTheVersionsItProves(t *testing.T) {
+	t.Parallel()
+	rig := newVersionRig(t)
+	rig.graphQLAt = func(context string) string { return statusContextAt(context, "success", stamp(30)) }
+	rig.receipt("older", "ci/z", 5, stamp(10), 301, true)
+	rig.receipt("newer", "ci/z", 6, stamp(20), 302, true)
+	rig.receipt("tie", "ci/z", 6, stamp(30), 303, true)
+	rig.receipt("other-context", "ci/w", 6, stamp(20), 304, true)
+	rig.receipt("after-boundary", "ci/z", 7, stamp(20), 305, true)
+
+	if _, err := rig.step.readExpiredReceipt(t.Context(), rig.debt("older").receiptDebt, false); err != nil {
+		t.Fatalf("read ci/z: %v", err)
+	}
+	rig.finish()
+	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 1 || rest != 0 {
+		t.Errorf("the repair sent %d GraphQL and %d REST reads for ci/z, want one GraphQL read", graphQL, rest)
+	}
+	for _, delivery := range []string{"older", "newer"} {
+		if r := rig.row(delivery); r.answered < r.raw {
+			t.Errorf("one answer proving %s left its receipt unanswered: %+v", delivery, r)
+		}
+	}
+	for _, delivery := range []string{"tie", "other-context", "after-boundary"} {
+		if r := rig.row(delivery); r.answered >= r.raw {
+			t.Errorf("the answer settled %s without evidence: %+v", delivery, r)
+		}
 	}
 }
 
@@ -581,16 +613,18 @@ func TestAStatusRepairGivesBackAClaimWhenTheBudgetRefusesTheRead(t *testing.T) {
 // A Dispatch of the release before this one claims a status receipt under its own rule, and its
 // answer cannot settle a receipt that names a status version, so its claim would keep the receipt out
 // of every later loss scan. After the roll forward the loss pass takes back each claim of a versioned
-// receipt that this release did not make, and a read of this release answers the receipt. A claim
-// this release made stays.
+// receipt that this release did not make, and a read of this release answers the receipt. An older
+// claim on an unversioned sibling stays without blocking that read. A version-aware claim stays too.
 // Mutants: no claim taken back (the loss scan holds no receipt of status 701; fails); every claim
-// taken back (the claim this release made on status 702's receipt is dropped; fails).
+// taken back (the claim this release made on status 702's receipt is dropped; fails); any old claim
+// blocks every version (the unversioned sibling blocks the read of status 701; fails).
 func TestAnEarlierReleasesClaimOnAVersionedReceiptIsTakenBackAfterTheRollForward(t *testing.T) {
 	t.Parallel()
 	rig := newVersionRig(t)
 	ctx := t.Context()
 	rig.graphQLAt = func(context string) string { return statusContextAt(context, "success", stamp(81)) }
 	rig.receipt("earlier-claim", "ci/e", 5, stamp(80), 701, true)
+	rig.receipt("earlier-unversioned", "ci/e", 6, time.Time{}, 0, false)
 	rig.receipt("own-claim", "ci/o", 5, stamp(80), 702, true)
 	if claimed, err := rig.step.claimExpiredReceipt(ctx, rig.debt("own-claim").receiptDebt, 6, false); err != nil || !claimed {
 		t.Fatalf("claim the receipt of status 702 under this release: %t, %v", claimed, err)
@@ -616,8 +650,8 @@ func TestAnEarlierReleasesClaimOnAVersionedReceiptIsTakenBackAfterTheRollForward
 				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
 		testRepo, readerSHA, contracts.GithubStatusKind, 0, "ci/e", 0, rig.copyEpoch, int64(5), int64(6), "earlier-claim", false,
 		int64(0), envoybustest.DispatchCICopiesPosition, cievidence.CopiesStream)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("run the earlier release's claim of status 701's receipt: %v, %v", tag, err)
+	if err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("run the earlier release's claim of both ci/e receipts: %v, %v", tag, err)
 	}
 	if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
 		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
@@ -632,11 +666,17 @@ func TestAnEarlierReleasesClaimOnAVersionedReceiptIsTakenBackAfterTheRollForward
 	if r := rig.row("earlier-claim"); r.claimed != 6 || r.answered != 0 {
 		t.Fatalf("control: after the earlier release's claim and settle the receipt of status 701 holds %+v, want claimed through 6 and unanswered", r)
 	}
+	if r := rig.row("earlier-unversioned"); r.claimed != 6 || r.answered != 6 {
+		t.Fatalf("control: the earlier release must claim and settle the unversioned sibling (%+v)", r)
+	}
 	if err := rig.step.recoverLoss(githubreads.WithBudget(ctx, rig.step.readsPerPass())); err != nil {
 		t.Fatalf("run a loss pass after the roll forward: %v", err)
 	}
 	if r := rig.row("own-claim"); r.claimed != 6 {
 		t.Errorf("the loss pass took back the claim this release made on status 702's receipt (%+v)", r)
+	}
+	if r := rig.row("earlier-unversioned"); r.claimed != 6 || r.answered != 6 {
+		t.Errorf("the loss pass changed the settled unversioned sibling (%+v)", r)
 	}
 	if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("earlier-claim").receiptDebt, false); err != nil {
 		t.Fatalf("read the receipt of status 701 after the roll forward: %v", err)

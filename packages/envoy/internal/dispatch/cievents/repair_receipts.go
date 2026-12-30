@@ -181,8 +181,15 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 			and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
 				(status_created_at = $15 and $16::bigint is not null and coalesce(status_id, 0) <= $16))))
 			and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
-				(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
-					where durable = $13 and worker = 0 and stream_epoch = $7)))`,
+				(raw_stream = $11 and $12
+					and (claimed_through = $8 or (kind = 'status' and status_created_at is not null and exists (
+						select 1 from ci_receipt_debts prior
+						where prior.repo = lower($1) and prior.head_sha = $2 and prior.kind = $3
+							and prior.object_id = $4 and prior.context = $5 and prior.attempt = $6
+							and prior.stream_epoch = $7 and prior.raw_stream = $11
+							and prior.claimed_through = $8 and prior.claim_versioned)))
+					and exists (select 1 from ci_event_positions
+						where durable = $13 and worker = 0 and stream_epoch = $7)))`,
 		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
 		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream), coldStatus, newest, newestID)
 	if err == nil && tag.RowsAffected() > 0 {
@@ -201,10 +208,6 @@ func SettleReceiptsByStatusVersion(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-// receiptAnswerMatches reports whether the answer holds the receipt's object. For a commit
-// status it also returns the newest creation time and, when present, the numeric status ID.
-// The loss repair's GraphQL query lacks that ID, so it can settle a versioned receipt of an
-// earlier second. A statuses-only backfill can supply the ID for a same-second receipt.
 func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, body json.RawMessage) (bool, *time.Time, *int64) {
 	if kind == contracts.GithubStatusKind {
 		a, err := contracts.DecodeStatusListAnswer(body)
@@ -274,7 +277,6 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 		return claimed, err
 	})
-	// A sent read keeps its claim even when its answer cannot settle the receipt.
 	if claimedTo != 0 && !sent {
 		if releaseErr := s.releaseReceiptClaim(ctx, d, claimedTo); releaseErr != nil {
 			err = errors.Join(err, &receiptDatabaseError{cause: releaseErr})
@@ -362,6 +364,8 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				and (prior.kind <> 'status' or prior.head_sha = $2) and prior.kind = $3 and prior.object_id = $4
 				and prior.context = $5 and prior.attempt = $6 and prior.stream_epoch = $7
 				and prior.raw_stream = $14
+				and (prior.claim_versioned or (prior.status_created_at, coalesce(prior.status_id, 0))
+					is not distinct from (d.status_created_at, coalesce(d.status_id, 0)))
 				and prior.claimed_through > 0 and prior.claimed_through >= $8)
 			and not exists (select 1 from ci_event_parked p where p.delivery = $10 and p.kind = $3 and p.reason in ('no_handler', 'lock_conflict'))
 			and exists (select 1 from ci_receipt_uncovered u where
