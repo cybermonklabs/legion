@@ -14,7 +14,8 @@ import (
 var readSnapshotOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 // ReadSnapshot is a read-only transaction that shares the round trips of its BEGIN and COMMIT with
-// its first and last statements.
+// its first and last statements. On a request pool those two take trips of their own, since the
+// viewer of the snapshot is resolved and installed between BEGIN and the first statement.
 type ReadSnapshot struct {
 	tx      pgx.Tx
 	conn    *pgxpool.Conn
@@ -25,9 +26,17 @@ type ReadSnapshot struct {
 // Conn.CheckContext refuses one, and it takes no BeforeCommit step, as Conn.BeginRead takes none.
 // It runs the callbacks of first before it returns, so its cleanup is set before the first of them
 // can panic: a panic reaches the caller, and the connection goes back to the pool.
+// On a request pool it opens through the decorators as BeginTx does, and sends first once the
+// viewer is installed.
 func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapshot, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
+	}
+	if p.IsRequest() {
+		if carried, _ := ctx.Value(scopeKey{}).(*scope); carried != nil && carried.system {
+			return p.request.system.ReadSnapshot(ctx, first)
+		}
+		return p.requestReadSnapshot(ctx, first)
 	}
 	if err := p.conn.CheckContext(ctx, "ReadSnapshot"); err != nil {
 		return nil, err
@@ -54,6 +63,30 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 	return snapshot, nil
 }
 
+func (p *Pool) requestReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapshot, error) {
+	tx, err := p.conn.BeginTx(WithoutBeforeCommit(ctx), readSnapshotOptions)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, opened := &ReadSnapshot{tx: tx}, false
+	defer func() {
+		if !opened {
+			snapshot.Rollback(ctx)
+		}
+	}()
+	if first.Len() > 0 {
+		if err := tx.SendBatch(ctx, first).Close(); err != nil {
+			return nil, err
+		}
+	}
+	opened = true
+	return snapshot, nil
+}
+
+// Tx is the snapshot's transaction, for a helper that takes one, and nil once the snapshot ended.
+// TransactionContext answers it the viewer that a request pool resolved in the snapshot.
+func (s *ReadSnapshot) Tx() pgx.Tx { return s.tx }
+
 func (s *ReadSnapshot) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if s.tx == nil {
 		return nil, pgx.ErrTxClosed
@@ -76,12 +109,17 @@ func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {
 	if accesslog.ClientEnded(ctx) {
 		return ctx.Err()
 	}
-	if last.Len() == 0 {
-		return s.tx.Commit(ctx)
+	if last.Len() > 0 && s.conn != nil {
+		closing := &pgx.Batch{QueuedQueries: slices.Clone(last.QueuedQueries)}
+		closing.Queue("commit")
+		return s.tx.SendBatch(ctx, closing).Close()
 	}
-	closing := &pgx.Batch{QueuedQueries: slices.Clone(last.QueuedQueries)}
-	closing.Queue("commit")
-	return s.tx.SendBatch(ctx, closing).Close()
+	if last.Len() > 0 {
+		if err := s.tx.SendBatch(ctx, last).Close(); err != nil {
+			return err
+		}
+	}
+	return s.tx.Commit(ctx)
 }
 
 // Cancellation must not return an open transaction to the pool. pgx closes a connection
@@ -90,6 +128,9 @@ func (s *ReadSnapshot) Rollback(ctx context.Context) {
 	tx, conn := s.tx, s.conn
 	s.tx, s.conn = nil, nil
 	if conn == nil {
+		if tx != nil {
+			rollbackBounded(ctx, tx)
+		}
 		return
 	}
 	defer s.release()
