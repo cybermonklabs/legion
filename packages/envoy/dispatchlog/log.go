@@ -145,12 +145,14 @@ func isServerLine(raw string) bool {
 
 // HasRawMessage reports whether raw carries message as its exact message: a JSON member message
 // (the Cloud form) or msg (slog's JSON form), or the msg field of slog's text form. It is for a
-// line that does not parse whole, and finds the message as RawField finds a value.
+// line that does not parse whole. It looks where RawField looks, and where the line holds two
+// messages it is enough that one of them matches.
 func HasRawMessage(raw, message string) bool {
 	return hasValue(rawValues(raw, "msg", "message", "msg"), message)
 }
 
-// HasRawField reports whether raw carries key with exactly value, found as RawField finds it.
+// HasRawField reports whether raw carries key with exactly value. It looks where RawField looks,
+// and where the line holds key twice it is enough that one of the values matches.
 func HasRawField(raw, key, value string) bool {
 	return hasValue(rawValues(raw, key, key), value)
 }
