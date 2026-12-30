@@ -134,6 +134,52 @@ test("picking an assignee inside the drawer lists that person there, writes noth
   }
 });
 
+for (const [item, opens, ask, name, to, reference] of [
+  [
+    "a question",
+    "the question on its issue's page",
+    issueAsk(),
+    "CORE-1 Fix the thing",
+    "/issues/CORE-1/asks/ask-a",
+    "dispatch://CORE-1",
+  ],
+  [
+    "a question on a project document",
+    "the question in its document",
+    issueAsk({
+      artifact_id: "artifact-1",
+      asked_of: "alice",
+      document: { name: "Design notes", project: "CORE", slug: "design-notes" },
+      issue: undefined,
+      issue_key: null,
+      waiting_on_person: "alice",
+    }),
+    "CORE Design notes · Project document",
+    "/projects/CORE/documents/design-notes?ask=ask-a",
+    "dispatch://CORE/artifact/design-notes",
+  ],
+] as const) {
+  test(`in the drawer the link in the head of ${item} opens ${opens} and has a preview`, async () => {
+    const user = userEvent.setup();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+    const getAsk = mockAskReads([ask]);
+    const view = renderDrawer();
+    try {
+      await user.click(screen.getByRole("button", { name: "Open inbox" }));
+      const card = await screen.findByTestId("ask-ask-a");
+      const head = card.querySelector<HTMLElement>("[data-ask-card-head]");
+      if (head === null) throw new Error("the card draws no head");
+      const link = await within(head).findByRole("link", { name });
+      expect(link).toHaveAttribute("href", to);
+      expect(link).toHaveAttribute("data-dispatch-ref", reference);
+    } finally {
+      view.unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  });
+}
+
 test("Snooze inside the drawer folds the row into Snoozed, same as the Inbox page", async () => {
   const user = userEvent.setup();
   let served: InboxRow[] = [issueAsk()];
