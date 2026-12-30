@@ -381,6 +381,15 @@ func TestAFiveFieldPostAtAPairThatHoldsAReceiptIsHistoryOnly(t *testing.T) {
 			earlier["repo"] = receiptRepo
 			earlier["deployed_at"] = applied.Add(-time.Hour).Format(time.RFC3339Nano)
 			rig.refusal(version, receiptSession, earlier, http.StatusConflict, apicode.DeployNotNewest)
+			rows := rig.rows(receiptProgram)
+			repeat := deployBody(receiptProgram, afterMergeC1)
+			repeat["repo"] = receiptRepo
+			again := rig.post(version, receiptSession, repeat, http.StatusOK)
+			if again.ID != proved.ID || again.OrderOutcome != "" || rig.rows(receiptProgram) != rows ||
+				rig.current(receiptProgram) != proved.ID {
+				t.Fatalf("a repeat of the proved build answered %+v over %d rows, current %d; want row %d, no new row",
+					again, rig.rows(receiptProgram), rig.current(receiptProgram), proved.ID)
+			}
 
 			var owed int
 			if err := rig.database.Pool.QueryRow(t.Context(),

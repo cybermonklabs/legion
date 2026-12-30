@@ -25,7 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"generation again answers 200 the stored " +
 			"deploy. Answers 201 the new deploy, its writer the credential's own identity, and 200 the program's " +
 			"current deploy where a body with no generation names that build again. Once the pair holds a receipt, " +
-			"201 says the row is stored, not that it is current: order_outcome below says which. 400 " +
+			"a body with no receipt that would store a new row is stored as history, and 201 says the row is " +
+			"stored, not that it is current: order_outcome below says which. 400 " +
 			"DEPLOY_INPUT for a value the record does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the " +
 			"repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's " +
 			"current one, a new generation among them, or a generation below the program's newest. A repeat, the " +
