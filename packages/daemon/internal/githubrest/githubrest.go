@@ -63,6 +63,8 @@ type Client struct {
 	API   string
 	Scope string
 	ETags *ETags
+
+	validation *getValidation
 }
 
 func (c Client) WithETags(etags *ETags) Client {
@@ -78,6 +80,48 @@ func (c Client) Get(ctx context.Context, path string, into any) error {
 func (c Client) GetHeaders(ctx context.Context, path string, into any) (http.Header, error) {
 	_, headers, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
 	return headers, err
+}
+
+type getValidation struct {
+	etag       string
+	redirected bool
+}
+
+// GetConditional checks a validator for the original URL. On a 304 the
+// caller uses its saved representation, and into is left unchanged.
+func (c Client) GetConditional(ctx context.Context, path, etag string, into any) (nextETag string, unchanged bool, err error) {
+	check := getValidation{etag: representationETag(etag)}
+	c.validation, c.ETags = &check, nil
+	through := *HTTPClient()
+	checkRedirect := through.CheckRedirect
+	through.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		check.redirected = true
+		req.Header.Del("If-None-Match")
+		if checkRedirect != nil {
+			return checkRedirect(req, via)
+		}
+		if len(via) >= maxRedirects {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	status, _, _, headers, err := c.exchange(ctx, &through, http.MethodGet, c.API+path, nil, into, restAccept)
+	switch {
+	case err != nil || check.redirected:
+		return "", false, err
+	case status == http.StatusNotModified:
+		return check.etag, true, nil
+	default:
+		return representationETag(headers.Get("ETag")), false, nil
+	}
+}
+
+func representationETag(value string) string {
+	quoted := strings.TrimPrefix(value, "W/")
+	if len(quoted) < 2 || quoted[0] != '"' || quoted[len(quoted)-1] != '"' || strings.ContainsRune(quoted[1:len(quoted)-1], '"') {
+		return ""
+	}
+	return value
 }
 
 func (c Client) GetRaw(ctx context.Context, path string) (string, error) {
@@ -316,6 +360,9 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 			request.Header.Set("If-None-Match", kept.etag)
 		}
 	}
+	if check := c.validation; check != nil && check.etag != "" {
+		request.Header.Set("If-None-Match", check.etag)
+	}
 	response, err := through.Do(request)
 	if err != nil {
 		return 0, "", "", nil, err
@@ -352,6 +399,9 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 			return http.StatusOK, kept.next, "", response.Header, nil
 		}
 		return http.StatusOK, kept.next, "", response.Header, decode(kept.body, into)
+	}
+	if check := c.validation; response.StatusCode == http.StatusNotModified && check != nil && check.etag != "" && !check.redirected {
+		return http.StatusNotModified, "", "", response.Header, nil
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return 0, "", "", response.Header, c.refusal(method, request.URL, response, answer)

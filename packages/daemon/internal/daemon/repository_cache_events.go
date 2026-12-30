@@ -61,6 +61,9 @@ func (w *workflowRuntime) repositoryCacheEvent(msg *nats.Msg) {
 	case change.Branch == "" && w.defaultBranches != nil:
 		if id, err := strconv.ParseUint(change.RepositoryID, 10, 64); err == nil && id != 0 {
 			w.defaultBranches.invalidate(repo, id)
+			if w.repositories != nil {
+				w.repositories.invalidatePreparations()
+			}
 		}
 	}
 }

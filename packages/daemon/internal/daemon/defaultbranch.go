@@ -39,6 +39,15 @@ type defaultBranchRead struct {
 	holdUntil  time.Time
 }
 
+type branchValidation struct {
+	repository   ghbranch.Repository
+	url          string
+	installation string
+	minted       time.Time
+	until        time.Time
+	etag         string
+}
+
 type defaultBranchEventKey struct {
 	name string
 	id   uint64
@@ -81,7 +90,7 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 	d.pending[key] = waiting
 	d.mu.Unlock()
 
-	repository, err := d.fetch(ctx, repo)
+	repository, err := d.fetch(ctx, repo, nil)
 
 	d.mu.Lock()
 	kept, hasKept := d.read[key]
@@ -118,21 +127,36 @@ func (d *defaultBranches) Kept(repo string) (ghbranch.Repository, bool) {
 }
 
 func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
+	return d.fresh(ctx, repo, nil)
+}
+
+func (d *defaultBranches) fresh(ctx context.Context, repo ghrepo.Repository, validation *branchValidation) (ghbranch.Repository, error) {
 	key := strings.ToLower(repo.String())
 	d.mu.Lock()
+	if validation != nil {
+		kept := d.read[key]
+		if kept.repository != validation.repository || kept.at.IsZero() || !kept.recheckAt.IsZero() || d.pending[key] != nil {
+			validation.etag = ""
+		}
+	}
 	waiting := &pendingDefaultBranch{started: d.now()}
 	d.pending[key] = waiting
 	d.mu.Unlock()
 
-	repository, err := d.fetch(ctx, repo)
+	repository, err := d.fetch(ctx, repo, validation)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	keepValidation := false
 	if d.pending[key] == waiting {
 		delete(d.pending, key)
 		if err == nil && !waiting.invalidatedIDs[repository.ID] {
 			d.remember(key, repository, waiting.started, d.read[key].holdUntil)
+			keepValidation = d.read[key].recheckAt.IsZero()
 		}
+	}
+	if validation != nil && !keepValidation {
+		*validation = branchValidation{}
 	}
 	return repository, err
 }
@@ -210,12 +234,31 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64) {
 	pruneRepositoryCacheEvents(d.events, cutoff)
 }
 
-func (d *defaultBranches) fetch(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
+func (d *defaultBranches) fetch(ctx context.Context, repo ghrepo.Repository, validation *branchValidation) (ghbranch.Repository, error) {
 	ctx = githubrate.WithCaller(ctx, callerDefaultBranch)
 	served := d.repos.serving(repo)
 	lease, err := d.tokens.Token(ctx, appauth.Implement, served.Owner())
 	if err != nil {
 		return ghbranch.Repository{}, fmt.Errorf("mint the implement App token to read the default branch of %s: %w", served, err)
 	}
-	return ghbranch.Read(ctx, githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(d.githubAPI, served)}, served)
+	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(d.githubAPI, served)}
+	if validation == nil {
+		return ghbranch.Read(ctx, github, served)
+	}
+	if lease.Installation == "" || lease.Minted.IsZero() {
+		validation.etag = ""
+		return ghbranch.Read(ctx, github, served)
+	}
+	var etag string
+	if d.now().Before(validation.until) && validation.url == github.API &&
+		validation.installation == lease.Installation && validation.minted.Equal(lease.Minted) {
+		etag = validation.etag
+	}
+	read, next, err := ghbranch.ReadConditional(ctx, github, served, etag, validation.repository)
+	until := validation.until
+	*validation = branchValidation{}
+	if err == nil && next != "" && d.now().Before(until) {
+		*validation = branchValidation{repository: read, url: github.API, installation: lease.Installation, minted: lease.Minted, until: until, etag: next}
+	}
+	return read, err
 }
