@@ -840,19 +840,14 @@ var followHeadIssue = `
 	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
 		and pr.issue_key is distinct from $3::text`
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, bool, error) {
-	locked, err := store.LockRows(ctx, tx, `select 1 from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number)
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: lock the head of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
-	}
-	if locked.RowsAffected() == 0 {
-		return nil, false, nil
-	}
-	var issue *string
-	if err := tx.QueryRow(ctx, `select issue_key from pull_request_heads where repo = $1 and number = $2`, repoFull, number).Scan(&issue); err != nil {
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored bool, err error) {
+	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
+		stored = true
+		return row.Scan(&issue)
+	}, `select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
 		return nil, false, fmt.Errorf("%w: read the issue of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
 	}
-	return issue, true, nil
+	return issue, stored, nil
 }
 
 type creditBefore struct {
@@ -1164,33 +1159,22 @@ func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dro
 }
 
 func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
-	if _, err := store.LockRows(ctx, tx, `
-		select 1 from pull_request_heads where number = $1 and repo in ($2, $3)
-		order by repo collate "C" for no key update`, number, dropped, survivingRepo); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `
-		select repo, issue_key, attribution_source, url from pull_request_heads
-		where number = $1 and repo in ($2, $3)`, number, dropped, survivingRepo)
-	if err != nil {
-		return nil, err
-	}
-	type row struct {
+	type headRow struct {
 		issue       *string
 		source, url string
 	}
-	found := map[string]row{}
-	for rows.Next() {
+	found := map[string]headRow{}
+	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		var repo string
-		var r row
-		if err := rows.Scan(&repo, &r.issue, &r.source, &r.url); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		found[repo] = r
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		var head headRow
+		err := row.Scan(&repo, &head.issue, &head.source, &head.url)
+		found[repo] = head
+		return err
+	}, `
+		select repo, issue_key, attribution_source, url from pull_request_heads
+		where number = $1 and repo in ($2, $3)
+		order by repo collate "C"
+		for no key update`, number, dropped, survivingRepo); err != nil {
 		return nil, err
 	}
 	left, leftFound := found[dropped]
