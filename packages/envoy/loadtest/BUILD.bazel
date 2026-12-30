@@ -319,11 +319,11 @@ go_library(
         "restore_seed.go",
         "results_measures.go",
         "rooms.go",
+        "roster_sessions.go",
+        "rosterfront.go",
         "routecensus.go",
         "routecost.go",
         "routes.go",
-        "roster_sessions.go",
-        "rosterfront.go",
         "run.go",
         "sample.go",
         "sample_filter.go",
@@ -335,6 +335,7 @@ go_library(
         "seed_polls_check.go",
         "seed_polls_write.go",
         "seedfinish.go",
+        "seedfinish_image.go",
         "sender_transport.go",
         "server_latency.go",
         "server_network.go",
@@ -374,6 +375,10 @@ go_library(
         "cluster/manifests/campaign-records-pod.yaml",
         "cluster/manifests/recall-collector.yaml",
         "cluster/replay-residual.md",
+        "cluster/readiness-graphs.sql",
+        "cluster/readiness-residency.sql",
+        "cluster/readiness-retirement.sql",
+        "cluster/readiness-search.sql",
         "commit-trigger.sql",
         "outage-2026-10-26-buckets.csv",
         "proposals-64796913-byid.tsv",
@@ -763,6 +768,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+
 # gazelle:exclude rosterfront_test.go
 # gazelle:exclude roster_sessions_test.go
 # gazelle:exclude roster_source_test.go
@@ -774,8 +780,8 @@ go_test(
         "copy_source_test.go",
         "mix_fixture_test.go",
         "roster_sessions_test.go",
-        "rosterfront_test.go",
         "roster_source_test.go",
+        "rosterfront_test.go",
         "testmain_test.go",
     ],
     data = [
@@ -789,18 +795,17 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/listenerwire",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
-
 
 # gazelle:exclude copy_served_test.go
 # keep
@@ -1536,6 +1541,7 @@ go_test(
 # gazelle:exclude sample_filter_test.go
 # gazelle:exclude seedfinish_bootwork_test.go
 # gazelle:exclude seedfinish_test.go
+# gazelle:exclude seedfinish_image_test.go
 # gazelle:exclude seedfinish_totals_test.go
 # gazelle:exclude signin_e2e_test.go
 # gazelle:exclude standins_test.go
@@ -1589,6 +1595,10 @@ go_test(
         "cluster/cilane.sh",
         "cluster/cluster.sh",
         "cluster/prewindow.sh",
+        "cluster/readiness-graphs.sql",
+        "cluster/readiness-residency.sql",
+        "cluster/readiness-retirement.sql",
+        "cluster/readiness-search.sql",
         "cluster/recall.sh",
         "cluster/scratch.sh",
         "cluster/shapes.sh",
@@ -2606,4 +2616,31 @@ go_test(
         "restartreport_test.go",
     ],
     embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude seedfinish_image_fixture_test.go
+# gazelle:exclude copy_fill_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_seedfinish_image_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "seedfinish_image_fixture_test.go",
+        "seedfinish_image_test.go",
+        "testmain_test.go",
+    ],
+    data = glob(["testdata/fillcompat/*/database.sql.gz"]),
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )

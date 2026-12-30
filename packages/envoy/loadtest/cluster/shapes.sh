@@ -296,6 +296,8 @@ shape_prewarm_opts() {
     count[$kind]=$((${count[$kind]:-0} + 1))
     id=$kind
     ((${count[$kind]} == 1)) || id=$kind-${count[$kind]}
+    dispatch_env_compatible "$(jq -cn --argjson d "$DISPATCH_ENV_JSON" --argjson p "$PRODUCTION_ENV_JSON" \
+      --argjson s "$(prewarm_settings_json "$setting")" '$d + $p + $s')" "shape --prewarm $item"
     [ -z "${seen[$key]:-}" ] || [ "$id" = "$SHAPE_PAST_60" ] || die "$why: the step $item comes twice"
     seen[$key]=1
     PREWARM_LIST+=("$id")
@@ -1334,6 +1336,7 @@ shape_prewarm_setting() {
   done
   [ -z "$setting" ] || IFS=, read -r -a own <<<"$setting"
   pairs+=(${own[@]+"${own[@]}"})
+  dispatch_env_compatible "$(jq -c --argjson s "$(prewarm_settings_json "$setting")" '.dispatch_env + $s' "$STATE")" "shape --prewarm $1"
   PREWARM_SET=$setting
   ((${#pairs[@]} > 0)) || return 0
   for d in $(dispatch_replicas | cut -d' ' -f1); do
@@ -1381,6 +1384,7 @@ shape_past_60_watch() {
       case $walked in
         0) note "replay-mix $name: the meaning graphs are walkable again, so the prewarm has ended; the step's window runs $SHAPE_PREWARM_SECONDS s at least" ;;
         1) note "replay-mix $name: the prewarm log did not grow for $SHAPE_GRAPH_STALL_AFTER, so the prewarm has ended at its last pass line with the meaning graphs not walkable; the step's window runs $SHAPE_PREWARM_SECONDS s at least" ;;
+        5) note "replay-mix $name: the meaning graphs are not measured: this server keeps no such record; the step records no warm time" ;;
         4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log $step/$(prewarm_log_file "$name"), the catalog holds copies of a kind no --graph-bound gives a bound of, or an HNSW graph matches no kind of --graph-kinds; see $dir/$job.log" ;;
         *) die "replay-mix $name: loadgen graph-walkable after the $id step's restart ended with '$walked'; see $dir/$job.log" ;;
       esac
@@ -1481,6 +1485,7 @@ prewarm_graph_wait() {
   case $PREWARM_WRC in
     0) ;;
     1) note "replay-mix $name: the meaning graphs were not walkable again within the $rest s left of the step's window, or before its yield; the step's report says they did not return" ;;
+    5) note "replay-mix $name: the meaning graphs are not measured: this server keeps no such record; the step records no warm time" ;;
     4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log /work/steps/$name/$(prewarm_log_file "$name"), the catalog holds copies of a kind no --graph-bound gives a bound of, or an HNSW graph matches no kind of --graph-kinds; see $dir/$job.log" ;;
     *) die "replay-mix $name: loadgen graph-walkable after the $id step's ${PREWARM_KIND[$id]} ended with '$PREWARM_WRC'; see $dir/$job.log" ;;
   esac
@@ -1506,12 +1511,13 @@ shape_past_60_end() {
 }
 
 graph_walkable_script() {
-  local out=$1 bounds="" bound kinds=${1%/*}/graph-kinds.json
+  local out=$1 bounds="" bound kinds=${1%/*}/graph-kinds.json copy=""
   shift
   for bound in ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}; do bounds+=" -bound '$bound'"; done
+  if state_is '.copy_image_migrated // false'; then copy=" -copy-meta $COPY_DIR/copy.json"; fi
   # shellcheck disable=SC2016
-  printf '# graph-walkable\nDSN_DBNAME=dispatch\n%s\n/work/loadgen graph-walkable -pg-file "$f" -wait %s%s -out %s -graph-kinds %s\n' \
-    "$COPY_DSN_ENV_PREFIX" "$*" "$bounds" "$out" "$kinds"
+  printf '# graph-walkable\nDSN_DBNAME=dispatch\n%s\n/work/loadgen graph-walkable -pg-file "$f" -wait %s%s -out %s -graph-kinds %s%s\n' \
+    "$COPY_DSN_ENV_PREFIX" "$*" "$bounds" "$out" "$kinds" "$copy"
 }
 
 replay_graphs_warm() {
@@ -1537,7 +1543,7 @@ replay_graphs_warm() {
   [ -z "$output" ] || note "$output"
   scratch_step "graphs-warm-$name" "$started"
   case $rc in
-    0 | 1) ;;
+    0 | 1 | 5) ;;
     3) [ -n "$deadline" ] || die "replay-mix $name: loadgen graph-walkable ended late (exit 3), though its wait had no -deadline: $output" ;;
     4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log $log, the catalog holds copies of a kind no --graph-bound gives a bound of, or an HNSW graph matches no kind of --graph-kinds: $output" ;;
     *) die "replay-mix $name: loadgen graph-walkable ended with exit $rc (above), so whether the meaning graphs are walkable is unknown and no replay ran" ;;
@@ -1562,6 +1568,8 @@ replay_graphs_warm() {
     note "shape: LATE: the step $name's graph wait reached $deadline, the dump's snapshot $SHAPE_DUMP_SNAPSHOT plus 24 hours, so its replay would start after the dump turned 24 hours old: $SHAPE_LATE_NOTE. Tell the architect"
   elif ((rc == 1)); then
     note "replay-mix $name: loadgen graph-walkable gave up before the meaning graphs were walkable ($out), so the step is void for a cold graph: neither its replay nor any later step's runs, and the run ends with its record, down and the clone's delete"
+  elif ((rc == 5)); then
+    note "replay-mix $name: the meaning graphs are not measured: this server keeps no such record; no replay ran and no graph is recorded warm"
   fi
 }
 

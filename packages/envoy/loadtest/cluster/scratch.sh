@@ -825,13 +825,101 @@ prepare_seed_sql() {
 prepare_migrate() {
   local started
   if ! state_is '.migrate_step // false' || ! state_is '.migrate_job != false'; then
-    note "prepare: the head's build runs no migrate Job here, so its fill server's boot migrates dispatch"
+    note "$CMD: the build runs no migrate Job here"
     return 0
   fi
-  copy_guard "prepare: the migrate step" ", so no migrate Job ran; its message is above"
+  copy_guard "$CMD: the migrate step" ", so no migrate Job ran; its message is above"
   started=$(utc_ms)
-  migrate_job_run "${P}dispatch" || die "prepare: $MIGRATE_ERROR"
-  scratch_step migrate "$started"
+  migrate_job_run "${P}dispatch" || die "$CMD: $MIGRATE_ERROR"
+  if [ "$CMD" = prepare ]; then scratch_step migrate "$started"; fi
+}
+
+prepare_fill_resume() {
+  local log=$1 stage=${2:-source} backup quoted rc=0
+  backup=$(jq -er '.restore | if .kind == "seed" then "seed:" + .seed_dump_sha256
+    elif .bucket != null and .dump_prefix != null then "gs://" + .bucket + "/" + .dump_prefix
+    else empty end' "$STATE") || {
+    restore_delete
+    die "prepare: resuming public.meaning_vectors_fill requires the restored dump or seed's recorded backup reference"
+  }
+  quoted=${backup//\'/\'\'}
+  PREPARE_FILL_STATE=$(sql_pod_psql 600 dispatch -c "update public.meaning_vectors_fill set backup_ref = '$quoted', paused = false where singleton and paused returning case when done then 'done' else 'filling' end" 2>>"$log") || rc=$?
+  [[ $rc == 0 && $PREPARE_FILL_STATE =~ ^(done|filling)$ ]] || {
+    restore_delete
+    die "prepare: resuming public.meaning_vectors_fill ended with $rc ('$PREPARE_FILL_STATE'); $log says why; no fill server was started"
+  }
+  state_set '.fill_resumes[$stage] = {backup_ref: $backup, at: $at}' \
+    --arg stage "$stage" --arg backup "$backup" --arg at "$(utc_ms)"
+  note "prepare: resumed public.meaning_vectors_fill with the restored backup reference"
+}
+
+copy_resume_fill() {
+  local log=$RUN_DIR/logs/copy-fill-resume.log
+  sql_pod_up "copy: the meaning_vectors fill"
+  prepare_fill_read "$log"
+  if [ "$PREPARE_FILL_STATE" = paused ]; then prepare_fill_resume "$log" multiplied; fi
+  restore_delete
+}
+
+copy_ready_wait() {
+  local stage=$1 sql=$2 seconds=$3 context=$4 deadline reading rc nap log=$RUN_DIR/logs/copy-readiness.log
+  deadline=$(($(now) + seconds))
+  while :; do
+    rc=0
+    reading=$(sql_pod_psql "$((seconds < 60 ? seconds + 1 : 60))" dispatch -c "$sql" 2>&1) || rc=$?
+    printf '%s: %s\n' "$stage" "$reading" >>"$log"
+    ((rc == 0)) && [ -n "$reading" ] || {
+      restore_delete
+      die "$context: reading $stage readiness failed (exit $rc): $reading; $log holds the reading"
+    }
+    case $reading in
+      ready) return 0 ;;
+      absent:*) note "$context: $stage ${reading#absent:}; no wait is available"; return 0 ;;
+      pending:*) ;;
+      *)
+        restore_delete
+        die "$context: $stage readiness returned an unknown answer: $reading"
+        ;;
+    esac
+    (($(now) < deadline)) || {
+      restore_delete
+      die "$context: $stage was not ready within $seconds s: ${reading#pending:}; $log holds each reading"
+    }
+    nap=$((deadline - $(now)))
+    ((nap <= PREPARE_FILL_POLL_SECONDS)) || nap=$PREPARE_FILL_POLL_SECONDS
+    sleep "$nap"
+  done
+}
+
+copy_ready_optional() {
+  local stage=$1 tables=$2 sql=$3 seconds=$4 context=$5 table present
+  for table in $tables; do
+    present=$(sql_pod_psql 60 dispatch -c "select to_regclass('public.$table') is not null" 2>&1) || {
+      restore_delete
+      die "$context: reading whether $stage has public.$table failed: $present"
+    }
+    case $present in
+      t) ;;
+      f) note "$context: $stage is absent: no public.$table; no wait is available"; return 0 ;;
+      *) restore_delete; die "$context: reading whether $stage has public.$table returned '$present'" ;;
+    esac
+  done
+  copy_ready_wait "$stage" "$sql" "$seconds" "$context"
+}
+
+COPY_READY_GRAPHS_SQL=$(<"$here/readiness-graphs.sql")
+COPY_READY_RESIDENCY_SQL=$(<"$here/readiness-residency.sql")
+COPY_READY_SEARCH_SQL=$(<"$here/readiness-search.sql")
+
+copy_ready_all() {
+  local seconds=$1 context=$2
+  copy_ready_optional fill meaning_vectors_fill "select case when coalesce(bool_and(done and not paused), false) then 'ready' else 'pending:public.meaning_vectors_fill is unfinished or paused' end from public.meaning_vectors_fill where singleton" "$seconds" "$context"
+  copy_ready_optional graphs meaning_vectors "$COPY_READY_GRAPHS_SQL" "$seconds" "$context"
+  copy_ready_optional residency "meaning_vectors_residency meaning_vectors_residency_epochs" "$COPY_READY_RESIDENCY_SQL" "$seconds" "$context"
+  copy_ready_optional search search_items "$COPY_READY_SEARCH_SQL" "$seconds" "$context"
+  copy_ready_optional search-items search_items_fill "select case when coalesce(bool_and(done), false) then 'ready' else 'pending:public.search_items_fill is unfinished; this server may have no search items fill loop' end from public.search_items_fill" "$seconds" "$context"
+  copy_ready_optional word-counts search_word_projects "select case when exists (select from public.search_word_projects where listed) then 'pending:search word counts are listed; waiting for dispatch: the search word counts walk finished' else 'ready' end" "$seconds" "$context"
+  copy_ready_optional bm25-counts search_items_bm25_terms_fill "select case when coalesce(bool_and(done), false) then 'ready' else 'pending:BM25 counts are unfinished; waiting for dispatch: BM25 count fill finished' end from public.search_items_bm25_terms_fill" "$seconds" "$context"
 }
 
 prepare_natsfree_apply() {
@@ -859,10 +947,14 @@ prepare_fill() {
   started=$(utc_ms)
   sql_pod_up "prepare: the meaning_vectors fill"
   prepare_fill_read "$log"
-  [ "$PREPARE_FILL_STATE" != paused ] || {
-    restore_delete
-    die "prepare: dispatch's meaning_vectors fill is paused (public.meaning_vectors_fill), as a migration leaves it until a backup, and only an operator resumes it; a paused fill fills nothing and its graphs build nothing, so no server was started"
-  }
+  if [ "$PREPARE_FILL_STATE" = paused ]; then
+    if copy_image_migrated dispatch; then
+      prepare_fill_resume "$log"
+    else
+      restore_delete
+      die "prepare: dispatch's meaning_vectors fill is paused (public.meaning_vectors_fill), as a migration leaves it until a backup, and only an operator resumes it; a paused fill fills nothing and its graphs build nothing, so no server was started"
+    fi
+  fi
   [ -z "$SEED_MANIFEST" ] || prepare_seed_embedder
   note "prepare: filling meaning_vectors on dispatch through dispatch-fill, a Dispatch with no NATS, until public.meaning_vectors_fill is done"
   prepare_natsfree_apply "${P}dispatch-fill" "$(state .cloudsql.host)" "$(state .cloudsql.login_secret)" "$(state .cloudsql.instance)"
@@ -886,6 +978,9 @@ prepare_fill() {
   done
   [ -z "$SEED_MANIFEST" ] || prepare_seed_vectors
   prepare_search_build_wait "$log"
+  if copy_image_migrated dispatch; then
+    copy_ready_all "$PREPARE_FILL_SECONDS" prepare
+  fi
   restore_delete
   prepare_natsfree_delete "${P}dispatch-fill"
   scratch_step fill "$started"
@@ -958,6 +1053,10 @@ prepare_search_build_wait() {
   done
   if ((failures >= PREPARE_SEARCH_BUILD_FAILURES && failed > end)); then
     outcome=failed line=$(sed -n "${failed}p" "$log")
+    if copy_image_migrated dispatch; then
+      restore_delete
+      die "prepare: dispatch-fill's search index build failed for the third time: $line; the image-migrated dump is not ready and nothing was frozen"
+    fi
     note "prepare: dispatch-fill's search index build failed for the third time (line $failed of $log: $line) and none runs on dispatch, so dispatch-fill stops; prepare.json records the build failed, and derive and shape refuse to clone the copy without INFRA-7302's fix"
   elif ((end > 0)); then
     outcome=built line=$(sed -n "${end}p" "$log")
@@ -982,10 +1081,11 @@ prepare_m1_clone() {
 }
 
 prepare_m1_build() {
-  local started at
+  local started at image=""
   at="DSN_HOST=$PREPARE_M1_ADDRESS"$'\n'"DSN_INSTANCE=$PREPARE_M1"
   SCRATCH_STEPS='[]'
   copy_load_state
+  if copy_image_migrated dispatch; then image=" -image-migrated"; fi
   runner_check "prepare: checking the copy target guard on the 1x clone $PREPARE_M1 in the runner (loadgen copy -check-target)" \
     "prepare: the copy target guard refused the 1x clone $PREPARE_M1" ", so no Dispatch was started on it; its message is above" \
     "$at"$'\n'"$(copy_script "" dispatch -check-target "")"
@@ -995,7 +1095,7 @@ prepare_m1_build() {
   note "prepare: building the meaning graphs at multiple 1 on the clone $PREPARE_M1 (dispatch-m1, then loadgen seed-finish -only meaning_vectors)"
   # shellcheck disable=SC2016
   copy_detached prepare-m1-seed-finish "$SEED_FINISH_JOB_SECONDS" "loadgen seed-finish -only meaning_vectors on the clone $PREPARE_M1" \
-    "$(printf '# prepare-m1-seed-finish\n%s\n%s\n/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors -timeout %s\n' "$at" "$COPY_DSN_ENV_PREFIX" "$SEED_FINISH_TIMEOUT")"
+    "$(printf '# prepare-m1-seed-finish\n%s\n%s\n/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors%s -timeout %s\n' "$at" "$COPY_DSN_ENV_PREFIX" "$image" "$SEED_FINISH_TIMEOUT")"
   prepare_natsfree_delete "${P}dispatch-m1"
   scratch_step graph-build-1x "$started"
   runner_exec mkdir -p "$COPY_DIR" || die "prepare: mkdir $COPY_DIR in the runner failed"
@@ -1058,9 +1158,10 @@ prepare_drop_meaning_graphs() {
   done
   restore_delete
   [ -n "$names" ] || note "prepare: dispatch holds no meaning graph to drop after the graph build"
-  # shellcheck disable=SC2016,SC2086
-  PREPARE_GRAPH_DROP=$(jq -cn --arg q "$PREPARE_GRAPHS_SQL" '{listed_by: $q, indexes: $ARGS.positional,
-    sql: [$ARGS.positional[] | "drop index public.\"" + . + "\""]}' --args $names) || die "prepare: recording the drop of the meaning graphs failed"
+  # shellcheck disable=SC2016
+  PREPARE_GRAPH_DROP=$(jq -cRs --arg q "$PREPARE_GRAPHS_SQL" '[splits("[ \t\n]+") | select(. != "")] |
+    {listed_by: $q, indexes: ., sql: [.[] | "drop index public.\"" + . + "\""]}' <<<"$names") ||
+    die "prepare: recording the drop of the meaning graphs failed"
   scratch_step drop-meaning-graphs "$started"
 }
 
@@ -1184,8 +1285,12 @@ scratch_settings() {
 
 prepare_seed_finish_steps() {
   local log=$RUN_DIR/logs/copy-seed-finish.log kv step at
-  for kv in "graph-build-sized|waiting for Dispatch's meaning_vectors:" "search-items-rebuild|waiting for Dispatch's search_items_fill:" \
-    "word-counts|waiting for Dispatch's term statistics refresh"; do
+  local waits=("graph-build-sized|waiting for Dispatch's meaning_vectors:" "search-items-rebuild|waiting for Dispatch's search_items_fill:" \
+    "word-counts|waiting for Dispatch's term statistics refresh")
+  if copy_image_migrated dispatch; then
+    waits=("graph-build-sized|waiting for Dispatch's meaning_vectors:" "word-counts|waiting for Dispatch's term statistics refresh")
+  fi
+  for kv in "${waits[@]}"; do
     step=${kv%%|*}
     at=$(awk -v l="${kv#*|}" 'found && $1 ~ /^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9]$/ {
       print substr($1, 1, 4) "-" substr($1, 6, 2) "-" substr($1, 9, 2) "T" substr($2, 1, 12) "Z"; exit }
@@ -1271,8 +1376,8 @@ prepare_databases() {
     note "prepare: database dispatch holds no index search_items_search before the freeze"
   fi
   note "prepare: database dispatch before the freeze: search_items_search_next ${left_word[$PREPARE_SEARCH_NEXT]}, search_items_search_old ${left_word[$PREPARE_SEARCH_OLD]}"
-  # shellcheck disable=SC2086
-  PREPARE_DATABASES=$(jq -cn '$ARGS.positional' --args $names) || die "prepare: recording the instance's databases failed"
+  PREPARE_DATABASES=$(jq -cRs '[splits("[ \t\n]+") | select(. != "")]' <<<"$names") ||
+    die "prepare: recording the instance's databases failed"
   scratch_step databases "$started"
 }
 
@@ -1351,20 +1456,35 @@ prepare_ready() {
 
 prepare_ship() {
   local files=(instance.json copy.json hnsw-m1.json hnsw-m10.json prepare.json)
+  if copy_image_migrated dispatch; then files+=(copy-fills.json); fi
   [ -z "${OPT[neighbour-profile]:-}" ] || files+=(neighbour-seed.json)
   # shellcheck disable=SC2016
-  jq -n --slurpfile i "$RUN_DIR/instance.json" --arg s "$(state .restore.snapshot)" --argjson steps "$SCRATCH_STEPS" --argjson z "$SCRATCH_SIZE" \
-    --argjson seed "$(state '.restore | if .kind == "seed" then {manifest: .seed_manifest, dump_sha256: .seed_dump_sha256, issue: .seed_issue} else null end')" \
-    --argjson fx "${PREPARE_SEED_FIXTURE:-null}" \
-    --argjson g "$PREPARE_GRAPH_DROP" --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --arg r "$(state .restore.build_started_at)" --arg t "$PREPARE_GRAPH_BUILD_TIMEOUT" \
-    --argjson disk "$PREPARE_DISK" --argjson before "$PREPARE_BEFORE_WRITES" --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" \
-    --argjson lg "$PREPARE_LARGEST_GRAPH" --arg lgn "$PREPARE_LARGEST_GRAPH_NOTE" --argjson dbs "$PREPARE_DATABASES" --arg si "$PREPARE_SEARCH_INDEX" --arg fz "$SCRATCH_FROZEN_AT" \
-    --argjson mark "$PREPARE_MARK" --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" \
-    --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" --argjson sb "$PREPARE_SEARCH_BUILD" \
-    '{instance: $i[0], snapshot: $s, seed: (if $seed == null then null else $seed + {fixture_preparation: $fx} end),
-      steps: $steps, frozen_at: $fz, mark: $mark, guard_sha256: $gs, guard_before: $gb, guard_after: $ga,
-      database_size_bytes: $z, meaning_graphs_dropped: $g, dispatch_env: $e, build_started_at: $r, graph_build_timeout: $t,
-      disk: $disk, before_multiply: $before, settings: $set, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
+  jq -n --slurpfile i "$RUN_DIR/instance.json" --slurpfile state "$STATE" \
+    --slurpfile steps <(printf '%s\n' "$SCRATCH_STEPS") --argjson z "$SCRATCH_SIZE" \
+    --slurpfile fx <(printf '%s\n' "$PREPARE_SEED_FIXTURE") \
+    --slurpfile g <(printf '%s\n' "$PREPARE_GRAPH_DROP") --arg t "$PREPARE_GRAPH_BUILD_TIMEOUT" \
+    --slurpfile disk <(printf '%s\n' "$PREPARE_DISK") --slurpfile before <(printf '%s\n' "$PREPARE_BEFORE_WRITES") \
+    --slurpfile settings <(printf '%s\n' "$SCRATCH_SETTINGS") --slurpfile tio <(printf '%s\n' "$SCRATCH_TRACK_IO") \
+    --slurpfile lg <(printf '%s\n' "$PREPARE_LARGEST_GRAPH") --rawfile lgn <(printf '%s' "$PREPARE_LARGEST_GRAPH_NOTE") \
+    --slurpfile dbs <(printf '%s\n' "$PREPARE_DATABASES") --rawfile si <(printf '%s' "$PREPARE_SEARCH_INDEX") --arg fz "$SCRATCH_FROZEN_AT" \
+    --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
+    --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
+    --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") '
+    def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
+    ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
+    | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
+    | ($g | one("PREPARE_GRAPH_DROP")) as $g | ($disk | one("PREPARE_DISK")) as $disk
+    | ($before | one("PREPARE_BEFORE_WRITES")) as $before | ($settings | one("SCRATCH_SETTINGS")) as $settings
+    | ($tio | one("SCRATCH_TRACK_IO")) as $tio | ($lg | one("PREPARE_LARGEST_GRAPH")) as $lg
+    | ($dbs | one("PREPARE_DATABASES")) as $dbs | ($mark | one("PREPARE_MARK")) as $mark
+    | ($sb | one("PREPARE_SEARCH_BUILD")) as $sb
+    | ($state.restore | if .kind == "seed" then {manifest: .seed_manifest, dump_sha256: .seed_dump_sha256, issue: .seed_issue} else null end) as $seed
+    | {instance: $i, snapshot: ($state.restore.snapshot | tostring),
+      seed: (if $seed == null then null else $seed + {fixture_preparation: $fx} end),
+      steps: $steps, frozen_at: $fz, fill_resumes: ($state.fill_resumes // {}), mark: $mark, guard_sha256: $gs, guard_before: $gb, guard_after: $ga,
+      database_size_bytes: $z, meaning_graphs_dropped: $g, dispatch_env: ($state.dispatch_env // {}),
+      build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t,
+      disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
       search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
