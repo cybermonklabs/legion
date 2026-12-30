@@ -105,8 +105,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err != nil || app.ID != 4242 {
 			t.Errorf("app %+v, %v", app, err)
 		}
-		if _, _, err := loadApp(t, map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": "app"}); err == nil || !strings.Contains(err.Error(), "DISPATCH_APP_ID") {
-			t.Errorf("not an integer: err = %v, want a refusal naming DISPATCH_APP_ID", err)
+		if _, _, err := loadApp(t, map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": "app"}); err == nil || !strings.Contains(err.Error(), `DISPATCH_APP_ID="app" (expected the GitHub App's numeric ID)`) {
+			t.Errorf("not an integer: err = %v, want the integer rule's refusal naming DISPATCH_APP_ID", err)
+		}
+		if clientID, source, err := loadApp(t, map[string]string{"DISPATCH_APP_ID": "app"}); err != nil || clientID != "Iv1.file" || !strings.HasPrefix(source, "file:") {
+			t.Errorf("a leftover DISPATCH_APP_ID beside app.json: client %q from %q, %v; want app.json's App and no refusal", clientID, source, err)
 		}
 	},
 	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {

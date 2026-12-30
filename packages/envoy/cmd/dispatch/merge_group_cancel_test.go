@@ -161,7 +161,7 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 		}
 	}
 	for _, name := range groupCancelProcesses {
-		if line := `msg="dispatch: reading the GitHub rate counters of each installation of the App" client_id=` + groupCancelPrimaryClientID; !strings.Contains(run.processes[name].Output.String(), line) {
+		if line := logLine("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", groupCancelPrimaryClientID); !run.processes[name].loggedLine(line) {
 			t.Errorf("%s did not log %s", name, line)
 		}
 	}

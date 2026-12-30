@@ -7,18 +7,21 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/redeliver"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const redeliverWebhooksCommand = "redeliver-webhooks"
 
-func runRedeliverWebhooks(ctx context.Context, args []string, getenv func(string) string, out io.Writer) int {
+func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string) (string, bool), out io.Writer) int {
 	flags := flag.NewFlagSet(redeliverWebhooksCommand, flag.ContinueOnError)
 	flags.SetOutput(out)
 	flags.Usage = func() {
@@ -43,6 +46,20 @@ func runRedeliverWebhooks(ctx context.Context, args []string, getenv func(string
 		fmt.Fprintf(out, "redeliver-webhooks: unexpected arguments %q\n", flags.Args())
 		return 2
 	}
+	for _, name := range []string{
+		webhookRedeliveryKeyEnv, webhookRedeliveryKeyFileEnv,
+		natscred.NkeySeedEnvVar, natscred.NkeySeedFileEnvVar,
+		natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar,
+	} {
+		if value, set := lookup(name); set && strings.TrimSpace(value) == "" {
+			fmt.Fprintf(out, "redeliver-webhooks: %s is set but empty\n", name)
+			return 2
+		}
+	}
+	getenv := func(name string) string {
+		value, _ := lookup(name)
+		return value
+	}
 	settings, err := webhookRedeliverySetting(getenv)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
@@ -52,7 +69,12 @@ func runRedeliverWebhooks(ctx context.Context, args []string, getenv func(string
 		fmt.Fprintf(out, "redeliver-webhooks: %s=on is required\n", webhookRedeliveryEnv)
 		return 1
 	}
-	replicas, err := bus.ParseNATSReplicas(getenv(bus.ReplicasEnvVar))
+	replicaSetting := strings.TrimSpace(getenv(bus.ReplicasEnvVar))
+	if strings.HasPrefix(replicaSetting, "+") {
+		fmt.Fprintf(out, "redeliver-webhooks: invalid %s %q: want a whole number of copies from 1 to %d\n", bus.ReplicasEnvVar, replicaSetting, bus.MaxReplicas)
+		return 1
+	}
+	replicas, err := bus.ParseNATSReplicas(replicaSetting)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
@@ -62,12 +84,13 @@ func runRedeliverWebhooks(ctx context.Context, args []string, getenv func(string
 		fmt.Fprintln(out, "redeliver-webhooks: NATS_URLS is required")
 		return 1
 	}
-	lookup := func(name string) (string, bool) {
-		value := getenv(name)
-		return value, value != ""
-	}
 	logger := slog.New(slog.NewTextHandler(out, nil))
-	client, err := bus.Connect(urls, bus.WithEnvironment(lookup), bus.WithName("envoy-listener "+redeliverWebhooksCommand))
+	credential, err := redeliveryNATSCredential(lookup)
+	if err != nil {
+		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
+		return 1
+	}
+	client, err := bus.Connect(urls, bus.WithEnvironment(lookup), bus.WithName("envoy-listener "+redeliverWebhooksCommand), credential)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
@@ -86,6 +109,25 @@ func runRedeliverWebhooks(ctx context.Context, args []string, getenv func(string
 		return 1
 	}
 	return 0
+}
+
+func redeliveryNATSCredential(lookup func(string) (string, bool)) (bus.DialOption, error) {
+	credential := natscred.EnvironmentCredential(lookup)
+	file, fromFile := lookup(natscred.NkeySeedFileEnvVar)
+	if !fromFile || !credential.StaticUser() {
+		return bus.WithProcessCredential(credential)
+	}
+	seed, err := os.ReadFile(strings.TrimSpace(file))
+	if err != nil {
+		return nil, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place",
+			natscred.NkeySeedFileEnvVar, fileerr.Class(err), natscred.NkeySeedEnvVar)
+	}
+	value := strings.TrimSpace(string(seed))
+	if value == "" {
+		return nil, fmt.Errorf("%s names a file that is empty, and %s is not read in its place",
+			natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar)
+	}
+	return bus.WithProcessCredential(natscred.Credential{Seed: value, SeedVariable: natscred.NkeySeedFileEnvVar, SeedSet: true})
 }
 
 func writeRedeliveryReport(out io.Writer, report redeliver.Report) {

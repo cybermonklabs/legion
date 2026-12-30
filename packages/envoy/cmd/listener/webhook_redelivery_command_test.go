@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const commandTestClientID = "Iv1.listener-redelivery-command"
@@ -36,10 +40,17 @@ func redeliveryCommandEnvironment(t *testing.T, url string) (map[string]string, 
 	}, webhook
 }
 
+func redeliveryCommandLookup(env map[string]string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		value, set := env[name]
+		return value, set
+	}
+}
+
 func tryRedeliveryDryRun(t *testing.T, env map[string]string) (int, string) {
 	t.Helper()
 	var output bytes.Buffer
-	code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, func(name string) string { return env[name] }, &output)
+	code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, redeliveryCommandLookup(env), &output)
 	return code, output.String()
 }
 
@@ -155,7 +166,7 @@ func TestRedeliverWebhooksConsidersAnOpenRetryOlderThanTheWindow(t *testing.T) {
 	run := func(args ...string) (int, string) {
 		t.Helper()
 		var output bytes.Buffer
-		code := runRedeliverWebhooks(t.Context(), append([]string{"--since", "30m"}, args...), func(name string) string { return env[name] }, &output)
+		code := runRedeliverWebhooks(t.Context(), append([]string{"--since", "30m"}, args...), redeliveryCommandLookup(env), &output)
 		return code, output.String()
 	}
 	if code, output := run("--dry-run"); code != 0 || !strings.Contains(output, "would-redeliver=1") {
@@ -186,7 +197,7 @@ func TestRedeliverWebhooksRequestsAKnownFailureWhenTheNextPageFails(t *testing.T
 	failed := webhook.Record(githubtest.Attempt{GUID: "guid-known-failure", Event: "push"}, "", 7, http.StatusServiceUnavailable, now.Add(-time.Minute))
 	webhook.FailListingAfter(1, http.StatusInternalServerError)
 	var output bytes.Buffer
-	code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h"}, func(name string) string { return env[name] }, &output)
+	code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h"}, redeliveryCommandLookup(env), &output)
 	if code != 1 || !strings.Contains(output.String(), "status 500") {
 		t.Fatalf("failed second page returned %d, %q, want exit 1 with status 500", code, output.String())
 	}
@@ -220,7 +231,7 @@ func TestRedeliverWebhooksClearsAnExpiredHoldAfterALiveRun(t *testing.T) {
 		t.Fatalf("the dry run changed the expired hold: %v", err)
 	}
 	var output bytes.Buffer
-	if code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h"}, func(name string) string { return env[name] }, &output); code != 0 {
+	if code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h"}, redeliveryCommandLookup(env), &output); code != 0 {
 		t.Fatalf("live run returned %d, %q", code, output.String())
 	}
 	if _, err := state.Get("hold"); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -228,5 +239,115 @@ func TestRedeliverWebhooksClearsAnExpiredHoldAfterALiveRun(t *testing.T) {
 	}
 	if lists, posts := webhook.Listings(), webhook.Requests(); lists != 2 || len(posts) != 0 {
 		t.Errorf("the preview and live run listed %d times and sent POSTs %v, want one listing each and no POST", lists, posts)
+	}
+}
+
+func TestRedeliverWebhooksRefusesExplicitlyBlankCredentials(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	for _, setting := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", webhookRedeliveryKeyFileEnv} {
+		t.Run(setting, func(t *testing.T) {
+			for _, blank := range []string{"", " \t "} {
+				env, webhook := redeliveryCommandEnvironment(t, url)
+				env[setting] = blank
+				code, output := tryRedeliveryDryRun(t, env)
+				if code != 2 || !strings.Contains(output, setting+" is set but empty") {
+					t.Errorf("explicit %q credential %s: exit %d, output %q, want a refusal naming the setting", blank, setting, code, output)
+				}
+				if listings := webhook.Listings(); listings != 0 {
+					t.Errorf("blank credential %s leaked through to %d GitHub listings", setting, listings)
+				}
+			}
+		})
+	}
+}
+
+func TestRedeliverWebhooksRequiresAnAppBeforeOpeningConnections(t *testing.T) {
+	t.Parallel()
+	env, webhook := redeliveryCommandEnvironment(t, "nats://127.0.0.1:1")
+	delete(env, webhookRedeliveryClientIDEnv)
+	code, output := tryRedeliveryDryRun(t, env)
+	if code != 1 || !strings.Contains(output, webhookRedeliveryClientIDEnv) || webhook.Listings() != 0 {
+		t.Fatalf("redelivery without an App: exit %d, output %q, GitHub listings %d", code, output, webhook.Listings())
+	}
+}
+
+func TestRedeliverWebhooksStoresARateHoldOnlyForTheSelectedHook(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	env, webhook := redeliveryCommandEnvironment(t, url)
+	env[webhookRedeliveryHookEnv] = "other-app"
+	webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
+	if code, output := tryRedeliveryDryRun(t, env); code != 1 || !strings.Contains(output, "rate-limited") {
+		t.Fatalf("preview of a rate-limited hook: exit %d, output %q", code, output)
+	}
+	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+	state, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.Get("other-app.hold"); err != nil {
+		t.Errorf("the selected hook has no hold: %v", err)
+	}
+	if _, err := state.Get("hold"); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Errorf("the default hook's hold lookup returned %v, want no hold", err)
+	}
+}
+
+func TestRedeliverWebhooksAcceptsDigitsButRefusesALeadingPlus(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	env, webhook := redeliveryCommandEnvironment(t, url)
+	env[bus.ReplicasEnvVar] = " 01 "
+	if code, output := tryRedeliveryDryRun(t, env); code != 0 || webhook.Listings() != 1 {
+		t.Fatalf("replica count with digits and surrounding space: exit %d, output %q, listings %d", code, output, webhook.Listings())
+	}
+	env[bus.ReplicasEnvVar] = "+1"
+	if code, output := tryRedeliveryDryRun(t, env); code != 1 || !strings.Contains(output, bus.ReplicasEnvVar) || webhook.Listings() != 1 {
+		t.Fatalf("signed replica count: exit %d, output %q, listings %d, want a refusal before another listing", code, output, webhook.Listings())
+	}
+}
+
+func TestRedeliverWebhooksReadsItsNATSSeedFileOnce(t *testing.T) {
+	seed, public := testnats.User(t)
+	url := testnats.StartNkeyAuthorized(t, public)
+	env, webhook := redeliveryCommandEnvironment(t, url)
+	file := filepath.Join(t.TempDir(), "seed")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	env["NATS_NKEY_SEED_FILE"] = file
+	env["NATS_NKEY_SEED"] = seed
+	if code, output := tryRedeliveryDryRun(t, env); code == 0 || !strings.Contains(output, "NATS_NKEY_SEED_FILE names a file that is empty") || strings.Contains(output, file) || webhook.Listings() != 0 {
+		t.Fatalf("empty seed file: exit %d, output %q, GitHub listings %d, want a path-free refusal without falling back", code, output, webhook.Listings())
+	}
+
+	fifo := filepath.Join(t.TempDir(), "seed.fifo")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = r.Close()
+		}
+	})
+	env["NATS_NKEY_SEED_FILE"] = fifo
+	writes := make(chan error, 1)
+	go func() { writes <- os.WriteFile(fifo, []byte(seed+"\n"), 0600) }()
+	type result struct {
+		code   int
+		output string
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, output := tryRedeliveryDryRun(t, env)
+		done <- result{code, output}
+	}()
+	answer := testwait.Receive(t, "the listener to finish after one read of the seed file", done)
+	if err := testwait.Receive(t, "write the NATS seed", writes); err != nil {
+		t.Fatal(err)
+	}
+	if answer.code != 0 || webhook.Listings() != 1 {
+		t.Fatalf("single-read seed file: exit %d, output %q, listings %d, want success and one listing", answer.code, answer.output, webhook.Listings())
 	}
 }

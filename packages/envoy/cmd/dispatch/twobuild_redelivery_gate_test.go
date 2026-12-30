@@ -734,7 +734,7 @@ func TestTwoImagesADispatchRolloutPausesTheListenersSweep(t *testing.T) {
 	w.waitSweeps(t, "listener", 3, time.Time{})
 	writes := w.watchGateWrites(t)
 	second := w.startCurrent(t, "the second Dispatch")
-	second.WaitForOutput(t, twoImagesGateBusy)
+	second.awaitLoggedLine(t, logLine(twoImagesGateBusy))
 	firstPid := "/" + strconv.Itoa(first.Cmd.Process.Pid) + "/"
 	secondPid := "/" + strconv.Itoa(second.Cmd.Process.Pid) + "/"
 	stopped := first.Terminate(t)
@@ -744,12 +744,15 @@ func TestTwoImagesADispatchRolloutPausesTheListenersSweep(t *testing.T) {
 	opened := writes.first(t, "the second Dispatch to open the gate", closed.at, func(gate redeliver.GateState) bool {
 		return !gate.Until.IsZero() && strings.Contains(gate.Holder, secondPid)
 	})
-	first.WaitForOutput(t, twoImagesHandedBack)
-	attributes := logAttributes(first.logLines(twoImagesHandedBack)[0])
-	drainedUntil, err := time.Parse(time.RFC3339Nano, attributes["drained_until"])
-	if err != nil || attributes["gate_closed"] != "true" {
+	handBack := logLine(twoImagesHandedBack)
+	first.awaitLoggedLine(t, handBack)
+	line := first.linesMatching(handBack)[0]
+	drained, _ := line.Field("drained_until")
+	gateClosed, _ := line.Field("gate_closed")
+	drainedUntil, err := time.Parse(time.RFC3339Nano, drained)
+	if err != nil || gateClosed != "true" {
 		t.Fatalf("the first Dispatch's hand-back logged gate_closed %q and drained_until %q (%v), want the gate closed and a drain",
-			attributes["gate_closed"], attributes["drained_until"], err)
+			gateClosed, drained, err)
 	}
 	const straggle = time.Second
 	if sent := w.github.within("listener", closed.at.Add(straggle), opened.at); len(sent) > 0 {

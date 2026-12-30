@@ -155,8 +155,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("NATS_NKEY_SEED: err = %v, want the seed refused", err)
 		}
 		file := writeFile(t, "seed", "  not a seed either\n")
-		if err := natsConnect(map[string]string{"NATS_NKEY_SEED_FILE": file, "NATS_NKEY_SEED": "not a seed"}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED_FILE ("+file+")") {
-			t.Errorf("both set: err = %v, want the file to win", err)
+		if err := natsConnect(map[string]string{"NATS_NKEY_SEED_FILE": file, "NATS_NKEY_SEED": "not a seed"}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED_FILE does not hold a valid nkey seed") || strings.Contains(err.Error(), file) {
+			t.Errorf("both set: err = %v, want the file to win, naming the variable alone and not the path", err)
 		}
 		if err := natsConnect(map[string]string{"NATS_NKEY_SEED_FILE": ""}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED_FILE is set but empty") {
 			t.Errorf("NATS_NKEY_SEED_FILE set but empty: err = %v, want it refused", err)

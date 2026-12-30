@@ -488,7 +488,7 @@ func TestRedeliveryHandoffHandsTheSweepBackOnceTheLeaseIsFree(t *testing.T) {
 	}
 }
 
-const gateKeyWarning = `level=WARN msg="dispatch: webhook redelivery gate: the listener's sweep sends only while this process keeps this key open, so the listener's ENVOY_WEBHOOK_REDELIVERY_HOOK must equal DISPATCH_REDELIVERY_HOOK" key=gate hook=""`
+var gateKeyWarning = logLine("dispatch: webhook redelivery gate: the listener's sweep sends only while this process keeps this key open, so the listener's ENVOY_WEBHOOK_REDELIVERY_HOOK must equal DISPATCH_REDELIVERY_HOOK", "key", "gate", "hook", "").at("WARN")
 
 // A Dispatch of this release takes the earlier sweep's lease only once it is admitted to serve, so
 // a start that fails, at any of the fatal steps before admission, leaves the earlier sweep
@@ -517,7 +517,7 @@ func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 		t.Fatalf("open the redelivery bucket as the listener's sweep does: %v", err)
 	}
 	waiting := startDispatchProcessWith(t, dsn, dispatchOptions{NATSURL: natsURL, SkipProvision: true, SigningKey: "a-key-the-peer-does-not-share"})
-	waiting.WaitForOutput(t, registryRefusalLine)
+	waiting.awaitLoggedLine(t, registryRefusalLine)
 	free := func(when string) {
 		t.Helper()
 		held, err := duty.LeaseHeld(t.Context(), database.Pool, earlierSweepLease)
@@ -548,10 +548,10 @@ func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 	waiting.WaitExit(t, "SIGTERM")
 	free("after its SIGTERM in the admission wait")
 	output := waiting.Output.String()
-	if !strings.Contains(output, `level=INFO msg="dispatch: stopped while waiting for admission to the registry of live server processes"`) {
+	if !waiting.loggedLine(logLine("dispatch: stopped while waiting for admission to the registry of live server processes").at("INFO")) {
 		t.Fatalf("the process did not stop in its admission wait:\n%s", output)
 	}
-	if !strings.Contains(output, gateKeyWarning) {
+	if !waiting.loggedLine(gateKeyWarning) {
 		t.Fatalf("the process did not warn which key the listener's sweep must wait on, want %s:\n%s", gateKeyWarning, output)
 	}
 }

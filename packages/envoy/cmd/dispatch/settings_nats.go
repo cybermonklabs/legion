@@ -21,10 +21,12 @@ var _ = declareSettingGroup(settingGroup{
 				" The seed file takes precedence. Dispatch trims its contents. If NATS does not answer at startup or " +
 				"rejects the credential, Dispatch still serves. Its NATS clients connect in the background and keep " +
 				"retrying. " + fmt.Sprintf("Each client logs a rejected credential at ERROR at most once per %g-minute interval. ", natsconn.ReconnectErrorInterval.Minutes()) +
-				"Dispatch refuses an empty " +
-				"path, a file it cannot read, and a file that contains no valid user seed. For a read error it " +
-				"reports the variable and the reason, not the path. For an invalid file it has read, it also gives " +
-				"the path. Dispatch reads the variable itself only when the seed file variable is unset."},
+				"Dispatch refuses either variable set to nothing but whitespace, a file it cannot read or that " +
+				"holds nothing but whitespace, and a seed that is no valid user seed, naming the variable and the " +
+				"reason, never the path. It reads the seed once at start and hands it to the publisher, the outbox, the agent " +
+				"conversation relay and each intake, so a file rewritten after start changes nothing for the " +
+				"running process. When `ci-backfill` or `ci-lane` connects to NATS, it reads the seed once for that run. Dispatch reads the variable itself only when the seed file " +
+				"variable is unset."},
 		{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",
 			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a token of an issuer the auth service trusts, such as a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
