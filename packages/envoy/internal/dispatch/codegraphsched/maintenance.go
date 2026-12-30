@@ -154,14 +154,17 @@ func (s *Scheduler) observeRetirementEvidence(ctx context.Context, chain Chain, 
 		return nil, err
 	}
 	pending, err := historicalInitializerReadbacks(ctx, s.db, chain)
-	if err != nil {
+	if err != nil || len(pending) == 0 {
 		return nil, err
 	}
-	var verified []string
+	if len(pending) > 1 {
+		chain.AdditionalInitializerReadbacks = pending[1:]
+	}
+	if err := s.requireInitializerIndexReadback(ctx, chain, pending[0]); err != nil {
+		return nil, err
+	}
+	verified := make([]string, 0, len(pending))
 	for _, request := range pending {
-		if err := s.requireInitializerIndexReadback(ctx, chain, request); err != nil {
-			return nil, err
-		}
 		verified = append(verified, request.Name)
 	}
 	return verified, nil

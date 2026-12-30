@@ -232,6 +232,7 @@ func (p *regionalSchedulerPorts) ReadState(ctx context.Context, chain codegraphs
 			continue
 		}
 		state.Readable = true
+		state.Index = &codegraphsched.IndexObservation{Bucket: bucket, Entries: index.Entries, Retired: index.Retired}
 		state.RunSequences = make(map[string]int64)
 		state.Withdrawn = index.Withdrawn
 		for _, entry := range index.Retired {

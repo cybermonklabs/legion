@@ -119,7 +119,7 @@ func (s *Scheduler) Repair(ctx context.Context) error {
 		}
 		state, readErr := s.ports.ReadState(ctx, chain.Chain)
 		errs = append(errs, readErr, s.ports.ObserveLag(ctx, chain.Chain, head, state))
-		if err := s.checkSequenceHistory(ctx, chain.Chain, state); err != nil {
+		if err := s.checkSequenceHistory(ctx, chain.Chain, indexObservations(state)); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -263,20 +263,14 @@ func historicalInitializerReadbacks(ctx context.Context, db queries, chain Chain
 	})
 }
 
-func highestObservedSequence(state [2]BucketState) (region string, highest int64) {
-	for i, bucket := range state {
-		if bucket.IndexMissing {
-			continue
-		}
-		sequence := bucket.HighestRunSequence
-		if bucket.Readable && bucket.Newest != nil {
-			sequence = max(sequence, bucket.Newest.RunSequence)
-		}
-		if sequence > highest {
-			region, highest = indexRegions[i], sequence
-		}
+func bucketSequence(bucket BucketState) int64 {
+	if bucket.IndexMissing {
+		return 0
 	}
-	return region, highest
+	if bucket.Readable && bucket.Newest != nil {
+		return max(bucket.HighestRunSequence, bucket.Newest.RunSequence)
+	}
+	return bucket.HighestRunSequence
 }
 
 func nextRunSequence(lastSequence int64) (int64, error) {
@@ -284,43 +278,6 @@ func nextRunSequence(lastSequence int64) (int64, error) {
 		return 0, errors.New("UNKNOWN: CodeGraph run sequence exhausted")
 	}
 	return lastSequence + 1, nil
-}
-
-func (s *Scheduler) checkSequenceHistory(ctx context.Context, address Chain, state [2]BucketState) error {
-	region, observed := highestObservedSequence(state)
-	if observed == 0 {
-		return nil
-	}
-	var incident error
-	var chain chainState
-	err := duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
-		if err := lockTenant(ctx, tx, address.Source.Test); err != nil {
-			return err
-		}
-		var err error
-		chain, err = readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, address.Source.Test, address.ID))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil || chain.lastSequence == 0 || observed <= chain.lastSequence || chain.lastError == sequenceHistoryLost ||
-			!sameIndexStorage(chain, JobRequest{Source: address.Source, Engine: address.Engine}) {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update codegraph_chains set state = 'failing', last_error = $3 where test = $1 and chain_id = $2`,
-			address.Source.Test, address.ID, sequenceHistoryLost); err != nil {
-			return err
-		}
-		incident = fmt.Errorf("chain %s: UNKNOWN: %s: %s has run sequence %d above last issued %d",
-			address.ID, sequenceHistoryLost, region, observed, chain.lastSequence)
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if incident != nil {
-		s.ports.ObserveFailure(chain.Chain, sequenceHistoryLost)
-	}
-	return incident
 }
 
 func (s *Scheduler) readSeedIndexInventory(ctx context.Context, chain Chain, before [2]BucketState) ([2]BucketState, SeedReceipts, error) {
@@ -430,7 +387,7 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 				continue
 			}
 		} else {
-			if err := errors.Join(s.checkSequenceHistory(ctx, snapshot.Chain, state), establishedIndexError(snapshot.ID, state, readErr)); err != nil {
+			if err := errors.Join(s.checkSequenceHistory(ctx, snapshot.Chain, indexObservations(state)), establishedIndexError(snapshot.ID, state, readErr)); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -466,7 +423,13 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			}
 			lastIssued := chain.lastSequence
 			if lastIssued == 0 {
-				_, lastIssued = highestObservedSequence(state)
+				for i, region := range indexRegions {
+					sequence := bucketSequence(state[i])
+					if err := saveIndexWatermark(ctx, tx, chain.Chain, region, state[i].Index, sequence); err != nil {
+						return fmt.Errorf("save %s bootstrap watermark: %w", region, err)
+					}
+					lastIssued = max(lastIssued, sequence)
+				}
 			}
 			sequence, err := nextRunSequence(lastIssued)
 			if err != nil {
@@ -607,9 +570,9 @@ func (s *Scheduler) settleTerminalJob(ctx context.Context, attempt attemptRow, n
 func (s *Scheduler) settleReceipt(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) error {
 	result, err := s.ports.RunResult(ctx, attempt.request)
 	if result != nil && buildKind(attempt.request.Kind) {
-		var observations [2]BucketState
+		var observations [2]*IndexObservation
 		for i, region := range indexRegions {
-			observations[i].HighestRunSequence = result.Buckets[region].ObservedIndexSequence
+			observations[i] = result.Buckets[region].ObservedIndex
 		}
 		if ownerErr := ownsLease(); ownerErr != nil {
 			return errors.Join(err, ownerErr)
@@ -713,7 +676,7 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 		if err := ownsLease(); err != nil {
 			return err
 		}
-		if err := errors.Join(s.checkSequenceHistory(ctx, chain, state), establishedIndexError(chain.ID, state, readErr)); err != nil {
+		if err := errors.Join(s.checkSequenceHistory(ctx, chain, indexObservations(state)), establishedIndexError(chain.ID, state, readErr)); err != nil {
 			return err
 		}
 	}

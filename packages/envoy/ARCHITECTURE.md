@@ -78,16 +78,20 @@ The three share one module, which pins their dependency versions, and one image;
 - The standalone `codegraph-bases` role serves health and metrics and runs the scheduler on a dedicated database pool and lease.
   The scheduler submits builder Jobs only after every Job kind passes a server-side admission dry run.
   The workers that process GitHub pushes mark matching chains due in Postgres, and the scheduler repairs missed pushes by reading branch tips and usable bases.
-  Before issuing a chain's first sequence, the scheduler verifies the indexes and seed receipts in both regions.
-  After that, it advances the chain's persisted sequence in the same transaction that creates a new run.
-  An index that reports a sequence above the last issued sequence stops the chain and raises an alert for an operator to resolve.
-  The scheduler can use a reachable region's verified parent while settlement in another region is unresolved.
+  Before its first run, the scheduler verifies both regional seed inventories and records their sequence floors.
+  After bootstrap, only the transaction that creates an issued run advances the chain's sequence.
+  Each verified index has a durable watermark scoped to the chain, repo path, region and bucket.
+  On receipt and scheduler reads, entries above that watermark must match an issued sequence, run ID and target commit.
+  Retired entries carry the generation and sequence, so they can prove only the sequence of the issuing chain.
+  The verification transaction either advances the watermark or records a mismatch that halts the chain and raises an alert.
+  A failed transaction leaves the watermark unchanged, so the next readable index is checked again even if the chain has issued more runs.
+  The scheduler can use a reachable region's verified parent while another region is unreadable.
   It records the Job name and rendered manifest before submitting to Kubernetes, then saves the returned Job UID with the creation mark.
   It checks ownership immediately before an outbound create, and a request already in flight can reach Kubernetes after the lease ends.
   The successor checks the sealed manifest hash and the observed specification before it adopts a Job, and reads status only from that verified object.
   It records a specification mismatch with the observing lease generation before it requests a deletion conditioned on the observed UID and resource version.
   It writes mismatch intent, creation and closure on the advisory-lock session in transactions that check the current lease generation.
-  Saved initializer evidence can settle only after strict index reads from the bucket pair in the sealed Job request.
+  Saved initializer evidence requires a valid seal on every Job and strict index reads from each distinct bucket pair in those seals.
   Private-source Jobs normally fetch from GitHub with a repository-scoped token from the broker.
   With bundle fallback enabled for a repository, the scheduler seals an object address derived from the repository, commit, engine and bundle format, and stages the pinned source in a dedicated bucket using a repository-scoped GitHub App token.
   One staging task can run while the lease holder continues reconciliation, and lease loss cancels that task.

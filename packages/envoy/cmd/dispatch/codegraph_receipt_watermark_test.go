@@ -265,7 +265,9 @@ func TestCodegraphReceiptHistorySurvivesFailedHaltWrite(t *testing.T) {
 	joined := ports.result.Buckets["us-central1"]
 	require.Equal(t, "superseded", joined.Result)
 	require.Equal(t, central.Generation, joined.Entry)
-	require.Equal(t, central.RunSequence, joined.ObservedIndexSequence)
+	require.NotNil(t, joined.ObservedIndex)
+	require.Equal(t, fixedRetryCentral, joined.ObservedIndex.Bucket)
+	require.Equal(t, []codegraphbases.Entry{storedCentral}, joined.ObservedIndex.Entries)
 	receiptObject, err := codegraphbases.RunResultObjectName(fixedRetryRepo, fixedRetryRepoID, hash, initial.Name, receiptPodCenter)
 	require.NoError(t, err)
 	require.Equal(t, "gs://"+fixedRetryCentral+"/"+receiptObject, joined.Receipt)
@@ -321,6 +323,13 @@ func TestCodegraphReceiptHistorySurvivesFailedHaltWrite(t *testing.T) {
 		require.Equal(t, "upload", status)
 		finishJob(request, west, fixedRetryWest, receiptPodWest, status)
 		settleDuringOutage(request, west, "upload")
+		if sequence == 3 {
+			require.Empty(t, restartedPorts.alerts)
+			restarted, restartedPorts, registry = newScheduler()
+		}
+		if sequence == 4 {
+			t.Log("After a routine restart, West issued and settled sequence 4 while Central denied reads")
+		}
 	}
 	require.Empty(t, restartedPorts.alerts)
 	require.Equal(t, storedCentral.RunSequence, issuedSeven.RunSequence)
@@ -354,6 +363,16 @@ func TestCodegraphReceiptHistorySurvivesFailedHaltWrite(t *testing.T) {
 	require.EqualValues(t, 8, persisted.lastIssued, "recovery tick error: %v", recoveryErr)
 	require.Equal(t, postsBeforeRecovery, managerPosts.Load(), "recovered mismatch must prevent the next manager POST")
 	require.Equal(t, []string{"sequence-history-lost"}, restartedPorts.alerts)
+	var westWatermark int64
+	var centralMarks int
+	require.NoError(t, db.QueryRow(ctx, `select verified_sequence from codegraph_index_watermarks
+		where test and chain_id = $1 and repo = $2 and region = 'us-west1' and bucket = $3`,
+		chain, fixedRetryRepo, fixedRetryWest).Scan(&westWatermark))
+	require.NoError(t, db.QueryRow(ctx, `select count(*) from codegraph_index_watermarks
+		where test and chain_id = $1 and repo = $2 and region = 'us-central1' and bucket = $3`,
+		chain, fixedRetryRepo, fixedRetryCentral).Scan(&centralMarks))
+	require.EqualValues(t, 8, westWatermark)
+	require.Zero(t, centralMarks, "the failed halt write and the rejected entry must leave no verified Central sequence")
 
 	markPush(10)
 	require.NoError(t, restarted.Tick(ctx))

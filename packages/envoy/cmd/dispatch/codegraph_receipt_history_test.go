@@ -262,6 +262,11 @@ func TestCodegraphReceiptSequenceHistory(t *testing.T) {
 
 			if !tc.wantHalt {
 				require.NoError(t, tickErr)
+				var watermark int64
+				require.NoError(t, db.QueryRow(ctx, `select verified_sequence from codegraph_index_watermarks
+					where test and chain_id = $1 and repo = $2 and region = 'us-central1' and bucket = $3`,
+					chain, fixedRetryRepo, fixedRetryCentral).Scan(&watermark))
+				require.EqualValues(t, 2, watermark, "the only successful Central read verified its issued run")
 				require.Equal(t, chainRow{state: "ready", lastIssued: 3}, readChain())
 				requireAlert(registry, 0)
 				require.Empty(t, ports.alerts)

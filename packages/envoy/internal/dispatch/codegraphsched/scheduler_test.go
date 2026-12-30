@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -40,6 +41,7 @@ type fakePorts struct {
 	jobs              map[string]Job
 	results           map[string]*Result
 	indexes           map[string]*[2][]Entry
+	indexRuns         map[string]string
 	retired           [2][]Entry
 	seedReceipts      SeedReceipts
 	duringSeedRead    func()
@@ -107,12 +109,14 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 			continue
 		}
 		state[i].RunSequences = make(map[string]int64)
+		state[i].Index = &IndexObservation{Bucket: "fixture-" + regions[i]}
 		if marks != nil {
 			state[i].Withdrawn = marks[i]
 		}
 		for _, retired := range f.retired[i] {
 			state[i].RunSequences[retired.Generation] = retired.RunSequence
 			state[i].HighestRunSequence = max(state[i].HighestRunSequence, retired.RunSequence)
+			state[i].Index.Retired = append(state[i].Index.Retired, codegraphbases.RetiredEntry{Generation: retired.Generation, RunSequence: retired.RunSequence})
 		}
 		if entries == nil {
 			state[i].Empty = true
@@ -122,6 +126,9 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 		for _, entry := range entries[i] {
 			state[i].RunSequences[entry.Generation] = entry.RunSequence
 			state[i].HighestRunSequence = max(state[i].HighestRunSequence, entry.RunSequence)
+			state[i].Index.Entries = append(state[i].Index.Entries, codegraphbases.Entry{
+				Generation: entry.Generation, RunSequence: entry.RunSequence, Run: f.indexRuns[entry.Generation], Commit: entry.Commit,
+			})
 			if !f.missing[entry.Generation] && !slices.Contains(state[i].Withdrawn, entry.Generation) {
 				state[i].Newest = &entry
 			}
@@ -549,6 +556,9 @@ func (f *fakePorts) publish(t *testing.T, job JobRequest) *Result {
 		entries = new([2][]Entry)
 		f.indexes[job.ChainID] = entries
 	}
+	if f.indexRuns == nil {
+		f.indexRuns = make(map[string]string)
+	}
 	for i, region := range regions {
 		if f.failWrites[i] || f.blind[i] {
 			result.Buckets[region] = BucketResult{Result: "upload"}
@@ -560,6 +570,7 @@ func (f *fakePorts) publish(t *testing.T, job JobRequest) *Result {
 		}
 		entry := Entry{Generation: fmt.Sprintf("%s-%d", job.Name, i), Commit: job.Target, RunSequence: job.RunSequence}
 		entries[i] = append(entries[i], entry)
+		f.indexRuns[entry.Generation] = job.RunID
 		result.Buckets[region] = BucketResult{Result: "ok", Entry: entry.Generation}
 	}
 	f.finish(t, job, result)

@@ -7,6 +7,7 @@ go_test(
         "disk_profile_test.go",
         "expiry_restart_test.go",
         "holds_test.go",
+        "index_history_test.go",
         "maintenance_test.go",
         "probe_test.go",
         "receipt_reconcile_test.go",
@@ -31,6 +32,7 @@ go_test(
     embed = [":codegraphsched"],
     services = ["postgres_dispatch"],  # keep
     deps = [
+        "//packages/envoy/internal/codegraphbases",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -44,6 +46,7 @@ go_library(
         "admin.go",
         "disk_profile.go",
         "holds.go",
+        "index_history.go",
         "maintenance.go",
         "registration.go",
         "results.go",

@@ -190,7 +190,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if err := ownsLease(); err != nil {
 			return err
 		}
-		if err := s.checkSequenceHistory(ctx, chain, indexes); err != nil {
+		if err := s.checkSequenceHistory(ctx, chain, indexObservations(indexes)); err != nil {
 			return err
 		}
 		if fallback {

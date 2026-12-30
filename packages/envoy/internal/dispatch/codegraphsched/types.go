@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/codegraphbases"
 )
 
 const (
@@ -103,10 +104,11 @@ func (f Fault) String() string {
 }
 
 type Chain struct {
-	ID                  string
-	Source              Source
-	Engine              Engine
-	InitializerReadback *JobRequest `json:"-"`
+	ID                             string
+	Source                         Source
+	Engine                         Engine
+	InitializerReadback            *JobRequest  `json:"-"`
+	AdditionalInitializerReadbacks []JobRequest `json:"-"`
 }
 
 type ChainFailure struct {
@@ -120,6 +122,13 @@ type Entry struct {
 	RunSequence int64
 }
 
+// IndexObservation contains the history from one readable bucket index.
+type IndexObservation struct {
+	Bucket  string
+	Entries []codegraphbases.Entry
+	Retired []codegraphbases.RetiredEntry
+}
+
 // BucketState distinguishes an answer from an unreachable bucket. Empty requires a
 // completed generation-object listing, and HighestRunSequence includes unusable entries.
 // RunSequences includes the authoritative sequence of each listed and retired generation.
@@ -131,6 +140,7 @@ type BucketState struct {
 	RunSequences       map[string]int64
 	Empty              bool
 	HighestRunSequence int64
+	Index              *IndexObservation
 }
 
 // SeedReceipts holds receipt names and generations from West and Central in that order.
@@ -210,11 +220,11 @@ func (m *JobSpecMismatch) Error() string {
 }
 
 type BucketResult struct {
-	Result                string `json:"result"`
-	Entry                 string `json:"entry,omitempty"`
-	Receipt               string `json:"receipt,omitempty"`
-	Reason                string `json:"reason,omitempty"`
-	ObservedIndexSequence int64  `json:"-"`
+	Result        string            `json:"result"`
+	Entry         string            `json:"entry,omitempty"`
+	Receipt       string            `json:"receipt,omitempty"`
+	Reason        string            `json:"reason,omitempty"`
+	ObservedIndex *IndexObservation `json:"-"`
 	// InitializerReportedOK records a receipt whose index has not passed fresh readback.
 	InitializerReportedOK bool `json:"-"`
 }
