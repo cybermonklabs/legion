@@ -26,7 +26,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"while the delete is being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send " +
 			"the delete again under a new Idempotency-Key, since the key keeps this 409. A comment of a closed issue " +
 			"is deleted too; a second delete is 409 POST_DELETED. " +
-			"Answers the comment as the delete leaves it and appends comment.deleted. 404 COMMENT_NOT_FOUND.",
+			"Answers the comment as the delete leaves it and appends comment.deleted. 404 COMMENT_NOT_FOUND for an id " +
+			"no comment has and, before every rule above, for a comment the caller may not read: one of a project it " +
+			"does not read, or of an agent's conversation that the conversation's rule does not let it read.",
 		Handler:  (&server{Server: s}).deleteCommentV2,
 		Resource: "comments", Kind: core.KindItemForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},

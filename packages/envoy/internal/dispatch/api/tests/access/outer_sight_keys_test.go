@@ -26,7 +26,7 @@ var outerSightKeyTable = regexp.MustCompile(`(?i)\brequest_key(s|_steps)\b`)
 type outerSightKeySent struct {
 	key        string
 	answer     *httptest.ResponseRecorder
-	statements []requestTraceStatement
+	statements []apitest.RequestTraceStatement
 }
 
 type outerSightKeyPair struct {
@@ -39,7 +39,7 @@ type outerSightKeyPair struct {
 func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Oidc: issuer.Verifier(t), Tracer: requestTracer{}})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Oidc: issuer.Verifier(t), Tracer: apitest.RequestTracer{}})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	seeds := &testserver.UnreadableRowSeeds{T: t, Rig: rig}
 	private := seeds.Place(apitest.PrivateTestProject)
@@ -140,7 +140,9 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 				if got := answer.Header().Get(contracts.IdempotencyKeyHeader); got != sent.key {
 					t.Errorf("%s: %d, Idempotency-Key %q, want the key it sent: the request did not reach the keyed layer", what, answer.Code, got)
 				}
-				if !slices.ContainsFunc(statements, func(statement requestTraceStatement) bool { return outerSightKeyTable.MatchString(statement.sql) }) {
+				if !slices.ContainsFunc(statements, func(statement apitest.RequestTraceStatement) bool {
+					return outerSightKeyTable.MatchString(statement.Sql)
+				}) {
 					t.Errorf("%s: the tracer saw none of its %d statements on request_keys, want the keyed layer's: the probe does not see the keyed layer", what, len(statements))
 				}
 			}
@@ -223,13 +225,13 @@ func outerSightKeepsKeys(write testserver.UnreadableRowWrite) bool {
 	return !write.V1() || write.Method == http.MethodPost || write.Method == http.MethodPatch
 }
 
-func outerSightKeySend(t *testing.T, sender *testserver.UnreadableRowSender, caller apitest.UnreadableRowCaller, write testserver.UnreadableRowWrite, id, ifMatch, key string) (*httptest.ResponseRecorder, []requestTraceStatement) {
+func outerSightKeySend(t *testing.T, sender *testserver.UnreadableRowSender, caller apitest.UnreadableRowCaller, write testserver.UnreadableRowWrite, id, ifMatch, key string) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
 	t.Helper()
-	trace := &requestTrace{}
+	trace := &apitest.RequestTrace{}
 	traced := caller
 	traced.Request = func(t *testing.T, method, path string, body any) *http.Request {
 		request := caller.Request(t, method, path, body)
-		return request.WithContext(context.WithValue(request.Context(), requestTraceKey{}, trace))
+		return request.WithContext(context.WithValue(request.Context(), apitest.RequestTraceKey{}, trace))
 	}
 	header := apitest.UnreadableRowKeyed(key)
 	if ifMatch != "" {
@@ -247,9 +249,9 @@ func requireOuterSightKeyUnread(t *testing.T, what string, sent ...outerSightKey
 				what, each.key, key, replayed)
 		}
 		for _, statement := range each.statements {
-			if outerSightKeyTable.MatchString(statement.sql) {
+			if outerSightKeyTable.MatchString(statement.Sql) {
 				t.Errorf("%s, under the key %q: the server ran %q, want no statement on request_keys: the outer sight hold answers before the keyed layer looks up, claims or keeps a key",
-					what, each.key, strings.Join(strings.Fields(statement.sql), " "))
+					what, each.key, strings.Join(strings.Fields(statement.Sql), " "))
 			}
 		}
 	}

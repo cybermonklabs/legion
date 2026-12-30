@@ -78,6 +78,14 @@ func meTourSteps() []TourStep {
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 	steps := []TourStep{
 		{
+			Method: http.MethodGet, Pattern: "/me/invocations/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				id := "invocation-" + uuid.NewString()
+				apitest.SeedInvocationReadOwner(t, tour.Database, "alice", id, strings.Repeat("a", 64))
+				return TourRequest{Path: map[string]string{"id": id}, Query: url.Values{"step_key": {"unsent"}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
 		},
@@ -128,6 +136,14 @@ func meTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/me/answers", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodPost, Pattern: "/me/capability-checks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{
+					"command": "dispatch_issue_update", "targets": map[string]string{"issue": tour.Issue(t).Key}, "policy": map[string]any{"title": "Renamed by the tour"},
+				}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/me/marks", Status: http.StatusOK,

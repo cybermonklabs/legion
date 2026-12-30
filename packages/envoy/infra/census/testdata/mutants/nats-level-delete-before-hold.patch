@@ -1,0 +1,14 @@
+# nats-level-delete-before-hold: a foreign census Job is deleted before checking the hold row.
+# package: ./infra/census/
+# must fail: TestLoginLevelStartChecksAHoldBeforeDeletingAnotherCallersJob
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -120,7 +120,7 @@
+ 			if !remove || job.DeletionTimestamp != nil {
+ 				continue
+ 			}
+-			if !holdRead {
++			if false && !holdRead {
+ 				if _, reason := readHold(ctx, req, deps); reason != nil {
+ 					return Result{NoReading: reason}, nil
+ 				}

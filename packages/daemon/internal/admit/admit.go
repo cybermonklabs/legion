@@ -1713,7 +1713,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			return err
 		}
 	}
-	if err := a.keepStaleApproval(ctx, tx, stored.Key); err != nil {
+	if err := KeepStaleApproval(ctx, tx, a.store, a.engine.GatedSteps(), stored); err != nil {
 		return err
 	}
 	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, oldGeneration, a.now())
@@ -1800,32 +1800,44 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 	return nil
 }
 
-func (a *Admission) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string) error {
-	steps := a.engine.GatedSteps()
-	if len(steps) == 0 {
-		return a.store.DropReadmittedApproval(ctx, tx, key)
-	}
-	gates, err := a.store.GatesOf(ctx, tx, key)
-	if err != nil {
-		return fmt.Errorf("read the gate of re-admitted %s: %w", key, err)
-	}
-	unregistered := false
-	for _, step := range record.TreeSteps(steps, gates) {
-		gate, ok := gates[step]
-		if !ok {
-			unregistered = true
-			continue
+// KeepStaleApproval decides, for a root that is admitted again as root, on the approval of each gated step
+// that has a gate: it keeps one that a person gave below its document's latest version for the new run, and
+// drops one that the gate no longer bears out. A step without a gate says nothing about its approval, so
+// the one that an earlier run owes stays owed. ClearTreeGeneration clears the gates after it.
+func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) error {
+	decided := record.DesignSteps()
+	var stale *record.KeptApproval
+	if len(steps) > 0 {
+		gates, err := store.GatesOf(ctx, tx, root.Key)
+		if err != nil {
+			return fmt.Errorf("read the gate of re-admitted %s: %w", root.Key, err)
 		}
-		if approved := gate.ApprovedByPerson(); approved != nil && approved.Version < gate.LatestVersion &&
-			!record.GateOpen(record.CloseBasis(gate)) {
-			return a.store.KeepReadmittedApproval(ctx, tx, key, record.KeptApproval{
-				Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion})
+		decided = nil
+		for _, step := range record.TreeSteps(steps, gates) {
+			gate, ok := gates[step]
+			if !ok {
+				continue
+			}
+			decided = append(decided, step)
+			if approved := gate.ApprovedByPerson(); stale == nil && approved != nil && approved.Version < gate.LatestVersion &&
+				!record.GateOpen(record.CloseBasis(gate)) {
+				stale = &record.KeptApproval{Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion}
+			}
 		}
 	}
-	if unregistered {
-		return nil
+	for _, step := range decided {
+		if err := record.MarkApprovalDecided(ctx, tx, store, root, step); err != nil {
+			return err
+		}
 	}
-	return a.store.DropReadmittedApproval(ctx, tx, key)
+	switch {
+	case stale != nil:
+		return store.KeepReadmittedApproval(ctx, tx, root.Key, *stale)
+	case len(steps) == 0:
+		return store.DropReadmittedApproval(ctx, tx, root.Key)
+	default:
+		return store.DropReadmittedApprovalOf(ctx, tx, root.Key, decided)
+	}
 }
 
 func lockIssueForAdmission(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
@@ -2231,6 +2243,9 @@ func (a *operation) settleRetainedTrees(ctx context.Context, tx pgx.Tx, respectH
 }
 
 func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error {
+	if err := store.LockAdmission(ctx, tx); err != nil {
+		return err
+	}
 	paused, err := a.paused(ctx, tx)
 	if err != nil {
 		return err
@@ -3246,7 +3261,10 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[string]heldSummary {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.pending) == 0 || (position.HoldVersion != 0 && position.HoldVersion != a.holds) || !position.Reached(a.target) {
+	if position.HoldVersion != a.holds {
+		position.CoveredThrough, position.Idle = 0, false
+	}
+	if len(a.pending) == 0 || !position.Reached(a.target) {
 		return nil
 	}
 	return maps.Clone(a.pending)

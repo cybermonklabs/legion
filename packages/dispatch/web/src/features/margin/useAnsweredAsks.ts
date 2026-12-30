@@ -3,7 +3,7 @@ import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
+import { DispatchQueryClient, readFailed } from "../../api/query-client";
 import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
@@ -56,17 +56,19 @@ export function useAnsweredAsks(
     issueKey === undefined || read.everyAskAtOnce || !read.reached
       ? undefined
       : everyAskRead(issueKey);
+  const scopedKey = scoped?.queryKey ?? ["asks", undefined];
+  const everyKey = reachedEvery?.queryKey ?? ["asks", undefined];
   const query = useQuery<AskWithTrees[]>({
     enabled: scoped !== undefined && (owner?.kind === "document" || read.issueRead),
     queryFn: scoped?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
-    queryKey: scoped?.queryKey ?? ["asks", undefined],
+    queryKey: scopedKey,
     ...freshness,
     notifyOnChangeProps: "all",
   });
   const every = useQuery<AskWithTrees[]>({
     enabled: reachedEvery !== undefined,
     queryFn: reachedEvery?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
-    queryKey: reachedEvery?.queryKey ?? ["asks", undefined],
+    queryKey: everyKey,
     ...freshness,
     notifyOnChangeProps: "all",
   });
@@ -152,7 +154,7 @@ export function useAnsweredAsks(
   return {
     all,
     asks,
-    error: query.isError ? query : every.isError ? every : undefined,
+    error: readFailed(client, scopedKey) ? query : readFailed(client, everyKey) ? every : undefined,
     listed,
     listedAnswered,
     listedReadAt,

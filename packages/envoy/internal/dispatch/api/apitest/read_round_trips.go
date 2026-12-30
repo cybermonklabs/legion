@@ -17,7 +17,6 @@ import (
 
 const (
 	SingleAskRoute   = "/api/v1/asks/{id}"
-	V2AskRoute       = "/api/v2/asks/{id}"
 	IssueAsksRoute   = "/api/v1/issues/{key}/asks"
 	V2IssueAsksRoute = "/api/v2/issues/{key}/asks"
 	MyRepliesRoute   = "/api/v1/me/replies"
@@ -40,16 +39,16 @@ var (
 )
 
 var (
-	AskCountsStage       = ReadStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
-	AskDetailsStage      = slices.Concat(ReadStage{"openedEventIDsStatement"}, AskCountsStage)
-	AskListDetailsStage  = slices.Concat(AskDetailsStage, ReadStage{"inboxsql.AskRewrites"})
-	ListedAskThreadStage = ReadStage{"inboxsql.AskReplyChains", "inboxsql.AskEdits", "inboxsql.AskFollowers", "inboxsql.AskReaches"}
-	ReadReplySides       = ReadStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL(target)", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
+	askCountsStage      = ReadStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
+	AskDetailsStage     = slices.Concat(ReadStage{"openedEventIDsStatement", "asks.Rewordings"}, askCountsStage)
+	AskThreadStage      = ReadStage{"inboxsql.AskReplyChains", "asks.Edits", "asks.Followers", "asks.Reaches"}
+	AnsweredThreadStage = slices.Concat(AskThreadStage, ReadStage{"asks.Answers"})
+	ReadReplySides      = ReadStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL(target)", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
 )
 
 func V2InboxStages(filter string) []ReadStage {
-	return []ReadStage{{BeginSnapshot}, {"askSnapshotV2Query", "askV2Read.countsQuery(" + filter + ")", "askV2RowsQuery(" + filter + ")"},
-		slices.Concat(AskListDetailsStage, ListedAskThreadStage, ReadStage{"askAnswersStatement"}), ReadReplySides, {CommitRead}}
+	return []ReadStage{{BeginSnapshot}, {"asks.SnapshotTime", "asks.Across(" + filter + ") count", "asks.Across(" + filter + ") page"},
+		slices.Concat(AskDetailsStage, AnsweredThreadStage), ReadReplySides, {CommitRead}}
 }
 
 type StatementProbe struct {

@@ -13,12 +13,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 func approveOnlyRefusalFor(routes []core.ApiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
-		if !route.ApproveOnly {
+		if !route.ApproveOnly || route.TestHook {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -41,54 +45,71 @@ func (s *server) gateApproveOnlyStates(route core.ApiRoute, next http.HandlerFun
 	if len(route.ApproveStates) == 0 {
 		return next
 	}
-	method, pattern, states := route.Method, route.Pattern, route.ApproveStates
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		decoded, ok := core.DecodedV2(r)
-		if !ok {
-			s.WriteHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", method, pattern))
-			return
-		}
 		credential, ok := s.AdmittedCredential(w, r)
 		if !ok {
 			return
 		}
-		if credential.ApproveOnly {
-			if state, outside := decoded.StateOutside(states); outside {
-				core.WriteError(w, r, apicode.ApproveOnlyToken, fmt.Sprintf(
-					"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
-					method, pattern, strings.Join(states, " or "), state))
-				return
-			}
+		decoded, _ := core.DecodedV2(r)
+		if err := approveOnlyStateRefusal(credential, &mounted, decoded); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		next(w, r)
 	}
+}
+
+func approveOnlyStateRefusal(credential *model.Credential, route *core.ApiRoute, decoded *core.V2Request) error {
+	if len(route.ApproveStates) == 0 {
+		return nil
+	}
+	if decoded == nil {
+		return fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", route.Method, route.Pattern)
+	}
+	if credential == nil || !credential.ApproveOnly {
+		return nil
+	}
+	if state, outside := decoded.StateOutside(route.ApproveStates); outside {
+		return core.Errorf(apicode.ApproveOnlyToken,
+			"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
+			route.Method, route.Pattern, strings.Join(route.ApproveStates, " or "), state)
+	}
+	return nil
 }
 
 func (s *server) gateCredentialCreationStates(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if len(route.CreatesCredentialStates) == 0 {
 		return next
 	}
-	method, pattern, states := route.Method, route.Pattern, route.CreatesCredentialStates
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		credential, ok := s.AdmittedCredential(w, r)
 		if !ok {
 			return
 		}
-		if credential.SignInApprove {
-			decoded, ok := core.DecodedV2(r)
-			if !ok || !decoded.BodyRead {
-				s.WriteHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", method, pattern))
-				return
-			}
-			if slices.ContainsFunc(states, func(state string) bool {
-				return holdsFor(core.AuthorityRuleForAPI{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: state}, decoded)
-			}) {
-				writeCredentialNeedsBrowser(w, r)
-				return
-			}
+		decoded, _ := core.DecodedV2(r)
+		if err := credentialCreationStateRefusal(credential, &mounted, decoded); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		next(w, r)
 	}
+}
+
+func credentialCreationStateRefusal(credential *model.Credential, route *core.ApiRoute, decoded *core.V2Request) error {
+	if len(route.CreatesCredentialStates) == 0 || credential == nil || !credential.SignInApprove {
+		return nil
+	}
+	if decoded == nil || !decoded.BodyRead {
+		return fmt.Errorf("%s %s: the credential creation gate holds no decoded body", route.Method, route.Pattern)
+	}
+	if slices.ContainsFunc(route.CreatesCredentialStates, func(state string) bool {
+		return holdsFor(core.AuthorityRuleForAPI{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: state}, decoded)
+	}) {
+		return core.CredentialNeedsBrowserError()
+	}
+	return nil
 }
 
 func (s *server) gateApproveOnlyAskAnswer(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -115,12 +136,16 @@ func (s *server) gateApproveOnlyAskAnswer(route core.ApiRoute, next http.Handler
 		if !s.RequireCallerReads(w, r, route.HidesRow(id), route.ProjectOf) {
 			return
 		}
-		kind, err := s.askKind(r.Context(), id)
+		pool, err := s.ReadyPool()
+		var facts asks.Facts
+		if err == nil {
+			facts, err = askFacts(r.Context(), pool, id)
+		}
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == core.ApiV2:
-			err = core.AskNotFoundV2(id)
+			err = askroutes.NoAsk(id)
 		case err == nil:
-			err = approveOnlyAnswerRefusal(true, kind)
+			err = asking.RefuseApproveOnly(facts.Kind)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -130,43 +155,9 @@ func (s *server) gateApproveOnlyAskAnswer(route core.ApiRoute, next http.Handler
 	}
 }
 
-func (s *server) askKind(ctx context.Context, id string) (string, error) {
+func askFacts(ctx context.Context, q core.Queryer, id string) (asks.Facts, error) {
 	if _, err := uuid.Parse(id); err != nil {
-		return "", pgx.ErrNoRows
+		return asks.Facts{}, pgx.ErrNoRows
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return "", err
-	}
-	if core.HidesID(ctx, id) {
-		return "", pgx.ErrNoRows
-	}
-	var kind string
-	switch err := pool.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return "", err
-	case err != nil:
-		return "", fmt.Errorf("read the kind of ask %s: %w", id, err)
-	}
-	return kind, nil
-}
-
-func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
-	credential, ok := s.AdmittedCredential(w, r)
-	if !ok {
-		return true
-	}
-	if !credential.PersonPod {
-		return false
-	}
-	core.WriteError(w, r, apicode.PersonPodToken, core.PersonPodDecisionRefusal(decision+" is the person's own decision"))
-	return true
-}
-
-func approveOnlyAnswerRefusal(approveOnly bool, kind string) error {
-	if approveOnly && kind != "approval" {
-		return core.Errorf(apicode.ApproveOnlyToken,
-			"this request's credential is an approve-only token, which answers an approval request and no other ask, and this ask is a %s: nothing was recorded", kind)
-	}
-	return nil
+	return asks.FactsUnchecked(ctx, q, id)
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -189,8 +190,8 @@ func (r childResultJoin) carriedJoin(t *testing.T) int64 {
 
 func requireCarryConflict(t *testing.T, err error, what string) {
 	t.Helper()
-	var refusal *core.ApiErrorForTest
-	if !errors.Is(err, core.ErrReportStaleForTest) || !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal).Name() != "RUN_REPORT_CONFLICT" {
+	var refusal *apicode.Refused
+	if !errors.Is(err, core.ErrReportStaleForTest) || !errors.As(err, &refusal) || refusal.Code.Name() != "RUN_REPORT_CONFLICT" {
 		t.Fatalf("%s: err=%v, want 409 RUN_REPORT_CONFLICT", what, err)
 	}
 }

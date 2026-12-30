@@ -68,7 +68,7 @@ interface SeenModRequests {
   body: string;
 }
 
-export function stateAnswerId(body: string): string | undefined {
+function stateAnswerId(body: string): string | undefined {
   let parsed: Partial<ModResultsBody>;
   try {
     parsed = JSON.parse(body) as Partial<ModResultsBody>;

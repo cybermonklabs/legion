@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -111,7 +112,7 @@ func TestTheStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNames(t *t
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the copy's question map: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if questions := apitest.DecodeBody[core.ReferenceQuestionsForTest](t, read).Questions; len(questions) != 1 || questions[0].BlockID != "q1" ||
+	if questions := apitest.DecodeBody[displaymodel.ReferenceQuestions](t, read).Questions; len(questions) != 1 || questions[0].BlockID != "q1" ||
 		questions[0].Ask != copied.askID || questions[0].Reference != copied.ask {
 		t.Fatalf("the copy's question map is %+v, want q1 naming the ask its opening line names, %s at %s", questions, copied.askID, copied.ask)
 	}

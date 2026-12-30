@@ -1,0 +1,14 @@
+# nats-level-another-hubs-reading: a caller's own census reading of another hub passes the check.
+# package: ./infra/barrierread/
+# must fail: TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel
+--- a/packages/envoy/infra/barrierread/level.go
++++ b/packages/envoy/infra/barrierread/level.go
+@@ -132,7 +132,7 @@
+ 		return &Refusal{Rule: RuleNoServer, Object: in.HubStatefulSet,
+ 			message: fmt.Sprintf("the census reading holds no server of the hub %s, so nothing shows its login level", in.HubStatefulSet)}
+ 	}
+-	if asked := in.Namespace + "/" + in.HubStatefulSet; reading.Hub.String() != asked {
++	if asked := in.Namespace + "/" + in.HubStatefulSet; reading.Hub.String() != asked && false {
+ 		return &Refusal{Rule: RuleOtherHub, Object: reading.Hub.String(),
+ 			message: fmt.Sprintf("the census reading is of the hub %q, and this read judges %s", reading.Hub, asked)}
+ 	}

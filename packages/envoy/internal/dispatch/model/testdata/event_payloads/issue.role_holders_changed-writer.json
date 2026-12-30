@@ -1,0 +1,14 @@
+{
+  "type": "issue.role_holders_changed",
+  "payload": {
+    "key": "ACME-1",
+    "holders": [
+      {
+        "role": "reviewer",
+        "session": "session-example",
+        "recorded_at": "2026-12-01T10:00:00Z"
+      }
+    ],
+    "previous_holders": []
+  }
+}

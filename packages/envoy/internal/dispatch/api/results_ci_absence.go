@@ -6,7 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
@@ -23,7 +23,7 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 		resolution.commitRepo, err = s.refuseUnknownCommit(ctx, s.Deps.Store.Pool, check.IssueKey, checkRepo, sha)
 		return resolution, err
 	}
-	tested, err := s.resultCISubject(ctx, check, sha)
+	tested, err := s.resultCISubject(ctx, s.Deps.Store.Pool, check, sha)
 	if err != nil {
 		return resolution, err
 	}
@@ -38,15 +38,15 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	return resolution, nil
 }
 
-func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha string) (core.CheckStateSubject, error) {
+func (s *server) resultCISubject(ctx context.Context, q core.Queryer, check resolvedCheck, sha string) (core.CheckStateSubject, error) {
 	refused := func(detail string) error {
 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
 	}
-	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, s.Deps.Store.Pool, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
+	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return core.CheckStateSubject{}, err
 	}
-	subjects, err := core.CheckStateSubjects(ctx, s.Deps.Store.Pool, heads)
+	subjects, err := core.CheckStateSubjects(ctx, q, heads)
 	if err != nil {
 		return core.CheckStateSubject{}, err
 	}
@@ -69,24 +69,30 @@ func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha s
 }
 
 func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested core.CheckStateSubject) error {
-	event, err := s.Deps.EventCIServing(ctx)
+	event, err := s.Deps.EventCIServing(ctx, s.Deps.Store.Pool)
 	if err != nil {
 		return err
 	}
 	if event {
-		return s.requireEventCIAbsence(ctx, check, tested)
+		recorded, err := s.Deps.CiEvidence().Read(ctx, tested.Repo, tested.Head)
+		return s.requireEventCIAbsence(ctx, s.Deps.Store.Pool, check, tested, recorded, err)
 	}
-	return s.requireListenerCIAbsence(ctx, check, tested)
+	bucket := core.ReadHeadCIRecords(ctx, s.Deps.CIRecords, core.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
+	return s.requireListenerCIAbsence(ctx, s.Deps.Store.Pool, check, tested, bucket)
 }
 
-func (s *server) requireEventCIAbsence(ctx context.Context, check resolvedCheck, tested core.CheckStateSubject) error {
+func (s *server) requireStoredCIAbsence(ctx context.Context, q core.Queryer, check resolvedCheck, tested core.CheckStateSubject) error {
+	recorded, err := cievents.Read(ctx, q, tested.Repo, tested.Head)
+	return s.requireEventCIAbsence(ctx, q, check, tested, recorded, err)
+}
+
+func (s *server) requireEventCIAbsence(ctx context.Context, q core.Queryer, check resolvedCheck, tested core.CheckStateSubject, recorded cievents.Head, readErr error) error {
 	name, sha := check.Attributes.CICheck, tested.Head
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
-	recorded, err := s.Deps.CiEvidence().Read(ctx, tested.Repo, sha)
-	if err != nil {
-		return refused(core.CiRecordUnreadDetail(tested.Repo, sha, err))
+	if readErr != nil {
+		return refused(core.CiRecordUnreadDetail(tested.Repo, sha, readErr))
 	}
-	maps, err := cichecks.ReadHeads(ctx, s.Deps.Store.Pool, []string{refs.RepoKey(tested.Repo)})
+	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.Repo)})
 	if err != nil {
 		return err
 	}
@@ -103,17 +109,16 @@ func (s *server) requireEventCIAbsence(ctx context.Context, check resolvedCheck,
 	return nil
 }
 
-func (s *server) requireListenerCIAbsence(ctx context.Context, check resolvedCheck, tested core.CheckStateSubject) error {
+func (s *server) requireListenerCIAbsence(ctx context.Context, q core.Queryer, check resolvedCheck, tested core.CheckStateSubject, bucket core.HeadCIRecords) error {
 	name := check.Attributes.CICheck
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
-	bucket := core.ReadHeadCIRecords(ctx, s.Deps.CIRecords, core.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
 	if cichecks.IsWholeSuiteJob(name) {
 		if bucket.Problem != "" {
 			return refused(bucket.Problem)
 		}
 		return nil
 	}
-	maps, err := cichecks.ReadHeads(ctx, s.Deps.Store.Pool, []string{refs.RepoKey(tested.Repo)})
+	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.Repo)})
 	if err != nil {
 		return err
 	}

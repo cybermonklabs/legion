@@ -3,10 +3,10 @@
 # must fail: TestAServerThatAsksForTLSKeepsTheTokenOffEveryPlainOne
 --- a/packages/envoy/internal/bus/connect.go
 +++ b/packages/envoy/internal/bus/connect.go
-@@ -366,7 +366,6 @@
- 		}
+@@ -367,7 +367,6 @@
  		if oneByOne {
  			next.Servers = pools[try%len(pools)]
+ 			next.IgnoreDiscoveredServers = true
 -			next.Secure = next.Secure || slices.ContainsFunc(urls, natsurl.AsksForTLS)
  		}
  		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext

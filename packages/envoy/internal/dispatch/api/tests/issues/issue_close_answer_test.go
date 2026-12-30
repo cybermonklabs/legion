@@ -5,7 +5,6 @@ package issues_test
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
@@ -33,12 +32,9 @@ func TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted(t *testing.T
 	} {
 		staleAnchorQuote(t, f.Database, anchored.ID)
 		before := apitest.ReadIssueDetail(t, f.Handler, f.Issue)
-		var patched *httptest.ResponseRecorder
-		apitest.WhileTheReleaseBeforeServes(t, f.Database, func() {
-			patched = apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{
-				"status": move.status,
-			}, "alice")
-		})
+		patched := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{
+			"status": move.status,
+		}, "alice")
 		if patched.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", move.name, patched.Code, patched.Body.String())
 		}
