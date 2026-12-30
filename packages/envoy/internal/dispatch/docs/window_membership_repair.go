@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -33,9 +32,10 @@ type WindowMembershipRepair struct {
 const (
 	refusedRendering    = "a new rendering of the latest version differs from its stored text"
 	refusedLiveText     = "the live text is not the latest version, and no settlement is pending"
-	refusedLoad         = "the live document cannot be read, and its index holds blocks"
+	refusedLoad         = "the live document cannot be read, so no blocks for its windows are known"
 	refusedParse        = "the stored text of the latest version does not parse"
 	refusedRetiredIndex = "the retired document has blocks and no indexed version"
+	refusedIndex        = "the blocks rebuilt from the latest version differ from its index"
 )
 
 var membershipTransaction = pgx.TxOptions{BeginQuery: `begin isolation level read committed; set local lock_timeout = '100ms'`}
@@ -104,7 +104,7 @@ func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMe
 			case err != nil:
 				s.log().Warn("dispatch: window membership repair left an owner owed", "kind", kind, "id", id, "error", LoggedError(err))
 			case !settled:
-				s.log().Info("dispatch: window membership repair waits for an owner's block index", "kind", kind, "id", id)
+				s.log().Info("dispatch: window membership repair waits for an owner's index or settlement", "kind", kind, "id", id)
 			}
 			progress = progress || settled
 			state.after[at] = id
@@ -178,6 +178,12 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		}
 	}
 	current := indexed != nil && *indexed == source.number
+	refuse := func(reason lastingRefusal) (bool, error) {
+		if settling && source.readable && !source.owner.Retired {
+			return false, nil
+		}
+		return false, reason
+	}
 	if !source.owner.Retired && !current {
 		if err := oweDocumentIndex(ctx, tx, id, s.markingRule); err != nil {
 			return false, err
@@ -185,7 +191,7 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		if err := tx.Commit(ctx); err != nil || !stranded {
 			return false, err
 		}
-		return false, lastingRefusal(refusedLiveText)
+		return refuse(refusedLiveText)
 	}
 	rows, err := indexedBlocks(ctx, tx, id)
 	if err != nil {
@@ -196,34 +202,32 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	case !known && len(rows) == 0:
 		return settle()
 	case !known:
-		return false, lastingRefusal(refusedRetiredIndex)
+		return refuse(refusedRetiredIndex)
 	case !source.readable && current && len(rows) == 0:
 		markdown, blocks = source.stored, nil
-	case source.readErr != nil && len(rows) > 0:
-		return false, lastingRefusal(refusedLoad)
 	case source.readErr != nil:
-		return false, source.readErr
+		return refuse(refusedLoad)
 	case source.live != source.stored && !otherRendering:
 		markdown, blocks, err = closedVersionBlocks(source.stored, source.live, source.liveBlocks, rows)
 		if err = documentSchemaError(err); errors.Is(err, ErrDocNewerContent) {
 			return false, err
 		}
 		if err != nil {
-			return false, lastingRefusal(refusedParse)
+			return refuse(refusedParse)
 		}
 	}
 	if current || !source.readable {
 		switch {
 		case !otherRendering && strings.TrimSpace(markdown) != strings.TrimSpace(source.stored) &&
 			!holdsRendering(source.stored, source.renderer, source.declared, markdown):
-			return false, lastingRefusal(refusedRendering)
+			return refuse(refusedRendering)
 		case indexHolds(rows, markdown, blocks, otherRendering):
 		case stranded:
-			return false, lastingRefusal(refusedLiveText)
+			return refuse(refusedLiveText)
 		case !current:
-			return false, lastingRefusal(refusedRetiredIndex)
+			return refuse(refusedRetiredIndex)
 		default:
-			return false, fmt.Errorf("document %s window membership could not be reconstructed at version %d", id, source.number)
+			return refuse(refusedIndex)
 		}
 	}
 	if err := refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks); err != nil {

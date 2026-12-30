@@ -317,7 +317,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The block-index worker repairs inherited window membership once, after those earlier transactions end.
   Its list of owed owners is separate from the ordinary window marker, which an earlier writer can clear beside stale windows.
   It reads a document as the ordinary window pass does (`lockWindowSource` in `internal/dispatch/docs/window_source.go`), and writes the windows only where the locked index confirms the blocks that it rebuilt.
-  An owner that nothing will ever make repairable stays listed with a stored reason, so that an unknown fault holds completion back and a known one does not.
+  A failed comparison of what the document itself stores is final: the owner stays listed with that reason, and completion does not wait for it.
+  Everything from outside the document, such as a lock, a failed read or a pending settlement, is tried again and holds completion back.
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.

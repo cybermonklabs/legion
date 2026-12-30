@@ -566,11 +566,17 @@ func TestWindowMembershipRepairWaitsForOrdinaryZeroBlockIndex(t *testing.T) {
 func TestWindowMembershipRepairKeepsNonzeroIndexOnReconstructionDisagreement(t *testing.T) {
 	t.Parallel()
 	database, writer := blockIndexService(t)
-	for _, test := range []struct{ name, source, stored, refusal string }{
+	for _, test := range []struct {
+		name, source, stored, refusal string
+		pending                       bool
+	}{
 		{name: "readable disagreement", source: "readable", stored: "A different stored paragraph.", refusal: refusedLiveText},
 		{name: "unloadable disagreement", source: "unloadable", stored: "A different stored paragraph.", refusal: refusedLoad},
 		{name: "outside schema disagreement", source: "outside schema", stored: "A different stored paragraph.", refusal: refusedLoad},
-		{name: "no state disagreement", source: "no state", stored: "A different stored paragraph."},
+		{name: "no state disagreement", source: "no state", stored: "A different stored paragraph.", refusal: refusedIndex},
+		{name: "changed block row", source: "readable", refusal: refusedIndex},
+		{name: "readable before its settlement", source: "readable", stored: "A different stored paragraph.", pending: true},
+		{name: "unloadable before its settlement", source: "unloadable", stored: "A different stored paragraph.", pending: true, refusal: refusedLoad},
 		{name: "readable parse failure", source: "readable", stored: ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n", refusal: refusedParse},
 		{name: "no state parse failure", source: "no state", stored: ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n", refusal: refusedParse},
 	} {
@@ -580,13 +586,21 @@ func TestWindowMembershipRepairKeepsNonzeroIndexOnReconstructionDisagreement(t *
 			if windowed, err := writer.windowDocument(t.Context(), document); err != nil || !windowed {
 				t.Fatalf("initial windows = %t, %v", windowed, err)
 			}
-			membershipExec(t, database, `update artifact_versions set markdown = $2
-				where artifact_id = $1 and number = 1`, document, test.stored)
+			if test.stored != "" {
+				membershipExec(t, database, `update artifact_versions set markdown = $2
+					where artifact_id = $1 and number = 1`, document, test.stored)
+			} else {
+				membershipExec(t, database, `update document_blocks set text_sha256 = repeat('0', 64)
+					where artifact_id = $1 and block_id = (select min(block_id) from document_blocks where artifact_id = $1)`, document)
+			}
 			membershipUnreadableSource(t, database, writer, document, test.source)
 			reader := blockIndexProcess(t, database, "nonzero-disagreement-reader")
 			membershipRequireSource(t, reader, document, test.source)
 			if count := countRows(t, database, "document_blocks", document); count != 2 {
 				t.Fatalf("fixture has %d indexed blocks, want the two real indexed paragraphs", count)
+			}
+			if test.pending {
+				membershipExec(t, database, `insert into doc_settlements_pending (artifact_id) values ($1)`, document)
 			}
 			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
 			windows, facts := membershipWindowsOf(t, database, document), membershipDocumentFacts(t, database, document)
@@ -594,7 +608,7 @@ func TestWindowMembershipRepairKeepsNonzeroIndexOnReconstructionDisagreement(t *
 				t.Fatal("the nonzero index has no membership to protect")
 			}
 			settled, err := reader.repairWindowOwner(t.Context(), "document", document)
-			if err == nil || settled {
+			if settled {
 				t.Errorf("nonzero reconstruction disagreement settled: %t, %v", settled, err)
 			}
 			var refusal lastingRefusal
@@ -864,8 +878,8 @@ func TestWindowMembershipRepairReadsATextOfAnEarlierRendererAsOrdinaryIndexingDo
 				t.Fatalf("the repair answered %t, %v, want settled %t", settled, err, test.settled)
 			}
 			var refusal lastingRefusal
-			if errors.As(err, &refusal) {
-				t.Errorf("the repair refuses the document for good (%v), and nothing says why its index differs", err)
+			if !test.settled && (!errors.As(err, &refusal) || refusal != refusedIndex) {
+				t.Errorf("the repair answered %v, want the lasting refusal %q", err, refusedIndex)
 			}
 			if owed := membershipDebt(t, database, document); owed == test.settled {
 				t.Errorf("the document is owed %t after the repair", owed)
@@ -973,23 +987,25 @@ func TestWindowMembershipRepairGivesEqualParagraphsTheirOwnBlocks(t *testing.T) 
 func TestWindowMembershipRepairStoresWhyARetiredDocumentsIndexCannotHelp(t *testing.T) {
 	t.Parallel()
 	database, writer := blockIndexService(t)
-	for _, test := range []struct{ name, index string }{
-		{"no indexed version", `update document_block_versions set version = null where artifact_id = $1`},
-		{"no row of the index", `delete from document_block_versions where artifact_id = $1`},
+	for _, test := range []struct{ name, source, index, refusal string }{
+		{"no indexed version", "no state", `update document_block_versions set version = null where artifact_id = $1`, refusedRetiredIndex},
+		{"no row of the index", "no state", `delete from document_block_versions where artifact_id = $1`, refusedRetiredIndex},
+		{"an older index with no blocks", "unloadable", `with emptied as (delete from document_blocks where artifact_id = $1)
+			update artifact_versions set number = 2 where artifact_id = $1`, refusedLoad},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			document := writeIndexedDocument(t, database, writer, "retired-"+strings.ReplaceAll(test.name, " ", "-"), "An indexed paragraph.\n")
 			settle(t, database, document)
 			membershipExec(t, database, `update artifact_versions set markdown = 'A later paragraph.' where artifact_id = $1`, document)
-			membershipUnreadableSource(t, database, writer, document, "no state")
+			membershipUnreadableSource(t, database, writer, document, test.source)
 			retireCommitted(t, database, document)
 			membershipExec(t, database, test.index, document)
 			reader := blockIndexProcess(t, database, "retired-index-reader")
-			membershipRequireSource(t, reader, document, "no state")
+			membershipRequireSource(t, reader, document, test.source)
 			settled, err := reader.repairWindowOwner(t.Context(), "document", document)
 			var refusal lastingRefusal
-			if settled || !errors.As(err, &refusal) || refusal != refusedRetiredIndex {
-				t.Errorf("the repair answered %t, %v, want the lasting refusal %q", settled, err, refusedRetiredIndex)
+			if settled || !errors.As(err, &refusal) || string(refusal) != test.refusal {
+				t.Errorf("the repair answered %t, %v, want the lasting refusal %q", settled, err, test.refusal)
 			}
 		})
 	}

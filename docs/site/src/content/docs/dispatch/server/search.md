@@ -214,20 +214,10 @@ It lists every document with a version, comment, message and ask, and writes the
 Ordinary indexing goes first in each round, so new edits never wait for the repair.
 A window whose text is unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
 
-An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a lock is not free, a read fails, or its content is of a newer build.
+An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a settlement is pending, a lock is not free, a read fails, or its content is of a newer build.
 The worker tries it again, every 30 seconds while it settles none.
-Five causes never go away by themselves, so the repair stores each as the owner's `reason`, leaves its windows as they are and does not try it again:
-
-- the live text is not the latest version, and no settlement is pending
-
-- a new rendering of the latest version differs from its stored text
-
-- the stored text of the latest version does not parse
-
-- the live document cannot be read, and its index holds blocks
-
-- the retired document has blocks and no indexed version
-
+Where the comparison of a document's own stored content fails, for example of its latest version with its block rows, no later try can succeed.
+The repair then stores which comparison failed as the owner's `reason`, leaves the windows as they are and does not try that owner again.
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again; its text and its vectors are right.
 
 `20261230112100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
