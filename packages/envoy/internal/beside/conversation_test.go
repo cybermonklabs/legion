@@ -167,29 +167,48 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 	}
 }
 
+// The launcher says that it dropped the message before the end of the turn, after it, or only when it is asked.
 func TestATurnThatFailsDoesNotStartAnother(t *testing.T) {
-	for _, reason := range []acp.StopReason{legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
-		for _, noSteering := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, without steering %t", reason, noSteering), func(t *testing.T) {
+	for _, reason := range []acp.StopReason{acp.StopReasonCancelled, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
+		for _, dropped := range []string{"before", "after", "asked"} {
+			t.Run(fmt.Sprintf("%s, dropped %s", reason, dropped), func(t *testing.T) {
 				h := startHub(t)
-				h.noSteering = noSteering
+				h.unsure = dropped != "before"
 				r := join(t, h)
 				r.put("m1")
 				h.waitFor("m1")
 				h.end(reason)
+				if dropped == "after" {
+					h.mu.Lock()
+					h.dropLocked("m1")
+					h.mu.Unlock()
+				}
 				testwait.Span(t, 500*time.Millisecond, "the message would start the next turn at once, and nothing says that it does not")
 				h.waitFor()
 				require.Equal(t, 1, h.turns)
 				h.begin()
-				if noSteering {
-					h.end(acp.StopReasonEndTurn)
-				}
 				h.waitFor("m1")
 				h.save()
 				r.wantSettled("m1")
 			})
 		}
 	}
+}
+
+func TestAnAgentWithoutSteeringGetsNoMessages(t *testing.T) {
+	h := startHub(t)
+	h.noSteering = true
+	r := join(t, h)
+	r.put("m1")
+	testwait.Eventually(t, "the program to try twice", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.greeted > 1
+	})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	require.Empty(t, h.joins, "the program joined, so the agent is listed as one that gets messages")
+	require.Zero(t, h.asked)
 }
 
 func TestAStopEndsWhileTheProgramIsAway(t *testing.T) {
@@ -363,44 +382,6 @@ func TestARefusedMessageHoldsUpNoOther(t *testing.T) {
 	h.save()
 	r.wantSettled("m2", "m3")
 	r.wantNotSettled()
-}
-
-func TestAProgramThatTakesNoMessageDuringATurn(t *testing.T) {
-	h := startHub(t)
-	h.noSteering = true
-	h.begin()
-	r := join(t, h)
-	r.put("m1")
-	testwait.Eventually(t, "the message to be offered", func() bool {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		return h.asked > 0
-	})
-	h.end(acp.StopReasonEndTurn)
-	h.waitFor("m1")
-	h.save()
-	r.wantSettled("m1")
-}
-
-// Such a program takes a message only as a turn of its own.
-func TestADroppedMessageAtAProgramThatTakesNoMessageDuringATurn(t *testing.T) {
-	h := startHub(t)
-	h.noSteering = true
-	r := join(t, h)
-	r.put("m1")
-	h.waitFor("m1")
-	h.end(acp.StopReasonCancelled)
-	h.waitFor()
-	h.begin()
-	h.end(acp.StopReasonCancelled)
-	testwait.Span(t, 200*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
-	h.waitFor()
-	h.begin()
-	h.end(acp.StopReasonEndTurn)
-	h.waitFor("m1")
-	h.save()
-	r.wantSettled("m1")
-	require.Equal(t, 4, h.turns)
 }
 
 func TestADroppedMessageMissesAShortTurn(t *testing.T) {

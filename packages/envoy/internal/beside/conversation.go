@@ -60,8 +60,6 @@ type Conversation struct {
 	open     []*entry
 	current  *handler
 	turnEnds int
-	unwell   bool // the last turn that ended did not end well, so what the launcher dropped stays back
-	deaf     bool // the agent takes no message during a turn
 	session  string
 	sources  json.RawMessage
 	ended    bool
@@ -85,7 +83,7 @@ const (
 	// sent: the launcher took it and has not said yet what became of it.
 	sent
 	// held: the launcher does not have it, and it may start no turn. It is offered again when a turn
-	// begins, or when one ends without a stop.
+	// begins or ends.
 	held
 )
 
@@ -187,6 +185,10 @@ func (c *Conversation) serve(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
+	if !conn.Steers() {
+		// Steer asks the launcher whether a message may start a turn now. A message must not start one unasked.
+		return acpclient.ErrNoSteering
+	}
 	access, err := acp.NewMeta(map[string]any{legionacp.KeyAccess: legionacp.AccessWrite})
 	if err != nil {
 		return err
@@ -298,15 +300,8 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	e.state = sending
 	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
-	never := errors.Is(err, acpclient.ErrNoSteering)
-	c.mu.Lock()
-	c.deaf = never
-	c.mu.Unlock()
-	if (never || errors.Is(err, acpclient.ErrIdle)) && c.starts(e) {
+	if errors.Is(err, acpclient.ErrIdle) && c.starts(e) {
 		err = c.prompt(ctx, session, e, blocks, meta, ends)
-		if never && errors.Is(err, acpclient.ErrBusy) {
-			err = errors.Join(acpclient.ErrNoSteering, err)
-		}
 	}
 	c.answered(ctx, e, err, ends)
 }
@@ -335,9 +330,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, ends i
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
 		// The next join sends it again.
 	case c.entry(e.ID) != e || e.state == held || e.state == toSend:
-	case errors.Is(err, acpclient.ErrIdle) && e.Quiet,
-		errors.Is(err, acpclient.ErrNoSteering) && (e.Quiet || !ended || c.unwell):
-		// A program without steering takes a message only as a turn of its own, after the one that runs.
+	case errors.Is(err, acpclient.ErrIdle) && e.Quiet:
 		e.state = held
 	case err == nil, errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrBusy):
 		e.state = toSend
@@ -406,9 +399,8 @@ type handler struct{ c *Conversation }
 func (h *handler) Update(u acpclient.Update) {
 	var line struct {
 		Update struct {
-			Message    string `json:"messageId"`
-			State      string `json:"state"`
-			StopReason string `json:"stopReason"`
+			Message string `json:"messageId"`
+			State   string `json:"state"`
 		} `json:"update"`
 	}
 	switch u.Kind {
@@ -441,15 +433,14 @@ func (h *handler) Update(u acpclient.Update) {
 			switch {
 			case e.ID == line.Update.Message:
 				e.state = sent
-			case e.state == held && !h.c.deaf, e.state == sending && e.Quiet:
+			case e.state == held, e.state == sending && e.Quiet:
 				e.state = toSend
 			}
 		}
 	case legionacp.UpdateTurnComplete:
 		h.c.turnEnds++
-		h.c.unwell = !endsWell(acp.StopReason(line.Update.StopReason))
 		for _, e := range h.c.open {
-			if e.state == sent || e.state == held && !h.c.unwell {
+			if e.state == sent || e.state == held {
 				e.state = toSend
 			}
 		}
@@ -457,12 +448,6 @@ func (h *handler) Update(u acpclient.Update) {
 		h.c.ended = true
 	}
 	h.c.change()
-}
-
-// endsWell reports whether an end of a turn frees what the launcher held back. A failed turn does not:
-// the same message would fail the next one too, without end.
-func endsWell(reason acp.StopReason) bool {
-	return reason != acp.StopReasonCancelled && reason != legionacp.StopReasonFailed && reason != legionacp.StopReasonInterrupted
 }
 
 func (h *handler) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
