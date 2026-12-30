@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copy, known, page, type Rig, under } from "../../test/native/session-bench";
+import { copy, known, page, type Rig, under, list } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { changed, hear, signedIn, stored, third } from "../../test/native/session-rights-bench";
 import { heartbeatFence } from "../native/session";
@@ -8,7 +8,7 @@ const at = (hour: number, minute = 0, second = 0) => ((hour * 60 + minute) * 60 
 const lacks = { projects: ["ACME"], others: true };
 const foreign = (seq: bigint) => ({ ...changed(seq), lacks });
 const ours = (seq: bigint) => ({ ...changed(seq, under.context_id), lacks });
-const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [] };
+const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [] };
 const LOST = "mail of the last 72 hours";
 
 function confirmAndHandle(host: SessionRecord, rig: Rig, sentAt: number, list_seq: bigint) {
@@ -111,7 +111,7 @@ for (const [who, begin, from] of [
       const host = new SessionRecord({ changes: [], isNew: false, projectRecord: "{broken" });
       let rig = begin(host);
       if (heard === "no_list") {
-        rig.answer("list", { status: "no_list", lacks });
+        rig.answer("list", { status: "no_list", last_write: null, lacks });
         host.whole(rig, []);
       }
       rig.answer("list", heard === "changed" ? foreign(2n) : changed(2n));

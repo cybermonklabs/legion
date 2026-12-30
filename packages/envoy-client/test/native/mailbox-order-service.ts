@@ -1,13 +1,14 @@
 import type {
+  SessionGapId,
   SessionHandled,
   SessionLiveCopy,
   SessionMailCopy,
-  SessionMailGap,
   SessionMailPage,
   SessionMailPageGap,
   SessionMailRequest,
   SessionPlace,
 } from "@legion/contracts/envoy-native";
+import { hexId } from "./hex-id";
 import { copyOf, type Kind } from "./mailbox-order-copies";
 
 export const SESSION = "s";
@@ -40,7 +41,7 @@ export interface Receipt {
   readonly store: string;
   readonly spot?: SessionPlace;
   readonly handled: SessionHandled | null;
-  readonly gaps: readonly SessionMailGap[];
+  readonly gaps: readonly SessionGapId[];
 }
 
 export type How =
@@ -49,11 +50,6 @@ export type How =
   | "waits long before a copy"
   | "behind"
   | "says more in vain";
-
-export function gapName(gap: SessionMailGap): string {
-  const { kind, session, mailbox_id, last_lost, since, to } = gap;
-  return JSON.stringify([kind, session, mailbox_id, `${last_lost}`, since, to]);
-}
 
 export function isNewer(next: SessionHandled, old: SessionHandled | null, log: string): boolean {
   if (old === null) return true;
@@ -139,8 +135,8 @@ export class MailService {
 
   notesGap(): SessionMailPageGap {
     this.#losses += 1;
-    const since = this.#losses;
-    const gap = { kind: "lost", session: SESSION, mailbox_id: this.store, since };
+    const gap_id = hexId("gap", this.#losses);
+    const gap = { gap_id, kind: "lost", session: SESSION, mailbox_id: this.store, since: 1 };
     this.gaps.push(gap);
     return gap;
   }
@@ -187,8 +183,8 @@ export class MailService {
     if (!isHeldBack && spot !== undefined && spot.seq > this.place) this.#box.place = spot.seq;
     if (receipt.handled !== null && isNewer(receipt.handled, this.handled, this.log))
       this.handled = receipt.handled;
-    const named = new Set(receipt.gaps.map(gapName));
-    this.gaps = this.gaps.filter((gap) => !named.has(gapName(gap)));
+    const named = new Set(receipt.gaps.map(({ gap_id }) => gap_id));
+    this.gaps = this.gaps.filter((gap) => !named.has(gap.gap_id));
     return this.spotAt(this.place);
   }
 
@@ -214,9 +210,9 @@ export class MailService {
   restoresRecords(): boolean {
     const before = this.#box.before.pop();
     if (before === undefined) return false;
-    const present = new Set(this.gaps.map(gapName));
+    const present = new Set(this.gaps.map(({ gap_id }) => gap_id));
     this.#box.place = before.place;
-    this.gaps.push(...before.gaps.filter((gap) => !present.has(gapName(gap))));
+    this.gaps.push(...before.gaps.filter((gap) => !present.has(gap.gap_id)));
     this.notesGap();
     return true;
   }

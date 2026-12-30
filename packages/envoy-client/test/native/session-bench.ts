@@ -3,8 +3,8 @@ import type {
   SessionCallRefusal,
   SessionList,
   SessionMailCopy,
-  SessionMailGap,
   SessionMailPage,
+  SessionMailPageGap,
 } from "@legion/contracts/envoy-native";
 import type { SessionMailOptions } from "../../src/native/follows";
 import type { HostWord } from "../../src/native/host";
@@ -18,6 +18,7 @@ import {
 } from "../../src/native/session";
 import type { SessionUnder } from "../../src/native/session-rights";
 import { envelopeText } from "./envelope-text";
+import { hexId } from "./hex-id";
 import { rightsTo } from "./hub-bench";
 
 export const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
@@ -31,6 +32,7 @@ export type RigOptions = Omit<SessionMailOptions, "listConfirmedAt"> &
 export const list: SessionList = {
   log_id: "l1",
   list_seq: 1n,
+  write: hexId("list"),
   list_id: "list1",
   topics: [],
   leaves_out: [],
@@ -197,7 +199,8 @@ export const ack = (rig: Rig) => {
   });
 };
 
-export const gap = (since = 10): SessionMailGap => ({
+export const gap = (since = 10): SessionMailPageGap => ({
+  gap_id: hexId("gap", since),
   kind: "lost",
   session,
   mailbox_id: "m1",
@@ -220,6 +223,7 @@ export const known = (newest = 0n): Extract<HeartbeatMail, { state: "known" }> =
   mailbox_id: "m1",
   log_id: "l1",
   list_seq: 1n,
+  list_write: list.write,
   list_read: true,
   newest: new Map([[session, newest]]),
   taken_off: new Map(),

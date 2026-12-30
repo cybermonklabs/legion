@@ -203,6 +203,8 @@ export interface Session {
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
   /** @internal How many tries of the list in a row have found another program's list. */
   readonly changedTries: number;
+  /** @internal How many tries of the whole list in a row have heard `no_list`. */
+  readonly wholeTries: number;
   /**
    * @internal The lists in a row that have heard `no_list`, without the whole lists that followed. Their pause begins
    * once the recovery is stored, and holds back every list but one that the mail waits for.

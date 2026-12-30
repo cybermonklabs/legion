@@ -1,5 +1,4 @@
-import type { SessionMailGap } from "@legion/contracts/envoy-native";
-import { gapName } from "./mailbox-order-service";
+import type { SessionGapId } from "@legion/contracts/envoy-native";
 import type { Statement } from "./mailbox-order-statements";
 
 interface Gap {
@@ -27,18 +26,18 @@ export class MailboxGaps {
     if (gap !== undefined) gap.at = "saved";
   }
 
-  page(gaps: readonly SessionMailGap[]): void {
-    for (const key of gaps.map(gapName)) {
-      const gap = this.#gaps.get(key);
+  page(gaps: readonly SessionGapId[]): void {
+    for (const { gap_id } of gaps) {
+      const gap = this.#gaps.get(gap_id);
       if (gap === undefined || gap.at === "open") continue;
       gap.at = "saved";
       gap.generation += 1;
     }
   }
 
-  snapshot(gaps: readonly SessionMailGap[]): ReadonlyMap<string, number> {
+  snapshot(gaps: readonly SessionGapId[]): ReadonlyMap<string, number> {
     return new Map(
-      gaps.map(gapName).map((key) => [key, this.#gaps.get(key)?.generation ?? -1] as const)
+      gaps.map(({ gap_id }) => [gap_id, this.#gaps.get(gap_id)?.generation ?? -1] as const)
     );
   }
 
@@ -49,8 +48,8 @@ export class MailboxGaps {
     }
   }
 
-  fault(gaps: readonly SessionMailGap[]): GapFault | undefined {
-    const named = new Set(gaps.map(gapName));
+  fault(gaps: readonly SessionGapId[]): GapFault | undefined {
+    const named = new Set(gaps.map(({ gap_id }) => gap_id));
     for (const key of named)
       if ((this.#gaps.get(key)?.at ?? "open") === "open")
         return { statement: "gap", detail: "one was not saved" };

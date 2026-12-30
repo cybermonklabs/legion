@@ -113,7 +113,7 @@ export function projectsBack<S extends ListLosses>(state: S, now: number): S {
 export function queueListNews<S extends ListLosses>(
   state: S,
   part: Partial<SessionNews>,
-  gate: Pick<NewsEntry, "holds">
+  gate: Pick<NewsEntry, "holds" | "endsAsk">
 ): S {
   const { projects } = state;
   if (!projects.isUnsaved) return queueNews(state, part, gate);

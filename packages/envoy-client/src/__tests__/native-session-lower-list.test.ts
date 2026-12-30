@@ -14,7 +14,7 @@ import {
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
 
-const base = { at: { logId: "l1", listSeq: 90211n }, topics: ["T", "U"] };
+const base = { at: { logId: "l1", listSeq: 90211n, write: list.write }, topics: ["T", "U"] };
 const lower = { ...list, list_seq: 90180n, topics: ["U"] };
 const words = [
   { id: "t", topic: "T", kind: "follow" },
@@ -54,7 +54,7 @@ for (const newest of [90180n, 90300n]) {
         expect(host.told()).toEqual({ on: [], off: ["T"] });
         expect(rig.calls("list")).toHaveLength(2);
       } else {
-        rig.answer("list", { status: "no_list" });
+        rig.answer("list", { status: "no_list", last_write: null });
         host.saveAll(rig);
         expect(rig.last("list").request).toMatchObject({
           request: {
@@ -186,7 +186,7 @@ test("LO11, last run: a topic whose save is slow outlives a restart after any st
     const host = new SessionRecord({
       changes: [],
       isNew: false,
-      savedList: { at: { logId: "l1", listSeq: 90210n }, topics: ["T", "U"] },
+      savedList: { at: { logId: "l1", listSeq: 90210n, write: list.write }, topics: ["T", "U"] },
     });
     const topics = () => [
       ...(host.options.savedList?.topics ?? []).map(
@@ -239,7 +239,7 @@ test("LO3 and rule 13: a live copy of another log restarts no whole list that is
   host.saveAll(rig);
   const mail = { ...known(), list_seq: null };
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   host.saveAll(rig);
   expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: ["T", "U"] } });
   const lists = rig.calls("list").length;
@@ -251,7 +251,7 @@ test("LO3 and rule 13: a live copy of another log restarts no whole list that is
   host.saveAll(rig);
   expect(rig.calls("list")).toHaveLength(lists);
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
-  expect(host.options.savedList?.at).toEqual({ logId: "l2", listSeq: 4n });
+  expect(host.options.savedList?.at).toEqual({ logId: "l2", listSeq: 4n, write: list.write });
   rig.answer("mail", page([copy(1)]));
   expect(messages(rig)).toEqual(["m1"]);
 });
@@ -268,7 +268,7 @@ test.each([
   host.saveAll(rig);
   const mail = { ...known(), list_seq: null };
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   host.saveAll(rig);
   const own = { ...STORED, list: { ...lower, topics: ["T", "U"] } };
   rig.answer("list", own).answer("mail", page());

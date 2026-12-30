@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { gapIdOf } from "../../test/native/hex-id";
 import type { SessionMailPage } from "@legion/contracts/envoy-native";
 import {
   askNow,
@@ -475,7 +476,7 @@ test("a confirmed gap stays known: a page that names it much later tells nothing
   state = confirmed(numbered(state, [copy(41)], 41).state, spot(40));
   const next = numbered(state, [], 41, { gaps: [gap] });
   expect(next.gaps).toEqual([]);
-  expect(next.state.savedGaps).toEqual([gap]);
+  expect(next.state.savedGaps).toEqual([gapIdOf(gap)]);
 });
 
 test("rule 8: a refused message stays known, also once both places have passed it", () => {

@@ -155,7 +155,7 @@ test("rule 11: where list says stored and mail says no_list, both go again with 
   const sent: number[] = [];
   const goesRound = (): void => {
     answerTo(rig, rig.last("mail"), refusal("no_list"));
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     saveAll(rig);
     rig.event({ kind: "whole", words: [] }).run();
     saveAll(rig);

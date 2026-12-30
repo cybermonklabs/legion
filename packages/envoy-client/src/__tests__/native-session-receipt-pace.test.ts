@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { gapIdOf } from "../../test/native/hex-id";
 import {
   ack,
   copy,
@@ -126,7 +127,9 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     expect(sent(rig)).toBe(1);
     giveGap(rig, "handled");
     expect(sent(rig)).toBe(2);
-    expect(currentReceipt(rig)).toEqual(expect.objectContaining({ places: at(1), gaps: [gap()] }));
+    expect(currentReceipt(rig)).toEqual(
+      expect.objectContaining({ places: at(1), gaps: [gapIdOf(gap())] })
+    );
     say(rig, 0);
     finish(rig, 3);
     expect(sent(rig)).toBe(3);

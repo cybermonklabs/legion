@@ -17,7 +17,7 @@ import { heartbeatFence } from "../native/session";
 import type { SessionEvent } from "../native/session-state";
 
 const marked = { id: "t", topic: "T", kind: "follow", wasFollowed: true } as const;
-const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+const savedList = { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] };
 const beat = (rig: Rig, word: Partial<ReturnType<typeof known>>): SessionEvent => ({
   kind: "heartbeat",
   fence: heartbeatFence(rig.state),
@@ -51,12 +51,12 @@ for (const [request, kind, context_id, tokens] of [
     expect(rig.last("list").request).toMatchObject({
       request: { start: true, base: { log_id: "l2", list_seq: 8n }, add: [], remove: [] },
     });
-    expect(rig.state.follows.firstList).toEqual({ log_id: "l1", list_seq: 1n });
+    expect(rig.state.follows.firstList).toEqual({ log_id: "l1", list_seq: 1n, write: list.write });
     rig.answer("list", {
       ...STORED,
       list: { ...list, log_id: "l2", list_seq: 9n, topics: ["T"] },
     });
-    expect(rig.state.follows.firstList).toEqual({ log_id: "l2", list_seq: 9n });
+    expect(rig.state.follows.firstList).toEqual({ log_id: "l2", list_seq: 9n, write: list.write });
     if (kind === "wish")
       expect(rig.last("list").request).toMatchObject({ request: { start: false, remove: ["T"] } });
     const reads = rig.calls("mail").length;
@@ -107,7 +107,7 @@ test("new rights during the lower-list callback are stored before its pending fo
 for (const isHeard of [false, true]) {
   test(`FO12: the answer to a whole list tells the removal and ends the follow, a heartbeat before it: ${isHeard}`, () => {
     const host = new SessionRecord({ changes: [], isNew: false });
-    const rig = host.start().answer("list", { status: "no_list" });
+    const rig = host.start().answer("list", { status: "no_list", last_write: null });
     host.whole(rig, [marked]);
     const taken_off = new Map([["private_project", ["T"]]]);
     if (isHeard) {
@@ -223,7 +223,7 @@ test.each<[string, (rig: Rig) => SessionEvent]>([
   "LO16: %s starts nothing while the host is asked after no_list, and a later heartbeat settles what is left",
   (_word, event) => {
     const host = new SessionRecord({ changes: [], isNew: false });
-    const rig = host.start().answer("list", { status: "no_list" });
+    const rig = host.start().answer("list", { status: "no_list", last_write: null });
     host.untilAsked(rig);
     rig.event(event(rig)).advance(180_000);
     expect(rig.calls("list")).toHaveLength(1);

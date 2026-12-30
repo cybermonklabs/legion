@@ -70,12 +70,12 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
   test("a whole list that is answered no_list leaves the newest name, and no other list goes", () => {
     const rig = idle();
     rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     saveAll(rig);
     expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: true } });
     end(rig);
     expect(ends(rig)).toEqual([]);
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
     nothingMore(rig);
   });
@@ -85,7 +85,7 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
     const mail = { ...known(), log_id: "l2", list_seq: null, replaces_wanted: true };
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
     expect(rig.last("list").request).toMatchObject({ request: { start: true, base: null } });
-    end(rig).answer("list", { status: "no_list" });
+    end(rig).answer("list", { status: "no_list", last_write: null });
     expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
     nothingMore(rig);
   });
@@ -107,7 +107,7 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
       changes: [],
       isNew: false,
       listWasAsked: true,
-      savedList: { at: { logId: "l1", listSeq: 9n }, topics: ["T"] },
+      savedList: { at: { logId: "l1", listSeq: 9n, write: list.write }, topics: ["T"] },
     });
     rig.event({ kind: "up" }).run();
     end(rig);
@@ -133,7 +133,10 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
     expect(ends(end(rig))).toEqual(["lower"]);
   });
 
-  for (const savedList of [undefined, { at: { logId: "l1", listSeq: 9n }, topics: ["T"] }])
+  for (const savedList of [
+    undefined,
+    { at: { logId: "l1", listSeq: 9n, write: list.write }, topics: ["T"] },
+  ])
     test(`without an answer until the bound only the presence ends, with a saved list: ${savedList !== undefined}`, () => {
       const options = { changes: [], isNew: false, ...(savedList ? { savedList } : {}) };
       const rig = end(withOptions(options).event({ kind: "up" }).run());

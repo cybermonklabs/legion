@@ -16,6 +16,7 @@ import {
   stored,
   takeAnswer,
   wholeListAfterMark,
+  writeOf,
 } from "../../test/native/follows-bench";
 import { change, type Follows, heartbeat, isHostAsked, retryList, signIn } from "../native/follows";
 import { saveNews } from "../native/list-save";
@@ -111,7 +112,7 @@ const lower = (): Follows => {
 };
 
 test("rules 2 and 13: a lower list of the service leaves the first list as it was, where no sign-in is owed", () => {
-  const first = { log_id: "l1", list_seq: 10n };
+  const first = { log_id: "l1", list_seq: 10n, write: writeOf(10) };
   for (const words of ["not-known", [follow("t", "T")]] as const) {
     let state = saved(wholeListAfterMark(lower(), words));
     expect(state.base).toMatchObject({ list_seq: 9n });
@@ -125,7 +126,11 @@ test("rule 13: where a sign-in is owed, the first list is the one that it stores
   let state = answer(remembered(hostList(["T"], 9_000_000n)), changed(list(9, ["T"])));
   state = saved(wholeListAfterMark(state, "not-known"));
   expect(state.firstList).toBeUndefined();
-  expect(answer(state, stored(list(10, ["T"]))).firstList).toEqual({ log_id: "l1", list_seq: 10n });
+  expect(answer(state, stored(list(10, ["T"]))).firstList).toEqual({
+    log_id: "l1",
+    list_seq: 10n,
+    write: writeOf(10),
+  });
 });
 
 test("rule 7: new rights while the host is asked after a lower list are signed in once it has answered", () => {

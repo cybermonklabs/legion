@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { copy, messages, page, Rig, saveAll, withOptions } from "../../test/native/session-bench";
+import {
+  copy,
+  messages,
+  page,
+  Rig,
+  saveAll,
+  withOptions,
+  list,
+} from "../../test/native/session-bench";
 import {
   changed,
   hear,
@@ -73,7 +81,7 @@ test("a list that stood under our rights as it was heard needs no second token w
 });
 
 test("a start whose mark asks the host compares the rights of the list that waited", () => {
-  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [] };
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [] };
   const rig = withOptions({ changes: [], isNew: false, savedList, listWasAsked: true });
   const theirs = changed(4n);
   rig.event({ kind: "up", under: own }).run();

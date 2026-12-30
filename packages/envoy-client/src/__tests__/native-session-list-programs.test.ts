@@ -27,7 +27,7 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
   const a = withOptions({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 90211n }, topics: ["T"] },
+    savedList: { at: { logId: "l1", listSeq: 90211n, write: list.write }, topics: ["T"] },
   })
     .event({ kind: "up" })
     .run()
@@ -36,7 +36,7 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
   const b = withOptions({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 90180n }, topics: [] },
+    savedList: { at: { logId: "l1", listSeq: 90180n, write: list.write }, topics: [] },
   })
     .event({ kind: "up" })
     .run()
@@ -58,7 +58,7 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
   expect(a.last("list").request).toMatchObject({
     request: { start: false, base: { log_id: "l1", list_seq: 90211n }, add: [] },
   });
-  a.answer("list", { status: "no_list" });
+  a.answer("list", { status: "no_list", last_write: null });
   saveAll(a);
   expect(a.last("list").request).toMatchObject({
     request: { start: true, whole: true, base: { log_id: "l1", list_seq: 90211n }, add: ["T"] },
@@ -127,7 +127,7 @@ test("LO15.1: a null-base start receiving no_list uses one durable host whole ca
   expect(rig.last("list").request).toMatchObject({
     request: { start: true, base: null, whole: false },
   });
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(0);
   saveAll(rig);
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
@@ -147,7 +147,7 @@ test("LO15.1: a null-base start receiving no_list uses one durable host whole ca
   rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 3n, topics: ["T"] } });
   saveAll(rig);
   expect(rig.state.follows.savedList).toMatchObject({
-    at: { logId: "l2", listSeq: 3n },
+    at: { logId: "l2", listSeq: 3n, write: list.write },
     topics: ["T"],
   });
   expect(rig.state.follows.changes.size).toBe(0);
@@ -348,14 +348,15 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     expect(rig.last("list").request).toMatchObject({ request: { add: ["T"] } });
   });
 
-  test("so is a word about a move that waits until the removal of its topic is saved", () => {
+  test("so is a word about an earlier removal that waits until the new removal of its topic is saved", () => {
     const rig = new Rig().start().answer("mail", page());
     ack(rig);
     saveAll(rig);
     follows(rig, "A");
+    saveAll(hears(rig, ["T"]));
     seq += 1n;
     const both = { ...list, list_seq: seq, topics: ["A", "T"] };
-    rig.answer("list", { ...STORED, list: both, added: ["T"] });
+    rig.answer("list", { ...STORED, list: both });
     saveAll(rig);
     expect(rig.last("list").request).toMatchObject({ request: { saved: ["T"] } });
     changed(rig);

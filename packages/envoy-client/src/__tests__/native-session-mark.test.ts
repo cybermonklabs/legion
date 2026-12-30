@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type {
   SessionCallRefusal,
-  SessionMailGap,
+  SessionMailPageGap,
   SessionMailPage,
 } from "@legion/contracts/envoy-native";
 import {
@@ -21,12 +21,12 @@ import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
 
 const T = { id: "t", topic: "T", kind: "follow" } as const;
-const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+const savedList = { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] };
 const stored = (list_seq: bigint, log_id = "l1") => ({
   ...STORED,
   list: { ...list, log_id, list_seq, topics: ["T"] },
 });
-const inherited: SessionMailGap = { ...gap(), session: "older", mailbox_id: "m0" };
+const inherited: SessionMailPageGap = { ...gap(), session: "older", mailbox_id: "m0" };
 
 function recovered(hasList = true): { readonly host: SessionRecord; readonly rig: Rig } {
   const host = new SessionRecord({
@@ -34,7 +34,7 @@ function recovered(hasList = true): { readonly host: SessionRecord; readonly rig
     isNew: false,
     ...(hasList ? { savedList } : {}),
   });
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.saveAll(rig);
   if (!hasList) host.whole(rig, [T]);
   rig.answer("list", stored(11n));
@@ -67,7 +67,7 @@ for (const hasList of [true, false]) {
       isNew: false,
       ...(hasList ? { savedList } : {}),
     });
-    let rig = host.start().answer("list", { status: "no_list" });
+    let rig = host.start().answer("list", { status: "no_list", last_write: null });
     failSave(rig);
     rig.advance(rig.now + 4_999);
     expect(rig.acts.some(({ kind }) => kind === "whole")).toBe(false);
@@ -77,7 +77,7 @@ for (const hasList of [true, false]) {
     expect(host.saved).toMatchObject([{ listWasAsked: true }]);
     if (!hasList) {
       expect(rig.calls("list")).toHaveLength(1);
-      rig = host.start().answer("list", { status: "no_list" });
+      rig = host.start().answer("list", { status: "no_list", last_write: null });
       expect(rig.state.saving).toBeUndefined();
       host.whole(rig, [T]);
     }
@@ -112,7 +112,7 @@ for (const hasList of [true, false]) {
 
 test("a new session's first no_list writes no mark", () => {
   const host = new SessionRecord({ changes: [], isNew: true });
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, [T]);
   expect(marks(host)).toBe(0);
   rig.answer("list", stored(11n)).answer("mail", page([], 0n, { gaps: [gap()] }));
@@ -195,7 +195,7 @@ for (const hasBase of [true, false])
       if (hasBase) host.change(rig, [{ id: "v", topic: "V", kind: "follow" }]);
       else beat(rig, { log_id: log, list_seq: null });
       expect(rig.last("list").request).toMatchObject({ request: { whole: false } });
-      rig.answer("list", { status: "no_list" });
+      rig.answer("list", { status: "no_list", last_write: null });
       if (at.startsWith("out")) {
         expect(rig.acts.some(({ kind }) => kind === "whole")).toBe(false);
         expect(rig.last("list").request).toMatchObject({ request: { whole: false } });
@@ -298,7 +298,7 @@ for (const hasBase of [true, false])
     ack(rig);
     const log = hasBase ? {} : { log_id: "l2" };
     beat(rig, { list_seq: hasBase ? 9n : 1n, ...log });
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     host.saveAll(rig);
     if (rig.state.whole !== undefined) host.whole(rig, [T]);
     const reads = rig.calls("mail").length;
@@ -352,7 +352,7 @@ test.each([
         .run();
     refuse(refusal);
     if (refusal.code !== "no_list") beat(rig, { list_seq: 9n });
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     host.saveAll(rig);
     rig.answer("list", stored(11n));
     host.saveAll(rig);
@@ -381,11 +381,11 @@ test("FO4: a program that stops once the host has saved that its follows are gon
   const first = host.start().answer("list", stored(10n)).answer("mail", page());
   host.saveAll(first);
   beat(first, { log_id: "l2" });
-  first.answer("list", { status: "no_list" });
+  first.answer("list", { status: "no_list", last_write: null });
   host.saveAll(first);
   first.event({ kind: "whole", words: "not-known" }).run();
   expect(host.save(first).followsGone).toBe(true);
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.saveAll(rig);
   expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: [] } });
 });
