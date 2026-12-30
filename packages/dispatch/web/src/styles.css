@@ -159,9 +159,7 @@ html[data-issue-page-drawn] {
     font-size: 1rem;
   }
 
-  [data-issue-page]
-    [data-issue-header]
-    :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+  [data-issue-page] [data-issue-header] textarea:not([role="menu"] *):not([role="dialog"] *) {
     font-size: revert-layer;
   }
 }
@@ -193,7 +191,7 @@ html[data-issue-page-drawn] {
 
   [data-issue-page]
     [data-issue-header]
-    :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+    :is(button, a, textarea):not([role="menu"] *):not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
