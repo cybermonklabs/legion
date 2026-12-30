@@ -854,6 +854,7 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 // personMoves applies the event Dispatch sends when by moves issue to issue.Status: an
 // issue.updated whose payload names the status as changed, with by as its actor, read as the
 // daemon's decode reads an event's actor (a session's ID as ActorSession, a user's as PersonActor).
+// It preserves the Legion label carried by the child.
 func (r *childArchitectRig) personMoves(id string, issue dispatch.Issue, by dispatch.Actor) {
 	r.t.Helper()
 	r.dispatch.issue = issue
@@ -1001,6 +1002,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig := newTaskNativeChildArchitectRig(t)
 		rig.personMoves("person-todo", childAt("todo", 2), dispatch.Actor{Kind: "user", ID: "a-person"})
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
+		wantAdmittedChild(rig)
 	})
 
 	t.Run("a blocker's close", func(t *testing.T) {
@@ -1022,7 +1024,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorBlocker) + 1,
 			Type: "issue.closed", Status: "done", Title: doorBlocker, Rank: "Z", PersonActor: "a-person", StatusChanged: true})
 		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Status != "in_progress" {
-			t.Fatalf("the child stands at %s/%s once %s is done, want admitted/in_progress", got.Phase, got.Status, doorBlocker)
+			t.Fatalf("the child stands at %s in %s once %s is done, want it admitted and in_progress", got.Phase, got.Status, doorBlocker)
 		}
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})

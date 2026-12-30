@@ -174,10 +174,19 @@ func admitChildBeforeClosingTree(rig *childArchitectRig) {
 	wantAdmittedChild(rig)
 }
 
+// rootMoved supplies the labeled status change. The issue worker reads its history from the board.
+func rootMoved(rig *childArchitectRig, key, title, rank, status string) intake.DispatchIssue {
+	rig.t.Helper()
+	return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(key) + 1,
+		Type: "issue.updated", Status: status, StatusChanged: true, HandedOver: true,
+		Title: title, Rank: rank, PersonActor: "a-person"}
+}
+
 func closeRigRoot(rig *childArchitectRig, key, title, rank string) {
 	rig.t.Helper()
-	rig.apply(key+"-closed", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(key) + 1,
-		Type: "issue.closed", Status: "done", HandedOver: true, Title: title, Rank: rank, PersonActor: "a-person", StatusChanged: true})
+	closed := rootMoved(rig, key, title, rank, "done")
+	closed.Type = "issue.closed"
+	rig.apply(key+"-closed", closed)
 	if root := readIssue(rig.t, rig.pool, key); root == nil || !root.Lingers() || root.Status != "done" || root.StoppedBy != "" {
 		rig.t.Fatalf("the manually closed root = %+v, want it lingering at done without a stop", root)
 	}
@@ -197,8 +206,7 @@ func wantFirstStartHeldByLinger(rig *childArchitectRig) {
 func reopenTheRoot(rig *childArchitectRig) {
 	rig.t.Helper()
 	before := readIssue(rig.t, rig.pool, doorRoot)
-	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorRoot) + 1,
-		Type: "issue.updated", Status: "todo", HandedOver: true, Title: "root", Rank: "U", PersonActor: "a-person", StatusChanged: true})
+	rig.apply("root-todo", rootMoved(rig, doorRoot, "root", "U", "todo"))
 	if root := readIssue(rig.t, rig.pool, doorRoot); root.Lingers() || root.Generation <= before.Generation {
 		rig.t.Fatalf("the root after its reopen = %+v, want a new generation after %d without a linger", root, before.Generation)
 	}
