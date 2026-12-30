@@ -1320,12 +1320,8 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq, ReadmittedSeq: readmitted, TodoMove: summary.TodoMove(),
 	}
-	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
-		if proven {
-			return a.readmit(ctx, tx, *stored, o, false)
-		}
-		a.logUnprovenReadmission(ctx, *stored, summary)
-		return nil
+	if summary.Status == "todo" && handed && stored.Readmittable() {
+		return a.readmit(ctx, tx, *stored, o, false)
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(summary.Status) {
 		o.Status, o.HandedOver, o.Seq = stored.Status, stored.HandedOver, stored.LastDispatchSeq
