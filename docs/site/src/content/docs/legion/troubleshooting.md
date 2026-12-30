@@ -2586,7 +2586,8 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 5. **Discard a message that can never apply**, with the reason: most often a payload that does
    not decode, which its producer should not have published. A discard applies nothing. Its record
    stays, with the time, who discarded it (`operator`, or `controller session <id>`) and the
-   reason, so a replay by its id undoes a wrong discard. A discard of a consumer's records passes
+   reason, so a replay by its id undoes a wrong discard. A discarded wake report stays discarded on
+   every wake subject that holds it, until such a replay. A discard of a consumer's records passes
    over a record that a running replay holds.
 
    ```sh
@@ -2989,13 +2990,17 @@ A person can end the repeated line with an edit or move that writes the issue's 
   its Dispatch consumer again, which repairs the issues' state. A wake report or a stored notice
   among those messages stays lost. A
   consumer the daemon has no applied message recorded for starts at the next message instead, with
-  no line. On fresh names (`consumer_names: fresh`) a missing consumer is made again under a
+  no line. The two readers of the project's own wakes, `legion-go-<project>-wake-project` and
+  `-private-wake`, start at the beginning of their subject instead, with no line: the daemon takes
+  the wakes it applied and those somebody discarded as duplicates.
+  On fresh names (`consumer_names: fresh`) every other missing consumer is made again under a
   new name at the start its `intake_consumers` row proves, never by time, with no line.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
-  five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`,
-  `-private-project` and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers but the two readers of the project's own wakes, that is
+  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
+  four more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch` and
+  `-private-project`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a

@@ -694,6 +694,20 @@ func (s *Postgres) FailIntakeReplay(ctx context.Context, tx pgx.Tx, project stri
 	return tag.RowsAffected() == 1, nil
 }
 
+// ProcessedOrDiscarded reads the discard from the give-up itself: a discard writes no processed
+// mark, because a later replay of the record would then apply nothing. The caller names the
+// consumers that can hold the event, since no index leads to a closed give-up by its event.
+func (s *Postgres) ProcessedOrDiscarded(ctx context.Context, tx pgx.Tx, project string, consumers []string, source, eventID string) (bool, error) {
+	var ended bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $3 and event_id = $4)
+		or exists (select 1 from intake_failures where project = $1 and consumer = any($2) and closed_how = '`+string(IntakeDiscarded)+`'
+			and event_source = $3 and event_id = $4)`,
+		project, consumers, source, eventID).Scan(&ended); err != nil {
+		return false, fmt.Errorf("read whether %s event %s is processed or discarded: %w", source, eventID, err)
+	}
+	return ended, nil
+}
+
 func (s *Postgres) DiscardIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, selector IntakeSelector, by, reason string, staleAfter time.Duration, now time.Time) ([]int64, error) {
 	if err := selector.Validate(); err != nil {
 		return nil, err

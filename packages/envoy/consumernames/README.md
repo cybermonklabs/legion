@@ -10,8 +10,9 @@ each creation, behind a logical name its readers know, so no consumer name is ev
 | Session consumer | the session id | `s-<session id>` | `session~<random>` |
 | The listener's own durable | `listener-<machine id>` | the logical name | the logical name, unchanged |
 | Dispatch's durables | `delivery-events`, `delivery-jobs` | the logical name | `<logical>~<random>` |
-| A Legion daemon's durables but its project's public wake | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
-| Its project's public wake | `legion-go-<project>-wake-project` | the logical name | the logical name: the auth service grants it no generation |
+| A Legion daemon's durables but the readers of its project's own wakes | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
+| Its reader of its project's public wakes | `legion-go-<project>-wake-project` | the logical name | the logical name: the auth service grants it no generation |
+| Its reader of its project's private wakes | `legion-go-<project>-private-wake` | the logical name | the logical name: the auth service also grants its generations, which no daemon of this release opens |
 
 ## The record
 

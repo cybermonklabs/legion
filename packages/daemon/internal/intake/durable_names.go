@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/natsgrant"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -450,4 +451,39 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 
 func (s durableServer) Delete(_ context.Context, name string) (bool, error) {
 	return false, fmt.Errorf("delete consumer %s: the daemon's NATS grant has no consumer delete; `envoy-infra consumer-names cleanup` deletes a retired daemon name with the operator's credential", name)
+}
+
+type freshNaming struct {
+	*durableNames
+	fixed      *fixedNaming
+	fixedNames []string
+}
+
+func newFreshNaming(names *durableNames, fixed *fixedNaming, rows []natsgrant.DaemonConsumer) freshNaming {
+	f := freshNaming{durableNames: names, fixed: fixed}
+	for _, row := range rows {
+		if row.FixedName {
+			f.fixedNames = append(f.fixedNames, row.Name)
+		}
+	}
+	return f
+}
+
+func (f freshNaming) owner(name string) consumerNaming {
+	if slices.Contains(f.fixedNames, name) {
+		return f.fixed
+	}
+	return f.durableNames
+}
+
+func (f freshNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	return f.owner(config.Durable).open(ctx, config)
+}
+
+func (f freshNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	return f.owner(name).info(ctx, name)
+}
+
+func (f freshNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	return f.owner(physical).again(ctx, physical)
 }
