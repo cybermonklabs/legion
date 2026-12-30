@@ -23,11 +23,10 @@ const holdBarrierID = "hold-123"
 // A held command puts the bucket barrier's key, hold.barrier, into each copied bucket with its hold
 // id as the plain value (holdrecord.Barrier). No reader of the role or interest bucket takes it for
 // a record: the role claim view gives no role to a session named after the hold (RolesHeldBy), the
-// listing every release, renewal and reaper sweep reads holds no claim of it (roleClaimsUntil), the
-// role claim scan Open makes takes no revision of it (roleRevisions), and the interest watcher
-// keeps no row of it and logs no undecodable value for it. A claim and an unreadable interest
-// stored after the barrier are the controls: the view reads past the barrier, and the log takes
-// the interest watcher's warning for a value it cannot decode.
+// listing every release, renewal and reaper sweep reads holds no claim of it (roleClaimsUntil), and
+// the interest watcher keeps no row of it and logs no undecodable value for it. A claim and an
+// unreadable interest stored after the barrier are the controls: the view reads past the barrier,
+// and the log takes the interest watcher's warning for a value it cannot decode.
 func TestTheHoldBarrierKeyIsNoRoleClaimAndNoInterest(t *testing.T) {
 	var logs logtest.Buffer
 	conn, cleanup := connectNATS(t)
@@ -83,9 +82,6 @@ func TestTheHoldBarrierKeyIsNoRoleClaimAndNoInterest(t *testing.T) {
 	}
 	if len(claims) != 1 || claims[0].Role != "reviewer" {
 		t.Fatalf("the role claim listing = %+v, want the control claim alone, without %s", claims, kvrecords.HoldBarrierKey)
-	}
-	if revision, held := registry.restoredRoleRevisions[kvrecords.HoldBarrierKey]; held {
-		t.Fatalf("the role claim scan took revision %d of %s, want none", revision, kvrecords.HoldBarrierKey)
 	}
 
 	logtest.AwaitLogged(t, &logs, "the interest watcher's warning for the control's unreadable interest",

@@ -40,8 +40,10 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func encodeAnswer(issuer nkeys.KeyPair, req Request, now time.Time, decision Decision, refusal error) (string, error) {
@@ -49,7 +51,7 @@ func encodeAnswer(issuer nkeys.KeyPair, req Request, now time.Time, decision Dec
 	if err != nil {
 		return "", err
 	}
-	user, refused := admit(config.GlobalNATSAccount, inventory, req, now, decision, asRefusal(refusal))
+	user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, asRefusal(refusal))
 	return sign(issuer, req, user, refused)
 }
 
@@ -642,7 +644,7 @@ func TestTheAdmittedUserIsNarrowedAndDeniedTheProtectedConsumers(t *testing.T) {
 			deps := Deps{ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now }, Hold: protectedHold(t, row.phase), StreamsOperatorMade: true}
 			decision, err := Decide(t.Context(), deps, holdServices, serviceRequest(row.token))
 			require.NoError(t, err)
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
 			require.Nil(t, refused)
 			require.Equal(t, row.streams, streamWriters(natsgrant.Permissions{Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny}), "the user's stream calls")
 			for _, subject := range row.denied {
@@ -668,7 +670,7 @@ func TestAGrantOfStreamCallsAloneIsRefusedOnceNarrowed(t *testing.T) {
 		t.Helper()
 		decision, err := outsideTheHold(t.Context(), Deps{StreamsOperatorMade: operatorMade}, given)
 		require.NoError(t, err)
-		return admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
+		return admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
 	}
 	user, refused := answer(t, false)
 	require.Nil(t, refused)
@@ -1402,7 +1404,7 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
 			require.Equal(t, row.refusal, response.Error)
-			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
+			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
 			if row.refusal != "" {
 				require.Empty(t, response.Jwt, "a user was encoded for a grant naming a system subject")
 				require.NotNil(t, refused)
@@ -1578,4 +1580,19 @@ func must[T any](value T, err error) T {
 		panic(err)
 	}
 	return value
+}
+
+func TestAnAdmittedUserHoldsEachSubjectOnce(t *testing.T) {
+	t.Parallel()
+	_, userKey := testnats.User(t)
+	now := time.Now()
+	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey}, now, Decision{
+		Grant:   natsgrant.Permissions{Publish: []string{"b", "a", "b"}, Subscribe: []string{"c", "c"}, PublishDeny: []string{"a.x", "a.x"}, SubscribeDeny: []string{"c.x", "c.x"}},
+		Expires: now.Add(time.Hour),
+	}, nil)
+	require.Nil(t, refused, "%+v", refused)
+	for _, list := range []jwt.StringList{user.Pub.Allow, user.Sub.Allow, user.Pub.Deny, user.Sub.Deny} {
+		require.NotEmpty(t, list)
+		require.Len(t, slices.Compact(slices.Sorted(slices.Values(list))), len(list), "%q", list)
+	}
 }

@@ -113,7 +113,7 @@ Without `--hold`, `recreate` refuses before it reads any other argument: it exit
 No reading of pods, processes or connections proves that no writer runs: a writer can connect, write and leave between two reads; the hub's `auth.conf` shows neither the grants each server has loaded nor the auth service's per-connection decisions; and a server-side writer (a stream source, a republish, a push consumer) needs no connection.
 Before its first delete it takes what that backup covered from the backup's signed done entry, never from the manifest file alone: the manifest must hash to the sha256 the entry records, the entry must record each bucket's archive sha256, and each archive must be there, readable, and hash to it; anything less refuses, naming the bucket, and deletes nothing.
 Each held command changes the buckets on the operator's one connection under the held grant, checks each protected stream against what it did (the postcheck) and writes its done entry.
-A command that fails after its intent writes a stop entry recording what its runs left: `unchanged`, or every change they made and did not undo (a recreate that deleted a bucket, a restore that left its stream deleted, a census's removals and its barrier key in the selection bucket), and after an UNKNOWN `unknown: read …; unread …; <what changed>`, never `unchanged`; `hold release` then ends the hold when every stop left nothing changed, and `hold abort` when one changed something; each removes the barrier key from every bucket before the row leaves `held` (see [The barrier key at a hold's end](writer-hold.md#the-barrier-key-at-a-holds-end)).
+A command that fails after its intent writes a stop entry recording what its runs left: `unchanged`, or every change they made and did not undo (a recreate that deleted a bucket, a restore that left its stream deleted, a census's removals and its barrier key in the selection bucket), and after an UNKNOWN `unknown: read …; unread …; <what changed>`, never `unchanged`; `hold release` then ends the hold when every stop left nothing changed, and `hold abort` when one changed something; each removes the barrier key from every bucket before the row leaves `held`.
 Once `hold release` or `hold abort` is done, no command is admitted in that hold.
 The hold stays set until then: `envoy-infra hold release --hold ID --reason R --nats URL...` ends it.
 
@@ -141,8 +141,8 @@ Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
 More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
-`gcp:NatsHub` deploy, refuses it, and the listener's start then stops with an error naming
-`ENVOY_NATS_REPLICAS`.
+`gcp:NatsHub` deploy, refuses it: the listener stays up, not ready, and logs
+`start refused by the NATS cluster's state; retrying` with `ENVOY_NATS_REPLICAS=<n>` at each try.
 
 No listener creates the key-value buckets it keeps a copy of: `envoy_interests`, `envoy_roles`,
 `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`, and nothing configures one to. A

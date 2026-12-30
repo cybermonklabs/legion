@@ -53,6 +53,7 @@ workspace_sources(
 # keep
 exports_files(
     [
+        "docker/Dockerfile",
         "docker/rds-global-bundle.pem",
     ],
     visibility = ["//packages/envoy:__subpackages__"],
@@ -72,6 +73,12 @@ exports_files(
 exports_files(
     ["docs/architecture.md"],
     visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["deploy/envoy-watchdog.sh"],
+    visibility = ["//packages/envoy/infra/host:__pkg__"],
 )
 
 # keep

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
@@ -315,12 +316,10 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	}
 }
 
-// The service's own connection is listed by the hub as `envoy-auth <version> hold-aware` when the
-// replica reads the hold row (Deps.Hold != nil), and `envoy-auth <version>` without ` hold-aware`
-// when it does not (Deps.Hold == nil), under the service's static user, taking its reply inboxes
-// under _INBOX_envoy_auth: the writer hold's report (envoy-infra hold) admits a connection of the
-// service's user only with ` hold-aware`, so a replica that reads no hold row stops a hold rather
-// than serving it.
+// The hub lists the service's own connection under the service's static user by the levels that it
+// offers, and with ` hold-aware` after them only where the replica reads the hold row: the writer
+// hold's report (envoy-infra hold) admits a connection of that user only with that mark, so a replica
+// that reads no hold row stops a hold rather than serving it.
 func TestTheServicesConnectionIsNamedHoldAware(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -349,11 +348,11 @@ func TestTheServicesConnectionIsNamedHoldAware(t *testing.T) {
 	t.Run("without HoldRead, connection is not marked hold-aware", func(t *testing.T) {
 		service := startService(t, url, keys, Deps{}, Decide)
 		defer service.Close()
-		require.Equal(t, "_INBOX_envoy_auth", service.conn.Opts.InboxPrefix)
+		require.Equal(t, "_INBOX_envoy_auth", hubConn(t, service).Opts.InboxPrefix)
 		names := listNames()
 		require.Len(t, names, 1, "the hub lists %d connections of the service's user", len(names))
-		require.True(t, strings.HasPrefix(names[0], "envoy-auth ") && !strings.Contains(names[0], "hold-aware") &&
-			len(strings.Fields(names[0])) == 2, "the service's connection is named %q", names[0])
+		name, _ := bus.CutConnectionBuild(names[0])
+		require.Equal(t, loginName(OfferedLevels(Settings{})), name)
 	})
 
 	t.Run("with HoldRead, connection is marked hold-aware", func(t *testing.T) {
@@ -361,43 +360,12 @@ func TestTheServicesConnectionIsNamedHoldAware(t *testing.T) {
 		signer := newHoldSigner(t)
 		service := startService(t, url, keys, Deps{Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil)}, Decide)
 		defer service.Close()
-		require.Equal(t, "_INBOX_envoy_auth", service.conn.Opts.InboxPrefix)
+		require.Equal(t, "_INBOX_envoy_auth", hubConn(t, service).Opts.InboxPrefix)
 		names := listNames()
 		require.Len(t, names, 1, "the hub lists %d connections of the service's user", len(names))
-		require.True(t, strings.HasPrefix(names[0], "envoy-auth ") && strings.HasSuffix(names[0], " hold-aware") &&
-			len(strings.Fields(names[0])) == 3, "the service's connection is named %q", names[0])
+		name, _ := bus.CutConnectionBuild(names[0])
+		require.Equal(t, loginName(OfferedLevels(Settings{}))+" hold-aware", name)
 	})
-}
-
-// A broker whose image stamped its commit (docker/Dockerfile's -X of internal/buildversion's
-// commit, which buildversion.ConnectionBuild answers as legion@<commit>) names its auth service's
-// connection `envoy-auth <the commit's first 12 characters> hold-aware` when hold-aware (and
-// `envoy-auth <the commit's first 12 characters>` when not), the build bus appends to every
-// connection name after it, and bus.CutConnectionBuild takes that build off again leaving the name
-// whole. A build that holds no commit names its connection `envoy-auth dev hold-aware` (or
-// `envoy-auth dev` when not hold-aware).
-func TestAStampedBuildNamesItsCommitInTheServicesConnectionName(t *testing.T) {
-	// Not parallel: it swaps connectionBuild, the package variable the service's connection name is
-	// built from.
-	const commit = "0123456789abcdef0123456789abcdef01234567"
-	previous := connectionBuild
-	t.Cleanup(func() { connectionBuild = previous })
-	connectionBuild = func() string { return "legion@" + commit }
-	name := connectionName(true)
-	require.Equal(t, "envoy-auth 0123456789ab hold-aware", name, "a stamped build's hold-aware connection does not name its commit")
-	listed, cut := bus.CutConnectionBuild(name + " legion@" + commit)
-	require.True(t, cut, "the build bus appends to %q was not cut", name)
-	require.Equal(t, name, listed, "the name less the build bus appends is not the service's own")
-
-	plain := connectionName(false)
-	require.Equal(t, "envoy-auth 0123456789ab", plain, "a stamped build's non-hold-aware connection does not name its commit")
-	listed, cut = bus.CutConnectionBuild(plain + " legion@" + commit)
-	require.True(t, cut, "the build bus appends to %q was not cut", plain)
-	require.Equal(t, plain, listed, "the name less the build bus appends is not the service's own")
-
-	connectionBuild = func() string { return "" }
-	require.Equal(t, "envoy-auth dev hold-aware", connectionName(true), "a build with no commit named one")
-	require.Equal(t, "envoy-auth dev", connectionName(false), "a build with no commit named one")
 }
 
 func TestTheHubRefusesASessionWhosePersonDispatchHolds(t *testing.T) {
@@ -579,7 +547,7 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 		require.NoError(t, err)
 		defer hung.Close()
 		received := make(chan struct{})
-		_, err = hung.QueueSubscribe(authSubject, queueGroup, func(*nats.Msg) { close(received) })
+		_, err = hung.QueueSubscribe(authSubject, natslevel.Queue(0), func(*nats.Msg) { close(received) })
 		require.NoError(t, err)
 		require.NoError(t, hung.FlushWithContext(testnats.Context(t)))
 
@@ -641,7 +609,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	const late = time.Minute
 	keys := testnats.NewCalloutKeys(t)
 	wire := newAuthWire(t, keys)
-	url := testnats.StartWithCallout(t, keys, wire.static)
+	url := startPatientCallout(t, keys, wire.static)
 	wire.listen(t, url)
 
 	issued := time.Now().Truncate(time.Second)
@@ -673,6 +641,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"webhook-listener", natscred.ServiceUser, long(webhookListenerAccount), capped},
 		{"edge-listener", natscred.ServiceUser, long(edgeAccount), capped},
 		{"daemon", natscred.ServiceUser, long(daemonAccount), capped},
+		{"broker-wake", natscred.ServiceUser, long("system:serviceaccount:example-ns:broker-wake"), capped},
 		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
 		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
 		{"stepdown", natscred.StepDownUser, long(stepdownAccount), capped},
@@ -691,6 +660,9 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
 	settings.Services = append(slices.Clone(holdServices), edge...)
+	broker, err := config.ParseNATSServices("broker-wake/-/*=system:serviceaccount:example-ns:broker-wake", boot.Settings{})
+	require.NoError(t, err)
+	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)
 	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := Decide(ctx, deps, services, req)

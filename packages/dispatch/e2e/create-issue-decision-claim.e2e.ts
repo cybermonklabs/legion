@@ -1,6 +1,7 @@
 /** @stack real the server's search answers the typed title, and the answered ask it lists is its
  *  ranking */
 import { answerAsk, createAsk, createIssue, createProject, getIssueDecisions } from "./api";
+import { searchable } from "./search";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -34,6 +35,7 @@ test("the dialog lists the answered ask it found and claims nothing about what s
     selected: ["North"],
     text: "The north one, which holds them all winter.",
   });
+  await searchable(draftTitle, "ask", ask.id);
 
   await expect
     .poll(async () => (await getIssueDecisions(issue.key)).entries)

@@ -64,7 +64,7 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 		return rig.published.tookOn(contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created"), created)
 	})
 	atRest("the holder resting after reading the comment against the earlier event's back-off")
-	key := model.CommentMentionIdempotencyKey(comment, "session:s-order", "steer")
+	key := model.CommentMentionIdempotencyKey(comment, "session:s-order", "steer", 1)
 	if sends := listener.sendsUnder(key); len(sends) > 0 {
 		t.Fatalf("the mention was sent (%v) while the earlier event of T-1 still owed s-order's subject: it would reach s-order before that event", sends)
 	}
@@ -114,7 +114,7 @@ func TestARoleMentionReachesTheHolderAtDeliveryNotTheHolderAtTheWrite(t *testing
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 	waitFor(t, fmt.Sprintf("the comment's event %d published", created), func() bool { return publishedAt(t, rig.database, created) != nil })
 
-	key := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer")
+	key := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer", 1)
 	if lane := listener.lanes.of(second); countOfCopies(lane, sendOf(key)) != 1 ||
 		lane[indexOf(lane, sendOf(key))].key != contracts.AgentSendDedupeKey(second, key) {
 		t.Fatalf("%s, who holds the role at delivery, holds %+v, want the mention once under %q (the stand-in took %v)",

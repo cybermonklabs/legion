@@ -38,7 +38,7 @@ type census struct {
 // listenerShape is the durable a listener of machineID creates (cmd/listener, durable.go).
 func listenerConsumer(name string) *natsgo.ConsumerConfig {
 	return &natsgo.ConsumerConfig{
-		Durable: name, DeliverSubject: natsgo.NewInbox(), FilterSubjects: bus.StreamSubjects(),
+		Durable: name, DeliverSubject: natsgo.NewInbox(), FilterSubject: bus.ListenerDurableFilter,
 		AckPolicy: natsgo.AckExplicitPolicy,
 	}
 }
@@ -147,7 +147,7 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	})
 	require.NoError(t, err)
 	planted := listenerConsumer(bus.ListenerDurable("x"))
-	planted.FilterSubjects = []string{"notifications.dispatch.issue.PRIV.>"}
+	planted.FilterSubject = "notifications.dispatch.issue.PRIV.>"
 	_, err = c.js.AddConsumer(bus.Stream, planted)
 	require.NoError(t, err)
 	interests := "KV_" + bus.InterestBucket
@@ -804,6 +804,45 @@ func TestStreamsCensusLeavesAProtectedConsumerBehindTheAuthService(t *testing.T)
 	require.ErrorContains(t, context.Cause(ctx), `Publish to "$JS.API.CONSUMER.DELETE.`+bus.Stream+"."+bus.DispatchDeliveryDurable+`"`)
 	require.Empty(t, report.Changes)
 	require.Contains(t, c.consumers(t, bus.Stream), bus.DispatchDeliveryDurable)
+}
+
+// A listener that runs an earlier build still reads its durable, which filters on that build's
+// notification subjects (bus.StreamSubjects), so the census leaves such a durable as it is: one on
+// this build's whole list, and one on a list without the lanes the stream does not carry. A
+// listener's durable that names any other subject is removed, and so is one on that list that
+// delivers to no reply inbox.
+func TestStreamsCensusKeepsAnEarlierListenersDurable(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	leave := func(machineID, deliver string, filters []string) *natsgo.ConsumerInfo {
+		t.Helper()
+		config := listenerConsumer(bus.ListenerDurable(machineID))
+		config.DeliverSubject, config.FilterSubject, config.FilterSubjects = deliver, "", filters
+		_, err := c.js.AddConsumer(bus.Stream, config)
+		require.NoError(t, err)
+		info, err := c.js.ConsumerInfo(bus.Stream, config.Durable)
+		require.NoError(t, err)
+		return info
+	}
+	whole := leave("whole", natsgo.NewInbox(), bus.StreamSubjects())
+	fewer := leave("fewer", natsgo.NewInbox(), slices.DeleteFunc(bus.StreamSubjects(), func(subject string) bool { return bus.StreamFilterLaneOf(subject) != "" }))
+	other := leave("other", natsgo.NewInbox(), []string{"notifications.agent.>", "notifications.dispatch.issue.PRIV.>"})
+	plant := leave("plant", "_INBOX.plant", bus.StreamSubjects())
+	in := c.input()
+	in.Consumers = streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub", "whole", "fewer", "other", "plant"}})
+
+	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), in)
+	require.NoError(t, err)
+	for _, kept := range []*natsgo.ConsumerInfo{whole, fewer} {
+		t.Run("keeps "+kept.Name, func(t *testing.T) { c.requireConsumerKept(t, bus.Stream, kept) })
+	}
+	for _, removed := range []*natsgo.ConsumerInfo{other, plant} {
+		t.Run("removes "+removed.Name, func(t *testing.T) {
+			requireFinding(t, report.Changes, bus.Stream, removed.Name, "removed")
+			require.NotContains(t, c.consumers(t, bus.Stream), removed.Name)
+		})
+	}
+	require.Len(t, report.Changes, 2, "%v", report.Lines())
 }
 
 // Every durable of the notification stream that natsgrant's grants name

@@ -41,9 +41,21 @@ func AuthServiceUser(keys testnats.CalloutKeys) core.User {
 // users, with the auth callout.
 func AuthConf(t testing.TB, keys testnats.CalloutKeys, users ...core.User) string {
 	t.Helper()
+	return authConf(t, keys, nil, users)
+}
+
+// AuthConfAtLevel renders the hub's authorization with its login level.
+func AuthConfAtLevel(t testing.TB, keys testnats.CalloutKeys, level int, users ...core.User) string {
+	t.Helper()
+	return authConf(t, keys, &level, users)
+}
+
+func authConf(t testing.TB, keys testnats.CalloutKeys, level *int, users []core.User) string {
+	t.Helper()
 	a := core.Authorization{
-		Users:   append([]core.User{AuthServiceUser(keys)}, users...),
-		Callout: &core.AuthCallout{Issuer: keys.IssuerPublic, XKey: keys.XKeyPublic, ServiceUser: "envoy-auth"},
+		Users:      append([]core.User{AuthServiceUser(keys)}, users...),
+		Callout:    &core.AuthCallout{Issuer: keys.IssuerPublic, XKey: keys.XKeyPublic, ServiceUser: "envoy-auth"},
+		LoginLevel: level,
 	}
 	text, err := a.Render([]string{"auth.conf of the writer hold's chart fixture"})
 	if err != nil {

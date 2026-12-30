@@ -196,8 +196,12 @@ again, verify-only, and run the restore again.
 ### `hold set`'s steps
 
 1. The preflight: the render from ConfigMap `envoy-nats-config` and StatefulSet `envoy-nats`, each
-   server's `/varz`, `/routez`, `/leafz` and `/gatewayz`, and each protected stream. While the row
-   is still `prepare`, the probe runs once and must be admitted, so its
+   server's `/varz`, `/routez`, `/leafz` and `/gatewayz`, and each protected stream. The render may
+   hold one static user, the auth service's. On a hub with a `loginLevel`, `auth_users` holds the
+   level's name after that user's key, which admits no client. The preflight takes it only where
+   `core.LoginLevelOf` finds the level's name, queue and number equal in the configuration that the
+   servers read, with `nats.conf` around `auth.conf`, and this release has a record of the level.
+   While the row is still `prepare`, the probe runs once and must be admitted, so its
    refusal in that hold cannot come from its own credential; a probe the hub refuses here stops
    `hold set`, naming the probe's error, before its intent and its move of the row. The probe's
    token is verified first as the auth service verifies it, against the published keys of the

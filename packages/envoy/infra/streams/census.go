@@ -58,6 +58,8 @@ type ConsumerShape struct {
 	// AnyFilter is a durable whose filter subjects its creator chooses, which the grant that makes
 	// it cannot hold back: the shape takes any, and FilterSubjects is empty.
 	AnyFilter bool
+	// FewerFilters is a durable that may name only some of FilterSubjects, and at least one.
+	FewerFilters bool `json:"-"`
 	// Push is a consumer that delivers to a reply inbox its client's connection made for it
 	// (nats.Conn.NewInbox): nats.go's own, _INBOX.<nuid>, or <prefix>.<nuid> under one of Inboxes;
 	// a consumer with no deliver subject is a pull consumer.
@@ -99,9 +101,11 @@ type ConsumerSet struct {
 }
 
 // DeclaredConsumers are the consumer shapes the declared set names but the recorded session
-// consumers: each listener's durable (bus.ListenerDurable), a push consumer of every notification
-// subject the build carries, acknowledged one at a time, delivering under nats.go's _INBOX or, for
-// an edge listener, its machine's inbox prefix (natsgrant.EdgeInboxPrefix); Dispatch's three
+// consumers: each listener's durable (bus.ListenerDurable), a push consumer of every subject the
+// stream stores, acknowledged one at a time, delivering under nats.go's _INBOX or, for
+// an edge listener, its machine's inbox prefix (natsgrant.EdgeInboxPrefix), and the same durable
+// over subjects of bus.StreamSubjects alone, which a listener that runs an earlier build reads,
+// some with fewer subjects than this build's; Dispatch's three
 // durables, in the shape its intakes build them on (bus.DispatchDeliveryConsumer,
 // bus.DispatchJobConsumer, bus.DispatchLegionStateConsumer), and the delivery durable also in the
 // fallback form its intake creates while its grant refuses the shape's filters, one push consumer
@@ -143,10 +147,13 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	}
 	shapes = append(shapes, ConsumerShape{Stream: recordsStream, Ordered: true, Inboxes: edges})
 	for index, machineID := range set.ListenerMachineIDs {
-		shapes = append(shapes, ConsumerShape{
-			Stream: bus.Stream, Name: bus.ListenerDurable(machineID), FilterSubjects: bus.StreamSubjects(),
+		listener := ConsumerShape{
+			Stream: bus.Stream, Name: bus.ListenerDurable(machineID), FilterSubjects: []string{bus.ListenerDurableFilter},
 			Push: true, Inboxes: edges[index : index+1 : index+1], AckPolicy: nats.AckExplicitPolicy,
-		})
+		}
+		earlier := listener
+		earlier.FilterSubjects, earlier.FewerFilters = bus.StreamSubjects(), true
+		shapes = append(shapes, earlier, listener)
 	}
 	fallback := bus.DispatchDeliveryConsumer()
 	fallback.FilterSubject, fallback.FilterSubjects = bus.DispatchDeliveryFallbackFilter, nil
@@ -538,8 +545,12 @@ func nuidLike(s string) bool {
 // none does.
 func configMismatch(shape ConsumerShape, config nats.ConsumerConfig) string {
 	want, got := slices.Sorted(slices.Values(shape.FilterSubjects)), slices.Sorted(slices.Values(filterSubjects(config)))
+	filtered := shape.AnyFilter || slices.Equal(want, got)
+	if shape.FewerFilters {
+		filtered = len(got) > 0 && !slices.ContainsFunc(got, func(filter string) bool { return !slices.Contains(want, filter) })
+	}
 	switch {
-	case !shape.AnyFilter && !slices.Equal(want, got):
+	case !filtered:
 		return fmt.Sprintf("its filter subjects are %v, want %v", got, want)
 	case shape.Push != (config.DeliverSubject != ""):
 		return fmt.Sprintf("its deliver subject is %q", config.DeliverSubject)

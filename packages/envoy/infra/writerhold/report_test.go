@@ -24,7 +24,7 @@ import (
 )
 
 // holdAwareName is the test auth service's connection name, as a hold-aware build names its own.
-const holdAwareName = "envoy-auth test hold-aware"
+const holdAwareName = "envoy-broker-callout levels=0-1 hold-aware"
 
 // calloutRig is a three-member hub behind an auth callout whose auth service is the test's own
 // (callout): the operator as a static user with the operator's inbox prefix (caller), a static
@@ -850,7 +850,7 @@ func TestHoldReportStopsOnANoHoldReadReplica(t *testing.T) {
 	t.Cleanup(nc.Close)
 
 	_, err = Report{Hub: h.op.Hub, Declared: declared, AuthUser: render.AuthUser, Wait: (&waits{}).wait}.Run(ctx, nc)
-	requireRefusal(t, err, StepReport, fmt.Sprintf("user %q", render.AuthUser), `name "envoy-auth `)
+	requireRefusal(t, err, StepReport, fmt.Sprintf("user %q", render.AuthUser), `name "envoy-broker-callout levels=`)
 	require.NotContains(t, err.Error(), " hold-aware", "the non-hold-reading replica must not name itself hold-aware")
 
 	off.Close()

@@ -24,7 +24,7 @@ const connzTries = 3
 const reportRounds = 3
 
 // holdAware ends the name of the auth service's own connection in a build that refuses every client
-// but the operator during a hold (`envoy-auth <version> hold-aware`), before the build bus appends
+// but the operator during a hold (`envoy-broker-callout levels=0-1 hold-aware`), before the build bus appends
 // to every connection name of a stamped binary (namedHoldAware); an older replica's does not.
 const holdAware = " hold-aware"
 

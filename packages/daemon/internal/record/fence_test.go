@@ -371,6 +371,7 @@ var openTables = map[string]string{
 	"state_publication":           "the project's last published state event, one row a project",
 	"state_published":             "the highest state sequence the outbox has published, one row a project, raised as the state lane finishes its rows",
 	"admission_rank":              "admission's rank decision, one row a project, which each write keeps by its version (M6)",
+	"admission_blockers":          "the blockers Dispatch showed of the project's issues, one row a project, which only a holder of the admission lock writes",
 	"schema_version":              "the migrator's record of the migrations it applied",
 	"consumer_positions":          "each consumer's stream position, one row a consumer",
 	"leader":                      "one writer epoch per project, serialized by the project writer's epoch lock",

@@ -229,10 +229,13 @@ func TestHoldTheRender(t *testing.T) {
 // static user is the auth service's, with the callout's grant, passes, and Render.AuthUser is that
 // user's public nkey, the authorized_user /connz shows for the auth service (report.go's
 // Report.AuthUser). A render whose declared servers each name another auth service user, through a
-// variable of the pod spec, stops the hold naming them. Production change that would fail it: a
-// check that skips a users entry, counts auth_users as the service, reads a missing permissions
-// block as no grant rather than every subject, accepts an entry beyond the callout's subjects, or
-// leaves AuthUser unset or set from one server alone.
+// variable of the pod spec, stops the hold naming them. A hub's login level adds one name to
+// auth_users that admits no client: it is no second user, at level 0 or above, and it hides none.
+// Production change that would fail it: a check that skips a users entry, counts auth_users as the
+// service, reads a missing permissions block as no grant rather than every subject, accepts an entry
+// beyond the callout's subjects, leaves AuthUser unset or set from one server alone, counts the
+// level's name as a user, or takes a name, a queue or a reported level that is not the one that
+// core's render writes, in auth.conf or in the nats.conf around it.
 func TestHoldStaticUsers(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	natsConf := holdtest.ChartNatsConf
@@ -268,6 +271,98 @@ func TestHoldStaticUsers(t *testing.T) {
 		requireRefusal(t, err, StepPreflight,
 			"static user envoy-listener-hub-a ("+listener.NKey+") beside the auth service's own",
 			"auth_callout's auth_users lists 2 users")
+	})
+	for _, level := range []int{0, 1} {
+		t.Run(fmt.Sprintf("login level %d", level), func(t *testing.T) {
+			r, err := precondition(t, natsConf, holdtest.AuthConfAtLevel(t, keys, level))
+			require.NoError(t, err)
+			require.Equal(t, keys.ServicePublic, r.AuthUser)
+		})
+	}
+	t.Run("a second keyed user at a login level", func(t *testing.T) {
+		_, err := precondition(t, natsConf, holdtest.AuthConfAtLevel(t, keys, 1, listener))
+		requireRefusal(t, err, StepPreflight,
+			"static user envoy-listener-hub-a ("+listener.NKey+") beside the auth service's own",
+			"auth_callout's auth_users lists 2 users")
+	})
+	replaced := func(text, old, with string) string {
+		t.Helper()
+		require.Contains(t, text, old)
+		return strings.Replace(text, old, with, 1)
+	}
+	around := func(text string) string {
+		t.Helper()
+		return replaced(natsConf, "include auth.conf;", "include auth.conf;\n"+text)
+	}
+	const (
+		name     = `"envoy-login-level-1"]`
+		reported = `{"envoy-login-level": "1"}`
+		queue    = `"$SYS.REQ.USER.AUTH envoy-auth-1"`
+		unread   = "a login level the hold cannot read: "
+	)
+	noLevel, atLevel := holdtest.AuthConf(t, keys), holdtest.AuthConfAtLevel(t, keys, 1)
+	for _, c := range []struct {
+		name, natsConf, authConf string
+		names                    []string
+	}{
+		{"a level its auth_users do not name", natsConf, replaced(atLevel, reported, `{"envoy-login-level": "0"}`),
+			[]string{unread, "server_metadata reports login level 0"}},
+		{"a level that only server_metadata reports", natsConf, replaced(atLevel, ", "+name, "]"),
+			[]string{unread, "server_metadata reports login level 1"}},
+		{"a level that only auth_users names", natsConf, replaced(atLevel, "server_metadata: "+reported, ""),
+			[]string{unread, "server_metadata reports no level"}},
+		{"a level that only the queue names", natsConf, replaced(noLevel, `"$SYS.REQ.USER.AUTH"`, queue),
+			[]string{"is granted subscribe $SYS.REQ.USER.AUTH envoy-auth-1, beyond"}},
+		{"another level's name", natsConf, replaced(atLevel, name, `"envoy-login-level-2"]`),
+			[]string{unread, "is not the one name of a level in auth_users", "auth_users lists 2 users"}},
+		{"a name that only begins as the level's", natsConf, replaced(atLevel, name, `"envoy-login-level-1x"]`),
+			[]string{unread, "is not the one name of a level in auth_users", "auth_users lists 2 users"}},
+		{"the level's name twice", natsConf, replaced(atLevel, name, `"envoy-login-level-1", `+name),
+			[]string{unread, "is not the one name of a level in auth_users", "auth_users lists 3 users"}},
+		{"the level's name before the service key", natsConf,
+			replaced(atLevel, fmt.Sprintf(`[%q, "envoy-login-level-1"]`, keys.ServicePublic), fmt.Sprintf(`["envoy-login-level-1", %q]`, keys.ServicePublic)),
+			[]string{unread, "is not the one name of a level in auth_users", "auth_users lists 2 users"}},
+		{"an adjacent unrecognized name", natsConf, replaced(atLevel, name, `"envoy-login-level-1x", `+name),
+			[]string{unread, "is not the one name of a level in auth_users", "auth_users lists 3 users"}},
+		{"one more name in auth_users", natsConf, replaced(atLevel, name, `"someone", `+name),
+			[]string{unread, "auth_users does not hold the key of each user and no other", "auth_users lists 3 users"}},
+		{"another level's queue", natsConf, replaced(atLevel, queue, `"$SYS.REQ.USER.AUTH envoy-auth-2"`),
+			[]string{unread, "are not the one allow"}},
+		{"a level that this release has no record of", natsConf,
+			strings.NewReplacer("envoy-auth-1", "envoy-auth-999", "envoy-login-level-1", "envoy-login-level-999", reported, `{"envoy-login-level": "999"}`).Replace(atLevel),
+			[]string{unread, "this release has no record of login level 999"}},
+		{"a user with a password under the level's name", natsConf, replaced(atLevel, "  users: [\n", "  users: [\n    { user: \"envoy-login-level-1\", password: \"x\" }\n"),
+			[]string{"static user envoy-login-level-1 beside the auth service's own"}},
+
+		{"a level that only nats.conf reports", around(`"server_metadata": ` + reported + ","), noLevel,
+			[]string{unread, "is not the one name of a level in auth_users"}},
+		{"nats.conf reports another level", around(`"server_metadata": {"envoy-login-level": "0"},`), atLevel,
+			[]string{unread, "is not the one name of a level in auth_users"}},
+		{"nats.conf reports a second level under another spelling", around(`"Server_Metadata": {"envoy-login-level": "0"},`), atLevel,
+			[]string{unread, "holds the key Server_Metadata, which no render writes"}},
+		{"nats.conf's authorization block names no level", around(noLevel), atLevel,
+			[]string{unread, "is not the one name of a level in auth_users"}},
+		{"nats.conf's authorization block names the level twice", around(replaced(atLevel, name, `"envoy-login-level-1", `+name)), atLevel,
+			[]string{unread, "auth_users lists 3 users"}},
+		{"nats.conf's authorization block has another level's queue", around(replaced(atLevel, queue, `"$SYS.REQ.USER.AUTH envoy-auth"`)), atLevel,
+			[]string{unread, "are not the one allow"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := precondition(t, c.natsConf, c.authConf)
+			requireRefusal(t, err, StepPreflight, c.names...)
+		})
+	}
+	t.Run("metadata of no login level", func(t *testing.T) {
+		_, err := precondition(t, around(`"server_metadata": {"region": "hub-a"},`), noLevel)
+		require.NoError(t, err)
+	})
+	t.Run("a numbered queue in default permissions without a level", func(t *testing.T) {
+		permissions := `"permissions": {"publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}}`
+		auth := replaced(noLevel, `, `+permissions, "")
+		auth = replaced(auth, "authorization {", `authorization {
+  default_permissions: {"publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH envoy-auth-1"]}}`)
+		_, err := precondition(t, natsConf, auth)
+		requireRefusal(t, err, StepPreflight, "is granted subscribe $SYS.REQ.USER.AUTH envoy-auth-1, beyond")
 	})
 
 	service := fmt.Sprintf(`{"nkey": %q, "permissions": {"publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}}}`, keys.ServicePublic)

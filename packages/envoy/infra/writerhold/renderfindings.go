@@ -1,12 +1,15 @@
 package writerhold
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 // check is the precondition on the render (step 1's: no static envoy-move user, and the render
@@ -16,8 +19,9 @@ import (
 // resolver), a subject mapping, an import or an export, a gateway block, a leafnodes block, a
 // cluster block without route authorization, no auth_callout or more than one authorization
 // block, the static envoy-move user, any other static user or credential beside the auth service's
-// own (the one user auth_callout's auth_users lists), an auth service user granted more than
-// subscribe $SYS.REQ.USER.AUTH and publish under $SYS._INBOX. (core.serviceGrantRefusal's rule),
+// own (the one user auth_callout's auth_users lists beside the name of the hub's login level, which
+// admits no client), a login level that is not as core renders it, an auth service user granted more
+// than subscribe $SYS.REQ.USER.AUTH and publish under $SYS._INBOX. (core.serviceGrantRefusal's rule),
 // and declared servers whose renders name different auth service users. Once nothing is found it
 // sets r.AuthUser to the one auth service user every server's render names.
 func (r *Render) check() error {
@@ -97,7 +101,7 @@ func renderFindings(m map[string]any, files map[string]string) ([]string, string
 	}
 	var service string
 	for _, k := range auth {
-		found, s := authorizationFindings(k, m[k], files)
+		found, s := authorizationFindings(k, m, files)
 		f = append(f, found...)
 		service = s
 	}
@@ -259,13 +263,54 @@ func commentName(files map[string]string, key string) string {
 // past the callout; the callout cutover removes it.
 const moveUser = "envoy-move"
 
+func withoutLevel(authUsers []string, parsed map[string]any) ([]string, bool, error) {
+	marked := slices.ContainsFunc(authUsers, func(name string) bool { return strings.HasPrefix(name, natslevel.MetadataKey) })
+	keys := keysOf(parsed, "authorization", "server_metadata")
+	for _, key := range keys {
+		_, reported := value(parsed[key], natslevel.MetadataKey)
+		marked = marked || reported
+	}
+	if !marked {
+		return authUsers, false, nil
+	}
+	effective := make(map[string]any, len(keys))
+	for _, key := range keys {
+		effective[key] = parsed[key]
+	}
+	var text bytes.Buffer
+	encoder := json.NewEncoder(&text)
+	// nats-server's configuration has no \u escape, which Go's JSON writes for the > of a subject.
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(effective); err != nil {
+		return authUsers, false, err
+	}
+	level, set, err := core.LoginLevelOf(text.Bytes())
+	if err == nil && level > 0 && !natslevel.Has(level) {
+		err = fmt.Errorf("this release has no record of login level %d", level)
+	}
+	if err != nil || !set {
+		return authUsers, false, err
+	}
+	return authUsers[:len(authUsers)-1], true, nil
+}
+
+func unnumberedRequestEntry(entry string) bool {
+	if !core.CalloutRequestEntry(entry) {
+		return false
+	}
+	fields := strings.Fields(entry)
+	level, _ := natslevel.ParseQueue(fields[len(fields)-1])
+	return level == 0
+}
+
 // authorizationFindings names, in the top-level authorization block key: no auth_callout, a
 // callout that places clients outside $G, a single user or a token, every static user but the
 // auth service's own, and an auth service grant wider than the callout's. It returns too the auth
-// service's user, the one entry auth_callout's auth_users lists, once it names a user of the block,
-// and "" otherwise.
-func authorizationFindings(key string, v any, files map[string]string) ([]string, string) {
+// service's user, the one entry auth_callout's auth_users lists beside the login level's name, once it
+// names a user of the block, and "" otherwise.
+func authorizationFindings(key string, parsed map[string]any, files map[string]string) ([]string, string) {
 	var f []string
+	v := parsed[key]
 	if _, ok := v.(map[string]any); !ok {
 		return []string{fmt.Sprintf("%s is not a block, so no auth_callout", key)}, ""
 	}
@@ -277,6 +322,7 @@ func authorizationFindings(key string, v any, files map[string]string) ([]string
 	}
 	callout, ok := value(v, "auth_callout", "auth_hook")
 	var authUsers []string
+	leveled := false
 	if !ok {
 		f = append(f, fmt.Sprintf("no auth_callout in %s", key))
 	} else {
@@ -291,6 +337,10 @@ func authorizationFindings(key string, v any, files map[string]string) ([]string
 		listed, _ := value(callout, "auth_users", "users")
 		for _, u := range asList(listed) {
 			authUsers = append(authUsers, fmt.Sprintf("%v", u))
+		}
+		var err error
+		if authUsers, leveled, err = withoutLevel(authUsers, parsed); err != nil {
+			f = append(f, "a login level the hold cannot read: "+err.Error())
 		}
 	}
 	listed, _ := value(v, "users")
@@ -324,7 +374,7 @@ func authorizationFindings(key string, v any, files map[string]string) ([]string
 			if !has {
 				perms, has = defaults, hasDefaults
 			}
-			f = append(f, serviceGrantFindings(u.label, perms, has)...)
+			f = append(f, serviceGrantFindings(u.label, perms, has, leveled)...)
 		case strings.HasPrefix(u.label, moveUser+" (") || u.label == moveUser:
 			f = append(f, fmt.Sprintf("the static %s user, which connects past the callout", u.label))
 		default:
@@ -353,9 +403,10 @@ func asList(v any) []any {
 // serviceGrantFindings names each way the auth service's user, label, is granted more than the
 // callout needs: nats-server reads no permissions, or a direction with no allow list, as everything
 // (server/client.go setPermissions), allow_responses lets it answer any request it receives, and an
-// allow entry must be under $SYS._INBOX. to publish, or $SYS.REQ.USER.AUTH (with any queue group)
-// to subscribe. A deny only narrows a grant, so none is read.
-func serviceGrantFindings(label string, perms any, has bool) []string {
+// allow entry must be under $SYS._INBOX. to publish, or $SYS.REQ.USER.AUTH to subscribe, with any
+// queue group but a numbered login level's, which leveled alone admits. A deny only narrows a grant,
+// so none is read.
+func serviceGrantFindings(label string, perms any, has, leveled bool) []string {
 	if !has {
 		return []string{fmt.Sprintf("the auth service's user %s has no permissions, so it may publish and subscribe to every subject", label)}
 	}
@@ -384,8 +435,12 @@ func serviceGrantFindings(label string, perms any, has bool) []string {
 	for _, k := range publish {
 		f = append(f, directionFindings(label, k, m[k], core.CalloutReplyEntry)...)
 	}
+	request := core.CalloutRequestEntry
+	if !leveled {
+		request = unnumberedRequestEntry
+	}
 	for _, k := range subscribe {
-		f = append(f, directionFindings(label, k, m[k], core.CalloutRequestEntry)...)
+		f = append(f, directionFindings(label, k, m[k], request)...)
 	}
 	return f
 }
