@@ -267,7 +267,7 @@ func passingRefusal(refusal *agentwire.Error) bool {
 
 func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
 	pool := w.a.S.Deps.Store.Pool
-	Page, err := goingrun.ReadContext(ctx, pool, w.run.ID, login)
+	page, err := goingrun.ReadContext(ctx, pool, w.run.ID, login)
 	if err != nil {
 		return "", err
 	}
@@ -276,8 +276,8 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 		return "", err
 	}
 	asked := changeplan.Request{Words: w.run.Words, Person: login, Now: w.a.S.Clock().Now()}
-	if Page != nil {
-		asked.Issue, asked.Project = Page.Issue, Page.Project
+	if page != nil {
+		asked.Issue, asked.Project = page.Issue, page.Project
 	}
 	for _, turn := range turns {
 		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Changed, Dropped: turn.Dropped})
