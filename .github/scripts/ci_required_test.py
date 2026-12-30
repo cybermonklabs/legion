@@ -320,6 +320,163 @@ class RequiredTest(RequiredFixture):
         self.git('checkout', '-q', '--detach', changed)
         self.assertEqual('', self.select(changed, 'source file //:BUILD.bazel', mode=('larger',)).stdout)
 
+    def test_design_rules_and_the_biome_pin_select_the_real_config_test(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        with contextlib.chdir(self.root):
+            for path in ('bun.lock', 'scripts/package.json',
+                         'scripts/biome-design/native-control.grit', 'scripts/biome-design/extra/rule.grit',
+                         'scripts/check-biome-design.sh'):
+                with self.subTest(path=path):
+                    self.write(path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design_test'}, inputs(self.base, head)[-1])
+                    self.base = head
+
+    def test_design_lint_runs_for_ignore_and_config_changes(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        with contextlib.chdir(self.root):
+            for path in ('biome.design.jsonc', '.gitignore', 'packages/dispatch/web/src/.gitignore',
+                         'packages/proof-editor/src/ui/biome.jsonc', 'packages/dispatch/web/src/biome.json',
+                         'packages/proof-editor/src/ui/.ignore'):
+                with self.subTest(path=path):
+                    self.write(path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design', 'check_biome_design_test'}, inputs(self.base, head)[-1])
+                self.base = head
+
+    def test_design_lint_leaves_symlinks_and_pattern_classes_to_biome(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        self.write('packages/proof-editor/BUILD')
+        root = 'packages/proof-editor/src'
+        self.write(f'{root}/panel.tsx', 'export const panel = <span />;')
+        (self.root / root / '.gitignore').symlink_to('panel.tsx')
+        self.write(f'{root}/generated/.gitignore', '/panel[[:digit:]].tsx\n')
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for path in (f'{root}/panel.tsx', f'{root}/generated/panel1.tsx'):
+                with self.subTest(path=path):
+                    self.write(path, 'export const panel = <button />;')
+                    self.git('add', '-f', '--', path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design'}, inputs(base, head)[-1])
+                base = head
+
+    def test_design_lint_runs_even_when_git_ignores_sources(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        self.write('.gitignore', '*.BACKUP.*\ndist/\n')
+        for package, sources in [('dispatch', 'web/src'), ('proof-editor', 'src')]:
+            root = f'packages/{package}'
+            self.write(f'{root}/BUILD')
+            self.write(f'{root}/.gitignore', f'/{sources}/parent-ignored.tsx\n!/{sources}/panel.BACKUP.tsx\n')
+            self.write(f'{root}/{sources}/.gitignore', '/source-ignored.tsx\n')
+            base = self.commit()
+            for name in ('parent-ignored.tsx', 'panel.BACKUP.tsx', 'source-ignored.tsx', 'dist/panel.css'):
+                with self.subTest(root=root, name=name), contextlib.chdir(self.root):
+                    path = f'{root}/{sources}/{name}'
+                    self.write(path, 'export const button = <button />;')
+                    self.git('add', '-f', '--', path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design'}, inputs(base, head)[-1])
+                base = head
+
+    def test_design_plugins_cannot_hide_behind_a_package_boundary(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        for boundary in ('BUILD', 'experimental/BUILD.bazel'):
+            with self.subTest(boundary=boundary), contextlib.chdir(self.root):
+                self.git('checkout', '-q', '--detach', self.base)
+                self.write('scripts/biome-design/experimental/uncovered.grit')
+                self.write('scripts/biome-design/' + boundary)
+                head = self.commit()
+                with self.assertRaisesRegex(SystemExit, 'scripts/biome-design'):
+                    inputs(self.base, head)
+
+    def test_design_lint_leaves_deletions_and_exclusions_to_the_wrapper(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        web = 'packages/dispatch/web/src'
+        self.write('packages/dispatch/BUILD')
+        self.write('packages/proof-editor/BUILD')
+        self.write(web + '/panel.tsx')
+        self.write(web + '/panel.test.tsx')
+        base = self.commit()
+        self.write(web + '/panel.test.tsx', 'edited')
+        edited = self.commit()
+        (self.root / web / 'panel.tsx').unlink()
+        deleted = self.commit()
+        for path in ('__tests__/widget.ts', '__fixtures__/component.tsx', 'fixtures/site.css', 'tests/other.js',
+                     'panel.e2e.ts', 'panel.spec.mjs'):
+            self.write('packages/proof-editor/src/' + path)
+        excluded = self.commit()
+        with contextlib.chdir(self.root):
+            for start, end in ((base, edited), (edited, deleted), (deleted, excluded)):
+                with self.subTest(start=start):
+                    self.git('checkout', '-q', '--detach', end)
+                    self.assertEqual({'check_biome_design'}, inputs(start, end)[-1])
+
+    def test_design_sources_select_only_the_design_check_in_required_ci(self):
+        design = '//scripts:check_biome_design'
+        guides = '//scripts:bun_test_semantic_line_breaks_guides'
+        self.results(f'source file //scripts:BUILD\nbun_test rule {design}\nbun_test rule {guides}\n'
+                     'bun_test rule //scripts:other', path='script_tests')
+        web = 'packages/dispatch/web/src'
+        editor = 'packages/proof-editor/src'
+        for directory in ('packages/dispatch', 'packages/proof-editor', web + '/child'):
+            self.write(directory + '/BUILD')
+        self.write(web + '/panel.tsx')
+        self.base = self.commit()
+        self.write(web + '/panel.tsx', 'changed')
+        changed = self.commit()
+        self.write(web + '/panel.tsx')
+        self.write(editor + '/style.css')
+        added = self.commit()
+        self.write(web + '/panel.tsx', 'changed')
+        self.write('CONTRIBUTING.md')
+        both = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write(web + '/child/unit.ts')
+        nested = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write(web + '/readme.txt')
+        self.write(editor + '/panel.tsx.bak')
+        non_sources = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        for path in (web + '-old/panel.tsx', editor + '2/style.css', 'packages/design/theme.ts'):
+            self.write(path)
+        unrelated = self.commit()
+        dispatch = 'source file //packages/dispatch:BUILD\n'
+        proof = 'source file //packages/proof-editor:BUILD\n'
+        combined = dispatch + proof + 'source file //:BUILD.bazel\n'
+        workspace = self.comparison('')
+        for head, rows, tests in (
+            (changed, dispatch, [design]),
+            (added, proof, [design]),
+            (both, combined, [guides, design]),
+            (nested, f'source file //{web}/child:BUILD\n', [design]),
+            (non_sources, dispatch + proof, [design]),
+            (unrelated, combined, []),
+        ):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.results(rows, path=workspace / 'results')
+                self.assertEqual(tests, self.select(head, rows).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', both)
+        self.assertEqual('', self.select(both, combined, mode=('larger',)).stdout)
+
+    def test_design_lint_selects_every_path_under_either_source_tree(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        roots = {'packages/dispatch': 'web/src', 'packages/proof-editor': 'src'}
+        for package in roots:
+            self.write(f'{package}/BUILD')
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for package, source in roots.items():
+                for name in ('readme.txt', 'panel.tsx.bak', 'README', 'child/BUILD.bazel'):
+                    path = f'{package}/{source}/{name}'
+                    with self.subTest(path=path):
+                        self.write(path)
+                        head = self.commit()
+                        self.assertEqual({'check_biome_design'}, inputs(base, head)[-1])
+                    base = head
+
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')
         (self.root / 'pkg/nested/removed').unlink()
@@ -350,6 +507,20 @@ sh_test rule //pkg/nested:unit
         self.assertIn('--package_path=%workspace%', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
+
+    def test_required_selection_without_known_failures(self):
+        selector, count = re.subn(r"(?m)^(KNOWN_FAILURES = \{\n)(?:    '//.*',\n)*(?=^})",
+                                  r'\1', SCRIPT.read_text())
+        self.assertEqual(1, count)
+        self.write('.github/scripts/ci-required.py', selector)
+        self.base = self.commit()
+        self.write('scripts/new')
+        head = self.commit()
+        rows = 'source file //scripts:BUILD\nsh_test rule //scripts:unit\n'
+        self.comparison(rows)
+        result = self.select(head, rows)
+        self.assertEqual(['//scripts:unit'], result.stdout.splitlines())
+        self.assertNotIn('Omitted from required check', result.stderr)
 
     def test_package_build_file_selects_gazelle(self):
         gazelle_labels = ['//:gazelle_test', '//:renamed_gazelle_check']
@@ -506,6 +677,13 @@ service_test rule {target}
         self.results(f'source file //{gcp}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
+
+    def test_a_change_of_a_pin_or_the_tools_selects_the_worker_pin_test(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        for changed, expected in (('', {'//packages/daemon:worker_omp_pin_test'}),
+                                  ('bazel/tools', {'//packages/daemon:worker_omp_pin_test'}), ('pkg', set())):
+            with self.subTest(changed=changed):
+                self.assertEqual(expected, related({changed}, {'packages/daemon': '100644'}, set()))
 
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
@@ -1102,7 +1280,9 @@ sh_test rule //pkg/new:moved
         chosen = {name: f'${{{{ steps.merge.outputs.{name} }}}}' for name in ('merge', 'base')}
         self.assertEqual({'BASE': chosen['base'], 'MERGE': chosen['merge']},
                          {name: plan['env'][name] for name in ('BASE', 'MERGE')})
-        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}'} | chosen, prepare['outputs'])
+        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}', 'attempt': '${{ steps.plan.outputs.attempt }}'}
+                         | chosen, prepare['outputs'])
+        self.assertEqual('${{ needs.prepare-packages.outputs.attempt }}', worker['env']['LEGION_PLAN_ATTEMPT'])
         base_step, = [step for step in ci['steps'] if step.get('name') == 'Find the comparison base']
         self.assertEqual({'CI_MERGE': '${{ needs.prepare-packages.outputs.merge }}',
                           'CI_MERGE_BASE': '${{ needs.prepare-packages.outputs.base }}'},
@@ -1162,9 +1342,9 @@ sh_test rule //pkg/new:moved
         output.unlink()
         result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
                                 env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'BASE': base,
-                                           'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1'})
+                                           'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1', 'GITHUB_RUN_ATTEMPT': '2'})
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual('parts=["layout","web","other"]\n', output.read_text())
+        self.assertEqual('parts=["layout","web","other"]\nattempt=2\n', output.read_text())
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
@@ -1350,6 +1530,8 @@ sh_test rule //pkg/new:moved
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
         self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
+        # The selection step runs the tested checkout's ci-larger-parts.py, as the merge of a pull request holds it.
+        self.write('.github/scripts/ci-larger-parts.py', SCRIPT.with_name('ci-larger-parts.py').read_text())
         self.write('zeta/change')
         head = self.commit()
         rows = ('source file //:BUILD.bazel\nsh_test rule //:trusted\n'
@@ -1369,7 +1551,7 @@ sh_test rule //pkg/new:moved
             result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
                                     env=dict(self.env, LEGION_PACKAGE_TESTS=mode,
                                              LEGION_PLAN_RESULT=plan, LEGION_PART_RESULT=parts,
-                                             RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment),
+                                             RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment), BEP_DIR=str(runner),
                                              STATUS=status, LEGION_BASE_SHA=self.base, TESTED_SHA=head))
             if status == '7' or (mode == 'required' and (plan, parts) != ('success', 'skipped')):
                 self.assertNotEqual(0, result.returncode)

@@ -11,8 +11,6 @@
 ["TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange"]	120
 ["TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary"]	120
 ["TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange"]	120
-["TestABootListingReadsWhoseMoveDecidesOnceForTheListing"]	120
-["TestABootListingsPersonsBacklogConfirmsNeverMergedWork"]	120
 ["TestABootLogsItsHoldBeforeItMigrates"]	120
 ["TestABootOverARecordWhoseInstallationReadFailsAnswersItsState"]	120
 ["TestABootReadingByIssueGivesAReviewRoleItsReviewCommitsReason"]	120
@@ -297,7 +295,7 @@
 ["TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain"]	120
 ["TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches"]	120
 ["TestAReadmissionResetsTheRootsFirstPhaseWorker"]	120
-["TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAgain"]	120
+["TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredReadsTheChildsTasksAndQueuesNoStart"]	120
 ["TestAReadmissionsStartAttemptedThreeTimesLaunchesItsClaimOnce"]	120
 ["TestAReadmittedArchitectIsNotSentTheUnconfirmedTaskOfTheRunBefore"]	120
 ["TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt"]	120
