@@ -56,23 +56,22 @@ func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pg
 // SendTxBatchUnnamed sends a batch in one exchange that prepares nothing, for texts a decorator bound
 // to a cut: none stays on its connection as a prepared statement.
 func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	tx, err := pooledTx(tx)
+	pooled, err := pooledTx(tx)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	if request, ok := tx.(*requestTx); ok {
+	if _, request := pooled.(*requestTx); request {
 		if err := requireBatchRules(ctx, batch); err != nil {
 			return errBatchResults{err: err}
 		}
-		observeUnnamed(ctx, request.Tx, batch)
 	}
-	if err := tx.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
+	if err := pooled.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
 		return errBatchResults{err: err}
 	}
 	if batch.Len() == 0 {
 		return &unnamedResults{}
 	}
-	return sendUnnamed(ctx, batch, c.p.batchTracer, tx.Conn())
+	return sendUnnamed(ctx, seenBatch(ctx, tx, batch), c.p.batchTracer, pooled.Conn())
 }
 
 type preparedResults struct {
@@ -122,7 +121,7 @@ func pooledTx(tx pgx.Tx) (pgx.Tx, error) {
 	}
 	under := tx
 	if request, ok := tx.(*requestTx); ok {
-		under = unobserved(request.Tx)
+		under = request.Tx
 	}
 	if _, plain := under.(*pgxpool.Tx); !plain {
 		return nil, fmt.Errorf("store: a %T sends no one-trip batch", under)
