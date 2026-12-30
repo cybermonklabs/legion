@@ -57,9 +57,9 @@ type kindServer struct {
 
 type kindHub struct {
 	*hubStack
-	text, kubeconfig string
-	client           kubernetes.Interface
-	files            map[string]hubfile.File
+	namespace, kubeconfig string
+	client                kubernetes.Interface
+	files                 map[string]hubfile.File
 }
 
 func requiredEnv(t *testing.T, name string) string {
@@ -69,17 +69,18 @@ func requiredEnv(t *testing.T, name string) string {
 	return value
 }
 
-func newKindHub(t *testing.T) *kindHub {
+func newKindHub(t *testing.T, namespace string) *kindHub {
 	t.Helper()
 	path := requiredEnv(t, "HUB_KIND_KUBECONFIG")
 	text, err := os.ReadFile(path)
 	require.NoError(t, err)
 	client, err := kubeclient.Open(string(text))
 	require.NoError(t, err)
-	return &kindHub{hubStack: newHubStackOn(t, string(text)), text: string(text), kubeconfig: path, client: client, files: map[string]hubfile.File{}}
+	return &kindHub{hubStack: newHubStackOn(t, string(text)), namespace: namespace, kubeconfig: path, client: client, files: map[string]hubfile.File{}}
 }
 
 func (h *kindHub) args(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {
+	args.Namespace = h.namespace
 	args.NatsImage = requiredEnv(h.t, "HUB_KIND_NATS_IMAGE")
 	args.ReloaderImage = requiredEnv(h.t, "HUB_KIND_RELOADER_IMAGE")
 	args.ExporterImage = requiredEnv(h.t, "HUB_KIND_EXPORTER_IMAGE")
@@ -112,10 +113,10 @@ func (h *kindHub) deploy(t *testing.T, name string, partition int, args *gcp.Clu
 	t.Helper()
 	h.partition = partition
 	settings := h.apply(h.args(args))
-	now, err := hubfile.Now(t.Context(), h.client, kindNamespace, kindHubName)
+	now, err := hubfile.Now(t.Context(), h.client, h.namespace, kindHubName)
 	require.NoError(t, err)
 	require.Equal(t, settings.AuthConf, now.AuthConf)
-	hub, err := h.client.AppsV1().StatefulSets(kindNamespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
+	hub, err := h.client.AppsV1().StatefulSets(h.namespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, volumeOf(now), hubVolumes(hub.Spec.Template.Spec), "the volume of the file before is gone")
 	if first, seen := h.files[name]; seen {
@@ -127,7 +128,7 @@ func (h *kindHub) deploy(t *testing.T, name string, partition int, args *gcp.Clu
 
 func (h *kindHub) kubectl(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	command := exec.CommandContext(t.Context(), "kubectl", append([]string{"--kubeconfig", h.kubeconfig, "--namespace", kindNamespace}, args...)...)
+	command := exec.CommandContext(t.Context(), "kubectl", append([]string{"--kubeconfig", h.kubeconfig, "--namespace", h.namespace}, args...)...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
@@ -140,7 +141,7 @@ func (h *kindHub) kubectl(t *testing.T, args ...string) (string, error) {
 func (h *kindHub) server(t *testing.T, i int) (kindServer, error) {
 	t.Helper()
 	name := fmt.Sprintf("%s-%d", kindHubName, i)
-	pod, err := h.client.CoreV1().Pods(kindNamespace).Get(t.Context(), name, metav1.GetOptions{})
+	pod, err := h.client.CoreV1().Pods(h.namespace).Get(t.Context(), name, metav1.GetOptions{})
 	if err != nil {
 		return kindServer{}, err
 	}
@@ -213,7 +214,7 @@ func (h *kindHub) servers(t *testing.T, names ...string) [3]kindServer {
 			}
 		}
 		if last == nil {
-			found, last = hubfile.OfPods(t.Context(), h.client, kindNamespace, kindHubName)
+			found, last = hubfile.OfPods(t.Context(), h.client, h.namespace, kindHubName)
 		}
 		if last != nil {
 			t.Logf("not yet: %v", last)
@@ -230,7 +231,7 @@ func (h *kindHub) servers(t *testing.T, names ...string) [3]kindServer {
 
 func (h *kindHub) shared(t *testing.T) map[string]string {
 	t.Helper()
-	held, err := h.client.CoreV1().ConfigMaps(kindNamespace).Get(t.Context(), kindShared, metav1.GetOptions{})
+	held, err := h.client.CoreV1().ConfigMaps(h.namespace).Get(t.Context(), kindShared, metav1.GetOptions{})
 	require.NoError(t, err)
 	return held.Data
 }
@@ -244,7 +245,7 @@ func (h *kindHub) settled(t *testing.T, names ...string) [3]kindServer {
 func (h *kindHub) replacePod(t *testing.T, i int, before kindServer) {
 	t.Helper()
 	name := fmt.Sprintf("%s-%d", kindHubName, i)
-	require.NoError(t, h.client.CoreV1().Pods(kindNamespace).Delete(t.Context(), name, metav1.DeleteOptions{}))
+	require.NoError(t, h.client.CoreV1().Pods(h.namespace).Delete(t.Context(), name, metav1.DeleteOptions{}))
 	testwait.WithinPolling(t, kindRoll, time.Second, "another pod "+name, func() bool {
 		after, err := h.server(t, i)
 		return err == nil && after.Pod != before.Pod
@@ -265,7 +266,7 @@ func (h *kindHub) compared(t *testing.T, name string) {
 	t.Helper()
 	digest, err := natslayout.DeclaredGraphDigestOf([]byte(h.files[name].AuthConf))
 	require.NoError(t, err)
-	_, err = h.client.CoreV1().ConfigMaps(kindNamespace).Create(t.Context(), &corev1.ConfigMap{
+	_, err = h.client.CoreV1().ConfigMaps(h.namespace).Create(t.Context(), &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: natsproof.ProofsConfigMap}, Data: map[string]string{natsproof.LayoutKey: digest},
 	}, metav1.CreateOptions{})
 	require.NoError(t, err)
@@ -287,7 +288,7 @@ func (h *kindHub) presents(t *testing.T, i int, only *tls.Config) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), kindAttempt)
 	defer cancel()
-	forward := exec.CommandContext(ctx, "kubectl", "--kubeconfig", h.kubeconfig, "--namespace", kindNamespace,
+	forward := exec.CommandContext(ctx, "kubectl", "--kubeconfig", h.kubeconfig, "--namespace", h.namespace,
 		"port-forward", "--address", "127.0.0.1", fmt.Sprintf("pod/%s-%d", kindHubName, i), ":8080")
 	var said bytes.Buffer
 	forward.Stderr = &said
@@ -319,7 +320,7 @@ func (h *kindHub) presents(t *testing.T, i int, only *tls.Config) error {
 // after it, on a real Kubernetes. scripts/e2e/hub-file-restart-kind.sh makes the cluster and runs it.
 func TestHubFileOnKubernetes(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
-	h := newKindHub(t)
+	h := newKindHub(t, kindNamespace)
 	step := func(name string, run func(t *testing.T)) {
 		began := time.Now()
 		if !t.Run(name, func(t *testing.T) {
@@ -366,13 +367,13 @@ func TestHubFileOnKubernetes(t *testing.T) {
 		require.NotEqual(t, after[0].Accounts, after[2].Accounts, "the file brings accounts")
 		require.Equal(t, before[:2], after[:2], "a held server neither restarts nor reloads, and keeps its accounts")
 		require.Equal(t, old, h.shared(t), "the old place is as it was")
-		held, err := h.client.AppsV1().StatefulSets(kindNamespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
+		held, err := h.client.AppsV1().StatefulSets(h.namespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
 		require.NoError(t, err)
 		h.compared(t, "a")
 		h.refused(h.args(dropped(fileA())), "dropSharedAuthConf", "2 of 3 servers do not have the StatefulSet's pod template of now")
-		require.NoError(t, h.client.CoreV1().ConfigMaps(kindNamespace).Delete(t.Context(), natsproof.ProofsConfigMap, metav1.DeleteOptions{}))
+		require.NoError(t, h.client.CoreV1().ConfigMaps(h.namespace).Delete(t.Context(), natsproof.ProofsConfigMap, metav1.DeleteOptions{}))
 		h.refused(h.args(dropped(fileA())), "dropSharedAuthConf", "has no key layout")
-		again, err := h.client.AppsV1().StatefulSets(kindNamespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
+		again, err := h.client.AppsV1().StatefulSets(h.namespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
 		require.NoError(t, err)
 		require.Equal(t, held.Generation, again.Generation)
 		require.Equal(t, old, h.shared(t))
@@ -442,7 +443,7 @@ func TestHubFileOnKubernetes(t *testing.T) {
 	})
 
 	step("back to a file whose object is gone, and forward again", func(t *testing.T) {
-		require.NoError(t, h.client.CoreV1().ConfigMaps(kindNamespace).Delete(t.Context(), h.files["a"].ConfigMap, metav1.DeleteOptions{}))
+		require.NoError(t, h.client.CoreV1().ConfigMaps(h.namespace).Delete(t.Context(), h.files["a"].ConfigMap, metav1.DeleteOptions{}))
 		h.deploy(t, "a", 0, dropped(fileA()))
 		h.servers(t, "a", "a", "a")
 		h.deploy(t, "b", 0, dropped(fileB()))
@@ -453,7 +454,7 @@ func TestHubFileOnKubernetes(t *testing.T) {
 	step("a renewed certificate reaches each server by the reloader", func(t *testing.T) {
 		first, onlyFirst := kindCertificate(t)
 		renewed, onlyRenewed := kindCertificate(t)
-		secrets := h.client.CoreV1().Secrets(kindNamespace)
+		secrets := h.client.CoreV1().Secrets(h.namespace)
 		held, err := secrets.Create(t.Context(), &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: kindTLSSecret}, Type: corev1.SecretTypeTLS, Data: first,
 		}, metav1.CreateOptions{})
@@ -493,20 +494,12 @@ func TestHubFileOnKubernetes(t *testing.T) {
 	})
 
 	step("a new hub that began with accounts goes back before anything updates it", func(t *testing.T) {
-		const namespace = "envoy-new"
-		_, err := h.client.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}, metav1.CreateOptions{})
+		created := newKindHub(t, "envoy-new")
+		_, err := h.client.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: created.namespace}}, metav1.CreateOptions{})
 		require.NoError(t, err)
-		created := newHubStackOn(t, h.text)
-		for _, args := range []*gcp.ClusteredNatsHubArgs{fileA(), flat()} {
-			args = h.args(args)
-			args.Namespace = namespace
-			settings := created.apply(args)
-			now, err := hubfile.Now(t.Context(), h.client, namespace, kindHubName)
-			require.NoError(t, err)
-			require.Equal(t, settings.AuthConf, now.AuthConf)
-			hub, err := h.client.AppsV1().StatefulSets(namespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
-			require.NoError(t, err)
-			require.Equal(t, volumeOf(now), hubVolumes(hub.Spec.Template.Spec))
-		}
+		created.deploy(t, "a", 0, fileA())
+		created.servers(t, "a", "a", "a")
+		created.deploy(t, "flat", 0, flat())
+		created.servers(t, "flat", "flat", "flat")
 	})
 }

@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags gcpautomation
@@ -489,4 +490,11 @@ go_tagged_test(
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_client_go//kubernetes",
     ],
+)
+
+# keep
+build_test(
+    name = "gcp_hubkind_build_test",
+    size = "small",
+    targets = [":gcp_hubkind_test"],
 )

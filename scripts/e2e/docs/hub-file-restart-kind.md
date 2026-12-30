@@ -33,7 +33,7 @@ The first roll is the first change of the StatefulSet since its creation.
 | back to a file whose object is gone, and forward again | each by an ordinary deploy |
 | a renewed certificate reaches each server by the reloader | the Secret of the WebSocket listener gets another certificate; each server then presents it, and none restarts |
 | the way back to a file without accounts | `<release>-config` has the file again, and each server runs it |
-| a new hub that began with accounts goes back before anything updates it | the preview and the update pass, where the provider still creates and previews under two field managers |
+| a new hub that began with accounts goes back before anything updates it | the preview and the update pass, where the provider still creates and previews under two field managers, and each server then runs the file of its deploy |
 
 The driver writes the key `layout` itself.
 The comparison that writes it has its own tests, `packages/envoy/natsproof`.

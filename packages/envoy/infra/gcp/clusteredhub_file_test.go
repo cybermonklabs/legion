@@ -257,7 +257,7 @@ func (h hubObjects) kubeconfig(t *testing.T) string {
 		}}}
 	}
 	servers := int32(3)
-	status := appsv1.StatefulSetStatus{ObservedGeneration: 4, Replicas: servers, UpdatedReplicas: servers, CurrentRevision: "envoy-nats-now", UpdateRevision: "envoy-nats-now"}
+	status := appsv1.StatefulSetStatus{ObservedGeneration: 4, Replicas: servers, ReadyReplicas: servers, UpdatedReplicas: servers, CurrentRevision: "envoy-nats-now", UpdateRevision: "envoy-nats-now"}
 	if h.roll != nil {
 		h.roll(&status)
 	}
@@ -346,8 +346,12 @@ func TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne(t *testing
 		{"another file with the proven accounts is held after one server", hubObjects{mounts: laterName, shared: shared, file: later, proofs: map[string]string{"layout": digest}, roll: heldAfterOne}, "2 of 3 servers do not have the StatefulSet's pod template of now"},
 		{"one server still has the template of a roll that went back", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.UpdatedReplicas = 2 }}, "1 of 3 servers do not have"},
 		{"a server beyond the declared ones still has a pod", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.Replicas = 4 }}, "1 of 4 servers do not have"},
+		{"a declared server has no pod", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) {
+			status.Replicas, status.ReadyReplicas, status.UpdatedReplicas = 2, 2, 2
+		}}, "1 of 3 servers do not have"},
 		{"a server that restarts can get the template from before", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.CurrentRevision = "envoy-nats-before" }}, "the roll of the StatefulSet has not ended"},
 		{"the controller has not observed the last change", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.ObservedGeneration = 3 }}, "has not observed its last change"},
+		{"there is no StatefulSet", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, status: map[string]int{"/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats": http.StatusNotFound}}, "the StatefulSet could not be read"},
 		{"the StatefulSet cannot be read", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, status: map[string]int{"/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats": http.StatusForbidden}}, "the StatefulSet could not be read"},
 		{"the text is gone already and the key is missing", hubObjects{mounts: name, shared: map[string]string{"nats.conf": "include auth.conf;\n"}, file: text}, ""},
 		{"a new hub", hubObjects{mounts: name, file: text}, ""},
