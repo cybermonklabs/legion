@@ -21,7 +21,7 @@ A virtual-mode pod runs none: its workspace is a vwsd mount, whose `vws` working
 
 - **What it does before it serves.**
   The launcher runs `legion launcher watchman`, which starts `watchman --foreground --no-save-state` listening on `/var/run/legion/watchman/listener`, with its statefile, which it never writes but must name in a directory the runtime user can write, beside it, and its pidfile in the init's own home.
-  It then has watchman watch the workspace (`watch-project`, which in this release returns once watchman's first crawl of the tree has ended) and waits for the crawl to end in any case (a query, which watchman answers only then).
+  It then has watchman watch the workspace (`watch-project`, which in this release returns once watchman's first crawl of the tree has ended; `watch` in a [Lattice workspace](a-lattice-workspace.md) pod, whose workspace has no `.git`) and waits for the crawl to end in any case (a query, which watchman answers only then).
   Only then does it make `/var/run/legion/watchman/sock`, the socket every role is told, a symbolic link to the listener.
   A role's jj that came earlier would otherwise wait on watchman's crawl and then walk the whole tree anyway, its tree state holding no clock of this watchman yet: about twice a walk instead of one.
   It then makes one snapshot of the working copy through watchman, which leaves watchman's clock in the working copy's tree state, so a role's first jj command reads only what changed.

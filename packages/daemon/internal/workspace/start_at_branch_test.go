@@ -18,6 +18,44 @@ import (
 
 const nextBranch = "legion/ACME-1"
 
+func TestLatticeWorkingCopyCreatesTheTaskBranchWithoutAGitCheckout(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "workspaces/acme/widgets/acme-1")
+	store := filepath.Join(dir, ".jj/repo/store")
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "lattice.toml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	branch := "legion/ACME-1.part"
+	id := strings.Repeat("a", 64)
+	var pushed []string
+	run := func(args ...string) (string, error) {
+		switch {
+		case slices.Contains(args, "remote") && slices.Contains(args, "list"):
+			return "origin https://github.com/acme/widgets\n", nil
+		case slices.Equal(args, []string{"git", "ls-remote", "https://github.com/acme/widgets", "refs/heads/" + branch}):
+			return "", nil
+		case slices.Contains(args, "exactly(commit_id("+id+"), 1)"):
+			return id, nil
+		case slices.Contains(args, "push"):
+			pushed = slices.Clone(args)
+			return "", nil
+		default:
+			return "", fmt.Errorf("unexpected command %q", args)
+		}
+	}
+	start := WorkingCopyStart{Branch: branch, From: id}
+	if _, err := start.Prepare(run, nil, "git", "jj", dir); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"jj", "git", "push", "--remote", "origin", "--named", branch + "=commit_id(" + id + ")", "--ignore-working-copy", "-R", dir}
+	if !slices.Equal(pushed, want) {
+		t.Fatalf("push command = %q, want %q", pushed, want)
+	}
+}
+
 type branchFixture struct {
 	t                               *testing.T
 	jj                              string

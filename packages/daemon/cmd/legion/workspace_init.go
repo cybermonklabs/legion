@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy]]"
+const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy] | --lattice-server <url>]"
 
 const provisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
 
@@ -71,9 +71,10 @@ func newWorkspaceProvisionCommand(stdout, stderr io.Writer, ws workspaceProcess)
 	credentialHelper := cmd.Flags().String("credential-helper", "", "git credential helper written into the clone's config (required)")
 	virtual := cmd.Flags().Bool("virtual", false, "have vwsd mount the issue's workspace as a virtual working copy, checking it out instead where vwsd cannot")
 	listing := cmd.Flags().String("listing", "", "how vwsd lists the mounted commit's tree with --virtual: whole (the default) or lazy")
+	latticeServer := cmd.Flags().String("lattice-server", "", "provision a standalone Lattice workspace at this HTTPS server")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		defer ws.logs(stderr)()
-		mode := provisionMode{virtual: *virtual, listing: *listing}
+		mode := provisionMode{virtual: *virtual, listing: *listing, latticeServer: *latticeServer}
 		return issuePodInitExit(cmd, workspaceInit(ctx, ws, *issue, *repo, *defaultBranch, *root, *credentialHelper, mode, stdout), stderr)
 	})
 	return cmd
@@ -99,7 +100,7 @@ func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, mode provisionMode, stdout io.Writer) error {
 	log := func(line string) { fmt.Fprintln(stdout, "workspace-init: "+line) }
 	steps := workspace.NewSteps(ws.clock, log)
-	inputs, err := provisionInputs(ws, issue, repo, defaultBranch, root, credentialHelper, mode.virtual)
+	inputs, err := provisionInputs(ws, issue, repo, defaultBranch, root, credentialHelper, mode)
 	if err == nil {
 		err = mode.check()
 	}
@@ -107,10 +108,12 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 		return workspace.OutsideVolume(err)
 	}
 
-	steps.Begin("stale-locks")
-	if err := workspace.RemoveStaleGitLocks(inputs.located, time.Now(), log); err != nil {
-		steps.Fail()
-		return err
+	if mode.latticeServer == "" {
+		steps.Begin("stale-locks")
+		if err := workspace.RemoveStaleGitLocks(inputs.located, time.Now(), log); err != nil {
+			steps.Fail()
+			return err
+		}
 	}
 	run := ws.runner(programbound.Of(&commandBudget), inputs.tools)
 	source := workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, procgroup.NoReaper, log)
@@ -147,8 +150,9 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 }
 
 type provisionMode struct {
-	virtual bool
-	listing string
+	virtual       bool
+	listing       string
+	latticeServer string
 }
 
 func (m provisionMode) check() error {
@@ -157,11 +161,22 @@ func (m provisionMode) check() error {
 		return fmt.Errorf("--listing must be whole or lazy (got %q)", m.listing)
 	case m.listing != "" && !m.virtual:
 		return errors.New("--listing is --virtual's alone")
+	case m.virtual && m.latticeServer != "":
+		return errors.New("--lattice-server and --virtual select different workspace modes")
+	case m.latticeServer != "":
+		if path, ok := config.GitCacheAddress(m.latticeServer); !ok || path != "" {
+			return errors.New("--lattice-server must be https://HOST[:PORT] without a path")
+		}
 	}
 	return nil
 }
 
 func (m provisionMode) provisioner(ws workspaceProcess) func(context.Context, workspace.Runner, workspace.Request) (workspace.Workspace, error) {
+	if m.latticeServer != "" {
+		return func(ctx context.Context, run workspace.Runner, request workspace.Request) (workspace.Workspace, error) {
+			return workspace.ProvisionLattice(ctx, run, request, m.latticeServer)
+		}
+	}
 	if !m.virtual {
 		return workspace.Provision
 	}
@@ -186,7 +201,7 @@ type provisionInput struct {
 	origin     workspace.GitOrigin
 }
 
-func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, virtual bool) (provisionInput, error) {
+func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, mode provisionMode) (provisionInput, error) {
 	repository, err := ghrepo.Parse("--repo", repo)
 	if err != nil {
 		return provisionInput{}, err
@@ -204,7 +219,11 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 		return provisionInput{}, fmt.Errorf("--default-branch is required: %s", workspaceProvisionUsage)
 	}
 	inputs := provisionInput{repository: repository, cacheURL: ws.getenv(cacheURLEnv)}
-	if err := inputs.cacheInputs(ws, virtual); err != nil {
+	if mode.latticeServer != "" {
+		if inputs.cacheURL != "" || ws.getenv(workspace.GitCacheURLVariable) != "" {
+			return provisionInput{}, errors.New("--lattice-server cannot be used with a repository cache or Git cache")
+		}
+	} else if err := inputs.cacheInputs(ws, mode.virtual); err != nil {
 		return provisionInput{}, err
 	}
 	if inputs.origin, err = workspace.GitOriginFrom(ws.lookup); err != nil {
@@ -222,6 +241,9 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 	inputs.token = func() (string, error) { return config.ReadSecretPointer(provisionTokenFileEnv, tokenFile) }
 	if inputs.tools, err = ws.tools("git", "jj"); err != nil {
 		return provisionInput{}, err
+	}
+	if mode.latticeServer != "" {
+		inputs.tools[workspace.LatticeVwsd] = workspace.LatticeVwsd
 	}
 	located, err := workspace.Location(root, repository, issue)
 	if err != nil {

@@ -1,0 +1,60 @@
+# A Lattice workspace
+
+Set `runtime.kubernetes.sandbox.lattice.server` to the Lattice server's HTTPS address and `runtime.kubernetes.sandbox.lattice.repositories` to the `owner/name` entries that should use it.
+The setting is off when the repository list is empty.
+A project can select Lattice workspaces or [virtual workspaces](a-virtual-workspace.md), and an issue with a kept microVM volume continues to use its checkout.
+See `deploy/kubernetes/daemon/legion.yaml.example` for the configuration.
+
+## The pod
+
+The pod template carries `legion.dev/workspace: lattice`.
+`workspace-init` runs `legion workspace-init provision` with `--lattice-server`.
+The roles container receives that server's address as `LEGION_LATTICE_SERVER`, which its launcher passes to each role.
+The worker image must supply Lattice's `jj` on `PATH` and `/opt/lattice/bin/vwsd`.
+
+The `lattice-token` volume projects the pod's service-account token with audience `lattice` and a lifetime of 3,600 seconds.
+Kubernetes renews it at `/var/run/secrets/lattice/token`.
+The `lattice-ca` volume mounts the certificate authority (CA) at `/etc/lattice/ca.crt` from the provisioning Secret's `LEGION_LATTICE_CA` key.
+Legion copies that key from `ca.crt` in the runtime namespace's `lattice-client` ConfigMap and refreshes the Secret each minute.
+A missing or invalid CA stops the launch and reports the ConfigMap.
+Both volumes are read-only in `workspace-init` and in the roles container.
+
+The standalone Jujutsu repository lives at `/legion/workspaces/<owner>/<repo>/<issue lower>`, on the issue's disk.
+The workspace has no `.git`, and the pod starts no repository cache, shared clone or virtual-workspace sidecar.
+The task working copies live beside it and share its Jujutsu repository, with names of the form `<issue lower>.<part>`.
+Watchman watches the issue workspace with `watch` rather than `watch-project`, since the workspace holds no `.git` for watchman to find a project root by.
+`workspace-init` runs no `stale-locks` step and the launcher runs no git lock sweep, since the pod holds no Git repository.
+
+## Provisioning and saves
+
+If the disk already holds the issue workspace, provisioning runs `jj workspace update-stale` and `jj lattice fetch`.
+Otherwise it tries `vwsd restore --working-copy --replace` to restore the last recorded issue save and fence the previous save lease.
+With `--replace`, `vwsd restore` exits 3 when the server reports no saved head for the workspace.
+Only that exit starts `jj lattice init`, which checks out the default Lattice line, adds the GitHub repository as `origin`, and starts from the issue branch if GitHub already has it.
+Any other restore failure stops provisioning and reports the error from `vwsd`.
+
+The launcher starts a save round every five seconds.
+A round saves each linked task working copy before the standalone issue workspace, which keeps the shared Jujutsu operation log.
+It logs each save that does not return `RECORDED`.
+A replacement pod recreates linked copies from the saved working-copy commits in the issue repository, or from their published branches when the issue save has no working-copy commit for them.
+A save of a linked copy alone cannot restore the shared repository.
+Changes that a completed save did not capture can still disappear with the pod's disk.
+
+## Following the default line and publishing
+
+The launcher runs `jj lattice fetch` every minute to refresh the `@lattice` remote bookmarks.
+Rebase or merge from the relevant bookmark, for example `main@lattice`, when your branch needs the updated line.
+
+Publish to GitHub with `jj git push --remote origin --bookmark <branch>` or `jj git push --remote origin --change <revision>`.
+The role's GitHub credential helper authenticates the push.
+The work read that protects release counts commits under Lattice remote bookmarks or GitHub's `origin` refs as already held.
+It checks the issue workspace and the linked task copies for unpublished work.
+
+## Turning it off
+
+Remove the repository from `runtime.kubernetes.sandbox.lattice.repositories`.
+A live pod keeps its Lattice workspace.
+The issue's next pod uses a Git checkout and starts from branches on GitHub.
+During an update round, push the work you want the replacement to pick up before answering that the pod can be replaced.
+If the only copy of an edit is in a recorded save, run `vwsd restore --working-copy` for that workspace into a fresh path with the repository's Lattice address and credentials, then publish the recovered commit to GitHub before starting from it in the Git checkout.
+For a linked task copy, restore the standalone issue workspace and use the task's recorded commit from the shared operation log.

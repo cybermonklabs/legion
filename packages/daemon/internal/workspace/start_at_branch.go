@@ -52,6 +52,10 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 	if err != nil {
 		return StartedAt{}, err
 	}
+	issue, err = withLatticeLayout(issue)
+	if err != nil {
+		return StartedAt{}, err
+	}
 	task, err := taskLocation(issue, s.Branch)
 	if err != nil {
 		return StartedAt{}, err
@@ -63,6 +67,9 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 		if err := checkStartMergedHead(dir, s.Branch, s.MergedHead); err != nil {
 			return StartedAt{}, err
 		}
+	}
+	if issue.Lattice {
+		return s.prepareLattice(run, git, jj, issue, task)
 	}
 	gitDir := filepath.Join(issue.Clone, ".git")
 	inGit := func(args ...string) (string, error) {

@@ -46,6 +46,37 @@ func newReviewFixture(t *testing.T) *reviewFixture {
 	return f
 }
 
+//nolint:paralleltest // sets the role-private directory used for review objects.
+func TestReviewReadsGitHubObjectsBesideALatticeWorkspace(t *testing.T) {
+	f := newReviewFixture(t)
+	head := f.commit("head", map[string]string{"review.txt": "from the recorded commit\n"})
+	oid := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+":review.txt")
+	root := t.TempDir()
+	setReviewStagingRoot(t, root)
+	dir := filepath.Join(t.TempDir(), "workspaces/example/review/legion-1")
+	store := filepath.Join(dir, ".jj/repo/store")
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "lattice.toml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})
+	origin := ReviewOrigin{URL: f.ws.Clone, credential: func() (remote, error) { return remote{}, nil }}
+	if err := PrepareReviewSnapshots(t.Context(), run, dir, "", head, origin); err != nil {
+		t.Fatal(err)
+	}
+	read, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, dir, reviewSHA1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(read.close)
+	got, err := read.read(t.Context(), oid, "blob")
+	if err != nil || string(got) != "from the recorded commit\n" {
+		t.Fatalf("verified review blob = %q, %v", got, err)
+	}
+}
+
 func (f *reviewFixture) commit(message string, files map[string]string) string {
 	f.t.Helper()
 	for name, content := range files {
