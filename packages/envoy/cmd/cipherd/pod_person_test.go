@@ -55,6 +55,48 @@ func startPodPersonDirectory(t *testing.T) string {
 	return directory.URL
 }
 
+func TestManagedPersonPodNeedsWorkerProtection(t *testing.T) {
+	t.Parallel()
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "worker-key")
+	google := startFakeGoogle(t)
+	cluster := podpersontest.New()
+	workerAPI := cluster.Serve(t, requesterMintedToken)
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append([]string{
+		giveUp,
+		"BROKER_DATABASE_URL=" + storetest.URL(t),
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
+		"BROKER_K8S_OIDC_ISSUER=" + podPersonCluster + "=" + issuer.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
+		"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering,
+		"BROKER_PERSON_POD_ISSUER=" + podPersonCluster,
+		"BROKER_PERSON_POD_API=" + workerAPI,
+		"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader,
+		"BROKER_PERSON_DOMAIN=example.com",
+		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
+		"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
+		`BROKER_MANAGED_PERSON_PODS={"central":{"namespaces":["engineering"]}}`,
+	}, google.env()...)})
+
+	const name, uid = "ada-agent-0", "ada-agent-uid"
+	claims := issuer.Claims(podPersonAccount, personPodAudience)
+	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"name": name, "uid": uid}}
+	token := issuer.Mint(t, key, claims)
+	cluster.AddPod(token, podPersonAccount, "engineering", name, uid, podpersontest.Owned("ada"), personPodAudience)
+	tokenFile := filepath.Join(t.TempDir(), "projected-token")
+	writeWhole(t, tokenFile, token)
+	session := requesterSession{runtimeID: uid, keyDir: filepath.Join(t.TempDir(), "session-keys")}
+	code, stdout, stderr := session.run(t, buildAgentSecrets(t), "http://"+broker.Addr,
+		"enroll", "--pod", "--pod-token-file", tokenFile, "--out", session.keyDir)
+	if code == 0 || strings.TrimSpace(stdout) != "" || !strings.Contains(stderr, "MANAGED_POD_UNVERIFIED") {
+		t.Fatalf("enroll without worker protection exited %d, stdout %q, stderr %q; want MANAGED_POD_UNVERIFIED and no enrollment", code, stdout, stderr)
+	}
+}
+
 func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
