@@ -226,13 +226,13 @@ func BuiltV2IssueListTexts(served any) map[string]string {
 	return map[string]string{}
 }
 
-// SideBySide returns a t.Run that starts each subtest beside the others, four at a time, and a
+// SideBySide returns a t.Run that starts each subtest beside the others, atOnce at a time, and a
 // function that waits for them all. A subtest that calls t.Parallel waits behind every parallel
 // test of the binary that is ready to run, and the time of the test above it counts that wait.
-func SideBySide(t *testing.T) (run func(name string, test func(*testing.T)), wait func()) {
+func SideBySide(t *testing.T, atOnce int) (run func(name string, test func(*testing.T)), wait func()) {
 	t.Helper()
 	var running sync.WaitGroup
-	slots := make(chan struct{}, 4)
+	slots := make(chan struct{}, atOnce)
 	return func(name string, test func(*testing.T)) {
 		slots <- struct{}{}
 		running.Go(func() {
