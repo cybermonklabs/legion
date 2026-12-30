@@ -500,7 +500,7 @@ func TestTheMinuteReadingsTakeOneSampleOfEachMinute(t *testing.T) {
 // record has its place to the slot here.
 func TestTheSlotReadingsNameWhatTheServerNames(t *testing.T) {
 	t.Parallel()
-	src := serverSource(t)
+	src := serverAPISource(t)
 	limit, steps := "", []string{}
 	for _, full := range slices.Sorted(maps.Keys(src.values)) {
 		value := src.values[full]

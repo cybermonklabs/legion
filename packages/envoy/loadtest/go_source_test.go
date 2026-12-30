@@ -568,7 +568,7 @@ func isIdent(expr ast.Expr, name string) bool {
 	return ok && ident.Name == name
 }
 
-func serverSource(t *testing.T) *apiSource {
+func serverAPISource(t *testing.T) *apiSource {
 	t.Helper()
 	src, err := theAPISource()
 	if err != nil {
@@ -579,7 +579,7 @@ func serverSource(t *testing.T) *apiSource {
 
 func serverQueryModifiers(t *testing.T) map[string]string {
 	t.Helper()
-	src := serverSource(t)
+	src := serverAPISource(t)
 	if len(src.modifiers) < 4 {
 		t.Fatalf("UNKNOWN: read %v as the server's page, order and cut keys, fewer than its limit, offset, sort and as_of", src.modifiers)
 	}
@@ -588,7 +588,7 @@ func serverQueryModifiers(t *testing.T) map[string]string {
 
 func serverDeclarations(t *testing.T) map[string]apiDeclaration {
 	t.Helper()
-	src := serverSource(t)
+	src := serverAPISource(t)
 	out := map[string]apiDeclaration{}
 	for _, decl := range src.declarations {
 		for _, pattern := range decl.patterns {

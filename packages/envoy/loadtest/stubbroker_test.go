@@ -261,7 +261,7 @@ func TestStubBrokerServesEveryRouteDispatchCalls(t *testing.T) {
 
 func apiClientReach(t *testing.T, field, typeName string, clientMethods map[string]map[string]bool) func(handler string) map[string]bool {
 	t.Helper()
-	src := serverSource(t)
+	src := serverAPISource(t)
 	isType := func(expr ast.Expr) bool {
 		if star, ok := expr.(*ast.StarExpr); ok {
 			expr = star.X

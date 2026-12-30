@@ -495,7 +495,7 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 	t.Parallel()
 	declarations := serverDeclarations(t)
-	calls := serverSource(t).calls
+	calls := serverAPISource(t).calls
 	workload := map[string]bool{}
 	for _, route := range dispatchapi.DeclaredRoutes() {
 		workload[route.Method+" "+route.Pattern] = isWorkload(route)

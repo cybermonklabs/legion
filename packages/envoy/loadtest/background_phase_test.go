@@ -147,7 +147,7 @@ func TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound(t *testing.T) {
 func documentCompactionReads(t *testing.T) []string {
 	t.Helper()
 	var patterns []string
-	for _, decl := range serverSource(t).declarations {
+	for _, decl := range serverAPISource(t).declarations {
 		if decl.compacts && decl.method == http.MethodGet {
 			patterns = append(patterns, decl.patterns...)
 		}
