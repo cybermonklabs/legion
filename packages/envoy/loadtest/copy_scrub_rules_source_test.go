@@ -132,7 +132,7 @@ func TestTheDigestHoldsTheTriggersThatTheScrubPauses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lists := map[string]bool{"copyPausedTriggers": true, "copyBulkWrites": false, "copyOwedTriggers": false, "copyQuietTables": false, "copyQuietTriggersSQL": false, "copyTextVectors": false}
+	lists := map[string]bool{"copyPausedTriggers": true, "copyBulkWrites": false, "copyOwedTriggers": false, "copyQuietTables": false, "copyQuietTriggersSQL": false, "copyReviewPinTriggers": false, "copyTextVectors": false, "copyWrittenVersionTriggers": false}
 	for _, file := range files {
 		ast.Inspect(file, func(node ast.Node) bool {
 			value, ok := node.(*ast.ValueSpec)
