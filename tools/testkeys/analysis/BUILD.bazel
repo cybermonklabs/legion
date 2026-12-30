@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "analysis",
+    srcs = ["analysis.go"],
+    importpath = "github.com/sjawhar/legion/tools/testkeys/analysis",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//tools/testkeys/internal/golist",
+        "//tools/testkeys/internal/keys",
+        "//tools/testkeys/internal/store",
+    ],
+)

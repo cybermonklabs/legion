@@ -1,0 +1,7 @@
+//line testdata/full/src/constrained.go:1
+//go:build linux && !race
+
+package full
+
+// Native names the platform this file is built for.
+func Native() string {__legionRec_full.F(0);  return "linux" }
