@@ -1192,61 +1192,6 @@ test_suite(
     )
 ]
 
-_DOC_LINKS_SPECS = ["e2e/doc-links.e2e.ts"]
-
-e2e_import_closure(
-    name = "e2e_doc_links_on_request_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = _E2E_READERS,
-    specs = _DOC_LINKS_SPECS,
-    stack = "real",
-)
-
-bun_script_test(
-    name = "e2e_doc_links_on_request",
-    size = "small",
-    timeout = "short",
-    command = [
-        "e2e/run-browser-shard.sh",
-    ] + _BUILT + [
-        "e2e/tools/dispatch-browser-shard-suite.sh",
-        "--target",
-        "9001",
-        "real",
-        "--",
-    ] + _DOC_LINKS_SPECS,
-    data = [":e2e_group_command"] + _BUILT_DATA + _REAL_BROWSER_DATA + [":layout_postgres_template"],
-    env = _UTF8_LOCALE | {
-        "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
-        "DISPATCH_E2E_CPU_BUDGET": str(_FULL_SHARD_WORKERS),
-    } | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-    env_inherit = [
-        "DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DOC_LINKS_BASE",
-        "DOC_LINKS_COMMIT",
-        "DOC_LINKS_MODE",
-        "DOC_LINKS_OUT",
-    ],
-    overlay = ":e2e_doc_links_on_request_closure",
-    tags = [
-        "browser",
-        "ci-excluded",
-        "cpu:%d" % _FULL_SHARD_WORKERS,
-        "manual",
-        "x86_64",
-    ],
-    tools = [
-        "node",
-        "playwright_all",
-        "postgresql_server",
-        "tar",
-        "weed",
-        "wget",
-    ],
-)
-
 _STUB_ENGINE_SPECS = {
     "stub-firefox": [_STUB_ENGINE_SPEC],
     "stub-webkit": [_STUB_ENGINE_SPEC],
@@ -2149,6 +2094,7 @@ e2e_population(
     name = "e2e_population",
     discovery = ["e2e_cross_build_roster"],
     on_demand = {
+        "e2e/doc-links.e2e.ts": "it is one side of the c-doc-links comparison of two builds, which scripts/e2e/dispatch-doc-links.sh runs with DOC_LINKS_MODE, DOC_LINKS_OUT and, in head mode, DOC_LINKS_BASE; its row fails without them (e2e/README.md, The c-doc-links driver)",
         "e2e/rewrite-instructions-pictures.e2e.ts": "it compares Rewrite's screens with the approved preview file that DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names, and each row skips without it (#10360)",
     },
     specs = glob(["e2e/**/*.e2e.ts"]),

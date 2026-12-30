@@ -6,8 +6,8 @@
  * Chromium at 1280 by 800, each step in a fresh browser context of alice's where the check asks
  * for one, over the world `e2e/doc-links-seed.ts` seeds.
  *
- * It runs only where `DOC_LINKS_MODE` names a mode, and skips otherwise, so no lane runs it by
- * accident; `e2e/README.md` has the two commands.
+ * No test target runs it: `e2e_population` in `BUILD.bazel` names it on demand. Its row fails
+ * unless `DOC_LINKS_MODE` names a mode; `e2e/README.md` has the two commands.
  *
  * - `base`, at the commit of `main` the change starts from. It records what each link draws - its
  *   text, its title and its target, every seeded id written as its token - what each open-ask card
@@ -298,11 +298,6 @@ interface TrackedResult {
   readonly drawn: unknown;
   readonly reads_since_write: number;
 }
-
-test.skip(
-  REQUESTED === "",
-  "c-doc-links runs only where DOC_LINKS_MODE names base or head (e2e/README.md)"
-);
 
 function runInputs(): Inputs {
   const mode = MODES.find((one) => one === REQUESTED);

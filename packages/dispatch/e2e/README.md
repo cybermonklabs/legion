@@ -97,7 +97,8 @@ The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `d
 `DOC_LINKS_OUT` names an absolute output directory.
 `DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/4`).
 For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/dispatch-doc-links.md) in a checkout with complete Git history so the driver can identify legacy destinations.
-No browser group runs the driver (`e2e/browser-step-specs.bzl`).
+No test target runs the driver: `e2e/browser-step-specs.bzl` keeps it out of the browser groups, and `e2e_population` in `BUILD.bazel` names it on demand.
+Without `DOC_LINKS_MODE` set to `base` or `head`, its row fails.
 
 ## Projects
 
