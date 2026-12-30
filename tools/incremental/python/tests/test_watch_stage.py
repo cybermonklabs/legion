@@ -38,7 +38,8 @@ import incremental_watch as watch
 from incremental_watch import _c_code, _explain, _hooks, _library, _places, _stage
 
 type Finish = Callable[..., watch.Record]
-OF_EACH = {"earlier", "earlier_variables", "earlier_searched", "began", "as_of", "got", "wrote_in"}
+OF_EACH = {"earlier", "earlier_variables", "earlier_searched", "began", "ended", "as_of", "got"}
+OF_EACH |= {"wrote_in", "own_changed", "own_seen", "own_listed"}
 
 
 @pytest.fixture
@@ -2641,9 +2642,13 @@ def test_the_words_of_a_record() -> None:
         "of_project": ["LEVEL"],
         "named": ["LEVEL", "MODE"],
         "began": 1,
+        "ended": 2,
         "as_of": {},
         "got": {},
         "wrote_in": [],
+        "own_changed": [],
+        "own_seen": [],
+        "own_listed": [],
     }
     assert watch.explain(record) == [
         "words.txt: it read; pipeline.input('words.txt') declares it",
@@ -2891,3 +2896,22 @@ def test_a_place_for_modules_that_is_a_link_into_the_project_counts(
     monkeypatch.syspath_prepend(root.parent / "linked")
     record = stage(lambda: (root.parent / "linked/part.txt").read_text())
     assert record["files"] == [str(root.parent / "linked/part.txt")]
+
+
+@pytest.mark.parametrize(
+    ("work", "seen"),
+    [
+        ("open('x', 'w').close(); open('x').read()", ["x"]),
+        ("open('x', 'w').close(); os.path.exists('x'); os.remove('x')", ["x"]),
+        ("os.path.exists('x'); open('x', 'w').close()", []),
+        ("open('x', 'w').close(); open('x', 'w').close(); open('log', 'a'); open('log', 'a')", []),
+        ("open('x.1', 'w').close(); os.replace('x.1', 'x')", []),
+        ("open('x', 'w').close(); os.link('x', 'y'); open('y').read()", ["x", "y"]),
+        ("os.mkdir('d'); open('d/x', 'w').close(); os.listdir('d')", ["d/x"]),
+    ],
+)
+def test_where_it_looked_after_a_change_of_its_own(work: str, seen: list[str], stage: Finish):
+    """Another stage that runs at the same time can have changed it in between."""
+    record = stage(lambda: exec(work))
+    assert record["own_seen"] == seen
+    assert record["began"] < record["ended"] <= time.time_ns()

@@ -95,6 +95,9 @@ class Listener(Protocol):
     def hand_on(self, path: str) -> None:
         """What is in the file goes on under another name."""
 
+    def linked(self, source: str, made: str) -> None:
+        """From now on these are two names of one file."""
+
     def list(self, path: str) -> None: ...
     def ask(self, path: str) -> None: ...
     def looks_in(self, folder: str) -> bool:
@@ -451,6 +454,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             told.write(made, anew=True)
             if event == "os.rename":
                 told.remove(source)
+            else:
+                told.linked(source, made)
         elif event in {"os.remove", "os.rmdir"}:
             path = _whole_from(given[1], given[0])
             at = there(path, follow=False)

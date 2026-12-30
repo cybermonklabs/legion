@@ -117,6 +117,8 @@ class _Load:
 
     load = hand_on = read
 
+    def linked(self, source: str, made: str) -> None: ...
+
     def write(self, path: str, *, anew: bool) -> None:
         self.note("file", path)
 
@@ -187,7 +189,16 @@ class _Load:
 _load: _Load | None = None
 _held: _library.Library | None = None
 _missed: dict[str, None] = {}
-_KINDS = {"r": "file", "w": "file", "b": "file", "d": "dir", "D": "dir", "s": "link", "l": "link"}
+_KINDS = {
+    "r": "file",
+    "h": "file",
+    "w": "file",
+    "b": "file",
+    "d": "dir",
+    "D": "dir",
+    "s": "link",
+    "l": "link",
+}
 
 
 def load_begins(

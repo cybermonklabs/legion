@@ -998,3 +998,19 @@ def test_a_database_that_a_stage_holds_stays_locked(stages: Stages, root: pathli
     one, two = stages(first, second)
     for record in (one, two):
         assert "found.db" in {*record["files"], *record["left"]}
+
+
+@pytest.mark.parametrize(
+    ("work", "seen"),
+    [
+        ("subprocess.run(['sh', '-c', 'echo x > x']); open('x').read()", ["x"]),
+        ("open('x', 'w').close(); subprocess.run(['cat', 'x'])", ["x"]),
+        ("subprocess.run(['sh', '-c', 'echo x > x; [ -e x ]; rm x'])", ["x"]),
+        ("subprocess.run(['sh', '-c', '[ -e x ] || echo x > x'])", []),
+        ("subprocess.run(['sh', '-c', 'echo x > x; ln x y; cat y'])", ["x", "y"]),
+    ],
+)
+def test_where_it_looked_after_a_change_of_its_own(work: str, seen: list[str], stages: Stages):
+    """Of Python and of a program nobody knows which came first: then it counts as if it did."""
+    (one,) = stages("import subprocess\n" + work)
+    assert one["own_seen"] == seen

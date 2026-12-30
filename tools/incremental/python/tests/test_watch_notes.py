@@ -353,3 +353,41 @@ def test_what_a_forked_process_told_of_its_variables_and_connections(root: pathl
         "it took all variables at once; which of them it used is not compared",
         "it used the network; what came back is not compared",
     ]
+
+
+OWN = {
+    "it read what it wrote": (["w~/x", "r~/x"], ["x"]),
+    "it looked whether what it wrote is there": (["w~/x", "s~/x"], ["x"]),
+    "it looked for what it took away": (["g~/x", "s~/x"], ["x"]),
+    "it looked before it wrote": (["s~/x", "w~/x"], []),
+    "it only wrote": (["w~/x", "g~/x", "w~/x", "a~/log", "a~/log"], []),
+    "it wrote beside it and put that in its place": (["w~/x.1", "h~/x.1", "w~/x", "g~/x.1"], []),
+    "it listed what it wrote": (["w~/d/x", "d~/d"], ["d/x"]),
+    "it listed first": (["d~/d", "w~/d/x"], []),
+    "it looked below its own directory": (["m~/d", "l~/d/x"], ["d/x"]),
+    "it read one name of a file that has two": (["w~/x", "H~/x\0~/y", "w~/y", "r~/x"], ["x", "y"]),
+}
+
+
+@pytest.mark.parametrize("case", OWN)
+def test_where_it_looked_after_a_change_of_its_own(case: str, root: pathlib.Path) -> None:
+    lines, seen = OWN[case]
+    assert record(root, *lines)["own_seen"] == seen
+
+
+def test_an_own_directory_that_it_listed(root: pathlib.Path) -> None:
+    found = record(root, "m~/d", "w~/d/x", "d~/d", "d~/e", "g~/d/x")
+    assert (found["own_listed"], found["own_changed"]) == (["d"], ["d", "d/x"])
+
+
+def test_a_lock_file_that_it_opened_again_is_no_look_at_it(root: pathlib.Path) -> None:
+    """Two stages that lock each other out by one file take nothing from it."""
+    lines = ("b~/lock", "b~/lock", "b~/base", "b~/base")
+    (root / "lock").write_text(""), (root / "base").write_text("x")
+    assert record(root, *lines)["own_seen"] == ["base"]
+
+
+def test_what_it_changed_has_its_real_name(root: pathlib.Path) -> None:
+    (root / "real").mkdir(), (root / "led").symlink_to("real")
+    found = record(root, "w~/led/x", "r~/led/x", "w~/real/../led/y")
+    assert (found["own_changed"], found["own_seen"]) == (["real/x", "real/y"], ["real/x"])

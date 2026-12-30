@@ -555,16 +555,18 @@ def test_two_names_that_were_swapped_are_both_written(stage: Stage, programs, tm
 
 @uses("link", "linkat", "syscall")
 @pytest.mark.parametrize("how", ["link", "linkat", "syscall-link", "syscall-linkat"])
-def test_a_hard_link_reads_the_file_that_it_gives_a_new_name(
+def test_a_hard_link_hands_on_the_file_that_it_gives_a_new_name(
     how: str, stage: Stage, programs, tmp_path: pathlib.Path
 ):
     """What is in the new name comes from the old one."""
     (tmp_path / "a.txt").write_text("a")
     assert stage.run(programs["calls"], how, "a.txt", "b.txt", cwd=tmp_path).stdout == "0 0\n"
     inside = [(k, path) for k, path in stage.read()[0] if path.startswith(f"{tmp_path}/")]
-    assert [(k, path) for k, path in inside if k in "rwg"] == [
-        ("r", str(tmp_path / "a.txt")),
-        ("w", str(tmp_path / "b.txt")),
+    a, b = str(tmp_path / "a.txt"), str(tmp_path / "b.txt")
+    assert [(k, path) for k, path in inside if k in "rwghH"] == [
+        ("h", a),
+        ("w", b),
+        ("H", f"{a}\0{b}"),
     ]
 
 
@@ -581,7 +583,7 @@ def test_a_hard_link_reads_the_file_that_it_gives_a_new_name(
         "renameat2-exchange",
     ],
 )
-def test_a_rename_reads_the_old_name_before_it_takes_it_away(
+def test_a_rename_hands_on_the_old_name_before_it_takes_it_away(
     how: str, stage: Stage, programs, tmp_path: pathlib.Path
 ):
     """What is in the new name comes from the old one; the order tells whether the stage made the old one itself."""
@@ -591,11 +593,21 @@ def test_a_rename_reads_the_old_name_before_it_takes_it_away(
     inside = [(k, path) for k, path in stage.read()[0] if path.startswith(f"{tmp_path}/")]
     a, b = str(tmp_path / "a.txt"), str(tmp_path / "b.txt")
     wanted = (
-        [("r", a), ("r", b), ("w", b), ("w", a)]
+        [("h", a), ("h", b), ("w", b), ("w", a)]
         if how.endswith("exchange")
-        else [("r", a), ("w", b), ("g", a)]
+        else [("h", a), ("w", b), ("g", a)]
     )
-    assert [(k, path) for k, path in inside if k in "rwg"] == wanted
+    assert [(k, path) for k, path in inside if k in "rwgh"] == wanted
+
+
+@uses("open", "unlink")
+def test_a_look_after_a_change_is_noted_again(stage: Stage, tmp_path: pathlib.Path):
+    """Somebody else can have changed it since, so what it found the first time is not the answer."""
+    (tmp_path / "words.txt").write_text("old")
+    lines = "[ -e words.txt ]; read a < words.txt; echo x > words.txt; [ -e words.txt ]; read a < words.txt"
+    assert stage.run("bash", "-c", f"{lines}; {lines}", cwd=tmp_path).returncode == 0
+    of_it = [kind for kind, path in stage.read()[0] if path == str(tmp_path / "words.txt")]
+    assert "".join(of_it) == "lrwlrwlr"
 
 
 @pytest.mark.parametrize("function", ["unlink", "unlinkat", "rmdir", "remove"])

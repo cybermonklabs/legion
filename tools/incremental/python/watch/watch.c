@@ -22,7 +22,9 @@
 //
 //   r w b                  a file opened to read, to write anew, or to change (for both, or to append), after the call;
 //                          w only where it worked. w is also the new name of a rename or a link, after the call, where
-//                          it worked, and the r before it its old name. A truncate is w where it cut to nothing, else b
+//                          it worked. A truncate is w where it cut to nothing, else b
+//   h                      the old name of a rename or a link that worked: what is in the file goes on under the new one
+//   H <old>\0<new>         two names of one file, after a link that worked
 //   d                      a directory listed, after the call; by fts, as fts_read gives the directory. Also one that a
 //                          call failed to take away or to put in place of, since it was not empty
 //   D                      a directory listed, as d, where the code of a started Python itself asked for it (os.listdir,
@@ -427,10 +429,14 @@ static void forget(uint64_t hash) {
     if (table) atomic_compare_exchange_strong_explicit(&table[hash >> 48], &hash, 0, memory_order_relaxed, memory_order_relaxed);
 }
 
-// A path that is made after it was taken away, or taken away after it was made, is noted again: the order counts.
+// The order counts: a path that is made after it was taken away, or taken away after it was made, is noted again, and so
+// is a look at it, or at the names in its directory, after it was changed.
 static void forget_the_other_side(uint64_t seed, char kind, const char *whole, size_t size) {
-    const char *other = kind == 'g' ? "wabm" : kind == 'w' || kind == 'a' || kind == 'b' || kind == 'm' ? "g" : "";
-    for (; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size));
+    int is_made = kind == 'w' || kind == 'a' || kind == 'b' || kind == 'm';
+    if (!is_made && kind != 'g') return;
+    for (const char *other = is_made ? "grls" : "wabmrls"; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size));
+    while (size > 1 && whole[size - 1] != '/') size--;
+    for (const char *other = "dD"; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size > 1 ? size - 1 : size));
 }
 
 static int is_seen(uint64_t hash) {
@@ -774,28 +780,43 @@ static long made(long answer, char kind, unsigned what, int dir, const char *pat
     return answer;
 }
 
-// After a rename that worked: an r for the old name, whose file the new name now has, the new name w, and the old one g;
-// where the two were swapped (RENAME_EXCHANGE), each is read and written. Where it failed, what that depended on, of both
-// names.
+// After a rename that worked: an h for the old name, whose file the new name now has, the new name w, and the old one g;
+// where the two were swapped (RENAME_EXCHANGE), each is handed on and written. Where it failed, what that depended on, of
+// both names.
 static long moved(long answer, int od, const char *old, int nd, const char *new, unsigned flags, const void *from) {
     int error = errno, swapped = !!(flags & RENAME_EXCHANGE);
     if (left_out(RENAMES, nd, from)) return answer;
     if (answer == 0) {
-        note_at('r', 0, od, old, from);
-        if (swapped) note_at('r', 0, nd, new, from);
+        note_at('h', 0, od, old, from);
+        if (swapped) note_at('h', 0, nd, new, from);
         note_at('w', 0, nd, new, from);
         note_at(swapped ? 'w' : 'g', 0, od, old, from);
     } else failed_at(error, 0, 0, od, old, from), failed_at(error, 1, 0, nd, new, from);
     return answer;
 }
 
-// After a link that worked: an r for the old name, whose file the new name now has too, and a w for the new name. A link
-// of a descriptor (AT_EMPTY_PATH) has no old name. Where it failed, what that depended on, of both names.
+static void say_one_file(int od, const char *old, int nd, const char *new) {
+    char *room = take_room();
+    if (!room) return;
+    long size = is_whole(old) ? (long)strnlen(old, PATH_MAX - 1) : whole_path(od, old, room);
+    if (size > 0) {
+        if (is_whole(old)) memcpy(room, old, (size_t)size);
+        room[size] = 0;
+        say_whole('H', (struct part){room, (size_t)size + 1}, nd, new, NULL);
+    }
+    give_room(room);
+}
+
+// After a link that worked: an h for the old name, whose file the new name now has too, a w for the new name, and an H for
+// both. A link of a descriptor (AT_EMPTY_PATH) has no old name. Where it failed, what that depended on, of both names.
 static long linked(long answer, int od, const char *old, int nd, const char *new, const void *from) {
     int error = errno;
     if (left_out(LINKS, nd, from)) return answer;
-    if (answer == 0) note_at('r', 0, od, old, from), note_at('w', 0, nd, new, from);
-    else failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
+    if (answer == 0) {
+        note_at('h', 0, od, old, from), note_at('w', 0, nd, new, from);
+        if (listening() && old && *old && new) say_one_file(od, old, nd, new);
+        errno = error;
+    } else failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
     return answer;
 }
 
