@@ -56,8 +56,12 @@ func TestCountStoredWorkReportsEachDecode(t *testing.T) {
 	})
 	t.Run("the published write's text with no room open", func(t *testing.T) {
 		service, artifactID, stored := storedInOneUpdate(t)
+		rooms, err := service.store.Pool.Rooms()
+		if err != nil {
+			t.Fatal(err)
+		}
 		counted := storedWorkOf(t)
-		if lost, err := service.lostAtStoredHead(context.Background(), &liveWrite{artifactID: artifactID, loss: &lossCheck{}}, nil); err != nil || len(lost) != 0 {
+		if lost, err := service.lostAtStoredHead(context.Background(), rooms, &liveWrite{artifactID: artifactID, loss: &lossCheck{}}, nil); err != nil || len(lost) != 0 {
 			t.Fatalf("judge the published write: lost %v, %v", lost, err)
 		}
 		if want := []StoredWork{{Kind: StoredDecode, Bytes: stored}}; !slices.Equal(counted(), want) {
