@@ -1344,6 +1344,9 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 			}
 			continue
 		}
+		if encoded, bytes := expected[at].([]byte); bytes {
+			expected[at] = string(encoded)
+		}
 		if !reflect.DeepEqual(routed.Args[at], expected[at]) {
 			t.Errorf("%s: the route sent $%d as %#v, the head's statement takes %#v", label, at+1, routed.Args[at], expected[at])
 		}

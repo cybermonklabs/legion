@@ -242,11 +242,13 @@ type wordsAhead struct {
 	ahead atomic.Int64
 }
 
-func (d *wordsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "'standing', (select") {
-		d.ahead.Add(int64(d.by))
+func (d *wordsAhead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		if strings.Contains(queued.SQL, "'standing', (select") {
+			d.ahead.Add(int64(d.by))
+		}
 	}
-	return d.StatementCounter.TraceQueryStart(ctx, conn, data)
+	return d.StatementCounter.TraceBatchStart(ctx, conn, data)
 }
 
 func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
