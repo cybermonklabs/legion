@@ -240,7 +240,7 @@ func TestReadinessFenceMatchesRulesetPatterns(t *testing.T) {
 			if tc.effective {
 				effective = []githubapp.BranchRuleEvidence{{Type: "required_status_checks"}}
 			}
-			if got := policy.matches(tc.branch, effective); got != tc.verified {
+			if got := policy.matches(tc.branch, tc.branch == "main", effective); got != tc.verified {
 				t.Errorf("verified = %t, want %t", got, tc.verified)
 			}
 		})
