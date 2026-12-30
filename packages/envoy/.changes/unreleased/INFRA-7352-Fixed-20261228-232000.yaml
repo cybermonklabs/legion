@@ -11,6 +11,7 @@ body: |-
   The read role `dispatch_reader` can no longer read an invocation's digest or the keys of its steps, the key of a status change in `request_key_steps`, or the key of a direct Send (`send_request_key`), as it cannot read those of `request_keys`. It can no longer read the kept answer of a keyed write (`request_keys.response`) either, because a kept refusal names the keys of earlier steps; the method, path, status, attempt and times of the write stay readable (migration `20261230121508_dispatch_reader_replay_keys`).
   A repeated refusal that names earlier steps reaches its caller whole where it leaves out what that caller may no longer read: it carried the length of the first refusal, so the connection closed before the end.
   An issue closes also where one of its documents stands at the limit of 1,048,576 items and holds an open question: the close withdraws the question and leaves the document as it is. It was refused with `413`.
+  A question typed while Dispatch cannot read the whole document, such as beside a new block that has no id yet, belongs to who typed it, and the next settlement opens it: it waited for the next edit, and then belonged to that editor.
 time: 2026-12-28T23:20:00Z
 custom:
   Issue: INFRA-7352

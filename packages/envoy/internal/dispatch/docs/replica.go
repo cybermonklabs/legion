@@ -150,14 +150,27 @@ func (s *noteScratch) topLevelBlock(root, changed crdt.SharedType) (block crdt.S
 	return result.block, result.under
 }
 
-type drainClassifier func(update crdt.LoggedUpdate, seq uint64, changed bool, asks map[string]struct{}) (settles, contentChanged, local bool)
+type drainClassifier func(update crdt.LoggedUpdate, seq uint64, changed bool, asks readAsks) (settles, contentChanged, local bool)
 
 type commitNote struct {
 	seq            uint64
 	contentChanged bool
 	asks           map[string]struct{}
+	partialAsks    map[string]struct{}
 	verdict        schemaVerdict
 	touched        []touchedBlock
+}
+
+type readAsks struct {
+	ids     map[string]struct{}
+	partial bool
+}
+
+func (n *commitNote) readAsks() readAsks {
+	if n.asks == nil {
+		return readAsks{ids: n.partialAsks, partial: true}
+	}
+	return readAsks{ids: maps.Clone(n.asks)}
 }
 
 type touchedBlock struct {
@@ -558,6 +571,7 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 		r.rendering, r.asks = nil, nil
 		r.verdict.Store(int32(verdict))
 		note.contentChanged, note.asks, note.verdict = true, nil, verdict
+		note.partialAsks = asksOfTree(view, blocks, tree)
 		return
 	}
 	r.asks = asksOfTree(view, blocks, tree)
@@ -649,12 +663,12 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 		note, _ := entry.Note.(*commitNote)
 		var seq uint64
 		var contentChanged bool
-		var asks map[string]struct{}
+		var asks readAsks
 		switch {
 		case note != nil:
 			seq, contentChanged = note.seq, note.contentChanged
 			if contentChanged {
-				asks = maps.Clone(note.asks)
+				asks = note.readAsks()
 			}
 		case bytes.Equal(entry.Update, emptyUpdateV1):
 		default:

@@ -519,7 +519,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
 	instance := s.keepInstance(room, doc, counted, retired, refused, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
-	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
+	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks readAsks) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
 	rendering.dropLogBase(doc)
@@ -627,7 +627,7 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 
 var errUnobservedCommit = errors.New("the document's room holds a commit no observer saw, which no store will hold")
 
-func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
+func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks readAsks) (settles, changed, local bool) {
 	if logged.Unobserved {
 		instance.failDelivery(errUnobservedCommit)
 		instance.cursor.dropRefused()
@@ -674,10 +674,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		s.listRepair(instance, seq, repair.slot)
 		return false, false, false
 	}
-	var attributed map[string]model.Actor
-	if asks != nil {
-		attributed = s.observeAskBlocksForUpdate(room, asks, logged.Origin)
-	}
+	attributed := s.observeAskBlocksForUpdate(room, asks, logged.Origin)
 	class.durable = true
 	if contentChanged {
 		class.credit = s.creditContentChange(room, logged.Origin, &instance.hold, attributed)
@@ -712,8 +709,8 @@ func soleWriter(state *roomState) (sole *model.Actor, ambiguous bool) {
 	return sole, ambiguous
 }
 
-func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]struct{}, origin any) map[string]model.Actor {
-	if askBlocks == nil {
+func (s *Service) observeAskBlocksForUpdate(room string, asks readAsks, origin any) map[string]model.Actor {
+	if asks.ids == nil {
 		return nil
 	}
 	state := s.lockState(room)
@@ -726,7 +723,10 @@ func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]st
 	} else {
 		author = sole
 	}
-	return state.observeAskBlocks(askBlocks, author)
+	if asks.partial {
+		return state.observeMoreAskBlocks(asks.ids, author)
+	}
+	return state.observeAskBlocks(asks.ids, author)
 }
 
 func (s *Service) originCreditsNoOne(origin any) bool {
