@@ -287,6 +287,19 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
+	clock := clocktest.New(now)
+	rows := map[string]struct {
+		timed         bool
+		receipt       time.Duration
+		decision      time.Duration
+		credentialEnd time.Duration
+		loginEnd      time.Duration
+	}{
+		"with its time":                   {timed: true, credentialEnd: 10 * time.Minute, loginEnd: 10 * time.Minute},
+		"without its time":                {credentialEnd: 10 * time.Minute, loginEnd: 8 * time.Minute},
+		"without its time and ended":      {receipt: 900 * time.Millisecond, decision: 1100 * time.Millisecond, credentialEnd: 2*time.Minute + time.Second},
+		"without its time and still live": {receipt: 900 * time.Millisecond, decision: 950 * time.Millisecond, credentialEnd: 2*time.Minute + time.Second, loginEnd: time.Second},
+	}
 	keys := testnats.NewCalloutKeys(t)
 	seed, key := testnats.User(t)
 	_, url := testnats.StartConfig(t, testnats.GrantedUsersConfig(
@@ -295,8 +308,13 @@ func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
 	), nil, false)
 	grant, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
-	startService(t, url, keys, Deps{Now: func() time.Time { return now }}, func(context.Context, Deps, []config.NATSService, Request) (Decision, error) {
-		return Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(10 * time.Minute)}, nil
+	startService(t, url, keys, Deps{Now: clock.Now}, func(_ context.Context, _ Deps, _ []config.NATSService, req Request) (Decision, error) {
+		row, ok := rows[req.Password]
+		if !ok {
+			return Decision{}, fmt.Errorf("the test names no login timing for %q", req.Password)
+		}
+		clock.Set(now.Add(row.decision))
+		return Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.credentialEnd)}, nil
 	})
 	hub, err := testnats.ConnectSeed(t, url, seed)
 	require.NoError(t, err)
@@ -316,21 +334,23 @@ func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
 		require.NoError(t, err)
 		return name
 	}
-	for name, timed := range map[string]bool{"with its time": true, "without its time": false} {
+	for name, row := range rows {
 		t.Run(name, func(t *testing.T) {
+			clock.Set(now.Add(row.receipt))
 			claims := jwt.NewAuthorizationRequestClaims(public(user))
 			claims.UserNkey = public(user)
 			claims.Server.ID = public(server)
 			claims.Audience = "nats-authorization-request"
 			claims.Expires = now.Add(time.Hour).Unix()
+			claims.ConnectOptions.Password = name
 			encoded, err := claims.Encode(server)
 			require.NoError(t, err)
-			if !timed {
+			if !row.timed {
 				encoded = withoutItsTime(t, encoded, server)
 			}
 			decoded, err := jwt.DecodeAuthorizationRequestClaims(encoded)
 			require.NoError(t, err)
-			require.Equal(t, timed, decoded.IssuedAt > 0, "the control: the request names a time")
+			require.Equal(t, row.timed, decoded.IssuedAt > 0, "the control: the request names a time")
 			sealed, err := curve.Seal([]byte(encoded), keys.XKeyPublic)
 			require.NoError(t, err)
 			require.NoError(t, hub.PublishMsg(&nats.Msg{Subject: authSubject, Reply: answers, Data: sealed, Header: nats.Header{serverXKeyHeader: {public(curve)}}}))
@@ -340,12 +360,17 @@ func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
 			require.NoError(t, err)
 			answer, err := jwt.DecodeAuthorizationResponseClaims(string(opened))
 			require.NoError(t, err)
+			if row.loginEnd == 0 {
+				require.Empty(t, answer.Jwt, "an ended login must not include a user claim")
+				require.Equal(t, "the login has no time left", answer.Error)
+				return
+			}
 			require.Empty(t, answer.Error)
 			admitted, err := jwt.DecodeUserClaims(answer.Jwt)
 			require.NoError(t, err)
-			ends := time.Unix(decoded.IssuedAt, 0).Add(10 * time.Minute)
-			if !timed {
-				ends = now.Add(8 * time.Minute)
+			ends := now.Add(row.loginEnd)
+			if row.timed {
+				ends = time.Unix(decoded.IssuedAt, 0).Add(row.loginEnd)
 			}
 			require.Equal(t, ends.Unix(), admitted.Expires)
 		})
@@ -449,8 +474,10 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 				}}, Decide)
 
 			nc := connectSessionAt(t, hub, s, moved)
+			state, err := paths.Read(t.Context(), s.id)
+			require.NoError(t, err)
 			changed, refused, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: s.id, Transfer: fmt.Sprintf("%032x", i),
-				From: string(sessionpath.Legacy), To: string(sessionpath.Native), By: "example-operator", Operator: true})
+				From: string(sessionpath.Legacy), To: string(sessionpath.Native), After: state.Link, By: "example-operator", Operator: true})
 			require.NoError(t, err)
 			require.Nil(t, refused, "the move of the connected session")
 			fromPathEnds := changed.Change.FromPathEnds.Add(sessionLife - deployed)

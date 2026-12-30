@@ -1,11 +1,9 @@
 import type { RouteCount } from "./traffic";
 
-/** What the load of the seeded issue's Spec view sends under `/api/`, per route, in `byRoute`'s
- *  order: read from the test build on the browser image, twelve loads (four on one worker, eight
- *  on four), one list, and no request in the 3 s after the helper returned. */
+/** The seeded issue's Spec view reads under `/api/`, in `byRoute`'s order. The sidebar
+ *  reads its Inbox number with one `shape=counts` request to `/api/v2/me/inbox`. */
 const PAGE_LOAD: readonly RouteCount[] = [
   { count: 2, route: "/api/v1/issues/:id/asks" },
-  { count: 2, route: "/api/v1/me/replies" },
   { count: 1, route: "/api/v1/artifacts/:id/blocks" },
   { count: 1, route: "/api/v1/credential-requests" },
   { count: 1, route: "/api/v1/issues/:id" },
@@ -16,11 +14,12 @@ const PAGE_LOAD: readonly RouteCount[] = [
   { count: 1, route: "/api/v1/issues/:id/results" },
   { count: 1, route: "/api/v1/issues/:id/subscribers" },
   { count: 1, route: "/api/v1/me/agents/state" },
-  { count: 1, route: "/api/v1/me/asks/waiting-count" },
+  { count: 1, route: "/api/v1/me/replies" },
   { count: 1, route: "/api/v1/me/state" },
   { count: 1, route: "/api/v1/projects" },
   { count: 1, route: "/api/v1/projects/:id/architecture-sources" },
   { count: 1, route: "/api/v1/reference-targets" },
+  { count: 1, route: "/api/v2/me/inbox" },
 ];
 
 /**

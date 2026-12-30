@@ -62,6 +62,7 @@ func Reader(t *testing.T, grant natsgrant.Permissions, consumer string, start fu
 		{"flow control", "FlowControl Request", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			require.NoError(t, waiting.InProgress())
 			header := nats.Header{"Status": {"100"}, "Description": {row.description}, "Nats-Consumer-Stalled": {row.stalled}}
 			store(header, "")
 			store(nil, row.name)
@@ -93,6 +94,7 @@ func Reader(t *testing.T, grant natsgrant.Permissions, consumer string, start fu
 	address := info.Config.DeliverSubject
 	unanswered := func(t *testing.T) {
 		t.Helper()
+		require.NoError(t, waiting.InProgress())
 		store(nil, "behind it")
 		require.Equal(t, "behind it", string(testwait.Receive(t, "the message behind it", handled).Data), "the handler got a message that the reader's consumer did not deliver")
 		require.NoError(t, reader.Connection().FlushWithContext(testnats.Context(t)))
