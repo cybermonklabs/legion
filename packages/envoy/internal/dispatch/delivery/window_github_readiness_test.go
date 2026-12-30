@@ -423,7 +423,7 @@ func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	cost := &windowPassCost{}
-	cost.rememberReadinessRules(repo, windowRulesRead{branch: "main"}, nil, windowTestStart, time.Time{})
+	cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}, nil, windowTestStart)
 	r := &WindowReconcile{}
 	got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
 	if got.HeadChecks != nil || !strings.Contains(cost.unread[PullRequestKey{Repo: name, Number: 7}]["github_readiness_head_checks"], "wrong-head") {
@@ -553,7 +553,7 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"status", "policy", "review_change"} {
+	for _, kind := range []string{"status", "review_change"} {
 		t.Run(kind, func(t *testing.T) { testRepairOfAnEventWhileCensusWaits(t, kind) })
 	}
 	t.Run("label_only", testLabelOnlyDeliveryKeepsTheObservation)
@@ -585,9 +585,6 @@ func testRepairOfAnEventWhileCensusWaits(t *testing.T, kind string) {
 			"id": 31, "sha": "head-7", "context": "ci-ok", "state": "pending", "created_at": "2026-09-03T12:03:00Z",
 			"repository": map[string]any{"full_name": "acme/widgets"},
 		})
-	case "policy":
-		unread = "rules"
-		e = readinessPolicy(t, "ci-new")
 	case "review_change":
 		unread = "review"
 		e = windowBodyEnvelope(t, "review", "pr.7.review", "pull_request_review",
@@ -1064,8 +1061,6 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	switch kind {
 	case "review_change":
 		fresh["reviewDecision"] = "CHANGES_REQUESTED"
-	case "policy":
-		fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
 	case "status":
 		fresh["statusCheckRollup"] = map[string]any{
 			"commit": map[string]any{"oid": "head-7"},

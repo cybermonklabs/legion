@@ -163,6 +163,32 @@ type GitHub struct {
 	codeOwnerReview   bool
 	counter           *githubtest.Counter
 	graphQLQueries    []string
+
+	rulesReads, rulesNotModified   int
+	rulesFailures, rulesFailStatus int
+}
+
+// RulesReads counts the reads of the rules of main, and of them those GitHub answered 304 Not
+// Modified to a matching If-None-Match.
+func (g *GitHub) RulesReads() (reads, notModified int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.rulesReads, g.rulesNotModified
+}
+
+// FailRulesReads makes the next n reads of the rules of main answer status.
+func (g *GitHub) FailRulesReads(n, status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.rulesFailures, g.rulesFailStatus = n, status
+}
+
+// ChangeRequiredChecks changes the checks the rules of main require, as a ruleset's change on GitHub
+// does: no recorded read and no observation of a pull request changes with it.
+func (g *GitHub) ChangeRequiredChecks(names ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.requiredChecks = slices.Clone(names)
 }
 
 func (g *GitHub) GraphQLQueries() []string {
@@ -661,6 +687,9 @@ type Harness struct {
 	heads      map[int]*headRow
 	reviews    int
 	Counter    *githubtest.Counter
+	// Rules is the reader of the rules of main that the evaluator reads at each decision and the
+	// reconcile's readiness reads share (delivery.NewBranchRulesReader), on the harness's clock.
+	Rules      *delivery.BranchRulesReader
 	reader     cievents.Reader
 	readsHeads bool
 	mergeBot   bool
@@ -731,8 +760,10 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 		h.Attributor.WithMergeBotClaims([]string{Repo})
 		load, claimRepos = h.Attributor.LoadEveryWindowSnapshot, []string{Repo}
 	}
+	h.Rules = delivery.NewBranchRulesReader(h.client, h.Clock)
 	h.Evaluator = &mergewindow.Evaluator{
 		Pool: database.Pool, GitHub: h.client, Worker: conflicts.NewClient(worker.URL, worker.Client()), Repos: []string{Repo}, Clock: h.Clock,
+		Rules:      h.Rules,
 		ClaimRepos: claimRepos,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			s, err := load(ctx, database.Pool, repo, now)
@@ -757,7 +788,7 @@ func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 }
 
 // RequireChecks sets the repository's required checks, in the recorded read and in the fake
-// GitHub's rules answer, so a reconcile keeps them.
+// GitHub's rules answer, which each decision reads (Rules).
 func (h *Harness) RequireChecks(names ...string) {
 	h.t.Helper()
 	names = append([]string{}, names...)
@@ -1241,7 +1272,7 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 }
 
 func (h *Harness) windowReconcile() *delivery.WindowReconcile {
-	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil)
+	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithBranchRules(h.Rules)
 	if h.readsHeads {
 		reconcile.WithHeads(h.Attributor, nil)
 	}
@@ -1545,6 +1576,12 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rules/branches/main"):
+		g.rulesReads++
+		if g.rulesFailures > 0 {
+			g.rulesFailures--
+			g.encode(w, g.rulesFailStatus, map[string]any{"message": "injected rules read failure"})
+			return
+		}
 		checks := make([]map[string]any, 0, len(g.requiredChecks))
 		for _, name := range g.requiredChecks {
 			if apps := g.requiredCheckApps[name]; len(apps) != 0 {
@@ -1559,6 +1596,17 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		rules = append(rules, map[string]any{"type": "pull_request", "parameters": map[string]any{
 			"required_approving_review_count": 1, "require_code_owner_review": g.codeOwnerReview, "require_last_push_approval": false,
 			"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
+		body, err := json.Marshal(rules)
+		if err != nil {
+			g.t.Error(err)
+		}
+		etag := fmt.Sprintf(`"%x"`, sha1.Sum(body))
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			g.rulesNotModified++
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		g.encode(w, http.StatusOK, rules)
 	case r.Method == http.MethodGet && path == "/repos/"+Repo+"/git/ref/heads/main" && commitid.Valid(g.base):
 		g.encode(w, http.StatusOK, map[string]any{

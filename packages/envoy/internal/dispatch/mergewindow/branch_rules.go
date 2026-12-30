@@ -3,6 +3,9 @@ package mergewindow
 import (
 	"context"
 	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 // BranchRulesReader reads the rules GitHub applies to branch of repo now. A read that fails returns
@@ -17,17 +20,19 @@ func UnreadBranchRules(branch string) string {
 	return "the rules GitHub applies to " + branch
 }
 
-// WithBranchRules is s once the window has read the rules of its default branch for this judgment:
-// rules, or err where that read failed.
+// WithBranchRules is s judged under rules, the rules GitHub applies to its default branch now, or
+// under no rules where err says that read failed.
 //
-// After a read, the required checks and the rules of s are the ones read, Version included. A pull
-// request's GitHub observation whose rules came from the same branch (a stack layer's come from its
-// trunk) under another Version keeps no rules and no checks: it was read under rules that GitHub no
-// longer applies, so its admission is unread until the readiness reader reads it again.
+// After a read, the required checks and the rules of s are the ones read, Version included, and so
+// are the rules of each pull request's GitHub observation that came from the same branch (a stack
+// layer's come from its trunk): its admission takes the required checks, the App of each and the
+// review rule from them. The observation keeps the checks it read: a check that a new rule requires
+// and that no read found is missing, so it keeps the pull request out until a read finds it.
 //
 // After a failed read, s keeps no rules and its Unread names them, so the window judges no pull
 // request and the merge bot starts and lands nothing: an unread rule is unknown, not a pass.
 func (s Snapshot) WithBranchRules(rules GitHubReadinessRules, err error) Snapshot {
+	s.rulesRead = true
 	if err != nil || !rules.Checks.Read || rules.Ref != s.DefaultBranch {
 		s.Rules = BranchRules{}
 		if s.Unread == "" {
@@ -40,13 +45,90 @@ func (s Snapshot) WithBranchRules(rules GitHubReadinessRules, err error) Snapsho
 	prs := slices.Clone(s.PullRequests)
 	for i, p := range prs {
 		o := p.GitHubReadiness
-		if o == nil || o.Rules == nil || o.Rules.Ref != rules.Ref || o.Rules.Checks.Version == rules.Checks.Version {
+		if o == nil || o.Rules == nil || o.Rules.Ref != rules.Ref {
 			continue
 		}
-		stale := *o
-		stale.Rules, stale.HeadChecks, stale.MergeChecks = nil, nil, nil
-		prs[i].GitHubReadiness = &stale
+		judged, live := *o, rules
+		live.Required, live.ReadAt = slices.Clone(rules.Required), o.Rules.ReadAt
+		judged.Rules = &live
+		prs[i].GitHubReadiness = &judged
 	}
 	s.PullRequests = prs
 	return s
+}
+
+// ReadBranchRules is s, the snapshot of repo, judged under the rules GitHub applies to its default
+// branch now (WithBranchRules), read once from e.Rules: Load calls it where what Load derives from
+// the rules must see them, and snapshot calls it for each Load that did not, so each decision pass
+// reads the rules once. Where e.Rules is nil, s keeps the rules that Load gave it.
+//
+// A read that fails makes s unread and sets the next try of the call, a stored time of the pass
+// (classify): each failure in a row waits longer, as a failed token mint does, and a rate limit's
+// answer sets the wait. A read that answers records the rules on the repository's row, where the
+// intake reads which checks are required (recordBranchRules).
+func (e *Evaluator) ReadBranchRules(ctx context.Context, repo string, s Snapshot) Snapshot {
+	if e.Rules == nil || s.rulesRead || s.DefaultBranch == "" {
+		return s
+	}
+	rules, err := e.Rules.ReadBranchRules(ctx, repo, s.DefaultBranch)
+	if err != nil {
+		e.log().Warn("dispatch: merge window decides nothing: the rules of the default branch could not be read",
+			"repository", repo, "branch", s.DefaultBranch, "error", err)
+		s = s.WithBranchRules(rules, err)
+		s.rulesRetryAt = e.boundRulesFailure(repo, err, e.clock().Now())
+		return s
+	}
+	e.mu.Lock()
+	delete(e.rulesFailures, repo)
+	e.mu.Unlock()
+	if err := e.recordBranchRules(ctx, repo, s.DefaultBranch, rules); err != nil {
+		e.log().Warn("dispatch: merge window: record the rules of the default branch", "repository", repo, "error", err)
+	}
+	return s.WithBranchRules(rules, nil)
+}
+
+// boundRulesFailure records another failed read of repo's rules at now, and answers when to try
+// again.
+func (e *Evaluator) boundRulesFailure(repo string, err error, now time.Time) time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	failed := e.rulesFailures[repo]
+	wait := passRetryAfter(failed.tries)
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		wait = limited.Wait
+	}
+	if e.rulesFailures == nil {
+		e.rulesFailures = map[string]mintFailure{}
+	}
+	e.rulesFailures[repo] = mintFailure{err: err, until: now.Add(wait), tries: failed.tries + 1}
+	return now.Add(wait)
+}
+
+// recordBranchRules writes rules on repo's row of merge_window_repositories where they differ from
+// the recorded ones. The window judges by the rules it read; the intake reads the row's required
+// checks to know which check runs to journal and which statuses can make a read due.
+func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, rules GitHubReadinessRules) error {
+	if e.Pool == nil {
+		return nil
+	}
+	apps := rules.Checks.CheckApps
+	if apps == nil {
+		apps = map[string][]int64{}
+	}
+	required := rules.Required
+	if required == nil {
+		required = []string{}
+	}
+	reviews := rules.Reviews
+	_, err := e.Pool.Exec(ctx, `
+		update merge_window_repositories set required_checks = $3, required_check_apps = $4::jsonb, merge_queue = $5,
+			required_approving_review_count = $6, require_code_owner_review = $7, require_last_push_approval = $8,
+			required_review_thread_resolution = $9, required_reviewers = $10, reviews_read = true
+		where repo = lower($1) and default_branch = $2
+			and (required_checks, required_check_apps, merge_queue, required_approving_review_count, require_code_owner_review,
+				require_last_push_approval, required_review_thread_resolution, required_reviewers, reviews_read)
+			is distinct from ($3, $4::jsonb, $5, $6, $7, $8, $9, $10, true)`,
+		repo, branch, required, apps, rules.Checks.MergeQueue, reviews.Approvals, reviews.CodeOwners,
+		reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers)
+	return err
 }

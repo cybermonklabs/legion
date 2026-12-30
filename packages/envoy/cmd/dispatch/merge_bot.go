@@ -20,9 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// mergeWindowEvaluator builds the merge window's evaluator. Where rules is not nil, each judgment
-// reads the rules GitHub applies to the default branch from it (mergewindow.Snapshot.WithBranchRules):
-// the window judges, and the bot acts, under the rules of that read.
+// mergeWindowEvaluator builds the merge window's evaluator. Where rules is not nil, each decision
+// reads the rules GitHub applies to the default branch from it once (mergewindow.Evaluator
+// ReadBranchRules), before Load chooses the producer: the window judges under the rules of that read.
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client, rules mergewindow.BranchRulesReader) *mergewindow.Evaluator {
 	var nativeWriterApp atomic.Int64
 	dispatchApp := func(ctx context.Context) (int64, error) {
@@ -42,7 +42,8 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		nativeWriterApp.Store(id)
 		return id, nil
 	}
-	evaluator := &mergewindow.Evaluator{
+	var evaluator *mergewindow.Evaluator
+	evaluator = &mergewindow.Evaluator{
 		Pool:       pool,
 		GitHub:     gitHub,
 		Worker:     worker,
@@ -51,6 +52,7 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		QueueCaps:  boot.MergeWindowQueueCaps,
 		Log:        slog.Default(),
 		CIGate:     boot.MergeWindowCIGate,
+		Rules:      rules,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
 			mode := boot.MergeBotModes.Of(repo)
@@ -61,14 +63,8 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			if err != nil {
 				return snapshot, err
 			}
-			if rules != nil && snapshot.DefaultBranch != "" {
-				read, err := rules.ReadBranchRules(ctx, repo, snapshot.DefaultBranch)
-				if err != nil {
-					slog.Warn("dispatch: merge window judges nothing: the rules of the default branch could not be read",
-						"repo", repo, "branch", snapshot.DefaultBranch, "error", err)
-				}
-				snapshot = snapshot.WithBranchRules(read, err)
-			}
+			// The producer of a repository with a merge queue follows the rules GitHub applies now.
+			snapshot = evaluator.ReadBranchRules(ctx, repo, snapshot)
 			app, err := dispatchApp(ctx)
 			if err != nil {
 				return snapshot, err

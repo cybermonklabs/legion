@@ -20,9 +20,18 @@ func rulesetCutOver(rules mergewindow.BranchRules) bool {
 	return rules.Read && !rules.MergeQueue && len(apps) == 1 && apps[0] == mergewindow.MergeBotApp && squash
 }
 
-// landingAllowed reports whether the bot may land in repo now: the window judged it, the bot can
-// write, and the rules GitHub applies to its default branch now are the ones the window judged
-// under and let the bot land (currentRules, rulesetCutOver).
+// judgedLandingAllowed reports whether the window's last judgment of repo let the bot land: the rules
+// it judged under let the bot land (rulesetCutOver) and the bot can write. It reads nothing, so the
+// bot's steps that do not land (the sweep of unmerged checks, the hold of a stack merge in doubt)
+// make no call.
+func (b *Bot) judgedLandingAllowed(repo string) bool {
+	seen, judged := b.latest[repo]
+	return judged && rulesetCutOver(seen.snapshot.Rules) && b.Writes != nil
+}
+
+// landingAllowed reports whether the bot may land in repo now, where it lands: the window judged it,
+// the bot can write, and the rules GitHub applies to its default branch now are the ones the window
+// judged under and let the bot land (currentRules, rulesetCutOver).
 func (b *Bot) landingAllowed(ctx context.Context, repo string) bool {
 	seen, judged := b.latest[repo]
 	if !judged || b.Writes == nil {

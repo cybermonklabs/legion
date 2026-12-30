@@ -72,6 +72,8 @@ type windowSource struct {
 	owes            string
 	number          int
 	readinessStatus *windowReadinessStatus
+	// wakes names the repositories whose decisions a ruleset delivery starts (windowRulesetSource).
+	wakes []string
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
@@ -105,6 +107,12 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			s.At = *at
 		}
 		return windowSource{repo: repo, readinessStatus: &s}, nil
+	}
+	if payload["kind"] == "ruleset" {
+		if !readinessTopic {
+			return windowSource{}, nil
+		}
+		return windowRulesetSource(repos, envelope.Topic, payload), nil
 	}
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
@@ -165,6 +173,30 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{}, nil
 	}
 	return windowSource{repo: repo, p: p}, nil
+}
+
+// windowRulesetSource is the wake-up of a ruleset delivery (contracts.GithubReadinessEnvelope): each
+// window repository that the changed ruleset can reach, the repository it names, or each of the
+// organization's. The delivery carries no rules: each decision it starts reads them from GitHub
+// (mergewindow.Evaluator.Rules), so a lost delivery only delays a decision.
+func windowRulesetSource(repos []string, topic string, payload map[string]string) windowSource {
+	var wakes []string
+	if repo, _, ok := windowSubjectOf(repos, topic); ok && strings.EqualFold(payload["repo"], repo) {
+		wakes = []string{repo}
+	} else if org := payload["org"]; org != "" && strings.HasSuffix(topic, "."+contracts.GithubOrganizationSegment+"."+contracts.GithubReadinessKind) {
+		for _, repo := range repos {
+			if owner, _, ok := strings.Cut(repo, "/"); ok && strings.EqualFold(owner, org) {
+				wakes = append(wakes, repo)
+			}
+		}
+	}
+	if len(wakes) == 0 {
+		return windowSource{}
+	}
+	// Each delivery records the positions of its repositories in one order, so two wake-ups of
+	// one organization never wait on each other's positions.
+	slices.Sort(wakes)
+	return windowSource{repo: wakes[0], p: map[string]string{"kind": "ruleset"}, wakes: wakes}
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
@@ -388,8 +420,14 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, lo
 		}
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
 	}
-	if err := recordWindowPosition(ctx, tx, source.repo); err != nil {
-		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
+	positions := source.wakes
+	if len(positions) == 0 {
+		positions = []string{source.repo}
+	}
+	for _, repo := range positions {
+		if err := recordWindowPosition(ctx, tx, repo); err != nil {
+			return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
@@ -398,6 +436,10 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, lo
 }
 
 func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, log *slog.Logger, source windowSource, queueAt *time.Time) error {
+	if len(source.wakes) > 0 {
+		_, err := tx.Exec(ctx, `select pg_notify($1, repo) from unnest($2::text[]) repo`, mergewindow.MergeWindowChannel, source.wakes)
+		return err
+	}
 	if source.owes != "" || source.readinessStatus != nil {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 			return err

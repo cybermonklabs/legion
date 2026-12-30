@@ -131,7 +131,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	var branchRules *delivery.BranchRulesReader
 	var judgeRules mergewindow.BranchRulesReader
 	if readGitHub != nil {
-		branchRules = delivery.NewBranchRulesReader(readGitHub)
+		branchRules = delivery.NewBranchRulesReader(readGitHub, nil)
 		judgeRules = branchRules
 	}
 	if readGitHub != nil && runner.allows(jobMergeWindowReconcile) {

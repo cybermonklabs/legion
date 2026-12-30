@@ -533,10 +533,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				h.o.Review = ""
 				h.o.NonCandidate = false
 			}
-		case "policy":
-			if h.o != nil {
-				h.o.Rules = nil
-			}
 		case "checks":
 			if h.o == nil {
 				continue

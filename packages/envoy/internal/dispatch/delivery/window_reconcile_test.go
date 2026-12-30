@@ -1065,7 +1065,6 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repo)
 	seedProjectRepository(t, t.Context(), r.pool, deliveryProject, "Delivery", deliveryRepo)
 	fake.spelling = "acme/widgets"
-	fake.rulesETag = `"rules-v1"`
 	fake.restRetry = true
 	fake.pulls = append(fake.pulls, windowTestPull(11, "main"))
 	fake.rest[11] = map[string]any{
@@ -1077,7 +1076,6 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	var logs logtest.Buffer
 	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	const message = "dispatch: merge window reconcile pass"
-	const rules = "GET /repos/{owner}/{repo}/rules/branches/{branch}"
 	const pull = "GET /repos/{owner}/{repo}/pulls/{number}"
 	want := [][]githubapp.RequestCount{
 		{
@@ -1085,12 +1083,10 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 200, Count: 1},
 			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 502, Count: 1},
 			{Endpoint: pull + "/commits", Repository: repo, Installation: "1", Answer: 200, Count: 1},
-			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 200, Count: 1},
 			{Endpoint: "POST /app/installations/{installation}/access_tokens", Repository: repo, Installation: "1", Answer: 201, Count: 1},
 			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
 		{
-			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 304, Count: 1},
 			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
 	}
@@ -1483,32 +1479,40 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			t.Fatalf("recorded entry %d = %+v, want #%d at position %d, %s, head commit %q", k, got, entry.Pull.Number, entry.Position, entry.State, entry.Head.OID)
 		}
 	}
-	if recorded.Repository == nil || !slices.Equal(recorded.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
-		t.Fatalf("the repository = %+v; want the required CodeQL, ci-ok and pr-title", recorded.Repository)
+	if recorded.Repository == nil || len(recorded.Repository.RequiredChecks) != 0 || recorded.Repository.Rules.Read {
+		t.Fatalf("the repository = %+v; the pass reads no rules, so it records them unread", recorded.Repository)
 	}
 	var closed *string
 	if err := pool.QueryRow(ctx, `select closed_head from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&closed); err != nil || closed == nil || *closed == "" {
 		t.Fatalf("the merged #%d has no persisted closed head: %v, %v", merged, closed, err)
 	}
 	if err := r.Pass(ctx); err != nil {
-		t.Fatalf("revalidate unchanged branch rules: %v", err)
+		t.Fatalf("a second pass: %v", err)
 	}
-	if len(ruleResponses) != 2 {
-		t.Fatalf("branch rules got %d responses in two complete passes, want 2", len(ruleResponses))
-	}
-	if first, second := <-ruleResponses, <-ruleResponses; first != http.StatusOK || second != http.StatusNotModified {
-		t.Fatalf("unchanged rules used response codes %d, %d; want 200, 304", first, second)
-	}
-	reread, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
-	if err != nil || reread.Repository == nil || !slices.Equal(reread.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
-		t.Fatalf("after revalidation, repository = %+v, %v; want the same required rules", reread.Repository, err)
+	if len(ruleResponses) != 0 {
+		t.Fatalf("two passes read the branch rules %d times, want none: each decision reads them", len(ruleResponses))
 	}
 	wantRules := mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}, "pr-title": {15368}}, MergeQueue: true}
-	if got := mergewindow.BuildSnapshot(WindowSnapshotInput(reread, "cybermonklabs/legion"), time.Now()).Rules; !reflect.DeepEqual(got, wantRules) {
-		t.Fatalf("after revalidation, the snapshot's branch rules are %+v; want %+v", got, wantRules)
-	}
-	if reread.Repository.Reviews.Approvals != 1 || !reread.Repository.Reviews.CodeOwners {
-		t.Fatalf("not modified rules lost captured review parameters: %+v", reread.Repository.Reviews)
+	var version string
+	for i, want := range []int{http.StatusOK, http.StatusNotModified} {
+		got, err := r.branchRules().ReadBranchRules(ctx, "cybermonklabs/legion", "main")
+		if err != nil || !slices.Equal(got.Required, []string{"CodeQL", "ci-ok", "pr-title"}) {
+			t.Fatalf("read %d of the captured rules = %+v, %v; want the required CodeQL, ci-ok and pr-title", i+1, got, err)
+		}
+		if status := <-ruleResponses; status != want {
+			t.Fatalf("read %d of unchanged rules got %d, want %d", i+1, status, want)
+		}
+		if got.Checks.Version == "" || version != "" && got.Checks.Version != version {
+			t.Fatalf("read %d gave version %q, want the first read's %q", i+1, got.Checks.Version, version)
+		}
+		version = got.Checks.Version
+		got.Checks.Version = ""
+		if !reflect.DeepEqual(got.Checks, wantRules) {
+			t.Fatalf("read %d gave branch rules %+v; want %+v", i+1, got.Checks, wantRules)
+		}
+		if got.Reviews.Approvals != 1 || !got.Reviews.CodeOwners {
+			t.Fatalf("read %d lost the captured review parameters: %+v", i+1, got.Reviews)
+		}
 	}
 }
 
@@ -1556,8 +1560,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 		pages = next
 		mu.Unlock()
 		got, err := r.readRules(t.Context(), repo, branch)
-		if (err != nil) != wantError || !slices.Equal(got.required, want) {
-			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got.required, err, want, wantError)
+		if (err != nil) != wantError || !slices.Equal(got.Required, want) {
+			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got.Required, err, want, wantError)
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -1584,7 +1588,7 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	other := newFakeGitHub(t)
 	other.installID = fake.installID + 1
 	other.handle(rulePath, serveRules)
-	r.github = other.newTestClient()
+	r.branchRules().github = other.newTestClient()
 	check("trunk", []string{"CodeQL"}, false, page{reply: `"second-installation"`, body: tool, status: 200})
 }
 

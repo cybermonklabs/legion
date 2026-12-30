@@ -827,20 +827,31 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 	}
 }
 
-func TestRulesetReadinessUsesTheAuthorizedWebhookAndBodySizeFallback(t *testing.T) {
+// TestRulesetReadinessWakesFromTheAuthorizedWebhookAlone holds a repository_ruleset delivery to one
+// readiness envelope from the readiness App's webhook alone, of a repository's ruleset or an
+// organization's, of every target: the envelope only starts the merge window's decisions, so it
+// carries no rules and no body, and a hub that refuses large bodies changes nothing.
+func TestRulesetReadinessWakesFromTheAuthorizedWebhookAlone(t *testing.T) {
 	t.Parallel()
 	const ready = "notifications.github.acme.widgets.readiness"
-	const updated = "2026-09-03T12:03:00Z"
-	const branchRuleset = `{"action":"edited","repository":{"full_name":"acme/widgets"},"repository_ruleset":{"id":71,"target":"branch","updated_at":"` + updated + `"}}`
+	const orgReady = "notifications.github.acme.~organization.readiness"
+	const branchRuleset = `{"action":"edited","repository":{"full_name":"acme/widgets"},"repository_ruleset":{"id":71,"target":"branch","updated_at":"2026-09-03T12:03:00Z"}}`
+	const orgRuleset = `{"action":"created","organization":{"login":"acme"},"repository_ruleset":{"id":72,"target":"branch","source_type":"Organization"}}`
 	tagRuleset := strings.Replace(branchRuleset, `"branch"`, `"tag"`, 1)
+	repoWake := map[string]string{"kind": "ruleset", "action": "edited", "ruleset_id": "71", "repo": "acme/widgets"}
 	for _, row := range []struct {
 		name, event, targetID, body string
-		copies, tooLarge, published bool
+		copies, tooLarge            bool
+		topic                       string
+		payload                     map[string]string
 	}{
-		{name: "authorized with copies off", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, published: true},
-		{name: "oversized body", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, tooLarge: true, published: true},
+		{name: "authorized with copies off", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, topic: ready, payload: repoWake},
+		{name: "a hub that refuses large bodies", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, tooLarge: true, topic: ready, payload: repoWake},
 		{name: "another app", event: "repository_ruleset", targetID: "5341240", body: branchRuleset, copies: true},
-		{name: "non-branch ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: tagRuleset, copies: true},
+		{name: "a tag ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: tagRuleset, copies: true, topic: ready, payload: repoWake},
+		{name: "an organization's ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: orgRuleset, topic: orgReady,
+			payload: map[string]string{"kind": "ruleset", "action": "created", "ruleset_id": "72", "org": "acme"}},
+		{name: "a ruleset delivery that names no ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: `{"action":"edited","repository":{"full_name":"acme/widgets"}}`},
 		{name: "status without context or state", event: "status", targetID: ciCopyStatusApp, body: `{"repository":{"full_name":"acme/widgets"}}`, copies: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -848,12 +859,11 @@ func TestRulesetReadinessUsesTheAuthorizedWebhookAndBodySizeFallback(t *testing.
 			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(ciCopyStatusApp),
 				WithBodies(true), WithCICopies(row.copies, func() int64 { return 12345 }, copyEpochAt(12345)))
-			delivery := uuid.NewString()
-			rec := serveSigned(handler, row.event, delivery, []byte(row.body), "integration", row.targetID)
+			rec := serveSigned(handler, row.event, uuid.NewString(), []byte(row.body), "integration", row.targetID)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
 			}
-			if !row.published {
+			if row.topic == "" {
 				if len(publisher.published) != 0 {
 					t.Fatalf("published %+v, want no envelopes", publisher.published)
 				}
@@ -863,22 +873,15 @@ func TestRulesetReadinessUsesTheAuthorizedWebhookAndBodySizeFallback(t *testing.
 				t.Fatalf("published %+v, want one readiness envelope", publisher.published)
 			}
 			item := publisher.published[0]
-			if item.Topic != ready || item.GithubEvent != row.event {
-				t.Fatalf("published on %q with event %q, want %q with event %q", item.Topic, item.GithubEvent, ready, row.event)
+			if item.Topic != row.topic || item.GithubEvent != row.event {
+				t.Fatalf("published on %q with event %q, want %q with event %q", item.Topic, item.GithubEvent, row.topic, row.event)
 			}
-			if !row.tooLarge {
-				if item.GithubBody != row.body || item.GithubBodyOmitted != nil {
-					t.Fatalf("readiness envelope does not carry the ruleset body: %+v", item)
-				}
-				return
-			}
-			marker := item.GithubBodyOmitted
-			if publisher.refused != 1 || item.GithubBody != "" || marker == nil || marker.ObjectID != "71" || marker.Delivery != delivery {
-				t.Fatalf("body refused %d times, want one refusal and a marker for ruleset 71: %+v", publisher.refused, item)
+			if item.GithubBody != "" || item.GithubBodyOmitted != nil || publisher.refused != 0 {
+				t.Fatalf("the wake-up carried a body (%d refusals): %+v", publisher.refused, item)
 			}
 			var payload map[string]string
-			if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil || payload["ruleset_updated_at"] != updated {
-				t.Fatalf("omitted ruleset revision = %q, want %q: %v", payload["ruleset_updated_at"], updated, err)
+			if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil || !maps.Equal(payload, row.payload) {
+				t.Fatalf("payload = %v (%v), want %v", payload, err, row.payload)
 			}
 		})
 	}

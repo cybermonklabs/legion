@@ -92,7 +92,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
-	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand && b.landingAllowed(ctx, repo) {
+	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand && b.judgedLandingAllowed(repo) {
 		b.sweepUnmergedChecks(ctx, repo)
 	}
 	cache := causeCache{}
@@ -140,14 +140,11 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil {
 		return false, err
 	}
-	if _, current := b.currentRules(ctx, repo, seen); !current {
-		return false, nil
-	}
 	if mode == ModeLand {
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
 			return false, err
 		}
-		if b.landingAllowed(ctx, repo) {
+		if b.judgedLandingAllowed(repo) {
 			if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
 				return false, err
 			}
@@ -244,6 +241,11 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		sameMode := mode != ModeLand || last.StartedMode == ModeLand &&
 			(last.EndedMode == ModeLand || tester == TesterGitHub && last.EndedMode == ModeStage)
 		if found && sameMode && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) && last.Tester == tester {
+			return false, nil
+		}
+		// The bot reads the rules of the default branch again only here, where it acts: a step
+		// that starts no staging makes no call.
+		if _, current := b.currentRules(ctx, repo, seen); !current {
 			return false, nil
 		}
 		if _, ok := b.membersAccess(ctx, repo, members); !ok {

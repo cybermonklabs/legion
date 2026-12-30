@@ -33,10 +33,13 @@ type branchRulesAnswer struct {
 	rules       mergewindow.GitHubReadinessRules
 }
 
-// NewBranchRulesReader builds a reader of github's branch rules whose page retries wait on the real
-// clock.
-func NewBranchRulesReader(github *githubapp.Client) *BranchRulesReader {
-	return &BranchRulesReader{github: github, clock: clock.Real()}
+// NewBranchRulesReader builds a reader of github's branch rules whose page retries wait on clk, the
+// real clock where clk is nil.
+func NewBranchRulesReader(github *githubapp.Client, clk clock.Clock) *BranchRulesReader {
+	if clk == nil {
+		clk = clock.Real()
+	}
+	return &BranchRulesReader{github: github, clock: clk}
 }
 
 // ReadBranchRules reads the rules GitHub applies to branch of repo (owner/name) now.

@@ -445,7 +445,11 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
 	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
-	readiness := window && len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind
+	readiness := len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind &&
+		(window || tokens[3] == contracts.GithubOrganizationSegment && slices.ContainsFunc(windowRepos, func(repo string) bool {
+			owner, _, err := refs.SplitGitHubRepo(repo)
+			return err == nil && strings.EqualFold(contracts.SanitizeSubjectSegment(owner), tokens[2])
+		}))
 	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict && !readiness {
 		return "", nil, false
 	}

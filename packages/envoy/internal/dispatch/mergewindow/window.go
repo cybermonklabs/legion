@@ -24,9 +24,10 @@ import (
 // read a pull request still owes makes only that pull request unread (PullRequest.ReadOwedSince).
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
-// (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
-// branch's rules found beside the names they require. Private is whether that read found the
-// repository private: false where it found it public or no read recorded it, so the check run
+// (keptAsRecorded); the evaluator fills it. Rules is what the decision's read of the default
+// branch's rules found beside the names they require (Evaluator.ReadBranchRules), or the recorded
+// rules where the evaluator has no reader. Private is whether the last read of the repository found
+// it private: false where it found it public or no read recorded it, so the check run
 // writes rank text for every reader of a public repository (rankText). EventCIEvidence is whether
 // the read took the repository's CI evidence in the event serving mode (ci_lane_serving): that mode
 // is one for the whole read, so a repository with no pull request, or none whose facts were read,
@@ -52,8 +53,12 @@ type Snapshot struct {
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	readAt                       *time.Time
 	owedReadDue                  time.Time
-	Published                    []string
-	Bot                          *BotFacts `json:",omitempty"`
+	// rulesRead is whether the decision read the rules of the default branch (WithBranchRules), and
+	// rulesRetryAt when a read that failed is tried again.
+	rulesRead    bool
+	rulesRetryAt time.Time
+	Published    []string
+	Bot          *BotFacts `json:",omitempty"`
 }
 
 // BranchRules is what a read of a branch's rules found beside the names they require: by required
