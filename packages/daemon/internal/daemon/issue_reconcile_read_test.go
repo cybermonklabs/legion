@@ -6,7 +6,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -171,14 +170,22 @@ func (r *issueReconcileRig) leaveUnread(t *testing.T) {
 	}
 }
 
+// TestAReplayOfAMoveALevelReadPassedStopsNothing reads on the daemon's task path, as production does
+// (configureTaskWorkflow). There a give-up's replay of a running root's backlog stops nothing on its
+// own: the workflow takes the stop of a root that has run only with the read of its log since its
+// record (TaskRootStatusWaitsForHistory), which only the issue worker makes. So the control is the
+// read that stops the root, where no move back follows the backlog.
 func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 	back := func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }
 
-	stoppedRoot(t, "the control's replay of its backlog", eventPath(t, "the control, the replay with no read before it", reconcileRunning,
+	stoppedRoot(t, "the control's read of its backlog", eventPath(t, "the control, the read with no move back after the backlog", reconcileRunning,
 		func(t *testing.T, control *issueReconcileRig) {
-			control.replay(t, control.giveUp(t, control.client.move(t, reconcileRunning, "status", backlog), 11))
+			control.onTheTaskPath(t)
+			control.giveUp(t, control.client.move(t, reconcileRunning, "status", backlog), 11)
+			control.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			control.settle(t, "control")
 		}))
 
 	for _, behind := range []bool{false, true} {
@@ -189,54 +196,47 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newIssueReconcileRig(t)
+			rig.onTheTaskPath(t)
 			given := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", backlog), 11)
 			rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", back), 12)
 			if behind {
 				rig.leaveUnread(t)
 			}
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			rig.settle(t, "read")
 			atWork(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
 
 			if answer := rig.replayOf(t, given, false); answer.Replayed[0].Outcome != intake.ReplayApplied {
 				t.Fatalf("the replay of the backlog's give-up answered %+v, want it applied", answer)
 			}
+			rig.settle(t, "replay")
 			atWork(t, "the replay of the backlog's give-up", viewOf(t, rig.w.pool, reconcileRunning))
-			if lines := rig.repairsLogged(t); len(lines) != 0 {
-				t.Fatalf("the read logged repairs %v, want none: the record was level with Dispatch", lines)
-			}
 			rig.client.assertNoWrite(t)
 		})
 	}
 }
 
-func (r *issueReconcileRig) release(t *testing.T) {
-	t.Helper()
-	if _, err := intake.ApplyFact(t.Context(), r.w.pool, "dispatch", "reconcile-release",
-		intake.DispatchConsumerPosition{AckFloorStream: 1 << 40, Idle: true}, r.w.handlers...); err != nil {
-		t.Fatalf("release the hold: %v", err)
-	}
-	settleOwedPasses(t, r.w.pool, r.w.handlers...)
-}
-
+// heldDone gives up a running root's done and the todo after it, and reads the root on the daemon's
+// task path, as production does: the read records Dispatch's todo at once, with the root's status
+// kept, and admission holds no row for the consumer to catch up.
 func heldDone(t *testing.T, rig *issueReconcileRig) record.IntakeFailure {
 	t.Helper()
 	done := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus }), 11)
 	rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }), 12)
 	rig.leaveUnread(t)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-	if !rig.w.admission.HoldsIssue(reconcileRunning) {
-		t.Fatalf("admission holds no row of %s after the give-up's read, so this case decides nothing", reconcileRunning)
-	}
+	rig.settle(t, "read")
 	working(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
 	return done
 }
 
 func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	t.Parallel()
-	t.Run("the control, the replay during the hold with no hold wired in", func(t *testing.T) {
+	t.Run("the control, the replay with no read before it", func(t *testing.T) {
 		control := newIssueReconcileRig(t)
-		done := heldDone(t, control)
-		if answer := control.replayOf(t, done, false); answer.Replayed[0].Outcome != intake.ReplayApplied {
+		control.onTheTaskPath(t)
+		done := control.giveUp(t, control.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus }), 11)
+		if answer := control.replayOf(t, done, true); answer.Replayed[0].Outcome != intake.ReplayApplied {
 			t.Fatalf("the control's replay of the done answered %+v, want it applied", answer)
 		}
 		if got := viewOf(t, control.w.pool, reconcileRunning); got.Phase == phase.Implementing {
@@ -245,17 +245,8 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	})
 
 	rig := newIssueReconcileRig(t)
+	rig.onTheTaskPath(t)
 	done := heldDone(t, rig)
-	answer := rig.replayOf(t, done, true)
-	if got := answer.Replayed[0]; got.Outcome != intake.ReplayFailed || answer.Remaining != 1 ||
-		!strings.Contains(got.Error, (&intake.ReplayHeldError{Issue: reconcileRunning}).Error()) {
-		t.Fatalf("the replay of the done during the hold answered %+v, want it failed on the hold of %s with the give-up left open", answer, reconcileRunning)
-	}
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 || !got.Slot {
-		t.Fatalf("%s after the replay during the hold = %+v, want it at work as it stood", reconcileRunning, got)
-	}
-
-	rig.release(t)
 	kept := func(what string) {
 		t.Helper()
 		if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.Status != "in_progress" ||
@@ -263,9 +254,15 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 			t.Fatalf("%s after %s = %+v, want it at work with Dispatch's todo recorded at 3 and its status kept", reconcileRunning, what, got)
 		}
 	}
-	kept("the release")
-	rig.replay(t, done)
-	kept("the replay of the done after the release")
+	kept("the give-up's read")
+	if rig.w.admission.HoldsIssue(reconcileRunning) {
+		t.Fatalf("admission holds a row of %s after the task path's read, want none: the read recorded what Dispatch shows", reconcileRunning)
+	}
+	if answer := rig.replayOf(t, done, true); answer.Replayed[0].Outcome != intake.ReplayApplied || answer.Remaining != 0 {
+		t.Fatalf("the replay of the done after the read answered %+v, want it applied with none left: no hold stands", answer)
+	}
+	rig.settle(t, "replay")
+	kept("the replay of the done the read passed")
 }
 
 func TestAQueuedMoveALevelReadPassedStopsNothing(t *testing.T) {

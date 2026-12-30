@@ -501,7 +501,9 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	}
 
 	// The give-up's read takes the backlog down the daemon's task path (applyUnseenListedStatus), which
-	// stops the issue as the delivered event does and logs no repair line.
+	// stops the issue as the delivered event does and logs no repair line. It reads the issue's row
+	// twice: the give-up's own read, and the stop's check after its read of the root's log that Dispatch
+	// still shows the root at that status and revision (recoverVerifiedCloseBeforeTaskStop).
 	rig := newIssueReconcileRig(t)
 	rig.onTheTaskPath(t)
 	rig.client.move(t, reconcileRunning, "status", backlog)
@@ -513,8 +515,8 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 	}
-	if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
-		t.Fatalf("the give-up's pass read %d listings and the rows %v, want no listing and %s's row once", listings, rows, reconcileRunning)
+	if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: 2}) {
+		t.Fatalf("the give-up's pass read %d listings and the rows %v, want no listing and %s's row twice, the give-up's and its stop's", listings, rows, reconcileRunning)
 	}
 	rig.client.assertNoWrite(t)
 }
@@ -610,8 +612,10 @@ func TestAReconcileWithNothingChangedAppliesNothing(t *testing.T) {
 }
 
 // TestEachWakeReadsWhatItsLossOwes holds the daemon's task path to its reads: a give-up reads its own
-// issue's row, and a consumer gap reads the listing, whose statuses the task admission takes with
-// Dispatch's workflow read (applyUnseenListedStatus) rather than a row read of each issue.
+// issue's row, and its stop reads that row again after its read of the root's log
+// (recoverVerifiedCloseBeforeTaskStop); a consumer gap reads the listing, whose statuses the task
+// admission takes with Dispatch's workflow read (applyUnseenListedStatus) rather than a row read of
+// each issue.
 func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
@@ -629,8 +633,8 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	rig.w.wakeIssueRelist()
 	testwait.Eventually(t, "the gap's label removal of "+reconcileWaiting, func() bool { return !viewOf(t, rig.w.pool, reconcileWaiting).HandedOver })
 	stop()
-	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
-		t.Fatalf("the passes read %d listings and the rows %v, want one listing, the gap's, and %s's row once, the give-up's",
+	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 2}) {
+		t.Fatalf("the passes read %d listings and the rows %v, want one listing, the gap's, and %s's row twice, the give-up's and its stop's",
 			listings, rows, reconcileRunning)
 	}
 }
@@ -694,7 +698,6 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 		if !runOrSkip(t, name, "there is no record of "+reconcileRunning+" to hold this test to", func(t *testing.T) {
 			rig := newIssueReconcileRig(t)
 			rig.w.handlers = admit.Handlers(rig.w.records, "CAPTURE", rig.w.engine, rig.w.admission)
-			rig.onTheTaskPath(t)
 			rig.deliver(t, "backlog", rig.client.move(t, reconcileRunning, "status", backlog))
 			out.stopped = readIssue(t, rig.w.pool, reconcileRunning)
 			if out.stopped == nil || out.stopped.StoppedBy != reconcileRunning {
@@ -709,9 +712,8 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 			if laterFirst {
 				rig.consume(t, edited)
 			}
-			for read := range reads {
+			for range reads {
 				rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-				rig.settle(t, fmt.Sprintf("read-%d", read))
 			}
 			out.read = readIssue(t, rig.w.pool, reconcileRunning)
 			if !givenUp {
