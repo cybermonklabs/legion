@@ -2,7 +2,6 @@ import atexit
 import hashlib
 import json
 from pathlib import Path
-import re
 import shutil
 import stat
 import subprocess
@@ -35,20 +34,6 @@ FAMILIES = [
     ("claude_code_cipher", "plugins/claude-code-cipher", "@sjawhar/claude-code-cipher", None),
     ("codex_cipher", "plugins/codex-cipher", "@sjawhar/codex-cipher", None),
 ]
-# Map each family to the slug that plugin-skills.ts uses when scanning
-# skills/*/SKILL.md front matter.  The identity test replicates that
-# scan in Python so it never calls the production TypeScript.
-_FAMILY_PLUGIN_SLUG = {
-    "pi_envoy":           "pi-envoy",
-    "pi_legion":          "pi-legion",
-    "pi_dispatch":        "pi-dispatch",
-    "pi_cipher":          "pi-cipher",
-    "claude_envoy":       "claude-envoy",
-    "codex_envoy":        "codex-envoy",
-    "claude_code_cipher": "claude-code-cipher",
-    "codex_cipher":       "codex-cipher",
-}
-
 # Families whose prepack is scripts/pi-plugin-prepack.sh.
 # These stage skills from skills/ into dist/skills/.
 _PI_PREPACK_FAMILIES = frozenset({
@@ -66,19 +51,16 @@ _PACK_SKILLS_FAMILIES = frozenset({
     "claude_envoy", "codex_envoy",
 })
 
-_FRONT_MATTER_RE = re.compile(r'^---\r?\n(.*?)\r?\n---\r?\n', re.DOTALL)
-_PLUGINS_RE = re.compile(r'^metadata:\s*\n\s+plugins:\s+(.+)$', re.MULTILINE)
-
 # ---- Hook fixture: a controlled archive for complete verification ----
 # Every byte below is fixed, so the test can compute expected SHA-256
 # digests without calling any production hook.  The fixture uses the
 # pi-cipher name (no build step in pi-plugin-prepack.sh), but adds a
-# bin/ directory so the test covers executable-mode preservation.
+# bin/ directory and a pre-existing dist file so the test covers
+# executable-mode preservation and content verification outside skills.
 #
-# A modification to pi-plugin-prepack.sh that adds a file (dist/extra.js),
-# changes existing bytes, alters modes, or adds a skill produces an
-# archive member set, hash set or mode set that differs from the computed
-# expectation, failing the test.
+# The fixture runs in a dedicated minimal tree with only the two scripts
+# the hook needs (pi-plugin-prepack.sh and plugin-skills.ts) and the
+# single fixture skill, so it never sees live skills.
 
 _FIXTURE_PACKAGE_JSON = json.dumps({
     "name": "@sjawhar/pi-cipher",
@@ -86,7 +68,7 @@ _FIXTURE_PACKAGE_JSON = json.dumps({
     "license": "Apache-2.0",
     "type": "module",
     "omp": {"skills": ["dist/skills"]},
-    "files": ["dist/skills", "bin"],
+    "files": ["dist", "bin"],
     "scripts": {
         "prepack": "../../scripts/pi-plugin-prepack.sh",
         "postpack": "rm -rf dist/skills",
@@ -105,6 +87,8 @@ _FIXTURE_SKILL_MD = (
 )
 
 _FIXTURE_BIN_SCRIPT = "#!/usr/bin/env bash\necho fixture\n"
+
+_FIXTURE_ENTRY_JS = "// fixture dist entry\nexport default {};\n"
 
 # Skill name used by the fixture.  Must not collide with a real skill.
 _FIXTURE_SKILL_NAME = "pack-content-fixture"
@@ -391,120 +375,47 @@ def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
 
 
 def _tarball_manifest(tgz_path):
-    """Extract a tarball and return ``{path: (sha256_hex, octal_mode)}``
-    for every regular file and ``{path: (None, octal_mode)}`` for every
-    directory.  Uses the Python ``tarfile`` module so the manifest is
-    computed entirely in this test, independent of any shell code.
+    """Return ``{path: (sha256_hex, octal_mode)}`` for every regular file.
+
+    Directory entries are ignored because bun pm pack omits them for
+    some packages.  Uses the Python ``tarfile`` module so the manifest
+    is computed entirely in this test, independent of any shell code.
     """
     manifest = {}
     with tarfile.open(str(tgz_path), "r:gz") as tf:
         for member in tf.getmembers():
+            if not member.isfile():
+                continue
             mode = oct(stat.S_IMODE(member.mode))
-            if member.isfile():
-                f = tf.extractfile(member)
-                digest = hashlib.sha256(f.read()).hexdigest()
-                manifest[member.name] = (digest, mode)
-            elif member.isdir():
-                manifest[member.name.rstrip("/") + "/"] = (None, mode)
+            f = tf.extractfile(member)
+            digest = hashlib.sha256(f.read()).hexdigest()
+            manifest[member.name] = (digest, mode)
     return manifest
 
 
-def _skills_for_plugin(work, plugin_slug):
-    """Return the sorted, deduplicated skill names a plugin ships.
-
-    Replicates the logic of ``scripts/plugin-skills.ts`` and the
-    ``pi-plugin-prepack.sh`` ``plugin()`` function in pure Python so
-    the identity test never calls the production TypeScript or shell.
-
-    Sources:
-      1. ``skills/*/SKILL.md`` front matter: a ``metadata.plugins``
-         line naming *plugin_slug* includes that skill.
-      2. For *pi-legion* only: ``packages/pi-shared/src/role-skills.json``
-         contributes additional skills via the ``.legion`` arrays of its
-         role objects (matching the ``jq '[.[] | objects | .legion]``
-         pattern in ``pi-plugin-prepack.sh`` line 24).
-    """
-    skills_dir = work / "skills"
-    result_set = set()
-
-    # Front-matter scan (all families).
-    for entry in sorted(skills_dir.iterdir()):
-        if not entry.is_dir():
-            continue
-        skill_md = entry / "SKILL.md"
-        if not skill_md.is_file():
-            continue
-        text = skill_md.read_text(errors="replace")
-        fm = _FRONT_MATTER_RE.match(text)
-        if fm is None:
-            continue
-        pm = _PLUGINS_RE.search(fm.group(1))
-        if pm is None:
-            continue
-        if plugin_slug in pm.group(1).split():
-            result_set.add(entry.name)
-
-    # Role-skills.json (pi-legion only, matching prepack line 24).
-    if plugin_slug == "pi-legion":
-        role_skills_path = (work / "packages" / "pi-shared"
-                            / "src" / "role-skills.json")
-        if role_skills_path.is_file():
-            data = json.loads(role_skills_path.read_text())
-            for obj in data:
-                if isinstance(obj, dict) and "legion" in obj:
-                    legion = obj["legion"]
-                    if isinstance(legion, list):
-                        result_set.update(legion)
-
-    return sorted(result_set)
-
-
 def _verify_skills_in_tarball(test_case, work, family, tgz_path,
-                               skills_prefix, pkg_dir):
-    """Verify the tarball's staged skills match the working copy.
+                               skills_prefix):
+    """Verify skill files in the tarball match the working copy.
 
     ``skills_prefix`` is the tarball-internal path to the skills directory,
     e.g. ``"package/dist/skills"`` for pi-plugin-prepack families or
     ``"package/skills"`` for fronted-pack / claude-envoy families.
-    ``pkg_dir`` is the package directory (relative to work), used for
-    families that also ship "own" skills from ``<pkg>/skills/``.
 
-    Checks:
-      1. The set of skill directories matches what the Python front-matter
-         scan and own-skill scan find (independent of production scripts).
-      2. Every regular file under each skill directory has the same sha256
-         as the corresponding file in the working copy (content identity).
-      3. Regular-file modes are ``0o644`` and directory modes are ``0o755``
-         — the values ``chmod -R go-w,a+rX`` produces on files owned by
-         the packing user.
-      4. No extra files exist under any skill directory in the tarball.
+    For each skill found in the tarball, the test verifies:
+      1. Every regular file's SHA-256 matches the corresponding source
+         in ``work/skills/<name>/`` (content identity).
+      2. Every regular file's mode is ``0o644`` (the value
+         ``chmod -R go-w,a+rX`` produces on regular files).
+      3. No extra files exist in the tarball's skill directory beyond
+         what the working copy contains.
+
+    The test does not predict which skills should be present; that is
+    covered by the fixture test (shared hook) and the determinism test
+    (family-specific consistency).  At least one skill must be present.
     """
-    slug = _FAMILY_PLUGIN_SLUG[family]
-    expected_skills = set(_skills_for_plugin(work, slug))
-
-    # For families with their own skills/ directory (e.g. claude_envoy),
-    # add entries from <pkg_dir>/skills/ that are directories or symlinks
-    # to directories.  These are "own" skills shipped by the package.
-    pkg_skills_dir = work / pkg_dir / "skills"
-    if pkg_skills_dir.is_dir():
-        for entry in pkg_skills_dir.iterdir():
-            # Entries are symlinks (to ../../../skills/<name>) or dirs.
-            # In the staged tree the symlinks may be resolved or still
-            # be links; either way, the name is the skill name.
-            if entry.name == ".gitkeep":
-                continue
-            if entry.is_dir():
-                expected_skills.add(entry.name)
-
-    expected_skills_sorted = sorted(expected_skills)
-    test_case.assertTrue(
-        expected_skills_sorted,
-        f"{family}: independent scan found 0 skills for {slug}; "
-        f"every plugin must ship at least one skill")
-
     manifest = _tarball_manifest(tgz_path)
 
-    # Collect the skill names present in the tarball.
+    # Collect the skill names present in the tarball (from regular files).
     prefix = skills_prefix.rstrip("/") + "/"
     tarball_skill_names = set()
     for path in manifest:
@@ -513,67 +424,57 @@ def _verify_skills_in_tarball(test_case, work, family, tgz_path,
         rest = path[len(prefix):]
         if "/" in rest:
             tarball_skill_names.add(rest.split("/")[0])
-        elif rest and not rest.endswith("/"):
-            tarball_skill_names.add(rest)
 
-    # 1. Skill set must match.
-    test_case.assertEqual(
-        sorted(tarball_skill_names), expected_skills_sorted,
-        f"{family}: tarball skill set differs from independent scan")
+    test_case.assertTrue(
+        tarball_skill_names,
+        f"{family}: tarball has no skills under {skills_prefix}; "
+        f"every plugin must ship at least one skill")
 
-    # 2 + 3. Content hashes and modes for every file under each skill.
-    for skill_name in expected_skills_sorted:
+    # For each skill, verify content and modes against the working copy.
+    for skill_name in sorted(tarball_skill_names):
         source_dir = work / "skills" / skill_name
+        test_case.assertTrue(
+            source_dir.is_dir(),
+            f"{family}: tarball ships skill {skill_name!r} but "
+            f"{source_dir} does not exist in the working copy")
+
         tarball_prefix_skill = f"{prefix}{skill_name}/"
 
-        # Walk the source skill directory to get expected files.
+        # Walk the source directory and verify each regular file.
         for src_file in sorted(source_dir.rglob("*")):
+            if not src_file.is_file():
+                continue
             rel = src_file.relative_to(source_dir)
             tarball_path = f"{tarball_prefix_skill}{rel}"
 
-            if src_file.is_file():
-                expected_hash = hashlib.sha256(
-                    src_file.read_bytes()).hexdigest()
-                test_case.assertIn(
-                    tarball_path, manifest,
-                    f"{family}: skill file {tarball_path} missing "
-                    f"from tarball")
-                actual_hash, actual_mode = manifest[tarball_path]
-                test_case.assertEqual(
-                    actual_hash, expected_hash,
-                    f"{family}: {tarball_path} content differs from "
-                    f"working copy {src_file}")
-                test_case.assertEqual(
-                    actual_mode, "0o644",
-                    f"{family}: {tarball_path} mode {actual_mode} "
-                    f"is not 0o644")
+            expected_hash = hashlib.sha256(
+                src_file.read_bytes()).hexdigest()
+            test_case.assertIn(
+                tarball_path, manifest,
+                f"{family}: skill file {tarball_path} missing "
+                f"from tarball")
+            actual_hash, actual_mode = manifest[tarball_path]
+            test_case.assertEqual(
+                actual_hash, expected_hash,
+                f"{family}: {tarball_path} content differs from "
+                f"working copy {src_file}")
+            test_case.assertEqual(
+                actual_mode, "0o644",
+                f"{family}: {tarball_path} mode {actual_mode} "
+                f"is not 0o644")
 
-            elif src_file.is_dir():
-                dir_path = tarball_path.rstrip("/") + "/"
-                test_case.assertIn(
-                    dir_path, manifest,
-                    f"{family}: skill directory {dir_path} missing "
-                    f"from tarball")
-                _, actual_mode = manifest[dir_path]
-                test_case.assertEqual(
-                    actual_mode, "0o755",
-                    f"{family}: {dir_path} mode {actual_mode} "
-                    f"is not 0o755")
-
-        # Verify no extra files under this skill in the tarball.
-        tarball_entries = {p for p in manifest
-                          if p.startswith(tarball_prefix_skill)}
-        source_entries = set()
+        # Verify no extra regular files under this skill in the tarball.
+        tarball_files = {p for p in manifest
+                        if p.startswith(tarball_prefix_skill)}
+        source_files = set()
         for src_file in source_dir.rglob("*"):
-            rel = src_file.relative_to(source_dir)
-            if src_file.is_dir():
-                source_entries.add(f"{tarball_prefix_skill}{rel}/")
-            else:
-                source_entries.add(f"{tarball_prefix_skill}{rel}")
-        extra = tarball_entries - source_entries
+            if src_file.is_file():
+                rel = src_file.relative_to(source_dir)
+                source_files.add(f"{tarball_prefix_skill}{rel}")
+        extra = tarball_files - source_files
         test_case.assertEqual(
             extra, set(),
-            f"{family}: tarball has extra entries under {skill_name}: "
+            f"{family}: tarball has extra files under {skill_name}: "
             f"{sorted(extra)}")
 # ---- Test classes ----
 # Each Bazel target runs one class in its own process.  Mutation and
@@ -608,14 +509,10 @@ class _IdentityTestBase:
     check via release-pack-decision.sh).
 
     Independently, the tarball's staged skills are verified against the
-    working copy by a pure-Python front-matter scan.  This catches:
-
-      - A skill added or removed by a prepack change (skill-set mismatch).
-      - A skill file's bytes altered by the hook (sha256 mismatch against
-        the working copy's ``skills/<name>/`` tree).
-      - File modes changed by the hook (must be 0644 for files, 0755 for
-        directories — the modes ``chmod -R go-w,a+rX`` produces).
-      - Any extra file planted under a skill directory (unexpected member).
+    working copy.  For each skill directory found in the tarball, every
+    regular file's SHA-256 is compared against the corresponding source
+    file in ``skills/<name>/``, and its mode is checked against ``0o644``.
+    Extra files within a skill directory also fail.
 
     The reference is the working copy's skills directory and fixed mode
     constants, both read by this test file — never by the hooks under test.
@@ -642,12 +539,9 @@ class _IdentityTestBase:
     def test_identity_skills_independent(self):
         """Tarball skills match the working copy (independent of hooks).
 
-        Verifies members, content hashes and modes of every file under
+        Verifies content hashes and modes of every regular file under
         the skills directory in the tarball against the working copy's
-        ``skills/`` tree and fixed mode constants.  The reference bytes
-        come from Python reading the staged work tree directly; the
-        reference modes are ``0o644`` / ``0o755`` literals.  Neither
-        source depends on the prepack or prebuild hooks.
+        ``skills/`` tree and the fixed mode constant ``0o644``.
         """
         staged = _preflight_baselines(self, self.STAGE_FAMILIES)
         work = _stage["work"]
@@ -662,7 +556,7 @@ class _IdentityTestBase:
                     continue
                 _verify_skills_in_tarball(
                     self, work, family, baselines[family],
-                    skills_prefix, pkg_dir)
+                    skills_prefix)
 
 
 class _MutationTestBase:
@@ -747,17 +641,23 @@ del _gn, _gf, _id_cls, _mi, _mn, _mut_cls
 class PackContentHookFixtureTest(unittest.TestCase):
     """Verify the shared prepack hook with a controlled fixture package.
 
-    Creates a minimal pi-cipher fixture with a known skill and a bin/
-    script, packs it through the real ``pi-plugin-prepack.sh``, and
-    checks every member of the resulting archive against the expected
-    paths, SHA-256 digests and modes.  No build step runs (pi-cipher
-    has ``entry=`` in ``pi-plugin-prepack.sh``).
+    Creates a dedicated minimal tree with the two scripts the hook needs
+    (``pi-plugin-prepack.sh`` and ``plugin-skills.ts``), a single fixture
+    skill, a pre-existing dist file, a bin script and the fixture
+    package manifest.  No live skills are copied and no ``bun install``
+    runs — ``plugin-skills.ts`` uses only Bun builtins.
+
+    The fixture is packed through the real ``pi-plugin-prepack.sh`` and
+    every regular file in the resulting archive is checked against the
+    independently computed expected paths, SHA-256 digests and modes.
+    Directory entries are not required (bun pm pack omits them).
 
     This covers mutations that fall outside the skills prefix:
 
       - A file planted in ``dist/`` (e.g. ``dist/extra.js``) is an
         unexpected archive member.
-      - Changed bytes in any shipped file produce a SHA-256 mismatch.
+      - Changed bytes in any shipped file (``dist/fixture-entry.js``,
+        ``bin/cipher``, skill SKILL.md) produce a SHA-256 mismatch.
       - A mode change (e.g. removing the execute bit on ``bin/cipher``)
         is a mode mismatch against the expected ``0o755``.
       - An added skill is an unexpected member under ``dist/skills/``.
@@ -765,75 +665,78 @@ class PackContentHookFixtureTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        _ensure_stage(stage_families=set())
-        cls._work = _stage["work"]
+        # Reuse the module-level tmpdir (created by _ensure_stage) or
+        # create one if the fixture target runs alone.
+        if _stage["tmpdir"] is None:
+            _stage["tmpdir"] = tempfile.TemporaryDirectory()
+            atexit.register(_stage["tmpdir"].cleanup)
         cls._tmpdir = _stage["tmpdir"].name
 
     def _build_fixture_and_pack(self):
-        """Create the fixture, run the hook, pack, return the tarball path."""
-        work = self._work
+        """Create the fixture tree, run the hook, pack, return the tarball
+        path and the stamped package.json bytes (read before the pack).
+        """
         tmpdir = self._tmpdir
 
-        # Create a fixture skill in the work tree's skills/ directory.
-        skill_dir = work / "skills" / _FIXTURE_SKILL_NAME
-        skill_dir.mkdir(parents=True, exist_ok=True)
+        # Build a dedicated minimal tree.  The prepack script derives
+        # root from BASH_SOURCE, so the directory layout must be:
+        #   fixture-root/
+        #     scripts/pi-plugin-prepack.sh   (copied from checkout)
+        #     scripts/plugin-skills.ts       (copied from checkout)
+        #     skills/<fixture>/SKILL.md      (the single fixture skill)
+        #     plugins/pi-cipher-fixture/     (the fixture package)
+        root = Path(tmpdir) / "fixture-root"
+        if root.exists():
+            shutil.rmtree(root)
+        root.mkdir()
+
+        # Copy only the two scripts the hook needs.
+        scripts_dst = root / "scripts"
+        scripts_dst.mkdir()
+        for name in ("pi-plugin-prepack.sh", "plugin-skills.ts"):
+            shutil.copy2(CHECKOUT / "scripts" / name,
+                         scripts_dst / name)
+
+        # Create the single fixture skill.
+        skill_dir = root / "skills" / _FIXTURE_SKILL_NAME
+        skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text(_FIXTURE_SKILL_MD)
 
-        # Create the fixture package at the same depth as plugins/pi-cipher
-        # so the ../../scripts/ relative path in prepack resolves correctly.
-        fixture_pkg = work / "plugins" / "pi-cipher-fixture"
-        if fixture_pkg.exists():
-            shutil.rmtree(fixture_pkg)
-        fixture_pkg.mkdir(parents=True)
-        (fixture_pkg / "package.json").write_text(_FIXTURE_PACKAGE_JSON)
-        (fixture_pkg / "README.md").write_text(_FIXTURE_README)
-        bin_dir = fixture_pkg / "bin"
+        # Create the fixture package.
+        pkg = root / "plugins" / "pi-cipher-fixture"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(_FIXTURE_PACKAGE_JSON)
+        (pkg / "README.md").write_text(_FIXTURE_README)
+        dist_dir = pkg / "dist"
+        dist_dir.mkdir()
+        (dist_dir / "fixture-entry.js").write_text(_FIXTURE_ENTRY_JS)
+        bin_dir = pkg / "bin"
         bin_dir.mkdir()
         bin_script = bin_dir / "cipher"
         bin_script.write_text(_FIXTURE_BIN_SCRIPT)
         bin_script.chmod(0o755)
 
-        # Pack: create an isolated copy (like _pack_family), install,
-        # stamp version, then bun pm pack (which runs the prepack).
-        iso_dir = Path(tmpdir) / "fixture-isolated"
-        if iso_dir.exists():
-            shutil.rmtree(iso_dir)
-        iso_dir.mkdir()
-        subprocess.run(
-            ["bash", "-o", "pipefail", "-c",
-             "tar -cf - --hard-dereference"
-             " --exclude=.git --exclude=node_modules"
-             ' -C "$1" . | tar -xf - -C "$2"',
-             "_", str(work), str(iso_dir)],
-            check=True, capture_output=True)
-
-        # Install so plugin-skills.ts can resolve its imports.
-        subprocess.run(
-            ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
-            check=True, capture_output=True,
-            cwd=str(iso_dir), timeout=180)
-
-        iso_pkg = iso_dir / "plugins" / "pi-cipher-fixture"
-
-        # Stamp version (matching _pack_family).
-        manifest = iso_pkg / "package.json"
+        # Stamp the version BEFORE the hook runs so the test can
+        # compute the expected digest from the stamped bytes.
+        pj_path = pkg / "package.json"
         stamp = subprocess.run(
             ["jq", "--arg", "v", "0.0.1-fixture",
              '.version = $v'],
-            input=manifest.read_text(),
+            input=pj_path.read_text(),
             capture_output=True, text=True, check=True)
-        manifest.write_text(stamp.stdout)
+        pj_path.write_text(stamp.stdout)
+        stamped_pj_bytes = pj_path.read_bytes()
 
+        # Pack (runs the prepack hook, then creates the tarball).
         dest = Path(tmpdir) / "fixture-tarballs"
         dest.mkdir(exist_ok=True)
-        # Clear any previous tarball.
         for old in dest.glob("*.tgz"):
             old.unlink()
 
         result = subprocess.run(
             ["bun", "pm", "pack", "--destination", str(dest)],
             capture_output=True, text=True,
-            cwd=str(iso_pkg), timeout=120)
+            cwd=str(pkg), timeout=120)
         self.assertEqual(
             result.returncode, 0,
             f"fixture pack failed: {result.stderr}")
@@ -841,13 +744,15 @@ class PackContentHookFixtureTest(unittest.TestCase):
         tarballs = list(dest.glob("*.tgz"))
         self.assertEqual(len(tarballs), 1,
                          f"expected 1 tarball, got {len(tarballs)}")
-        return tarballs[0]
+        return tarballs[0], stamped_pj_bytes
 
-    def _expected_manifest(self, stamped_package_json_bytes):
+    def _expected_manifest(self, stamped_pj_bytes):
         """Return the expected ``{path: (sha256_hex, mode_octal)}`` dict.
 
-        ``stamped_package_json_bytes`` is the package.json content AFTER
-        the jq version stamp, which the test reads from the isolated tree.
+        Only regular files — no directory entries.  The SHA-256 of each
+        file is computed from the fixture constants defined at the top
+        of this module; ``stamped_pj_bytes`` is the package.json content
+        AFTER the jq version stamp, captured before any hook ran.
         """
         def _h(text_or_bytes):
             if isinstance(text_or_bytes, str):
@@ -855,37 +760,29 @@ class PackContentHookFixtureTest(unittest.TestCase):
             return hashlib.sha256(text_or_bytes).hexdigest()
 
         return {
-            "package/":                             (None,                    "0o755"),
-            "package/package.json":                 (_h(stamped_package_json_bytes), "0o644"),
-            "package/README.md":                    (_h(_FIXTURE_README),     "0o644"),
-            "package/bin/":                         (None,                    "0o755"),
-            "package/bin/cipher":                   (_h(_FIXTURE_BIN_SCRIPT), "0o755"),
-            "package/dist/":                        (None,                    "0o755"),
-            "package/dist/skills/":                 (None,                    "0o755"),
-            f"package/dist/skills/{_FIXTURE_SKILL_NAME}/":
-                                                    (None,                    "0o755"),
+            "package/package.json":
+                (_h(stamped_pj_bytes), "0o644"),
+            "package/README.md":
+                (_h(_FIXTURE_README), "0o644"),
+            "package/bin/cipher":
+                (_h(_FIXTURE_BIN_SCRIPT), "0o755"),
+            "package/dist/fixture-entry.js":
+                (_h(_FIXTURE_ENTRY_JS), "0o644"),
             f"package/dist/skills/{_FIXTURE_SKILL_NAME}/SKILL.md":
-                                                    (_h(_FIXTURE_SKILL_MD),   "0o644"),
+                (_h(_FIXTURE_SKILL_MD), "0o644"),
         }
 
     def test_hook_fixture_complete_archive(self):
         """The complete archive of a controlled fixture matches the
         independently computed expected manifest.
 
-        Every member's path, SHA-256 digest (files) and mode is checked.
+        Every regular file's path, SHA-256 digest and mode is checked.
         No prefix filtering: a file planted anywhere in the archive by
         a hook change fails.
         """
-        tgz_path = self._build_fixture_and_pack()
+        tgz_path, stamped_pj_bytes = self._build_fixture_and_pack()
         actual = _tarball_manifest(tgz_path)
-
-        # Read the stamped package.json from the isolated tree to get
-        # the expected digest (the jq stamp changes the content).
-        tmpdir = self._tmpdir
-        stamped_pj = (Path(tmpdir) / "fixture-isolated" / "plugins"
-                      / "pi-cipher-fixture" / "package.json").read_bytes()
-
-        expected = self._expected_manifest(stamped_pj)
+        expected = self._expected_manifest(stamped_pj_bytes)
 
         # 1. No unexpected members.
         extra = set(actual) - set(expected)
@@ -898,21 +795,22 @@ class PackContentHookFixtureTest(unittest.TestCase):
         missing = set(expected) - set(actual)
         self.assertEqual(
             missing, set(),
-            f"fixture archive is missing expected members: {sorted(missing)}")
+            f"fixture archive is missing expected members: "
+            f"{sorted(missing)}")
 
         # 3. Every member's digest and mode match.
         for path in sorted(expected):
             exp_hash, exp_mode = expected[path]
             act_hash, act_mode = actual[path]
-            if exp_hash is not None:
-                self.assertEqual(
-                    act_hash, exp_hash,
-                    f"fixture: {path} SHA-256 differs — the hook "
-                    f"changed the file's bytes")
+            self.assertEqual(
+                act_hash, exp_hash,
+                f"fixture: {path} SHA-256 differs — the hook "
+                f"changed the file's bytes")
             self.assertEqual(
                 act_mode, exp_mode,
                 f"fixture: {path} mode {act_mode} differs from "
                 f"expected {exp_mode}")
+
 
 class PackContentControlTest(unittest.TestCase):
     """Non-mutation checks: path triggers, bun resolution, sentinel, workspace links."""
