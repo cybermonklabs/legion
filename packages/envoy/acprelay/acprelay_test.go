@@ -480,8 +480,8 @@ func TestAViewerThatComesWhileNATSTakesNothingEndsWithTheProgram(t *testing.T) {
 		})
 	}()
 	<-dialled
-	end()
 	require.NoError(t, launcher.SetReadDeadline(time.Now().Add(restWait)))
+	end()
 	_, err := launcher.Read(make([]byte, 1))
 	require.ErrorIs(t, err, io.EOF, "the connection to the launcher waits for NATS")
 	release()
