@@ -3,6 +3,7 @@ import type { Row } from "@tanstack/react-table";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
+import { refusedFor } from "../../components/held-press";
 import { ListGroupRow } from "../../components/list/ListFrame";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
@@ -207,7 +208,7 @@ function EpicActions({
                         close();
                         onMerge(target, actionsRef.current);
                       }}
-                      refused={target === "" ? NO_MERGE_TARGET : undefined}
+                      {...refusedFor(target === "" ? NO_MERGE_TARGET : undefined)}
                       title={target === "" ? NO_MERGE_TARGET : undefined}
                     >
                       Merge…

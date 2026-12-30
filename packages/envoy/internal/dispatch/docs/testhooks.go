@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -325,9 +326,9 @@ const SettlementApplicationName = "dispatch-settlement"
 // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
 // queued that version, past its last check of the room's generation and before its write phase
 // (afterSettleVersionWrite): a settlement armed while it waits there runs once it has committed.
-// A test holds a settlement there to arm the resumption's behind it (package api's, once the api
-// piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement reads it unlocked; an error it returns
-// abandons the settlement.
+// Tests in api/tests/legion hold a close's settlement there while they raise the Legion fence, so
+// the fence refuses the settlement at its step. It is set before the service settles anything,
+// since a settlement reads it unlocked; an error it returns abandons the settlement.
 func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
@@ -339,6 +340,31 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 // reads it unlocked.
 func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
+}
+
+// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
+// has ended, stored or refused, and before AcquireConditionalEdit returns to the
+// request, whose own transaction begins after (afterConditionalEditAdmission). Tests in
+// api/tests/legion read the document's queue rows there, to see whether an admission a raise of
+// the Legion fence refused stored anything, which the request's later release would hide. It is
+// set before the service admits any edit, since an admission reads it unlocked.
+func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID string)) {
+	s.afterConditionalEditAdmission = hook
+}
+
+// QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
+// edits, which its doc_conditional_edit_queue row records (conditionalEditGate.queued), or 0 where
+// no edit holds the document's gate. Tests in api/tests/legion read it beside that row, to see
+// that a refused edit's release sets both back.
+func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
+	value, held := s.conditionalGates.Load(artifactID)
+	if !held {
+		return 0
+	}
+	gate := value.(*conditionalEditGate)
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	return gate.queued
 }
 
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
@@ -512,6 +538,15 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 		return fmt.Errorf("append crafted update: %w", err)
 	}
 	return nil
+}
+
+// FillItemsForTest writes items map entries into a document, one CRDT item each, so that it nears
+// the items ygo decodes in one update (MaxUpdateItems). Each call of a document takes a name of its own.
+func FillItemsForTest(transaction *crdt.Transaction, name string, items int) {
+	filler := transaction.GetMap("item-limit-filler")
+	for entry := range items {
+		filler.Set(transaction, name+strconv.Itoa(entry), true)
+	}
 }
 
 // StoredTreeForTest is artifactID's document tree as its stored history holds it now: the state a
@@ -802,6 +837,45 @@ func (r *renderRecord) rendered() []string {
 func countDocumentRender(markdown string) {
 	if record := documentRenders.Load(); record != nil {
 		record.record(markdown)
+	}
+	countStoredWork(StoredRender, len(markdown))
+}
+
+// StoredWorkKind names what a StoredWork counts.
+type StoredWorkKind string
+
+const (
+	// StoredDecode is a decode of an encoded document state or update.
+	StoredDecode StoredWorkKind = "decode"
+	// StoredRender is a render of a whole document as Markdown.
+	StoredRender StoredWorkKind = "render"
+)
+
+// StoredWork is one pass over a document's stored history or its whole text: a decode with the
+// bytes it read, or a render with the bytes of the Markdown it wrote.
+type StoredWork struct {
+	Kind  StoredWorkKind
+	Bytes int
+}
+
+var storedWork atomic.Pointer[func(StoredWork)]
+
+// CountStoredWorkForTest calls report with each StoredWork of this process until stop is called.
+// It counts for the whole process, from any goroutine, so report must be safe for concurrent use,
+// and a test that calls it runs beside no other. It does not see the renders inside
+// pmdoc.RefuseMisreadWrite and pmdoc.AgreeWithReadBack: an edit that adds a row or a block, or puts
+// two blocks in the place of one, reaches them and renders and reads back the whole document there.
+// pmdoc.CountReadBacksForTest counts the parse of each.
+func CountStoredWorkForTest(report func(StoredWork)) (stop func()) {
+	previous := storedWork.Swap(&report)
+	return func() { storedWork.Store(previous) }
+}
+
+func countStoredDecode(bytes int) { countStoredWork(StoredDecode, bytes) }
+
+func countStoredWork(kind StoredWorkKind, bytes int) {
+	if report := storedWork.Load(); report != nil {
+		(*report)(StoredWork{Kind: kind, Bytes: bytes})
 	}
 }
 
