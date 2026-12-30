@@ -18,12 +18,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -178,6 +180,32 @@ func TestRequestRoleProbe(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(captured, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	defer slog.SetDefault(previous)
 
+	drained := w.served.Server.DrainSearchItemsBeforeSearch(store.WithViewer(background, *full))
+	deps.Store = requests
+	refused := w.served.Server.DrainSearchItemsBeforeSearch(store.WithViewer(background, *full))
+	deps.Store = owner
+	t.Logf("PROBE direct: the drain before a present search, where no worker runs: on the owner's pool %v, on the request pool %v", drained, refused)
+	apitest.DrainSearchItems(t, background, w.database)
+	deps.SearchItemsWorkerRuns = true
+
+	explain := func(viewer *store.Viewer, login, target string) string {
+		parsed, err := url.Parse(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, err := access.Resolve(background, w.database.Pool, model.BrowserActor(login))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := core.WithHeldViewerForTest(store.WithViewer(background, *viewer), reader)
+		deps.Store = requests
+		defer func() { deps.Store = owner }()
+		_, err = w.served.Server.RunSearch(ctx, directSearchOrigin(), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
+			Text: parsed.Query().Get("q"), Project: parsed.Query().Get("project"), Limit: core.SearchDefaultLimitForTest,
+			Who: model.Actor{Kind: "user", ID: login}, Viewer: reader}))
+		return fmt.Sprint(err)
+	}
+
 	runs := 0
 	serve := func(st *store.Store, viewer *store.Viewer, login, target string, inline bool) probeAnswer {
 		t.Helper()
@@ -286,6 +314,9 @@ func TestRequestRoleProbe(t *testing.T) {
 			warm()
 			role := serve(requests, reader.viewer, reader.login, path.target, false)
 			alone := serve(requests, reader.viewer, reader.login, path.target, true)
+			if role.status != 200 && !strings.HasPrefix(path.name, "past") {
+				role.log += "\n      run directly: " + explain(reader.viewer, reader.login, path.target)
+			}
 			deps.Embedder, deps.MeaningVectorArms, deps.SearchHedgeAfter = embedder, true, 0
 			w.served.KeepLosingKeywordRead = false
 			same := func(a probeAnswer) string {
@@ -324,6 +355,9 @@ func TestRequestRoleProbe(t *testing.T) {
 			}
 			tag, err := tx.Exec(ctx, sql, w.comment)
 			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
 				return err
 			}
 			if err := tx.QueryRow(ctx, `select count(*) from meaning_vectors where owner_id = $1`, w.comment).Scan(&after); err != nil {
