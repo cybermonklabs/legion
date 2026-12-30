@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -147,6 +148,23 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 		if err := read(testwait.Context(t)); err != nil {
 			t.Errorf("%s once its block opens again: %v", name, err)
 		}
+	}
+}
+
+// Such a member has no Raft node yet, names itself as the leader and holds nothing. It passes each question on
+// under a subject that the login of the role service may not use, so the connection here has every right.
+func TestTheStoresDoNotOpenOnAMemberThatIsStillStarting(t *testing.T) {
+	r := start(t)
+	member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), bus.Stream)
+	member.Answers(func(bool) bool { return true })
+	conn := testnats.Connect(t, member.URL())
+	t.Cleanup(conn.Close)
+	_, end, err := rolestore.Open(testwait.Context(t), conn, &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
+	if err == nil {
+		end()
+	}
+	if err == nil || !strings.Contains(err.Error(), "does not lead") {
+		t.Errorf("open the stores: %v, want an error that says that the leader did not answer", err)
 	}
 }
 

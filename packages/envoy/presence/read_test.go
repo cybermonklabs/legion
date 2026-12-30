@@ -332,6 +332,18 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	})
 }
 
+// Such a member has no Raft node yet, names itself as the leader and holds nothing.
+func TestAMemberThatIsStillStartingHidesNoSession(t *testing.T) {
+	r := startRigOnOneServer(t)
+	r.write(t, "ses_a", "p1")
+	member := testnats.StartStartingMember(t, r.url, presenceStream)
+	js, _ := connectJetStream(t, member.URL(), "")
+	member.Answers(func(bool) bool { return true })
+	session, err := presence.ReadSession(testnats.Context(t), js, "ses_a")
+	var outage *presence.Outage
+	require.ErrorAs(t, err, &outage, "the read answered %+v", session)
+}
+
 func TestReadSessionReadsALiveKeyPastAFirstPageOfDeleteMarkers(t *testing.T) {
 	r := startDispatchWithBucket(t)
 	ctx := testnats.Context(t)

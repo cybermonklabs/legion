@@ -1,6 +1,7 @@
 package jsstore_test
 
 import (
+	"context"
 	"bytes"
 	"errors"
 	"fmt"
@@ -250,6 +251,37 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	group.Wait()
 	if got, err := store.Read(t.Context(), subject); err != nil || string(got.Body) != "x" {
 		t.Errorf("the copy after an end that never arrived: %+v, %v", got, err)
+	}
+}
+
+// Such a member has no Raft node yet, names itself as the leader and holds nothing.
+func TestAMemberThatIsStillStartingDoesNotEmptyAMailbox(t *testing.T) {
+	t.Parallel()
+	const stream, box = "STARTING", "starting.ACME.reviewer"
+	_, url := testnats.Start(t)
+	testnats.CreateStreamOn(t, connect(t, url), streamConfig(stream, "starting.", 1))
+	member := testnats.StartStartingMember(t, url, stream)
+	store := jsstore.New(connect(t, member.URL()), stream)
+	if err := store.Put(testwait.Context(t), box+".1", nil, []byte("mail")); err != nil {
+		t.Fatal(err)
+	}
+	member.Answers(func(bool) bool { return true })
+	for call, answered := range map[string]func(ctx context.Context) (any, error){
+		"list the mailbox":       func(ctx context.Context) (any, error) { return store.Subjects(ctx, box) },
+		"list the stream":        func(ctx context.Context) (any, error) { return store.Subjects(ctx, "") },
+		"read what no get found": func(ctx context.Context) (any, error) { return store.Read(ctx, box+".2") },
+		"read the identity":      func(ctx context.Context) (any, error) { return store.Identity(ctx) },
+	} {
+		if got, err := answered(testwait.Context(t)); !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("%s: %v, %v; the leader did not answer", call, got, err)
+		}
+	}
+	if stored, err := store.Read(testwait.Context(t), box+".1"); err != nil || string(stored.Body) != "mail" {
+		t.Errorf("read the copy that waits: %+v, %v", stored, err)
+	}
+	member.Answers(nil)
+	if got, err := store.Subjects(testwait.Context(t), box); err != nil || len(got) != 1 {
+		t.Errorf("the leader's list after it: %v, %v", got, err)
 	}
 }
 
