@@ -2,7 +2,12 @@
 
 package pmdoc
 
-import "testing"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+)
 
 //nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest), which a test beside it would add to.
 func TestTheThreeChecksParseTheSameMarkdownOnce(t *testing.T) {
@@ -67,5 +72,31 @@ func TestTheThreeChecksParseTheSameMarkdownOnce(t *testing.T) {
 				t.Errorf("the three checks parsed documents of %v bytes, %d of them to settle the spacing of lists; want %d and %d", parsed, settling, test.parses, test.settling)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it installs another block schema, which the whole process reads (useTestBlockSchema).
+func TestAKeptReadBackAnswersOnlyUnderTheSchemaItWasReadWith(t *testing.T) {
+	const before = "Intro.\n\nBody.\n"
+	doc, edited := parsedDoc(t, before), parsedDoc(t, before+"\n:::requirement{#r1}\nIt holds.\n:::\n")
+	EnsureBlockIDs(doc)
+	EnsureBlockIDs(edited)
+	stored := renderedMarkdown(t, edited)
+	var kept WrittenReadBack
+	if err := RefuseMisreadWrite(doc, edited, &kept); err != nil || kept.Tree == nil || kept.Markdown != stored {
+		t.Fatalf("the added requirement is refused as %v and the reading of %q is kept, want it taken and the reading of %q", err, kept.Markdown, stored)
+	}
+	var older BlockSchema
+	if err := json.Unmarshal(manifestAsOf(t, 2), &older); err != nil {
+		t.Fatal(err)
+	}
+	useTestBlockSchema(t, older)
+	want, err := RefuseMisreadStored(doc, before, edited, stored, nil)
+	if err != nil || !errors.Is(want.Refusal, ErrUnknownElement) {
+		t.Fatalf("a new read-back, once a schema without requirements is installed, answers %+v, %v; want ErrUnknownElement", want, err)
+	}
+	got, err := RefuseMisreadStored(doc, before, edited, stored, &kept)
+	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the kept read-back, once a schema without requirements is installed, answers %+v, %v; want the new one's %+v", got, err, want)
 	}
 }
