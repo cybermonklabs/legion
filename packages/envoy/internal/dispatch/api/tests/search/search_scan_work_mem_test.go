@@ -4,13 +4,19 @@ package search_test
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const searchCountName = "the capped count"
@@ -113,4 +119,93 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 			t.Fatalf("work_mem = %q after the planted begin, want %s: the reading cannot see the old scope", memory, core.SearchCountWorkMemSizeForTest)
 		}
 	})
+}
+
+type searchCacheTraceKey struct{}
+
+type searchCacheStatement struct{ sql, cache string }
+
+type searchCacheTrace struct{ sent []searchCacheStatement }
+
+func (s *searchCacheTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if traced, _ := ctx.Value(searchCacheTraceKey{}).(bool); !traced {
+		return ctx
+	}
+	statement := searchCacheStatement{sql: data.SQL}
+	untraced := context.WithValue(ctx, searchCacheTraceKey{}, false)
+	if err := conn.QueryRow(untraced, `select current_setting('pg_textsearch.memtable_cache_enabled')`).Scan(&statement.cache); err != nil {
+		statement.cache = err.Error()
+	}
+	s.sent = append(s.sent, statement)
+	return ctx
+}
+
+func (s *searchCacheTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A search turns pg_textsearch's shared cache of an index's new rows off for its whole transaction:
+// a search that finds a row which the cache lacks waits there for every other search that reads the
+// index. The connection then has the server's own value again.
+//
+// It runs a search by keywords and a full search by meaning on one connection. As each statement
+// starts, the tracer asks the server for the value on that connection, so the page statement, which
+// each search sends last, tells whether the setting outlives the bm25 read and its reset.
+func TestASearchTurnsTheCacheOfNewRowsOffToItsLastStatement(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
+	apitest.CreateInteractionIssue(t, handler, "ORRERY", "Orrery calibration", "The orrery drifts by a degree.")
+	ctx := context.Background()
+	apitest.DrainSearchItems(t, ctx, database)
+	trace := &searchCacheTrace{}
+	deps.Store = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = trace
+	})
+	served := testserver.DirectServer(deps)
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest,
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+	pooled := func(t *testing.T, where string) (backend int, cache string) {
+		t.Helper()
+		if err := deps.Store.Pool.QueryRow(ctx, `select pg_backend_pid(), current_setting('pg_textsearch.memtable_cache_enabled')`).Scan(&backend, &cache); err != nil {
+			t.Fatalf("read the connection's own setting %s: %v", where, err)
+		}
+		return backend, cache
+	}
+
+	for _, row := range []struct {
+		name, page string
+		search     func(context.Context) error
+	}{
+		{"search by keywords", core.SearchParametersKeywordStatementForTest(parameters), func(ctx context.Context) error {
+			_, err := api.ServerRunKeywordSearchForTest(served, ctx, parameters, core.SearchStatementBound)
+			return err
+		}},
+		{"full search by meaning", core.SearchStatementsMeaningEveryForTest(core.SearchParametersStatementsForTest(parameters)), func(ctx context.Context) error {
+			_, err := api.ServerRunMeaningSearchForTest(served, ctx, parameters, core.ReadyEmbeddingForTest(apitest.QueryVector()))
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			backend, own := pooled(t, "before the search")
+			if own != "on" {
+				t.Fatalf("the server's own value is %q, want on, or this test reads nothing", own)
+			}
+			trace.sent = nil
+			if err := row.search(context.WithValue(core.WithHeldViewer(ctx, parameters.Viewer), searchCacheTraceKey{}, true)); err != nil {
+				t.Fatalf("run the search: %v", err)
+			}
+			settings := slices.IndexFunc(trace.sent, func(sent searchCacheStatement) bool { return strings.HasPrefix(sent.sql, "set local ") })
+			page := slices.IndexFunc(trace.sent, func(sent searchCacheStatement) bool { return sent.sql == row.page })
+			if settings < 0 || page <= settings {
+				t.Fatalf("the search sent %.200q, want its settings and later its page statement", trace.sent)
+			}
+			for at, sent := range trace.sent[settings+1:] {
+				if sent.cache != "off" {
+					t.Errorf("statement %d after the settings ran with the cache %s, want off: %.120q", at+1, sent.cache, sent.sql)
+				}
+			}
+			if ended, value := pooled(t, "after the search"); ended != backend || value != own {
+				t.Errorf("after the search the cache is %s on backend %d, want the server's own value %s on backend %d", value, ended, own, backend)
+			}
+		})
+	}
 }

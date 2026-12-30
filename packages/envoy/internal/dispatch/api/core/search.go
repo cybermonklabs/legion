@@ -639,6 +639,7 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 
 var searchMeaningScan = []string{
 	searchClientConnectionCheck,
+	searchIndexCacheOff,
 	`set local hnsw.ef_search = 400`,
 	`set local hnsw.iterative_scan = relaxed_order`,
 	searchCustomPlans,
@@ -648,7 +649,10 @@ const searchCustomPlans = `set local plan_cache_mode = force_custom_plan`
 
 var searchKeywordScan = []string{
 	searchClientConnectionCheck,
+	searchIndexCacheOff,
 }
+
+const searchIndexCacheOff = `set local pg_textsearch.memtable_cache_enabled = off`
 
 const SearchStatementBound = 15 * time.Second
 
