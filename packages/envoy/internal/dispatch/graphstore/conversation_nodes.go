@@ -102,10 +102,9 @@ func (e *ConversationMoveError) Error() string {
 }
 
 // ConversationLinkError refuses a part_of or a serves from a requirement or a check to a node it
-// may not name: a part_of names its source, an ask a person answered, a person's comment or
-// message, an agent's that a person replied to, a constraint every reader of the issue sees, or,
-// for a check, a requirement of the issue; a serves names a requirement of the issue that is not
-// gone. A comment on the text of one of the issue's documents, or in a thread that starts there,
+// may not name: a part_of names its source, an ask a person answered, a person's comment, an
+// agent's that a person replied to, a constraint every reader of the issue sees, or, for a check, a
+// requirement of the issue; a serves names a requirement of the issue that is not gone. A comment on the text of one of the issue's documents, or in a thread that starts there,
 // is judged by the same rule as any other comment of the issue.
 type ConversationLinkError struct{ Kind, ID, Link, ToKind, ToID string }
 
@@ -113,9 +112,9 @@ func (e *ConversationLinkError) Error() string {
 	if e.Link == TupleServes {
 		return fmt.Sprintf("the check %s may serve only a requirement of its issue that is not gone, and %s/%s is none", e.ID, e.ToKind, e.ToID)
 	}
-	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment "+
-		"or message, on a document's text or not, an agent's comment a person replied to, a constraint every reader "+
-		"of the issue sees, or for a check a requirement it serves; a deleted comment or message does not count",
+	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment, "+
+		"on a document's text or not, an agent's comment a person replied to, a constraint every reader "+
+		"of the issue sees, or for a check a requirement it serves; a deleted comment does not count",
 		e.Kind, e.ID, e.ToKind, e.ToID)
 }
 
