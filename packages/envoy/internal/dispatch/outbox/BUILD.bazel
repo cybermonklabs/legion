@@ -227,6 +227,7 @@ go_test(
         # step_recorded_test.go captures these under -update and holds them otherwise.
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
+        "//packages/contracts:fixtures/dispatch-events/task-dependency-wake.json",  # keep
     ],
     deadline = 300,  # keep
     embed = [":outbox"],
