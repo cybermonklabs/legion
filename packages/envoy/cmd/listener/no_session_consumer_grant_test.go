@@ -93,7 +93,7 @@ func startGrantedListener(t *testing.T, cfg config.Service, logger *logging.Logg
 	t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(t, delivery)
 	converted := func(err error) { t.Errorf("the reconnect of %s stopped the listener: %v", cfg.MachineID, err) }
-	if err := startConsumerNaming(cfg, delivery.consumers, client, metrics.New(), logger, converted); err != nil {
+	if err := startConsumerNaming(cfg, delivery.consumers, nil, client, metrics.New(), logger, converted); err != nil {
 		t.Fatalf("the consumer naming start of %s: %v", cfg.MachineID, err)
 	}
 	return client, delivery

@@ -37,10 +37,15 @@ def plan(packages):
     plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
     infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
-    mixed_listener = PROGRAMS + '/listener' in packages and CLIENT in packages and (infra_subpackage or plugins)
+    mixed_listener = PROGRAMS + '/listener' in packages and (
+        CLIENT in packages and (infra_subpackage or plugins) or infra_subpackage and '' not in packages)
     if not (WEB in packages or SCRIPTS in packages or mixed_scripts or mixed_listener or
             (dispatch and ('' in packages or touches(INFRA) or API in packages))):
-        return []
+        if '' in packages and PROGRAMS + '/listener' in packages:
+            return ['tools', 'programs', 'other']
+        if PROGRAMS + '/cipherd' in packages and touches('packages/daemon'):
+            return ['tools', 'other']
+        return ['tools', 'other'] if {PROGRAMS + '/listener', CLIENT, BUS} <= packages else []
     parts = []
     if WEB in packages:
         parts.extend(['layout', 'web'])

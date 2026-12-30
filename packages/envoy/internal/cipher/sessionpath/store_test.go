@@ -325,8 +325,8 @@ func TestWhatIsToldOfALoginIsWhatTheLoginGets(t *testing.T) {
 				connect(t, s, row.login.Session, row.stored)
 			}
 			told, err := s.Stored(t.Context(), row.rules, row.login)
-			if err != nil || told != (Standing{word(row.stored), row.problem}) {
-				t.Errorf("Stored = %+v, %v; want %s with the problem %q", told, err, word(row.stored), row.problem)
+			if err != nil || told != (Standing{word(row.stored), row.problem, row.refused != ""}) {
+				t.Errorf("Stored = %+v, %v; want %s with the problem %q, refused %t", told, err, word(row.stored), row.problem, row.refused != "")
 			}
 			if row.refused != "" {
 				refuseLogin(t, s, row.rules, row.login, row.refused)
@@ -818,7 +818,7 @@ func TestARestoreAdmitsNobodyAndStillLearnsOfEachSession(t *testing.T) {
 		for _, told := range []Told{{}, {Path: Legacy}, {Path: Native}, {Problem: TryAgain}} {
 			refuseLogin(t, s, restoring, Login{Session: row.request.Session, Holder: owner, Told: told, Programs: row.request.Programs, Actor: row.request.Actor}, RefusedTryAgain)
 		}
-		if got, err := s.Stored(t.Context(), restoring, Login{Session: row.request.Session, Told: row.want}); err != nil || got != (Standing{StoredUnknown, TryAgain}) {
+		if got, err := s.Stored(t.Context(), restoring, Login{Session: row.request.Session, Told: row.want}); err != nil || got != (Standing{StoredUnknown, TryAgain, false}) {
 			t.Fatalf("Stored(%s) = %+v, %v; want %q with try_again", row.request.Session, got, err, StoredUnknown)
 		}
 	}
