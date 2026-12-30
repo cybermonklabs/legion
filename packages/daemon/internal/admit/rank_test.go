@@ -100,6 +100,24 @@ func TestACommittedOrderRejectsStaleOrdersAndOutstandingRankReplies(t *testing.T
 	assertWaiting(t, pool, want)
 }
 
+func TestAnOrderThatReturnsAtANewerRevisionReplacesTheOneReadBetween(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 0)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedWaiting(t, pool, rankSecond, "B")
+	first, between := []string{rankFirst, rankSecond}, []string{rankSecond, rankFirst}
+	rankFact(t, pool, a, "first", intake.RankOrder{Project: testProject, Seq: 1, Revision: 1, Keys: first})
+	rankFact(t, pool, a, "read between", intake.RankOrder{Project: testProject, Revision: 2, Keys: between})
+	assertWaiting(t, pool, between)
+	rankFact(t, pool, a, "return", intake.RankOrder{Project: testProject, Seq: 2, Revision: 3, Keys: first})
+	got := readTestRank(t, pool, a)
+	if got.Unread != nil || got.Decision == nil || got.Decision.Committed == nil || got.Decision.Committed.Revision != 3 ||
+		!slices.Equal(got.Decision.Committed.Keys, first) {
+		t.Fatalf("the order read at revision 2 outlived its return at revision 3: %+v", got)
+	}
+	assertWaiting(t, pool, first)
+}
+
 func TestBootOnlyReactivatesTheSameOrderAtTheSameRevision(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 0)

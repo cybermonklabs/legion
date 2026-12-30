@@ -284,6 +284,7 @@ export type DispatchEvent =
           readonly revision: number;
           readonly keys: readonly string[];
         };
+        readonly withheld?: readonly string[];
       };
     })
   | (DispatchEventBase & {
