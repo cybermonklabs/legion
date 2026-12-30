@@ -499,19 +499,14 @@ func (h *privateHold) unnamed() ([]string, error) {
 
 var errHidden = errors.New("the session or Legion agent belongs to a private project the access token does not name")
 
-func agentProject(agent legionagents.Entry) string {
-	if project, ok := contracts.IssueProject(agent.Issue); ok {
-		return project
-	}
-	if claim, _ := contracts.RoleClaimOf(agent.RoleToken); claim.Project != contracts.NoProject {
-		return claim.Project
-	}
-	return ""
-}
-
 func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
+	project, ok := contracts.IssueProject(agent.Issue)
+	if !ok {
+		claim, _ := contracts.RoleClaimOf(agent.RoleToken)
+		project = claim.Project
+	}
 	var scope sessionScope
-	if project := agentProject(agent); project != "" {
+	if project != "" && project != contracts.NoProject {
 		scope = sessionScope{projects: []string{project}, known: true}
 	}
 	return h.unseen(scope)

@@ -276,7 +276,7 @@ func watchConsumerLists(t *testing.T, conn *natsgo.Conn) *listWire {
 func (w *listWire) through(delivery *sessionDelivery, inbox string) consumerLists {
 	w.t.Helper()
 	mark := w.mark + "." + id.New()
-	if err := delivery.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: mark}); err != nil {
+	if err := delivery.consumers.PublishNow(&natsgo.Msg{Subject: mark}); err != nil {
 		w.t.Fatalf("publish the wire's mark on the session-consumer connection: %v", err)
 	}
 	for {

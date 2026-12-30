@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // DispatchSessionAccessSubject is where a listener in the cluster asks Dispatch about a session's credential.
@@ -55,41 +55,24 @@ const dispatchSessionAccessTimeout = 5 * time.Second
 
 const dispatchSessionAccessConcurrent = 16
 
-// SessionCredential is the credential facts a session receives under.
-type SessionCredential struct {
-	Person   string   `json:"person"`
-	Projects []string `json:"projects"`
-	Broker   bool     `json:"broker"`
-	HeldTo   string   `json:"held_to,omitempty"`
-}
-
-// Equal reports whether both name the same credential facts.
-func (c SessionCredential) Equal(other SessionCredential) bool {
-	return c.Person == other.Person && c.Broker == other.Broker && c.HeldTo == other.HeldTo && slices.Equal(c.Projects, other.Projects)
-}
-
-// Clone answers a copy that shares no slice with c.
-func (c SessionCredential) Clone() SessionCredential {
-	c.Projects = slices.Clone(c.Projects)
-	return c
-}
-
-// SessionAccessRegistration is a session's receiving registration, which listenerwire.SessionAccessView
-// answers. A null credential is unknown.
-type SessionAccessRegistration struct {
-	SessionID    string             `json:"session_id"`
-	Credential   *SessionCredential `json:"credential"`
-	Registration string             `json:"registration"`
-}
-
-// DispatchSessionAccessRequest reports a credential use when Item is nil, and otherwise
-// authorizes an item without recording a use. ServeDispatchSessionAccess sets AtEdge from the
-// subject that the request came on: no request can say it of itself.
+// DispatchSessionAccessRequest reports a credential use when it holds no item, and otherwise asks without recording a use
+// whether the session may receive one: the Item that it holds, or the Named one, which is lost or too large to ask with.
+// An answer about a Named item covers no word of it. ServeDispatchSessionAccess sets AtEdge from the subject that the
+// request came on: no request can say it of itself.
 type DispatchSessionAccessRequest struct {
-	Session    string              `json:"session"`
-	Credential *SessionCredential  `json:"credential"`
-	Item       *contracts.Envelope `json:"item,omitempty"`
-	AtEdge     bool                `json:"-"`
+	Session    string                          `json:"session"`
+	Credential *listenerwire.SessionCredential `json:"credential"`
+	Item       *contracts.Envelope             `json:"item,omitempty"`
+	Named      *listenerwire.SessionAccessItem `json:"named,omitempty"`
+	AtEdge     bool                            `json:"-"`
+}
+
+func (request DispatchSessionAccessRequest) asks() bool {
+	return request.Item != nil || request.Named != nil
+}
+
+func (request DispatchSessionAccessRequest) valid() bool {
+	return request.Session != "" && (request.Item == nil || request.Named == nil)
 }
 
 // DispatchSessionAccessAnswer is Dispatch's answer. Settled is false while a later identical use
@@ -137,7 +120,8 @@ func NewEdgeDispatchSessionAccess(client *Client, machineID string) *DispatchSes
 	return &DispatchSessionAccess{client: client, subject: EdgeSessionAccessSubject(machineID), replies: EdgeSessionAccessReplyPrefix(machineID)}
 }
 
-// Request answers once Dispatch does, and by the end of ctx or of its own limit. An error authorizes nothing.
+// Request answers once Dispatch does, and by the end of ctx or of its own limit. An error authorizes nothing. It is a
+// MessageTooLargeError where the request does not fit the server's max payload.
 func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error) {
 	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), ctx, dispatchSessionAccessTimeout)
 	defer cancel()
@@ -145,9 +129,13 @@ func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSes
 	if err != nil {
 		return DispatchSessionAccessAnswer{}, err
 	}
-	message, err := askOnOwnReply(ctx, s.client, repliesUnder(s.replies), &nats.Msg{Subject: s.subject, Data: data})
-	if err != nil {
+	question := &nats.Msg{Subject: s.subject, Data: data}
+	if err := s.client.checkSend(question); err != nil {
 		return DispatchSessionAccessAnswer{}, err
+	}
+	message, err := askOnOwnReply(ctx, s.client, repliesUnder(s.replies), question)
+	if err != nil {
+		return DispatchSessionAccessAnswer{}, s.client.refused(err, question)
 	}
 	var answer DispatchSessionAccessAnswer
 	if err := json.Unmarshal(message.Data, &answer); err != nil {
@@ -214,7 +202,7 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		if stopped {
 			return false
 		}
-		pool := slots[sessionAccessPool{atEdge: request.AtEdge, item: request.Item != nil}]
+		pool := slots[sessionAccessPool{atEdge: request.AtEdge, item: request.asks()}]
 		select {
 		case pool <- struct{}{}:
 			running.Go(func() {
@@ -232,7 +220,7 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 			return
 		}
 		var request DispatchSessionAccessRequest
-		if err := json.Unmarshal(msg.Data, &request); err != nil || request.Session == "" {
+		if err := json.Unmarshal(msg.Data, &request); err != nil || !request.valid() {
 			respond(msg, atEdge, DispatchSessionAccessAnswer{Error: "invalid session access request"})
 			return
 		}

@@ -537,8 +537,8 @@ func TestAResentFrameCarriesNoNoticeItsSessionHasConfirmed(t *testing.T) {
 
 func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 	t.Parallel()
-	const sessionID, streamID = "ses_expiry_no_room", "0123456789abcdef0123456789abcdef"
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig := newExpiryRig(t)
+	sessionID, streamID := rig.sessionID, rig.streamID(t)
 	reader := testnats.Connect(t, rig.url)
 	frames, err := reader.SubscribeSync(bus.DeliverSubject(sessionID))
 	if err != nil {
@@ -569,8 +569,15 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 			header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, true, kept)
 			msg.Data = bytes.Repeat([]byte("x"), int(rig.harness.client.Conn.MaxPayload())-bus.MessageBytes(&natsgo.Msg{Header: header}))
 			notice := &expiryNotice{key: session.ExpiryKey{StreamID: streamID, Sequence: 7}, confirms: true, front: row.front}
-			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice); err != nil {
-				t.Fatalf("publish the frame: %v", err)
+			if err := rig.deps.known.UpdateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+				record.Expiry = &session.KnownExpiry{StreamID: streamID, Reports: []session.ExpiryReport{{Key: notice.key}}}
+				return nil
+			}); err != nil {
+				t.Fatalf("record the notice: %v", err)
+			}
+			gap := frameGap{set: true, reason: row.reason, owed: row.owed, notice: notice}
+			if verdict, err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, frameSource{streamID: streamID}, &gap); err != nil || verdict.action != framePass || gap.notice != notice {
+				t.Fatalf("publish the frame: action %d, %v, notice kept %t", verdict.action, err, gap.notice == notice)
 			}
 			frame, err := frames.NextMsgWithContext(ctx)
 			if err != nil {

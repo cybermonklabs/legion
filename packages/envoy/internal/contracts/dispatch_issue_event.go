@@ -29,6 +29,29 @@ func DispatchPayloadSummary(owner, kind, detail string) string {
 
 func IsDispatchIssueEvent(kind string) bool { return strings.HasPrefix(kind, "issue.") }
 
+// DispatchEventRestsOnIssue reports whether whoever may read issue may know of an event of it: one of the issue itself, or
+// one of a comment on it that stands on no document and goes to no session.
+func DispatchEventRestsOnIssue(kind, issue string, payload map[string]json.RawMessage) bool {
+	switch kind {
+	case "issue.created", "issue.updated", "issue.closed", "issue.reopened":
+		return true
+	case "comment.created", "comment.edited", "comment.deleted":
+		return jsonText(payload["issue_key"]) == issue && absentText(payload["direct_session_id"]) && absentText(payload["artifact_id"])
+	default:
+		return false
+	}
+}
+
+func jsonText(raw json.RawMessage) (text string) {
+	_ = json.Unmarshal(raw, &text)
+	return text
+}
+
+func absentText(raw json.RawMessage) bool {
+	var text *string
+	return len(raw) == 0 || json.Unmarshal(raw, &text) == nil && (text == nil || *text == "")
+}
+
 const (
 	dispatchPlanRecorded    = "plan.recorded"
 	dispatchArtifactVersion = "artifact.version"

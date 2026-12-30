@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (m *sessionRelays) expiryFactsAndRecipient(sessionID string, stored bus.StoredMessage) (session.ExpiryAccessFacts, bool) {
@@ -63,17 +66,11 @@ func ordinaryExpiryIssue(subject string, text frameprojects.Text, item contracts
 	if !stored || !shown || storedIssue != issue || shownIssue != issue {
 		return ""
 	}
-	switch roleframe.JSONText(text.Event["type"]) {
-	case "issue.created", "issue.updated", "issue.closed", "issue.reopened":
-		return issue
-	case "comment.created", "comment.edited", "comment.deleted":
-		payload, err := roleframe.JSONObject(text.Event["payload"])
-		if err == nil && roleframe.JSONText(payload["issue_key"]) == issue &&
-			roleframe.JSONText(payload["direct_session_id"]) == "" && roleframe.JSONText(payload["artifact_id"]) == "" {
-			return issue
-		}
+	payload, err := roleframe.JSONObject(text.Event["payload"])
+	if err != nil || !contracts.DispatchEventRestsOnIssue(roleframe.JSONText(text.Event["type"]), issue, payload) {
+		return ""
 	}
-	return ""
+	return issue
 }
 
 type eventAsks struct {
@@ -185,64 +182,64 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 }
 
 func (m *sessionRelays) expiryRecipientVerdict(ctx context.Context, sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
-	if m.cfg.sessionAccess == nil || facts.Source != "dispatch" {
-		return framePasses()
+	named := listenerwire.SessionAccessItem{IssueKey: facts.IssueKey, Role: facts.Role}
+	if named.IssueKey == "" {
+		named.EventID, named.SourceEventID, named.Topic = facts.EventID, facts.SourceEventID, facts.Topic
 	}
-	switch m.cfg.privacy.current() {
-	case bus.PrivacyAnswerOpen:
-		return framePasses()
-	case bus.PrivacyAnswerRestricted:
-	default:
-		return frameGivesBack()
-	}
-	if facts.IssueKey == "" && (facts.EventID == "" || facts.SourceEventID == "") {
-		return frameGivesBack()
-	}
-	item := contracts.Envelope{
-		Source: facts.Source, EventID: facts.EventID, SourceEventID: facts.SourceEventID,
-		Topic: facts.Topic, Role: facts.Role,
-	}
-	if facts.IssueKey != "" {
-		project, ok := contracts.IssueProject(facts.IssueKey)
-		if !ok {
-			return frameGivesBack()
-		}
-		item.Topic = contracts.DispatchIssueSubject(project, facts.IssueKey, "issue.updated")
-	}
-	recipient, err := m.cfg.judgeRecipient(ctx, sessionID, item)
+	recipient, err := m.cfg.judgeNamed(ctx, sessionID, facts.Source, named)
 	switch {
-	case err != nil:
-		return frameGivesBack()
-	case recipient.outcome == recipientRefused:
+	case err == nil && recipient.outcome == recipientRefused:
 		return frameDrops(withheldRecipientRefused)
-	case recipient.outcome == recipientAllowed:
+	case err == nil && recipient.outcome == recipientAllowed:
 		return framePasses()
-	default:
+	}
+	return frameGivesBack()
+}
+
+const expiryQuestionsAtOnce = 4
+
+func (m *sessionRelays) expiryVerdicts(ctx context.Context, sessionID string, lost []session.ExpiryCandidate) func(session.ExpiryAccessFacts) frameVerdict {
+	type decision struct {
+		facts   session.ExpiryAccessFacts
+		verdict frameVerdict
+	}
+	var decisions []*decision
+	of := func(facts session.ExpiryAccessFacts) int {
+		return slices.IndexFunc(decisions, func(held *decision) bool { return held.facts.Equal(facts) })
+	}
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget()/2)
+	defer cancel()
+	var questions sync.WaitGroup
+	slots := make(chan struct{}, expiryQuestionsAtOnce)
+	for _, candidate := range lost {
+		facts := candidate.AccessFacts
+		if of(facts) >= 0 {
+			continue
+		}
+		next := &decision{facts: facts, verdict: m.expiryVerdict(sessionID, facts)}
+		decisions = append(decisions, next)
+		if next.verdict.action != framePass {
+			continue
+		}
+		slots <- struct{}{}
+		questions.Go(func() {
+			defer func() { <-slots }()
+			next.verdict = m.expiryRecipientVerdict(ctx, sessionID, facts)
+		})
+	}
+	questions.Wait()
+	return func(facts session.ExpiryAccessFacts) frameVerdict {
+		if at := of(facts); at >= 0 {
+			return decisions[at].verdict
+		}
 		return frameGivesBack()
 	}
 }
 
 func (m *sessionRelays) judgeExpiredRecipients(ctx context.Context, sessionID string, expiry *session.KnownExpiry) func(session.ExpiryAccessFacts) bool {
-	type decision struct {
-		facts   session.ExpiryAccessFacts
-		verdict frameVerdict
-	}
-	decisions := make([]decision, 0, len(expiry.Lost))
-	judge := func(facts session.ExpiryAccessFacts) frameVerdict {
-		for _, held := range decisions {
-			if held.facts.Equal(facts) {
-				return held.verdict
-			}
-		}
-		verdict := m.expiryVerdict(sessionID, facts)
-		if verdict.action == framePass {
-			verdict = m.expiryRecipientVerdict(ctx, sessionID, facts)
-		}
-		decisions = append(decisions, decision{facts: facts, verdict: verdict})
-		return verdict
-	}
+	verdicts := m.expiryVerdicts(ctx, sessionID, expiry.Lost)
 	expiry.Lost = slices.DeleteFunc(expiry.Lost, func(lost session.ExpiryCandidate) bool {
-		if verdict := judge(lost.AccessFacts); verdict.action != frameDrop || verdict.reason != withheldRecipientRefused {
+		if verdict := verdicts(lost.AccessFacts); verdict.action != frameDrop || verdict.reason != withheldRecipientRefused {
 			return false
 		}
 		for i := range expiry.Reports {
@@ -254,7 +251,7 @@ func (m *sessionRelays) judgeExpiredRecipients(ctx context.Context, sessionID st
 	expiry.Reports = slices.DeleteFunc(expiry.Reports, func(report session.ExpiryReport) bool {
 		return len(report.Losses) == 0 && len(report.Notices) == 0
 	})
-	return func(facts session.ExpiryAccessFacts) bool { return judge(facts).action == framePass }
+	return func(facts session.ExpiryAccessFacts) bool { return verdicts(facts).action == framePass }
 }
 
 type expiryRecipientInspection struct {

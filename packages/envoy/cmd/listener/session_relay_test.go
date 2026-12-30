@@ -2170,7 +2170,7 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 			outlastMissingConsumer(t, fake, backoff)
 		}
 		testwait.Receive(t, "the relay without admission or a consumer to end", run.done)
-		if err := rig.relays.delivery.consumers.Publish(testwait.Context(t), &natsgo.Msg{
+		if err := rig.relays.delivery.consumers.PublishNow(&natsgo.Msg{
 			Subject: bus.DeliverSubject(sessionID),
 			Header:  natsgo.Header{bus.RelayHeaderStreamSeq: []string{"0"}},
 			Data:    marshalListenerEnvelope(t, marker),
@@ -3474,7 +3474,7 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 	requireRefusedCalls := func(want int) {
 		t.Helper()
 		marker := "relay-test-denied." + id.New()
-		if err := delivery.consumers.Publish(testwait.Context(t), &natsgo.Msg{Subject: marker}); err != nil {
+		if err := delivery.consumers.PublishNow(&natsgo.Msg{Subject: marker}); err != nil {
 			t.Fatalf("publish the denied marker: %v", err)
 		}
 		logs := testwait.Until(t, "the server to deny the marker on "+marker, func() (string, bool) {

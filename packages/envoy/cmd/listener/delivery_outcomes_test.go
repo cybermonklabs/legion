@@ -1675,7 +1675,7 @@ func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() i
 	}
 	return func() int {
 		t.Helper()
-		if err := rig.deps.consumers.consumers.Publish(testwait.Context(t), &natsgo.Msg{Subject: marker}); err != nil {
+		if err := rig.deps.consumers.consumers.PublishNow(&natsgo.Msg{Subject: marker}); err != nil {
 			t.Fatalf("send the count's marker on the session-consumer connection: %v", err)
 		}
 		if _, err := markers.NextMsgWithContext(testwait.Context(t)); err != nil {

@@ -265,16 +265,6 @@ func (s *SessionConsumers) SetRequeueFault(fault func() bool) {
 
 func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.Drain(timeout) }
 
-func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
-	if err := s.client.checkSend(msg); err != nil {
-		return err
-	}
-	if err := s.AwaitConnection(ctx); err != nil {
-		return err
-	}
-	return s.PublishNow(msg)
-}
-
 // AwaitConnection waits until the connection can send, or ctx ends.
 func (s *SessionConsumers) AwaitConnection(ctx context.Context) error {
 	return s.client.ensureConnWithContext(ctx)

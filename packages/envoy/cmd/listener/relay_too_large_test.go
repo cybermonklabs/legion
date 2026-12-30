@@ -447,7 +447,7 @@ func TestAHandedOverNoticeNamesItsHolderEpoch(t *testing.T) {
 		t.Fatalf("UNKNOWN: the next relay was delivered sequence %d (delivery %d), %v; want %d as delivery 2, so the test tests nothing", msg.StreamSeq, msg.Delivered, err, first.seq)
 	}
 	frame := &relayFrame{reply: bus.SessionReplySubject(rig.relays.inbox, sessionID), streamID: rig.streamID(t)}
-	if err := rig.relays.sendFrame(ctx, &relayRun{sessionID: sessionID}, msg, frame); err != nil {
+	if err := rig.relays.sendFrame(&relayRun{sessionID: sessionID}, msg, frame, nil); err != nil {
 		t.Fatalf("send the handed-over message: %v", err)
 	}
 	again := standIn.receive(t, 1)[0]
@@ -515,7 +515,7 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 		t.Errorf("after two failed publishes the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, bandSeq)
 	}
 	marker := contracts.Envelope{EventID: "marker-" + id.New()}
-	if err := rig.deps.consumers.consumers.Publish(testwait.Context(t), &natsgo.Msg{
+	if err := rig.deps.consumers.consumers.PublishNow(&natsgo.Msg{
 		Subject: bus.DeliverSubject(sessionID),
 		Header:  natsgo.Header{bus.RelayHeaderStreamSeq: []string{"0"}},
 		Data:    marshalListenerEnvelope(t, marker),

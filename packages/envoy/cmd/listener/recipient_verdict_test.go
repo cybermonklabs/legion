@@ -24,11 +24,21 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
 	facts, _ := m.expiryFactsAndRecipient(sessionID, stored)
 	return facts
+}
+
+func (m *sessionRelays) permitsExpiry(ctx context.Context, sessionID string, lost ...session.ExpiryAccessFacts) func(session.ExpiryAccessFacts) bool {
+	candidates := make([]session.ExpiryCandidate, len(lost))
+	for i, facts := range lost {
+		candidates[i].AccessFacts = facts
+	}
+	verdicts := m.expiryVerdicts(ctx, sessionID, candidates)
+	return func(facts session.ExpiryAccessFacts) bool { return verdicts(facts).action == framePass }
 }
 
 func listenerCredentialToken(t *testing.T, rig *privateRig, sessionID, person string, projects ...string) string {
@@ -96,7 +106,7 @@ func TestAStaleUseReportCannotReplaceANewerReceivingRegistration(t *testing.T) {
 				})
 			}
 			waitForSecond()
-			expected := bus.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true}
+			expected := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true}
 			before, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
 			credential, known := before.ReceivingCredential()
 			if err != nil || !found || !known || !credential.Equal(expected) || before.Receiving.Settled {
@@ -428,20 +438,17 @@ func TestAFrameThatALostConnectionHeldBackIsJudgedAgain(t *testing.T) {
 		if request.Item == nil || request.Item.DedupeKey != withdrawn {
 			return allowed, nil
 		}
-		switch judged.Add(1) {
-		case 1:
-			return allowed, nil
-		case 2:
-			hold.Cut()
-			for lost := false; !lost && ctx.Err() == nil; {
-				probe, cancel := context.WithTimeout(ctx, time.Millisecond)
-				lost = sending.AwaitConnection(probe) != nil
-				cancel()
-			}
-			close(cut)
-			return allowed, nil
+		if judged.Add(1) != 1 {
+			return bus.DispatchSessionAccessAnswer{Settled: true}, nil
 		}
-		return bus.DispatchSessionAccessAnswer{Settled: true}, nil
+		hold.Cut()
+		for lost := false; !lost && ctx.Err() == nil; {
+			probe, cancel := context.WithTimeout(ctx, time.Millisecond)
+			lost = sending.AwaitConnection(probe) != nil
+			cancel()
+		}
+		close(cut)
+		return allowed, nil
 	})
 	receiver := startSessionStandIn(t, url, privOwner, answerDone)
 	token := listenerCredentialToken(t, rig, privOwner, "alice", "INFRA", "PRIV")
@@ -457,7 +464,7 @@ func TestAFrameThatALostConnectionHeldBackIsJudgedAgain(t *testing.T) {
 	testwait.Receive(t, "the connection to be cut while Dispatch allows the frame", cut)
 	hold.Restore()
 	receiver.noneBefore(t, publish("a-later-item"))
-	if got := judged.Load(); got < 3 {
+	if got := judged.Load(); got < 2 {
 		t.Errorf("Dispatch judged the frame %d times, want once more after the connection was lost", got)
 	}
 }
@@ -649,12 +656,12 @@ func TestExpiredMailAsksDispatchByItsRecordedEventBeforeItIsTold(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	var outcome atomic.Int32
-	checked := make(chan contracts.Envelope, 8)
+	checked := make(chan listenerwire.SessionAccessItem, 8)
 	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		if request.Item == nil {
+		if request.Named == nil {
 			return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 		}
-		checked <- *request.Item
+		checked <- *request.Named
 		switch outcome.Load() {
 		case 1:
 			return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
@@ -671,13 +678,13 @@ func TestExpiredMailAsksDispatchByItsRecordedEventBeforeItIsTold(t *testing.T) {
 	if err := json.Unmarshal(mustJSON(t, facts), &recorded); err != nil {
 		t.Fatal(err)
 	}
-	permit := func() bool { return rig.relays.permitsExpiry(testwait.Context(t), privIntruder)(recorded) }
+	permit := func() bool { return rig.relays.permitsExpiry(testwait.Context(t), privIntruder, recorded)(recorded) }
 	if permit() {
 		t.Fatal("an unanswered event check permits an expiry notice")
 	}
 	asked := testwait.Receive(t, "Dispatch's expired event question", checked)
-	if asked.Source != "dispatch" || asked.EventID != "dispatch-41" || asked.SourceEventID != "41" || asked.Payload != "" {
-		t.Fatalf("Dispatch was asked about %+v, want the stored event identity without expired content", asked)
+	if want := (listenerwire.SessionAccessItem{EventID: "dispatch-41", SourceEventID: "41", Topic: infraEvent}); asked != want {
+		t.Fatalf("Dispatch was asked about %+v, want %+v", asked, want)
 	}
 	outcome.Store(1)
 	if !permit() {
@@ -698,11 +705,11 @@ func TestExpiredMailAsksDispatchByItsRecordedEventBeforeItIsTold(t *testing.T) {
 		t.Fatal("an unknown answer ends the expired notice instead of waiting")
 	}
 	testwait.Receive(t, "the unknown expired event question", checked)
-	if !rig.relays.permitsExpiry(testwait.Context(t), privIntruder)(session.ExpiryAccessFacts{}) {
+	if !rig.relays.permitsExpiry(testwait.Context(t), privIntruder, session.ExpiryAccessFacts{})(session.ExpiryAccessFacts{}) {
 		t.Fatal("an older loss whose event is gone does not use its existing access facts")
 	}
 	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerOpen)
-	if !rig.relays.permitsExpiry(testwait.Context(t), privIntruder)(session.ExpiryAccessFacts{}) {
+	if !rig.relays.permitsExpiry(testwait.Context(t), privIntruder, session.ExpiryAccessFacts{})(session.ExpiryAccessFacts{}) {
 		t.Fatal("an open privacy answer prevents a legacy expiry notice")
 	}
 }
@@ -712,11 +719,10 @@ func TestAThousandOrdinaryIssueEventsShareOneExpiredItemQuestion(t *testing.T) {
 	rig := newPrivateRig(t)
 	var questions atomic.Int32
 	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		if request.Item != nil {
+		if request.Named != nil {
 			questions.Add(1)
-			if request.Item.Source != "dispatch" || request.Item.Topic != "notifications.dispatch.issue.INFRA.INFRA-1.issue.updated" ||
-				request.Item.EventID != "" || request.Item.SourceEventID != "" || request.Item.Payload != "" || request.Item.Role != "" {
-				t.Errorf("the ordinary issue's question retains event identity: %+v", request.Item)
+			if want := (listenerwire.SessionAccessItem{IssueKey: "INFRA-1"}); *request.Named != want {
+				t.Errorf("Dispatch was asked about %+v, want %+v", *request.Named, want)
 			}
 		}
 		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
@@ -771,11 +777,11 @@ func TestExpiryIdentityCapturedWhileUnknownDoesNotSplitThePublicNotice(t *testin
 		t.Fatalf("unknown privacy did not capture the two authority scopes: %+v, %+v", grouped.AccessFacts, uncertain.AccessFacts)
 	}
 	split := &session.KnownExpiry{Lost: []session.ExpiryCandidate{grouped, uncertain}}
-	if report, _ := split.Report(rig.relays.permitsExpiry(testwait.Context(t), privIntruder), session.ExpiryReportKey(9)); report != nil {
+	if report, _ := split.Report(rig.relays.permitsExpiry(testwait.Context(t), privIntruder, grouped.AccessFacts, uncertain.AccessFacts), session.ExpiryReportKey(9)); report != nil {
 		t.Fatal("identity-bearing losses were reported without a privacy answer")
 	}
 	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerOpen)
-	permits := rig.relays.permitsExpiry(testwait.Context(t), privIntruder)
+	permits := rig.relays.permitsExpiry(testwait.Context(t), privIntruder, grouped.AccessFacts, uncertain.AccessFacts, session.ExpiryAccessFacts{})
 	report, fresh := split.Report(permits, session.ExpiryReportKey(9))
 	unsplit := &session.KnownExpiry{Lost: []session.ExpiryCandidate{{StreamID: "stream", Sequence: 1}}}
 	original, _ := unsplit.Report(permits, session.ExpiryReportKey(9))
@@ -829,7 +835,7 @@ func TestAnExpiredItemRefusalWithoutAReceivingCredentialKeepsTheLoss(t *testing.
 	rig := newPrivateRig(t)
 	var questions atomic.Int32
 	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		if request.Item != nil {
+		if request.Named != nil {
 			questions.Add(1)
 		}
 		return bus.DispatchSessionAccessAnswer{}, nil

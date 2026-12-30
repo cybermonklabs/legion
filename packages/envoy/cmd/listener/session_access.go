@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -42,8 +43,10 @@ type receivingReports struct {
 	lifetime context.Context
 	cancel   context.CancelFunc
 	logger   *logging.Logger
-	pending  map[string][]bus.SessionCredential
-	settled  map[string]bus.SessionCredential
+	pending  map[string][]listenerwire.SessionCredential
+	due      []string
+	settled  map[string]listenerwire.SessionCredential
+	workers  int
 	queued   int
 	stopped  bool
 }
@@ -52,8 +55,8 @@ func newReceivingReports(client *bus.Client, access *bus.DispatchSessionAccess, 
 	lifetime, cancel := context.WithCancel(context.Background())
 	reports := &receivingReports{
 		access: access, lifetime: lifetime, cancel: cancel, logger: logger,
-		pending: make(map[string][]bus.SessionCredential),
-		settled: make(map[string]bus.SessionCredential),
+		pending: make(map[string][]listenerwire.SessionCredential),
+		settled: make(map[string]listenerwire.SessionCredential),
 	}
 	client.AddDrainHook(func(context.Context) { reports.stop() })
 	return reports
@@ -64,44 +67,49 @@ func (r *receivingReports) stop() {
 	defer r.mu.Unlock()
 	r.stopped = true
 	clear(r.settled)
+	clear(r.pending)
+	r.due, r.queued = nil, 0
 	r.cancel()
 }
 
-func (r *receivingReports) report(sessionID string, credential bus.SessionCredential, settled bool) bool {
+func (r *receivingReports) report(sessionID string, credential listenerwire.SessionCredential, settled bool) bool {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if prior, found := r.settled[sessionID]; found {
 		delete(r.settled, sessionID)
 		settled = settled || prior.Equal(credential)
 	}
 	if settled || r.stopped {
-		r.mu.Unlock()
 		return settled
 	}
 	queue := r.pending[sessionID]
 	if len(queue) != 0 && queue[len(queue)-1].Equal(credential) {
-		r.mu.Unlock()
 		return false
 	}
-	if r.queued == receivingReportLimit || len(queue) == 0 && len(r.pending) == receivingReportWorkers {
-		r.mu.Unlock()
+	if r.queued == receivingReportLimit {
 		r.logger.Warn("listener did not send a receiving use report because its report capacity is full",
 			slog.String("session_id", sessionID))
 		return false
 	}
 	r.pending[sessionID] = append(queue, credential.Clone())
 	r.queued++
-	if len(queue) == 0 {
-		go r.run(sessionID)
+	if len(queue) != 0 {
+		return false
 	}
-	r.mu.Unlock()
+	r.due = append(r.due, sessionID)
+	if r.workers < receivingReportWorkers {
+		r.workers++
+		go r.run()
+	}
 	return false
 }
 
-func (r *receivingReports) run(sessionID string) {
+func (r *receivingReports) run() {
 	for {
-		r.mu.Lock()
-		credential := r.pending[sessionID][0]
-		r.mu.Unlock()
+		sessionID, credential, due := r.next()
+		if !due {
+			return
+		}
 		answer, err := r.access.Request(r.lifetime, bus.DispatchSessionAccessRequest{Session: sessionID, Credential: &credential})
 		if (err != nil || !answer.Allowed) && r.lifetime.Err() == nil {
 			level := slog.LevelWarn
@@ -111,46 +119,54 @@ func (r *receivingReports) run(sessionID string) {
 			r.logger.LogEvent(level, "listener did not record a receiving credential use. The next registration can retry",
 				slog.String("session_id", sessionID), slog.Any("error", err))
 		}
-		r.mu.Lock()
-		queue := r.pending[sessionID]
-		queue[0] = bus.SessionCredential{}
-		queue = queue[1:]
-		r.queued--
-		if r.stopped {
-			r.queued -= len(queue)
-			delete(r.pending, sessionID)
-			r.mu.Unlock()
-			return
-		}
-		if err == nil && answer.Allowed && answer.Settled {
-			if len(r.settled) == receivingReportLimit {
-				for key := range r.settled {
-					delete(r.settled, key)
-					break
-				}
-			}
-			r.settled[sessionID] = credential
-		}
-		if len(queue) == 0 {
-			delete(r.pending, sessionID)
-			r.mu.Unlock()
-			return
-		}
-		r.pending[sessionID] = queue
-		r.mu.Unlock()
+		r.finish(sessionID, credential, err == nil && answer.Allowed && answer.Settled)
 	}
 }
 
-func receivingCredential(r *http.Request) bus.SessionCredential {
+func (r *receivingReports) next() (sessionID string, credential listenerwire.SessionCredential, due bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.due) == 0 {
+		r.workers--
+		return "", listenerwire.SessionCredential{}, false
+	}
+	sessionID, r.due = r.due[0], r.due[1:]
+	return sessionID, r.pending[sessionID][0], true
+}
+
+func (r *receivingReports) finish(sessionID string, credential listenerwire.SessionCredential, settled bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return
+	}
+	if settled {
+		if len(r.settled) == receivingReportLimit {
+			for key := range r.settled {
+				delete(r.settled, key)
+				break
+			}
+		}
+		r.settled[sessionID] = credential
+	}
+	r.queued--
+	if queue := r.pending[sessionID][1:]; len(queue) != 0 {
+		r.pending[sessionID], r.due = queue, append(r.due, sessionID)
+		return
+	}
+	delete(r.pending, sessionID)
+}
+
+func receivingCredential(r *http.Request) listenerwire.SessionCredential {
 	caller, broker := brokerCaller(r)
-	credential := bus.SessionCredential{Person: fold.Login(caller.Person), Projects: registeringProjects(r), Broker: broker}
+	credential := listenerwire.SessionCredential{Person: fold.Login(caller.Person), Projects: registeringProjects(r), Broker: broker}
 	if (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1 {
 		credential.HeldTo = caller.Projects[0]
 	}
 	return credential
 }
 
-func (d *listenerDeps) reportReceiving(ctx context.Context, sessionID string, credential bus.SessionCredential) context.Context {
+func (d *listenerDeps) reportReceiving(ctx context.Context, sessionID string, credential listenerwire.SessionCredential) context.Context {
 	prior, _ := d.sessions.Lookup(sessionID)
 	reported := reportedReceiving{credential: session.ReceivingCredential{Credential: credential.Clone()}, prior: prior}
 	if held, known := prior.ReceivingCredential(); known && prior.Receiving.Settled && held.Equal(credential) {
@@ -198,73 +214,124 @@ type recipientVerdict struct {
 	judged                  bool
 	payload, payloadSummary string
 	omitInReplyTo, seesAll  bool
+	tooLarge                *bus.MessageTooLargeError
 }
 
-func (cfg listenerDeliveryHandlerConfig) judgeRecipient(ctx context.Context, sessionID string, item contracts.Envelope) (recipientVerdict, error) {
-	allowed := recipientVerdict{outcome: recipientAllowed}
-	if cfg.sessionAccess == nil || item.Source != "dispatch" {
-		return allowed, nil
+type recipientAccess struct {
+	access  *bus.DispatchSessionAccess
+	privacy *privacyAnswer
+	atEdge  bool
+}
+
+func (cfg listenerDeliveryHandlerConfig) recipientAccess() recipientAccess {
+	return recipientAccess{access: cfg.sessionAccess, privacy: cfg.privacy, atEdge: cfg.edge != nil}
+}
+
+func (r recipientAccess) judge(ctx context.Context, source string, question func(context.Context) (bus.DispatchSessionAccessRequest, bool, error), stands func(context.Context) (bool, error)) (recipientVerdict, error) {
+	if r.access == nil || source != "dispatch" {
+		return recipientVerdict{outcome: recipientAllowed}, nil
 	}
-	switch cfg.privacy.current() {
+	switch r.privacy.current() {
 	case bus.PrivacyAnswerOpen:
-		return allowed, nil
+		return recipientVerdict{outcome: recipientAllowed}, nil
 	case bus.PrivacyAnswerRestricted:
 	default:
 		return recipientVerdict{}, errPrivacyAnswerUnknown
 	}
-	entry, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
-	if err != nil || !found {
+	request, asks, err := question(ctx)
+	if err != nil || !asks {
 		return recipientVerdict{}, err
 	}
-	credential, recorded := entry.ReceivingCredential()
-	verdict, err := cfg.sessionAccess.Request(ctx, bus.DispatchSessionAccessRequest{Session: sessionID, Credential: credential, Item: &item})
+	verdict, err := r.ask(ctx, request)
 	if err != nil {
 		return recipientVerdict{}, err
 	}
-	if !verdict.Allowed {
-		switch {
-		case !recorded || !cfg.refusalStands(ctx, sessionID, entry, item):
-			return recipientVerdict{}, nil
-		case verdict.PartHidden:
-			return recipientVerdict{outcome: recipientPartHidden}, nil
-		}
-		return recipientVerdict{outcome: recipientRefused}, nil
-	}
-	current, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
-	if err != nil || !found || !entry.SameReceivingRegistration(current) {
+	if holds, err := stands(ctx); err != nil || !holds {
 		return recipientVerdict{}, err
 	}
-	allowed.judged = true
-	allowed.payload, allowed.payloadSummary, allowed.omitInReplyTo = verdict.Payload, verdict.PayloadSummary, verdict.OmitInReplyTo
-	allowed.seesAll = verdict.SeesAll && cfg.edge == nil
-	if verdict.OmitInReplyTo && verdict.Payload == "" {
-		if allowed.payload, err = contracts.WithoutReplyParent(item.Payload); err != nil {
+	current := r.privacy.current()
+	if current == "" || verdict.outcome != recipientAllowed && current != bus.PrivacyAnswerRestricted {
+		return recipientVerdict{}, errPrivacyAnswerUnknown
+	}
+	return verdict, nil
+}
+
+func (r recipientAccess) ask(ctx context.Context, request bus.DispatchSessionAccessRequest) (recipientVerdict, error) {
+	var tooLarge *bus.MessageTooLargeError
+	if request.Item != nil {
+		answer, err := r.access.Request(ctx, request)
+		if !errors.As(err, &tooLarge) {
+			return r.verdictOf(answer, err, request.Item)
+		}
+		request.Item, request.Named = nil, &listenerwire.SessionAccessItem{
+			EventID: request.Item.EventID, SourceEventID: request.Item.SourceEventID, Topic: request.Item.Topic, Role: request.Item.Role,
+		}
+	}
+	if _, ofIssue := contracts.IssueProject(request.Named.IssueKey); !ofIssue && (request.Named.IssueKey != "" || request.Named.EventID == "" || request.Named.SourceEventID == "") {
+		return recipientVerdict{}, nil
+	}
+	answer, err := r.access.Request(ctx, request)
+	verdict, err := r.verdictOf(answer, err, nil)
+	verdict.tooLarge = tooLarge
+	return verdict, err
+}
+
+func (r recipientAccess) verdictOf(answer bus.DispatchSessionAccessAnswer, err error, item *contracts.Envelope) (recipientVerdict, error) {
+	switch {
+	case err != nil:
+		return recipientVerdict{}, err
+	case !answer.Allowed && answer.PartHidden:
+		return recipientVerdict{outcome: recipientPartHidden}, nil
+	case !answer.Allowed:
+		return recipientVerdict{outcome: recipientRefused}, nil
+	}
+	verdict := recipientVerdict{outcome: recipientAllowed, judged: true, payload: answer.Payload, payloadSummary: answer.PayloadSummary,
+		omitInReplyTo: answer.OmitInReplyTo, seesAll: answer.SeesAll && !r.atEdge}
+	if answer.OmitInReplyTo && answer.Payload == "" && item != nil {
+		if verdict.payload, err = contracts.WithoutReplyParent(item.Payload); err != nil {
 			return recipientVerdict{}, err
 		}
 	}
-	if holds, err := cfg.holdsRoleOf(ctx, sessionID, item); err != nil || !holds {
+	return verdict, nil
+}
+
+func (cfg listenerDeliveryHandlerConfig) judgeRecipient(ctx context.Context, sessionID string, item contracts.Envelope) (recipientVerdict, error) {
+	return cfg.judgeRegistered(ctx, sessionID, item.Source, itemRole(item.Topic, item.Role), bus.DispatchSessionAccessRequest{Item: &item})
+}
+
+func (cfg listenerDeliveryHandlerConfig) judgeNamed(ctx context.Context, sessionID, source string, named listenerwire.SessionAccessItem) (recipientVerdict, error) {
+	return cfg.judgeRegistered(ctx, sessionID, source, itemRole(named.Topic, named.Role), bus.DispatchSessionAccessRequest{Named: &named})
+}
+
+func itemRole(topic, role string) string {
+	if lane, ok := roleframe.RoleOfTopic(topic); ok {
+		return lane
+	}
+	return role
+}
+
+func (cfg listenerDeliveryHandlerConfig) judgeRegistered(ctx context.Context, sessionID, source, role string, request bus.DispatchSessionAccessRequest) (recipientVerdict, error) {
+	var asked session.SessionEntry
+	recorded := false
+	verdict, err := cfg.recipientAccess().judge(ctx, source, func(ctx context.Context) (bus.DispatchSessionAccessRequest, bool, error) {
+		entry, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
+		asked, request.Session = entry, sessionID
+		request.Credential, recorded = entry.ReceivingCredential()
+		return request, found, err
+	}, func(ctx context.Context) (bool, error) {
+		if holds, err := cfg.holdsRole(ctx, sessionID, role); err != nil || !holds {
+			return false, err
+		}
+		current, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
+		return found && asked.SameReceivingRegistration(current), err
+	})
+	if verdict.outcome != recipientAllowed && !recorded {
 		return recipientVerdict{}, err
 	}
-	if cfg.privacy.current() == "" {
-		return recipientVerdict{}, errPrivacyAnswerUnknown
-	}
-	return allowed, nil
+	return verdict, err
 }
 
-func (cfg listenerDeliveryHandlerConfig) refusalStands(ctx context.Context, sessionID string, asked session.SessionEntry, item contracts.Envelope) bool {
-	current, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
-	if err != nil || !found || !asked.SameReceivingRegistration(current) {
-		return false
-	}
-	holds, err := cfg.holdsRoleOf(ctx, sessionID, item)
-	return err == nil && holds && cfg.privacy.current() == bus.PrivacyAnswerRestricted
-}
-
-func (cfg listenerDeliveryHandlerConfig) holdsRoleOf(ctx context.Context, sessionID string, item contracts.Envelope) (bool, error) {
-	role, lane := roleframe.RoleOfTopic(item.Topic)
-	if !lane {
-		role = item.Role
-	}
+func (cfg listenerDeliveryHandlerConfig) holdsRole(ctx context.Context, sessionID, role string) (bool, error) {
 	if role == "" {
 		return true, nil
 	}
@@ -323,6 +390,8 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 		return frameDrops(withheldRecipientPartHidden)
 	case err != nil || recipient.outcome != recipientAllowed:
 		return frameGivesBack()
+	case recipient.tooLarge != nil:
+		return frameVerdict{action: framePass, tooLarge: recipient.tooLarge}
 	}
 	data, err := rewriteFrame(msg.Data, item, recipient.envelopeFor(item, sessionID))
 	if err != nil {
@@ -492,7 +561,7 @@ func writeSessionAccessRegistration(ctx context.Context, w http.ResponseWriter, 
 		if entry.AdmissionToken == "" {
 			credential = nil
 		}
-		writeJSON(w, http.StatusOK, bus.SessionAccessRegistration{SessionID: sessionID, Credential: credential, Registration: entry.AdmissionToken})
+		writeJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{SessionID: sessionID, Credential: credential, Registration: entry.AdmissionToken})
 		return
 	}
 	_, known, err := d.known.Read(ctx, sessionID)
@@ -504,5 +573,5 @@ func writeSessionAccessRegistration(ctx context.Context, w http.ResponseWriter, 
 		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
 		return
 	}
-	writeJSON(w, http.StatusOK, bus.SessionAccessRegistration{SessionID: sessionID})
+	writeJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{SessionID: sessionID})
 }

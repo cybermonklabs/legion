@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -67,6 +68,7 @@ type frameVerdict struct {
 	projected     *json.RawMessage
 	judgedBy      string
 	failure       *frameprojects.Failure
+	tooLarge      *bus.MessageTooLargeError
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
