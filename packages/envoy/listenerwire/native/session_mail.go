@@ -52,17 +52,17 @@ type SessionMailRequest struct {
 // SessionMailCopy is one copy of a session's mailbox. Before is the number of the copy before it, and a page is
 // not checked for it. FirstAt is in milliseconds, and Body is the text of the message's envelope. For
 // SessionMailCopyKindTooLarge, Body is an envelope of envoy that says so, and every other field is the
-// message's own. A copy of the kind
-// SessionMailCopyKindProjectRemoved says that the session may no longer see OriginProject, and has no
-// digest, publisher, mentions, subject or body. HandledElsewhere is empty in a live copy, since only a page
-// knows it, and another word than its constants is read as SessionHandledElsewhereMaybe.
+// message's own. A copy of the kind SessionMailCopyKindProjectRemoved says that the session may no longer see
+// OriginProject, and has no digest, publisher, mentions, subject or body. HandledElsewhere is empty in a live
+// copy, since only a page knows it, and another word than its constants is read as SessionHandledElsewhereMaybe.
 //
 // A Kind that is none of the SessionMailCopyKind constants comes from a later release. Such a copy has its
 // name alone, the fields up to Kind, and a session refuses it as RefuseKindNewerFormat.
 //
 // Fault is why a copy that could be named could not be read, and a session refuses that copy alone, but for a
-// live copy with a wrong header (DecodeSessionLiveCopy). It has its Kind where that could be read, and nothing
-// that follows it. Before and ListSeq are 0 where they could not be read.
+// live copy with a wrong header (DecodeSessionLiveCopy), and for one of GivenAgain, which a receipt names. It has
+// its Kind where that could be read, and nothing that follows it. Before and ListSeq are 0 where they could not
+// be read.
 type SessionMailCopy struct {
 	Session           string
 	Seq               uint64
@@ -146,9 +146,10 @@ type SessionPlaces struct {
 	Places    map[string]SessionPlace
 }
 
-// SessionRefuseReason is why a host can never take a copy. Kind is AgentInputRefused, one of the RefuseKind constants or a word of a
-// later release. Case stands beside AgentInputRefused alone, and may be one of a later release too. Format is the
-// number of the copy's format beside RefuseKindNewerFormat, and 0 where the copy has none.
+// SessionRefuseReason is why a host can never take a copy. Kind is AgentInputRefused, one of the RefuseKind
+// constants or a word of a later release. Case stands beside AgentInputRefused alone, and may be one of a later
+// release too. Format is the number of the copy's format beside RefuseKindNewerFormat, and 0 where the copy has
+// none.
 type SessionRefuseReason struct {
 	DeadLetterReason
 	Format uint64
@@ -174,8 +175,10 @@ func (r *recordReader) storeID(key string) string {
 		fmt.Sprintf("1 to %d letters, digits, dots, hyphens and underscores", SessionStoreIDMaxBytes))
 }
 
+const sessionWordForm = "one lowercase word of at most 64 bytes"
+
 func (r *recordReader) sessionWord(key string) string {
-	return r.matching(key, sessionWordPattern.MatchString, "one lowercase word of at most 64 bytes")
+	return r.matching(key, sessionWordPattern.MatchString, sessionWordForm)
 }
 
 func (r *recordReader) sessionWordOr(key string, known []string, other string) string {

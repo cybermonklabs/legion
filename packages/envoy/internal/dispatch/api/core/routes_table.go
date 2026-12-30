@@ -209,6 +209,10 @@ func ReplyQuoteDescription(field, code string) string {
 		field, code)
 }
 
+func CommentQuoteDescription() string {
+	return ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " A quote of a block of a generated status comment that names an issue the writer may not see is 400 INVALID_COMMENT."
+}
+
 func BlockIndexOwedDescription(what, naming string) string {
 	return fmt.Sprintf("%s of a document whose block index is owed - its newest version is not indexed - is 409 BLOCK_INDEX_OWED with Retry-After: %d, naming %s",
 		what, BlockIndexOwedRetryAfter, naming)
