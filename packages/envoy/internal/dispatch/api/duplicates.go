@@ -299,14 +299,14 @@ func duplicateGateText(title, spec string) string {
 }
 
 func (s *server) duplicateGate(
-	ctx context.Context, parent pgx.Tx, who model.Actor, project, title, spec string, ancestors []string,
+	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string,
 ) duplicateGateResult {
 	bound := s.duplicateGateBound()
 	clock := s.clock()
 	start := clock.Now()
 	gateCtx, cancel := clock.WithTimeout(ctx, bound)
 	defer cancel()
-	candidates, err := s.readDuplicateCandidates(gateCtx, parent, who, project, title, spec, ancestors, bound, duplicateNudgeScore)
+	candidates, err := s.readDuplicateCandidates(gateCtx, who, project, title, spec, ancestors, bound, duplicateNudgeScore)
 	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
 	reason := nearCopyNotMadeReason(err)
 	switch reason {
@@ -341,26 +341,8 @@ func nearCopyReadStage(err error) string {
 	return nearCopyStageScore
 }
 
-func (s *server) beginDuplicateRead(ctx context.Context, parent pgx.Tx) (pgx.Tx, error) {
-	if parent != nil {
-		return parent.Begin(ctx)
-	}
-	if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
-		return nil, err
-	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return nil, err
-	}
-	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
-	if err != nil {
-		return nil, fmt.Errorf("begin transaction: %w", err)
-	}
-	return tx, nil
-}
-
 func (s *server) readDuplicateCandidates(
-	ctx context.Context, parent pgx.Tx, who model.Actor, project, title, spec string, ancestors []string,
+	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string,
 	bound time.Duration, floor float64,
 ) (candidates []scoredDuplicate, err error) {
 	stage := nearCopyStageConnect
@@ -374,9 +356,16 @@ func (s *server) readDuplicateCandidates(
 			return nil, err
 		}
 	}
-	tx, err := s.beginDuplicateRead(ctx, parent)
+	if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
+		return nil, err
+	}
+	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
+	}
+	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
+	if err != nil {
+		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)

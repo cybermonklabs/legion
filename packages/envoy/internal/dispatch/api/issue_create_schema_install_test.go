@@ -1,17 +1,25 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
@@ -44,8 +52,8 @@ func TestAnIssueCreatesDuplicateGateAndSeedRepeatTogetherAfterOneInstall(t *test
 					defer tx.Rollback(t.Context())
 					var acquired bool
 					if err := tx.QueryRow(t.Context(), `select pg_try_advisory_xact_lock($1, hashtext($2::text))`,
-						store.OwnerLockNamespace, store.ProjectOwner("SCHEMA").LockKey()).Scan(&acquired); err != nil || acquired {
-						t.Errorf("the duplicate gate's second run held no project lock: competing lock acquired %t (%v)", acquired, err)
+						store.OwnerLockNamespace, store.ProjectOwner("SCHEMA").LockKey()).Scan(&acquired); err != nil || !acquired {
+						t.Errorf("the duplicate gate's second run began while the create held its project lock: competing lock acquired %t (%v)", acquired, err)
 					}
 				}
 			}
@@ -123,6 +131,86 @@ func TestAnIssueCreateTwoInstallsOvertakeAnswers503AndStoresNothing(t *testing.T
 	}
 	service.OnWriteSchemaCheckForTest(nil)
 	requireAnsweredCreate(t, createIssueRequest(t, handler, input))
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestAnIssueCreateGoesInUncheckedWhenItsRepeatedDuplicateGateRunsPastItsBound(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	fake, trace, bound := clocktest.New(fakeClockEpoch), &statementTrace{}, nearCopyVerdictBound(t)
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: fake, duplicateBound: bound, tracer: trace})
+	createDuplicateTestProject(t, handler, "SCHEMA")
+	drainSearchItems(t, context.Background(), database)
+	gateRuns := 0
+	var held pgx.Tx
+	served.nearCopyGateRun = func() {
+		gateRuns++
+		if gateRuns != 2 {
+			return
+		}
+		tx, err := database.Pool.Begin(context.Background())
+		if err != nil {
+			t.Errorf("begin the lock transaction: %v", err)
+			return
+		}
+		held = tx
+		if _, err := tx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+			t.Errorf("lock search_items: %v", err)
+		}
+	}
+	service := deps.Docs.(*docs.Service)
+	service.OnWriteStepForTest(func(*docs.Ledger) {
+		if gateRuns == 1 {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Errorf("install between the duplicate gate and the seed: %v", err)
+			}
+		}
+	})
+	testcleanup.Add(t, func() {
+		service.OnWriteStepForTest(nil)
+		if held != nil {
+			_ = held.Rollback(context.Background())
+		}
+	})
+	mark := len(trace.recorded())
+	answered := createIssueOnTheSide(t, handler, map[string]any{
+		"project": "SCHEMA", "title": "Astrolabe calibration drifts after a reseat",
+		"spec": duplicateSpecAstrolabe + "\n\n:::callout{#c1}\nRecord each offset.\n:::\n",
+	})
+	ctx := testwait.Context(t)
+	reader := testwait.Until(t, "the repeated gate's term count to wait for search_items", func() (int, bool) {
+		pid := gateTermReadWaiting(t, ctx, database)
+		return pid, pid != 0
+	})
+	fake.Set(fake.Now().Add(bound))
+	testwait.Until(t, "the repeated gate's term count to end at its bound", func() (string, bool) {
+		ended := slices.ContainsFunc(trace.recorded()[mark:], func(event statementTraceEvent) bool {
+			return event.ended && event.err != nil && int(event.pid) == reader && event.sql == relatedTermSetSQL
+		})
+		return fmt.Sprintf("the term count on backend %d has ended with an error: %t", reader, ended), ended
+	})
+	if err := held.Rollback(context.Background()); err != nil {
+		t.Fatalf("release search_items: %v", err)
+	}
+	response := testwait.Receive(t, "the create's answer after its repeated gate's bound", answered)
+	created := requireCreatedIssue(t, response)
+	if gateRuns != 2 {
+		t.Errorf("the create ran its duplicate gate %d times, want 2", gateRuns)
+	}
+	if check, want := createdSuggestions(t, response).NearCopyCheck, nearCopyCheckNotMade(bound); check != want {
+		t.Errorf("near_copy_check = %q, want %q", check, want)
+	}
+	page := nearCopyChecksOf(t, handler, url.Values{"project": {"SCHEMA"}})
+	if len(page.Checks) != 1 {
+		t.Fatalf("rows = %+v, want the one create's", page.Checks)
+	}
+	if row := page.Checks[0]; row.Outcome != nearCopyNotMade || deref(row.Reason) != nearCopyNotMadeBound ||
+		deref(row.Issue) != created.Key || deref(row.ReadStage) != nearCopyStageTerms {
+		t.Errorf("row = %+v (reason %q, read_stage %q), want %s not made, bound, at %q",
+			row, deref(row.Reason), deref(row.ReadStage), created.Key, nearCopyStageTerms)
+	}
+	if versions := documentVersions(t, handler, created.PrimaryArtifactID); len(versions) != 1 {
+		t.Errorf("the create stored %d versions, want one", len(versions))
+	}
 }
 
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).

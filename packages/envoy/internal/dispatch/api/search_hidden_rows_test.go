@@ -634,7 +634,7 @@ func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, w
 
 func (w *hiddenTwinWorld) gateAnswer(t *testing.T, login, title, spec string) hiddenTwinAnswer {
 	t.Helper()
-	gate := w.served.duplicateGate(withHeldViewer(t.Context(), w.viewer(t, login)), nil, model.Actor{Kind: "user", ID: login}, "HOME", title, spec, nil)
+	gate := w.served.duplicateGate(withHeldViewer(t.Context(), w.viewer(t, login)), model.Actor{Kind: "user", ID: login}, "HOME", title, spec, nil)
 	var answer hiddenTwinAnswer
 	candidates := make([]string, len(gate.Candidates))
 	for index, candidate := range gate.Candidates {

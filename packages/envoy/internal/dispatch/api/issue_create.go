@@ -47,8 +47,6 @@ type issueDuplicateError struct {
 	Error      string                     `json:"error"`
 }
 
-var errNearCopySeedRefusal = errors.New("the repeated duplicate gate refused the seed")
-
 // createIssueInput is the body of POST /api/v1/issues and of POST /api/v2/issues (createIssueV2).
 type createIssueInput struct {
 	// Project is required of every create, an import of an external owner/repo#n included:
@@ -164,7 +162,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		recordInTx = true
 		return false
 	}
-	var gate func(pgx.Tx)
+	var gate func()
 	var gateSchema pmdoc.Schema
 	if outage == nil && input.External == "" {
 		ancestors := []string{}
@@ -177,9 +175,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			ancestors = append([]string{parentKey}, chain...)
 		}
 		rowID := s.newNearCopyRowID()
-		gate = func(tx pgx.Tx) {
+		gate = func() {
 			gateSchema = pmdoc.ServedSchema()
-			outcome = s.runNearCopyGate(r.Context(), tx, actor, input.Project, input.Title, spec, ancestors, input.Force)
+			outcome = s.runNearCopyGate(r.Context(), actor, input.Project, input.Title, spec, ancestors, input.Force)
 			step := outcome.Step
 			if nearCopyStep.MS != nil {
 				waited := *nearCopyStep.MS + *step.MS
@@ -192,7 +190,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 			nearCopyRecord = newNearCopyCheckRow(rowID, input.Project, actor, input.Title, spec, parentKey, outcome.Check)
 		}
-		gate(nil)
+		gate()
 		if refuseNearCopy() {
 			return
 		}
@@ -225,6 +223,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	var number int
 	var createdAt time.Time
 	var rankOrdersBefore rankOrders
+	overtaken := false
 	for {
 		tx, err = s.begin(r.Context())
 		if err != nil {
@@ -401,29 +400,29 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		// (documentBlocksFor).
 		seedCtx := documentCtx
 		if gate != nil {
-			seedCtx = docs.WithSeedJudgment(documentCtx, gateSchema, func() error {
-				gate(tx)
-				if len(outcome.Refuse) > 0 {
-					return errNearCopySeedRefusal
-				}
-				return nil
-			})
+			seedCtx = docs.WithSeedSchema(documentCtx, gateSchema)
 		}
 		specWrite, err = docs.WriteDocumentText(seedCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
-		if err != nil && !errors.Is(err, errNearCopySeedRefusal) {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if errors.Is(err, errNearCopySeedRefusal) {
+		if errors.Is(err, docs.ErrSeedOvertaken) {
 			ledger.Discard()
 			if err := tx.Rollback(r.Context()); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			if overtaken {
+				s.writeHandlerError(w, r, docs.ErrSchemaChangedDuringWrite)
+				return
+			}
+			overtaken = true
+			gate()
 			if refuseNearCopy() {
 				return
 			}
 			continue
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		break
 	}
@@ -747,23 +746,22 @@ type nearCopyOutcome struct {
 }
 
 // runNearCopyGate runs the gate for a create by who, the creator, and settles every record of it at
-// once. ctx carries the request's caller, whose access each run reads again in the transaction that
-// reads the candidates (snapshotViewerOf), so it names no issue that the caller could read only
-// before. That transaction is the gate's own where tx is nil, and a savepoint of tx, the create's,
-// where the gate repeats. Only a create the gate covers reaches it: createIssueFrom leaves the zero
-// outcome for an external create and for an outage's, whose gate never runs.
+// once. ctx carries the request's caller, whose access the gate reads in its own snapshot
+// (snapshotViewerOf), so it names no issue that the caller could read only before. Only a create the
+// gate covers reaches it: createIssueFrom leaves the zero outcome for an external create and for an
+// outage's, whose gate never runs.
 //
 // The four states are the gate's own: it did not answer, it found nothing to say, it found a
 // refusal the create forced past, or it found one the create is refused with. Each sets what
 // that state records and leaves the rest zero, so no site downstream reads `force` or `external`
 // again and no record can disagree with another.
 func (s *server) runNearCopyGate(
-	ctx context.Context, tx pgx.Tx, who model.Actor, project, title, spec string, ancestors []string, force bool,
+	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string, force bool,
 ) nearCopyOutcome {
 	if s.nearCopyGateRun != nil {
 		s.nearCopyGateRun()
 	}
-	gate := s.duplicateGate(ctx, tx, who, project, title, spec, ancestors)
+	gate := s.duplicateGate(ctx, who, project, title, spec, ancestors)
 	refusals := gate.refusals()
 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}
 	step := gate.step()
