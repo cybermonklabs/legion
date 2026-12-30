@@ -29,6 +29,7 @@ function ShownImage({
   const bytes = useQuery({
     queryFn: async ({ signal }) => {
       try {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
         const address = await readAgentStreamImage(sessionId, image.cursor, type, signal);
         reports?.shown(name);
         return address;
