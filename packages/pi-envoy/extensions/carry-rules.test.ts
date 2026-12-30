@@ -35,6 +35,7 @@ const ENVOY_KINDS = [
   ENVOY_MESSAGE,
   "dispatch-ask-reminder",
   "envoy-answers-sent",
+  "envoy-controller-feed-written",
   "envoy-role-claim",
   "legion-managed-session",
   AGENT_STREAM_BRANCH_ENTRY,
