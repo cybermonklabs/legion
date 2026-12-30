@@ -301,6 +301,75 @@ func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *tes
 	}
 }
 
+// A restart that finds another process's consumer in the place of the lost one saves the lost one's
+// start and writes no line, because it may keep the found one. Once a restart makes the consumer from
+// that start, it writes the line, once also where the create is refused first. Control: a restart
+// that makes the consumer from the saved start in silence.
+func TestARecreationFromASavedStartWritesItsLineOnce(t *testing.T) {
+	t.Parallel()
+	const line = "a relay restart makes the session's consumer again"
+	for _, row := range []struct {
+		name                  string
+		unread, refused, kept bool
+		lines                 int
+	}{
+		{"the found consumer goes before the restart reads it", false, false, false, 1},
+		{"the found consumer goes before the restart reads it, and the create is refused once", false, true, false, 1},
+		{"the read of the found consumer fails, and the next restart finds none", true, false, false, 1},
+		{"the read of the found consumer fails, and the next restart keeps it", true, false, true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFixed)
+			r.leavesMessage(t)
+			gone, consumers := r.info(t), r.deps.consumers.consumers
+			logged := strings.Count(r.harness.logs.String(), line)
+			goes := func() {
+				if err := r.harness.client.JS().DeleteConsumer(bus.Stream, gone.Name); err != nil {
+					t.Errorf("delete the other process's consumer: %v", err)
+				}
+			}
+			reads := 0
+			consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
+			consumers.SetRequeueHold(func(context.Context) error {
+				r.makesElsewhere(t, gone, 0)
+				consumers.SetInfoFault(func(string) error {
+					consumers.SetInfoFault(nil)
+					reads++
+					if row.unread {
+						return errors.New("the other process's consumer was not read")
+					}
+					goes()
+					return nil
+				})
+				return nil
+			})
+			if row.refused {
+				consumers.SetCreateFault(func(string) error { return errCreateRefused })
+			}
+			last := r.restart(t)
+			consumers.SetRequeueFault(nil)
+			consumers.SetRequeueHold(nil)
+			consumers.SetCreateFault(nil)
+			if fails := row.unread || row.refused; reads != 1 || (last.pull == nil) != fails {
+				t.Fatalf("the plant did not take: the first restart = %+v after %d reads of the found consumer, want one read and a failure: %t", last, reads, fails)
+			}
+			if last.pull == nil {
+				if row.unread && !row.kept {
+					goes()
+				}
+				last = r.restart(t)
+			}
+			if last.pull == nil || last.start.Created == row.kept {
+				t.Fatalf("the last restart = %+v, want a pull, on a consumer of its own: %t", last, !row.kept)
+			}
+			if wrote := strings.Count(r.harness.logs.String(), line) - logged; wrote != row.lines {
+				t.Errorf("the recreation wrote %d lines %q, want %d", wrote, line, row.lines)
+			}
+		})
+	}
+}
+
 // A restart that finds another process's consumer and deletes it itself does not say whether the
 // session has one, so a session that the gauge counts stays counted while the create is refused.
 // Control: a restart whose last look is the consumer it found takes the session off the gauge.

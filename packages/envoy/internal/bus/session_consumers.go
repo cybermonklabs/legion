@@ -144,6 +144,7 @@ type SessionConsumers struct {
 	pending                    map[string]uint64
 	restartRecords             map[string]restartRecord
 	pendingPastEnd             map[string]bool
+	pendingUnlogged            map[string]*jetstream.ConsumerInfo
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
 	deleteAnswerFault          func(consumer string) error
@@ -604,6 +605,7 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, sessionID, name s
 			s.setPendingStart(name, ackFloor(read)+1)
 			if restoreErr == nil {
 				stepFound(ctx, restored)
+				s.setPendingUnlogged(name, read)
 			} else {
 				s.logRecreate(sessionID, read, recreateConsumerGone)
 			}
@@ -717,6 +719,9 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, err
 		}
 		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: true})
+		if lost := s.takePendingUnlogged(name); lost != nil {
+			s.logRecreate(sessionID, lost, recreateConsumerGone)
+		}
 		startSeq = pending
 	default:
 		return SessionConsumerStart{}, err
@@ -1010,6 +1015,7 @@ func (s *SessionConsumers) setPendingStart(name string, start uint64) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	delete(s.pendingPastEnd, name)
+	delete(s.pendingUnlogged, name)
 	if start == 0 {
 		delete(s.pending, name)
 		return
@@ -1027,6 +1033,23 @@ func (s *SessionConsumers) setPendingPastEnd(name string) {
 		s.pendingPastEnd = map[string]bool{}
 	}
 	s.pendingPastEnd[name] = true
+}
+
+func (s *SessionConsumers) setPendingUnlogged(name string, lost *jetstream.ConsumerInfo) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.pendingUnlogged == nil {
+		s.pendingUnlogged = map[string]*jetstream.ConsumerInfo{}
+	}
+	s.pendingUnlogged[name] = lost
+}
+
+func (s *SessionConsumers) takePendingUnlogged(name string) *jetstream.ConsumerInfo {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	lost := s.pendingUnlogged[name]
+	delete(s.pendingUnlogged, name)
+	return lost
 }
 
 func (s *SessionConsumers) isPendingPastEnd(name string) bool {

@@ -1839,7 +1839,7 @@ The `reason` is one of these:
   A replacement that another process began and a call of this listener finished counts here too, since that call read no missing consumer, and where the call is a pass of the relay, the record names that pass.
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing, whether or not it had messages put back.
-Each restart that deletes and creates the consumer writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
+Each time a restart makes the consumer again, one INFO line goes before its delete or its create, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
 
 The count is an estimate, because a listener knows only what it found.
 It is wrong in these cases:
