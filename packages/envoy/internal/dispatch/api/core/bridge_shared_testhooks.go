@@ -513,8 +513,6 @@ func FootnoteParseOfForTest(ctx context.Context, markdown, artifactID string, ra
 	return parse
 }
 
-var NestedBlocksForTest = nestedBlocks
-
 type GoingActionV2ForTest = GoingActionV2
 
 const GoingCataloguePathForTest = GoingCataloguePath
