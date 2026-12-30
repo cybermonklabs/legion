@@ -3,7 +3,7 @@
 # whole host. A set is drawn, more or beside, with -late for a host whose call returns after its word. Each seed is
 # accounted for: played, or skipped with its reason. The last line is RUNS_DONE complete, or what is missing.
 import argparse, collections, concurrent.futures, glob, os, subprocess, sys, tempfile, time
-here = os.path.dirname(os.path.abspath(__file__)); root = os.path.abspath(os.path.join(here, '../../..'))
+here = os.path.dirname(os.path.abspath(__file__)); root = os.path.abspath(os.path.join(here, '../..'))
 p = argparse.ArgumentParser(); p.add_argument('--seeds', type=int, default=40000); p.add_argument('--shares', type=int, required=True)
 p.add_argument('--sets', default='beside'); p.add_argument('--tests', action='append', default=[]); p.add_argument('--kinds', action='store_true'); p.add_argument('--minutes', type=int, default=60)
 p.add_argument('--binary'); p.add_argument('--out'); a = p.parse_args()
