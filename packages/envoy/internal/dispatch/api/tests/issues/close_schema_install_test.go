@@ -86,7 +86,7 @@ func TestASweepAnInstallOvertakesTakesAStoredAskStateOutOnce(t *testing.T) {
 	apitest.UseServedBlockSchema(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "SWEEP", "Swept across an install", apitest.CloseDecision)
-	documents := api.ServerDepsForTest(served).Docs.(*docs.Service)
+	documents := api.ServerDepsForTest(served).Docs.(testserver.ContentWriteRecorder).Service
 	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
 		t.Fatalf("settle the spec: %v", err)
 	}
