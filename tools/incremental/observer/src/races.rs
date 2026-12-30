@@ -7,7 +7,7 @@
 use crate::name::Place;
 use crate::own::{split, ups};
 use crate::span::{FILE, NAMES, right};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -69,6 +69,10 @@ pub struct Races {
     inside: HashMap<Vec<u8>, HashSet<Vec<u8>>>,
     /// A name for each file that is here by its number.
     numbers: HashMap<Vec<u8>, Vec<u8>>,
+    /// The names of which all below is another thing too. Few names are here, and each look has all above it held against them.
+    below: HashSet<Vec<u8>>,
+    /// The numbers with changes of more than one span. Two units can have written only to such a file.
+    shared: BTreeSet<Vec<u8>>,
 }
 
 impl Races {
@@ -76,6 +80,9 @@ impl Races {
         let now = self.now.load(Relaxed);
         if how & ENTRY != 0 {
             self.inside.entry(split(key).0.to_vec()).or_default().insert(key.to_vec());
+        }
+        if how & BELOW != 0 {
+            self.below.insert(key.to_vec());
         }
         let all = self.changes.entry(key.to_vec()).or_default();
         let is_same = |one: &Change| one.by == by && (one.how & NOTHING != 0) == (how & NOTHING != 0);
@@ -100,6 +107,9 @@ impl Races {
     pub fn note_number(&mut self, number: &[u8], name: &[u8], by: usize, how: u8) {
         self.numbers.insert(number.to_vec(), name.to_vec());
         self.note(number, by, how);
+        if self.changes[number].iter().any(|one| one.by != by) {
+            self.shared.insert(number.to_vec());
+        }
     }
 
     pub fn has(&self, key: &[u8]) -> bool {
@@ -137,7 +147,9 @@ impl Races {
             _ => ENTRY,
         };
         at(&place.name, of_it);
-        ups(&place.name).for_each(|up| at(up, BELOW));
+        if !self.below.is_empty() {
+            ups(&place.name).filter(|up| self.below.contains(*up)).for_each(|up| at(up, BELOW));
+        }
         if let Some(number) = number {
             at(number, CONTENT | RIGHTS);
         }
@@ -150,7 +162,8 @@ impl Races {
     /// The files with more than one name to which a unit wrote and another one beside it too.
     pub fn numbers(&self, beside: &dyn Fn(&Change) -> Beside) -> Vec<(Vec<u8>, String)> {
         let mut found = Vec::new();
-        for (number, name) in &self.numbers {
+        for number in &self.shared {
+            let name = &self.numbers[number];
             let (mut is_mine, mut who) = (false, Vec::new());
             for change in self.changes.get(number).into_iter().flatten() {
                 match beside(change) {

@@ -25,6 +25,7 @@ use crate::name::Place;
 use crate::races::{Beside, Change};
 use crate::{Got, mem};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -226,6 +227,17 @@ impl Program {
     fn is_asked_for(&self, now: Option<(u64, u64)>) -> bool {
         now.is_none_or(|(began, stack)| stack == 0 || (began, stack) == (self.began, self.stack))
     }
+}
+
+thread_local! {
+    /// The thread whose call this thread of the recorder reads, and whether somebody saw during that call who it is. It waits in
+    /// its call until the recorder lets it go, so it is nobody else before that, and one look holds for the whole call.
+    static STOPPED: Cell<Option<(i32, bool)>> = const { Cell::new(None) };
+}
+
+/// Says that this thread of the recorder reads a call of that one from now on, or none any more.
+pub fn stops(tid: Option<i32>) {
+    STOPPED.set(tid.map(|tid| (tid, false)));
 }
 
 /// Files by their device and inode.
@@ -981,14 +993,17 @@ impl Spans {
 
     /// Whether what is kept of where a thread is holds still.
     fn holds(&mut self, tid: i32) -> bool {
-        let ended = self.ends.ended();
-        if !ended.is_empty() {
-            self.lines.retain(|_, line| !line.chain.iter().any(|who| ended.contains(who)));
+        let is_seen = STOPPED.get() == Some((tid, true));
+        if !is_seen {
+            let ended = self.ends.ended();
+            if !ended.is_empty() {
+                self.lines.retain(|_, line| !line.chain.iter().any(|who| ended.contains(who)));
+            }
         }
         self.lines.get(&tid).is_some_and(|line| match line.chain.first() {
             _ if line.is_open => false,
             // The thread can have ended, and its number be that of another process or of a thread there.
-            Some(who) if line.lasts => mem::is_of(tid, *who),
+            Some(who) if line.lasts => is_seen || mem::is_of(tid, *who),
             _ => line.made == self.made,
         })
     }
@@ -1018,6 +1033,9 @@ impl Spans {
                 self.lines.clear();
             }
             self.lines.insert(tid, line);
+        }
+        if STOPPED.get() == Some((tid, false)) {
+            STOPPED.set(Some((tid, true)));
         }
         &self.lines[&tid]
     }

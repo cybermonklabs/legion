@@ -559,6 +559,8 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
     if unsafe { libc::geteuid() } != 0 {
         let of_rights = [
             "a chmod 400 r/d1/f; b chmod 644 r/l/f; a may r/d1/f",
+            // The two are names of one file.
+            "a may r/d1/x; b chmod 444 r/d1/y; a may r/d1/x; b chmod 644 r/d1/y",
             // The kernel refuses to take the link away, for the rights of its directory, and it still leads there.
             "a symlink ../z r/d1/s/z; a chmod 555 r/d1/s; a remove r/d1/s/z; b new r/d1/z; a stat r/d1/s/z; b remove r/d1/z; \
              a chmod 755 r/d1/s; a remove r/d1/s/z",
@@ -578,6 +580,19 @@ fn a_unit_says_who_changed_only_rights_beside_it() {
     let orders = "a may r/d2; b chmod 555 r/d2; a new r/d2/p; b chmod 755 r/d2; a remove r/d2/p";
     let [a, _] = Cases::new("pairs-rights").case(&lines(orders), true);
     assert!(a.saw.iter().any(|(order, said)| order == "new r/d2/p" && said == "error 13"), "{:?}", a.saw);
+    assert!(a.gaps.iter().any(|gap| gap.starts_with("raced: ")), "{:?}", a.gaps);
+}
+
+/// Both only write to one file, each by its own name for it. No look of the one is at the other's name, and still the file is not
+/// what one of them alone leaves.
+#[test]
+fn a_unit_that_only_wrote_to_a_file_says_who_wrote_to_it_by_another_name() {
+    let mut cases = Cases::new("pairs-wrote");
+    let apart = "a write r/d1/z 1; b link r/d1/z r/d1/v; a append r/d1/z 1";
+    let [a, _] = cases.case(&lines(apart), true);
+    assert!(a.is_kept(0), "a second name alone changes nothing in the file: {:?} {:?}", a.gaps, a.broken[0]);
+    let [a, _] = cases.case(&lines(&format!("{apart}; b write r/d1/v 2")), true);
+    assert_eq!(a.alone[0].as_ref(), Some(&a.saw), "it saw the other one, so this shows nothing of who only writes");
     assert!(a.gaps.iter().any(|gap| gap.starts_with("raced: ")), "{:?}", a.gaps);
 }
 
@@ -623,6 +638,8 @@ fn units_that_find_what_they_left_are_kept() {
         "a new r/l/a; b new r/d1/b; a stat r/d1/a; b stat r/ll/b; a remove r/d1/a; b remove r/d1/b",
         "a mkdir r/a; a new r/a/z; b mkdir r/b; b new r/b/z; a list r/a; a remove r/a/z; a rmdir r/a; b remove r/b/z; b rmdir r/b",
         "both stat r/d1/x|stat r/d1/x; both read r/l/x|read r/l/x; both list r/d1|list r/ll",
+        // The two are names of one file, and it changes the rights itself of which it was told by the other name.
+        "a may r/d1/x; a chmod 444 r/d1/y; b stat r/d1/f",
     ] {
         for (unit, end) in ["a", "b"].iter().zip(cases.case(&lines(orders), true)) {
             assert_eq!(end.alone[0].as_ref(), Some(&end.saw), "{unit} saw the other one: {orders:?}");
