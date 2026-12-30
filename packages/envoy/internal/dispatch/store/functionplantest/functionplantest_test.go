@@ -77,6 +77,19 @@ func TestCheckFindsEachWholeReadInsideAFunction(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the rows of the statement on two tables with other columns", func(t *testing.T) {
+		got := check(t, conn, `
+			create function checked() returns trigger language plpgsql as $$ begin
+				if tg_table_name = 'items' then perform from added a join parents p on p.key = a.parent; else perform from added a join notes n on n.note = a.note; end if;
+				perform from added a where a.missing;
+				return null; end $$;
+			create trigger checked after insert on items referencing new table as added for each statement execute function checked();
+			create trigger checked after insert on notes referencing new table as added for each statement execute function checked()`)
+		want := []string{`checked has no plan: ERROR: column a.missing does not exist (SQLSTATE 42703)`, "checked reads notes whole"}
+		if !slices.Equal(got, want) {
+			t.Errorf("found %q, want %q", got, want)
+		}
+	})
 	t.Run("two tables, one of them with the column", func(t *testing.T) {
 		got := check(t, conn, `
 			create function checked() returns trigger language plpgsql as $$ begin

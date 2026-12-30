@@ -14,6 +14,8 @@ var triggerWholeReads = []triggerWholeRead{
 	{table: "projects", reason: "deciding what an open viewer or a machine may see reads every project", bound: "one row per project, created by a person"},
 	{table: "project_privacy_preparations", reason: "the newest preparation of each project decides whether something is private", bound: "one row per change of a project to private, asked by a person"},
 	{table: "session_history_complete", reason: "it says from when the history of sessions is whole", bound: "one row"},
+	{table: "legion_fences", function: "legion_fence_activation", reason: "the refusal of a process names the first fence and counts all", bound: "one row per project"},
+	{table: "qualified_need_activation", function: "qualified_need_track_legacy_instance", reason: "it asks whether the rollout is fenced", bound: "one row"},
 	{table: "merge_window_repositories", reason: "it asks whether the table holds any row, and stops at the first", bound: "one row per repository with a merge window"},
 	{
 		table: "ci_check_map_heads", function: "pull_request_item_heads_row_security_propagate",
@@ -45,13 +47,17 @@ var triggerWholeReads = []triggerWholeRead{
 	{table: "issues", function: "search_coverage_truncated", reason: truncated, bound: truncatedRows},
 	{table: "search_coverage_deltas", function: "search_coverage_truncated", reason: truncated, bound: truncatedRows},
 	{table: "search_coverage_issues", function: "search_coverage_truncated", reason: truncated, bound: truncatedRows},
+	{table: "search_upkeep_issues", function: "search_upkeep_truncated", reason: truncated, bound: truncatedRows},
+	{table: "issues", function: "search_upkeep_truncated", reason: truncated, bound: truncatedRows},
+	{table: "issues", function: "search_upkeep_issue_classes", reason: "it reads every issue where no keys are given: of the triggers, " + truncatedAlone, bound: truncatedRows},
 }
 
 const (
 	changedProject = "read once when a person changes that setting of a project; in a pod 20,000 links took 0.7 s"
 
-	truncated     = "it follows a truncate, which no server runs"
-	truncatedRows = "read once for each truncate"
+	truncated      = "it follows a truncate, which no server runs"
+	truncatedAlone = "only the one after a truncate gives none"
+	truncatedRows  = "read once for each truncate"
 
 	movedIssue = "a moved issue finds its pull requests in columns without an index, which each write of a pull request would pay for. " +
 		"A new issue must not come here. A plan does not show which branch of a trigger runs, so only TestANewIssueAndANewLinkSearchTheItemsByAnIndex of the package delivery holds that"
