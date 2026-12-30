@@ -31,7 +31,7 @@ import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { useHeldThread } from "./held-thread";
-import type { IssueOfThreads } from "./issue-thread-rows";
+import type { IssueOfThreads, IssuePriorities } from "./issue-thread-rows";
 import { ThreadsControls } from "./ThreadsControls";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
 import {
@@ -228,14 +228,19 @@ function emptyWords(view: ThreadsView, more: boolean): string {
 
 export default function ThreadsTab({
   issueKey,
+  priorities: { priority, priority_from, resolved_priority },
   record,
   title,
 }: {
   issueKey: string;
+  priorities: IssuePriorities;
   record: string | undefined;
   title: string;
 }): ReactNode {
-  const issue = useMemo<IssueOfThreads>(() => ({ key: issueKey, title }), [issueKey, title]);
+  const issue = useMemo<IssueOfThreads>(
+    () => ({ key: issueKey, priority, priority_from, resolved_priority, title }),
+    [issueKey, priority, priority_from, resolved_priority, title]
+  );
   const location = useLocation();
   const view = threadsViewOf(location.search);
   const viewer = useQuery(whoAmIQuery()).data?.login;

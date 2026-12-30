@@ -1,5 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
+const SUBPIXEL_ROOM = 0.5;
+
 export function useFittedTitle(
   title: string,
   withoutRoom: "empty" | "keep"
@@ -12,8 +14,8 @@ export function useFittedTitle(
     if (element === null || context === null) return;
     const ends = Array.from(title.matchAll(/\S+(?=\s|$)/gu), (word) => word.index + word[0].length);
     const measure = () => {
-      const room = element.clientWidth;
-      if (room <= 0) {
+      const room = element.getBoundingClientRect().width + SUBPIXEL_ROOM;
+      if (room <= SUBPIXEL_ROOM) {
         if (withoutRoom === "empty") setShown("");
         return;
       }

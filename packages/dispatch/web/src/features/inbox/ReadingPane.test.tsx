@@ -540,7 +540,7 @@ test("a decision block draws the document in pane mode, with Skip to the answer 
     await waitFor(() => expect(runtime.editors).toHaveLength(1));
     expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
     const skip = await screen.findByRole("menuitem", { hidden: true, name: "Skip to the answer" });
-    expect(skip.closest("[data-ask-more-menu]")).not.toBeNull();
+    expect(skip.closest("[data-ask-more-menu]")).toHaveTextContent("Show in the document");
   } finally {
     view.unmount();
   }
@@ -1454,7 +1454,7 @@ test("on a phone the card lists the second document with no state when its read 
     const pane = screen.getByTestId("inbox-pane");
     expectUnknownSecondDocument(pane);
     const item = approvalItem();
-    await within(item).findByText("Could not open that version of the document.");
+    await within(item).findByText("Could not open verification.md.");
     expect(shownTab()).toBe("verification.md v2");
     expectNoApprovalState(item);
     expect(item).not.toHaveTextContent("Approved");

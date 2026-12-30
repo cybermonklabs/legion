@@ -1791,7 +1791,7 @@
       },
       "inbox-pane-scroll.e2e.ts": {
         "Next change moves the column to the next changed block": 3.14,
-        "Skip to the answer pressed while the placement runs leaves the column at the answer": 6.71,
+        "Show in the document pressed while the placement runs leaves the column at the decision": 6.71,
         "a question far down its document opens with its section at the top of the column": 3.54,
         "a second question of the document the column shows opens at its own section": 3.34,
         "a second question with no heading above it opens at the start of the column": 3.5,

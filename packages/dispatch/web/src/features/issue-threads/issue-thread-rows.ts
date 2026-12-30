@@ -13,7 +13,22 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { isDecisionAsk } from "../inbox/ask-decision";
 import { buildIssuePath } from "../refs/page-routes";
 
-export type IssueOfThreads = NonNullable<MyReplyRow["issue"]>;
+export type IssuePriorities = Required<
+  Pick<InboxRow, "priority" | "priority_from" | "resolved_priority">
+>;
+
+export interface IssueOfThreads extends IssuePriorities {
+  readonly key: string;
+  readonly title: string;
+}
+
+function prioritiesOf({ priority, priority_from, resolved_priority }: IssuePriorities) {
+  return { priority, priority_from, resolved_priority };
+}
+
+function replyPrioritiesOf(issue: IssuePriorities) {
+  return { ...prioritiesOf(issue), priority: issue.priority ?? undefined };
+}
 
 export type AskSource = Pick<
   AskThreadRow,
@@ -97,13 +112,12 @@ function postRow(
     deleted_at: root.deleted_at ?? undefined,
     deleted_by: root.deleted_by ?? undefined,
     edited_at: root.edited_at ?? undefined,
-    issue,
+    issue: { key: issue.key, title: issue.title },
     kind,
-    priority_from: null,
+    ...replyPrioritiesOf(issue),
     read_through: at,
     ref: buildIssuePath({ id: root.id, key: issue.key, kind }),
     reply: lastTurn(root, replies, at),
-    resolved_priority: null,
     root_author: root.author,
     subject: firstLine(root.body),
     thread_id: root.id,
@@ -124,13 +138,12 @@ function askRow(issue: IssueOfThreads, ask: AskSource): MyReplyThreadRow {
   return {
     ask_type: askType(ask),
     edited_at: ask.edited_at ?? undefined,
-    issue,
+    issue: { key: issue.key, title: issue.title },
     kind: "ask",
-    priority_from: null,
+    ...replyPrioritiesOf(issue),
     read_through: at,
     ref: buildIssuePath({ id: ask.id, key: issue.key, kind: "ask" }),
     reply: lastTurn(root, ask.thread.replies, at),
-    resolved_priority: null,
     root_author: ask.author,
     subject: firstLine(ask.question),
     thread_id: ask.id,
@@ -156,9 +169,7 @@ export function issueAskRow(issue: IssueOfThreads, ask: AskThreadRow): InboxRow 
   return {
     ...ask,
     issue: { assignee: null, key: issue.key, title: issue.title },
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
+    ...prioritiesOf(issue),
     snoozed_until: null,
     thread: ask.thread ?? NO_THREAD,
   };

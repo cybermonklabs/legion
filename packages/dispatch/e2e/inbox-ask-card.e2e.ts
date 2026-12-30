@@ -21,7 +21,6 @@ import { DONE, dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
@@ -234,6 +233,49 @@ for (const width of [1440, 1024, 390]) {
   });
 }
 
+// SLOW(>=2s): six issues of one question each, every strip title read at 390 px.
+test("at 390 px a short issue title that has the room stands whole in the head", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const seeded: { id: string; title: string }[] = [];
+  for (const title of ["Ledger", "Rollback", "Failover", "Leases", "Billing", "Mirror"]) {
+    const issue = await createIssue({ project: "CARD", title });
+    const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+    seeded.push({ id: ask.id, title });
+  }
+  for (const { id, title } of seeded) {
+    const card = await openCard(page, 390, id);
+    await expect(card.locator("[data-ask-card-head] [data-card-issue-title]").first()).toHaveText(
+      title
+    );
+  }
+});
+
+for (const width of [1440, 1024]) {
+  // SLOW(>=2s): two questions seeded, one marked, and the other's held foot read under the selection bar.
+  test(`at ${width} px the selection bar leaves every control of the open card's foot free`, async ({
+    page,
+  }) => {
+    const { id, key } = await seedQuestion();
+    const other = await createAsk(
+      key,
+      { options: OPTIONS, question: "Which mirror first?" },
+      agent
+    );
+    const card = await openCard(page, width, id);
+    await page.locator(`[data-inbox-row="${other.id}"]`).getByRole("checkbox").check();
+    const bar = await boxOf(page.locator('[aria-label="Selected rows"]'), "the selection bar");
+    const foot = card.locator("[data-held-foot]");
+    await expect
+      .poll(async () => (await boxOf(foot, "the held foot")).bottom, {
+        message: "the foot ends above the bar",
+      })
+      .toBeLessThanOrEqual(bar.top);
+    await foot.getByRole("button", { exact: true, name: "Decline" }).click();
+  });
+}
+
 for (const width of [1440, 1024, 390]) {
   // SLOW(>=2s): one question seeded on an issue nobody holds, its assign write refused once, and More opened over the refusal.
   test(`at ${width} px a refused Assign to me lies over the head band, moves nothing and leaves More's Copy reference to the press`, async ({
@@ -262,14 +304,7 @@ for (const width of [1440, 1024, 390]) {
     await expect(note, `${at} the refusal names its reason`).toContainText("another assignee");
     await expect(note.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     expect(refused).toBe(true);
-    const menu = await settledState(`${at} More after Assign to me`, [
-      ["open", card.locator("[data-ask-card-head] [data-ask-more-menu]").first()],
-      ["shut", card.locator('[data-ask-card-head] [data-ask-more][aria-expanded="false"]').first()],
-    ]);
-    if (menu === "open") {
-      await page.keyboard.press("Escape");
-      await expect(more, `${at} Escape closes More`).toHaveAttribute("aria-expanded", "false");
-    }
+    await expect(more, `${at} Assign to me shuts More`).toHaveAttribute("aria-expanded", "false");
     await expectNoteOverTheHead(page, card, at, still);
   });
 }
@@ -308,7 +343,6 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
       const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
       await more.click();
       await card.getByRole("menuitem", { exact: true, name: `Assign ${key} to me` }).click();
-      await page.keyboard.press("Escape");
     }
     await expectWholeReason(card, at, reason);
     await expectNoteOverTheHead(page, card, at, still);

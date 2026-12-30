@@ -542,13 +542,30 @@ test("Next change moves the column to the next changed block", async ({ browser 
     ).toBeGreaterThan(-8);
     expect((await restingColumn(page)).top).toBeGreaterThan(200);
     await expect(pane.locator(".dispatch-change-block").first()).toContainText(CHANGED_STEP);
+
+    const next = pane
+      .locator("[data-approval-marking]")
+      .getByRole("button", { exact: true, name: "Next change" });
+    const headLine = await pane.locator("[data-pane-head-line]").boundingBox();
+    const standing = await next.boundingBox();
+    if (headLine === null || standing === null) throw new Error("the column draws no Next change");
+    expect(standing.y, "Next change stands under the head's line").toBeGreaterThanOrEqual(
+      headLine.y + headLine.height
+    );
+    expect(standing.y, "Next change stands under the head's line").toBeLessThan(
+      headLine.y + headLine.height + 24
+    );
+    await next.click();
+    expect((await next.boundingBox())?.y, "a press leaves Next change where it is").toBe(
+      standing.y
+    );
   } finally {
     await alice.close();
   }
 });
 
 // SLOW(>=2s): seeds the questions, holds the diagram undrawn, and waits for another session's
-test("Skip to the answer pressed while the placement runs leaves the column at the answer", async ({
+test("Show in the document pressed while the placement runs leaves the column at the decision", async ({
   browser,
 }) => {
   const seed = await seedQuestions();
@@ -568,12 +585,12 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
     const more = head.locator("[data-ask-more]");
     await more.dispatchEvent("click");
     await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
-    const skip = head
+    const show = head
       .locator("[data-ask-more-menu]")
-      .getByRole("menuitem", { name: "Skip to the answer" });
-    await expect(skip).toBeVisible();
-    await skip.dispatchEvent("click");
-    await expect(more, "Skip shuts More").toHaveAttribute("aria-expanded", "false");
+      .getByRole("menuitem", { name: "Show in the document" });
+    await expect(show).toBeVisible();
+    await show.dispatchEvent("click");
+    await expect(more, "Show in the document shuts More").toHaveAttribute("aria-expanded", "false");
 
     await rewordBelow(seed.artifactId);
     await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);

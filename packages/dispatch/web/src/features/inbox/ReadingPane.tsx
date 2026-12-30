@@ -17,6 +17,7 @@ import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../a
 import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { pagePaneBg } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { AskAnswered } from "../ask-body/ask-writes";
@@ -261,8 +262,9 @@ function MarkingLine({
   };
   return (
     <p
-      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
+      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface} ${onNextChange === undefined ? "" : `sticky top-(--pane-head-line) z-[5] py-1 ${pagePaneBg}`}`}
       data-approval-marking=""
+      data-pane-stuck-line={onNextChange === undefined ? undefined : ""}
     >
       {markedWords(name, version, mark, counted)}
       {mark.read === "failed" ? (
@@ -534,7 +536,9 @@ function ApprovalBody({
               )}
               {pickFailed ? (
                 <QueryError
-                  message={DOCUMENT_READ_FAILED}
+                  message={
+                    pickedQuery.isError ? `Could not open ${pickedName}.` : DOCUMENT_READ_FAILED
+                  }
                   onRetry={() => {
                     if (pickedQuery.isError || latestVersion === undefined) {
                       void pickedQuery.refetch();
@@ -626,7 +630,8 @@ function DecisionBody({
               ...head,
               actions: {
                 ...head.actions,
-                onSkipToAnswer: at.showsDocument ? at.skipToBlock : undefined,
+                onShowInDocument: at.showsDocument ? at.skipToBlock : undefined,
+                onSkipToAnswer: at.showsDocument ? at.releasePlacement : undefined,
               },
             }}
             initialThread={{ ask, ...ask.thread }}

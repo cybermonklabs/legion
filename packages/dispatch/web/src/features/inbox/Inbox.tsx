@@ -4586,7 +4586,7 @@ function InboxBody({
                         <PaneDivider onWidthChange={setListWidth} width={listWidth} />
                         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
                         <div
-                          className={`col-start-3 flex min-h-0 min-w-0 flex-col ${
+                          className={`col-start-3 flex min-h-0 min-w-0 flex-col pb-[max(0px,calc(var(--inbox-selection-bar-top,0px)-1rem))] ${
                             tightHead
                               ? "row-span-2 row-start-2 [&_[data-inbox-pane-body]>[data-inbox-thread-body]]:pt-0 [&_[data-inbox-thread-body]_[data-inbox-thread]]:mt-0"
                               : "row-start-3"

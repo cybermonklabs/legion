@@ -673,8 +673,9 @@ export function offsetInColumn(page: Page, selector: string): Promise<number> {
 export function headRoom(page: Page): Promise<number> {
   return page.evaluate(() => {
     const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
-    const line = column?.querySelector<HTMLElement>("[data-pane-head-line]");
-    return line === null || line === undefined ? 0 : line.getBoundingClientRect().height;
+    const lines =
+      column?.querySelectorAll<HTMLElement>("[data-pane-head-line], [data-pane-stuck-line]") ?? [];
+    return Array.from(lines).reduce((room, line) => room + line.getBoundingClientRect().height, 0);
   });
 }
 

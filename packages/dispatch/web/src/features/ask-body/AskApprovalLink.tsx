@@ -29,7 +29,7 @@ function DocumentLink({
   const words = (
     <>
       {authored(marks, document.name)}
-      <span className="whitespace-pre">{`, ${ASK_APPROVAL_WORDS.version} `}</span>
+      {`, ${ASK_APPROVAL_WORDS.version} `}
       {authored(marks, document.version)}
     </>
   );

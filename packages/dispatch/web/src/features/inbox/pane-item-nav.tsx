@@ -50,7 +50,9 @@ export function PaneItemHead({
   const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
     if (line === null) return;
+    const column = line.closest<HTMLElement>("[data-inbox-pane-content]");
     const measure = () => {
+      column?.style.setProperty("--pane-head-line", `${line.getBoundingClientRect().height}px`);
       const fits = holdsOneLine(line);
       if (fits !== undefined) setWide(fits);
     };

@@ -41,7 +41,13 @@ import {
   useIssueThreads,
 } from "./useIssueThreads";
 
-const ISSUE = { key: "CORE-1", title: "Threads of one issue" };
+const ISSUE = {
+  key: "CORE-1",
+  priority: null,
+  priority_from: null,
+  resolved_priority: null,
+  title: "Threads of one issue",
+};
 const COMMENTS = (commentsBody as unknown as CommentThreadPage).threads ?? [];
 const AGENT_MESSAGES = (agentMessagesBody as unknown as MessageThreadPage).threads ?? [];
 const clients: QueryClient[] = [];
@@ -168,7 +174,12 @@ test("a first page whose threads the daemon started still offers the next page, 
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -297,7 +308,12 @@ test("a thread whose own record fails to load keeps every row of Waiting on me a
         initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting&type=reply`]}
       >
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -316,7 +332,12 @@ function drawWaiting(client: QueryClient, search = ""): void {
       initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting${search}`]}
     >
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -483,7 +504,12 @@ test("Agents keeps its agent threads when its handoff read fails, says so in one
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents`]}>
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -512,7 +538,12 @@ test("the tab counts a handoff as Closed: State Closed lists it and State Open l
         initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents&state=${state}`]}
       >
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
