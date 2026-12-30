@@ -215,11 +215,11 @@ func TestStagingPushRunACancelledWorkflowNamesNoPullRequest(t *testing.T) {
 	}
 	s := r.first(t)
 	left := recoveryLeft(t, r)
-	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["workflow"] != 3 || len(left) != 4 {
+	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["workflow (cancelled)"] != 3 || len(left) != 4 {
 		t.Fatalf("the third cancelled workflow did not stop the staging: staging=%+v left=%+v; %s", s, left, r.logs.String())
 	}
 	for _, row := range left {
-		if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != "workflow" {
+		if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != "workflow (cancelled)" {
 			t.Fatalf("departure has the wrong cause: %+v", row)
 		}
 	}
