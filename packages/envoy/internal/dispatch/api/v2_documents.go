@@ -115,8 +115,16 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	shown, args, err := core.ConversationFilesSQL(r.Context(), s.Deps.Store.Pool, session, "artifacts.id", session)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var list core.ArtifactList
-	list.Where("session_id = " + list.Argument(session))
+	for _, arg := range args {
+		list.Argument(arg)
+	}
+	list.Where("session_id = $1" + shown)
 	if query.Slug != "" {
 		list.Where("slug = " + list.Argument(query.Slug))
 	}
@@ -528,7 +536,7 @@ type artifactVersionsV2Query struct {
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
 	ctx, pool := r.Context(), s.Deps.Store.Pool
 	var total int
-	artifact, err := core.LiveArtifact(core.LoadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), model.KeptVersionCount, &total))
+	artifact, err := core.LiveArtifact(core.LoadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), core.VisibleArtifactVersionCount, &total))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
