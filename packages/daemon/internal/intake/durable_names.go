@@ -418,12 +418,12 @@ func (d *durableNames) physicalConfig(config jetstream.ConsumerConfig, name stri
 	return config
 }
 
-type durableServer struct{ d *durableNames }
-
 func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
-	js, err := d.on(ctx, physical)
-	if err != nil {
-		return nil, err
+	d.mu.Lock()
+	js, open := d.generations[physical]
+	d.mu.Unlock()
+	if !open {
+		return nil, fmt.Errorf("read consumer %s on: %w", physical, nats.ErrConnectionClosed)
 	}
 	consumer, err := js.Consumer(ctx, notificationStream, physical)
 	eventline.APIError("durableNames.again", "CONSUMER.INFO", err)
@@ -452,6 +452,8 @@ func countingRead(ctx context.Context, js jetstream.JetStream) (jetstream.JetStr
 		},
 	}))
 }
+
+type durableServer struct{ d *durableNames }
 
 func (s durableServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	js := s.d.own

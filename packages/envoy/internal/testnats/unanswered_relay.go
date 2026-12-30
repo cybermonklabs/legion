@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -119,7 +118,11 @@ func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRel
 // a bucket's watch reads the same stream without a filter, at times that no test chooses.
 func StartUnansweredSubjectInfoRelayOn(t testing.TB, target, stream, subject string) *UnansweredRelay {
 	t.Helper()
-	return startUnansweredRelayOn(t, target, "$JS.API.STREAM.INFO."+stream, fmt.Appendf(nil, `"subjects_filter":%q`, subject), nil)
+	asked, err := json.Marshal(subject)
+	if err != nil {
+		t.Fatalf("encode the subject %s as a client does: %v", subject, err)
+	}
+	return startUnansweredRelayOn(t, target, "$JS.API.STREAM.INFO."+stream, append([]byte(`"subjects_filter":`), asked...), nil)
 }
 
 // StartPublishRewriteRelayOn relays to target and rewrites each message published to subject, or below
