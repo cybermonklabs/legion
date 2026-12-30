@@ -156,10 +156,11 @@ pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize) -> Watching {
     Watching { keeper, shared, threads }
 }
 
-/// Whether no thread has the filter any more, or none has it within this time.
+/// Whether no thread has the filter any more, or none has it within this time. It answers at once when the last one lets go.
 fn is_over(listener: i32, within: Duration) -> bool {
     let mut poll = pollfd { fd: listener, events: 0, revents: 0 };
-    unsafe { libc::poll(&raw mut poll, 1, within.as_millis() as c_int) == 1 && poll.revents & POLLHUP != 0 }
+    let within = timespec { tv_sec: within.as_secs().cast_signed(), tv_nsec: within.subsec_nanos().into() };
+    unsafe { ppoll(&raw mut poll, 1, &raw const within, std::ptr::null()) == 1 && poll.revents & POLLHUP != 0 }
 }
 
 impl Shared {
@@ -247,18 +248,20 @@ impl Watching {
     /// Waits for the first process. Gives how it ended, and whether another one lives on.
     pub fn wait(&mut self, pid: i32) -> (i32, bool) {
         let ended = child::wait(pid);
+        // Nothing is started from the keeper any more. Without it only processes of the work hold the filter: on Linux 6.6
+        // also one that has ended and that nobody buried, on 6.18 not. Those that were given to this process are buried
+        // before each look, also where the filter is let go at once: else they stay here.
+        self.keeper.end();
         let by = Instant::now() + LINGER;
         let mut pause = Duration::from_micros(50);
+        // The kernel lets go of the filter a moment after a thread has ended.
         loop {
             mem::bury();
-            if !mem::is_work_left() || Instant::now() > by {
+            if is_over(self.shared.listener, pause) || Instant::now() > by {
                 break;
             }
-            std::thread::sleep(pause);
             pause = (pause * 2).min(Duration::from_millis(5));
         }
-        self.keeper.end();
-        // The kernel lets go of the filter a moment after a thread has ended.
         let lives_on = !is_over(self.shared.listener, Duration::from_millis(100));
         (ended, lives_on)
     }
