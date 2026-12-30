@@ -91,14 +91,20 @@ func (c listCorpus) String() string {
 
 // seedListCorpus clones the list corpus's template (speedcorpus.ListFilled): on a server restored
 // from //bazel/postgres:speed_corpus_snapshot it is the archive's, and anywhere else the first test
-// that asks fills it, dated from now. It reads what the write wrote from the clone and holds its
-// census.
+// that asks fills it, dated from now. It reads what the write wrote from the clone, requires the
+// clone to be as settled as the write left the template, and holds its census.
 func seedListCorpus(t *testing.T) listCorpus {
 	t.Helper()
 	database := storetest.OpenFilled(t, speedcorpus.ListFilled(time.Now))
 	written, err := speedcorpus.ReadList(context.Background(), database)
 	if err != nil {
 		t.Fatalf("read the list corpus the template holds: %v", err)
+	}
+	// The write settled the template (speedcorpus.Settle), maybe in another process; the counts read
+	// this clone. A clone starts with no table statistics, so this reads its visibility map and its
+	// pages (heap fetches, TOAST pages all-visible), and its dead rows read 0.
+	if unsettled, reading, err := speedcorpus.Unsettled(context.Background(), database); err != nil || len(unsettled) != 0 {
+		t.Fatalf("the list corpus's clone is not settled as its write left it: unsettled %v (%s), err %v", unsettled, reading, err)
 	}
 	corpus := listCorpus{
 		database: database, written: written.Written, priorities: written.Priorities, gone: written.Gone,
