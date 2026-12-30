@@ -329,12 +329,11 @@ func TestASessionAnswersItsOwnCopyOfABroadcastAlone(t *testing.T) {
 }
 
 // TestADelegatedReplyAnswersAMessageThatItsSubjectsPersonMayNotRead holds the check of a delegated write, which
-// reads the message too, to the same rule.
+// reads the message too, to the same rule. The session got the message before its person was limited.
 func TestADelegatedReplyAnswersAMessageThatItsSubjectsPersonMayNotRead(t *testing.T) {
 	t.Parallel()
 	rig := newDelegationAPIRig(t)
 	seedProject(t, rig.brokerTokenRig, "ACME", "Delegated text answers")
-	seedMember(t, rig.database, rig.deps, rig.person, "restricted", "ACME")
 	versions := []string{"v1", "v2"}
 	wordsOver := func(version string) string { return "The conversation question over " + version + "." }
 	received := map[string]string{}
@@ -342,7 +341,11 @@ func TestADelegatedReplyAnswersAMessageThatItsSubjectsPersonMayNotRead(t *testin
 		received[version] = rig.deliveredMessage(t, func() string {
 			return createdID(t, postAgentMessage(t, rig.handler, rig.subject, map[string]any{"body": wordsOver(version), "delivery": "btw"}, brokerTestPerson))
 		})
+		if state := awaitAttemptSettled(t, rig.database, received[version], "", 1); state != model.DeliveryStateSent {
+			t.Fatalf("the message over %s is %s, want it sent", version, state)
+		}
 	}
+	seedMember(t, rig.database, rig.deps, rig.person, "restricted", "ACME")
 	for _, version := range versions {
 		t.Run(version, func(t *testing.T) {
 			words, asked := wordsOver(version), received[version]

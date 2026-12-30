@@ -300,6 +300,7 @@ var (
 	compatibilityHexTag      = regexp.MustCompile(`(tour-|session-tour-[a-z]+-|arch-|mapped-|snippet-)[0-9a-f]{8}`)
 	compatibilityEventTag    = regexp.MustCompile(`tour-envelope-[0-9a-f-]+`)
 	compatibilityTokenPrefix = regexp.MustCompile(`"prefix":"[A-Za-z0-9_-]{8}"`)
+	compatibilityUseNumber   = regexp.MustCompile(`"(number|own_newest)":[1-9][0-9]{15}\b`)
 )
 
 func compatibilityAnswer(t *testing.T, route apiRoute, response *httptest.ResponseRecorder) string {
@@ -314,6 +315,11 @@ func compatibilityAnswer(t *testing.T, route apiRoute, response *httptest.Respon
 		if route.Method == http.MethodPost && path == "/me/agent-tokens" ||
 			route.Method == http.MethodPatch && path == "/me/agent-tokens/{id}" {
 			body = compatibilityTokenPrefix.ReplaceAll(body, []byte(`"prefix":"<prefix>"`))
+		}
+		// Each world draws the numbers of its own uses from its clock. They tell the broker which uses it lacks, and no
+		// other caller gets them.
+		if path == "/access/session-uses" {
+			body = compatibilityUseNumber.ReplaceAll(body, []byte(`"$1":"<drawn from the clock>"`))
 		}
 	}
 	return string(body)

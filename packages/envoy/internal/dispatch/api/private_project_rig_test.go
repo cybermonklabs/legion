@@ -154,10 +154,15 @@ func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields 
 
 func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	t.Helper()
+	rig.hideProjects(t, append([]string{privateTestProject}, rig.alsoPrivate...)...)
+}
+
+func (rig *privateProjectRig) hideProjects(t *testing.T, projects ...string) {
+	t.Helper()
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "make the rig's projects private", func(tx pgx.Tx) error {
-		for _, project := range append([]string{privateTestProject}, rig.alsoPrivate...) {
+		for _, project := range projects {
 			if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, project, brokerTestPerson, by); err != nil {
 				return fmt.Errorf("give %s to %s: %w", project, brokerTestPerson, err)
 			}

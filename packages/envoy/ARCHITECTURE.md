@@ -581,6 +581,7 @@ The three share one module, which pins their dependency versions, and one image;
   The reconcilers of several processes share that lock with each other and never with a restricting write.
   A reconciler opens the answer only under that lock, after reading its revision and the database on the lock's own connection in a new snapshot, and only over the unchanged revision.
   The reconciler never waits for the lock at startup or during a periodic check.
+  While the answer is `restricted`, Dispatch takes no session use without a record, also where its database restricts nobody, because after a restore to a time before the row rules were switched on only the hub still shows that they were.
   Use reports and item checks retain separate bounded service capacity.
 
 - Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.

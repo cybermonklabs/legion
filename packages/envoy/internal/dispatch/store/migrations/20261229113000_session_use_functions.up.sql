@@ -11740,11 +11740,13 @@ update public.artifacts t set "subject_project" = t."subject_project" from (sele
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.artifact_versions held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.artifacts t, (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.artifacts t, (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)
     union all select 1 from public.artifact_version_forms t, (select (new).*) p where p.id = t.version_id limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('artifact_versions', jsonb_build_object('id', new.id))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+      insert into public.session_use_propagation (source_table, row_key) values ('artifact_versions', jsonb_build_object('id', new.id))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -11795,7 +11797,8 @@ update public.embedding_window_states t set "project_key" = t."project_key" from
 else
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then return null; end if;
   perform 1 from public.artifacts held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.artifact_versions t, (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.artifact_versions t, (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null
     union all select 1 from public.asks t, (select (new).*) p where p.id = t.artifact_id
     union all select 1 from public.comments t, (select (new).*) p where p.id = t.artifact_id
     union all select 1 from public.check_results t, (select (new).*) p where p.id = t.check_artifact_id
@@ -11841,9 +11844,10 @@ else
     union all select 1 from public.search_items t, (select (new).*) p where t.kind = 'document' and p.id::text = t.id
     union all select 1 from public.user_document_reads t, (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null
     union all select 1 from public.write_suggestions t, (select (new).*) p where (p.id = t.source_artifact_id) or (t.suggested_id = any(array[p.ref_key, p.id::text]) and t.suggested_kind in ('artifact', 'document') and (p.ref_key = t.suggested_id or p.id::text = t.suggested_id)) or (split_part(t.suggested_id, '#', 1) collate "C" = p.ref_key and t.suggested_id collate "C" >= p.ref_key and t.suggested_id collate "C" < p.ref_key || '$' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.suggested_id, '#', 1)) limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('artifacts', jsonb_build_object('id', new.id))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+      insert into public.session_use_propagation (source_table, row_key) values ('artifacts', jsonb_build_object('id', new.id))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -12198,7 +12202,8 @@ update public.embedding_window_states t set "project_key" = t."project_key" from
 else
   if not (new.project_key is distinct from old.project_key or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.asks held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.definitions t, (select (new).*) p where p.id = t.ask_id
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.definitions t, (select (new).*) p where p.id = t.ask_id
     union all select 1 from public.search_text_versions t, (select (new).*) p where t.kind = 'ask' and p.id::text = t.id
     union all select 1 from public.refs t, (select (new).*) p where (t.from_kind = 'ask' and p.id::text = t.from_id) or (split_part(t.from_id, '#', 1) collate "C" >= 'ask/' || p.id::text and split_part(t.from_id, '#', 1) collate "C" < 'ask/' || p.id::text || '0' and t.from_id collate "C" >= 'ask/' || p.id::text and t.from_id collate "C" < 'ask/' || p.id::text || '0' and t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'ask/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2)) or (t.to_kind = 'ask' and p.id::text = t.to_id) or (split_part(t.to_id, '#', 1) collate "C" >= 'ask/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'ask/' || p.id::text || '0' and t.to_id collate "C" >= 'ask/' || p.id::text and t.to_id collate "C" < 'ask/' || p.id::text || '0' and t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2))
     union all select 1 from public.ask_block_refs t, (select (new).*) p where (p.id = t.ask_id) or (t.to_kind = 'ask' and p.id::text = t.to_id) or (split_part(t.to_id, '#', 1) collate "C" >= 'ask/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'ask/' || p.id::text || '0' and t.to_id collate "C" >= 'ask/' || p.id::text and t.to_id collate "C" < 'ask/' || p.id::text || '0' and t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2))
@@ -12224,9 +12229,10 @@ else
     union all select 1 from public.user_ask_snooze t, (select (new).*) p where p.id = t.ask_id
     union all select 1 from public.user_threads t, (select (new).*) p where t.kind = 'ask' and p.id = t.thread_id
     union all select 1 from public.write_suggestions t, (select (new).*) p where (p.id = t.source_ask_id) or (t.suggested_kind = 'ask' and p.id::text = t.suggested_id) or (split_part(t.suggested_id, '#', 1) collate "C" >= 'ask/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'ask/' || p.id::text || '0' and t.suggested_id collate "C" >= 'ask/' || p.id::text and t.suggested_id collate "C" < 'ask/' || p.id::text || '0' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'ask/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2)) limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('asks', jsonb_build_object('id', new.id))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+      insert into public.session_use_propagation (source_table, row_key) values ('asks', jsonb_build_object('id', new.id))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -12443,7 +12449,8 @@ update public.embedding_window_states t set "project_key" = t."project_key" from
 else
   if not (new.project_key is distinct from old.project_key or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.comments held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.going_request_posts t, (select (new).*) p where p.id = t.comment_id
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.going_request_posts t, (select (new).*) p where p.id = t.comment_id
     union all select 1 from public.search_text_versions t, (select (new).*) p where t.kind = 'comment' and p.id::text = t.id
     union all select 1 from public.refs t, (select (new).*) p where (t.from_kind = 'comment' and p.id::text = t.from_id) or (split_part(t.from_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.from_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0' and t.from_id collate "C" >= 'comment/' || p.id::text and t.from_id collate "C" < 'comment/' || p.id::text || '0' and t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'comment/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2)) or (t.to_kind = 'comment' and p.id::text = t.to_id) or (split_part(t.to_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0' and t.to_id collate "C" >= 'comment/' || p.id::text and t.to_id collate "C" < 'comment/' || p.id::text || '0' and t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2))
     union all select 1 from public.ask_block_refs t, (select (new).*) p where (t.to_kind = 'comment' and p.id::text = t.to_id) or (split_part(t.to_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0' and t.to_id collate "C" >= 'comment/' || p.id::text and t.to_id collate "C" < 'comment/' || p.id::text || '0' and t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2))
@@ -12468,9 +12475,10 @@ else
     union all select 1 from public.search_items t, (select (new).*) p where t.kind = 'comment' and p.id::text = t.id
     union all select 1 from public.user_threads t, (select (new).*) p where t.kind = 'comment' and p.id = t.thread_id
     union all select 1 from public.write_suggestions t, (select (new).*) p where (t.suggested_kind = 'comment' and p.id::text = t.suggested_id) or (split_part(t.suggested_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0' and t.suggested_id collate "C" >= 'comment/' || p.id::text and t.suggested_id collate "C" < 'comment/' || p.id::text || '0' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'comment/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2)) limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('comments', jsonb_build_object('id', new.id))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+      insert into public.session_use_propagation (source_table, row_key) values ('comments', jsonb_build_object('id', new.id))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -12712,10 +12720,12 @@ if tg_op = 'INSERT' then
 else
   if not (new.project is distinct from old.project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.definitions held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.word_questions t, (select (new).*) p where t.source = 'define' and 'define:' || p.id::text = t.text_key and p.id = (case when (substr(t.text_key, 8)) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (substr(t.text_key, 8))::uuid end) limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('definitions', jsonb_build_object('id', new.id))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.word_questions t, (select (new).*) p where t.source = 'define' and 'define:' || p.id::text = t.text_key and p.id = (case when (substr(t.text_key, 8)) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (substr(t.text_key, 8))::uuid end) limit 201) reached) > 200 then
+      insert into public.session_use_propagation (source_table, row_key) values ('definitions', jsonb_build_object('id', new.id))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.project is null and old.owner is null and (new.project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -12739,12 +12749,14 @@ if tg_op = 'INSERT' then
 else
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.events held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.outbox_role_copy_expiries t, (select (new).*) p where p.id = t.event_id
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.outbox_role_copy_expiries t, (select (new).*) p where p.id = t.event_id
     union all select 1 from public.project_access_changes t, (select (new).*) p where p.id = t.event_id
     union all select 1 from public.word_questions t, (select (new).*) p where t.source = 'event' and p.id = t.event_id limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('events', jsonb_build_object('id', new.id))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+      insert into public.session_use_propagation (source_table, row_key) values ('events', jsonb_build_object('id', new.id))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -12780,10 +12792,12 @@ if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.plan is distinct from old.plan or new.row is distinct from old.row or new.run_id is distinct from old.run_id) then return null; end if;
   perform 1 from public.going_plan_rows held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.going_plan_landings t, (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('going_plan_rows', jsonb_build_object('run_id', new.run_id, 'plan', new.plan, 'row', new.row))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.going_plan_landings t, (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row limit 201) reached) > 200 then
+      insert into public.session_use_propagation (source_table, row_key) values ('going_plan_rows', jsonb_build_object('run_id', new.run_id, 'plan', new.plan, 'row', new.row))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -12807,10 +12821,12 @@ if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.plan is distinct from old.plan or new.run_id is distinct from old.run_id) then return null; end if;
   perform 1 from public.going_plans held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.going_plan_rows t, (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('going_plans', jsonb_build_object('run_id', new.run_id, 'plan', new.plan))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.going_plan_rows t, (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan limit 201) reached) > 200 then
+      insert into public.session_use_propagation (source_table, row_key) values ('going_plans', jsonb_build_object('run_id', new.run_id, 'plan', new.plan))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -12840,12 +12856,14 @@ if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.going_requests held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.going_request_posts t, (select (new).*) p where p.id = t.request_id
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.going_request_posts t, (select (new).*) p where p.id = t.request_id
     union all select 1 from public.going_events t, (select (new).*) p where p.id = t.request_id
     union all select 1 from public.going_request_sources t, (select (new).*) p where p.id = t.request_id limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('going_requests', jsonb_build_object('id', new.id))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+      insert into public.session_use_propagation (source_table, row_key) values ('going_requests', jsonb_build_object('id', new.id))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -12881,12 +12899,14 @@ if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.going_runs held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.going_plans t, (select (new).*) p where p.id = t.run_id
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.going_plans t, (select (new).*) p where p.id = t.run_id
     union all select 1 from public.going_run_events t, (select (new).*) p where p.id = t.run_id
     union all select 1 from public.going_run_steps t, (select (new).*) p where p.id = t.run_id limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('going_runs', jsonb_build_object('id', new.id))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+      insert into public.session_use_propagation (source_table, row_key) values ('going_runs', jsonb_build_object('id', new.id))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -12946,7 +12966,8 @@ end if;
 else
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.subject_parties is distinct from old.subject_parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.kind is distinct from old.kind) then return null; end if;
   perform 1 from public.graph_nodes held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.refs t, (select (new).*) p where (t.from_kind <> 'value' and t.from_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end) and p.kind = case t.from_kind when 'lens_block' then 'block' else t.from_kind end and p.id = t.from_id) or (t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end) and p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id)
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.refs t, (select (new).*) p where (t.from_kind <> 'value' and t.from_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end) and p.kind = case t.from_kind when 'lens_block' then 'block' else t.from_kind end and p.id = t.from_id) or (t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end) and p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id)
     union all select 1 from public.ask_block_refs t, (select (new).*) p where t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end) and p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id
     union all select 1 from public.block_refs t, (select (new).*) p where t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end) and not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')) and p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id
     union all select 1 from public.comment_block_refs t, (select (new).*) p where t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end) and p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id
@@ -12954,9 +12975,10 @@ else
     union all select 1 from public.workflow_tuples t, (select (new).*) p where t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end) and p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id
     union all select 1 from public.graph_tuples t, (select (new).*) p where ((t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id) or (t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end) and t.to_kind <> 'value' and not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')) and p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id)) and not (p.kind = 'session' and exists (select from public.agent_sessions session_row where session_row.id = p.id))
     union all select 1 from public.write_suggestions t, (select (new).*) p where t.suggested_kind <> 'value' and t.suggested_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end) and p.kind = case t.suggested_kind when 'lens_block' then 'block' else t.suggested_kind end and p.id = t.suggested_id limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('graph_nodes', jsonb_build_object('kind', new.kind, 'id', new.id))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+      insert into public.session_use_propagation (source_table, row_key) values ('graph_nodes', jsonb_build_object('kind', new.kind, 'id', new.id))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -13050,7 +13072,8 @@ update public.embedding_window_states t set "project_key" = t."project_key" from
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then return null; end if;
   perform 1 from public.messages held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.messages p, (select (new).*) t where p.in_reply_to = t.id and p.project_key is null
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.messages p, (select (new).*) t where p.in_reply_to = t.id and p.project_key is null
     union all select 1 from public.going_request_posts t, (select (new).*) p where p.id = t.message_id
     union all select 1 from public.search_text_versions t, (select (new).*) p where t.kind = 'message' and p.id::text = t.id
     union all select 1 from public.broadcasts p, (select (new).*) t where p.id = t.broadcast_id
@@ -13075,9 +13098,10 @@ else
     union all select 1 from public.user_agent_thread_dismissed t, (select (new).*) p where p.id = t.message_id
     union all select 1 from public.user_threads t, (select (new).*) p where t.kind = 'message' and p.id = t.thread_id
     union all select 1 from public.write_suggestions t, (select (new).*) p where (t.suggested_kind = 'message' and p.id::text = t.suggested_id) or (split_part(t.suggested_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.suggested_id collate "C" >= 'message/' || p.id::text and t.suggested_id collate "C" < 'message/' || p.id::text || '0' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'message/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2)) limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('messages', jsonb_build_object('id', new.id))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+      insert into public.session_use_propagation (source_table, row_key) values ('messages', jsonb_build_object('id', new.id))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -13283,10 +13307,12 @@ if tg_op = 'INSERT' then
 else
   if not (new.subject_project is distinct from old.subject_project or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.event_seq is distinct from old.event_seq or new.id is distinct from old.id or new.kind is distinct from old.kind) then return null; end if;
   perform 1 from public.search_text_versions held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.search_text_versions_spec t, (select (new).*) p where p.kind = 'issue' and p.id = t.id and p.event_seq = t.event_seq limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('search_text_versions', jsonb_build_object('kind', new.kind, 'id', new.id, 'event_seq', new.event_seq))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.search_text_versions_spec t, (select (new).*) p where p.kind = 'issue' and p.id = t.id and p.event_seq = t.event_seq limit 201) reached) > 200 then
+      insert into public.session_use_propagation (source_table, row_key) values ('search_text_versions', jsonb_build_object('kind', new.kind, 'id', new.id, 'event_seq', new.event_seq))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
   if old.subject_project is null and new.subject_project is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
@@ -13314,10 +13340,12 @@ update public.workflow_nodes p set "project_key" = p."project_key" from (select 
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind or new.kind is distinct from old.kind or new.to_kind is distinct from old.to_kind) then return null; end if;
   perform 1 from public.workflow_tuples held where held.ctid = new.ctid for update;
-  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' and (select count(*) from (select 1 from public.workflow_nodes p, (select (new).*) t where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' limit 201) reached) > 200 then
-    insert into public.session_use_propagation (source_table, row_key) values ('workflow_tuples', jsonb_build_object('seq', new.seq))
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+  if coalesce(current_setting('dispatch.session_use_bounded', true), '') = 'on' then
+    if (select count(*) from (select 1 from public.workflow_nodes p, (select (new).*) t where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' limit 201) reached) > 200 then
+      insert into public.session_use_propagation (source_table, row_key) values ('workflow_tuples', jsonb_build_object('seq', new.seq))
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind or new.kind is distinct from old.kind or new.to_kind is distinct from old.to_kind) then
   perform 1 from public.workflow_nodes p, (select (new).*) t where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for update of p;

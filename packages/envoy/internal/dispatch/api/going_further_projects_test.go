@@ -15,15 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestARunKeepsTheFurtherProjectOfAConversation: what a session wrote, and what was sent to it, takes the private
-// project that the session used, beside the conversation that owns it. A run that copies such words takes the project
-// too, so its asker loses the run with the project.
+// TestARunKeepsTheFurtherProjectOfAConversation: what a session wrote, and what was sent to it, takes the project that
+// the session used, beside the conversation that owns it. A run that copies such words takes the project too, so once it
+// is private its asker loses the run with the project. A run reads as an agent, which sees no private project, so it
+// copies while this project is public and another one is private.
 func TestARunKeepsTheFurtherProjectOfAConversation(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	runner := newSourceRunner(t, rig)
 	seedMember(t, rig.database, rig.deps, "bob", "full", privateTestProject)
-	rig.makePrivate(t)
+	requireTaken(t, "create "+secondPrivateProject, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": secondPrivateProject, "name": secondPrivateProject}), http.StatusCreated)
+	rig.hideProjects(t, secondPrivateProject)
 	const session = "ses-launch"
 	useSession(t, rig.database, session, brokerTestPerson, privateTestProject)
 
@@ -76,8 +79,6 @@ func TestARunKeepsTheFurtherProjectOfAConversation(t *testing.T) {
 		}
 		run.write(t, "The run read "+what+".")
 		run.end(t)
-		requireTaken(t, "bob reads the run that copied "+what,
-			rig.serve(withPerson(brokerRequest(t, http.MethodGet, commandBarRuns+"/"+run.id, nil, "", ""), "bob")), http.StatusOK)
 		runs = append(runs, run)
 	}
 	for _, linked := range []struct {
@@ -125,6 +126,11 @@ func TestARunKeepsTheFurtherProjectOfAConversation(t *testing.T) {
 		t.Errorf("the card whose search found the comment names the projects %v, %v; want %s", copied, err, privateTestProject)
 	}
 
+	rig.makePrivate(t)
+	for _, run := range runs {
+		requireTaken(t, "bob reads a run that copied from the private project",
+			rig.serve(withPerson(brokerRequest(t, http.MethodGet, commandBarRuns+"/"+run.id, nil, "", ""), "bob")), http.StatusOK)
+	}
 	seedExec(t, rig.database, "take bob off the private project",
 		`delete from project_access where project_key = $1 and principal_kind = 'person' and principal = 'bob'`, privateTestProject)
 	for _, run := range runs {
