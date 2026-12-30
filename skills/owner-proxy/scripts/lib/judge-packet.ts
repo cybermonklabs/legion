@@ -123,7 +123,7 @@ export async function dispatchFacts(
       read,
       evidence,
       ask,
-      options?.comments
+      work.kind === "questions" ? undefined : options?.comments
     );
     return {
       subject,
