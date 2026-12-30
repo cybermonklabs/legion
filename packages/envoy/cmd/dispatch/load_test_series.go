@@ -64,7 +64,7 @@ func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, regis
 func loadTestSeriesText(registry *metrics.Registry) []byte {
 	var names []string
 	for _, series := range registry.Series() {
-		if strings.HasPrefix(series.Name, loadTestSeriesPrefix) {
+		if strings.HasPrefix(series.Name, loadTestSeriesPrefix) && !strings.Contains(series.Name, "_group") {
 			names = append(names, series.Name)
 		}
 	}
