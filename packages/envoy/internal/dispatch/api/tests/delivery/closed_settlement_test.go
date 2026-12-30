@@ -12,17 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func issueAskCount(t *testing.T, database *store.Store, issue string) int {
-	t.Helper()
-	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key = $1`, issue).Scan(&count); err != nil {
-		t.Fatalf("count the asks of %s: %v", issue, err)
-	}
-	return count
-}
 
 func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	t.Parallel()
@@ -50,7 +40,7 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	}
 	rows := apitest.AskRowTexts(t, database, withdrawn, answered)
 	askEvents := apitest.IssueAskEventCount(t, database, issue.Key)
-	asks := issueAskCount(t, database, issue.Key)
+	asks := apitest.IssueAskCount(t, database, issue.Key)
 
 	apitest.SettleNow(t, documentService, database, spec, settles)
 	stored := apitest.StoredUpdateCount(t, database, spec)
@@ -71,7 +61,7 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	if got := apitest.IssueAskEventCount(t, database, issue.Key); got != askEvents {
 		t.Fatalf("the settlement after the close appended %d ask events, want none", got-askEvents)
 	}
-	if got := issueAskCount(t, database, issue.Key); got != asks {
+	if got := apitest.IssueAskCount(t, database, issue.Key); got != asks {
 		t.Fatalf("the issue has %d asks after the settlement, want the %d the close left", got, asks)
 	}
 	testserver.RequireWithdrawn(t, handler, issue.Key, withdrawn, alice)
