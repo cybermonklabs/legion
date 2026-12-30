@@ -5,6 +5,7 @@ import {
   bench,
   C,
   lost,
+  noList,
   openLost,
   Program,
   SESSION,
@@ -83,7 +84,7 @@ describe("the list in force", () => {
     const { topics } = await program.signIn();
     const { records } = service.moment();
     service.restore({ log, records }, { log: "log-2", records: "records-2" });
-    expect(await program.list()).toEqual({ status: "no_list" });
+    expect(await program.list()).toEqual(noList(1));
     expect(service.list(SESSION)).toMatchObject({ log_id: "log-2", list_seq: 1n, topics });
   });
 
@@ -97,7 +98,7 @@ describe("the list in force", () => {
     if (!("list" in listed)) throw new Error("no recovered list");
     const { list: base } = await program.stored({ base: listed.list });
     service.restore({ records }, { records: "records-2" });
-    expect(await program.list()).toEqual({ status: "no_list" });
+    expect(await program.list()).toEqual(noList(2));
     expect(await program.stored({ base })).toMatchObject({ list: { list_seq: 3n, topics: [A] } });
   });
 
@@ -108,7 +109,7 @@ describe("the list in force", () => {
     const { log } = service.moment();
     service.restore({ log, records }, { log: "log-2", records: "records-2" });
     service.noteGap(SESSION);
-    expect(await program.list()).toEqual({ status: "no_list" });
+    expect(await program.list()).toEqual(noList(1));
   });
 });
 
@@ -124,10 +125,9 @@ describe("the number below which no list is written", () => {
     await program.list({ start: false, base });
     expect((await program.known()).list_seq).toBe(3n);
     service.restore({ log: original.log });
+    expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true });
     service.topic(A, { refused: "no_right" });
-    expect(await program.known()).toEqual(
-      expect.objectContaining({ list_seq: 3n, list_read: true, taken_off: new Map() })
-    );
+    expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
     expect(service.moment().log.last).toBe(2n);
     service.growLog(3n);
     expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
@@ -141,7 +141,7 @@ describe("the number below which no list is written", () => {
     const { log_id } = await program.signIn();
     await pass(73 * 3_600_000);
     const base = { log_id, list_seq: 5n, write: "f".repeat(32) };
-    expect(await program.list({ base })).toEqual({ status: "no_list" });
+    expect(await program.list({ base })).toEqual(noList(null));
     expect(await program.list({ whole: true, base, add: [A] })).toEqual(TRY_AGAIN);
     service.growLog(5n);
     expect((await program.stored({ whole: true, base, add: [A] })).list.list_seq).toBe(6n);
@@ -155,7 +155,7 @@ describe("the number below which no list is written", () => {
     const { list: base } = await program.stored({ base: first, add: [B] });
     service.restore({ log, records });
     service.growLog(base.list_seq);
-    expect(await program.list({ base })).toEqual({ status: "no_list" });
+    expect(await program.list({ base })).toEqual(noList(1));
   });
 
   test("a message that fan-out has copied holds every list above its number in the log", async () => {
@@ -174,21 +174,36 @@ describe("the number below which no list is written", () => {
 
 describe("what is owed", () => {
   test.each(["add", "remove"] as const)(
-    "a topic in taken_off outlives a whole list and ends with `%s`",
+    "a topic in taken_off stays on each list that rests on a base, and ends with `%s`",
     async (touch) => {
       const { service, clock, program } = bench();
       const first = await program.signIn([B]);
       await new Program(service, clock, "program-2").stored({ base: first, add: [A] });
       service.topic(A, { refused: "no_right" });
       await program.known();
-      const { log, records } = service.moment();
-      service.restore({ log, records }, { log: "log-2", records: "records-2" });
-      const { list } = await program.stored({ whole: true, add: [B] });
+      const base = service.list(SESSION);
+      const { list } = await program.stored({ base, add: [C] });
       expect(list.taken_off).toEqual(new Map([["no_right", [A]]]));
       const touched = await program.stored({ start: false, base: list, [touch]: [A] });
       expect(touched.list.taken_off).toEqual(new Map());
     }
   );
+
+  test("a whole list takes no old taken_off over, and refuses a closed topic that it names", async () => {
+    const { service, program } = bench();
+    await program.signIn([A, B]);
+    service.topic(A, { refused: "no_right" });
+    service.topic(C, { refused: "private_project" });
+    const { list_seq, list_write } = await program.known();
+    expect(service.list(SESSION)?.taken_off).toEqual(new Map([["no_right", [A]]]));
+    await program.end(service.list(SESSION)?.list_id ?? "");
+    const base = { log_id: "log-1", list_seq: list_seq ?? 0n, write: list_write ?? "" };
+    await program.list({ base });
+    const { list, refused } = await program.stored({ whole: true, base, add: [B, C] });
+    expect(list.topics).toEqual([B]);
+    expect(list.taken_off).toEqual(new Map());
+    expect(refused).toEqual([{ topic: C, reason: "private_project" }]);
+  });
 
   test("a number lost while nobody knew one is a gap of its own once the restore's gap is confirmed", async () => {
     const { service, program } = bench();
@@ -198,10 +213,11 @@ describe("what is owed", () => {
     await program.receipt({ log_id: "log-2", gaps: (await program.page()).gaps });
     expect(service.gaps(SESSION)).toEqual([]);
     const early = service.moment();
+    await program.list();
     const { list: base } = await program.stored({ whole: true, add: [A, B] });
     service.restore({ log: early.log, records: early.records });
     service.growLog(2n);
-    expect(await program.list({ base })).toEqual({ status: "no_list" });
+    expect(await program.list({ base })).toEqual(noList(1));
     expect(service.gaps(SESSION)).toEqual([openLost(0)]);
   });
 
@@ -218,6 +234,7 @@ describe("what is owed", () => {
       await pass(1_000);
       const { log, records } = service.moment();
       service.restore({ log, records }, { log: "log-2", records: "records-2" });
+      await program.list();
       const { list: base } = await program.stored({ whole: true, add });
       const before = service.gaps(SESSION);
       service.topic(B);
@@ -230,7 +247,7 @@ describe("what is owed", () => {
     const { service, program } = bench();
     await program.signIn();
     service.growLog(2n);
-    const none = { status: "no_list" } as const;
+    const none = noList(1);
     expect(
       await program.list({ base: { log_id: "log-1", list_seq: 2n, write: "f".repeat(32) } })
     ).toEqual(none);

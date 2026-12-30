@@ -2,7 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { B, C } from "../../test/native/session-mail/bench";
 import { Ledger } from "../../test/native/session-mail/ledger";
 import { Lists } from "../../test/native/session-mail/lists";
-import type { ServiceOrderEvent, Store } from "../../test/native/session-mail/service-order-events";
+import type { Store } from "../../test/native/session-mail/service-order-events";
 import {
   type CleanOrder,
   findsFault,
@@ -19,6 +19,7 @@ import {
   list,
   mail,
   message,
+  recoveries,
   restore,
   second,
   time,
@@ -26,19 +27,12 @@ import {
 
 afterEach(() => mock.restore());
 
-const { discover, noteFound, view } = Ledger.prototype;
+const { discover, view } = Ledger.prototype;
 const { change } = Lists.prototype;
 const all: Store[] = ["log", "records", "fanout"];
 const signIn = [list(), list()];
 
 const far = [grow(1_000_000), ...signIn];
-
-const recoveries = (store: Store, from: number, to: number): ServiceOrderEvent[] =>
-  Array.from({ length: to - from + 1 }, (_, index) => [
-    restore(0, [store], [store], from + index),
-    beat(),
-  ]).flat();
-const full = [beat(), ...recoveries("log", 1, 2), ...recoveries("mailboxes", 1, 31)];
 
 const confirmed = [...signIn, checkpoint(1), add(B), beat(), checkpoint(2)];
 const newer = [
@@ -154,7 +148,6 @@ const ORDERS: CleanOrder[] = [
     name: "a start with such a base has a gap",
     events: [...far, second, list(1), restore(0, all), list(1)],
   },
-  { name: "the 33rd gap makes one of two older ones", mode: "public", events: full },
   {
     name: "a record with 32 gaps of different mailboxes holds up every call",
     mode: "public",
@@ -260,21 +253,6 @@ const FAULTS: PlantedFault[] = [
         return { ...seen, isListLost: seen.isListLost || isTold };
       }),
   },
-  {
-    name: "a 33rd gap that makes one of two older ones and begins after both",
-    check: "repeated-gap",
-    mode: "public",
-    events: full,
-    plant: () =>
-      spyOn(Ledger.prototype, "noteFound").mockImplementation(function (this: Ledger, ...args) {
-        const old = this.record(args[0]).gaps;
-        noteFound.apply(this, args);
-        const record = this.record(args[0]);
-        const joined = record.gaps.at(-1);
-        if (old.length === 32 && record.gaps.length === 32 && joined !== undefined)
-          record.gaps = [...record.gaps.slice(0, -1), { ...joined, since: joined.since + 3 }];
-      }),
-  },
 ];
 
 test.each(FAULTS)("the judge reports $name", findsFault);
@@ -283,10 +261,12 @@ test("the judge finds nothing where the host has confirmed the gap of a number b
   const order = new Order("public");
   for (const event of below) expect((await order.step(event)).findings).toEqual([]);
   const { mailboxes, log } = order.moment;
-  const gaps = [...gapsIn(order.moment).values()];
+  const gaps = [...gapsIn(order.moment, order.bench.clock.now()).values()];
   await order.bench.program.receipt({ gaps, mailbox_id: mailboxes.id, log_id: log.id });
   order.moment = order.bench.service.moment();
   const since = lostNumber(order.moment, order.bench.clock.now())?.since;
   expect((await order.step(add(C, 1))).findings).toEqual([]);
-  expect([...gapsIn(order.moment).values()]).toMatchObject([{ kind: "lost", since }]);
+  expect([...gapsIn(order.moment, order.bench.clock.now()).values()]).toMatchObject([
+    { kind: "lost", since },
+  ]);
 });

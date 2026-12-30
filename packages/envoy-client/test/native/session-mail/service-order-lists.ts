@@ -1,10 +1,12 @@
 import type { SessionListBase, SessionMailPageGap } from "@legion/contracts/envoy-native";
-import { SESSION } from "./bench";
+import { HOUR, SESSION } from "./bench";
 import type { ServiceAnswer, ServiceRestore } from "./service-order-events";
 import { coversGap } from "./service-order-gaps";
 import {
   counted,
+  endedTo,
   gapsIn,
+  inForce,
   isUnread,
   listsIn,
   lostNumber,
@@ -12,8 +14,12 @@ import {
   type Reader,
   recordOf,
   renewedAt,
+  taken,
 } from "./service-order-reader";
 import type { Moment } from "./types";
+
+/** @internal The age at which the list in fan-out's row can have ended by it. An hour less than 72, since clocks differ. */
+const ROW_ENDED_MS = RETAIN_MS - HOUR;
 
 interface Watch {
   readonly confirmed: string;
@@ -90,33 +96,27 @@ export class ConfirmedLists {
   }
 
   /** @internal The confirmed lists whose loss some store still proves. */
-  shown(moment: Moment, { read, row }: Reader, now: number): Shown {
-    const current = counted(moment, now);
-    const lost = lostNumber(moment, now);
-    const isHere = row?.list.log_id === moment.log.id;
-    const isAbove =
-      isHere &&
-      (current === undefined ||
-        current.list.log_id !== moment.log.id ||
-        row.log_seq > current.log_seq);
-    const isNoted = isAbove && lost !== undefined && row.log_seq <= lost.above;
+  shown(moment: Moment, reader: Reader, now: number): Shown {
+    const { read } = reader;
+    const { current, row, isHere, isAbove, isNoted } = inForce(moment, reader, now);
     const isRowPassed =
-      isHere &&
       !isNoted &&
       (isAbove ||
-        (current?.list.log_id === read.log_id && read.log_seq >= (current?.log_seq ?? 0n)));
+        !isHere(current) ||
+        (current.list.log_id === read.log_id && read.log_seq >= current.log_seq));
     const copies = (moment.mailboxes.entries.get(SESSION) ?? []).filter(
       ({ type }) => type === "copy"
     );
     const untold = this.#watches.filter(
       ({ writes, isRenewed, pending }) =>
         isRenewed ||
-        (isRowPassed && writes.has(row.write_id)) ||
+        (isRowPassed && row !== undefined && writes.has(row.write_id)) ||
         (pending !== undefined &&
           copies.some(({ seq, log_seq }) => seq > pending.copiedTo && log_seq > pending.log_seq))
     );
-    const noted = this.#watches.filter(({ writes }) => isNoted && writes.has(row.write_id));
-    return { untold: new Set(untold), noted: new Set(noted), since: lost?.since };
+    const noted = this.#watches.filter(({ writes }) => isNoted && writes.has(row?.write_id ?? ""));
+    const { since } = lostNumber(moment, now) ?? {};
+    return { untold: new Set(untold), noted: new Set(noted), since };
   }
 
   /** @internal Takes a call's answer. True where it gives mail or a list although a loss that is proven stands untold. `lostBase` is the
@@ -134,7 +134,7 @@ export class ConfirmedLists {
       this.#restsOn.set(write_id, write_before);
       for (const { writes } of this.#watches) if (writes.has(write_before)) writes.add(write_id);
     }
-    const [old, now] = [gapsIn(before), gapsIn(after)];
+    const [old, now] = [gapsIn(before, nowAt), gapsIn(after, nowAt)];
     const joined = [...old].filter(([name]) => !now.has(name));
     const isEnding = (watch: Watch) => answer.isStored === true && noted.has(watch);
     const isShown = (watch: Watch) => untold.has(watch) || isEnding(watch);
@@ -189,24 +189,28 @@ export class ConfirmedLists {
   }
 
   /** @internal Fan-out goes on to the new lists. One that rests on another list than its row names shows that the log has lost that one,
-   * unless the row's list had ended by its age when the new one was stored. */
-  read(moment: Moment, reader: Reader, copiedTo: bigint): void {
+   * unless the row was taken under another identity of the log or the records, or its list had ended by its age: below the log's
+   * first number, and old enough when the new one was stored. */
+  read(moment: Moment, reader: Reader, copiedTo: bigint, now: number): void {
     let { row } = reader;
     for (const read of moment.log.entries) {
       if (read.kind !== "list" || !isUnread(read.entry, reader, moment)) continue;
       const { entry: list, storedAt } = read;
       const isRowEnded =
-        row !== undefined && storedAt - renewedAt(row, moment, reader) >= RETAIN_MS;
+        row !== undefined &&
+        row.log_seq <= endedTo(moment.log, now) &&
+        storedAt - renewedAt(row, moment, reader) >= ROW_ENDED_MS;
       for (const watch of this.#watches) {
         if (watch.writes.has(list.write_id)) watch.pending = undefined;
         else if (
           row?.list.log_id === list.list.log_id &&
+          row.takenUnder === moment.records.id &&
           !isRowEnded &&
           watch.writes.has(row.write_id)
         )
           watch.pending = { log_seq: list.log_seq, copiedTo };
       }
-      row = list;
+      row = taken(list, moment);
     }
   }
 

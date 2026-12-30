@@ -4,6 +4,7 @@ import {
   B,
   bench,
   HOUR,
+  noList,
   Program,
   rightsTo,
   SESSION,
@@ -30,8 +31,8 @@ test("changed and no_list name only missing rights the caller has", async () => 
   expect(await wide.list()).toMatchObject({ status: "changed", lacks });
   expect(await program.list()).not.toHaveProperty("lacks");
   await program.end(first.list_id);
-  expect(await wide.list()).toEqual({ status: "no_list", lacks });
-  expect(await program.list()).toEqual({ status: "no_list" });
+  expect(await wide.list()).toEqual({ ...noList(2), lacks });
+  expect(await program.list()).toEqual(noList(2));
 });
 
 test("returned rights name an intervening loss only below its last list", async () => {
@@ -51,7 +52,7 @@ test("returned rights survive later starts, renewals, service changes and an own
   await wide.known();
   expect(await wide.list({ base: first })).toMatchObject({ lacks });
   await wide.end(later.list_id);
-  expect(await wide.list({ base: first })).toEqual({ status: "no_list", lacks });
+  expect(await wide.list({ base: first })).toEqual({ ...noList(6), lacks });
 });
 
 test("another return moves the boundary for all returned projects", async () => {
@@ -124,7 +125,7 @@ test("a session that never moved has no stay marker", async () => {
 test("a moved stay is named in no_list and every later list", async () => {
   const { service, program, pass } = bench();
   service.move(SESSION, 7n);
-  expect(await program.list()).toEqual({ status: "no_list", came_by: 7n });
+  expect(await program.list()).toEqual(noList(null, 7n));
   const first = (await program.stored({ whole: true, add: [A, B] })).list;
   expect(first.came_by).toBe(7n);
   await pass(6 * HOUR);
@@ -135,7 +136,7 @@ test("a moved stay is named in no_list and every later list", async () => {
   await program.known();
   expect(await program.list({ base: first })).toMatchObject({ list: { came_by: 7n, topics: [B] } });
   await program.end(first.list_id);
-  expect(await program.list()).toEqual({ status: "no_list", came_by: 7n });
+  expect(await program.list()).toEqual(noList(3, 7n));
 });
 
 test("a list from an earlier stay is not the list of the new one", async () => {
@@ -145,7 +146,7 @@ test("a list from an earlier stay is not the list of the new one", async () => {
   expect(await program.known()).toMatchObject({ list_seq: null, list_write: null });
   expect(await program.mail()).toEqual({ code: "no_list" });
   expect(store(1)).toBeUndefined();
-  expect(await program.list({ base: first })).toEqual({ status: "no_list", came_by: 7n });
+  expect(await program.list({ base: first })).toEqual(noList(1, 7n));
   expect(service.gaps(SESSION)).toEqual([]);
   expect((await program.stored({ whole: true, base: first, add: [B] })).list).toMatchObject({
     came_by: 7n,

@@ -10,6 +10,12 @@ import { expired, freshRecord, gone, newestSeen, RETAIN_MS, unknownLoss } from "
 import type { Clock, Entry, Presence, ServiceState, SessionRecord, StoredList } from "./types";
 import { isSameEntry, type Look, listInForce, type ServiceView, serviceView } from "./view";
 
+function ownOf<Value>(all: Map<string, Value>, session: string, make: () => Value): Value {
+  const own = all.get(session) ?? make();
+  all.set(session, own);
+  return own;
+}
+
 export class Ledger {
   constructor(
     readonly state: ServiceState,
@@ -27,7 +33,8 @@ export class Ledger {
     return this.state.fanout.place.log_id === this.state.log.id;
   }
   gapsFull(session: string): boolean {
-    return !hasRoom(this.view(session).record, this.state.mailboxes.id);
+    const mailbox_id = this.state.mailboxes.id;
+    return !hasRoom(this.view(session).record, { kind: "lost", session, mailbox_id });
   }
 
   unavailable(session: string): SessionCallRefusal {
@@ -39,30 +46,17 @@ export class Ledger {
   }
 
   record(session: string): SessionRecord {
-    let record = this.state.records.sessions.get(session);
-    if (record === undefined) {
-      record = freshRecord(this.state, session, this.clock.now(), this.current(session));
-      this.state.records.sessions.set(session, record);
-    }
-    return record;
+    return ownOf(this.state.records.sessions, session, () =>
+      freshRecord(this.state, session, this.clock.now(), this.current(session))
+    );
   }
 
   presences(session: string): Map<string, Presence> {
-    let own = this.state.presences.get(session);
-    if (own === undefined) {
-      own = new Map();
-      this.state.presences.set(session, own);
-    }
-    return own;
+    return ownOf(this.state.presences, session, () => new Map());
   }
 
   entries(session: string): Entry[] {
-    let own = this.state.mailboxes.entries.get(session);
-    if (own === undefined) {
-      own = [];
-      this.state.mailboxes.entries.set(session, own);
-    }
-    return own;
+    return ownOf(this.state.mailboxes.entries, session, () => []);
   }
 
   newest(session: string): Entry | undefined {
@@ -169,6 +163,7 @@ export class Ledger {
       ...writing,
       ...this.#writtenNow(),
       since: this.state.writeSerial,
+      first_write: undefined,
       ended,
     };
     this.#append(session, entry);
@@ -272,6 +267,7 @@ export class Ledger {
       ...this.#writtenNow(),
       write_before: this.state.log.lists.get(session)?.write_id,
       log_seq,
+      first_write: current.list.write,
       list: { ...current.list, log_id: this.state.log.id, list_seq: log_seq },
     });
   }
@@ -282,6 +278,7 @@ export class Ledger {
       ...current,
       ...this.#newEntry(current),
       ...this.#writtenNow(),
+      first_write: current.list.write,
       log_seq: growLog(this.state, this.clock.now()),
     });
   }

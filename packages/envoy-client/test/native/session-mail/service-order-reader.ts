@@ -1,6 +1,6 @@
 import type { SessionListBase, SessionMailPageGap } from "@legion/contracts/envoy-native";
 import { HOUR, SESSION } from "./bench";
-import type { Moment, SessionRecord, StoredList } from "./types";
+import type { LogStore, Moment, SessionRecord, StoredList } from "./types";
 
 /** @internal How long a list, a message and the session's record live. */
 export const RETAIN_MS = 72 * HOUR;
@@ -8,10 +8,19 @@ export const RETAIN_MS = 72 * HOUR;
 /** @internal A `base` that lies further above the log's last number than this can count as null. */
 const MOST_AHEAD = 1_000_000n;
 
+/** @internal The list by which fan-out copies, and the identity that the records had when it took that one. */
+export interface ReadRow extends StoredList {
+  readonly takenUnder: string;
+}
+
 /** @internal What fan-out has read, worked out from the order's events and not from the place that the service keeps. */
 export interface Reader {
   readonly read: { readonly log_id: string; readonly log_seq: bigint };
-  readonly row?: StoredList;
+  readonly row?: ReadRow;
+}
+
+export function taken(list: StoredList, { records }: Moment): ReadRow {
+  return { ...list, takenUnder: records.id };
 }
 
 export function listsIn({ log }: Moment): StoredList[] {
@@ -38,7 +47,8 @@ export function renewedAt(list: StoredList, moment: Moment, { row }: Reader): nu
 export function readOn(reader: Reader, moment: Moment): Reader {
   const { id, last } = moment.log;
   const { read } = reader;
-  const row = unreadLists(reader, moment).at(-1) ?? reader.row;
+  const newest = unreadLists(reader, moment).at(-1);
+  const row = newest === undefined ? reader.row : taken(newest, moment);
   return {
     read: { log_id: id, log_seq: read.log_id === id && read.log_seq > last ? read.log_seq : last },
     ...(row === undefined ? {} : { row: { ...row, writtenAt: renewedAt(row, moment, reader) } }),
@@ -66,8 +76,10 @@ export function readAnew(
   const passed = listsIn(moment).filter(
     ({ log_seq, writtenAt }) => log_seq <= sharedTo(moment, read) && now - writtenAt < RETAIN_MS
   );
-  const kept = (isNewBucket ? undefined : row) ?? passed.at(-1);
-  return { read, ...(kept === undefined ? {} : { row: kept }) };
+  const kept = isNewBucket ? undefined : row;
+  const last = passed.at(-1);
+  if (kept !== undefined || last === undefined) return { read, row: kept };
+  return { read, row: taken(last, moment) };
 }
 
 /** @internal The lost number on the session's record, under the log's present identity. Its gap has told every number up to `above` that
@@ -82,8 +94,8 @@ export function lostNumber(
     : undefined;
 }
 
-export function gapsIn({ records }: Moment): Map<string, SessionMailPageGap> {
-  return new Map((records.sessions.get(SESSION)?.gaps ?? []).map((gap) => [gap.gap_id, gap]));
+export function gapsIn(moment: Moment, now: number): Map<string, SessionMailPageGap> {
+  return new Map((recordOf(moment, now)?.gaps ?? []).map((gap) => [gap.gap_id, gap]));
 }
 
 function newer(
@@ -112,6 +124,16 @@ export function counted(moment: Moment, now: number): StoredList | undefined {
   return newer(moment, logged, copy);
 }
 
+/** @internal The name of the session's last entry. A whole list goes in only if it gives that back. */
+export function lastWrite(moment: Moment, now: number): string | null {
+  return counted(moment, now)?.list.write ?? null;
+}
+
+/** @internal The highest number whose entry the log has let go by its age. */
+export function endedTo({ writes }: LogStore, now: number): bigint {
+  return writes.filter(({ at }) => now - at >= RETAIN_MS).at(-1)?.through ?? 0n;
+}
+
 /** @internal The session's record, as long as it has not ended by its age. */
 export function recordOf({ records }: Moment, now: number): SessionRecord | undefined {
   return unended(records.sessions.get(SESSION), now);
@@ -127,7 +149,8 @@ export function wentIn(before: Moment, after: Moment): StoredList | undefined {
 }
 
 /** @internal What the stores show of the list in force. The log lacks it where only a log before this one had it (`isGone`), or where
- * fan-out has passed it and its row names another one (`isPassed`), unless that row stands above every list (`isAbove`). */
+ * fan-out has passed it and its row names another one (`isPassed`), unless that row stands above every list (`isAbove`). A newer list
+ * that stands no higher than the one in the records has to go in again (`isBelowCopy`). A row that is not above the lost number on the session's record has been told with that one (`isNoted`). */
 export function inForce(moment: Moment, reader: Reader, now: number) {
   const { log } = moment;
   const [logged, copy] = standing(moment, now);
@@ -137,6 +160,10 @@ export function inForce(moment: Moment, reader: Reader, now: number) {
   const isAbove =
     row !== undefined &&
     ![logged, current].some((list) => isHere(list) && list.log_seq >= row.log_seq);
+  const isNoted =
+    row !== undefined &&
+    (isAbove || !isHere(current)) &&
+    row.log_seq <= (lostNumber(moment, now)?.above ?? 0n);
   const stands = current !== undefined && isSameEntry(logged, current);
   const isGone = current !== undefined && !stands && !isHere(current);
   const isPassed =
@@ -146,7 +173,14 @@ export function inForce(moment: Moment, reader: Reader, now: number) {
     reader.read.log_id === log.id &&
     reader.read.log_seq >= current.log_seq &&
     !isSameEntry(row, current);
-  return { logged, copy, current, row, isHere, isAbove, stands, isGone, isPassed };
+  const isBelowCopy =
+    current !== undefined &&
+    current === logged &&
+    isHere(copy) &&
+    copy.writtenRecords === moment.records.id &&
+    logged.log_seq <= copy.log_seq;
+  const isLacking = isGone || isPassed || isBelowCopy;
+  return { logged, copy, current, row, isHere, isAbove, isNoted, stands, isLacking };
 }
 
 /** @internal The list by which fan-out, which reads the log in its order, comes to the number `log_seq`. */
@@ -170,8 +204,7 @@ export function isBaseMissing(
   if (base === undefined) return false;
   const { log } = moment;
   const current = counted(moment, now);
-  const ended = log.writes.filter(({ at }) => now - at >= RETAIN_MS).at(-1)?.through ?? 0n;
-  const isReadable = base.list_seq > ended;
+  const isReadable = base.list_seq > endedTo(log, now);
   const stands =
     isReadable &&
     listsIn(moment).some(
