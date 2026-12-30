@@ -5,8 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,34 +41,34 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		return dialled{client.Connected, client.Close}, nil
 	}
 	for _, row := range []struct {
-		name, entry string
-		dial        func(hub *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error)
+		name, entry, connection string
+		dial                    func(hub *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error)
 	}{
-		{"the stream's client", shared, func(_ *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
+		{"the stream's client", shared, "envoy-listener " + listenerTryInstance, func(_ *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
 			return ofClient(connectListenerBus(cfg, nil, listenerTryInstance, start))
 		}},
-		{"the session consumers", shared, func(hub *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
+		{"the session consumers", shared, "envoy-session-consumers", func(hub *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
 			delivery, err := startSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, nil, logger, nil, start)
 			if err != nil {
 				return dialled{}, err
 			}
 			return dialled{func() bool { return hub.Holds("envoy-session-consumers" + bus.PrivacyRequiredSuffix) }, delivery.close}, nil
 		}},
-		{"the role lane", shared, func(_ *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
+		{"the role lane", shared, "envoy-role-lane", func(_ *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
 			lane := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
 			return dialled{lane.client.Connected, func() { lane.stopWatch(); lane.client.Close() }}, nil
 		}},
-		{"the delivery lease", shared, func(hub *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, _ *natsStart) (dialled, error) {
+		{"the delivery lease", shared, "envoy-listener-lease pod-a", func(hub *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, _ *natsStart) (dialled, error) {
 			conn, err := dialLease(t.Context(), cfg.NATSURLs, "pod-a", hub.Environment, bus.WithReconnectWait(time.Hour))
 			if err != nil {
 				return dialled{}, err
 			}
 			return dialled{conn.IsConnected, conn.Close}, nil
 		}},
-		{"an edge's client", edgeOnly, func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
+		{"an edge's client", edgeOnly, "envoy-listener " + listenerTryInstance, func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
 			return ofClient(connectListenerBus(cfg, edge, listenerTryInstance, start))
 		}},
-		{"an edge's session sockets", edgeOnly, func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
+		{"an edge's session sockets", edgeOnly, "envoy-relay-sockets", func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
 			return ofClient(connectRelaySockets(cfg, edge, start))
 		}},
 	} {
@@ -90,7 +89,7 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 				return connection, err == nil
 			})
 			t.Cleanup(connection.close)
-			hub.RequireBackAfterTwoCuts(t, connection.connected)
+			hub.RequireBackAfterTwoCuts(t, row.connection, connection.connected)
 		})
 	}
 }
@@ -105,7 +104,8 @@ func TestAListenerWhoseSeedIsRefusedTwiceStillTakesBrokerTokens(t *testing.T) {
 	_, other := testnats.User(t)
 	server, uri := testnats.StartNkeyAuthorizedServer(t, public)
 	start := newNATSStart(listenerCredentialWait)
-	start.extra = plainWaitOfAnHour(testnats.SeedOnly(seed))
+	logs := &logtest.Buffer{}
+	start.extra = append(plainWaitOfAnHour(testnats.SeedOnly(seed)), bus.WithLogger(logging.NewWithWriter("test", logs).Slog()))
 	client, err := connectListenerBus(config.Service{NATSURLs: []string{uri}, NATSReplicas: 1}, nil, listenerTryInstance, start)
 	if err != nil {
 		t.Fatalf("start the listener's client with a seed: %v", err)
@@ -113,17 +113,10 @@ func TestAListenerWhoseSeedIsRefusedTwiceStillTakesBrokerTokens(t *testing.T) {
 	t.Cleanup(client.Close)
 	first := client.Connection()
 
-	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
+	tokens, broker := stubBrokerTokens(t, client)
+	caller := ciphertokentest.NewCaller(t)
 	const token = "access-token"
 	broker.Says(token, sessionAnswer("ses_refused_seed", "ada@example.com", caller.JKT()))
-	accountFile := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
 	handler := apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test", io.Discard)},
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	requireTaken := func(when string) {
@@ -136,10 +129,10 @@ func TestAListenerWhoseSeedIsRefusedTwiceStillTakesBrokerTokens(t *testing.T) {
 	}
 	requireTaken("before the refusals")
 
-	before := strings.Count(server.Log(), "authentication error")
+	before := strings.Count(logs.String(), nats.ErrAuthorization.Error())
 	server.Restart(t, admittingUsers(nkeyUser(other)))
-	testwait.Until(t, "the server to refuse the listener's seed twice", func() (int, bool) {
-		refusals := strings.Count(server.Log(), "authentication error") - before
+	testwait.Until(t, "the listener's client to hear the server refuse its seed twice", func() (int, bool) {
+		refusals := strings.Count(logs.String(), nats.ErrAuthorization.Error()) - before
 		return refusals, refusals >= 2
 	})
 	server.Restart(t, admittingUsers(nkeyUser(public), nkeyUser(other)))

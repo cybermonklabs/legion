@@ -108,7 +108,7 @@ func TestAPrivateListExpiresWhenEitherClockReachesThirtySeconds(t *testing.T) {
 	}
 }
 
-func TestAPrivateListRelistsWhenEitherClockReachesTenSeconds(t *testing.T) {
+func TestAPrivateListRelistsWhenEitherClockReachesItsLimit(t *testing.T) {
 	t.Parallel()
 	for _, wallOnly := range []bool{false, true} {
 		name := "monotonic age despite a backward wall jump"
@@ -132,7 +132,7 @@ func TestAPrivateListRelistsWhenEitherClockReachesTenSeconds(t *testing.T) {
 			if _, err := rig.bucket.Put("LOST", []byte("private")); err != nil {
 				t.Fatal(err)
 			}
-			for _, age := range []time.Duration{10*time.Second - time.Nanosecond, 10 * time.Second} {
+			for _, age := range []time.Duration{bus.PrivateProjectsListedFor - time.Nanosecond, bus.PrivateProjectsListedFor} {
 				now := clocktest.AfterSleep(t, base.Add(age), -time.Hour)
 				if wallOnly {
 					now = clocktest.AfterSleep(t, base, age)
@@ -140,7 +140,7 @@ func TestAPrivateListRelistsWhenEitherClockReachesTenSeconds(t *testing.T) {
 				fake.Set(now)
 				rig.read(t)
 				want := []string{"OLD"}
-				if age == 10*time.Second {
+				if age == bus.PrivateProjectsListedFor {
 					want = []string{"LOST", "OLD"}
 				}
 				if got, known := rig.private.current(); !known || !slices.Equal(got, want) {
@@ -159,9 +159,9 @@ func TestAPrivateListRelistWindowStartsBeforeTheRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	held, done := holdPrivateListRead(t, rig)
-	fake.Advance(9 * time.Second)
+	fake.Advance(bus.PrivateProjectsListedFor - time.Second)
 	held.Release()
-	testwait.Receive(t, "the nine-second private-list read to finish", done)
+	testwait.Receive(t, "the delayed private-list read to finish", done)
 	if got, known := rig.private.current(); !known || !slices.Equal(got, []string{"OLD"}) {
 		t.Fatalf("after the delayed read: list = %v, known %t; want [OLD], known", got, known)
 	}
@@ -179,12 +179,12 @@ func TestAPrivateListRelistWindowStartsBeforeTheRead(t *testing.T) {
 	fake.Advance(time.Second - time.Nanosecond)
 	rig.read(t)
 	if got, known := rig.private.current(); !known || !slices.Equal(got, []string{"OLD"}) {
-		t.Fatalf("before ten seconds from read start: list = %v, known %t; want [OLD], known", got, known)
+		t.Fatalf("just before the limit from read start: list = %v, known %t; want [OLD], known", got, known)
 	}
 	fake.Advance(time.Nanosecond)
 	rig.read(t)
 	if got, known := rig.private.current(); !known || !slices.Equal(got, []string{"LOST", "OLD"}) {
-		t.Errorf("at ten seconds from read start: list = %v, known %t; want [LOST OLD], known", got, known)
+		t.Errorf("at the limit from read start: list = %v, known %t; want [LOST OLD], known", got, known)
 	}
 }
 

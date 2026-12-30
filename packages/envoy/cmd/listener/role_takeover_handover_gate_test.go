@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -50,19 +48,7 @@ func newGateRig(t *testing.T) *gateRig {
 	t.Helper()
 	rig := newCopiesRig(t)
 	rig.deps.dispatchPrincipal = testDispatchPrincipal
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{
-		BrokerURL:        broker.Server.URL,
-		AccountTokenFile: accountFile,
-		Origin:           listenerBrokerOrigin,
-	})
-	if err := tokens.open(testwait.Context(t), rig.harness.client.Conn, 1); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, rig.harness.client)
 	gate := &gateRig{copiesRig: rig, tokens: tokens, broker: broker, caller: ciphertokentest.NewCaller(t)}
 	gate.front = gate.frontOf(rig.mux)
 	return gate
