@@ -471,7 +471,7 @@ test("a session that leaves between a refused send and its restore is still in t
     ).toBeVisible();
     await expect(
       composer.getByRole("button", {
-        name: `${shortSessionId(observer.session_id)} ✕`,
+        name: `${shortSessionId(observer.session_id)}`,
         exact: true,
       })
     ).toBeVisible();

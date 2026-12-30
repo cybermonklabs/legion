@@ -203,7 +203,8 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   const item = items.nth(1);
   await expect(item).toHaveAttribute("data-ask-menu-item", "rewrite-with-instructions");
   await expect(item).toContainText("Rewrite with instructions…");
-  await expect(item.locator("kbd")).toHaveText("⇧R");
+  await expect(item.locator("kbd")).toHaveText("R");
+  await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(1);
   await item.click();
   await expectOpenAboveQuestion(hand);
   await expect(field).toHaveValue("draft");

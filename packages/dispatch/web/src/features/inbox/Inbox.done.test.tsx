@@ -744,7 +744,9 @@ test("the record draws each answer's chosen options from their trees, its text, 
     await waitFor(() => expect(within(entry).getByText("Go now.")).toBeTruthy());
     expect(entry.querySelector("time")?.getAttribute("datetime")).toBe(SHIP_ANSWER.at);
     await waitFor(() => expect(entry.querySelector("[data-done-entry-agreed]")).not.toBeNull());
-    expect(entry.querySelector("[data-done-entry-agreed]")?.textContent).toBe("✓ Agreed");
+    const agreed = entry.querySelector("[data-done-entry-agreed]");
+    expect(agreed?.textContent).toBe("Agreed");
+    expect(agreed?.querySelector('svg[data-icon="check"]')).not.toBeNull();
     expect(within(row("ask-1")).getByRole("button", { name: /Agreed/ })).toHaveAttribute(
       "aria-pressed",
       "true"
