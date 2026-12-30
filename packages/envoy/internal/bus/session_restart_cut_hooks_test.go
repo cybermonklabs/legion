@@ -151,15 +151,17 @@ func TestARestartWhoseConsumerWentWithItsStreamSkipsNoMessageOfTheNewOne(t *test
 	nothing := func(*testing.T, *Client, string) {}
 	for i, row := range []struct {
 		name  string
+		same  bool
 		grown bool
 		fails error
 		write func(t *testing.T, owner *Client, session string)
 	}{
-		{"its record cannot be written", false, unwritten, bystander},
-		{"another writer's record comes first", false, nil, another},
-		{"the new stream has grown and its record cannot be written", true, unwritten, nothing},
-		{"the new stream has grown and another writer's record comes first", true, nil, another},
-		{"the new stream has grown and its record is written", true, nil, nothing},
+		{"its record cannot be written", false, false, unwritten, bystander},
+		{"another writer's record comes first", false, false, nil, another},
+		{"the new stream has grown and its record cannot be written", false, true, unwritten, nothing},
+		{"the new stream has grown and another writer's record comes first", false, true, nil, another},
+		{"the new stream has grown and its record is written", false, true, nil, nothing},
+		{"the new stream has the old identity and its record cannot be written", true, false, unwritten, bystander},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -187,7 +189,9 @@ func TestARestartWhoseConsumerWentWithItsStreamSkipsNoMessageOfTheNewOne(t *test
 				if err != nil {
 					return err
 				}
-				info.Config.Metadata = map[string]string{StreamIDMetadataKey: newStream}
+				if !row.same {
+					info.Config.Metadata = map[string]string{StreamIDMetadataKey: newStream}
+				}
 				if err := owner.JS().DeleteStream(Stream); err != nil {
 					return err
 				}
