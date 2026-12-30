@@ -5,20 +5,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/followrows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// StaticRecipientsRules is model's rules as package recipients reads them, since that package
-// imports no package of the server: the one value every caller of recipients.Arms and
-// recipients.Statement passes.
+// StaticRecipientsRules is model's rules and the rows of asks' followers as package recipients
+// reads them, since that package imports no package of the server: the one value every caller of
+// recipients.Arms and recipients.Statement passes.
 var StaticRecipientsRules = recipients.Rules{
 	MentionSession:      model.MentionSessionSQL,
 	MentionAbandoned:    model.MentionAbandonedSQL,
 	PersonWords:         model.PersonWordsSQL,
 	RoleRoutePattern:    model.RoleRoutePattern,
 	SessionRoutePattern: model.SessionRoutePattern,
+	AskFollowers:        followrows.Unchecked,
 }
 
 // The statement finds the event as store.LatestEventID, so it is queued right after
