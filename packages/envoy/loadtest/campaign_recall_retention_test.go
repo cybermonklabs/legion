@@ -72,6 +72,10 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	c.st.Config.ServerCommit, c.st.Config.BaseCommit = testFullServerCommit, testBaseCommit
 	c.st.Config.InstancePrefix, c.st.Config.ProdAddress = "example-scratch-", "192.0.2.9"
 	c.st.Config.Project, c.st.Config.ProdInstance = "example-project", "example-production"
+	c.st.Config.PublicProjects = filepath.Join(root, campaignPublicProjectsFile)
+	if err := writeIndentedJSON(c.st.Config.PublicProjects, publicProjects{ReadAt: at, Keys: testCopyProjects}); err != nil {
+		t.Fatal(err)
+	}
 	f := &recallRetentionFixture{campaign: c, clock: clock, log: log, root: root, claim: "c-retain-rc1-evidence", files: testPreparedRecallFiles("")}
 	version := &campaignRecallVersion{Files: map[string]string{}, Commit: testRecallCommit, Time: campaignDuration(time.Minute)}
 	var content bytes.Buffer

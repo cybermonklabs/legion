@@ -20,6 +20,7 @@ cmd_shape() {
   [ -n "$reuse" ] || die "shape: --reuse-copy <copy.json> is required: the copy.json of the copy the run clones, which start --reuse-copy brings up on the clone"
   [ -f "$reuse" ] || die "shape: --reuse-copy '$reuse' is not a file"
   private_projects_check shape
+  public_projects_check shape "${OPT[public-projects]:-}" "$reuse" "$prepared"
   search_index_rule shape
   replay_mix_check_opts shape
   [ -n "${OPT[legion-sample]:-}" ] ||
