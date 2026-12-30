@@ -883,6 +883,24 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   const cards = page.getByRole("list", { name: "Agent tokens" });
   await expect(cards).toBeVisible();
   await assertPageFits(page);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  await framesPassed(page);
+  const fittingFacts = await tokenCard(page, "Six days left")
+    .locator(":scope > p")
+    .evaluate((line) => {
+      const words = document.createRange();
+      words.selectNodeContents(line);
+      return {
+        fits: words.getBoundingClientRect().width <= line.clientWidth,
+        letterSpacing: getComputedStyle(line).letterSpacing,
+      };
+    });
+  expect(fittingFacts, "a fitting facts line keeps normal letter spacing").toEqual({
+    fits: true,
+    letterSpacing: "normal",
+  });
 
   const labels = await tokenCard(page, "Every scope").evaluate((card, name) => {
     const style = getComputedStyle(card);
@@ -962,7 +980,9 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
     expect(side !== "0px", `${name}'s pills keep their side padding (${side})`).toBe(padded);
   }
   const warning = await colourOf(page, inlineWarningText);
-  const sixDays = tokenCard(page, "Six days left").getByText("in 6d", { exact: true });
+  const sixDays = tokenCard(page, "Six days left").getByText("in 6 days", {
+    exact: true,
+  });
   expect(await sixDays.evaluate((time) => getComputedStyle(time).color)).toBe(warning);
   const eightDays = tokenCard(page, "Eight days left").locator("time").last();
   await expect(eightDays).toHaveAttribute("datetime", tokens.eightDays.expires_at);
@@ -1010,7 +1030,7 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   expect(thirdLines, "the cards, live and ended").toHaveLength(7);
   expect(
     thirdLines.map(({ text }) => text),
-    "the longest live card's third line, and the revoked card's"
+    "the third lines of the live card with 6 days left and of the revoked card"
   ).toEqual(
     expect.arrayContaining([
       expect.stringMatching(/^Created 12mo ago · Used 12mo ago · Expires in [67]d$/),
@@ -1020,6 +1040,65 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   for (const { client, scroll, text } of thirdLines) {
     expect(scroll, `the third line "${text}" cut nowhere`).toBeLessThanOrEqual(client);
   }
+  await assertPageFits(page);
+
+  const longest = {
+    created_at: "2026-06-10T12:00:00Z",
+    expires_at: "2027-05-30T12:00:00Z",
+    last_used_at: "2026-06-12T12:00:00Z",
+  };
+  const revokedAt = "2027-05-01T12:00:00Z";
+  const dated = /^Created 11mo ago · Used 11mo ago · Expires (May 30|30 May)$/;
+  const ownRevoke = "Revoked before the read";
+  const longestCards = [
+    { fields: longest, name: "A year's token", third: dated, token: year },
+    {
+      fields: { ...longest, revoked_at: revokedAt },
+      name: ownRevoke,
+      third: /^Created 11mo ago · Used 11mo ago · Revoked$/,
+      token: tokens.revoked,
+    },
+    {
+      fields: { ...longest, revoked_at: revokedAt, revoked_by: "admin@example.com" },
+      name: "Short-lived token",
+      third: dated,
+      token: tokens.shortLived,
+    },
+  ];
+  await listTokensWith(
+    page,
+    new Map(longestCards.map(({ fields, token }) => [token.id, fields] as const))
+  );
+  await page.clock.setFixedTime(Date.parse("2027-05-10T12:00:00Z"));
+  await page.reload();
+  await page.getByRole("button", { name: /^Ended tokens \(\d+\)$/ }).click();
+  await expect(tokenCard(page, ownRevoke).getByTitle(/ by you$/)).toHaveCount(1);
+  await framesPassed(page);
+  for (const { name, third } of longestCards) {
+    const card = tokenCard(page, name);
+    expect(await card.count(), `the cards of ${name}`).toBe(1);
+    const facts = await card.evaluate((item) => {
+      const line = item.lastElementChild as HTMLElement;
+      return { client: line.clientWidth, scroll: line.scrollWidth, text: line.innerText };
+    });
+    expect(facts.text, `the longest third line of ${name}`).toMatch(third);
+    expect(
+      facts.scroll,
+      `the longest third line of ${name}, "${facts.text}", cut nowhere`
+    ).toBeLessThanOrEqual(facts.client);
+    expect(await drawnLinesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
+  }
+  await assertPageFits(page);
+
+  const at = await page.evaluate((when) => new Date(when).toLocaleString(), revokedAt);
+  await tokenCard(page, ownRevoke).getByRole("button", { exact: true, name: ownRevoke }).tap();
+  const dialog = page.getByRole("dialog", { exact: true, name: ownRevoke });
+  await expect(dialog).toBeVisible();
+  expect(
+    await dialog.evaluate((form) => form.querySelector("p")?.textContent),
+    "the owner's own revoke, with its full time, in the dialog"
+  ).toBe(`dsp_${tokens.revoked.prefix} · revoked ${at} by you`);
+  expect(await wholeWords(dialog), "the dialog's words stand whole in its width").toBe(true);
   await assertPageFits(page);
 });
 
@@ -1287,6 +1366,192 @@ test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps
     "the dialog's title holds the whole name"
   ).toEqual({ cut: false, inside: true, lines: true });
   await dialog.screenshot({ path: testInfo.outputPath("c-c-token-layout-3-390.png") });
+});
+
+async function listTokensWith(
+  page: Page,
+  fields: ReadonlyMap<string, Partial<AgentToken>>
+): Promise<void> {
+  await page.route("**/api/v1/me/agent-tokens", async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.fallback();
+      return;
+    }
+    const response = await route.fetch();
+    const tokens = (await response.json()) as AgentToken[];
+    await route.fulfill({
+      json: tokens.map((token) => ({ ...token, ...fields.get(token.id) })),
+      response,
+    });
+  });
+}
+
+function wholeWords(element: Locator): Promise<boolean> {
+  return element.evaluate((drawn) => drawn.scrollWidth <= drawn.clientWidth);
+}
+
+function revokedCard(card: Locator) {
+  return card.evaluate((item) => {
+    const part = (selector: string) => {
+      const drawn = item.querySelector<HTMLElement>(selector);
+      if (drawn === null) throw new Error(`the card draws no ${selector}`);
+      return drawn;
+    };
+    const measured = (drawn: HTMLElement) => ({
+      ellipsis: getComputedStyle(drawn).textOverflow === "ellipsis",
+      right: drawn.getBoundingClientRect().right,
+      text: drawn.innerText,
+      whole: drawn.scrollWidth <= drawn.clientWidth,
+    });
+    const words = part("button span");
+    const name = measured(words);
+    const start = document.createRange();
+    start.selectNodeContents(words);
+    if (words.firstChild !== null) start.setEnd(words.firstChild, Math.min(5, name.text.length));
+    const ellipsisRoom = name.whole ? 0 : Number.parseFloat(getComputedStyle(words).fontSize);
+    return {
+      edge:
+        item.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(item).paddingRight),
+      facts: measured(part(":scope > p")),
+      mark: measured(part('[title^="Revoked "]')),
+      name: {
+        ...name,
+        startShown: start.getBoundingClientRect().width + ellipsisRoom <= words.clientWidth + 0.5,
+      },
+    };
+  });
+}
+
+test("a token that another person revoked is one line of a table the column holds, and a card of three lines in a narrower column, each with its facts and that person's login whole", async ({
+  page,
+}, testInfo) => {
+  const by = "admin@example.com";
+  const revoked = await mintAsAlice({ name: NAME_40 });
+  await revokeAsAlice(revoked.id);
+  await mintAsAlice({ name: "laptop" });
+  await listTokensWith(page, new Map([[revoked.id, { revoked_by: by }]]));
+  const listed = (await aliceTokens()).find(({ id }) => id === revoked.id);
+  if (listed === undefined) throw new Error("the revoked token is not listed");
+  await page.setViewportSize({ height: 900, width: 1728 });
+  await page.goto("/settings");
+  await expect(tokenList(page)).toBeVisible();
+  await setSettingsColumn(page, 1300);
+  await page.getByRole("button", { name: "Ended tokens (1)" }).click();
+
+  const row = tokenRow(page, NAME_40);
+  const cells = row.getByRole("cell");
+  await expect(cells.last()).toHaveText(/^Revoked .+ by admin@example\.com$/);
+  expect(
+    await cells.evaluateAll((drawn) =>
+      drawn.map((cell) => cell.querySelector("time")?.dateTime ?? cell.textContent)
+    ),
+    "the row's cells"
+  ).toEqual([
+    NAME_40,
+    `dsp_${listed.prefix}`,
+    "Act as youApprove",
+    listed.created_at,
+    "Never",
+    listed.expires_at,
+    listed.revoked_at,
+  ]);
+  expect(await drawnLinesOf(row), "the lines of the revoked token's row").toBe(1);
+  expect((await nameDrawn(row, revoked)).whole, "the 40-character name stands whole").toBe(true);
+  expect(
+    await wholeWords(page.getByRole("table", { name: "Agent tokens" }).locator("xpath=..")),
+    "the table fits its box"
+  ).toBe(true);
+  const section = page.getByRole("region", { name: "Agent tokens" });
+  await section.screenshot({ path: testInfo.outputPath("revoked-by-another-table.png") });
+
+  const card = tokenCard(page, NAME_40);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await expect(card).toHaveCount(1);
+  for (const width of [1440, 896]) {
+    if (width === 896) await setSettingsColumn(page, width);
+    else await framesPassed(page);
+    expect(await drawnLinesOf(card), `the lines of the card at ${width} px`).toBe(3);
+    const { facts, mark, name } = await revokedCard(card);
+    expect(
+      { facts: facts.whole, mark: mark.whole, name: name.whole },
+      `the card's words at ${width} px, each whole`
+    ).toEqual({ facts: true, mark: true, name: true });
+    expect(mark.text).toMatch(/^Revoked \S+ \S+ by admin@example\.com$/);
+    expect(facts.text).toMatch(/^Created .+ · Used never · Expires \S+ \S+$/);
+    await assertPageFits(page);
+    await section.screenshot({ path: testInfo.outputPath(`revoked-by-another-${width}.png`) });
+  }
+});
+
+test("at 390 px the card of a token that another person revoked keeps three lines, its three facts and a readable name, and a tap on its name shows the whole login and the time of the revoke @phone @phone-only", async ({
+  page,
+}, testInfo) => {
+  const team = "the.whole.platform.operations.and.release.team@subsidiary.example.com";
+  const cards = [
+    { by: "admin@example.com", name: "laptop", wholeLogin: true, wholeName: true },
+    { by: team, name: "reader", wholeLogin: false, wholeName: true },
+    { by: team, name: NAME_40, wholeLogin: false, wholeName: false },
+  ];
+  const expires = Date.now() + 366 * DAY_MS - 60_000;
+  const revokers = new Map<string, Partial<AgentToken>>();
+  for (const { by, name } of cards) {
+    const { id, token } = await mintAsAlice({ expires_at: new Date(expires).toISOString(), name });
+    expect((await whoamiWithToken(token)).status, `a read with ${name}`).toBe(200);
+    await revokeAsAlice(id);
+    revokers.set(id, { revoked_by: by });
+  }
+  await listTokensWith(page, revokers);
+  const listed = await aliceTokens();
+  await page.clock.setFixedTime(expires - 6.5 * DAY_MS);
+  await page.goto("/settings");
+  await page.getByRole("button", { name: `Ended tokens (${cards.length})` }).click();
+  await expect(
+    page.getByRole("list", { exact: true, name: "Ended tokens" }).locator(":scope > li")
+  ).toHaveCount(cards.length);
+  await framesPassed(page);
+  for (const { by, name: label, wholeLogin, wholeName } of cards) {
+    const card = tokenCard(page, label);
+    expect(await card.count(), `the cards of ${label}`).toBe(1);
+    expect(await drawnLinesOf(card), `the lines of ${label}'s card`).toBe(3);
+    const { edge, facts, mark, name } = await revokedCard(card);
+    expect(mark.right, `the revoke on ${label}'s card ends inside it`).toBeLessThanOrEqual(
+      edge + 0.5
+    );
+    expect(name.startShown, `the start of the name ${label} can be read`).toBe(true);
+    expect(name.whole, `the name ${label} stands whole`).toBe(wholeName);
+    if (!wholeName) expect(name.ellipsis, `the cut name ${label} ends in an ellipsis`).toBe(true);
+    expect(mark.text.replace(/^Revoked \S+ \S+ by /, ""), `the login on ${label}'s card`).toBe(by);
+    expect(mark.whole, `the login on ${label}'s card stands whole`).toBe(wholeLogin);
+    if (!wholeLogin) expect(mark.ellipsis, `the login cut on ${label}'s card`).toBe(true);
+    expect(facts.text).toMatch(/^Created 12mo ago · Used 12mo ago · Expires \S+ \S+$/);
+    expect(facts.whole, `the facts "${facts.text}" cut nowhere`).toBe(true);
+  }
+  await assertPageFits(page);
+  await page
+    .getByRole("region", { name: "Agent tokens" })
+    .screenshot({ path: testInfo.outputPath("revoked-by-another-390.png") });
+
+  for (const [index, { by, name }] of cards.entries()) {
+    const token = listed.find((each) => each.name === name);
+    if (!token?.revoked_at) throw new Error(`${name} is not listed as revoked`);
+    const at = await page.evaluate((when) => new Date(when).toLocaleString(), token.revoked_at);
+    await tokenCard(page, name).getByRole("button", { exact: true, name }).tap();
+    const dialog = page.getByRole("dialog", { exact: true, name });
+    await expect(dialog).toBeVisible();
+    expect(
+      await dialog.evaluate((form) => form.querySelector("p")?.textContent),
+      `the first line of ${name}'s dialog`
+    ).toBe(`dsp_${token.prefix} · revoked ${at} by ${by}`);
+    expect(await wholeWords(dialog), `${by} stands whole in the width of ${name}'s dialog`).toBe(
+      true
+    );
+    await assertPageFits(page);
+    await dialog.screenshot({
+      path: testInfo.outputPath(`revoked-by-another-dialog-${index + 1}.png`),
+    });
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
 });
 
 async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<void> {
@@ -1966,7 +2231,6 @@ test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its 
   await expect(facts).toHaveText(/ · Expires in 6 days$/, { useInnerText: true });
   const days = facts.getByText("in 6 days", { exact: true });
   await expect(days).toBeVisible();
-  await expect(facts.getByText("in 6d", { exact: true })).toBeHidden();
   const warning = await colourOf(page, inlineWarningText);
   expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(warning);
   const plain = tokenCard(page, laptop.name).locator("time").last();
@@ -1976,6 +2240,79 @@ test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its 
     "the 90-day card's plain date, in a colour other than the warning's"
   ).not.toBe(warning);
   await card.screenshot({ path: testInfo.outputPath("c-c-token-layout-6.png") });
+});
+
+test("at 390 px a token's card writes its days left in full where its own line holds them, else in the narrow words, and chooses again when its line changes @phone @phone-only", async ({
+  page,
+}, testInfo) => {
+  const expires_at = new Date(Date.now() + 6 * DAY_MS).toISOString();
+  const yearAgo = new Date(Date.now() - 359 * DAY_MS).toISOString();
+  const long = { created_at: yearAgo, last_used_at: yearAgo };
+  const first = await mintAsAlice({ expires_at, name: "First six days" });
+  const second = await mintAsAlice({ expires_at, name: "Second six days" });
+  const third = await mintAsAlice({ expires_at, name: "Third six days" });
+  await mintAsAlice({ name: "Spare" });
+  const fields = new Map<string, Partial<AgentToken>>([
+    [second.id, long],
+    [third.id, { created_at: new Date(Date.now() - 92 * DAY_MS).toISOString() }],
+  ]);
+  await listTokensWith(page, fields);
+  await page.goto("/settings");
+  await expect(tokenList(page)).toBeVisible();
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  await framesPassed(page);
+  const warning = await colourOf(page, inlineWarningText);
+  const window = page.viewportSize();
+  const drawn: object[] = [];
+  const expectDays = async (name: string, line: string, days: "in 6 days" | "in 6d") => {
+    const facts = tokenCard(page, name).locator(":scope > p");
+    await expect(facts).toHaveText(`${line} · Expires ${days}`, { useInnerText: true });
+    const read = await facts.evaluate((shown) => {
+      const days = [...shown.querySelectorAll("time")].at(-1) as HTMLElement;
+      const copy = shown.cloneNode(true) as HTMLElement;
+      copy.style.letterSpacing = "normal";
+      ([...copy.querySelectorAll("time")].at(-1) as HTMLElement).textContent = "in 6 days";
+      shown.after(copy);
+      const words = document.createRange();
+      words.selectNodeContents(copy);
+      const inFull = words.getBoundingClientRect().width;
+      copy.remove();
+      return {
+        colour: getComputedStyle(days).color,
+        cut: shown.scrollWidth > shown.clientWidth,
+        inFull,
+        room: shown.getBoundingClientRect().width,
+      };
+    });
+    drawn.push({ days, line, name, ...read });
+    writeFileSync(testInfo.outputPath("days-left-390.json"), JSON.stringify(drawn, null, 2));
+    expect(
+      read.inFull <= read.room,
+      `${name}'s line needs ${read.inFull} px in full and has ${read.room} px`
+    ).toBe(days === "in 6 days");
+    expect(read.cut, `${name}'s line is cut`).toBe(false);
+    expect(read.colour, `the colour of ${name}'s days left`).toBe(warning);
+  };
+  const shortLine = "Created just now · Used never";
+  const longLine = "Created 12mo ago · Used 12mo ago";
+  await expectDays("First six days", shortLine, "in 6 days");
+  await expectDays("Second six days", longLine, "in 6d");
+  await expectDays("Third six days", "Created 3mo ago · Used never", "in 6 days");
+  await assertPageFits(page);
+  await page
+    .getByRole("region", { name: "Agent tokens" })
+    .screenshot({ path: testInfo.outputPath("days-left-390.png") });
+
+  fields.clear();
+  fields.set(first.id, long);
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Revoke Spare" }).click();
+  await expectDays("First six days", longLine, "in 6d");
+  await expectDays("Second six days", shortLine, "in 6 days");
+  expect(page.viewportSize(), "the window kept its size").toEqual(window);
+  await assertPageFits(page);
 });
 
 function shownOnce(page: Page): Locator {

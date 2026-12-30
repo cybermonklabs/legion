@@ -489,6 +489,9 @@ The three share one module, which pins their dependency versions, and one image;
   The router's refusals that write through `apirefusal` follow the version of the path.
   The route's refusal policy and the test binary's check of each refusal body against the committed document hold only the routes in the problem form.
 
+- A deployment administrator can revoke any personal or read-only token without gaining access to the token owner's projects.
+  Owner and administrator revokes share one transaction and invalidate the same identity-cache entry; a repeated revoke preserves the first revoker and time, while an earlier build's revoke keeps its unknown revoker.
+
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
   Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry.

@@ -12,6 +12,7 @@ go_test(
         "access_cases_test.go",
         "access_cases_world_test.go",
         "access_log_test.go",
+        "agent_token_admin_revoke_test.go",
         "agent_token_expiry_test.go",
         "agent_token_mint_test.go",
         "agent_tokens_p0_test.go",

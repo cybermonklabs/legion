@@ -189,11 +189,15 @@ export function AgentTokensSection(): ReactNode {
     method: "DELETE",
     write: (id: string, bounds) => api.revokeAgentToken(id, bounds),
     onSuccess: (_result, id) => {
+      const readOut = queryClient.getQueryState(agentTokensQueryKey)?.fetchStatus !== "idle";
       replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) =>
         current.map((token) =>
-          token.id === id ? { ...token, revoked_at: new Date().toISOString() } : token
+          token.id === id
+            ? { ...token, revoked_at: new Date().toISOString(), revoked_by: null }
+            : token
         )
       );
+      if (!readOut) void queryClient.invalidateQueries({ queryKey: agentTokensQueryKey });
     },
   });
   /** One writing token's scopes, written as the whole set the token is to hold, which never holds
@@ -453,7 +457,14 @@ export function AgentTokensSection(): ReactNode {
           />
         </div>
       ) : null}
-      {tokens.isSuccess ? <TokenList actions={actions} now={now} tokens={tokens.data} /> : null}
+      {tokens.isSuccess ? (
+        <TokenList
+          actions={actions}
+          now={now}
+          person={me.data?.person ?? undefined}
+          tokens={tokens.data}
+        />
+      ) : null}
 
       {signInServed ? (
         <div className={`mt-6 rounded-xl border p-4 ${borderDefault}`}>
@@ -601,6 +612,7 @@ export function AgentTokensSection(): ReactNode {
           offered={writingScopes}
           onCancel={() => setEditing(undefined)}
           onSave={(scopes) => setTokenScopes.mutate({ id: edited.id, name: edited.name, scopes })}
+          person={me.data?.person ?? undefined}
           refusal={
             setTokenScopes.isError && setTokenScopes.variables?.id === edited.id ? (
               <QueryError
