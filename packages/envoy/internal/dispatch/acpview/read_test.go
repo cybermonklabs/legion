@@ -412,6 +412,7 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 			add(asked("open"))
 			for i := range row.calls {
 				call := fmt.Sprint("c", i)
+				add(said("m"+call, strings.Repeat(row.letter, row.letters)))
 				add(asked(call))
 				add(printed(call, strings.Repeat(row.letter, row.letters)))
 				add(fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed"}`, call))
@@ -429,6 +430,9 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 			}
 			if withRow > most+1 || text > 2<<20 || forgotten > 512<<10 {
 				t.Errorf("the view kept the rows of %d calls for %d records, and %d bytes of what the calls said, %d of them of forgotten ones", withRow, most, text, forgotten)
+			}
+			if messages := len(f.replies); messages > rowsInAReply {
+				t.Errorf("the view kept %d messages that could go on", messages)
 			}
 			if page := f.page(row.rows, 1<<19); !page.full || page.start {
 				t.Error("the newest page is not full")
