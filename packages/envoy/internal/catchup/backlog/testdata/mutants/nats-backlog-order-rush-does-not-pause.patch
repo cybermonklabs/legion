@@ -1,0 +1,10 @@
+# nats-backlog-order-rush-does-not-pause: a returning crowd does not pause reading.
+# package: ./internal/catchup/backlog/
+# must fail: TestMailboxChangeForgetsServedRush
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -25,3 +25,3 @@
+ 	p.came = p.came[sort.Search(len(p.came), func(i int) bool { return now.Sub(p.came[i]) < time.Second }):]
+-	return len(p.came) >= Rush && now.Sub(w.since) < RushHold
++	return len(p.came) >= 100*Rush && now.Sub(w.since) < RushHold
+ }

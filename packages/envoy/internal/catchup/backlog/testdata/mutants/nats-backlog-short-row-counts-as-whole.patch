@@ -1,0 +1,10 @@
+# nats-backlog-short-row-counts-as-whole: a short row is read from its list instead of its place.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlay/an_hour_and_every_row_was_made_anew
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -172,3 +172,3 @@
+ 		dueIndex: -1, pageIndex: -1,
+-		newest: request.Listed[0], rowed: request.Rowed, missing: slices.Clone(request.Listed[old:]), blind: !request.Whole,
++		newest: request.Listed[0], rowed: request.Rowed, missing: slices.Clone(request.Listed[old:]), blind: false,
+ 	}

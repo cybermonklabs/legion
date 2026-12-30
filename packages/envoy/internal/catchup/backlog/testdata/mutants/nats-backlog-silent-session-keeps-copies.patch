@@ -1,0 +1,17 @@
+# nats-backlog-silent-session-keeps-copies: silent sessions retain copies for too long.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlay/silent_sessions_keep_no_copies_with_2000_of_them_and_1_GiB_over_four_hours
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -495,3 +495,3 @@
+ 		}
+-		if now.Sub(w.asked) > SessionKeep {
++		if now.Sub(w.asked) > 100*SessionKeep {
+ 			m.drop(w)
+--- a/packages/envoy/internal/catchup/backlog/order.go
++++ b/packages/envoy/internal/catchup/backlog/order.go
+@@ -282,3 +282,3 @@
+ func (m *Mail[T]) schedule(now time.Time, w *session[T]) {
+-	due := w.asked.Add(SessionKeep + time.Nanosecond)
++	due := w.asked.Add(100*SessionKeep + time.Nanosecond)
+ 	if len(w.page) != 0 {

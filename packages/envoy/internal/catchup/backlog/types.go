@@ -1,0 +1,115 @@
+// Package backlog keeps the reader's chain and scheduling rules separate from its clock and storage.
+// Callers supply all times, serialize operations and complete each Work before asking for another.
+// Reading uses separate near and far session orders, two-request reach and one-minute served-session decisions.
+package backlog
+
+import "time"
+
+const (
+	RetryLeast   = 5 * time.Second
+	RetryMost    = 30 * time.Second
+	QuestionHold = 2 * time.Second
+	PageMinimum  = 20
+	PageMaximum  = 100
+	PageKeep     = 15 * time.Second
+	SessionKeep  = 45 * time.Second
+	RowAge       = time.Minute
+	LookupPause  = 50 * time.Millisecond
+	LookupSilent = 2 * time.Minute
+	LookupTries  = 20
+	Batch        = 1000
+	Rush         = 100
+	RushHold     = 15 * time.Second
+	FarWait      = 10 * time.Minute
+	FarShare     = 15 * time.Second
+	HandsOut     = 56_000
+	AnswerIn     = 500 * time.Millisecond
+)
+
+const (
+	Reading  = "reading"
+	Busy     = "busy"
+	Nothing  = "nothing to serve"
+	WrongRow = "the row's newest number is wrong"
+)
+
+// Copy supplies the mailbox number and the predecessor that proves its session chain.
+type Copy interface {
+	BacklogNumber() uint64
+	BacklogBefore() uint64
+}
+
+// Request carries a row's descending list above After, not proof of the chain.
+// Whole says that the list reaches After; Old divides ordinary old numbers from the caller's newer ones.
+type Request struct {
+	SID      string   `json:"sid"`
+	Question uint64   `json:"question"`
+	After    uint64   `json:"after"`
+	Listed   []uint64 `json:"listed"`
+	Whole    bool     `json:"whole,omitempty"`
+	Old      uint64   `json:"old"`
+	Last     uint64   `json:"last"`
+	Mailbox  string   `json:"mailbox"`
+	Rowed    int64    `json:"rowed"`
+	Misfit   bool     `json:"misfit,omitempty"`
+}
+
+// Answer contains a page or a retry delay in milliseconds.
+// First is the lowest mailbox number observed for the original page, including on a resend.
+type Answer[T Copy] struct {
+	Texts      []T      `json:"texts,omitempty"`
+	Gone       uint64   `json:"gone,omitempty"`
+	First      uint64   `json:"first,omitempty"`
+	Beside     []uint64 `json:"beside,omitempty"`
+	RetryAfter int64    `json:"retry_after_ms,omitempty"`
+	Why        string   `json:"why,omitempty"`
+}
+
+// Finding distinguishes an unanswered lookup from an answered absence or a damaged copy.
+type Finding int
+
+const (
+	FoundNothing Finding = iota
+	FoundAbsent
+	FoundCopy
+	FoundUnread
+	FoundGone
+	FoundBeyond
+	FoundOther
+)
+
+// Work is an opaque reading token returned by Mail.Work.
+// From and Until are inclusive; Count limits the copies accepted from that range.
+// Reach permits a second open request through that number without accepting more than Count copies.
+type Work[T Copy] struct {
+	way         *sweep[T]
+	Mailbox     string
+	From, Until uint64
+	Reach       uint64
+	Count       int
+}
+
+// Read pairs a delivered copy with the session identified by its stored subject.
+type Read[T Copy] struct {
+	Session int
+	Text    T
+}
+
+// Lookup is an opaque token for one requested number; return it unchanged to Mail.LookedUp.
+type Lookup[T Copy] struct {
+	Session int
+	SID     string
+	Number  uint64
+	waiting *session[T]
+}
+
+// Stats reports copies and sessions still held by the reader and its near reading position.
+type Stats struct {
+	Ways, Held, Waiting, Answering int
+	Position                       uint64
+}
+
+// GoesOut releases a nonempty final page, a full-enough page, or a page whose oldest copy has waited.
+func GoesOut(ready int, waits time.Duration, last bool) bool {
+	return ready != 0 && (last || ready >= PageMinimum || waits >= RetryLeast)
+}

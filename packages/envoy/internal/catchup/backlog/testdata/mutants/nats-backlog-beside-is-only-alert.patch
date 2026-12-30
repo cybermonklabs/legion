@@ -1,0 +1,9 @@
+# nats-backlog-beside-is-only-alert: a copy beside the chain raises an alert without a notice.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayBeside
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -288,3 +288,2 @@
+ func (m *Mail[T]) tellsBeside(w *session[T], number uint64) {
+-	w.beside = append(w.beside, number)
+ 	m.alert(w.sid, fmt.Sprintf("copy %d stands beside the chain of its session", number))

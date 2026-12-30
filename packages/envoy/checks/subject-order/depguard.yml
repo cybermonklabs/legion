@@ -27,6 +27,19 @@ linters:
   settings:
     depguard:
       rules:
+        backlog:
+          list-mode: strict
+          files:
+            - "**/internal/catchup/backlog/**"
+            - "!$test"
+          allow:
+            - "cmp$"
+            - "container/heap$"
+            - "fmt$"
+            - "maps$"
+            - "slices$"
+            - "sort$"
+            - "time$"
         platform:
           list-mode: lax
           files:

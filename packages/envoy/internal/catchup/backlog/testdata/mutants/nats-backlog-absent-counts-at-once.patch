@@ -1,0 +1,10 @@
+# nats-backlog-absent-counts-at-once: one absent answer counts as damaged.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayRow
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -371,3 +371,3 @@
+ 	}
+-	if found == FoundNothing || found == FoundAbsent && w.tries < LookupTries {
++	if found == FoundNothing || found == FoundAbsent && w.tries < 1 {
+ 		w.askAt = now.Add(LookupPause)

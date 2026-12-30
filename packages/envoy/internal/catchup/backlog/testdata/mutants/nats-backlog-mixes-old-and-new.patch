@@ -1,0 +1,10 @@
+# nats-backlog-mixes-old-and-new: the reader hands out both old and new copies.
+# package: ./internal/catchup/backlog/
+# must fail: TestOnlyOldCopiesEnterTheReader
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -162,3 +162,3 @@
+ func (m *Mail[T]) enters(now time.Time, id int, request Request) *session[T] {
+-	old := sort.Search(len(request.Listed), func(i int) bool { return request.Listed[i] < request.Old })
++	old := sort.Search(len(request.Listed), func(i int) bool { return true })
+ 	if !request.Whole || request.Misfit {

@@ -1,0 +1,10 @@
+# nats-backlog-changed-way-takes-current-copy: a session changing ways is still read for by the old way.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayChanges
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -228,3 +228,3 @@
+ 	m.misses(now, w, text.BacklogNumber())
+-	if w.rides && m.wayOf(w) == way && len(w.missing) != 0 && text.BacklogNumber() > w.last() {
++	if w.rides && len(w.missing) != 0 && text.BacklogNumber() > w.last() {
+ 		m.links(now, w, text)

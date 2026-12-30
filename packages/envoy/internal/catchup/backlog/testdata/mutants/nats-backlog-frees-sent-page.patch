@@ -1,0 +1,9 @@
+# nats-backlog-frees-sent-page: a sent page is freed before it can be sent again.
+# package: ./internal/catchup/backlog/
+# must fail: TestPageKeepsOriginalFirstOnResend
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -459,2 +459,3 @@
+ 	question(answer)
++	m.forgetsPage(w)
+ }

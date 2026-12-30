@@ -1,0 +1,10 @@
+# nats-backlog-far-never-gets-turn: far sessions get no turn while near sessions keep coming.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayFar/while_others_keep_coming
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -58,3 +58,3 @@
+ 		return &m.fars
+-	case !far.IsZero() && now.Sub(far) >= FarWait && now.Sub(now.Truncate(time.Minute)) < FarShare:
++	case !far.IsZero() && now.IsZero() && now.Sub(now.Truncate(time.Minute)) < FarShare:
+ 		return &m.fars

@@ -1,0 +1,10 @@
+# nats-backlog-changed-way-passes-old-position: the old way passes numbers for a session that changed ways.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayChanges
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -315,3 +315,3 @@
+ func (m *Mail[T]) misses(now time.Time, w *session[T], reached uint64) {
+-	for way := m.wayOf(w); w.rides && m.wayOf(w) == way && len(w.missing) != 0 && w.next() < reached; {
++	for ; w.rides && len(w.missing) != 0 && w.next() < reached; {
+ 		switch next := w.next(); {
