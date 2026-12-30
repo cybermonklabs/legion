@@ -141,28 +141,11 @@ func transcriptModel(fields map[string]any, topic string) (contracts.Envelope, s
 	if sender, ok := fields["source_session"].(string); ok {
 		body.SourceSession = sender
 	}
-	key, _ := fields["idempotency_key"].(string)
-	message := listenerMessage(body, contracts.ExpectsReplyUnset)
-	if target, ok := fields["target_session"].(string); ok {
-		item := contracts.AgentSendEnvelope(target, key, message)
-		item.Role, _ = fields["role"].(string)
-		if key == "" {
-			return item, bus.StoredMsgID(item)
-		}
-		return item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(target))
-	}
-	dedupe := bus.PublishDedupePrefix + transcriptID(body.Message)
-	if key != "" {
-		dedupe = bus.PublishDedupePrefix + key
-	}
-	item := contracts.MessageEnvelope(message, topic, dedupe)
+	item := contracts.MessageEnvelope(listenerMessage(body, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+transcriptID(body.Message))
 	if post, ok := fields["dispatch_post"].(listenerwire.DispatchPost); ok {
 		item.SourceEventID = bus.DispatchPostEventID(post)
 	}
-	if key == "" {
-		return item, bus.StoredMsgID(item)
-	}
-	return item, bus.KeyedMsgID(item, item.Topic)
+	return item, bus.StoredMsgID(item)
 }
 
 func transcriptAdmissionOverhead(t *testing.T, fields map[string]any, topic string) int {
@@ -234,13 +217,7 @@ func transcriptPublishOverhead(t *testing.T, route transcriptRoute, calibration 
 	switch {
 	case !size.path:
 		return transcriptAdmissionOverhead(t, calibration, topic)
-	case live && stored:
-		// The publish route forwards the holder's copy on the holder's subject. The copy carries what
-		// the topic's message lacks: the sender's stamp, the role forward's dedupe key prefix and the
-		// holder's epoch.
-		subject := contracts.LegacyAgentSubject(transcriptHolder)
-		return len(route.last(t, subject).Data) + transcriptRelayFrameHeaderBytes(route.in, subject) - transcriptCalibration
-	case !stored:
+	case live || !stored:
 		return transcriptAdmissionFrameOverhead(t, route.in, calibration, topic)
 	default:
 		return transcriptStoredBytes(route.last(t, transcriptKeptLane(role, kind == "dispatch kept for a time"))) - transcriptCalibration
