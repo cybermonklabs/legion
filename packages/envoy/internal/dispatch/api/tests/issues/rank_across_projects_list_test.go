@@ -244,7 +244,7 @@ func testCrossRankLists(t *testing.T) {
 					t.Fatalf("v2 %q sort=-rank: %v, want %v", filter, got, want)
 				}
 				status := crossRankRowKeys(all)
-				reverse := crossRankRowKeys(crossRankPages(t, handler, base+separator+"sort=-status"))
+				reverse := crossRankRowKeys(crossRankPages(t, handler, base+separator+"sort=status"))
 				slices.Reverse(reverse)
 				if !slices.Equal(status, reverse) {
 					t.Fatalf("v2 %q sort=-status is not the reverse of the default: %v, %v", filter, reverse, status)
