@@ -35,7 +35,6 @@
 -- row need not change it while a later version remains recorded.
 --
 -- begin;
--- update outbox set first_publish = null where refusals > 0;
 -- alter table outbox drop column if exists refusals;
 -- alter table answer_questions drop column if exists forward_refusals;
 -- delete from schema_version where version = 20261227120818;
