@@ -112,13 +112,17 @@ func startChildTaskPlanner(rig *childArchitectRig, at time.Time) childTaskPlanne
 		rig.t.Fatalf("launch the child task's planner: %v", err)
 	}
 	turn := at.Truncate(time.Microsecond)
-	machine, _, err := createPinnedForTest(rig.t, rig.sup, rig.ctx, supervise.Claim{
+	if _, err := rig.sup.deps.Store.PutClaim(rig.ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: doorChild, Issue: doorChild, Role: claim.RolePlanner,
 		State: supervise.StateWorking, Generation: 1, Session: "ses-child-planner", Locator: &locator, LastTurnStart: turn,
-	})
-	if err != nil {
+	}); err != nil {
 		rig.t.Fatalf("record the planner working in the child's own tree: %v", err)
 	}
+	machine, unpin, found, err := rig.sup.MachineOf(rig.ctx, token)
+	if err != nil || !found {
+		rig.t.Fatalf("load the child task's planner: found %t, %v", found, err)
+	}
+	rig.t.Cleanup(unpin)
 	return childTaskPlanner{rig: rig, token: token, locator: locator, turn: turn, machine: machine, calls: len(rig.rt.Calls())}
 }
 
