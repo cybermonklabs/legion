@@ -2,6 +2,35 @@ load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
+# Every file of the package but the build's outputs (dist/, legion/) and .cache/, as the whole-
+# package glob each target held before. No target takes it whole; the lists below pick from it.
+_PACKAGE_FILES = glob(
+    ["**"],
+    exclude = [
+        ".cache/**",
+        "dist/**",
+        "legion/**",
+    ],
+)
+
+# The license and notice files at the package root, in any case. scripts/build.ts writes each
+# LICENSE*, LICENCE*, COPYING* and NOTICE* file there into THIRD_PARTY_NOTICES
+# (scripts/third-party-notices.ts), and prepack and `bun pm pack` ship the LICENSE and LICENCE
+# files, so every target that builds the package reads them.
+_LICENSES = [
+    path
+    for path in _PACKAGE_FILES
+    if path.split("/")[0].lower().startswith(("licen", "copying", "notice"))
+]
+
+# The READMEs at the package root, in any case: prepack (scripts/pack-skills.sh) lists README*,
+# and `bun pm pack` ships each README file there whatever package.json's `files` names.
+_READMES = [
+    path
+    for path in _PACKAGE_FILES
+    if path.split("/")[0].lower().startswith("readme")
+]
+
 _CODEX_STAGED = [
     "codex/README.md",
     "codex/bin/dispatch",
@@ -24,7 +53,7 @@ _CODE = glob(
     "package.json",
     "scripts/build.ts",
     "tsconfig.json",
-]
+] + _LICENSES
 
 _BUILD_SCRIPT = "tests/built.sh"
 
@@ -57,19 +86,10 @@ _TEST_FILES = glob(
     ],
 )
 
-# The guides package.json's `files` ships beside the code; README.md comes with _PACK_METADATA.
+# The guides package.json's `files` ships beside README.md, which _READMES holds.
 _GUIDES = [
     "AGENTS.md",
     "ARCHITECTURE.md",
-]
-
-# Prepack (scripts/pack-skills.sh) lists package.json and each README*, LICENSE* and LICENCE* at
-# the package root, in any case, and `bun pm pack` ships the README and LICENSE files there
-# whatever `files` names, so :pack holds every one of them.
-_PACK_METADATA = [
-    path
-    for path in glob(["**"])
-    if path.split("/")[0].upper().startswith(("README", "LICENSE", "LICENCE"))
 ]
 
 _BUILD_SOURCES = _CODE + [
@@ -140,16 +160,9 @@ _BUN_TEST_ENDINGS = tuple([
 
 _TEST_MAIN_DATA = _TEST_DATA + [
     path
-    for path in glob(
-        ["**"],
-        exclude = [
-            "**/*.test.ts",
-            ".cache/**",
-            "dist/**",
-            "legion/**",
-        ],
-    )
-    if path.lower().endswith(_BUN_TEST_ENDINGS) and path not in _TEST_DATA
+    for path in _PACKAGE_FILES
+    if (path.lower().endswith(_BUN_TEST_ENDINGS) and not path.endswith(".test.ts") and
+        path not in _TEST_DATA)
 ]
 
 _UNPACK_BUILT = """
@@ -518,7 +531,7 @@ bun_script_test(
         "bash",
         _PACK_SCRIPT,
     ],
-    data = _BUILD_SOURCES + _GUIDES + _PACK_METADATA + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + _CODEX_STAGED + _PACKED_SCRIPTS + [
+    data = _BUILD_SOURCES + _GUIDES + _READMES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + _CODEX_STAGED + _PACKED_SCRIPTS + [
         _PACK_SCRIPT,
         ":built",
         "//:.github/actions/private-names-packed-plugin/action.yml",
