@@ -267,6 +267,13 @@ def host(
 # The module gives the library that the source makes.
 
 
+def test_a_process_that_has_no_library_takes_no_time_for_ctypes():
+    """Each command of a host imports the package, and few of them run a stage."""
+    says = "import sys, incremental_watch; print('ctypes' in sys.modules)"
+    ran = subprocess.run([sys.executable, "-c", says], capture_output=True, text=True, cwd=CRATE)
+    assert ran.stdout == "False\n", ran.stderr
+
+
 @uses("watch_begin")
 def test_watch_library_is_the_compiled_source(library: str, tmp_path: pathlib.Path):
     if os.environ.get("WATCH_LIBRARY"):

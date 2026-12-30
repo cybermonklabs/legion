@@ -8,7 +8,6 @@ functions stand before those of the C library. What it hears goes to a file that
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import fcntl
 import functools
 import hashlib
@@ -20,8 +19,12 @@ import struct
 import tempfile
 import time
 from collections.abc import Generator, Iterator
+from typing import TYPE_CHECKING
 
 from incremental_watch._places import Places
+
+if TYPE_CHECKING:
+    import ctypes
 
 
 NOTES = "INCREMENTAL_WATCH"
@@ -47,6 +50,8 @@ class Library:
     """The library as this process has it."""
 
     def __init__(self, held: ctypes.CDLL) -> None:
+        import ctypes
+
         self._begin, self._end = held.watch_begin, held.watch_end
         self._begin.argtypes, self._begin.restype = [ctypes.c_char_p], ctypes.c_int
         self._end.argtypes, self._end.restype = [], None
@@ -117,7 +122,9 @@ def write(library: bytes, directory: str) -> str:
 
 @functools.cache
 def loaded(path: str) -> Library:
-    """The library, which this process loads now."""
+    """The library, which this process loads now. Only who has one takes the time for `ctypes`."""
+    import ctypes
+
     return Library(ctypes.CDLL(path))
 
 
