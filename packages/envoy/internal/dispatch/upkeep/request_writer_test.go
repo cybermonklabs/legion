@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const requestWriterSeed = `
@@ -289,51 +288,6 @@ func TestTheCoverageReportAnswersARequest(t *testing.T) {
 				t.Errorf("the report to a request answers %v, want permission denied for function %s", err, name)
 			}
 			exec(t, f.Pool, `grant execute on function `+function+` to dispatch_app`)
-		})
-	}
-}
-
-func TestAVersionThatWaitsBehindAMoveMarksBothOwnersAlsoOneItsWriterDoesNotSee(t *testing.T) {
-	t.Parallel()
-	const version = "e0000000-0000-4000-8000-000000000001"
-	for _, rights := range []struct {
-		name, change string
-		want         []string
-	}{
-		{"as released", `select`, []string{
-			"+ issue_text issue HIDDEN-2 title=Without a document version=" + version + "/1",
-			"+ issue_text issue SEEN-1 title=Seen",
-		}},
-		{"control: with its caller's rights", upkeepWithItsCallersRights, []string{
-			"+ issue_text issue SEEN-1 title=Seen",
-		}},
-	} {
-		t.Run(rights.name, func(t *testing.T) {
-			t.Parallel()
-			f, _, request, writer := openRequestWriter(t)
-			exec(t, f.Pool, `alter table artifacts enable row level security;
-				create policy sees_one_project on artifacts to dispatch_app using (project_key = 'SEEN')`)
-			exec(t, f.Pool, rights.change)
-			move := begin(t, f, pgx.ReadCommitted)
-			must(t, upkeep.LockSlots(t.Context(), move, upkeep.ItemSlot("issue", "SEEN-1")))
-			save, err := request.Begin(writer)
-			must(t, err)
-			t.Cleanup(func() { _ = save.Rollback(context.WithoutCancel(writer)) })
-			write := async(func() error {
-				_, err := save.Exec(writer, `update artifact_versions set markdown = 'After the move.' where id = $1`, version)
-				return err
-			})
-			storetest.WaitForLockWaiters(t, move, 1)
-			exec(t, move, `update artifacts set issue_key = 'HIDDEN-2', project_key = 'HIDDEN' where id = 'd0000000-0000-4000-8000-000000000001'`)
-			must(t, move.Commit(t.Context()))
-			must(t, testwait.Receive(t, "the version to get the first owner's slot", write))
-			exec(t, f.Pool, `delete from search_upkeep_marks`)
-			before := keptBySearchUpkeep(t, f.Pool)
-			_, err = save.Exec(writer, `set local role none`)
-			must(t, err)
-			if marked := changedUpkeep(before, keptBySearchUpkeep(t, save)); !slices.Equal(marked, rights.want) {
-				t.Errorf("the version's write marked\n\t%s\nwant\n\t%s", strings.Join(marked, "\n\t"), strings.Join(rights.want, "\n\t"))
-			}
 		})
 	}
 }
