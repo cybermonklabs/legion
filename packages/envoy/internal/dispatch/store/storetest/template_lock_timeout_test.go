@@ -120,7 +120,7 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		giveUp := time.Now().Add(pgmigrate.LockTimeout + pgmigrate.LockTimeoutRetryPause)
 		c := templateClock(giveUp, true)
 		lockTimeout, statementTimeout := templateBounds(giveUp, true)
-		err := migrateTemplate(ctx, database, c, lockTimeout, statementTimeout)
+		err := migrateTemplate(ctx, database, c, lockTimeout, statementTimeout, nil)
 		// Postgres's lock_timeout, or the run's cut at the same moment (store.Store.MigrateOn), holds
 		// the build until the give-up; the runner's own error says that no retry ran after it.
 		if returned := time.Now(); returned.Before(giveUp) {
