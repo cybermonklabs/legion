@@ -42,13 +42,10 @@ type PrivateProjectsSync struct {
 	Unexplained  []UnexplainedProject
 }
 
-// ConnectPrivateProjects connects in the background. Where triesFirst is true it still tries each
-// server once before it returns, and a server that does not answer holds it for the connect timeout.
-func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, triesFirst bool) (*PrivateProjects, error) {
-	return connectPrivateProjects(name, urls, environment, credential, bus.WithFirstRound(triesFirst))
-}
-
-func connectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, options ...bus.ConnectOption) (*PrivateProjects, error) {
+// ConnectPrivateProjects connects in the background. It still tries each server once before it
+// returns, and a server that does not answer holds it for the connect timeout. An option of
+// bus.StartTries changes that.
+func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, options ...bus.ConnectOption) (*PrivateProjects, error) {
 	option, err := bus.WithProcessCredential(credential)
 	if err != nil {
 		return nil, err

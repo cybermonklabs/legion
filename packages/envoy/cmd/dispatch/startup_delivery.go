@@ -147,7 +147,7 @@ func (state *startupState) connectIntake(extra ...bus.ConnectOption) func(name s
 		if err != nil {
 			return nil, err
 		}
-		return bus.Connect(state.envoyConfig.Envoy.NatsURLs, append(append(options, extra...), bus.WithFirstRound(state.natsClient.Connected()))...)
+		return bus.Connect(state.envoyConfig.Envoy.NatsURLs, append(append(options, extra...), state.natsTries.After(state.natsClient))...)
 	}
 }
 

@@ -12,6 +12,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -130,8 +132,14 @@ func openAt(t *testing.T, servers ...*testnats.Server) map[string]bool {
 
 func startWithOutbox(t *testing.T, urls ...string) (state *startupState, exit func()) {
 	t.Helper()
+	return startWithOutboxOn(t, clock.Real(), urls...)
+}
+
+func startWithOutboxOn(t *testing.T, startClock clock.Clock, urls ...string) (state *startupState, exit func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
+		natsTries:   bus.StartTries{Clock: startClock},
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: urls}}}
 	closeStream, closeNATS := state.connectMessageBus()
 	exit = sync.OnceFunc(func() {
@@ -159,6 +167,31 @@ func TestEachConnectionOfTheStartIsUpWhenItReturnsWhileNATSAnswers(t *testing.T)
 	}
 }
 
+func TestALaterConnectionOfTheStartGoesToTheServerThatTheFirstIsOn(t *testing.T) {
+	t.Parallel()
+	const try = 5 * time.Second
+	silent, silentURL := testnats.Start(t)
+	thaw := silent.Freeze(t)
+	t.Cleanup(thaw)
+	answering, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	state, _ := startWithOutbox(t, silentURL, url)
+	later := laterConnections(state)
+	began := time.Now()
+	for _, connection := range later {
+		connection.open(t)
+	}
+	if took := time.Since(began); took >= try {
+		t.Errorf("the start's %d later connections returned %s after the first of them began, want less than %s: a first try against the silent server lasts %s", len(later), took.Round(time.Millisecond), try, try)
+	}
+	open := openAt(t, answering)
+	for _, connection := range later {
+		if !open[connection.name] {
+			t.Errorf("once each connect returned, the server that answers holds %v open, want %s among them", slices.Sorted(maps.Keys(open)), connection.name)
+		}
+	}
+}
+
 func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
 	t.Parallel()
 	const try = 5 * time.Second
@@ -166,11 +199,13 @@ func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
 		name        string
 		servers     int
 		beforeStart bool
+		sinceStart  time.Duration
 		within      time.Duration
 	}{
-		{"silent from the start", 1, true, try},
-		{"silent from the start at two addresses", 2, true, try},
-		{"silent after the first connection", 1, false, 2 * try},
+		{"silent from the start", 1, true, 0, try},
+		{"silent from the start at two addresses", 2, true, 0, try},
+		{"silent after the first connection", 1, false, 0, 2 * try},
+		{"silent after the first connection, 12 s into the start", 1, false, 12 * time.Second, try},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -190,10 +225,12 @@ func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
 			if row.beforeStart {
 				freeze()
 			}
-			state, _ := startWithOutbox(t, urls...)
+			startClock := clocktest.New(time.Now())
+			state, _ := startWithOutboxOn(t, startClock, urls...)
 			if !row.beforeStart {
 				freeze()
 			}
+			startClock.Advance(row.sinceStart)
 			later := laterConnections(state)
 			began := time.Now()
 			for _, connection := range later {

@@ -57,7 +57,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		if boot.StreamKeepPeriod > 0 {
 			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
 		}
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
+		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, append(options, state.natsTries.First())...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -143,7 +143,7 @@ func (state *startupState) openAgentStream(publisher *bus.Client) (source *agent
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := bus.Dial("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, append(options, bus.WithFirstRound(publisher.Connected()))...)
+	conn, err := bus.Dial("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, append(options, state.natsTries.After(publisher))...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -167,7 +167,7 @@ func (state *startupState) startOutboxDial() <-chan outboxDial {
 		return dialed
 	}
 	go func() {
-		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) }, credential)
+		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) }, credential, state.natsTries.First())
 		dialed <- outboxDial{path, err}
 	}()
 	return dialed

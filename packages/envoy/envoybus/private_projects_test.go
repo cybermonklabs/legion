@@ -773,7 +773,7 @@ func TestThePrivateProjectsWriterTakesTheHandedCredential(t *testing.T) {
 		return "", false
 	}
 	writer, err := envoybus.ConnectPrivateProjects("handed-token", []string{hub.URL()}, environment,
-		natscred.Credential{ServiceTokenFile: hub.dispatchToken, ServiceTokenFileSet: true}, true)
+		natscred.Credential{ServiceTokenFile: hub.dispatchToken, ServiceTokenFileSet: true})
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
 	testwait.Eventually(t, "the writer's connection, admitted through the handed token", writer.Connected)

@@ -24,6 +24,14 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
+func noEnvironment(string) (string, bool) { return "", false }
+
+func startAccepting(t *testing.T) (address string) {
+	t.Helper()
+	_, address = testnats.StartConfig(t, "authorization { users: [{ user: service, password: service }] }\n", nil, false)
+	return address
+}
+
 func serverName(index int) string { return fmt.Sprintf("server %d", index) }
 
 func fakeServers(t *testing.T, kinds ...string) (urls []string, dialled func() []string) {
@@ -74,7 +82,7 @@ func fakeServersHeld(t *testing.T, hold func(), kinds ...string) (urls []string,
 func dialForChanges(t *testing.T, urls []string) (conn *nats.Conn, changes <-chan error) {
 	t.Helper()
 	heard := make(chan error, 1000)
-	conn, err := Dial("service", urls, func(string) (string, bool) { return "", false }, WithConnectInBackground(), WithPromptReconnect(),
+	conn, err := Dial("service", urls, noEnvironment, WithConnectInBackground(), WithPromptReconnect(),
 		WithCredential(nats.UserInfo("service", "service"), nil), WithLogger(slog.New(slog.DiscardHandler)),
 		WithConnectionChanges(func(_ bool, err error) { heard <- err }))
 	require.NoError(t, err)
@@ -138,7 +146,7 @@ func TestConnectionChangesReadAShortAddressAsNATSDoes(t *testing.T) {
 
 func TestConnectionChangesTellOfTheFirstAddressThatAccepts(t *testing.T) {
 	t.Parallel()
-	_, accepting := testnats.StartConfig(t, "authorization { users: [{ user: service, password: service }] }\n", nil, false)
+	accepting := startAccepting(t)
 	for _, kinds := range [][]string{nil, {"refuses"}, {"ends", "refuses"}} {
 		t.Run(strings.Join(append(slices.Clone(kinds), "accepts"), ","), func(t *testing.T) {
 			t.Parallel()
@@ -179,9 +187,9 @@ func TestConnectionChangesLeaveTheBussOwnCallbacks(t *testing.T) {
 		"down: " + nats.ErrAuthorization.Error(), "retry failed", "up", "reconnected"}, called)
 }
 
-func TestAConnectWithNoFirstRoundLeavesEachTryToTheBackground(t *testing.T) {
+func TestAConnectAfterOneThatIsDownLeavesEachTryToTheBackground(t *testing.T) {
 	t.Parallel()
-	_, accepting := testnats.StartConfig(t, "authorization { users: [{ user: service, password: service }] }\n", nil, false)
+	accepting := startAccepting(t)
 	for _, row := range []struct {
 		name      string
 		ends      int
@@ -198,7 +206,7 @@ func TestAConnectWithNoFirstRoundLeavesEachTryToTheBackground(t *testing.T) {
 			t.Cleanup(redial)
 			urls, _ = fakeServers(t, slices.Repeat([]string{"ends"}, row.ends)...)
 			urls = append(urls, accepting)
-			environment = func(string) (string, bool) { return "", false }
+			environment = noEnvironment
 			if row.noAddress {
 				server, err := url.Parse(accepting)
 				require.NoError(t, err)
@@ -210,7 +218,7 @@ func TestAConnectWithNoFirstRoundLeavesEachTryToTheBackground(t *testing.T) {
 			}
 			logged = &logtest.Buffer{}
 			return urls, environment, redial, []DialOption{
-				WithConnectInBackground(), WithFirstRound(false), WithCredential(nats.UserInfo("service", "service"), nil),
+				WithConnectInBackground(), new(StartTries).After(new(Client)), WithCredential(nats.UserInfo("service", "service"), nil),
 				WithLogger(slog.New(slog.NewTextHandler(logged, nil))),
 				WithRedialWait(func(int, time.Duration) time.Duration { <-held; return 0 }),
 			}, logged
@@ -253,7 +261,7 @@ func TestAConnectWithNoFirstRoundLeavesEachTryToTheBackground(t *testing.T) {
 // Each address before the last one holds its try for the whole connect timeout, on a test clock.
 func TestAConnectInTheBackgroundHoldsItsCallerForThreeSilentAddressesAtMost(t *testing.T) {
 	t.Parallel()
-	_, accepting := testnats.StartConfig(t, "authorization { users: [{ user: service, password: service }] }\n", nil, false)
+	accepting := startAccepting(t)
 	for _, row := range []struct {
 		name       string
 		silent     int
@@ -280,7 +288,7 @@ func TestAConnectInTheBackgroundHoldsItsCallerForThreeSilentAddressesAtMost(t *t
 			if row.background {
 				options = append(options, WithConnectInBackground())
 			}
-			conn, err := Dial("service", append(urls, accepting), func(string) (string, bool) { return "", false }, options...)
+			conn, err := Dial("service", append(urls, accepting), noEnvironment, options...)
 			require.NoError(t, err)
 			t.Cleanup(conn.Close)
 			require.Equal(t, row.connected, conn.IsConnected(), "connected once the connect returned, after the tries of %v", dialled())
@@ -289,6 +297,141 @@ func TestAConnectInTheBackgroundHoldsItsCallerForThreeSilentAddressesAtMost(t *t
 				return conn.Status().String(), conn.IsConnected()
 			})
 			require.NotContains(t, logged.String(), natsconn.ConnectionUnprinted, "a line names an address that was left out as a failed try")
+		})
+	}
+}
+
+func relayWhile(t *testing.T, server string, admit func() bool) (address string) {
+	t.Helper()
+	upstream, err := url.Parse(server)
+	require.NoError(t, err)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if !admit() {
+				_ = client.Close()
+				continue
+			}
+			hub, err := net.Dial("tcp", upstream.Host)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			for _, way := range [][2]net.Conn{{client, hub}, {hub, client}} {
+				go func() {
+					_, _ = io.Copy(way[0], way[1])
+					_ = way[0].Close()
+					_ = way[1].Close()
+				}()
+			}
+		}
+	}()
+	return "nats://" + listener.Addr().String()
+}
+
+const startConnectionsAfterTheFirst = 6
+
+func connectFirstOfAStart(t *testing.T, tries *StartTries, urls ...string) *Client {
+	t.Helper()
+	first, err := Connect(urls, WithName("first"), WithEnvironment(noEnvironment), WithConnectInBackground(), tries.First(),
+		WithCredential(nats.UserInfo("service", "service"), nil), WithLogger(slog.New(slog.DiscardHandler)))
+	require.NoError(t, err)
+	t.Cleanup(first.Close)
+	testwait.Eventually(t, "the first connection to be up", first.Connected)
+	return first
+}
+
+func dialAfter(t *testing.T, tries *StartTries, first *Client, urls []string, options ...DialOption) *nats.Conn {
+	t.Helper()
+	conn, err := Dial("later", urls, noEnvironment, append(options, WithConnectInBackground(), tries.After(first),
+		WithCredential(nats.UserInfo("service", "service"), nil), WithLogger(slog.New(slog.DiscardHandler)))...)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+func TestEachLaterConnectionOfAStartBeginsAtTheServerTheFirstIsOn(t *testing.T) {
+	t.Parallel()
+	accepting := startAccepting(t)
+	startClock := clocktest.New(time.Now())
+	silent, dialled := fakeServersHeld(t, func() { startClock.Advance(connectTimeout) }, "ends")
+	urls := append(silent, accepting)
+	tries := &StartTries{Clock: startClock}
+	first := connectFirstOfAStart(t, tries, urls...)
+	for range startConnectionsAfterTheFirst {
+		require.True(t, dialAfter(t, tries, first, urls).IsConnected(), "a later connection was not up once its connect returned")
+	}
+	startClock.Advance(firstRoundBound)
+	conn := dialAfter(t, tries, first, urls)
+	testwait.Eventually(t, "the connection that the start left to the background to be up", conn.IsConnected)
+	require.Equal(t, []string{serverName(1)}, dialled(), "the tries of the address that answers nothing, where the first connection's is the only one")
+}
+
+func TestTheConnectionsOfOneStartShareTheBoundOfTheirFirstTries(t *testing.T) {
+	t.Parallel()
+	accepting := startAccepting(t)
+	for _, row := range []struct {
+		name         string
+		first, later time.Duration
+		dropsLater   bool
+		connected    int
+		tried        []time.Duration
+	}{
+		{"each later connection is dropped after 5 s", 0, connectTimeout, true, 0,
+			[]time.Duration{0, 0, 5 * time.Second, 10 * time.Second}},
+		{"each try connects after 4 s", 4 * time.Second, 4 * time.Second, false, 2,
+			[]time.Duration{0, 4 * time.Second, 8 * time.Second}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			began := time.Now()
+			startClock := clocktest.New(began)
+			var mu sync.Mutex
+			var tried []time.Duration
+			started := false
+			address := relayWhile(t, accepting, func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if started {
+					return true
+				}
+				tried = append(tried, startClock.Now().Sub(began))
+				if len(tried) == 1 {
+					startClock.Advance(row.first)
+					return true
+				}
+				startClock.Advance(row.later)
+				return !row.dropsLater
+			})
+			held := make(chan struct{})
+			redial := sync.OnceFunc(func() { close(held) })
+			t.Cleanup(redial)
+			tries := &StartTries{Clock: startClock}
+			first := connectFirstOfAStart(t, tries, address)
+			var later []*nats.Conn
+			connected := 0
+			for range startConnectionsAfterTheFirst {
+				conn := dialAfter(t, tries, first, []string{address}, WithRedialWait(func(int, time.Duration) time.Duration { <-held; return 0 }))
+				if conn.IsConnected() {
+					connected++
+				}
+				later = append(later, conn)
+			}
+			mu.Lock()
+			started = true
+			mu.Unlock()
+			require.Equal(t, row.tried, tried, "when the start began each try, from its first one")
+			require.Equal(t, row.connected, connected, "the later connections that were up once their connects returned")
+			redial()
+			for _, conn := range later {
+				testwait.Eventually(t, "each later connection to be up once the server takes connections", conn.IsConnected)
+			}
 		})
 	}
 }

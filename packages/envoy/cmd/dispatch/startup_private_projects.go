@@ -36,7 +36,7 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 }
 
 func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, error) {
-	return envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsClient.Connected())
+	return envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.After(state.natsClient))
 }
 
 func (state *startupState) awaitPrivateProjects() {
