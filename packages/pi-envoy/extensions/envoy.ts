@@ -8319,7 +8319,7 @@ function installReconcile(
         (topic) => saved?.ended?.[topic] !== undefined
       )
     ) {
-      roleTopicFollows.open(former, vars.sessionID);
+      roleTopicFollows.open(launchSpelling(former), vars.sessionID);
     }
     const unended = Object.keys(saved?.follows ?? {}).filter(
       (topic) =>
@@ -8430,6 +8430,16 @@ function installReconcile(
     branch.findLast(isRoleClaimEntry)?.data;
   later.transcriptRoleRecord = transcriptRoleRecord;
 
+  const launchSpelling = (role: string): string => {
+    if (sessionRole === undefined || listenerRoleKey(role) !== listenerRoleKey(sessionRole)) {
+      return role;
+    }
+    const held = registrationState.heldRole();
+    return held !== undefined && listenerRoleKey(held) === listenerRoleKey(sessionRole)
+      ? held
+      : sessionRole;
+  };
+
   const launchRoleOver = (
     id: string,
     record: RoleClaimEntry["data"] | undefined
@@ -8445,10 +8455,7 @@ function installReconcile(
       record.launch_role !== undefined &&
       listenerRoleKey(record.launch_role) === listenerRoleKey(sessionRole);
     if (movedUnderLaunch) return undefined;
-    const held = registrationState.heldRole();
-    return held !== undefined && listenerRoleKey(held) === listenerRoleKey(sessionRole)
-      ? held
-      : sessionRole;
+    return launchSpelling(sessionRole);
   };
 
   const recordedRole = (id: string, branch: readonly unknown[]): string | null | undefined => {
@@ -8460,7 +8467,9 @@ function installReconcile(
       registrationState.heldRole() !== undefined
     );
     if (!mayAct) return undefined;
-    return launchRoleOver(id, record) ?? record.role;
+    return (
+      launchRoleOver(id, record) ?? (record.role === null ? null : launchSpelling(record.role))
+    );
   };
 
   const ROLE_READ_FAILED = Symbol("the role read failed");
@@ -8488,7 +8497,7 @@ function installReconcile(
       held !== undefined && holdID !== undefined && lineage.includes(holdID) ? held : undefined;
     if (heldHere !== undefined && record !== undefined) return want(heldHere);
     if (sessionRole !== undefined && sessionRoleRefusal(id, sessionRole) === undefined) {
-      return sessionRole;
+      return launchSpelling(sessionRole);
     }
     if (heldHere !== undefined) return want(heldHere);
     const laneRole = (row: Interest | undefined): string | undefined => {
