@@ -1,14 +1,14 @@
 # nats-flow-control-forms-widened: the forms, which both select the grants and write the entries, widen to $JS.FC.>, so every watcher's grant is refused its flow-control answer and, with js_ack_fc_v2 off, the listener grant's watcher of KV_envoy_interests stalls at the flow-control window.
 # package: ./infra/core/
-# must fail: TestAnotherBucketsWatcherKeepsItsFlowControl/flag-off
+# must fail: TestAnotherBucketsWatcherKeepsItsFlowControl/first-hold/flag-off
 --- a/packages/envoy/natsgrant/flow_control.go
 +++ b/packages/envoy/natsgrant/flow_control.go
-@@ -8,7 +8,7 @@
- )
+@@ -9,7 +9,7 @@
+ const flowControlDenyStore = "envoy_context_records"
  
  var flowControlForms = [...]string{
--	jsFlow + kvStream + native.ContextRecordsBucket + ".>",
+-	jsFlow + kvStream + flowControlDenyStore + ".>",
 +	jsFlow + ">",
- 	jsFlow + "_.*." + kvStream + native.ContextRecordsBucket + ".>",
+ 	jsFlow + "_.*." + kvStream + flowControlDenyStore + ".>",
  }
  

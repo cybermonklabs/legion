@@ -7,7 +7,7 @@
 # must fail: TestTodaysOperationsWorkThroughCLIENTS
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -536,7 +536,7 @@
+@@ -519,7 +519,7 @@
  }
  
  func clientsKeyWrites() []string {
@@ -15,4 +15,4 @@
 +	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, native.PresenceBucket)
  }
  
- func flowControlPair(services []ContextService) []DisjointPair {
+ func placements(step Step, storeAccounts []string) []Placement {

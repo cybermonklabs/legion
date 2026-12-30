@@ -1,0 +1,16 @@
+# nats-verify-fc-export-create-unchecked: flow-control-export passes an export of a declared stream's flow control to an account that imports no create of the stream's consumers, or the create of one alone.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/fc-export-without-a-create
+# must fail: TestTheVerifierRefuses/fc-export-with-one-consumers-create
+# must fail: TestTheVerifierRefuses/fc-export-to-notifications
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -877,7 +877,7 @@
+ 		stream := strings.TrimSuffix(strings.TrimPrefix(subject, jsFlow), ".>")
+ 		held := subject == jsFlow+stream+".>" && j.holder(stream) == account
+ 		for _, name := range to {
+-			if !held || !j.createsEachConsumer(name, account, stream) {
++			if !held {
+ 				j.refuse(RuleFlowControlExport, account, subject, "it lets %s answer flow control for consumers of %s that %s may not create", name, account, name)
+ 			}
+ 		}

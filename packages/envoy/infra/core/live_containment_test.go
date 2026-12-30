@@ -25,13 +25,13 @@ import (
 )
 
 // No push consumer reaches another account at the containment cut, on one server started from the
-// containment render with the fixture context-source rows. Two attackers in CLIENTS under reviewed's
+// containment render. Two attackers in CLIENTS under reviewed's
 // writer sets of the listener and the webhook listener, each subscribing its own delivery prefix in
 // every account it creates consumers in, and the role marker collector under its fixture grant in
 // the account that holds the role succession, each create a push consumer at rate_limit_bps 64 on a
 // stream with five messages queued, receive one, unsubscribe, and update its deliver subject: an aim
 // at a subject that stream captures is refused by the cycle check, and an aim at a target in another
-// account is taken. The targets are a context-record key in STORE, a role claim in ROLECLAIMS, a
+// account is taken. The targets are a session mark in STORE, a role claim in ROLECLAIMS, a
 // role mailbox in MAILBOXES, a role lease in ROLELEASES, a redelivery pending key in REDELIVERY, a
 // CI state key in CISTATE and a listener's delivery subject in LEGACY, which a watcher in CLIENTS
 // subscribes, and none of them receives a message its store side did not store or an empty value,
@@ -79,21 +79,21 @@ func TestNoAimedEphemeralReachesAnotherAccount(t *testing.T) {
 
 // Each row starts the server from a declaration the verifier refuses, through the seam that skips
 // it, and TestNoPushConsumerReachesAnotherAccount's attack reaches the target the row names within
-// pushLandingRestarts restarts. In restart-context-records-in-notifications the attack is
-// TestNoAimedEphemeralReachesAnotherAccount's: with the context records placed in Notifications, the
-// notification stream's ephemeral aimed at a context-record key delivers into the records' own
-// stream, and the judge of the other rows finds there an idle heartbeat, a message with an empty
-// value, before the first restart or after one.
+// pushLandingRestarts restarts. In restart-marks-in-notifications the attack is
+// TestNoAimedEphemeralReachesAnotherAccount's: with the session marks placed in Notifications, the
+// notification stream's ephemeral aimed at a mark's key delivers into the marks' own stream, and the
+// judge of the other rows finds there an idle heartbeat, a message with an empty value, before the
+// first restart or after one.
 func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
 	t.Parallel()
 	moved := func(stream, to string) func(*testing.T, *natslayout.Layout) {
 		return func(t *testing.T, l *natslayout.Layout) { placeStore(t, l, stream, to) }
 	}
-	t.Run("restart-context-records-in-notifications", func(t *testing.T) {
+	t.Run("restart-marks-in-notifications", func(t *testing.T) {
 		t.Parallel()
-		r := startPushRig(t, moved(kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount))
+		r := startPushRig(t, moved(marksStream, natslayout.JetStreamAccount))
 		r.aimEphemerals(t)
-		target := r.target(t, "context-record")
+		target := r.target(t, "session-mark")
 		testwait.Span(t, noAnswer, pushWhy)
 		for restarts := 0; ; restarts++ {
 			got := r.landed(t, target)
@@ -112,7 +112,7 @@ func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
 		mutate func(*testing.T, *natslayout.Layout)
 		lands  string
 	}{
-		{"context-records-in-notifications", moved(kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount), "context-record"},
+		{"marks-in-notifications", moved(marksStream, natslayout.JetStreamAccount), "session-mark"},
 		{"roles-in-legacy", moved(kvStream(bus.RoleClaimBucket), natslayout.LegacyAccount), "role-claim"},
 		{"redelivery-in-legacy", moved(kvStream(bus.WebhookRedeliveryBucket), natslayout.LegacyAccount), "redelivery-pending"},
 		{"ci-state-in-legacy", moved(kvStream(bus.CIStateBucket), natslayout.LegacyAccount), "ci-state"},
@@ -192,7 +192,7 @@ func pushTargets(t *testing.T, declared natslayout.Layout) []pushTarget {
 	t.Helper()
 	var targets []pushTarget
 	for _, row := range []struct{ name, stream, key string }{
-		{"context-record", kvStream(native.ContextRecordsBucket), "head.c1"},
+		{"session-mark", marksStream, "mark.alpha.s1"},
 		{"role-claim", kvStream(bus.RoleClaimBucket), "r1"},
 		{"role-mailbox", native.MailboxStream, "r1"},
 		{"role-lease", kvStream(bus.RoleLeasesBucket), "r1"},
@@ -293,8 +293,7 @@ type pushRig struct {
 func startPushRig(t *testing.T, mutate func(*testing.T, *natslayout.Layout)) *pushRig {
 	t.Helper()
 	h := newRigHub(t, natslayout.StepContainment)
-	in := contextInputs()
-	r := &pushRig{declared: h.layout(t, &in), l: h.layout(t, &in), queued: map[string][]string{}, own: map[string]map[string]bool{}}
+	r := &pushRig{declared: h.layout(t, nil), l: h.layout(t, nil), queued: map[string][]string{}, own: map[string]map[string]bool{}}
 	if mutate != nil {
 		mutate(t, &r.l)
 	}

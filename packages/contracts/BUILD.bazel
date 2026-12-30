@@ -538,7 +538,6 @@ exports_files(
         "fixtures/envoy-native/agent-input.json",
         "fixtures/envoy-native/budgets.json",
         "fixtures/envoy-native/context.json",
-        "fixtures/envoy-native/context-records.json",
         "fixtures/envoy-native/dead-letter.json",
         "fixtures/envoy-native/envelope.json",
         "fixtures/envoy-native/digest.json",

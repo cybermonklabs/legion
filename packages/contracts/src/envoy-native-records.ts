@@ -1,7 +1,6 @@
 import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { ENVOY_CONTEXT_MAX_TOPICS, envoyTopicDigest } from "./envoy-native-context-records";
-import { textDigest } from "./envoy-native-digest";
+import { envoyTopicDigest, textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { bodyText, encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import {
@@ -72,7 +71,7 @@ export type EnvoyTransferFloorUnknownReason = (typeof ENVOY_TRANSFER_FLOOR_UNKNO
 
 export const ENVOY_TRANSFER_TOPIC_KEY_TOKEN = "t" as const;
 export const ENVOY_TRANSFER_KEY_TAG = "envoy-transfer-key-v1" as const;
-export const ENVOY_TRANSFER_MAX_TOPICS = ENVOY_CONTEXT_MAX_TOPICS;
+export const ENVOY_TRANSFER_MAX_TOPICS = 256;
 export const ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES = 256;
 
 export const ENVOY_PRESENCE_LIMITS = {

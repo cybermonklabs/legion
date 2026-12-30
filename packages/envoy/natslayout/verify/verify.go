@@ -55,10 +55,7 @@ const (
 	RuleDeliveryPrefix         Rule = "delivery-prefix"
 	RuleJetStreamAccountImport Rule = "jetstream-account-import"
 	RuleStreamConfigCut        Rule = "stream-config-cut"
-	RuleFreeNameDeny           Rule = "free-name-deny"
-	RuleContextSourceCrossing  Rule = "context-source-crossing"
 	RuleDoubleDelivery         Rule = "double-delivery"
-	RuleDisjointPair           Rule = "disjoint-pair"
 	RuleJSAPIAlias             Rule = "jsapi-alias"
 	RuleFlowControlExport      Rule = "flow-control-export"
 	RuleCatchupSessionImport   Rule = "catchup-session-import"
@@ -109,15 +106,14 @@ type Grants map[natslayout.Occupant]natsgrant.Permissions
 // Input is what Check judges: the step's layout, the grants of its occupants, the writer sets each
 // planned cut leaves (judged at the containment step in place of Grants for each occupant they
 // name, but a static user that Grants holds, whose grant is the one the hub renders), the subjects
-// each stream captures by its name, the context source's consumer names, each account's consumers
-// by their names, and the kind, as natsgrant names it, of each static user whose grant a kind's
-// builder makes, by the user's name, where a rule reads that kind.
+// each stream captures by its name, each account's consumers by their names, and the kind, as
+// natsgrant names it, of each static user whose grant a kind's builder makes, by the user's name,
+// where a rule reads that kind.
 type Input struct {
 	Layout           natslayout.Layout
 	Grants           Grants
 	CutWriters       Grants
 	Captures         map[string][]string
-	ConsumerNames    []string
 	AccountConsumers map[string][]string
 	StaticKinds      map[string]string
 
@@ -163,8 +159,7 @@ func CutWriters(step natslayout.Step) Grants {
 // (controlCaptures) that l places, and of no other stream l places, the hold barrier, the
 // mailboxes and catch-up's requests among them; each account's consumers that topology and the
 // intake stores declare on the streams l places there; and the writer sets each planned cut leaves
-// at l's step. It names no consumer of the context source, those come from the tests, and no
-// static user's kind, which the render sets.
+// at l's step. It names no static user's kind, which the render sets.
 func InputFor(l natslayout.Layout, grants Grants) Input {
 	declared := map[string]topology.Store{}
 	for _, s := range topology.Declared() {

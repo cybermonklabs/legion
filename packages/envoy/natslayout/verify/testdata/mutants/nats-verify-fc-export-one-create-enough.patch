@@ -1,0 +1,14 @@
+# nats-verify-fc-export-one-create-enough: flow-control-export takes the create of one consumer as the create of each, so an account that creates one reader answers the flow control of every reader of the stream.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/fc-export-with-one-consumers-create
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -887,7 +887,7 @@
+ func (j *judge) createsEachConsumer(name, from, stream string) bool {
+ 	a := j.account(name)
+ 	return a != nil && slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool {
+-		return i.From == from && subjectUnder(jsAPI+"CONSUMER.CREATE."+stream+".>", i.Subject)
++		return i.From == from && natsgrant.SubjectsOverlap(jsAPI+"CONSUMER.CREATE."+stream+".>", i.Subject)
+ 	})
+ }
+ 

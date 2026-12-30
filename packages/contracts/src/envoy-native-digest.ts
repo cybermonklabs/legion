@@ -6,7 +6,7 @@ export const PUBLICATION_DIGEST_TAG = "envoy-publication-digest-v1";
 export const COPY_ID_TAG = "envoy-copy-id-v1";
 export const FANOUT_MARKER_ID_TAG = "envoy-fanout-marker-id-v1";
 export const GAP_LOSS_RECORD_KEY_TAG = "envoy-gap-loss-record-key-v1";
-export const GAP_CHALLENGE_RECORD_KEY_TAG = "envoy-gap-challenge-record-key-v1";
+export const ENVOY_TOPIC_DIGEST_TAG = "envoy-topic-v1" as const;
 export const REGISTRATION_MARKER_ID_TAG = "envoy-registration-marker-id-v1";
 
 export const PUBLICATION_DIGEST_HEADER = "Envoy-Publication-Digest";
@@ -109,6 +109,10 @@ export function textDigest(tag: string, texts: readonly string[]): string {
     tag,
     texts.map((text) => ({ text }))
   );
+}
+
+export function envoyTopicDigest(topic: string): string {
+  return textDigest(ENVOY_TOPIC_DIGEST_TAG, [topic]);
 }
 
 export function publicationDigest(

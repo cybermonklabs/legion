@@ -88,6 +88,24 @@ func (r *recordReader) required(keys ...string) {
 	}
 }
 
+func (r *recordReader) refuseRepeatedMember(raw []byte, apart ...string) {
+	if r.failed() != nil {
+		return
+	}
+	named := map[string]bool{}
+	for _, member := range jsonMembers(raw) {
+		name, found := member.name, named[member.name]
+		if !found && !slices.Contains(apart, name) {
+			_, name, found = scanJSONValue(member.value, 0)
+		}
+		if found {
+			r.fail("repeated member %s", name)
+			return
+		}
+		named[member.name] = true
+	}
+}
+
 func (r *recordReader) has(key string) bool {
 	_, ok := r.fields[key]
 	return ok
@@ -155,6 +173,14 @@ func (r *recordReader) matching(key string, valid func(string) bool, what string
 	var value string
 	if r.decode(key, &value, what) && !valid(value) {
 		r.fail("%s is not %s", key, what)
+	}
+	return value
+}
+
+func (r *recordReader) word(key string, words []string) string {
+	var value string
+	if r.decode(key, &value, "a string") && !slices.Contains(words, value) {
+		r.fail("%s %q is none of %v", key, value, words)
 	}
 	return value
 }

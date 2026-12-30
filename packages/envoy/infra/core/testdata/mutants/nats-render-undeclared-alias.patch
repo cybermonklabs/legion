@@ -2,7 +2,6 @@
 # package: ./infra/core/
 # must fail: TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias/first-hold
 # must fail: TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias/containment
-# must fail: TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias/context-rows
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
 @@ -107,6 +107,8 @@
@@ -10,7 +9,7 @@
  			if i.Alias != "" {
  				imported = append(imported, Field{"to", i.Alias})
 +			} else {
-+				imported = append(imported, Field{"to", strings.Replace(i.Subject, "$JS.API.", "$JS.envoyctx.API.", 1)})
++				imported = append(imported, Field{"to", strings.Replace(i.Subject, "$JS.API.", "$JS.marks.API.", 1)})
  			}
  			imports = append(imports, imported)
  		}

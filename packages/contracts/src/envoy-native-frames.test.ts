@@ -26,7 +26,6 @@ import {
   isGapLossHeader,
   JETSTREAM_HEADER_MAX_BYTES,
   mailboxMaxMsgSize,
-  NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
   PROJECT_KEY_MAX_BYTES,
   parseNatsTimeStamp,
   REPUBLISH_HEADER_GROWTH_BYTES,
@@ -536,7 +535,7 @@ describe("TestTheLargestContextUnknownMarkerFitsTheMailboxLimit", () => {
       ["Envoy-Gap-Loss", "d".repeat(64)],
     ]);
     const bytes = headerBlockBytes(headers);
-    const sourceLimit = NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES;
+    const sourceLimit = 87_197;
     expect(bytes).toBeLessThanOrEqual(copyHeaderMaxBytes(1));
     expect(bytes + sourceLimit).toBeLessThanOrEqual(mailboxMaxMsgSize(sourceLimit, 1));
 

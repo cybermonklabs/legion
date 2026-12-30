@@ -47,10 +47,7 @@ var rules = []func(*judge){
 	deliveryPrefix,
 	jetStreamAccountImport,
 	streamConfigCut,
-	freeNameDeny,
-	contextSourceCrossing,
 	doubleDelivery,
-	disjointPair,
 	jsapiAlias,
 	flowControlExport,
 	catchupSessionImport,
@@ -66,8 +63,6 @@ var rules = []func(*judge){
 var (
 	holdCensus            = natslayout.Occupant{Kind: natsgrant.KindOperator, User: natscred.HoldCensusUser}
 	fanoutStream          = kvStream + native.FanoutBucket
-	contextStream         = kvStream + native.ContextRecordsBucket
-	contextKeys           = kvKeys + native.ContextRecordsBucket + ".>"
 	readinessGet          = jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutReadinessKey
 	streamLevelGet        = jsAPI + "DIRECT.GET." + fanoutStream
 	checkpointGet         = streamLevelGet + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
@@ -185,22 +180,13 @@ func serviceRelay(j *judge) {
 	}
 }
 
-func (j *judge) contextService(account string, i natslayout.ServiceImport) bool {
-	if account != j.holder(bus.Stream) || i.From != j.holder(contextStream) {
-		return false
-	}
-	return slices.ContainsFunc(j.l.ContextSourceServices, func(s natslayout.ContextService) bool {
-		return s.Subject == i.Subject && s.Local == i.LocalSubject()
-	})
-}
-
 func operatorImport(j *judge) {
 	for _, a := range j.l.Accounts {
 		if a.JetStream == nil {
 			continue
 		}
 		for _, i := range a.ServiceImports {
-			if j.jetStream(i.From) && natsgrant.SubjectsOverlap(i.Subject, jsAPI+">") && !j.contextService(a.Name, i) {
+			if j.jetStream(i.From) && natsgrant.SubjectsOverlap(i.Subject, jsAPI+">") {
 				j.refuse(RuleOperatorImport, a.Name, i.Subject, "a JetStream API import from %s, another store account: one account's operations reach another's store", i.From)
 			}
 		}
@@ -329,9 +315,6 @@ func protectedStreamImport(j *judge) {
 			if reaches(x.Subject, f) {
 				j.refuse(RuleProtectedStreamImport, x.Account, x.Subject, "the stream import from %s reaches %s, which a stream of %s captures", x.From, f.Pattern, x.Account)
 			}
-		}
-		if x.Account == j.holder(contextStream) && natsgrant.SubjectsOverlap(x.Subject, contextKeys) {
-			j.refuse(RuleProtectedStreamImport, x.Account, x.Subject, "the stream import from %s reaches a context record's key, which the bucket's source copies into the notification stream", x.From)
 		}
 	}
 }
@@ -729,8 +712,8 @@ func jetStreamAccountImport(j *judge) {
 			continue
 		}
 		for _, i := range a.ServiceImports {
-			if !subjectUnder(i.Subject, jsAPI+">") && !j.contextService(a.Name, i) {
-				j.refuse(RuleJetStreamAccountImport, a.Name, i.Subject, "a store account imports from %s a service that is neither the JetStream API nor the declared context-source crossing", i.From)
+			if !subjectUnder(i.Subject, jsAPI+">") {
+				j.refuse(RuleJetStreamAccountImport, a.Name, i.Subject, "a store account imports from %s a service that is not the JetStream API", i.From)
 			}
 		}
 		for _, x := range j.arrivals {
@@ -786,56 +769,6 @@ func streamConfigCut(j *judge) {
 	}
 }
 
-func freeNameDeny(j *judge) {
-	if j.l.Step != natslayout.StepContainment {
-		return
-	}
-	create := jsAPI + "CONSUMER.CREATE." + bus.Stream + "."
-	for _, name := range j.in.ConsumerNames {
-		for _, target := range []string{create + name, create + name + ".>"} {
-			for _, o := range j.occupants() {
-				if o.hasGrant && publishes(o.grant, target) {
-					j.refuseReach(RuleFreeNameDeny, o.account, target, occupantName(o.Occupant), bus.Stream, "", "%s can create the context source's consumer %s", occupantName(o.Occupant), name)
-				}
-			}
-		}
-	}
-}
-
-func contextSourceCrossing(j *judge) {
-	var rows []string
-	for _, s := range j.l.ContextSourceServices {
-		rows = append(rows, s.Subject)
-	}
-	for _, s := range j.l.ContextSourceStreams {
-		rows = append(rows, s.Subject)
-	}
-	notifications := j.holder(bus.Stream)
-	j.exports(func(account, subject string, to []string) {
-		for _, name := range to {
-			if name != notifications && CrossesContextSource(j.l.Step, rows, account, name, subject) {
-				j.refuse(RuleContextSourceCrossing, account, subject, "a row of the context-source crossing is exported to %s, not %s", name, notifications)
-			}
-		}
-	})
-}
-
-// CrossesContextSource reports whether from's export of subject to the account to carries a request
-// or a message of rows, the subjects of the context-source crossing, at step. Before the containment
-// cut the notification stream's account holds the context records and exports its whole JetStream
-// API, so only a row under its own name counts. At the cut an overlap counts too, except with a
-// flow-control row, which every stream's flow-control export overlaps and the rule
-// flow-control-export judges. A store account's export of any consumer's info to its own reader
-// account, which reads every consumer, never counts.
-func CrossesContextSource(step natslayout.Step, rows []string, from, to, subject string) bool {
-	if to == natslayout.ReaderAccount(from) && subject == jsAPI+"CONSUMER.INFO.*.*" {
-		return false
-	}
-	return slices.ContainsFunc(rows, func(row string) bool {
-		return row == subject || (step == natslayout.StepContainment && !natsgrant.OverlapsFlowControlForm(row) && natsgrant.SubjectsOverlap(row, subject))
-	})
-}
-
 func (j *judge) exports(each func(account, subject string, to []string)) {
 	for _, a := range j.l.Accounts {
 		for _, e := range a.ServiceExports {
@@ -851,7 +784,7 @@ func doubleDelivery(j *judge) {
 	for _, a := range j.l.Accounts {
 		for k, x := range a.ServiceImports {
 			for _, y := range a.ServiceImports[:k] {
-				if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) && !j.listed(a.Name, x.LocalSubject(), y.LocalSubject()) {
+				if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) {
 					j.refuse(RuleDoubleDelivery, a.Name, x.LocalSubject(), "a subject reaches both it and %s", y.LocalSubject())
 				}
 			}
@@ -863,54 +796,6 @@ func doubleDelivery(j *judge) {
 			}
 		}
 	}
-}
-
-func (j *judge) listed(account, x, y string) bool {
-	return slices.ContainsFunc(j.l.Disjoint, func(d natslayout.DisjointPair) bool {
-		return d.Account == account && ((d.First == x && d.Second == y) || (d.First == y && d.Second == x))
-	})
-}
-
-func disjointPair(j *judge) {
-	notifications, context := j.holder(bus.Stream), j.holder(contextStream)
-	pairImport := func(local string) bool {
-		a := j.account(notifications)
-		return a != nil && slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool {
-			return i.From == context && i.LocalSubject() == local && natsgrant.OverlapsFlowControlForm(local)
-		})
-	}
-	for _, d := range j.l.Disjoint {
-		if d.Account != notifications || d.First == d.Second || !pairImport(d.First) || !pairImport(d.Second) {
-			j.refuse(RuleDisjointPair, d.Account, d.Second, "a listing other than the context source's flow-control pair in %s", notifications)
-		}
-		if natsgrant.SubjectsOverlap(d.FirstForm, d.SecondForm) {
-			j.refuse(RuleDisjointPair, d.Account, d.Second, "its forms %s and %s share a subject", d.FirstForm, d.SecondForm)
-		}
-		for _, form := range []string{d.FirstForm, d.SecondForm} {
-			if n := btoi(subjectUnder(form, d.First)) + btoi(subjectUnder(form, d.Second)); n != 1 {
-				j.refuse(RuleDisjointPair, d.Account, form, "the form lies under %d of the imports %s and %s, not exactly one", n, d.First, d.Second)
-			}
-		}
-		meet, ok := natsgrant.SubjectsMeet(d.First, d.Second)
-		if !ok {
-			continue
-		}
-		if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return subjectUnder(meet, deny) }) {
-			j.refuse(RuleDisjointPair, d.Account, d.Second, "its deny %v does not cover %s, which both imports match", d.ClientDeny, meet)
-		}
-		for _, o := range j.placed(d.Account) {
-			if o.hasGrant && publishes(o.grant, meet) {
-				j.refuse(RuleDisjointPair, d.Account, d.Second, "%s's grant allows a subject of %s, which both imports match", occupantName(o.Occupant), meet)
-			}
-		}
-	}
-}
-
-func btoi(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 func jsapiAlias(j *judge) {
@@ -985,16 +870,24 @@ func flowControlExport(j *judge) {
 	if j.l.Step != natslayout.StepContainment {
 		return
 	}
-	notifications := j.holder(bus.Stream)
 	j.exports(func(account, subject string, to []string) {
-		if !natsgrant.OverlapsFlowControlForm(subject) {
+		if !natsgrant.SubjectsOverlap(subject, jsFlow+">") {
 			return
 		}
+		stream := strings.TrimSuffix(strings.TrimPrefix(subject, jsFlow), ".>")
+		held := subject == jsFlow+stream+".>" && j.holder(stream) == account
 		for _, name := range to {
-			if name != notifications {
-				j.refuse(RuleFlowControlExport, account, subject, "it overlaps a flow-control form of the context records and is exported to %s, not %s", name, notifications)
+			if !held || !j.createsEachConsumer(name, account, stream) {
+				j.refuse(RuleFlowControlExport, account, subject, "it lets %s answer flow control for consumers of %s that %s may not create", name, account, name)
 			}
 		}
+	})
+}
+
+func (j *judge) createsEachConsumer(name, from, stream string) bool {
+	a := j.account(name)
+	return a != nil && slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool {
+		return i.From == from && subjectUnder(jsAPI+"CONSUMER.CREATE."+stream+".>", i.Subject)
 	})
 }
 

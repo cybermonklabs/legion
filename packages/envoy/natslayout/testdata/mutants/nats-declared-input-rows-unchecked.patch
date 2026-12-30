@@ -1,22 +1,15 @@
-# nats-declared-input-rows-unchecked: malformed context sources, foreign reader streams and dotted durable names are accepted.
+# nats-declared-input-rows-unchecked: Declared accepts a fan-out reader of another stream than presence, and one with a dotted durable name.
 # package: ./natslayout/
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/stream-no-subject/first-hold
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/stream-no-subject/containment
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-other-stream/first-hold
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-other-stream/containment
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-durable-dotted/first-hold
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-durable-dotted/containment
+# must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-other-stream/first-hold
+# must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-other-stream/containment
+# must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-durable-dotted/first-hold
+# must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-durable-dotted/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -677,20 +677,6 @@
- 			return err
- 		}
+@@ -660,15 +660,6 @@
+ 	if err := CheckEdgeMachines(in.EdgeMachines); err != nil {
+ 		return err
  	}
--	for _, source := range in.ContextSourceStreams {
--		if err := checkContextStream(source); err != nil {
--			return err
--		}
--	}
 -	streams := fanoutReaderStreams()
 -	for _, reader := range in.FanoutReaders {
 -		if !slices.Contains(streams, reader.Stream) {

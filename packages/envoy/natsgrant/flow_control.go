@@ -4,23 +4,25 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+const flowControlDenyStore = "envoy_context_records"
+
 var flowControlForms = [...]string{
-	jsFlow + kvStream + native.ContextRecordsBucket + ".>",
-	jsFlow + "_.*." + kvStream + native.ContextRecordsBucket + ".>",
+	jsFlow + kvStream + flowControlDenyStore + ".>",
+	jsFlow + "_.*." + kvStream + flowControlDenyStore + ".>",
 }
 
-// FlowControlDenyForms is a fresh copy of the two flow-control forms every overlapping grant denies.
+// FlowControlDenyForms is a fresh copy of the two flow-control forms that every overlapping grant
+// denies. They name a store that this build does not declare and a hub can still have. Each grant
+// level's record (natslevel) holds both, and a build answers at a level only while its grants keep
+// each deny of that record. So a form leaves this list only with a new level.
 func FlowControlDenyForms() []string {
 	return slices.Clone(flowControlForms[:])
 }
 
 // OverlapsFlowControlForm reports whether some subject matches both subject and a flow-control
-// form (SubjectsOverlap), so a grant that allows subject could answer that flow control. A
-// crossing row that spells the domain token as * is judged against the _ forms as any other
-// subject is.
+// form (SubjectsOverlap), so a grant that allows subject could answer that flow control.
 func OverlapsFlowControlForm(subject string) bool {
 	return slices.ContainsFunc(flowControlForms[:], func(form string) bool { return SubjectsOverlap(subject, form) })
 }

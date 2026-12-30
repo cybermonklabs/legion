@@ -5,7 +5,7 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-prefixed-into-family
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -486,17 +486,11 @@
+@@ -425,17 +425,11 @@
  }
  
  func (c *deliveryCheck) streamImports(a textAccount) {
@@ -20,6 +20,6 @@
 -				c.fault(clauseStreamFamily, verify.RuleProtectedStreamImport, a.name, s.arrives, "the stream import from %s reaches %s, which a stream of %s captures", s.From, f.Pattern, a.name)
 -			}
 -		}
- 		if a.name == c.context && natsgrant.SubjectsOverlap(s.arrives, contextKeys) {
- 			c.fault(clauseContextKeys, verify.RuleProtectedStreamImport, a.name, s.arrives, "the stream import from %s reaches a context record's key, which the bucket's source copies into the notification stream", s.From)
- 		}
+ 	}
+ }
+ 

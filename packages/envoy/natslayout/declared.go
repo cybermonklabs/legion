@@ -59,12 +59,11 @@ var perStackRowKinds = [...]perStackRowKind{{
 	},
 }}
 
-type clientCalls int
+type clientCalls bool
 
 const (
-	noCalls clientCalls = iota
-	flowReplies
-	todaysCalls
+	noCalls     clientCalls = false
+	todaysCalls clientCalls = true
 )
 
 type store struct {
@@ -76,8 +75,8 @@ type store struct {
 func stores() []store {
 	rows := []store{
 		{bus.Stream, JetStreamAccount, todaysCalls},
-		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies},
-		{native.MailboxStream, MailboxesAccount, flowReplies},
+		{natsgrant.HoldBarrierStream, JetStreamAccount, noCalls},
+		{native.MailboxStream, MailboxesAccount, noCalls},
 		{native.RoleMailboxStream, MailboxesAccount, noCalls},
 	}
 	bucket := func(name, account string, clients clientCalls) {
@@ -92,11 +91,11 @@ func stores() []store {
 	bucket(bus.CIStateBucket, CIStateAccount, todaysCalls)
 	bucket(bus.MergeStateBucket, CIStateAccount, todaysCalls)
 	bucket(bus.PrivateProjectsBucket, CIStateAccount, todaysCalls)
-	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, flowReplies)
-	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies)
+	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, noCalls)
+	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, noCalls)
 	bucket(bus.RoleGroupsBucket, StoreAccount, noCalls)
 	bucket(bus.RoleOutcomesBucket, StoreAccount, noCalls)
-	bucket(native.PresenceBucket, PresenceAccount, flowReplies)
+	bucket(native.PresenceBucket, PresenceAccount, noCalls)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
 	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
 	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
@@ -104,9 +103,8 @@ func stores() []store {
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.MarksBucket, StoreAccount, noCalls)
-	bucket(native.FanoutBucket, StoreAccount, flowReplies)
-	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
-	bucket(native.ContextRecordsBucket, StoreAccount, noCalls)
+	bucket(native.FanoutBucket, StoreAccount, noCalls)
+	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
 	deliveries, bodies, _ := intakeStores()
 	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
 	for _, stream := range catchupStores() {
@@ -251,7 +249,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 
 	fanoutStream := kvStream + native.FanoutBucket
 	readiness := jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutReadinessKey
-	contextStream := kvStream + native.ContextRecordsBucket
 	deliveries, bodies, routes := intakeStores()
 
 	if step == StepFirstHold {
@@ -263,9 +260,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
 		for _, st := range table {
-			if st.clients != noCalls {
-				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
-			}
 			if st.clients == todaysCalls {
 				for _, call := range clientsStreamCalls(st) {
 					b.service(holder(st.stream), ClientsAccount, call.subject, call.response)
@@ -400,7 +394,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
 	}
 
-	var disjoint []DisjointPair
 	if step == StepContainment {
 		for _, account := range storeAccounts {
 			reads := natsgrant.JSRead().Publish
@@ -411,13 +404,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 				b.service(account, ReaderAccount(account), read, readResponse)
 			}
 		}
-		for _, service := range in.ContextSourceServices {
-			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, service.alias(), service.Response)
-		}
-		for _, source := range in.ContextSourceStreams {
-			b.stream(holder(contextStream), JetStreamAccount, source.Subject)
-		}
-		disjoint = flowControlPair(in.ContextSourceServices)
 	}
 	if b.err != nil {
 		return Layout{}, b.err
@@ -433,15 +419,12 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 	}
 	return Layout{
-		Step:                  step,
-		CalloutAccount:        ClientsAccount,
-		Accounts:              b.accounts,
-		Placements:            placements(step, storeAccounts),
-		Moves:                 moves,
-		Disjoint:              disjoint,
-		ContextSourceServices: slices.Clone(in.ContextSourceServices),
-		ContextSourceStreams:  slices.Clone(in.ContextSourceStreams),
-		FanoutReaders:         slices.Clone(in.FanoutReaders),
+		Step:           step,
+		CalloutAccount: ClientsAccount,
+		Accounts:       b.accounts,
+		Placements:     placements(step, storeAccounts),
+		Moves:          moves,
+		FanoutReaders:  slices.Clone(in.FanoutReaders),
 	}, nil
 }
 
@@ -458,7 +441,10 @@ func clientsStreamCalls(st store) []call {
 		{jsAPI + "DIRECT.GET." + stream + ".>", Response{}},
 	}
 	if st.containment != StoreAccount {
-		calls = append(calls, call{jsAPI + "CONSUMER.CREATE." + stream + ".>", Response{}})
+		calls = append(calls,
+			call{jsAPI + "CONSUMER.CREATE." + stream + ".>", Response{}},
+			call{jsFlow + stream + ".>", Response{}},
+		)
 	}
 	calls = append(calls,
 		call{jsAPI + "CONSUMER.INFO." + stream + ".*", Response{}},
@@ -536,27 +522,6 @@ func clientsKeyWrites() []string {
 	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
 }
 
-func flowControlPair(services []ContextService) []DisjointPair {
-	stream := kvStream + native.ContextRecordsBucket
-	firstForm := jsFlow + stream + ".*.*"
-	secondForm := jsFlow + "_.*." + stream + ".*.*"
-	covering := func(form string) int {
-		return slices.IndexFunc(services, func(s ContextService) bool { return bus.SubjectContains(s.Local, form) })
-	}
-	first, second := covering(firstForm), covering(secondForm)
-	if first < 0 || second < 0 || first == second {
-		return nil
-	}
-	return []DisjointPair{{
-		Account:    JetStreamAccount,
-		First:      services[first].Local,
-		Second:     services[second].Local,
-		FirstForm:  firstForm,
-		SecondForm: secondForm,
-		ClientDeny: natsgrant.FlowControlDenyForms(),
-	}}
-}
-
 func placements(step Step, storeAccounts []string) []Placement {
 	place := func(kind, user, account string) Placement {
 		return Placement{Occupant: Occupant{Kind: kind, User: user}, Account: account}
@@ -623,10 +588,6 @@ func (b *builder) fail(err error) {
 }
 
 func (b *builder) service(from, to, subject string, response Response) {
-	b.serviceAs(from, to, subject, "", response)
-}
-
-func (b *builder) serviceAs(from, to, subject, alias string, response Response) {
 	exporter, importer := b.at(from), b.at(to)
 	if exporter == nil || importer == nil {
 		b.fail(fmt.Errorf("natslayout: the service %s crosses from %q to %q, and the step declares no such account", subject, from, to))
@@ -644,7 +605,7 @@ func (b *builder) serviceAs(from, to, subject, alias string, response Response) 
 	} else {
 		exporter.ServiceExports = append(exporter.ServiceExports, ServiceExport{Subject: subject, To: []string{to}, Response: response})
 	}
-	importer.ServiceImports = append(importer.ServiceImports, ServiceImport{Subject: subject, From: from, Alias: alias})
+	importer.ServiceImports = append(importer.ServiceImports, ServiceImport{Subject: subject, From: from})
 }
 
 func (b *builder) stream(from, to, subject string) {
@@ -699,16 +660,6 @@ func checkInputs(in Inputs) error {
 	if err := CheckEdgeMachines(in.EdgeMachines); err != nil {
 		return err
 	}
-	for _, service := range in.ContextSourceServices {
-		if err := checkContextService(service); err != nil {
-			return err
-		}
-	}
-	for _, source := range in.ContextSourceStreams {
-		if err := checkContextStream(source); err != nil {
-			return err
-		}
-	}
 	streams := fanoutReaderStreams()
 	for _, reader := range in.FanoutReaders {
 		if !slices.Contains(streams, reader.Stream) {
@@ -719,35 +670,6 @@ func checkInputs(in Inputs) error {
 		}
 	}
 	return checkCatchupStorage(in)
-}
-
-func checkContextService(s ContextService) error {
-	switch {
-	case s.Subject == "":
-		return errors.New("natslayout: a context-source service row names no subject")
-	case s.Local == "":
-		return fmt.Errorf("natslayout: the context-source service row %s names no local subject", s.Subject)
-	case s.Response.Type != topology.ResponseSingleton && s.Response.Type != topology.ResponseStream:
-		return fmt.Errorf("natslayout: the context-source service row %s names no response type", s.Subject)
-	}
-	if alias := s.alias(); alias != "" && slices.ContainsFunc(strings.Split(alias, "."), func(token string) bool { return !natsgrant.SessionToken(token) }) {
-		return fmt.Errorf("natslayout: the context-source service row %s takes the alias %q, which holds a token that is no one subject token", s.Subject, alias)
-	}
-	return nil
-}
-
-func (s ContextService) alias() string {
-	if s.Local == s.Subject {
-		return ""
-	}
-	return s.Local
-}
-
-func checkContextStream(s ContextStream) error {
-	if s.Subject == "" {
-		return errors.New("natslayout: a context-source stream row names no subject")
-	}
-	return nil
 }
 
 func fanoutReaderStreams() []string {
@@ -855,48 +777,25 @@ func validate(l Layout) error {
 			return fmt.Errorf("natslayout: %s moves %s from %s, an account it does not declare", l.Step, m.Store, m.From)
 		}
 	}
-	for _, d := range l.Disjoint {
-		if !declared(d.Account) {
-			return fmt.Errorf("natslayout: %s lists a disjoint pair in %s, an account it does not declare", l.Step, d.Account)
-		}
-	}
 	return nil
 }
 
-// TopologyInputs derives the declaration's inputs from topology's stores and context-source rows,
-// catch-up's storage grant, and the edge machines whose inbox prefixes the delivery exports name.
-// Each entry of the grant takes its response type from its call and its target from the stream the
-// call names or, for a publish, from the stream whose capture holds it; a notification subject
-// that no capture holds is added to the notification stream's. A JetStream call whose response
-// type is not known, a publish that a capture holds only in part and a publish that finds no store
-// of catch-up's are refused.
+// TopologyInputs derives the declaration's inputs from topology's stores, catch-up's storage grant,
+// and the edge machines whose inbox prefixes the delivery exports name. Each entry of the grant
+// takes its response type from its call and its target from the stream the call names or, for a
+// publish, from the stream whose capture holds it; a notification subject that no capture holds is
+// added to the notification stream's. A JetStream call whose response type is not known, a publish
+// that a capture holds only in part and a publish that finds no store of catch-up's are refused.
 func TopologyInputs(edgeMachines []string) (Inputs, error) {
-	return topologyInputs(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
+	return topologyInputs(topology.Declared(), edgeMachines)
 }
 
-func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+func topologyInputs(stores []topology.Store, edgeMachines []string) (Inputs, error) {
 	in, err := catchupStorageInputs(natsgrant.CatchupStore().Publish)
 	if err != nil {
 		return Inputs{}, err
 	}
 	in.EdgeMachines = slices.Clone(edgeMachines)
-	for _, row := range rows.Services {
-		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
-		if err := checkContextService(service); err != nil {
-			return Inputs{}, err
-		}
-		if slices.ContainsFunc(in.ContextSourceServices, func(s ContextService) bool { return s.Subject == service.Subject }) {
-			return Inputs{}, fmt.Errorf("natslayout: two context-source service rows name %s", service.Subject)
-		}
-		in.ContextSourceServices = append(in.ContextSourceServices, service)
-	}
-	for _, row := range rows.Streams {
-		source := ContextStream{Subject: row.Subject}
-		if err := checkContextStream(source); err != nil {
-			return Inputs{}, err
-		}
-		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
-	}
 	streams := fanoutReaderStreams()
 	for _, s := range stores {
 		if !slices.Contains(streams, s.Name()) {

@@ -111,6 +111,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"sessionLiveSubject":         twoTexts(native.SessionLiveSubject),
 	"repositoryAuthoritySubject": twoTexts(native.RepositoryAuthoritySubject),
 	"contextSubject":             twoTexts(native.ContextSubject),
+	"contextSyncSubject":         func([]any) (string, error) { return native.ContextSyncSubject, nil },
 	"sessionReplyPrefix":         twoTexts(native.SessionReplyPrefix),
 	"deadLetterSubject":          twoTexts(native.DeadLetterSubject),
 	"roleDeadLetterSubject":      twoTexts(native.RoleDeadLetterSubject),
@@ -127,6 +128,10 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"mailboxFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.MailboxFenceSubject(p), err
+	},
+	"retirementRequestSubject": func(args []any) (string, error) {
+		p, err := partition(args)
+		return native.RetirementRequestSubject(p), err
 	},
 	"transferKeySubject":             oneText(native.TransferKeySubject),
 	"presenceKeySubject":             twoTexts(native.PresenceKeySubject),
@@ -217,8 +222,8 @@ func TestNativeSubjectVectors(t *testing.T) {
 		Bound sessionIDBound `json:"session_id_bound"`
 	}
 	readVectors(t, "subjects", &vectors)
-	atLeast(t, "builders", len(vectors.Builders), 56)
-	atLeast(t, "refusals", len(vectors.Refused), 81)
+	atLeast(t, "builders", len(vectors.Builders), 59)
+	atLeast(t, "refusals", len(vectors.Refused), 84)
 	atLeast(t, "session ids", len(vectors.SessionIDs), 29)
 	atLeast(t, "session-id bound cases", len(vectors.Bound.Native), 20)
 	if got := native.Families(); !slices.Equal(got, vectors.Families) {

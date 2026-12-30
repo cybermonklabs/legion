@@ -1,16 +1,17 @@
-# nats-mark-store-flow-import: the containment flow-control exclusion omits the mark store, so CLIENTS imports its flow-control route.
+# nats-mark-store-flow-import: at the containment cut CLIENTS imports the flow-control route of the mark store, whose consumers it may not create.
 # package: ./natslayout/
 # must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment
 # package: ./infra/core/
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -99,7 +99,7 @@
- 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
- 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
- 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
--	bucket(native.MarksBucket, StoreAccount, noCalls)
-+	bucket(native.MarksBucket, StoreAccount, flowReplies)
- 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
- 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
- 	bucket(native.ContextRecordsBucket, StoreAccount, noCalls)
+@@ -265,6 +265,9 @@
+ 					b.service(holder(st.stream), ClientsAccount, call.subject, call.response)
+ 				}
+ 			}
++			if st.stream == kvStream+native.MarksBucket {
++				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
++			}
+ 		}
+ 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
+ 		for _, read := range natsgrant.DispatchControlReads() {

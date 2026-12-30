@@ -56,7 +56,6 @@ var containmentHolders = map[string]string{
 	"KV_envoy_session_consumers":  "STORE",
 	"KV_envoy_consumer_repairs":   "STORE",
 	"KV_envoy_session_records":    "STORE",
-	"KV_envoy_context_records":    "STORE",
 	"KV_envoy_session_marks":      "STORE",
 	"KV_envoy_transfers":          "STORE",
 	"ENVOY_CONTROL":               "STORE",
@@ -73,24 +72,6 @@ var containmentWords = map[string]string{
 	"PRESENCE":       "presence",
 	"REDELIVERY":     "redelivery",
 	"STORE":          "store",
-}
-
-var fixtureContextRows = topology.ContextSourceRows{
-	Services: []topology.ServiceCrossingRow{
-		{
-			Subject:  "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",
-			Local:    "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",
-			Response: topology.ResponseSingleton,
-		},
-		{
-			Subject:  "$JS.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1",
-			Local:    "$JS.envoyctx.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1",
-			Response: topology.ResponseSingleton,
-		},
-		{Subject: "$JS.FC.KV_envoy_context_records.>", Local: "$JS.FC.KV_envoy_context_records.>", Response: topology.ResponseSingleton},
-		{Subject: "$JS.FC.*.*.KV_envoy_context_records.>", Local: "$JS.FC.*.*.KV_envoy_context_records.>", Response: topology.ResponseSingleton},
-	},
-	Streams: []topology.StreamCrossingRow{{Subject: "envoyctx.deliver.>"}},
 }
 
 var fixtureReaders = []Reader{
@@ -169,7 +150,7 @@ func TestCaptureReadSitsInCLIENTSAtBothSteps(t *testing.T) {
 // caller places every user as it does without a layout, whatever inputs it passes.
 func TestNoLayoutPlacesNothing(t *testing.T) {
 	t.Parallel()
-	in, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+	in, err := topologyInputs(nil, []string{"m1"})
 	require.NoError(t, err)
 	in.FanoutReaders = fixtureReaders
 	l := declared(t, StepNone, in)
@@ -575,7 +556,7 @@ func TestAThresholdNeedsAResponseType(t *testing.T) {
 func TestEveryExportHasExplicitDestinations(t *testing.T) {
 	t.Parallel()
 	for _, step := range declaredSteps {
-		in, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+		in, err := topologyInputs(nil, []string{"m1"})
 		require.NoError(t, err)
 		l := declared(t, step, in)
 		for _, a := range l.Accounts {
@@ -598,24 +579,6 @@ func TestEveryExportHasExplicitDestinations(t *testing.T) {
 	}
 }
 
-// A context-source service row with no response type is refused, naming its subject.
-func TestTopologyInputsRefusesAZeroResponseType(t *testing.T) {
-	t.Parallel()
-	rows := topology.ContextSourceRows{Services: slices.Clone(fixtureContextRows.Services)}
-	rows.Services[1].Response = 0
-	_, err := topologyInputs(nil, rows, nil)
-	require.ErrorContains(t, err, rows.Services[1].Subject)
-}
-
-// A context-source service row with no local subject is refused, naming its subject.
-func TestTopologyInputsRefusesAnEmptyLocal(t *testing.T) {
-	t.Parallel()
-	rows := topology.ContextSourceRows{Services: slices.Clone(fixtureContextRows.Services)}
-	rows.Services[0].Local = ""
-	_, err := topologyInputs(nil, rows, nil)
-	require.ErrorContains(t, err, rows.Services[0].Subject)
-}
-
 // Fan-out's readers are exactly the consumers the topology rows declare on the presence and
 // position buckets, each named by its stream and durable; a consumer of any other store is none,
 // and with no consumer rows there is no reader and fan-out's account imports no consumer call.
@@ -631,19 +594,17 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 		{Stream: &nats.StreamConfig{Name: "ENVOY_CI_EVENTS"}, Consumers: []topology.Consumer{consumer("clickhouse-ci")}},
 		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_interests"}, Consumers: []topology.Consumer{consumer("unrelated")}},
 	}
-	in, err := topologyInputs(stores, topology.ContextSourceRows{}, nil)
+	in, err := topologyInputs(stores, nil)
 	require.NoError(t, err)
 	require.Equal(t, fixtureReaders, in.FanoutReaders)
 
-	none, err := topologyInputs(stores[2:], topology.ContextSourceRows{}, nil)
+	none, err := topologyInputs(stores[2:], nil)
 	require.NoError(t, err)
 	require.Empty(t, none.FanoutReaders)
 
 	production, err := TopologyInputs(nil)
 	require.NoError(t, err)
 	require.Empty(t, production.FanoutReaders)
-	require.Empty(t, production.ContextSourceServices)
-	require.Empty(t, production.ContextSourceStreams)
 
 	for _, step := range declaredSteps {
 		consumerCalls := func(l Layout) []string {
@@ -667,91 +628,30 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 	}
 }
 
-func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
+func TestTopologyInputsRefusesAMalformedReaderRow(t *testing.T) {
 	t.Parallel()
-	stream := func(subject string) ([]topology.Store, topology.ContextSourceRows) {
-		return nil, topology.ContextSourceRows{Services: fixtureContextRows.Services, Streams: []topology.StreamCrossingRow{{Subject: subject}}}
+	reader := func(durable string) []topology.Store {
+		consumers := []topology.Consumer{{Config: nats.ConsumerConfig{Durable: durable}}}
+		return []topology.Store{{Bucket: &nats.KeyValueConfig{Bucket: "envoy_presence"}, Consumers: consumers}}
 	}
-	reader := func(bucket string) func(string) ([]topology.Store, topology.ContextSourceRows) {
-		return func(durable string) ([]topology.Store, topology.ContextSourceRows) {
-			consumers := []topology.Consumer{{Config: nats.ConsumerConfig{Durable: durable}}}
-			return []topology.Store{{Bucket: &nats.KeyValueConfig{Bucket: bucket}, Consumers: consumers}}, fixtureContextRows
-		}
-	}
-	for _, row := range []struct {
-		name         string
-		table        func(value string) ([]topology.Store, topology.ContextSourceRows)
-		sound, fault string
-	}{
-		{"stream-no-subject", stream, "envoyctx.deliver.>", ""},
-		{"presence-durable-dotted", reader("envoy_presence"), "fanout-presence-0", "a.b"},
-		{"durable-wildcard", reader("envoy_presence"), "fanout-presence-0", "fanout-*"},
-		{"durable-empty", reader("envoy_presence"), "fanout-presence-0", ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
+	_, err := topologyInputs(reader("fanout-presence-0"), nil)
+	require.NoError(t, err, "the sound twin must convert for a row's refusal to mean anything")
+	for name, durable := range map[string]string{"presence-durable-dotted": "a.b", "durable-wildcard": "fanout-*", "durable-empty": ""} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			stores, rows := row.table(row.sound)
-			_, err := topologyInputs(stores, rows, nil)
-			require.NoError(t, err, "the sound twin must convert for the row's refusal to mean anything")
-			stores, rows = row.table(row.fault)
-			in, err := topologyInputs(stores, rows, nil)
+			in, err := topologyInputs(reader(durable), nil)
 			require.Error(t, err)
 			require.Equal(t, Inputs{}, in)
 		})
 	}
 }
 
-// A context-source service row whose subject an earlier row names, with another response or the
-// same, and a row whose alias holds a token that is no one subject token, are refused where
-// topologyInputs converts the rows, so a fault of topology's own rows never reaches a declaration,
-// whose builder refuses an export with two responses and whose input check (checkInputs) refuses
-// such an alias. Each row's sound twin, the row under another subject and a well-formed alias,
-// converts.
-func TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias(t *testing.T) {
-	t.Parallel()
-	info := fixtureContextRows.Services[0]
-	const (
-		other      = "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
-		otherLocal = "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
-	)
-	with := func(service topology.ServiceCrossingRow) topology.ContextSourceRows {
-		return topology.ContextSourceRows{Services: append(slices.Clone(fixtureContextRows.Services), service), Streams: fixtureContextRows.Streams}
-	}
-	twin := func(fault topology.ServiceCrossingRow) topology.ServiceCrossingRow {
-		fault.Subject, fault.Local = other, otherLocal
-		return fault
-	}
-	for _, row := range []struct {
-		name  string
-		fault topology.ServiceCrossingRow
-	}{
-		{"two-responses", topology.ServiceCrossingRow{Subject: info.Subject, Local: info.Local, Response: topology.ResponseStream}},
-		{"named-twice", info},
-		{"alias-token-space", topology.ServiceCrossingRow{Subject: other, Local: "$JS.envoy ctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response}},
-		{"alias-token-empty", topology.ServiceCrossingRow{Subject: other, Local: "$JS..API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response}},
-		{"alias-token-wildcard", topology.ServiceCrossingRow{Subject: other, Local: "$JS.*.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			_, err := topologyInputs(nil, with(twin(row.fault)), nil)
-			require.NoError(t, err, "the sound twin must convert for the row's refusal to mean anything")
-			in, err := topologyInputs(nil, with(row.fault), nil)
-			require.Error(t, err)
-			require.Equal(t, Inputs{}, in)
-		})
-	}
-}
-
-// Declared refuses, at each step, a context-source stream row with no subject, a fan-out reader of
-// a stream that is neither the presence nor the position bucket's, and a reader whose durable is no
-// one subject token, when a caller hands them to it directly rather than through topologyInputs.
-func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
+func TestDeclaredRefusesAMalformedReaderItIsHanded(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		fault func(in *Inputs)
 	}{
-		{"stream-no-subject", func(in *Inputs) { in.ContextSourceStreams = append(in.ContextSourceStreams, ContextStream{}) }},
 		{"reader-other-stream", func(in *Inputs) {
 			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_interests", Durable: "fanout-interests-0"})
 		}},
@@ -764,48 +664,12 @@ func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
 			for _, step := range declaredSteps {
 				t.Run(string(step), func(t *testing.T) {
 					t.Parallel()
-					in, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+					in, err := topologyInputs(nil, []string{"m1"})
 					require.NoError(t, err)
 					in.FanoutReaders = slices.Clone(fixtureReaders)
 					declared(t, step, in)
 					row.fault(&in)
 					_, err = Declared(step, in)
-					require.Error(t, err)
-				})
-			}
-		})
-	}
-}
-
-// Declared refuses, at each step, a context-source service row whose alias holds a token past its
-// alias token that natsgrant.SessionToken refuses, a space or an empty token, when a caller hands
-// it to Declared directly rather than through topologyInputs: the verifier's jsapi-alias rule
-// judges the alias token alone. Each row's sound twin, the same row under the alias the fixture's
-// info row takes for its own epoch, is declared.
-func TestDeclaredRefusesAMalformedAliasItIsHanded(t *testing.T) {
-	t.Parallel()
-	const (
-		subject = "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
-		sound   = "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
-	)
-	base, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
-	require.NoError(t, err)
-	with := func(alias string) Inputs {
-		in := base
-		in.ContextSourceServices = append(slices.Clone(base.ContextSourceServices), ContextService{Subject: subject, Local: alias, Response: Response{Type: topology.ResponseSingleton}})
-		return in
-	}
-	for _, row := range []struct{ name, alias string }{
-		{"alias-late-token-space", "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx epoch-2"},
-		{"alias-late-token-empty", "$JS.envoyctx.API.CONSUMER.INFO..ctx-epoch-2"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			for _, step := range declaredSteps {
-				t.Run(string(step), func(t *testing.T) {
-					t.Parallel()
-					declared(t, step, with(sound))
-					_, err := Declared(step, with(row.alias))
 					require.Error(t, err)
 				})
 			}
@@ -963,61 +827,33 @@ func TestTheDefaultInboxCrossesFromDispatchsWatchedAccountsAlone(t *testing.T) {
 	require.Equal(t, want, inboxExports(declared(t, StepContainment, Inputs{})))
 }
 
-// The context source's rows cross at the containment cut from the account that holds the context
-// records into Notifications alone: each service under its local subject, the epoch consumer's
-// requests under their alias, each source subject as a stream, and the two flow-control forms as
-// the one listed disjoint pair, with the flow-control deny as its client deny. No other export of
-// any account to another than Notifications overlaps a flow-control form. The first hold, where the
-// bucket sits beside the notification stream, crosses none of them.
-func TestTheContextSourceRowsCrossIntoNotificationsAlone(t *testing.T) {
+func TestFlowControlCrossesOnlyBesideTheCreateOfEachConsumer(t *testing.T) {
 	t.Parallel()
-	in, err := topologyInputs(nil, fixtureContextRows, nil)
-	require.NoError(t, err)
-	l := declared(t, StepContainment, in)
-	require.Equal(t, in.ContextSourceServices, l.ContextSourceServices)
-	require.Equal(t, in.ContextSourceStreams, l.ContextSourceStreams)
-
-	notifications := mustAccount(t, l, "JETSTREAM")
-	require.ElementsMatch(t, []ServiceImport{
-		{Subject: "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1", From: "STORE", Alias: "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"},
-		{Subject: "$JS.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1", From: "STORE", Alias: "$JS.envoyctx.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1"},
-		{Subject: "$JS.FC.KV_envoy_context_records.>", From: "STORE"},
-		{Subject: "$JS.FC.*.*.KV_envoy_context_records.>", From: "STORE"},
-	}, notifications.ServiceImports)
-	require.Equal(t, "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1", notifications.ServiceImports[0].LocalSubject())
-	require.Equal(t, "$JS.FC.KV_envoy_context_records.>", notifications.ServiceImports[2].LocalSubject())
-	require.Contains(t, notifications.StreamImports, StreamImport{Subject: "envoyctx.deliver.>", From: "STORE", Local: SameName()})
-	store := mustAccount(t, l, "STORE")
-	for _, row := range fixtureContextRows.Services {
-		i := slices.IndexFunc(store.ServiceExports, func(e ServiceExport) bool { return e.Subject == row.Subject })
-		require.GreaterOrEqual(t, i, 0, "STORE exports no %s", row.Subject)
-		require.Equal(t, ServiceExport{Subject: row.Subject, To: []string{"JETSTREAM"}, Response: Response{Type: topology.ResponseSingleton}}, store.ServiceExports[i])
+	want := map[string][]string{
+		"CLIENTS": {
+			"ENVOY_NOTIFICATIONS", "KV_envoy_interests", "KV_envoy_sessions", "KV_envoy_known_sessions", "KV_legion_agents", "KV_envoy_dpop_proofs",
+			"KV_envoy_roles", "KV_envoy_ci_state", "KV_envoy_merge_state", "KV_envoy_private_projects", "KV_envoy_webhook_redelivery",
+		},
+		"ROLE": {"KV_envoy_role_leases"},
 	}
-	require.Contains(t, store.StreamExports, StreamExport{Subject: "envoyctx.deliver.>", To: []string{"JETSTREAM"}})
-	require.Equal(t, []DisjointPair{{
-		Account:    "JETSTREAM",
-		First:      "$JS.FC.KV_envoy_context_records.>",
-		Second:     "$JS.FC.*.*.KV_envoy_context_records.>",
-		FirstForm:  "$JS.FC.KV_envoy_context_records.*.*",
-		SecondForm: "$JS.FC._.*.KV_envoy_context_records.*.*",
-		ClientDeny: []string{"$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"},
-	}}, l.Disjoint)
-	for _, a := range l.Accounts {
-		for _, e := range a.ServiceExports {
-			if natsgrant.OverlapsFlowControlForm(e.Subject) {
-				require.Equal(t, []string{"JETSTREAM"}, e.To, "%s exports %s", a.Name, e.Subject)
+	in, err := TopologyInputs([]string{"m1"})
+	require.NoError(t, err)
+	answered := map[string][]string{}
+	for _, a := range declared(t, StepContainment, in).Accounts {
+		for _, i := range a.ServiceImports {
+			flow, ok := strings.CutPrefix(i.Subject, "$JS.FC.")
+			if !ok {
+				continue
 			}
+			stream := strings.TrimSuffix(flow, ".>")
+			answered[a.Name] = append(answered[a.Name], stream)
+			require.Contains(t, a.ServiceImports, ServiceImport{Subject: "$JS.API.CONSUMER.CREATE." + stream + ".>", From: i.From}, "%s answers the flow control of %s", a.Name, stream)
 		}
 	}
-
-	bare := declared(t, StepContainment, Inputs{})
-	require.Empty(t, bare.Disjoint)
-	require.Empty(t, mustAccount(t, bare, "JETSTREAM").ServiceImports)
-
-	first := declared(t, StepFirstHold, in)
-	require.Empty(t, first.Disjoint)
-	require.Empty(t, mustAccount(t, first, "JETSTREAM").ServiceImports)
-	require.Empty(t, mustAccount(t, first, "JETSTREAM").StreamImports)
+	require.Len(t, answered, len(want), "%v", answered)
+	for account, streams := range want {
+		require.ElementsMatch(t, streams, answered[account], account)
+	}
 }
 
 // The intake receiver sits in INTAKE at each step, an account with no JetStream, which imports
@@ -1117,7 +953,7 @@ var writerFamilyRows = []struct {
 // fixture input leaves the crossings as the bare declaration has them.
 func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	t.Parallel()
-	fixtures, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+	fixtures, err := topologyInputs(nil, []string{"m1"})
 	require.NoError(t, err)
 	fixtures.FanoutReaders = fixtureReaders
 	for _, step := range declaredSteps {
@@ -1620,7 +1456,6 @@ func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]Response{
-		"$JS.FC.KV_envoy_presence.>":               {},
 		"$KV.envoy_presence.>":                     {},
 		"$JS.API.STREAM.INFO.KV_envoy_presence":    {},
 		"$JS.API.STREAM.MSG.GET.KV_envoy_presence": {},

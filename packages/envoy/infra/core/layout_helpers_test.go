@@ -189,30 +189,18 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 	return refusals, reports
 }
 
-const stepEdgeMachine = "example-edge"
-
-var (
-	contextInfoRow = natslayout.ContextService{
-		Subject:  "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",
-		Local:    "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",
-		Response: natslayout.Response{Type: topology.ResponseSingleton},
-	}
-	contextResetRow = natslayout.ContextService{
-		Subject:  "$JS.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1",
-		Local:    "$JS.envoyctx.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1",
-		Response: natslayout.Response{Type: topology.ResponseSingleton},
-	}
-	contextFlowFirstRow  = natslayout.ContextService{Subject: "$JS.FC.KV_envoy_context_records.>", Local: "$JS.FC.KV_envoy_context_records.>", Response: natslayout.Response{Type: topology.ResponseSingleton}}
-	contextFlowSecondRow = natslayout.ContextService{Subject: "$JS.FC.*.*.KV_envoy_context_records.>", Local: "$JS.FC.*.*.KV_envoy_context_records.>", Response: natslayout.Response{Type: topology.ResponseSingleton}}
-	contextStreamRow     = natslayout.ContextStream{Subject: "envoyctx.deliver.>"}
+const (
+	stepEdgeMachine = "example-edge"
+	marksStream     = "KV_envoy_session_marks"
+	marksInfo       = "$JS.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"
+	marksInfoAlias  = "$JS.marks.API.CONSUMER.INFO.KV_envoy_session_marks.marks-1"
+	marksReset      = "$JS.API.CONSUMER.RESET.KV_envoy_session_marks.marks-1"
+	marksFlowFirst  = "$JS.FC.KV_envoy_session_marks.>"
+	marksFlowSecond = "$JS.FC.*.*.KV_envoy_session_marks.>"
 )
 
-func contextInputs() natslayout.Inputs {
-	return natslayout.Inputs{
-		EdgeMachines:          []string{stepEdgeMachine},
-		ContextSourceServices: []natslayout.ContextService{contextInfoRow, contextResetRow, contextFlowFirstRow, contextFlowSecondRow},
-		ContextSourceStreams:  []natslayout.ContextStream{contextStreamRow},
-	}
+func edgeInputs() natslayout.Inputs {
+	return natslayout.Inputs{EdgeMachines: []string{stepEdgeMachine}}
 }
 
 func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {

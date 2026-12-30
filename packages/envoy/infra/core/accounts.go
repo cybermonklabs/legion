@@ -10,8 +10,6 @@ import (
 	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -157,22 +155,11 @@ const jsAPIPrefix = "$JS.API."
 
 var serverDropped = []string{jsAPIPrefix + "DIRECT.GET.>", jsAPIPrefix + "CONSUMER.MSG.NEXT.>"}
 
-var (
-	contextStream = "KV_" + native.ContextRecordsBucket
-	contextKeys   = "$KV." + native.ContextRecordsBucket + ".>"
-)
-
 var reservedAliasTokens = []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
 
 const (
-	clausePairUnlisted = "pair-unlisted"
+	clauseServicePair  = "service-pair"
 	clauseServerImport = "server-import"
-
-	clauseListing       = "listing"
-	clauseFormsOverlap  = "forms-overlap"
-	clauseFormPlacement = "form-placement"
-	clauseDenyCover     = "deny-cover"
-	clauseClientGrant   = "client-grant"
 
 	clauseSameName         = "same-name"
 	clauseAliasUnderAPI    = "alias-under-api"
@@ -186,10 +173,7 @@ const (
 	clauseAliasNames       = "alias-names"
 
 	clauseStreamFamily  = "stream-family"
-	clauseContextKeys   = "context-keys"
 	clauseImportMapping = "import-mapping"
-
-	clauseContextSource = "context-source"
 
 	clauseNamePlaceholder = "name-placeholder"
 )
@@ -207,8 +191,6 @@ func (f deliveryFault) Unwrap() error { return f.Refusal }
 
 type checkInputs struct {
 	Step      natslayout.Step
-	Disjoint  []natslayout.DisjointPair
-	Crossing  []string
 	Streams   map[string][]string
 	Consumers map[string][]string
 	Captures  map[string][]string
@@ -216,17 +198,8 @@ type checkInputs struct {
 }
 
 func deliveryInputs(in verify.Input) checkInputs {
-	var crossing []string
-	for _, s := range in.Layout.ContextSourceServices {
-		crossing = append(crossing, s.Subject)
-	}
-	for _, s := range in.Layout.ContextSourceStreams {
-		crossing = append(crossing, s.Subject)
-	}
 	c := checkInputs{
 		Step:      in.Layout.Step,
-		Disjoint:  in.Layout.Disjoint,
-		Crossing:  crossing,
 		Streams:   map[string][]string{},
 		Consumers: map[string][]string{},
 		Captures:  map[string][]string{},
@@ -245,21 +218,6 @@ func deliveryInputs(in verify.Input) checkInputs {
 	return c
 }
 
-func (in checkInputs) holder(stream string) string {
-	for account, streams := range in.Streams {
-		if slices.Contains(streams, stream) {
-			return account
-		}
-	}
-	return ""
-}
-
-func (in checkInputs) listed(account, x, y string) bool {
-	return slices.ContainsFunc(in.Disjoint, func(d natslayout.DisjointPair) bool {
-		return d.Account == account && ((d.First == x && d.Second == y) || (d.First == y && d.Second == x))
-	})
-}
-
 func (in checkInputs) capturedFamilies(account string) []reviewed.Family {
 	var out []reviewed.Family
 	for _, f := range in.Families {
@@ -275,11 +233,7 @@ func deliveryRefusal(text string, in checkInputs) error {
 	if err != nil {
 		return fmt.Errorf("nats-server's parser refuses the text: %w", err)
 	}
-	read, err := parsedConf(parsed, strings.Split(text, "\n"))
-	if err != nil {
-		return err
-	}
-	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: read.users, context: in.holder(contextStream), notifications: in.holder(bus.Stream)}
+	c := deliveryCheck{in: in, accounts: textAccounts(parsed)}
 	if c.placeholders(parsed); len(c.faults) > 0 {
 		return errors.Join(c.faults...)
 	}
@@ -287,9 +241,7 @@ func deliveryRefusal(text string, in checkInputs) error {
 		c.deliveries(a)
 		c.aliases(a)
 		c.streamImports(a)
-		c.contextSource(a)
 	}
-	c.listings()
 	return errors.Join(c.faults...)
 }
 
@@ -358,24 +310,13 @@ func jetStreamEnabled(value any) bool {
 }
 
 type deliveryCheck struct {
-	in            checkInputs
-	accounts      []textAccount
-	users         []ConfUser
-	context       string
-	notifications string
-	faults        []error
+	in       checkInputs
+	accounts []textAccount
+	faults   []error
 }
 
 func (c *deliveryCheck) fault(clause string, rule verify.Rule, account, subject, format string, args ...any) {
 	c.faults = append(c.faults, deliveryFault{Refusal: verify.Refusal{Rule: rule, Account: account, Subject: subject, Detail: fmt.Sprintf(format, args...)}, Clause: clause})
-}
-
-func (c *deliveryCheck) account(name string) (textAccount, bool) {
-	i := slices.IndexFunc(c.accounts, func(a textAccount) bool { return a.name == name })
-	if i < 0 {
-		return textAccount{}, false
-	}
-	return c.accounts[i], true
 }
 
 func (c *deliveryCheck) placeholders(parsed map[string]any) {
@@ -412,8 +353,8 @@ func (c *deliveryCheck) placeholders(parsed map[string]any) {
 func (c *deliveryCheck) deliveries(a textAccount) {
 	for k, x := range a.services {
 		for _, y := range a.services[:k] {
-			if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) && !c.in.listed(a.name, x.LocalSubject(), y.LocalSubject()) {
-				c.fault(clausePairUnlisted, verify.RuleDoubleDelivery, a.name, x.LocalSubject(), "a subject reaches both it and the service import %s", y.LocalSubject())
+			if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) {
+				c.fault(clauseServicePair, verify.RuleDoubleDelivery, a.name, x.LocalSubject(), "a subject reaches both it and the service import %s", y.LocalSubject())
 			}
 		}
 		if !a.jetStream {
@@ -421,44 +362,6 @@ func (c *deliveryCheck) deliveries(a textAccount) {
 		}
 		if meet, ok := natsgrant.SubjectsMeet(x.LocalSubject(), jsAPIPrefix+">"); ok && !slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(meet, d) }) {
 			c.fault(clauseServerImport, verify.RuleDoubleDelivery, a.name, x.LocalSubject(), "the server's own $JS.API.> import of a JetStream-enabled account also takes %s", meet)
-		}
-	}
-}
-
-func (c *deliveryCheck) listings() {
-	notifications := c.notifications
-	held, ok := c.account(notifications)
-	pairImport := func(local string) bool {
-		return ok && slices.ContainsFunc(held.services, func(i natslayout.ServiceImport) bool {
-			return i.From == c.context && i.LocalSubject() == local && natsgrant.OverlapsFlowControlForm(local)
-		})
-	}
-	for _, d := range c.in.Disjoint {
-		refuse := func(clause, subject, format string, args ...any) {
-			c.fault(clause, verify.RuleDisjointPair, d.Account, subject, format, args...)
-		}
-		if d.Account != notifications || d.First == d.Second || !pairImport(d.First) || !pairImport(d.Second) {
-			refuse(clauseListing, d.Second, "a listing other than the context source's flow-control pair in %s", notifications)
-		}
-		if natsgrant.SubjectsOverlap(d.FirstForm, d.SecondForm) {
-			refuse(clauseFormsOverlap, d.Second, "its forms %s and %s share a subject", d.FirstForm, d.SecondForm)
-		}
-		for _, form := range []string{d.FirstForm, d.SecondForm} {
-			if server.SubjectMatchesFilter(form, d.First) == server.SubjectMatchesFilter(form, d.Second) {
-				refuse(clauseFormPlacement, form, "the form lies under both or neither of the imports %s and %s", d.First, d.Second)
-			}
-		}
-		meet, ok := natsgrant.SubjectsMeet(d.First, d.Second)
-		if !ok {
-			continue
-		}
-		if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return server.SubjectMatchesFilter(meet, deny) }) {
-			refuse(clauseDenyCover, d.Second, "its client deny %v does not cover %s, which both imports match", d.ClientDeny, meet)
-		}
-		for _, u := range c.users {
-			if u.Account == d.Account && publishes(u.Publish, meet) {
-				refuse(clauseClientGrant, d.Second, "the grant of %s allows a subject of %s, which both imports match", u.Name, meet)
-			}
 		}
 	}
 }
@@ -533,46 +436,7 @@ func (c *deliveryCheck) streamImports(a textAccount) {
 				c.fault(clauseStreamFamily, verify.RuleProtectedStreamImport, a.name, s.arrives, "the stream import from %s reaches %s, which a stream of %s captures", s.From, f.Pattern, a.name)
 			}
 		}
-		if a.name == c.context && natsgrant.SubjectsOverlap(s.arrives, contextKeys) {
-			c.fault(clauseContextKeys, verify.RuleProtectedStreamImport, a.name, s.arrives, "the stream import from %s reaches a context record's key, which the bucket's source copies into the notification stream", s.From)
-		}
 	}
-}
-
-func (c *deliveryCheck) contextSource(a textAccount) {
-	if a.name == c.notifications {
-		return
-	}
-	refuse := func(from, subject string) {
-		c.fault(clauseContextSource, verify.RuleContextSourceCrossing, from, subject, "a row of the context-source crossing is imported into %s, not %s", a.name, c.notifications)
-	}
-	for _, i := range a.services {
-		if verify.CrossesContextSource(c.in.Step, c.in.Crossing, i.From, a.name, i.Subject) {
-			refuse(i.From, i.Subject)
-		}
-	}
-	for _, s := range a.streams {
-		if verify.CrossesContextSource(c.in.Step, c.in.Crossing, s.From, a.name, s.Subject) {
-			refuse(s.From, s.Subject)
-		}
-	}
-}
-
-func publishes(rules *Rules, pattern string) bool {
-	allow, deny := []string{">"}, []string(nil)
-	if rules != nil {
-		deny = rules.Deny
-		if len(rules.Allow) > 0 {
-			allow = rules.Allow
-		}
-	}
-	for _, entry := range allow {
-		meet, ok := natsgrant.SubjectsMeet(entry, pattern)
-		if ok && !slices.ContainsFunc(deny, func(d string) bool { return server.SubjectMatchesFilter(meet, d) }) {
-			return true
-		}
-	}
-	return false
 }
 
 func reaches(pattern string, f reviewed.Family) bool {

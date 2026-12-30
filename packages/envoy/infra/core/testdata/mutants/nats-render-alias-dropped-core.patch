@@ -1,6 +1,6 @@
 # nats-render-alias-dropped-core: the render drops a declared alias's to, so the import takes the exporter's subject as its own.
 # package: ./infra/core/
-# must fail: TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias/context-rows
+# must fail: TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias/alias
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
 @@ -105,9 +105,6 @@

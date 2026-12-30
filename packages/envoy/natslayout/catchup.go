@@ -80,7 +80,7 @@ func capturingStream(captures map[string][]string, subject string) (string, erro
 func catchupTargets() map[string]string {
 	targets := map[string]string{}
 	for _, stream := range []string{
-		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket,
+		native.MailboxStream, bus.Stream,
 		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
 		kvStream + native.FanoutBucket, kvStream + native.MarksBucket,
 		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,

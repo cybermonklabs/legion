@@ -1,0 +1,14 @@
+# nats-push-marks-imported: at the containment cut JETSTREAM imports the session marks' keys from STORE, so a push consumer of JETSTREAM aimed at a mark's key has a subscriber that carries its deliveries into STORE.
+# package: ./infra/core/
+# must fail: TestNoPushConsumerReachesAnotherAccount
+# must fail: TestNoAimedEphemeralReachesAnotherAccount
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -404,6 +404,7 @@
+ 				b.service(account, ReaderAccount(account), read, readResponse)
+ 			}
+ 		}
++		b.service(holder(kvStream+native.MarksBucket), JetStreamAccount, kvKeys+native.MarksBucket+".>", Response{})
+ 	}
+ 	if b.err != nil {
+ 		return Layout{}, b.err

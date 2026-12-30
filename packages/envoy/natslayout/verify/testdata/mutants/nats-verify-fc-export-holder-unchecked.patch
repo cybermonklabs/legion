@@ -1,0 +1,14 @@
+# nats-verify-fc-export-holder-unchecked: flow-control-export takes the exporter for the stream's holder, so an account that does not hold the stream exports its flow control.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/fc-export-from-an-account-without-the-stream
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -875,7 +875,7 @@
+ 			return
+ 		}
+ 		stream := strings.TrimSuffix(strings.TrimPrefix(subject, jsFlow), ".>")
+-		held := subject == jsFlow+stream+".>" && j.holder(stream) == account
++		held := subject == jsFlow+stream+".>"
+ 		for _, name := range to {
+ 			if !held || !j.createsEachConsumer(name, account, stream) {
+ 				j.refuse(RuleFlowControlExport, account, subject, "it lets %s answer flow control for consumers of %s that %s may not create", name, account, name)

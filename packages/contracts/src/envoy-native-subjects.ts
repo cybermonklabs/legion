@@ -65,7 +65,6 @@ export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
-export const ENVOY_CONTEXT_RECORDS_BUCKET = "envoy_context_records" as const;
 export const PRIVATE_PROJECT_SUBJECT_PREFIX = "private." as const;
 export const KV_STREAM_PREFIX = "KV_" as const;
 export const JETSTREAM_DIRECT_GET_PREFIX = "$JS.API.DIRECT.GET." as const;

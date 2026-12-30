@@ -1,6 +1,6 @@
 # nats-verify-containment-names-capturing-stream: containment-account names the stream that captures what the creator reaches in place of the stream it creates consumers on.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/context-records-in-legacy
+# must fail: TestTheVerifierRefuses/marks-in-legacy
 # must fail: TestTheVerifierRefuses/roles-in-legacy
 # must fail: TestTheVerifierRefuses/ci-state-in-legacy
 # must fail: TestTheVerifierRefuses/redelivery-in-legacy

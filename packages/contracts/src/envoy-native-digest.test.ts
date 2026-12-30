@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { utf8Bytes } from "./dispatch-text-rules";
 import {
   copyId,
   decodePublicationDigestHeader,
+  envoyTopicDigest,
   isPublicationDigestHeader,
   msgIdPublicationId,
   type PublicationId,
@@ -26,6 +28,7 @@ import {
   SESSION_CONTEXTS_HEADER,
   sessionContextsHeaderValue,
 } from "./envoy-native-frames";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 type PublicationIdVector = {
   readonly kind: PublicationIdKind;
@@ -56,6 +59,7 @@ type CopyHeaderVectorInput = {
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/envoy-native/digest.json"), "utf8")
 ) as {
+  topic_digests: { name: string; topic: string; digest: string }[];
   publication_digests: {
     name: string;
     sender: string;
@@ -92,6 +96,7 @@ const fixture = JSON.parse(
 };
 
 const least = {
+  topic_digests: 4,
   publication_digests: 14,
   equal_concatenations: 2,
   kind_pairs: 1,
@@ -221,6 +226,21 @@ describe("Envoy-Publication-Digest", () => {
       }
     });
   }
+});
+
+describe("envoyTopicDigest", () => {
+  for (const vector of fixture.topic_digests) {
+    test(`${vector.name} has its committed digest`, () => {
+      expect(envoyTopicDigest(vector.topic)).toBe(vector.digest);
+    });
+  }
+
+  test("the vectors hold an empty, a multi-byte and a longest topic", () => {
+    const topics = fixture.topic_digests.map(({ topic }) => topic);
+    expect(topics).toContain("");
+    expect(topics.some((topic) => utf8Bytes(topic) > topic.length)).toBe(true);
+    expect(topics.map((topic) => utf8Bytes(topic))).toContain(SUBJECT_MAX_BYTES);
+  });
 });
 
 describe("copyId", () => {

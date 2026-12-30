@@ -1,15 +1,15 @@
-# nats-verify-fc-export-second-form-only: flow-control-export judges an export against the second flow-control form alone, $JS.FC._.*.KV_envoy_context_records.>, so an export that overlaps only the first form passes.
+# nats-verify-fc-export-second-form-only: flow-control-export judges the flow-control subjects of the second form alone, $JS.FC._.*.<stream>.>, so an export that overlaps only the first form passes.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/fc-export-first-form-row-to-clients
 # must fail: TestTheVerifierRefuses/fc-export-under-first-form-to-clients
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1033,7 +1033,7 @@
+@@ -871,7 +871,7 @@
+ 		return
  	}
- 	notifications := j.holder(bus.Stream)
  	j.exports(func(account, subject string, to []string) {
--		if !natsgrant.OverlapsFlowControlForm(subject) {
-+		if !natsgrant.SubjectsOverlap(subject, natsgrant.FlowControlDenyForms()[1]) {
+-		if !natsgrant.SubjectsOverlap(subject, jsFlow+">") {
++		if !natsgrant.SubjectsOverlap(subject, jsFlow+"_.*.>") {
  			return
  		}
- 		for _, name := range to {
+ 		stream := strings.TrimSuffix(strings.TrimPrefix(subject, jsFlow), ".>")

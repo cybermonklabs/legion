@@ -184,27 +184,8 @@ func (a Account) clone() Account {
 // Move is a store a step moves From one account To another.
 type Move struct{ Store, From, To string }
 
-// DisjointPair is two service imports of Account whose subject patterns overlap, which pass only as
-// this listed pair: the server writes on First only subjects of the form FirstForm and on Second
-// only subjects of the form SecondForm, and ClientDeny refuses every client each subject both
-// patterns match, so no message reaches both imports.
-type DisjointPair struct {
-	Account, First, Second, FirstForm, SecondForm string
-	ClientDeny                                    []string
-}
-
 // Reader is one of fan-out's provisioned readers: its stream and its durable.
 type Reader struct{ Stream, Durable string }
-
-// ContextStream is one subject of the context source that crosses as a stream.
-type ContextStream struct{ Subject string }
-
-// ContextService is one service crossing of the context source: Subject in the account that holds
-// the context records, Local in Notifications, and its response.
-type ContextService struct {
-	Subject, Local string
-	Response       Response
-}
 
 // CatchupStorageCall names the store for one request or stored publish. Target is its stream name,
 // including KV_<bucket> for a bucket; Response specifies how its answer crosses accounts.
@@ -213,13 +194,11 @@ type CatchupStorageCall struct {
 	Response     topology.ResponseType
 }
 
-// Inputs supplies edge-machine inboxes, context-source crossings, fan-out readers, and catch-up
-// storage calls. TopologyInputs derives production values from topology and the storage grant.
-// CatchupStreamSubjects supplies additional capture-validation facts, not stream provisioning.
+// Inputs supplies edge-machine inboxes, fan-out readers, and catch-up storage calls. TopologyInputs
+// derives production values from topology and the storage grant. CatchupStreamSubjects supplies
+// additional capture-validation facts, not stream provisioning.
 type Inputs struct {
 	EdgeMachines          []string
-	ContextSourceServices []ContextService
-	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
 	CatchupStorageCalls   []CatchupStorageCall
 	CatchupStreamSubjects map[string][]string
@@ -227,17 +206,18 @@ type Inputs struct {
 
 // Layout is one step's declaration: its accounts in render order, the account the callout places
 // an occupant it has no placement for in, each occupant's placement, the stores the step moves,
-// the listed disjoint pairs, and the context source and readers it was built from.
+// and the readers it was built from. From the containment cut on, an account imports a stream's
+// flow control only beside the create of each of that stream's consumers (verify's rule
+// flow-control-export). A consumer that is acknowledged by its flow control counts such an answer
+// as an acknowledgement, so whoever can send one can move the consumer past messages that nobody
+// handled.
 type Layout struct {
-	Step                  Step
-	CalloutAccount        string
-	Accounts              []Account
-	Placements            []Placement
-	Moves                 []Move
-	Disjoint              []DisjointPair
-	ContextSourceServices []ContextService
-	ContextSourceStreams  []ContextStream
-	FanoutReaders         []Reader
+	Step           Step
+	CalloutAccount string
+	Accounts       []Account
+	Placements     []Placement
+	Moves          []Move
+	FanoutReaders  []Reader
 }
 
 // Place is the account the layout places o in: its placement's, else CalloutAccount, which is ""

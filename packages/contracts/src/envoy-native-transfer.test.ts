@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { envoyTopicDigest } from "./envoy-native-context-records";
+import { envoyTopicDigest } from "./envoy-native-digest";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import {
   decodeEnvoyTransfer,

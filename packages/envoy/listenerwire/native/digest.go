@@ -77,6 +77,10 @@ func textDigest(tag string, texts ...string) (string, error) {
 	return w.hexSum()
 }
 
+func TopicDigest(topic string) (string, error) {
+	return textDigest(TopicDigestTag, topic)
+}
+
 func plainDigest(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])

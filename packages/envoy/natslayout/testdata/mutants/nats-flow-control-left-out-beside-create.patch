@@ -1,0 +1,15 @@
+# nats-flow-control-left-out-beside-create: at the containment cut CLIENTS imports the create of a stream's consumers and not their flow control, so an ordered watcher stalls at its flow-control window.
+# package: ./natslayout/
+# must fail: TestFlowControlCrossesOnlyBesideTheCreateOfEachConsumer
+# package: ./infra/core/
+# must fail: TestAnotherBucketsWatcherKeepsItsFlowControl/containment/flag-off
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -443,7 +443,6 @@
+ 	if st.containment != StoreAccount {
+ 		calls = append(calls,
+ 			call{jsAPI + "CONSUMER.CREATE." + stream + ".>", Response{}},
+-			call{jsFlow + stream + ".>", Response{}},
+ 		)
+ 	}
+ 	calls = append(calls,

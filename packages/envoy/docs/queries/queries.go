@@ -1,14 +1,13 @@
-// Package queries holds the measurement's DuckDB query files and the native-context head read's
-// request, native_context_head_request.json. A test runs each query file and sends the request as
-// they are here (internal/linequery).
+// Package queries holds the measurement's DuckDB query files. A test runs each query file as it is
+// here (internal/linequery).
 //
 // # Running a file
 //
 // A file takes its parameters as DuckDB variables that the run sets before it. window_start and
-// window_end bound the window [window_start, window_end) as TIMESTAMPTZ. entries, stream,
-// consumers, registry and native_reads each name the files of one input, as a list of paths or as
-// one glob. A file fails where the variable of an input that it reads is not set. DuckDB reads each
-// path as a glob, so a path that holds *, ? or [ can match other files.
+// window_end bound the window [window_start, window_end) as TIMESTAMPTZ. entries, stream, consumers
+// and registry each name the files of one input, as a list of paths or as one glob. A file fails
+// where the variable of an input that it reads is not set. DuckDB reads each path as a glob, so a
+// path that holds *, ? or [ can match other files.
 //
 //	duckdb -no-init -no-agent -bail -jsonlines \
 //	  -cmd "SET VARIABLE window_start = TIMESTAMPTZ '2026-12-23T00:00:00Z'; SET VARIABLE window_end = TIMESTAMPTZ '2026-12-24T00:00:00Z'; SET VARIABLE entries = ['copy/*.json'];" \
@@ -20,8 +19,8 @@
 //
 // Each input is JSON lines, one object a line. The read_json calls of a file name the top-level keys
 // that it reads, with their types; the file reads no other top-level key, and its text shows which
-// keys it takes out of jsonPayload and response. A time is an RFC 3339 string, read to the
-// microsecond; a finer digit is dropped.
+// keys it takes out of jsonPayload. A time is an RFC 3339 string, read to the microsecond; a finer
+// digit is dropped.
 //
 // # The measured day
 //
@@ -41,13 +40,11 @@
 //     message.
 //   - The stream's first sequence at the stream read is above the lowest acknowledgement floor that
 //     the ClickHouse count's subject list needs plus one.
-//   - native_day_flags.sql flags it.
-//   - A native delivery that writes no head in KV_envoy_context_records ran during the day or in the
-//     72 hours before it. native_day_flags.sql cannot show that.
+//   - A native delivery ran during the day or in the 72 hours before it. No file here shows that.
 //
-// If none of the seven days qualifies, the report says that the numbers were not measured, with each
-// day's flags. The reads of each minute cannot be made again later, so they go on through the stream
-// read of the day that is measured, or of the seventh day where none is.
+// If none of the seven days qualifies, the report says that the numbers were not measured, with the
+// reason for each day. The reads of each minute cannot be made again later, so they go on through
+// the stream read of the day that is measured, or of the seventh day where none is.
 //
 // # entries: the copy of the log store
 //
@@ -171,44 +168,6 @@
 //   - updated_at: string, the entry's own last registration time, not the time of the read. A role
 //     claim or a refused edge heartbeat moves it too.
 //
-// # native_reads: the native-context head reads
-//
-// The window's operator sends native_context_head_request.json, unchanged, every 60 seconds, and once
-// more for each candidate day at or after its end: that terminal read must complete within 60
-// seconds of the day's end. The request needs the jsread grant alone (natsgrant.JSRead).
-//
-// The account comes from the topology or the layout declaration, never from a live read, and a
-// placement that is not declared is recorded as none. Before the first account hold the one jsread
-// connection sits in $G, the only store account. After it, that connection sits in CLIENTS and
-// reaches JETSTREAM, then the only store account. Once the declaration names JETSTREAM and STORE,
-// each with its reader account, the same request goes through both readers.
-//
-// One row for each request. In paired mode an observation has one row for each reader, also for one
-// that did not answer.
-//   - read_id: string, one id for the requests of one observation, unique across observations. A row
-//     without one is unread.
-//   - kind: string, ordinary or terminal.
-//   - day: string, the UTC day YYYY-MM-DD of a terminal read; empty for an ordinary one.
-//   - started_at, completed_at: strings, the request's start, rounded down to the microsecond, and
-//     its end, rounded up, so that no request reads as shorter than it was.
-//   - mode: string, static before the first hold, single while one connection serves after it, paired
-//     once both readers are declared.
-//   - account, store_account: strings, the connection's account and the store account that it reaches.
-//   - store_accounts: array of strings, every store account of that step.
-//   - reader_accounts: object of strings, the declared reader of each store account; {} before there
-//     is one.
-//   - bucket_store: string, the store account where the declaration places KV_envoy_context_records;
-//     empty where it places it nowhere.
-//   - result: string, response where the API's JSON arrived, else no_responders, timeout, refused or
-//     malformed.
-//   - response: object, the API's own answer, unchanged; null where none was decoded. The query reads
-//     config, state and state.subjects as objects, config.name and cluster.leader as strings,
-//     error.err_code as an integer, so 10059.0 is none, and each subject's count as an integer that
-//     is not negative, and takes an answer with another type as unread.
-//
-// The flags only remove days. A head that registers just after midnight can flag the day before, and
-// a retired head or its delete marker can flag later ones.
-//
 // # Numbers that no file here reads
 //
 // The deliveries to ClickHouse are read from its table events.bus, one query for each subject,
@@ -253,7 +212,7 @@ package queries
 
 import "embed"
 
-// Files holds each query file and native_context_head_request.json under its name.
+// Files holds each query file under its name.
 //
-//go:embed *.sql *.json
+//go:embed *.sql
 var Files embed.FS

@@ -3,10 +3,10 @@
 # must fail: TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -852,7 +852,7 @@
+@@ -791,7 +791,7 @@
  }
  
- func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+ func topologyInputs(stores []topology.Store, edgeMachines []string) (Inputs, error) {
 -	in, err := catchupStorageInputs(natsgrant.CatchupStore().Publish)
 +	in, err := catchupStorageInputs(natsgrant.CatchupStore().Publish[1:])
  	if err != nil {

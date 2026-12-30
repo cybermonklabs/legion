@@ -26,7 +26,6 @@ import {
   ENVOY_CATCHUP_VERB_PATTERN,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CONTEXT_PREFIX,
-  ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_CONTEXT_SYNC_SUBJECT,
   ENVOY_CONTEXT_SYNC_TOKEN,
   ENVOY_COPY_FENCE_PREFIX,
@@ -77,7 +76,7 @@ import "regexp"
 
 // The prefixes and literal subjects of the native families, the prefixes of the four forms that
 // carry a copy for one session, the catch-up, role service and reply prefixes, the token of
-// catch-up's replies, the sync token and subject of the context records, and the KV buckets.
+// catch-up's replies, the sync token and subject of the context family, and the KV buckets.
 // Generated from ENVOY_*_PREFIX, DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX,
 // ENVOY_CATCHUP_REPLY_TOKEN, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
 // AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
@@ -113,7 +112,6 @@ const (
 	PresenceBucket = ${JSON.stringify(ENVOY_PRESENCE_BUCKET)}
 	PositionsBucket = ${JSON.stringify(ENVOY_POSITIONS_BUCKET)}
 	TransfersBucket = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}
-	ContextRecordsBucket = ${JSON.stringify(ENVOY_CONTEXT_RECORDS_BUCKET)}
 )
 
 // kvStreamPrefix and the bucket's name name the stream behind a KV bucket, and a JetStream direct

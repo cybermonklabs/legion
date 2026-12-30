@@ -100,6 +100,21 @@
       "want": "notifications.envoy.mailbox.fence.3"
     },
     {
+      "fn": "contextSyncSubject",
+      "args": [],
+      "want": "notifications.envoy.context.sync"
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [0],
+      "want": "notifications.envoy.retire.0"
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [4294967296],
+      "want": "notifications.envoy.retire.4294967296"
+    },
+    {
       "fn": "deadLetterSubject",
       "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
       "want": "notifications.envoy.deadletter.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
@@ -421,6 +436,18 @@
     }
   ],
   "refused": [
+    {
+      "fn": "contextSubject",
+      "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [-1]
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [1.5]
+    },
     {
       "fn": "sessionMailboxSubject",
       "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]

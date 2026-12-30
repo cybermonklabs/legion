@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -48,6 +49,11 @@ func (v publicationIDVector) asWritten(t *testing.T) native.PublicationID {
 }
 
 type digestVectors struct {
+	TopicDigests []struct {
+		Name   string `json:"name"`
+		Topic  string `json:"topic"`
+		Digest string `json:"digest"`
+	} `json:"topic_digests"`
 	PublicationDigests []struct {
 		Name               string              `json:"name"`
 		Sender             string              `json:"sender"`
@@ -109,6 +115,24 @@ type copyHeaderInput struct {
 	FenceSeq                    uint64              `json:"fence_seq,string"`
 	Nonce                       string              `json:"nonce"`
 	ExpectedLastSubjectSequence uint64              `json:"expected_last_subject_sequence,string"`
+}
+
+func TestTopicDigestVectors(t *testing.T) {
+	var vectors digestVectors
+	readVectors(t, "digest", &vectors)
+	atLeast(t, "topic digests", len(vectors.TopicDigests), 4)
+	var empty, multiByte, atSubjectMax bool
+	for _, vector := range vectors.TopicDigests {
+		if got, err := native.TopicDigest(vector.Topic); err != nil || got != vector.Digest {
+			t.Errorf("%s: TopicDigest = %q, %v; want %q", vector.Name, got, err, vector.Digest)
+		}
+		empty = empty || vector.Topic == ""
+		multiByte = multiByte || len(vector.Topic) > utf8.RuneCountInString(vector.Topic)
+		atSubjectMax = atSubjectMax || len(vector.Topic) == native.SubjectMaxBytes
+	}
+	if !empty || !multiByte || !atSubjectMax {
+		t.Errorf("the topic digest vectors hold an empty topic %t, a multi-byte topic %t and a topic of SubjectMaxBytes %t; want each", empty, multiByte, atSubjectMax)
+	}
 }
 
 func TestPublicationDigestVectors(t *testing.T) {

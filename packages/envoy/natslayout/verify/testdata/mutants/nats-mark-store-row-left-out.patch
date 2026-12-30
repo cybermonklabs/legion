@@ -3,11 +3,11 @@
 # must fail: TestEveryNativeBucketHasAStoreRow/head
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -99,7 +99,6 @@
+@@ -102,7 +102,6 @@
  	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
  	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
  	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 -	bucket(native.MarksBucket, StoreAccount, noCalls)
- 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
- 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
- 	bucket(native.ContextRecordsBucket, StoreAccount, noCalls)
+ 	bucket(native.FanoutBucket, StoreAccount, noCalls)
+ 	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
+ 	deliveries, bodies, _ := intakeStores()

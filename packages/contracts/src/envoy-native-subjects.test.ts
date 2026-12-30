@@ -23,6 +23,7 @@ import {
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
+  ENVOY_CONTEXT_SYNC_SUBJECT,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
@@ -47,6 +48,7 @@ import {
   type RoleCallVerb,
   readNativeOrigin,
   repositoryAuthoritySubject,
+  retirementRequestSubject,
   roleCallSubject,
   roleChainReplyPrefix,
   roleChainSubject,
@@ -144,6 +146,8 @@ const builders: Record<string, (args: Args) => string> = {
   sessionLiveSubject: (a) => sessionLiveSubject(text(a, 0), text(a, 1)),
   repositoryAuthoritySubject: (a) => repositoryAuthoritySubject(text(a, 0), text(a, 1)),
   contextSubject: (a) => contextSubject(text(a, 0), text(a, 1)),
+  contextSyncSubject: () => ENVOY_CONTEXT_SYNC_SUBJECT,
+  retirementRequestSubject: (a) => retirementRequestSubject(a[0] as number),
   sessionServiceSubject: (a) => sessionServiceSubject(text(a, 0), text(a, 1), text(a, 2)),
   roleCallSubject: (a) => roleCallSubject(text(a, 0) as RoleCallVerb, text(a, 1), text(a, 2)),
   roleHoldersSubject: (a) => roleHoldersSubject(text(a, 0)),
@@ -177,8 +181,8 @@ const builders: Record<string, (args: Args) => string> = {
 };
 
 test("the shared vectors hold every section", () => {
-  expect(subjects.builders.length).toBeGreaterThanOrEqual(56);
-  expect(subjects.refused.length).toBeGreaterThanOrEqual(81);
+  expect(subjects.builders.length).toBeGreaterThanOrEqual(59);
+  expect(subjects.refused.length).toBeGreaterThanOrEqual(84);
   expect(subjects.parsers.length).toBeGreaterThanOrEqual(48);
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
   expect(subjects.merge_state_bound.length).toBeGreaterThanOrEqual(4);

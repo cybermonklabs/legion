@@ -6,7 +6,7 @@
 # must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -386,6 +386,9 @@
+@@ -392,6 +392,9 @@
  	targets := catchupTargets()
  	for _, c := range in.CatchupStorageCalls {
  		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
@@ -15,4 +15,4 @@
 +		}
  	}
  
- 	var disjoint []DisjointPair
+ 	if step == StepContainment {

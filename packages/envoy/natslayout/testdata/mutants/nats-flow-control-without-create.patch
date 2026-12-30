@@ -1,0 +1,19 @@
+# nats-flow-control-without-create: at the containment cut CLIENTS imports the flow-control route of each stream that today's clients call, with or without the create of its consumers.
+# package: ./natslayout/
+# must fail: TestFlowControlCrossesOnlyBesideTheCreateOfEachConsumer
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -443,10 +443,10 @@
+ 	if st.containment != StoreAccount {
+ 		calls = append(calls,
+ 			call{jsAPI + "CONSUMER.CREATE." + stream + ".>", Response{}},
+-			call{jsFlow + stream + ".>", Response{}},
+ 		)
+ 	}
+ 	calls = append(calls,
++		call{jsFlow + stream + ".>", Response{}},
+ 		call{jsAPI + "CONSUMER.INFO." + stream + ".*", Response{}},
+ 		call{jsAPI + "CONSUMER.DELETE." + stream + ".*", Response{}},
+ 		call{jsAPI + "CONSUMER.MSG.NEXT." + stream + ".*", streamedResponse},

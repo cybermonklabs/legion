@@ -1,7 +1,7 @@
 # nats-verify-reach-unnamed: a refusal of what a consumer or stream creator reaches names no creator, no stream and no capture, so each containment mutation is refused without naming them.
 # package: ./natslayout/verify/
 # must fail: TestTheContainmentStepRefusesTodaysListenerGrant
-# must fail: TestTheVerifierRefuses/context-records-in-legacy
+# must fail: TestTheVerifierRefuses/marks-in-legacy
 # must fail: TestTheVerifierRefuses/roles-in-legacy
 # must fail: TestTheVerifierRefuses/ci-state-in-legacy
 # must fail: TestTheVerifierRefuses/redelivery-in-legacy
@@ -11,7 +11,6 @@
 # must fail: TestTheVerifierRefuses/imported-deliver-over-capture
 # must fail: TestTheVerifierRefuses/five-token-create
 # must fail: TestTheVerifierRefuses/durable-create
-# must fail: TestTheVerifierRefuses/free-name-without-deny
 # must fail: TestTheVerifierRefuses/webhook-ci-creates-kept
 # must fail: TestTheVerifierRefuses/listener-bucket-update-kept
 --- a/packages/envoy/natslayout/verify/verify.go
