@@ -1746,6 +1746,8 @@ func TestAnApprovalCarriesAcrossMergesOfTheBaseAlone(t *testing.T) {
 		{"an older worker's clean merge", `"forward_merge_only":true,"conflict_merges":[]`, true, true},
 		{"an older worker's no", `"forward_merge_only":false,"conflict_merges":["resolution"]`, false, false},
 		{"an answer that holds an error", `"forward_merge_only":false,"base_merges_only":true,"error":"the fetch of the pair's commits failed"`, false, false},
+		{"an answer from a worker older than conflict_merges", `"forward_merge_only":true`, false, false},
+		{"an answer with no conflict_merges list", `"forward_merge_only":true,"base_merges_only":true,"conflict_merges":null`, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

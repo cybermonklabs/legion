@@ -26,6 +26,11 @@ const (
 	approvalCarryFact = "github_readiness_approval_carry"
 	// approvalCarryReadTimeout bounds one question to the conflict worker.
 	approvalCarryReadTimeout = 45 * time.Second
+	// approvalCarryPassBudget bounds the time one pass (one windowPassCost) spends on carry
+	// questions to the conflict worker, all its repositories together. A question waits no longer
+	// than the budget has left, and the pass asks nothing more once what is left is within the
+	// worker's deadline margin, inside which the worker answers every pair late.
+	approvalCarryPassBudget = time.Minute
 	// approvalCarryMemoLimit bounds the decided answers kept between passes.
 	approvalCarryMemoLimit = 4096
 )
