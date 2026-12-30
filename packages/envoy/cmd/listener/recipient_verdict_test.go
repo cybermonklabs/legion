@@ -268,6 +268,7 @@ func TestAnItemTooLargeToAskAboutReachesItsSessionAsANoticeWithoutItsWords(t *te
 		subject = "notifications.dispatch.issue.INFRA.INFRA-1.issue.updated"
 		writer  = "ses_hidden_writer"
 		summary = "what the writer says"
+		repo    = "hidden-owner/hidden-repo"
 	)
 	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", limit), []string{"-js"}, true)
 	rig := newPrivateRigWith(t, privateRigOptions{url: url, nakDelay: time.Millisecond})
@@ -291,6 +292,7 @@ func TestAnItemTooLargeToAskAboutReachesItsSessionAsANoticeWithoutItsWords(t *te
 	event := func(eventID, title string) []byte {
 		return alteredEvent(t, routed(t, issueEvent("INFRA", "issue.updated", map[string]string{"title": title}), subject, ""), func(item *contracts.Envelope) {
 			item.EventID, item.SourceSession, item.PayloadSummary = eventID, writer, summary
+			item.Payload = strings.Replace(item.Payload, `{`, `{"repo":"`+repo+`",`, 1)
 		})
 	}
 	relayed := func(data []byte) relayedFrame {
@@ -321,7 +323,7 @@ func TestAnItemTooLargeToAskAboutReachesItsSessionAsANoticeWithoutItsWords(t *te
 	if notice.Source != "envoy" || detail.Reason != "too_large" || detail.EventID != "dispatch-42" || detail.StreamSeq != frame.seq || detail.Size != len(large) {
 		t.Fatalf("the frame of an item too large to ask about = %.500s, want its too-large notice", frame.msg.Data)
 	}
-	for _, words := range []string{writer, summary} {
+	for _, words := range []string{writer, summary, repo} {
 		if bytes.Contains(frame.msg.Data, []byte(words)) {
 			t.Errorf("the notice of an item that Dispatch did not read holds %q: %s", words, frame.msg.Data)
 		}
