@@ -29,6 +29,7 @@ usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--forc
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
        incremental-engine collect --store <dir> [--days <n>] [--drop-refused]
+       incremental-engine version
 
 run       settles the units, or all where none is given, and what they need
 status    says of each unit whether it holds now, and why not, and runs nothing. Of a unit that rests on the load of the
@@ -45,6 +46,7 @@ host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
 collect   removes records that nobody used for 30 days or that were replaced 16 times, outputs that no record names, and
           the directories sets and loads that older engines kept
+version   prints the commit from which this program was built, with +dirty where its tree differed from it
 
 --force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
@@ -543,6 +545,10 @@ fn main() -> ExitCode {
         Some("host") => serve(&options).map(|()| 0),
         Some("withdraw") => withdraw(&options).map(|()| 0),
         Some("collect") => collect(&options).map(|()| 0),
+        Some("version") => {
+            println!("incremental-engine {}", incremental::COMMIT);
+            Ok(0)
+        }
         _ => Err(Error::new(USAGE)),
     });
     if profile::is_on() {
