@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  If the agent's program ends while Oh My Pi's plugin still keeps an answer to a side question, that
+  answer is lost and the person has to send the question again. In this one case the plugin does worse
+  than the one before it, which left the agent a notice with the answer.
+time: 2026-12-30T10:15:00Z
+custom:
+  Issue: INFRA-9373

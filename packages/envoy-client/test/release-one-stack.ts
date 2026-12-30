@@ -176,8 +176,10 @@ export interface ProxiedRequest {
   readonly body: string;
 }
 
+export type ProxyVerdict = "forward" | "drop" | Response;
+
 export interface ProxyHolds {
-  readonly before?: (request: ProxiedRequest) => Promise<"forward" | "drop"> | undefined;
+  readonly before?: (request: ProxiedRequest) => Promise<ProxyVerdict> | undefined;
 }
 
 export function startRecordingProxy(
@@ -209,7 +211,12 @@ export function startRecordingProxy(
           status,
         });
       };
-      if ((await holds.before?.(taken)) === "drop") {
+      const verdict = await holds.before?.(taken);
+      if (verdict instanceof Response) {
+        record(verdict.status);
+        return verdict;
+      }
+      if (verdict === "drop") {
         record(503);
         return new Response("dropped by the test's proxy", { status: 503 });
       }
