@@ -1142,7 +1142,7 @@ It is wrong in eight windows:
 
 <!-- binding-move-windows:begin -->
 
-- `live-unseen-relay`: it misses a move whose earlier relay is still live and unseen: a process B finds no holder and reads a consumer that a process A recreated after B's start and has not yet pulled from, while A, whose binding is gone, still relays and resumes pulling beside B (an older build until its health probe, every 30 seconds, hears of the loss; a listener of this build until its receive term ends, and without a lease until it is stopped or finds another policy or subject on the durable); A and B can then both take a receipt for one message, so delivered counts it twice while no move is counted.
+- `live-unseen-relay`: it misses a move whose earlier relay is still live and unseen: a process B finds no holder and reads a consumer that a process A recreated after B's start and has not yet pulled from, while A, whose binding is gone, still relays and resumes pulling beside B (an older build until its health probe, every 30 seconds, hears of the loss; a listener of this build until its receive term ends); A and B can then both take a receipt for one message, so delivered counts it twice while no move is counted.
 
 - `ended-recreated-undelivered`: it misses a move where another process relayed the session but the session's consumer was created after this process started, the first time or again, by any process, this one included, and had delivered nothing when this process's relay started, as when an ended process created or recreated it and ended before delivering from it.
 
@@ -1619,7 +1619,7 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
 Another listener's restart may have deleted the consumer and not made it again yet.
 An older build's listener does so in the first roll to this build, when its link to NATS comes back: it relays beside the lease holder until its next self-health check, at most 30 s later.
-A listener of this build without a lease also relays beside the holder once its link comes back, on the same subject, and goes on until it is stopped or finds another policy or subject on the durable (`judgeReconnect` keeps the term, and `probe` accepts it).
+A listener of this build without a lease also relays beside the holder once its link comes back, on the same subject, and goes on until its receive term ends (`judgeReconnect` keeps the term, and `probe` accepts it).
 A consumer that is back holds the session's own position, so the relay goes on from there.
 The looks hold no restart turn, and all of them count as one find.
 Each marks the session, so a registration meanwhile makes the consumer, and it wakes the relay at once.
