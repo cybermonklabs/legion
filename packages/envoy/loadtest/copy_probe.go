@@ -9,12 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -465,16 +469,9 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin probe visibility tx: %w", err)
+		return fmt.Errorf("begin the probe projects' access tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `
-		update projects
-		set visibility = 'private', owner = $1
-		where key in ($2, $3)
-	`, probeReaderAB, probeProjectA, probeProjectB); err != nil {
-		return fmt.Errorf("set probe projects private: %w", err)
-	}
 	if _, err := tx.Exec(ctx, `
 		insert into project_access (project_key, principal_kind, principal, added_by)
 		values
@@ -485,8 +482,11 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 	`, probeProjectA, probeProjectB, probeReaderA, probeReaderAB); err != nil {
 		return fmt.Errorf("grant probe project_access: %w", err)
 	}
+	if _, err := setProbeProjects(ctx, tx, model.ProjectPublic); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit probe visibility tx: %w", err)
+		return fmt.Errorf("commit the probe projects' access tx: %w", err)
 	}
 
 	counts, err := readProbeProjectCounts(ctx, database.Pool)
@@ -517,6 +517,95 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		AnswersSession: answersSession,
 	}
 	return nil
+}
+
+func setProbeProjects(ctx context.Context, tx pgx.Tx, visibility string) ([]string, error) {
+	rows, err := tx.Query(ctx, `
+		with switched as (
+			update projects set visibility = $1, owner = $2 where key in ($3, $4) returning key, visibility
+		)
+		select key || ' is ' || visibility from switched order by key
+	`, visibility, probeReaderAB, probeProjectA, probeProjectB)
+	if err != nil {
+		return nil, fmt.Errorf("make the probe projects %s: %w", visibility, err)
+	}
+	set, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("make the probe projects %s: %w", visibility, err)
+	}
+	if len(set) != 2 {
+		return nil, fmt.Errorf("the copy holds %d of its probe projects %s and %s, so neither was changed: loadgen copy -probe-projects writes both on a copy that holds neither", len(set), probeProjectA, probeProjectB)
+	}
+	return set, nil
+}
+
+func switchProbeProjects(ctx context.Context, pool *store.Pool, visibility string, logger *log.Logger) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin the switch of the probe projects: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	set, err := setProbeProjects(ctx, tx, visibility)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the switch of the probe projects to %s: %w", visibility, err)
+	}
+	logger.Print(strings.Join(set, ", "))
+	return nil
+}
+
+func checkCopyVisibility(ctx context.Context, pool *store.Pool, visibility string) error {
+	if visibility == model.ProjectPrivate {
+		return requireProbeProjectsPrivate(ctx, pool)
+	}
+	return requireNothingPrivate(ctx, pool)
+}
+
+func requireProbeProjectsPrivate(ctx context.Context, pool *store.Pool) error {
+	var open []string
+	if err := pool.QueryRow(ctx, `
+		select coalesce(array_agg(probe.key order by probe.key), '{}') from unnest($1::text[]) probe(key)
+		where not exists (select 1 from projects p where p.key = probe.key and p.visibility = 'private')
+	`, []string{probeProjectA, probeProjectB}).Scan(&open); err != nil {
+		return fmt.Errorf("read the probe projects' visibility: %w", err)
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the copy does not hold %s as private, and the access probe reads both probe projects as private ones: make them private with loadgen copy -probe-visibility private", strings.Join(open, ", "))
+}
+
+func requireNothingPrivate(ctx context.Context, pool *store.Pool) error {
+	var private []string
+	var limited int64
+	if err := pool.QueryRow(ctx, `
+		select (select coalesce(array_agg(key order by key), '{}') from projects where visibility = 'private'),
+			(select count(*) from people where member_kind = $1)
+	`, string(model.MemberRestricted)).Scan(&private, &limited); err != nil {
+		return fmt.Errorf("read the copy's private projects and limited members: %w", err)
+	}
+	var held []string
+	if len(private) > 0 {
+		held = append(held, "private projects: "+strings.Join(private, ", "))
+	}
+	if limited > 0 {
+		held = append(held, fmt.Sprintf("limited members: %d", limited))
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the copy holds what production does not, and Dispatch answers by other paths while it does (%s): make %s and %s public with loadgen copy -probe-visibility public, and any other project public (projects.visibility) and any limited member full (people.member_kind) in the copy's database",
+		strings.Join(held, "; "), probeProjectA, probeProjectB)
+}
+
+func outsideProbeProjects(project string) string {
+	return `coalesce(` + project + `, '') not in ('` + probeProjectA + `', '` + probeProjectB + `')`
+}
+
+func outsideProbeItems(alias string) string {
+	return outsideProbeProjects("coalesce(split_part(" + alias + ".issue_key, '-', 1), (select d.project_key from public.artifacts d where d.id = " + alias + ".artifact_id))")
 }
 
 func readProbeProjectCounts(ctx context.Context, pool *store.Pool) ([]copyProbeCount, error) {
