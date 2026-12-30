@@ -146,15 +146,13 @@ type lossReceipt struct {
 	claimed bool
 }
 
-// liveReceiptClaim holds for the receipt row r while a claim of r's key (ci_receipt_repairs) reaches
-// r's copy and its lease has not ended. The row stays owed and in the loss page, but no read of it
-// can be claimed until the lease ends, so the interior pass neither proves its copy absent nor
-// counts it as earlier work to wrap back to.
-const liveReceiptClaim = `exists (select from ci_receipt_repairs k
-	where (k.raw_stream, k.stream_epoch, k.repo, k.kind, k.object_id, k.context, k.attempt, k.head_key) =
+const receiptRepairKey = `(k.raw_stream, k.stream_epoch, k.repo, k.kind, k.object_id, k.context, k.attempt, k.head_key) =
 		(r.raw_stream, r.stream_epoch, r.repo, r.kind, r.object_id, r.context, r.attempt,
-			case when r.kind = 'status' then r.head_sha else '' end)
-		and k.claim_through >= r.raw_seq and k.claim_until > clock_timestamp())`
+			case when r.kind = 'status' then r.head_sha else '' end)`
+
+const liveReceiptClaim = `(exists (select from ci_receipt_repairs k where ` + receiptRepairKey + `
+		and k.claim_through >= r.raw_seq and k.claim_until > clock_timestamp())
+	or exists (select from ci_repair_outbox k where ` + receiptRepairKey + `))`
 
 const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retained_through,
 	earliest_at, observed_at, phase, after_raw, after_receipt, after_guid,
@@ -516,7 +514,7 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 			if done {
 				pass.marked++
 			}
-		} else if key := receiptObjectKey(r.object); !seen[key] {
+		} else if key := receiptObjectKey(r.object); !r.claimed && !seen[key] {
 			if interiorThrough != 0 {
 				index := proofIndex[i]
 				if index < 0 {

@@ -283,13 +283,8 @@ func TestALostAnswerIsReadAgainAfterTheLease(t *testing.T) {
 	}
 }
 
-// A stored answer the intake applies covers its receipt and ends its claim, so no later pass reads
-// the object (control). The pass reads run 70000 and stops right after the broker stored the answer
-// (stopAfterStore). The intake applies it; the claim ends; once the lease would have ended a pass
-// reads nothing. Where the process stopped before the answer's lease grew and the claim lapses
-// before the intake applies the answer, a pass reads once more: that is the bound of a stop between
-// the store and the lease (the second subtest; the release before keeps the claim, 1 read, fails).
-// A W2 that took no dedicated answer leaves receipt-1 uncovered (fails).
+// A stopped repair leaves the same acknowledged answer for a fresh pass to publish. Applying it
+// before that pass covers its receipt, and replay before intake keeps the original answer and lease.
 func TestAStoredAnswerIsAppliedAndNotReadAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("applied before the lease ends", func(t *testing.T) {
@@ -311,23 +306,54 @@ func TestAStoredAnswerIsAppliedAndNotReadAgain(t *testing.T) {
 			t.Errorf("after the answer applied a pass read run 70000 again: %d reads, want 1", reads)
 		}
 	})
-	t.Run("the claim lapses before the answer applies", func(t *testing.T) {
+	t.Run("the worker restarts before the answer applies", func(t *testing.T) {
 		t.Parallel()
 		rig := newKeyRig(t, 1)
 		rig.step.stopAfterStore = func() bool { return true }
 		rig.pass(nil)
-		rig.step.stopAfterStore = nil
-		rig.ageClaims(31 * time.Minute)
-		rig.pass(nil)
-		if reads := rig.reads("70000"); reads != 2 {
-			t.Fatalf("after a stop between the store and the lease, the lapsed claim's pass read run 70000 %d times in all, want 2", reads)
+		original := rig.stored()
+		if len(original) != 1 || rig.reads("70000") != 1 {
+			t.Fatalf("before restart got %d broker answers after %d object reads, want one of each", len(original), rig.reads("70000"))
 		}
-		if n := rig.rereads("lease"); n != 1 {
-			t.Errorf("the repair counted %d rereads of a lapsed lease, want 1", n)
+		var want contracts.Envelope
+		if err := json.Unmarshal(original[0].Data, &want); err != nil {
+			t.Fatal(err)
+		}
+		conn := rig.client.Connection()
+		replayed, err := conn.SubscribeSync(want.Topic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer replayed.Unsubscribe()
+		if err := conn.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if n := rig.exec(`update ci_repair_outbox set lease_until = lease_until - interval '31 minutes'`); n != 1 {
+			t.Fatalf("aged %d pending answers after the crash, want one", n)
+		}
+		before := rig.wireRequests()
+		rig.pass(NewRepairStep(rig.pool, rig.step.Publisher, nil))
+		if sent := rig.wireRequests() - before; sent != 0 || rig.storedAnswers() != 1 {
+			t.Fatalf("after restart sent %d GitHub requests and left %d broker answers, want zero requests and one answer", sent, rig.storedAnswers())
+		}
+		msg, err := replayed.NextMsg(time.Second)
+		if err != nil {
+			t.Fatalf("receive the resent answer: %v", err)
+		}
+		var got contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Payload != want.Payload || got.EventID != want.EventID || got.TraceID != want.TraceID ||
+			msg.Header.Get(natsgo.MsgIdHdr) != want.SourceEventID || got.SourceEventID != want.SourceEventID {
+			t.Errorf("replay did not preserve the original answer, event identity and broker message ID")
+		}
+		if c := rig.claim(70000, ""); !c.live || !c.stored {
+			t.Errorf("after replay the covering answer's claim is %+v, want a live acknowledged claim", c)
 		}
 		rig.intake()
 		if n := rig.uncovered("receipt-1"); n != 0 {
-			t.Errorf("after both answers applied receipt-1 is uncovered %d times, want 0", n)
+			t.Errorf("after the replay applied receipt-1 is uncovered %d times, want 0", n)
 		}
 	})
 }
@@ -382,13 +408,8 @@ func TestALiveClaimLeavesTheReceiptOwedAndSendsNothing(t *testing.T) {
 	}
 }
 
-// A terminal answer ends reads of its receipt's version and leaves the receipt uncovered evidence,
-// and the range then finishes once its window ends. GitHub answers run 70000 with 404: no pass reads
-// it again, even after the lease; receipt-1 is uncovered; the range is finished once its window
-// ends. A process that stops right after storing the 404 reads once more after the lease, and that
-// second 404 ends reads (the second subtest). Without the terminal class the pass reads the run again
-// (fails: 2 reads, want 1); the release before has no terminal outcome, so its range never finishes
-// (fails: not finished).
+// A terminal answer ends reads of its receipt's version and leaves the receipt uncovered evidence.
+// A restart after the broker acknowledges the 404 finishes that outcome using the original answer.
 func TestANotFoundAnswerEndsReadsAndLeavesTheReceiptUncovered(t *testing.T) {
 	t.Parallel()
 	t.Run("recorded at the read", func(t *testing.T) {
@@ -418,13 +439,23 @@ func TestANotFoundAnswerEndsReadsAndLeavesTheReceiptUncovered(t *testing.T) {
 		rig.answerWith("70000", http.StatusNotFound)
 		rig.step.stopAfterStore = func() bool { return true }
 		rig.pass(nil)
-		rig.step.stopAfterStore = nil
+		if rig.reads("70000") != 1 || rig.storedAnswers() != 1 {
+			t.Fatal("the first pass did not read and publish the 404 before stopping")
+		}
 		rig.ageClaims(31 * time.Minute)
-		rig.pass(nil)
+		before := rig.wireRequests()
+		resumed := NewRepairStep(rig.pool, rig.step.Publisher, nil)
+		rig.pass(resumed)
 		rig.ageClaims(31 * time.Minute)
-		rig.pass(nil)
-		if reads := rig.reads("70000"); reads != 2 {
-			t.Errorf("a stop after a stored 404 costs one more read: run 70000 read %d times in all, want 2", reads)
+		rig.pass(resumed)
+		if sent := rig.wireRequests() - before; sent != 0 || rig.storedAnswers() != 1 {
+			t.Errorf("after the 404 restart sent %d GitHub requests and left %d broker answers, want zero requests and one answer", sent, rig.storedAnswers())
+		}
+		if n := rig.count(`select count(*) from ci_receipt_ends where object_id = 70000 and ended_reason = 'not_found' and ended_through > 0`); n != 1 {
+			t.Errorf("after replay got %d terminal records, want one", n)
+		}
+		if n := rig.uncovered("receipt-1"); n != 1 {
+			t.Errorf("after replay receipt-1 is uncovered %d times, want 1", n)
 		}
 	})
 }
@@ -1562,19 +1593,17 @@ func TestACoverageAdvanceMarksItsHeadOwed(t *testing.T) {
 	}
 }
 
-// An answer of an older claim generation still covers its receipts, and leaves the newer claim
-// alone. Pass A reads run 70000 through copy 3 and stops after the store; three copies later the
-// claim lapses and pass B takes it over, its read cut off. A's answer then applies: receipt-1 is
-// covered and B's claim stays live. The release before has no takeover (fails: pass B sent 0
-// reads); coverage written only for the live generation leaves receipt-1 uncovered (fails).
+// An answer of an older claim generation still covers its receipts and leaves a newer claim live.
+// The intake is paused until after the acknowledged answer's lease expires and a new read starts.
 func TestAnOlderGenerationsAnswerStillCovers(t *testing.T) {
 	t.Parallel()
 	rig := newKeyRig(t, 1)
-	rig.step.stopAfterStore = func() bool { return true }
 	rig.pass(nil)
-	rig.step.stopAfterStore = nil
+	if c := rig.claim(70000, ""); !c.live || !c.stored {
+		t.Fatalf("after the first pass the claim is %+v, want a live acknowledged claim", c)
+	}
 	rig.copies(3)
-	rig.ageClaims(31 * time.Minute)
+	rig.ageClaims(CIRepairStoredAnswerLease + time.Minute)
 	rig.drop("70000", true)
 	rig.pass(nil)
 	if rig.drops() != 1 {

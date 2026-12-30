@@ -237,18 +237,42 @@ func (p *Publisher) PublishReadBodiless(ctx context.Context, r Read, f Fields) (
 }
 
 func (p *Publisher) publishInputs(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, []contracts.RepairInput, error) {
-	r.Answers = slices.Clone(r.Answers)
-	if err := withoutCheckRunText(r.Answers, r.Object.Repo); err != nil {
+	inputs, err := p.Prepare(r, f)
+	if err != nil {
 		return nil, nil, nil, err
 	}
-	inputs := r.inputs(f, newID())
+	return p.publishPrepared(ctx, subject, r.Object, inputs, nil)
+}
+
+// Prepare constructs the sanitized inputs used by the repair publisher, with their read and event identities.
+func (p *Publisher) Prepare(r Read, f Fields) ([]contracts.RepairInput, error) {
+	r.Answers = slices.Clone(r.Answers)
+	if err := withoutCheckRunText(r.Answers, r.Object.Repo); err != nil {
+		return nil, err
+	}
+	return r.inputs(f, newID()), nil
+}
+
+// PublishPreparedRead publishes a saved input on its repository's repair subject. If the broker
+// refuses its size, storeBodiless commits the bodiless input before the publisher sends it.
+func (p *Publisher) PublishPreparedRead(ctx context.Context, in contracts.RepairInput,
+	storeBodiless func(contracts.RepairInput) error) (contracts.RepairInput, error) {
+	owner, repo, _ := strings.Cut(in.Repo, "/")
+	o := Object{Repo: in.Repo, Kind: in.Kind, ID: in.ObjectID}
+	_, _, inputs, err := p.publishPrepared(ctx, contracts.GithubCIRepairSubject(owner, repo), o,
+		[]contracts.RepairInput{in}, storeBodiless)
+	return inputs[0], err
+}
+
+func (p *Publisher) publishPrepared(ctx context.Context, subject string, o Object, inputs []contracts.RepairInput,
+	storeBodiless func(contracts.RepairInput) error) ([]bus.StoredAck, []string, []contracts.RepairInput, error) {
 	acks := make([]bus.StoredAck, len(inputs))
 	ids := make([]string, len(inputs))
 	next := 0
 	for again := 0; ; again++ {
 		var err error
 		for ; next < len(inputs); next++ {
-			if acks[next], err = p.publishOne(ctx, subject, &inputs[next]); err != nil {
+			if acks[next], err = p.publishOne(ctx, subject, &inputs[next], storeBodiless); err != nil {
 				break
 			}
 			ids[next] = contracts.RepairMessageID(inputs[next])
@@ -258,19 +282,20 @@ func (p *Publisher) publishInputs(ctx context.Context, subject string, r Read, f
 		}
 		if again == len(publishWaits) {
 			return acks[:next], ids[:next], inputs, fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
-				len(inputs)-next, len(inputs), r.Object.Kind, r.Object.ID, r.Object.Repo, err)
+				len(inputs)-next, len(inputs), o.Kind, o.ID, o.Repo, err)
 		}
 		timer := time.NewTimer(publishWaits[again])
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return acks[:next], ids[:next], inputs, fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", r.Object.Kind, r.Object.ID, r.Object.Repo, errors.Join(err, ctx.Err()))
+			return acks[:next], ids[:next], inputs, fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", o.Kind, o.ID, o.Repo, errors.Join(err, ctx.Err()))
 		}
 	}
 }
 
-func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (bus.StoredAck, error) {
+func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput,
+	storeBodiless func(contracts.RepairInput) error) (bus.StoredAck, error) {
 	item := contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
 	ack, err := p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
@@ -280,7 +305,14 @@ func (p *Publisher) publishOne(ctx context.Context, subject string, in *contract
 	slog.Error("dispatch ci repair: an answer past the hub's payload is published with no body",
 		"kind", in.Kind, "repo", in.Repo, "object_id", in.ObjectID, "object_name", in.ObjectName,
 		"reason", in.Reason, "body_bytes", len(in.Body), "error", err)
-	in.TooLarge, in.Body = true, nil
+	bodiless := *in
+	bodiless.TooLarge, bodiless.Body = true, nil
+	if storeBodiless != nil {
+		if err := storeBodiless(bodiless); err != nil {
+			return bus.StoredAck{}, err
+		}
+	}
+	*in = bodiless
 	item = contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
 	return p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)

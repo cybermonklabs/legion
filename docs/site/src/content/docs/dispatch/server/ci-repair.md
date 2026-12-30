@@ -50,13 +50,20 @@ Two answers that each prove what the other does not both stay.
 A status answer read through GraphQL names no id, so it covers no receipt of its own second.
 A read runs under a claim of its key (`ci_receipt_repairs`), with a generation and a lease of 30 minutes, and the request's deadline is the claim's end, so a read paused past its lease sends nothing.
 The CI intake ends the claim of the read's own generation when it applies the answer; an answer of an older generation still adds its proof and leaves a newer claim alone.
-A read whose answer is lost is read again once the lease ends.
+A read that leaves no publishable answer is read again once its lease ends, if its receipt is still owed.
+The repair commits each publishable answer to `ci_repair_outbox` under its copy key and claim generation before sending it to the broker.
+While the outbox holds the answer, another pass cannot read the object, even if the read's original lease has expired.
+Each pass first resends up to 100 pending answers, oldest first, using the original message IDs.
+The notification stream deduplicates those IDs within its 72-hour duplicate window.
+If the broker refuses the body for size, the repair commits the bodiless answer before sending it under the same ID.
 Once the broker has stored a covering answer, the claim lasts a day, so an answer the intake has not applied yet costs at most one more read of its key a day for each stored answer, counted by `envoy_dispatch_ci_repair_rereads_total{reason="stored_answer"}`.
-A process that stops between the broker's acknowledgement and the claim's extension leaves the 30-minute lease, so its key is read once more after that lease (`reason="lease"`).
+The broker acknowledgement lets the repair remove the outbox row in the same transaction that settles the lease or records a terminal outcome.
+If the worker stops before that transaction commits, a later pass resends the original answer and completes the transaction.
+An acknowledged answer that fails to establish coverage or end reads leaves the original lease in effect.
 A claim hides no receipt: while it lives, the key's receipts stay owed and in the loss scan, and only a second read of the key waits.
 A read whose first request the pass's request budget refuses sends nothing, releases its claim and counts as no read.
 Once any request of a read went out, its claim stays until the lease ends, also where the budget refuses a later request of the read.
-A denied, rate-limited or server-error answer tells nothing of the object, so the receipt is read again once the claim's lease ends.
+A denied, rate-limited or server-error answer tells nothing of the object, so the receipt may be read again after the claim's original lease ends and any staged answer is acknowledged.
 A 404, 410 or 422 answer, or a body too large for the GitHub client or for the hub (which then stores the answer with no body), ends reads of the receipt's status version through the answer's boundary (`ci_receipt_ends`): the receipt is no longer owed, and it stays uncovered evidence, its context reading `ci_copy_not_applied`.
 An answer that shows neither the receipt's object nor its status version counts one read of that version, and after 3 such reads reads of the version end the same way.
 A proof added later starts the count again for a version it proves only where its copy boundary reaches every receipt of that version, so a late proof through an earlier copy leaves the count of a later receipt.
@@ -67,7 +74,11 @@ Learning or changing a row's status version drops the mark the loss scan wrote o
 Each Dispatch process of this release records that it repairs receipts by key (`server_process_ci_receipt_repair`).
 While a live process of the release before serves, the receipt coverage reads that release's rule (`answered_through`) and the repair pass of this release does nothing.
 Once none is left, the coverage reads only the proofs, the marks and the facts, and a mark the release before wrote covers nothing.
-A rollback needs no step: a process of the release before registers nothing, and the coverage reads that release's rule again while the process lives.
+On a binary rollback to a worker that predates repair by key, that worker registers no key-repair capability, and coverage reads the earlier rule while the worker serves.
+For a binary rollback to a worker that repairs by key, keep the additive outbox migration applied.
+Pending keys stay held until a worker with outbox support resumes publishing.
+To remove the table, drain it with that worker and stop all workers that use it before running the down migration.
+The down migration refuses to remove a nonempty outbox and removes its migration record with the empty table.
 A status read of `ci-backfill --statuses-only` whose copy boundary, in the copy stream incarnation a receipt names, is at or past that receipt's sequence settles the receipt as the repair's own read does.
 
 A loss range is covered once Dispatch has applied every receipt stored up to a time at or after it observed the range (phase `ready` or `finished`, with a receipt stream incarnation).
@@ -104,7 +115,7 @@ The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; a commit status whose receipt names its version from the first page of the commit's REST status list, and any other commit status, or one that page does not hold, by repository, commit and context through GraphQL.
 The receipts of one key share one claim, so duplicate receipts repeat no read while the claim lives.
 A read the request budget refuses before it is sent is tried again in a later pass.
-A denied, rate-limited or server-error answer is read again once its claim's lease ends.
+A denied, rate-limited or server-error answer leaves the receipt owed.
 A terminal answer (404, 410, 422 or a body too large) ends reads of its status version.
 An answer without the object or the receipt's status version is read again in a later pass, three reads in all for a status version.
 Each pass inspects at most 8 loss ranges, the least recently inspected first, and moves every range it inspects to the back, so ranges it defers cannot starve another.
@@ -125,9 +136,14 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
   An empty scan is not proof that every sequence held a recoverable receipt.
 
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
-  The repair reads its object again only once the claim's lease ends, and not after a terminal answer or 3 answers that do not show the receipt's version.
+  An answer the broker has yet to acknowledge stays in the outbox for a later publish.
+  Without a pending answer, the repair reads its object again once the claim's lease ends and the receipt remains owed.
 
 - `dispatch ci loss recovery: a process of the release before serves; the pass waits for it to drain`: the repair pass does nothing until every live Dispatch process repairs receipts by key.
+
+- `dispatch ci loss recovery: published a stored answer` records an outbox replay the broker acknowledged.
+
+- `dispatch ci loss recovery: publish stored answers` records a replay or database failure. An answer the pass could not publish or finish stays in the outbox.
 
 - `envoy_dispatch_ci_repair_rereads_total{reason}`: reads of a key whose earlier claim lapsed.
   Reason `lease` counts a read whose earlier answer was lost; reason `stored_answer` counts one whose earlier answer the broker stored and no intake applied within a day.

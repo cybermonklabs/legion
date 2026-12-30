@@ -80,6 +80,9 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 		s.log().Info("dispatch ci loss recovery: a process of the release before serves; the pass waits for it to drain")
 		return
 	}
+	if err := s.publishOutbox(ctx); err != nil {
+		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
+	}
 	if err := s.recoverLoss(githubreads.WithBudget(ctx, s.readsPerPass())); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
 	}

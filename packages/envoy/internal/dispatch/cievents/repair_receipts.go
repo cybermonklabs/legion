@@ -152,6 +152,10 @@ func claimKey(stream string, d receiptDebt) repairKey {
 		context: o.Name, attempt: int64(o.Attempt), head: o.HeadSHA}
 }
 
+func (k repairKey) args() []any {
+	return []any{k.stream, k.epoch, k.repo, k.kind, k.id, k.context, k.attempt, k.head}
+}
+
 func lockRepairKeys(ctx context.Context, tx pgx.Tx, keys []repairKey) error {
 	keys = slices.Clone(keys)
 	slices.SortFunc(keys, repairKey.compare)
@@ -183,41 +187,32 @@ func (s *RepairStep) releaseClaim(ctx context.Context, d receiptDebt, gen int64)
 	return err
 }
 
-func (s *RepairStep) keepStoredAnswer(ctx context.Context, d receiptDebt, gen int64) error {
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	defer cancel()
-	k := claimKey(s.Publisher.CopyStream(), d)
-	_, err := s.Pool.Exec(write, `update ci_receipt_repairs
-		set claim_until = clock_timestamp() + $10::bigint * interval '1 microsecond', answer_stored_at = clock_timestamp(),
-			updated_at = clock_timestamp()
-		where (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key) = ($1, $2, $3, $4, $5, $6, $7, $8)
-			and claim_gen = $9 and claim_through > 0 and claim_until > clock_timestamp()`,
-		k.stream, k.epoch, k.repo, k.kind, k.id, k.context, k.attempt, k.head, gen, CIRepairStoredAnswerLease.Microseconds())
-	return err
-}
-
-func (s *RepairStep) endReceipt(ctx context.Context, d receiptDebt, boundary int64, reason string) error {
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	defer cancel()
-	o := d.object
-	_, err := s.Pool.Exec(write, `insert into ci_receipt_ends (raw_stream, stream_epoch, repo, head_sha, kind, object_id, context,
+func endReceipt(ctx context.Context, tx pgx.Tx, k repairKey, head string, statusCreated *time.Time, statusID *int64, boundary int64, reason string) error {
+	_, err := tx.Exec(ctx, `insert into ci_receipt_ends (raw_stream, stream_epoch, repo, head_sha, kind, object_id, context,
 			attempt, status_at, status_id, ended_through, ended_reason)
 		values ($1, $2, lower($3), $4, $5, $6, $7, $8, coalesce($9::timestamptz, '-infinity'), coalesce($10::bigint, 0), $11, $12)
 		on conflict (raw_stream, stream_epoch, repo, head_sha, kind, object_id, context, attempt, status_at, status_id) do update
 			set ended_through = greatest(ci_receipt_ends.ended_through, excluded.ended_through),
 				ended_reason = case when ci_receipt_ends.ended_through = 0 then excluded.ended_reason else ci_receipt_ends.ended_reason end,
 				updated_at = clock_timestamp()`,
-		s.Publisher.CopyStream(), d.epoch, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.statusCreated, d.statusID,
-		boundary, reason)
+		k.stream, k.epoch, k.repo, head, k.kind, k.id, k.context, k.attempt, statusCreated, statusID, boundary, reason)
 	return err
 }
 
 func (s *RepairStep) recordUnproved(ctx context.Context, d receiptDebt, gen, boundary int64) error {
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
+	ended, err := s.countUnproved(write, s.Pool, d, gen, boundary)
+	if err != nil || !ended {
+		return err
+	}
+	return s.releaseClaim(ctx, d, gen)
+}
+
+func (s *RepairStep) countUnproved(ctx context.Context, q store.Queryer, d receiptDebt, gen, boundary int64) (bool, error) {
 	o := d.object
 	var ended bool
-	err := s.Pool.QueryRow(write, `insert into ci_receipt_ends (raw_stream, stream_epoch, repo, head_sha, kind, object_id, context,
+	err := q.QueryRow(ctx, `insert into ci_receipt_ends (raw_stream, stream_epoch, repo, head_sha, kind, object_id, context,
 			attempt, status_at, status_id, unproved_reads, unproved_gen, ended_through, ended_reason)
 		values ($1, $2, lower($3), $4, $5, $6, $7, $8, coalesce($9::timestamptz, '-infinity'), coalesce($10::bigint, 0), 1, $11,
 			case when 1 >= $13::bigint then $12::bigint else 0 end, case when 1 >= $13::bigint then 'unproved' else '' end)
@@ -233,12 +228,9 @@ func (s *RepairStep) recordUnproved(ctx context.Context, d receiptDebt, gen, bou
 		s.Publisher.CopyStream(), d.epoch, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.statusCreated, d.statusID,
 		gen, boundary, CIRepairUnprovedReads).Scan(&ended)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return false, nil
 	}
-	if err != nil || !ended {
-		return err
-	}
-	return s.releaseClaim(ctx, d, gen)
+	return ended, err
 }
 
 func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
@@ -445,20 +437,6 @@ func (e *receiptDatabaseError) Unwrap() error {
 	return e.cause
 }
 
-// readExpiredReceipt reads d's object once under a claim of its key (claimExpiredReceipt) and
-// publishes the answer with the claim's generation, unless the copy stream still holds d's copy.
-// The request's deadline is the claim's end, so a read paused past it sends nothing. What the answer
-// shows decides the claim: a read that sent no request releases it, its first request refused by
-// the pass's request budget among them; once any request went out the claim stays until its lease
-// ends, also where the budget refused a later request of the read (the GraphQL read a status list
-// without the context leads to); a covering 200 extends it to CIRepairStoredAnswerLease, and the CI
-// intake ends it when it applies the answer; a 200 that does not show d's version, or d's object,
-// counts toward CIRepairUnprovedReads (recordUnproved) before it is published; a 404, 410, 422 or a
-// body past the hub's payload (the reader's or the hub's) ends reads of d's version (endReceipt) and
-// then releases it; any other answer, and a lost publish, keep it until its lease ends, after which
-// a pass reads again (counted in Rereads once that read is sent). It returns whether a request went
-// out, and a failed write of the claim, its release, its end or its unproved count as a
-// receiptDatabaseError.
 func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) (bool, error) {
 	o := d.object
 	var claim receiptClaim
@@ -522,43 +500,33 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 		insufficient = o.Kind == contracts.GithubStatusKind && !answerSettlesStatus(d.statusCreated, d.statusID, newest, newestID)
 	}
-	if ok && insufficient {
-		if err := s.recordUnproved(ctx, d, claim.gen, boundary); err != nil {
-			return sent, &receiptDatabaseError{cause: err}
-		}
-	}
-	bodiless, err := s.Publisher.PublishReadBodiless(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue,
+	inputs, err := s.Publisher.Prepare(answer, lanerepair.Fields{Reason: contracts.RepairOverdue,
 		Need: receiptNeed, ClaimGeneration: claim.gen})
-	if s.stopAfterStore != nil && s.stopAfterStore() {
-		return sent, err
-	}
 	if err != nil {
 		return sent, err
 	}
-	end := terminalAnswer(a)
-	if ok && len(bodiless) == 1 && bodiless[0] {
-		ok, end = false, "too_large"
+	in := inputs[0]
+	if !ok {
+		in.Body = nil
 	}
-	switch {
-	case ok && insufficient:
-		return sent, nil
-	case ok:
-		if err := s.keepStoredAnswer(ctx, d, claim.gen); err != nil {
-			return sent, &receiptDatabaseError{cause: err}
-		}
-		return sent, nil
-	case end != "":
-		if err := s.endReceipt(ctx, d, boundary, end); err != nil {
-			return sent, &receiptDatabaseError{cause: err}
-		}
-		if releaseErr := s.releaseClaim(ctx, d, claim.gen); releaseErr != nil {
-			err = &receiptDatabaseError{cause: releaseErr}
-		}
+	pending, err := s.stageRepairAnswer(ctx, d, in, insufficient)
+	if err != nil {
+		return sent, &receiptDatabaseError{cause: err}
 	}
-	return sent, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
+	if pending == nil {
+		return sent, nil
+	}
+	published, err := s.publishStagedAnswer(ctx, *pending, in)
+	if err != nil {
+		return sent, err
+	}
+	if !ok || published.TooLarge {
+		return sent, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status)
+	}
+	return sent, nil
 }
 
-func terminalAnswer(a *lanerepair.Answer) string {
+func terminalAnswer(a contracts.RepairInput) string {
 	switch {
 	case a.Phase == contracts.RepairPhaseToken:
 		return ""
@@ -642,6 +610,8 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 			where (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key) = ($1, $2, $3, $4, $5, $6, $7, $8)) prior
 		where (r.raw_stream, r.stream_epoch, r.repo, r.kind, r.object_id, r.context, r.attempt, r.head_key) = ($1, $2, $3, $4, $5, $6, $7, $8)
 			and (r.claim_through = 0 or r.claim_until <= clock_timestamp())
+			and not exists (select from ci_repair_outbox
+				where (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key) = ($1, $2, $3, $4, $5, $6, $7, $8))
 			and public.ci_receipt_repair_drained()
 			and exists (select 1 from ci_event_positions p where p.durable = $11 and p.worker = 0 and p.stream_epoch = $2)
 			and ($12 or exists (select 1 from ci_loss_recovery l where l.stream_epoch = $2 and l.phase in ('ready', 'finished')
