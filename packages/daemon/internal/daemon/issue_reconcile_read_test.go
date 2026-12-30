@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,74 @@ const reconcileMerged = "CAPTURE-962"
 const mergedLink = "https://github.com/acme/widgets/pull/7"
 
 const levelServerErrorLine = "workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error"
+
+type droppingTaskDispatch struct {
+	*droppingDispatch
+	dispatch.TaskIssueClient
+}
+
+func (d *droppingTaskDispatch) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	events, err := d.EventsAfter(ctx, key, after)
+	if err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return storedEventsPage(key, after, events)
+}
+
+func (d *droppingTaskDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return childrenIn(d.listed, parent), nil
+}
+
+func (d *droppingTaskDispatch) WorkflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	if at < 0 {
+		return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no issue " + key}
+	}
+	summary := d.listed[at]
+	open := summary.Status != record.DoneStatus
+	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "CAPTURE", Revision: summary.LastSeq, Open: open, Status: summary.Status,
+		Labeled: summary.HandedOver, Admission: dispatch.WorkflowAdmission{Rank: &summary.Rank,
+			Eligible: open && summary.HandedOver && !dispatch.Parked(summary.Status) && summary.Status != "triage"}}
+	if summary.Parent != nil {
+		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: *summary.Parent}
+	}
+	for _, raw := range slices.Backward(d.logs[key]) {
+		change, err := intake.StatusChangeOf(raw)
+		if err != nil {
+			return dispatch.WorkflowSnapshot{}, err
+		}
+		if !change.Changed || change.Seq > summary.LastSeq {
+			continue
+		}
+		var event struct {
+			ID int64     `json:"id"`
+			At time.Time `json:"created_at"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return dispatch.WorkflowSnapshot{}, err
+		}
+		status := dispatch.WorkflowStatus{Value: summary.Status, IssueRevision: summary.LastSeq,
+			Changed: &dispatch.WorkflowPeopleSource{EventID: event.ID, Sequence: change.Seq, At: event.At, Actor: change.Actor}}
+		if change.StatusRole != "" {
+			status.WriterRole = new(string(change.StatusRole))
+		}
+		snapshot.People = &dispatch.WorkflowPeople{Status: status}
+		break
+	}
+	return snapshot, nil
+}
+
+func (*droppingTaskDispatch) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, nil
+}
+
+func (*droppingTaskDispatch) PutTaskPlan(_ context.Context, issue, _ string, _ dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return dispatch.WorkflowPlan{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the stand-in Dispatch selects no plan for " + issue}
+}
 
 func (r *issueReconcileRig) envelopeOf(t *testing.T, event intake.DispatchIssue) (subject string, envelope []byte, eventID string) {
 	t.Helper()
@@ -94,6 +163,28 @@ func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 	}
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)
 	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
+}
+
+func (r *issueReconcileRig) receiveWithTaskWorker(t *testing.T, event intake.DispatchIssue) {
+	t.Helper()
+	spec := intake.ConsumerSpec{Project: r.w.dispatchProject, AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond,
+		Logger: r.w.log, PrepareRepository: r.w.prepareRepository, ReadDispatchEvent: r.client.IssueEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the task issue receiver of the reconcile fixture")}
+	r.w.taskIssues.configureIntake(&spec)
+	consumers, err := intake.OpenConsumers(t.Context(), r.stream, r.w.pool, spec)
+	if err != nil {
+		t.Fatalf("open the task issue receiver: %v", err)
+	}
+	defer consumers.Close()
+	if err := consumers.StartDispatch(t.Context(), r.w.consumerHandlers()...); err != nil {
+		t.Fatalf("start the task issue receiver: %v", err)
+	}
+	subject, envelope, eventID := r.envelopeOf(t, event)
+	ack, err := r.stream.Publish(t.Context(), subject, envelope)
+	if err != nil {
+		t.Fatalf("publish %s: %v", eventID, err)
+	}
+	dispatchHandled(t, r.stream, r.w.dispatchProject, ack.Sequence)
 }
 
 func (r *issueReconcileRig) replayAnswer(t *testing.T, given record.IntakeFailure, held bool) (intake.ReplayAnswer, error) {

@@ -235,6 +235,51 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	}}
 }
 
+func (r *issueReconcileRig) useTaskIssueWorker(t *testing.T) {
+	t.Helper()
+	w := r.w
+	client := &droppingTaskDispatch{droppingDispatch: r.client}
+	w.dispatch = client
+	w.bootStore = openOutboxStore(t, w.pool)
+	life, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	w.life = life
+	w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+		if err := w.recordEventPriorities(ctx, snapshot, hint); err != nil {
+			return err
+		}
+		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
+	})
+	if err != nil {
+		t.Fatalf("open the task issue queue: %v", err)
+	}
+	queue.life, queue.lifecycleHandlers = life, w.handlers
+	w.taskIssues = queue
+	w.admission.UseTaskReader(w.readAdmittedTask)
+	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
+	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
+}
+
+func (r *issueReconcileRig) settleTaskAdmission(t *testing.T) {
+	t.Helper()
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	for passes := 0; ; passes++ {
+		owed, paid, last := r.w.admission.OwedPasses()
+		if owed <= paid {
+			return
+		}
+		if passes == 3 {
+			t.Fatalf("task admission did not settle: owed %d, paid %d", owed, paid)
+		}
+		id := fmt.Sprintf("issue-reconcile-native:%d", owed)
+		if _, err := r.w.applyOwedAdmissionPass(ctx, id, intake.OwedPass{Since: last.Began}); err != nil {
+			t.Fatalf("settle task admission: %v", err)
+		}
+	}
+}
+
 func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -536,10 +581,12 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 	})
 	t.Run("the boot", func(t *testing.T) {
 		rig := newIssueReconcileRig(t)
+		rig.useTaskIssueWorker(t)
 		rig.client.move(t, reconcileRunning, "status", todo)
-		if err := rig.w.reconcile(t.Context()); err != nil {
+		if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 			t.Fatalf("the boot's listing: %v", err)
 		}
+		rig.settleTaskAdmission(t)
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
 	})
 }
@@ -790,15 +837,19 @@ func TestALostSessionBacklogTakesTheIssueOutAsItsEventDoes(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
-		delivered.deliver(t, "backlog", delivered.client.moveBy(t, reconcileRunning, "status", aSession, backlog))
+		delivered.useTaskIssueWorker(t)
+		delivered.receiveWithTaskWorker(t, delivered.client.moveBy(t, reconcileRunning, "status", aSession, backlog))
+		delivered.settleTaskAdmission(t)
 	})
 	if want.DispatchStatus != "backlog" || want.Slot {
 		t.Fatalf("the delivered session's backlog leaves %s at %+v, want it out of the workflow with Dispatch's backlog, as a person's backlog leaves it", reconcileRunning, want)
 	}
 
 	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
 	rig.client.moveBy(t, reconcileRunning, "status", aSession, backlog)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+	rig.settleTaskAdmission(t)
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 	}
