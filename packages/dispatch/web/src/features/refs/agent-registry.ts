@@ -40,7 +40,7 @@ import {
   statesRegistry,
   TextNames,
 } from "./agent-registry-store";
-import { buildIssuePath, parseIssuePath } from "./page-routes";
+import { buildIssuePath, parseIssuePath, threadsTabOn } from "./page-routes";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 
 export {
@@ -403,15 +403,16 @@ export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   return useMemo(() => ({ name, registry }), [name, registry]);
 }
 
-function namingPage(pathname: string): string {
-  const route = parseIssuePath(pathname);
+function namingPage(pathname: string, search: string): string {
+  const route = threadsTabOn(search) ? parseIssuePath(pathname) : undefined;
   return route?.kind === "threads" ? buildIssuePath({ key: route.key, kind: "threads" }) : pathname;
 }
 
 export function AgentRegistryPoller(): null {
   const client = useQueryClient();
   const { page } = registryOf(client);
-  const naming = namingPage(useLocation().pathname);
+  const { pathname, search } = useLocation();
+  const naming = namingPage(pathname, search);
   const restarting = useRef<(() => void) | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `naming` is the trigger: each change of page holds the page's set until the restart below, and the hold reads nothing of it
   useLayoutEffect(() => {

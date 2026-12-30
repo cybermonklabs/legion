@@ -254,7 +254,13 @@ test("the route changes: the first read at the new route names no session a moun
   }
 });
 
-test("opening a thread's record and going back to the Threads list keeps the set and draws no text reader again, while another issue's Threads tab starts the set again", async () => {
+async function openRecordAndGoBack(search: string): Promise<{
+  readonly closed: readonly string[] | undefined;
+  readonly opened: readonly string[] | undefined;
+  readonly otherIssue: readonly string[] | undefined;
+  readonly redrawnOnClose: boolean;
+  readonly redrawnOnOtherIssue: boolean;
+}> {
   const listed = [session("s-1"), session("s-2"), session("s-3")];
   const view = page(() => listed);
   let drawn = 0;
@@ -276,35 +282,50 @@ test("opening a thread's record and going back to the Threads list keeps the set
         </Routes>
       </>
     );
-    await view.navigate("/issues/CORE-1/threads");
+    await view.navigate(`/issues/CORE-1/threads${search}`);
     await tick(0);
     expect(text("counted")).toBe("Title of s-1");
     const before = drawn;
-    await view.navigate("/issues/CORE-1/threads/0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b");
+    await view.navigate(`/issues/CORE-1/threads/0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b${search}`);
     await tick(0);
     expect(text("b")).toBe("s-2:running:-");
-    expect(view.reads.at(-1)?.sessions, "the record's name did not join the set").toEqual([
-      "s-1",
-      "s-2",
-    ]);
-    const opened = view.reads.length;
-    await view.navigate("/issues/CORE-1/threads");
+    const opened = view.reads.at(-1)?.sessions;
+    const openedReads = view.reads.length;
+    await view.navigate(`/issues/CORE-1/threads${search}`);
     await tick(0);
     await tick(AGENT_REGISTRY_POLL_MS);
-    expect(view.reads.length, "no poll ran after the record closed").toBeGreaterThan(opened);
-    expect(view.reads.at(-1)?.sessions, "closing the record dropped its name").toEqual([
-      "s-1",
-      "s-2",
-    ]);
-    expect(drawn, "a record's address drew the text reader again").toBe(before);
-    await view.navigate("/issues/CORE-2/threads");
+    expect(view.reads.length, "no poll ran after the record closed").toBeGreaterThan(openedReads);
+    const closed = view.reads.at(-1)?.sessions;
+    const redrawnOnClose = drawn > before;
+    await view.navigate(`/issues/CORE-2/threads${search}`);
     await tick(0);
     expect(text("c")).toBe("s-3:running:-");
-    expect(drawn, "another issue's Threads tab kept the set").toBeGreaterThan(before);
-    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-3"]);
+    return {
+      closed,
+      opened,
+      otherIssue: view.reads.at(-1)?.sessions,
+      redrawnOnClose,
+      redrawnOnOtherIssue: drawn > before,
+    };
   } finally {
     view.end();
   }
+}
+
+test("in the Threads tab, opening a thread's record and going back to the list keeps the set and draws no text reader again, while another issue's Threads tab starts the set again", async () => {
+  const seen = await openRecordAndGoBack("?threads=1");
+  expect(seen.opened, "the record's name did not join the set").toEqual(["s-1", "s-2"]);
+  expect(seen.closed, "closing the record dropped its name").toEqual(["s-1", "s-2"]);
+  expect(seen.redrawnOnClose, "a record's address drew the text reader again").toBe(false);
+  expect(seen.redrawnOnOtherIssue, "another issue's Threads tab kept the set").toBe(true);
+  expect(seen.otherIssue).toEqual(["s-1", "s-3"]);
+});
+
+test("without the Threads tab's flag, a record's address under /threads is its own page: going back to the list starts the set again", async () => {
+  const seen = await openRecordAndGoBack("");
+  expect(seen.opened).toEqual(["s-1", "s-2"]);
+  expect(seen.closed, "the outline page's list kept the record's name").toEqual(["s-1"]);
+  expect(seen.otherIssue).toEqual(["s-1", "s-3"]);
 });
 
 test("101 ids are read in two chunks, the first of 100 and the second of one, and a 102nd id changes only the last chunk's request", async () => {
