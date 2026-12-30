@@ -8492,12 +8492,18 @@ describe("envoy OMP extension", () => {
   });
 
   describe("Oh My Pi's ask tool", () => {
-    restoreEnvironment(["DISPATCH_BROKER_TOKEN_FILE", "DISPATCH_BROKER_DPOP_KEY_FILE"]);
+    restoreEnvironment([
+      "DISPATCH_BROKER_TOKEN_FILE",
+      "DISPATCH_BROKER_DPOP_KEY_FILE",
+      "DISPATCH_SESSION_ID",
+    ]);
     const ASK_OFF =
-      "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that says Dispatch is off, or that its credential failed, ask the person in your reply.";
+      "Dispatch is set up in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that cannot post the question, ask the person in your reply.";
     const askCall = { toolName: "ask", toolCallId: "call-ask", input: { question: "Which?" } };
     const otherCalls = [
       { toolName: "read", toolCallId: "call-read", input: { path: "x" } },
+      { toolName: "task", toolCallId: "call-task", input: { tasks: [] } },
+      { toolName: "Ask", toolCallId: "call-other-ask", input: { question: "Which?" } },
       {
         toolName: "bash",
         toolCallId: "call-dispatch-ask",
@@ -8559,6 +8565,22 @@ describe("envoy OMP extension", () => {
       expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
 
       dispatchFile({ enabled: false });
+
+      expect(await toolCall(askCall, context)).toBeUndefined();
+    });
+
+    test("an ask call is refused when Dispatch is set up and its credential command fails", async () => {
+      const { context, toolCall } = await started("native-ask-credential-fails");
+      dispatchFile({ enabled: true, serverUrl: "https://dispatch.example", token: "!exit 1" });
+
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+    });
+
+    test("an ask call passes while the session's id is empty, as the dispatch command cannot run then", async () => {
+      process.env.DISPATCH_URL = "http://dispatch.test";
+      process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+      const { context, toolCall } = await started("native-ask-empty-session");
+      process.env.DISPATCH_SESSION_ID = "";
 
       expect(await toolCall(askCall, context)).toBeUndefined();
     });

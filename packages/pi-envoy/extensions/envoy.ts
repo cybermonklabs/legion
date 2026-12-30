@@ -821,20 +821,19 @@ function envoySkillsDirectory(): string {
 const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
 const NATIVE_ASK_OFF =
-  "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that says Dispatch is off, or that its credential failed, ask the person in your reply.";
+  "Dispatch is set up in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that cannot post the question, ask the person in your reply.";
 
-async function dispatchOnInAgentShell(cwd: string): Promise<boolean> {
-  const env = process.env;
+async function dispatchSetUpInAgentShell(cwd: string): Promise<boolean> {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([, value]) => value));
   const session = env.DISPATCH_SESSION_ID;
   if (session === undefined) return false;
   const file = handedConfigFile(env) ?? sessionConfigFile("omp", env);
-  if (file.path === null) return false;
   const { dispatch } = await sessionDispatchSettings(file, env, {
     cwd,
     session,
     tokenFiles: true,
   });
-  return dispatch.enabled;
+  return dispatch.enabled || dispatch.error !== null;
 }
 
 const PLUGIN_BIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "bin");
@@ -9211,7 +9210,6 @@ function installRunHooks(
 ) {
   const {
     pi,
-    logger,
     askNudgeEnabled,
     takeSettledDuringCheck,
     abortSelfCheck,
@@ -9442,26 +9440,9 @@ function installRunHooks(
     );
   }
 
-  const unresolvedAskSessionIDs = new Set<string>();
-  const dispatchOnForAsk = async (context: SessionContext): Promise<boolean> => {
-    try {
-      return await dispatchOnInAgentShell(context.cwd);
-    } catch (error) {
-      const sessionID = context.sessionManager.getSessionId();
-      if (!unresolvedAskSessionIDs.has(sessionID)) {
-        unresolvedAskSessionIDs.add(sessionID);
-        logger.warn("envoy: could not tell whether Dispatch is on; Oh My Pi's ask tool runs", {
-          sessionID,
-          error: messageFor(error),
-        });
-      }
-      return false;
-    }
-  };
-
   const writeToolCallTitle = dispatchTitleWriter();
   pi.on("tool_call", async (event, context) => {
-    if (event.toolName === "ask" && (await dispatchOnForAsk(context))) {
+    if (event.toolName === "ask" && (await dispatchSetUpInAgentShell(context.cwd))) {
       return { block: true, reason: NATIVE_ASK_OFF };
     }
     if (context.agent?.kind !== "main") return undefined;
