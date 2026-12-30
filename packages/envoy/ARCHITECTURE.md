@@ -658,7 +658,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and the listener's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   A follow that covers another session's form keeps every other event it covers, and the relay withholds the copy, judged by the stored subject.
   The relay withholds every session's list (`notifications.envoy.list.`) by its subject too, the session's own included, so no old filter brings a list to a session.
-  The relay writes two headers of its own on each frame, never a stored message's: `Envoy-Subject`, the session's agent subject for a copy on its own form, since every deployed client takes a frame as its own only there, and `Envoy-Scope-Subject`, the subject the copy's projects are read from where that is not the shown subject: the form, or a trusted origin that is a form, an agent subject, or a role subject or kept role lane that names a project.
+  The relay writes two headers of its own on each frame, never a stored message's: `Envoy-Subject`, the session's agent subject for a copy on its own form, since every deployed client takes a frame as its own only there, and `Envoy-Scope-Subject`, the subject the copy's projects are read from where that is not the shown subject: the form, or a trusted origin that is a form, an agent subject, a Slack subject, or a role subject or kept role lane that names a project.
   An edge socket ends a frame whose scope subject it cannot read, and the message is lost, so a release that writes a new kind of scope subject follows one that reads it.
   Dispatch's form preserves a direct Send's first-handling proof for its named session, with the same enrollment checks and separate authenticated origin record as the legacy subject; the other forms do not qualify as a direct Send.
   The private rule, the edge rule and the edge socket judge one scope of a copy that one function derives (`copyScopeOf`, `cmd/listener/copy_scope.go`): its session from the subject it is stored and shown under, its projects and repository from the subject it was first read on.
@@ -668,7 +668,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, and takes the stored subject everywhere else, so a publisher's own header proves nothing (`bus.KeepOf`).
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), and so can Dispatch, whose grant builds on the listener's `notifications.>` (`natsgrant.Dispatch`) and which stores a person's message on the three-token agent subject, so the header proves where a message was first published only against publishers that are neither listeners nor Dispatch.
   The header alone stops no copy: where only it takes a copy past the server's max payload, the listener stores the copy without it, with a WARN line and a count.
-  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, or one on the merge-state form, whose repository the edge rule reads from the payload.
+  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, or a Slack channel that its topic does not name, or one on the merge-state form, whose repository the edge rule reads from the payload.
   The bus decides that, and the private-project rule and the edge rule judge the copy by code of their own, so one test runs both rules over every subject family and refuses a header that the bus would drop and a reader needs.
   For such a header the listener stores no copy, tells the session the message names as its sender, and holds back no message behind it.
   In the same way the relay sends a frame without its scope subject where only that line makes it too large, but it keeps the line for such a header and for a copy stored on a per-session form, so the session gets the too-large notice instead.
@@ -712,6 +712,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session is told of mail that expired unread by the lost message itself, not by the stream's first sequence, which passes a quiet session's place with nothing lost.
   The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
   It keeps one message for each set of facts the access rules read, and judges the session's access only when it tells, so a project made private between the two is neither told nor lost.
+  Recorded channel facts distinguish a message with no Slack channel from an older record whose channels are unknown.
+  An unknown record waits while the list is unreadable or a possible private owner is one the session may not read; it stays recorded until the reader may be told.
   Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
@@ -735,13 +737,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
   Every listener but an edge listener and the listener beside Dispatch holds requests and mail to the private projects their broker token names from a synced listing.
   Callers without their own broker token, including the listener's shared bearer, name no private project; Dispatch's verified principal keeps access for its lists, claims and sends.
-  The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token and relays no session, so it reads no listing and serves its lists, role and session reads, claims, publishes and sends to Dispatch alone.
+  The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token and relays no session, so it reads no listing and serves its lists, role and session reads, claims, publishes, sends, unsubscribes and stops to Dispatch alone.
+  A write to the registry of Legion's agents is judged by the writer's own token and by the agent's record: it is refused where either names a private project that the writer's token does not, so nobody else can place, move or claim an entry of such an agent.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   Other failed reads keep the last list for 30 seconds from the start of its read, after which the listener refuses acts for projects the token does not name.
   The listener lists the bucket again within ten seconds from the start of its last complete listing, even when the stream appears unchanged, so a lost update cannot preserve an old list indefinitely.
   Both ages use the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
+  Each complete listing replaces the stored channel values even when the project keys stay the same.
+  Dispatch's pass and the listener share the entry codec; a missing channel array is unknown and an empty array names no channels.
+  The shared subject classifier assigns channel and thread messages to every private project naming their literal channel ID.
+  Unknown ownership holds only messages whose possible owners the session may not read, and broad subscriptions keep their public traffic.
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
 
@@ -759,6 +766,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.
   A stopped session's followed-topic wake uses its last recorded projects without the refused ones, whatever the age of their check, so a member can be woken to register again.
 
+- A caller sees and takes something of a private project its token names only while the project check that came with the request counts, by the same nine minutes as for mail.
+  After that the listener answers `503 private_projects_unknown` with a time to try again, never a shorter list or a missing holder: whether Dispatch still allows the project cannot be checked, so neither answer would be known to be true.
+  That covers the lists of sessions and of interests as a whole, Legion's agents on an issue of the project, each lookup that would show another session, a topic or a role of it, and the claim of a role of it that the caller does not hold.
+  The holder is read from the role bucket's leader, so a role another session took is not answered or claimed again from an older copy.
+  Registrations, sends, stops, unsubscribes, the caller's own session and the roles it holds go on, so an outage of Dispatch takes nothing from a session that may still be allowed.
+  The project's Legion daemon is held to the same rule, and keeps the registration view of one named session (`view=registration`), which its clean stop reads first.
+  The age is that of the request's own check and not of the caller's entry, so the first check Dispatch answers ends the refusals without a registration.
+  A token that names no private project, a token with no person and Dispatch's own account are never refused for it.
+
 - The listener filters automatic sender metadata before storage by the destination's allowed private projects.
   A copy stored for a successor or daemon can remove more of the existing stamp for that destination, and never restores details the original stamp did not have.
   A project topic or role allows its project; a direct agent destination allows the projects whose mail the target may receive then; public and team topics allow none.
@@ -771,6 +787,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The late own-claim check judges the authority of the refreshed registration even when no private project is lost, and its known-scope write keeps that checked identity through compare-and-set retries.
   New registration tokens bind their nonce to principal and registration key; old opaque tokens stay readable and keep their earlier authority behavior until a new listener replaces the registration.
   A registration refused for a private project's topic while the leader confirms the session's interest row missing narrows the entry's projects to those its token names, and records those Dispatch refused among them and the time of that check, before it answers, so every relay withholds such a project while the hold keeps its topic in the consumer's filter, and an entry it leaves with none reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, the broker-token mark and the projects, refused projects and time of the check its first read found, so a registration admitted since, or a role claim's credential recorded since that differs in one of them, keeps its own token's.
+  A registration without a token says that its session may see no private project only where the listener read the session's known-session record, or where a live entry of known scope stands: one accepted while that record cannot be read leaves an entry that records no scope, and one over a record that names a private project is refused.
+  An entry left so stays without a scope through heartbeats, renewals and a claim's refresh until a registration with a token, or one without a token after the record can be read, replaces it.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
 
 - Every Dispatch process, whatever its roles, writes `envoy_private_projects` with no lease, since a process that serves requests must compare the two stores before it serves them.
@@ -1196,6 +1214,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
+
+- `privacy-entry.md`: the private-project entry codec shared by Dispatch's pass and the listener.
 
 - [`envoy-infra.md`](../../.dispatch/architecture/envoy-infra.md) describes the Pulumi components and `envoy-infra` command, which have their own [architecture guide](infra/ARCHITECTURE.md).
 

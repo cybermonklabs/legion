@@ -11,6 +11,7 @@ depends_on:
   dispatch-store: build
   dispatch-telemetry: build
   envoy: build
+  privacy-entry: build
 paths:
   - packages/envoy/internal/dispatch/access
   - packages/envoy/internal/dispatch/privateprojects
@@ -23,3 +24,7 @@ paths:
   - packages/envoy/internal/dispatch/api/core/deps_projects.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_projects.go
 ---
+
+The private-project pass writes the project's Slack channels after the database commit, including after a channel-only change.
+Reconciliation compares the complete stored value so a failed write can be repaired.
+Entries without a channel array remain private while their channel ownership is unknown.

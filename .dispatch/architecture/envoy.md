@@ -18,6 +18,7 @@ depends_on:
   dispatch-loadtest: runtime
   dispatch-platform: build
   dispatch-pmdoc: runtime
+  dispatch-projects: build
   dispatch-telemetry: build
   dispatch-web: build
   envoy-ci-evidence: build
@@ -29,6 +30,7 @@ depends_on:
   pgmigrate: build
   pi-envoy: runtime
   pi-legion: runtime
+  privacy-entry: build
   proof-editor: runtime
   release-engineering: runtime
   test-fixtures: build

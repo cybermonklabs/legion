@@ -336,6 +336,7 @@ go_test(
         "refused_redial_test.go",
         "refused_subscriptions_test.go",
         "registration_lost_test.go",
+        "relay_frame_slack_test.go",
         "release_test.go",
         "remote_nats_test.go",
         "reply_caps_test.go",

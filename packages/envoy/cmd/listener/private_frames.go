@@ -31,7 +31,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		return framePasses()
 	}
 	held := m.privateScope(sessionID)
-	return privateFrameVerdict(held, m.private.current, messageScope(sessionID, msg))
+	return privateFrameVerdictWithSlack(held, m.private, messageScope(sessionID, msg))
 }
 
 func (m *sessionRelays) privateScope(sessionID string) mailAccess {
@@ -42,11 +42,15 @@ func (m *sessionRelays) privateScope(sessionID string) mailAccess {
 	return mailScope(entry, m.private.now())
 }
 
+func projectCheckCounts(checkedAt int64, now time.Time) bool {
+	return checkedAt > 0 && now.Sub(time.UnixMilli(checkedAt)) < mailProjectCheckLifetime
+}
+
 func mailScope(entry session.SessionEntry, now time.Time) mailAccess {
 	if !entry.BrokerToken {
 		return mailAccess{known: entry.CredentialRecorded()}
 	}
-	if entry.ProjectsCheckedAt <= 0 || now.Sub(time.UnixMilli(entry.ProjectsCheckedAt)) >= mailProjectCheckLifetime {
+	if !projectCheckCounts(entry.ProjectsCheckedAt, now) {
 		return mailAccess{}
 	}
 	return entryScope(entry).mail()

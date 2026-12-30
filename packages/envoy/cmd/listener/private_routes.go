@@ -25,7 +25,7 @@ func (v privateRoutes) Handle(pattern string, handler http.Handler) {
 		}
 		if v.deps.consumers != nil && v.deps.consumers.noConsumerGrant && !dispatch {
 			switch pattern {
-			case "/v1", "/v1/", subscribeRoute, "/v1/interests/unsubscribe", "/v1/sessions/", relaySocketPattern:
+			case "/v1", "/v1/", subscribeRoute, relaySocketPattern:
 			default:
 				writeJSONError(w, http.StatusForbidden, "this listener serves its lists, roles and messages to Dispatch alone")
 				return

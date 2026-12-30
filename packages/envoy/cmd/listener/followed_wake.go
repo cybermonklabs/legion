@@ -134,7 +134,7 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 		if !access.known {
 			access = mailAccess{known: true}
 		}
-		switch privateFrameVerdict(access, cfg.private.current, published()).action {
+		switch privateFrameVerdictWithSlack(access, cfg.private, published()).action {
 		case framePass:
 		case frameGiveBack:
 			return false, errPrivateProjectsUnknown

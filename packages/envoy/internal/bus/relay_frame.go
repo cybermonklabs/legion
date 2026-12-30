@@ -91,8 +91,8 @@ func MarkRelayScope(header nats.Header, scope string) {
 // origin is the copy's first-read subject: stored, or the Envoy-Origin-Subject that KeepOf trusts on
 // it. A copy on a per-session form is shown under the agent subject of the session the form names,
 // with the form as its scope subject. A copy whose trusted origin is a per-session form, an agent
-// subject, or a role subject or kept role lane that names a project is shown under stored, with that
-// origin as its scope subject. Any other copy is shown under stored and names none.
+// subject, a Slack subject, or a role subject or kept role lane that names a project is shown under
+// stored, with that origin as its scope subject. Any other copy is shown under stored and names none.
 func RelayFrameSubjects(stored, origin string) (shown, scope string) {
 	if form, ok := contracts.PerSessionFormOf(stored); ok {
 		return contracts.LegacyAgentSubject(form.Session), stored
@@ -108,6 +108,9 @@ func isRelayScopeSubject(subject string) bool {
 		return false
 	}
 	if _, ok := contracts.PerSessionFormOf(subject); ok {
+		return true
+	}
+	if _, slack := contracts.SubjectSlackChannel(subject); slack {
 		return true
 	}
 	if _, _, kept := ParseKeptRoleSubject(subject); kept || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
