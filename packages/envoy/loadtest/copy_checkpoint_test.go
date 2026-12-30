@@ -334,19 +334,23 @@ func TestPrivateIdentifierAllocationReportsExhaustion(t *testing.T) {
 			ids.taken[strings.ToLower(candidate)] = true
 		}
 	}
-	if image, err := ids.image("Q0"); err == nil {
+	if image, err := ids.image("Q0", 0); err == nil {
 		t.Fatalf("exhausted private identifier allocation returned %q without an error", image)
 	}
 }
 
 func TestTheSpellingsOfAWordShareOneMadeUpWord(t *testing.T) {
 	t.Parallel()
-	for _, spellings := range [][]string{{"VEXLEY", "Vexley", "vexley"}, {"R7", "r7"}, {"Abcdefa", "abcdefa"}} {
+	for _, spellings := range [][]string{{"VEXLEY", "Vexley", "vexley"}, {"R7", "r7"}, {"Abcdefa", "abcdefa"}, {"Be", "be"}, {"A1", "a1"}} {
 		lower := spellings[len(spellings)-1]
-		for seed := range uint64(64) {
+		for draw := range uint64(128) {
+			seed, letters := draw/2, int(draw%2)*(copyRedrawnLetters+1)
 			ids := &copyPrivateIDs{seed: seed, taken: map[string]bool{lower: true}, words: map[string]string{}}
-			if err := ids.draw(spellings); err != nil {
+			if err := ids.draw(spellings, letters); err != nil {
 				t.Fatal(err)
+			}
+			if drawn := ids.words[lower]; len(drawn) < letters {
+				t.Errorf("seed %d draws %v, want at least %d letters", seed, ids.words, letters)
 			}
 			images := map[string]bool{}
 			for _, spelling := range spellings {
@@ -370,7 +374,7 @@ func TestAMadeUpWordARowHoldsIsDrawnAgainInEachCase(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	ids := &copyPrivateIDs{seed: 7, taken: map[string]bool{"vexley": true}, words: map[string]string{}, keys: map[string]string{}}
-	if err := ids.draw([]string{"Vexley", "vexley"}); err != nil {
+	if err := ids.draw([]string{"Vexley", "vexley"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	held := ids.words["vexley"]

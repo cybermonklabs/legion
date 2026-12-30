@@ -566,7 +566,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		}
 	}
 	for _, word := range slices.Sorted(maps.Keys(drawn)) {
-		if err := x.draw(drawn[word]); err != nil {
+		if err := x.draw(drawn[word], 0); err != nil {
 			return nil, err
 		}
 	}
@@ -697,12 +697,12 @@ func (x *copyPrivateIDs) imageCandidate(word string, attempt uint64) string {
 	return b.String()
 }
 
-func (x *copyPrivateIDs) draw(spellings []string) error {
+func (x *copyPrivateIDs) draw(spellings []string, letters int) error {
 	word := spellings[0]
 	if last := spellings[len(spellings)-1]; copyIDHex.MatchString(last) {
 		word = last
 	}
-	image, err := x.image(word, spellings...)
+	image, err := x.image(word, letters, spellings...)
 	if err != nil {
 		return err
 	}
@@ -724,12 +724,12 @@ func inCaseOf(image, spelling string) string {
 	return string(out)
 }
 
-func (x *copyPrivateIDs) image(word string, spellings ...string) (string, error) {
-	for extra := range 9 {
-		candidate := word
-		if extra > 0 {
-			last, _ := utf8.DecodeLastRuneInString(word)
-			candidate += strings.Repeat(string(last), extra)
+func (x *copyPrivateIDs) image(word string, letters int, spellings ...string) (string, error) {
+	last, _ := utf8.DecodeLastRuneInString(word)
+	for extra := min(max(letters-utf8.RuneCountInString(word), 0), 8); extra < 9; extra++ {
+		candidate := word + strings.Repeat(string(last), extra)
+		if copyIDHex.MatchString(candidate) && !copyIDHex.MatchString(word) {
+			candidate = word + strings.Repeat("x", extra)
 		}
 		for attempt := uint64(0); attempt < 128; attempt++ {
 			image := x.imageCandidate(candidate, attempt)
@@ -773,8 +773,12 @@ func (x *copyPrivateIDs) projectKeyImage(key string) (string, error) {
 	return "", fmt.Errorf("no unused legal private project key was found within the allocation limit")
 }
 
+// copyRedrawnLetters is the fewest letters of a made-up word that takes the place of one a row holds.
+// Rows can hold every word of two letters, and each round of draws reads every table.
+const copyRedrawnLetters = 6
+
 func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copyIDTable) error {
-	for range 8 {
+	for round := range 8 {
 		images, spellings := map[string]string{}, map[string][]string{}
 		for word, image := range x.words {
 			images[image] = word
@@ -813,7 +817,7 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 				}
 				x.keys[word] = replacement
 			} else {
-				if err := x.draw(slices.Sorted(slices.Values(spellings[strings.ToLower(word)]))); err != nil {
+				if err := x.draw(slices.Sorted(slices.Values(spellings[strings.ToLower(word)])), copyRedrawnLetters+round); err != nil {
 					return err
 				}
 			}
