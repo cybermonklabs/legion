@@ -50,7 +50,7 @@ func (g graph) byLock(n int) []string {
 	g.t.Helper()
 	var keys []string
 	if err := g.pool.QueryRow(g.t.Context(), `
-		select array_agg(key order by hashtext(key)) from (select 'LEG-' || n as key from generate_series(1, $1) n) free
+		select array_agg(key order by pg_catalog.hashtext(key)) from (select 'LEG-' || n as key from generate_series(1, $1) n) free
 	`, n).Scan(&keys); err != nil {
 		g.t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func (w writer) requireHeld(want map[string]string) {
 	wanted := map[uint32]string{}
 	for root, mode := range want {
 		var id int32
-		if err := w.pool.QueryRow(w.t.Context(), `select hashtext($1)`, root).Scan(&id); err != nil {
+		if err := w.pool.QueryRow(w.t.Context(), `select pg_catalog.hashtext($1)`, root).Scan(&id); err != nil {
 			w.t.Fatal(err)
 		}
 		wanted[uint32(id)] = mode
@@ -274,7 +274,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			var one, other string
 			if err := g.pool.QueryRow(t.Context(), `
 				select min(key), max(key) from (select 'LEG-' || n as key from generate_series(1, 400000) n) free
-				group by hashtext(key) having count(*) > 1 limit 1
+				group by pg_catalog.hashtext(key) having count(*) > 1 limit 1
 			`).Scan(&one, &other); err != nil {
 				t.Fatal(err)
 			}
@@ -346,6 +346,9 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 				t.Fatalf("answer = %+v, %v, want 1025 trees refused", got.trees, got.err)
 			}
 			w.requireHeld(nil)
+			if err := w.tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 			if trees := g.writer().lockNow(Write{Shared: keys[1:]}); trees.Count() != 1024 {
 				t.Fatalf("trees = %d, want the 1024 that a write may lock", trees.Count())
 			}

@@ -104,7 +104,7 @@ const readRootsSQL = `
 		union
 		select up.issue, parent.key, parent.parent_key from up join issues parent on parent.key = up.above
 	)
-	select named.key, hashtext(named.key), coalesce(top.at, ''), coalesce(hashtext(top.at), 0)
+	select named.key, pg_catalog.hashtext(named.key), coalesce(top.at, ''), coalesce(pg_catalog.hashtext(top.at), 0)
 	from issues named
 	left join up top on top.issue = named.key and top.above is null
 	where named.key = any($1)`

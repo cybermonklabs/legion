@@ -28,7 +28,8 @@ func dependencyLocksOf(t *testing.T, database *store.Store, backend uint32) map[
 			when $2::int::oid then 'the tree of ' || coalesce((select string_agg(key, ' or ') from issues where hashtext(key)::oid = objid), objid::text)
 			when hashtext('dispatch-issue-dependencies-deployment')::oid then $3
 			when hashtext('dispatch-issue-dependencies')::oid then 'a project'
-			else 'the delivery evidence' end, mode
+			when hashtext('dispatch-delivery-evidence-deployment')::oid then 'the delivery evidence, which no write takes'
+			else 'the lock class ' || classid end, mode
 		from pg_locks
 		where pid = $1 and granted and locktype = 'advisory' and objsubid = 2 and classid in
 			($2::int::oid, hashtext('dispatch-issue-dependencies-deployment')::oid, hashtext('dispatch-issue-dependencies')::oid, hashtext('dispatch-delivery-evidence-deployment')::oid)`,
