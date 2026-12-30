@@ -33,7 +33,7 @@ go_test(
         "going_interaction_test.go",
         "going_items_test.go",
         "going_link_words_test.go",
-        "going_plan_advances_rls_test.go",
+        "going_plan_advances_test.go",
         "going_plan_priority_rls_test.go",
         "going_plan_store_test.go",
         "going_routes_test.go",

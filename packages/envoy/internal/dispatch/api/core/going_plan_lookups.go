@@ -352,8 +352,14 @@ func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error 
 		}
 		return err
 	}
-	return row.FilterRelationships(ctx, b.VisibleIssues)
+	if err := row.FilterRelationships(ctx, b.VisibleIssues); err != nil || b.ReadsPriorities() {
+		return err
+	}
+	return row.WithholdAdvances()
 }
+
+// ReadsPriorities reports whether the plan's person reads the priorities of an issue.
+func (b *PlanBackend) ReadsPriorities() bool { return b.viewer.Open }
 
 func (b *PlanBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {
 	issue, err := b.IssueForAPI(ctx, opts.Issue)
@@ -504,6 +510,7 @@ func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue,
 		if err := json.Unmarshal(links, &next.ExternalLinks); err != nil {
 			return model.Issue{}, err
 		}
+		WithholdPriorities(WithHeldViewer(ctx, b.viewer), &next.Advances, &next.AdvancesRevision)
 		issue = next
 	}
 	if issue.Key == "" {

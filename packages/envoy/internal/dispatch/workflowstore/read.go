@@ -418,9 +418,8 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 // the project's finished issues, those of them with a plan node or a run whose rating is not 0 when
 // PlannedOrRated asks (stepFrom's reading of a rating), the newest Limit of those, each left-joined
 // through the `part_of` tuples into it (workflow_tuples_inbound, whose predicate the literal
-// to_kind implies) to the node rows of its runs and plans. Each `offset 0` keeps that a search for
-// one issue: under a policy the planner can choose to read the tuples into every issue instead. Its
-// one row of counts stands alone when it lists no issue.
+// to_kind implies) to the node rows of its runs and plans. Its one row of counts stands alone when
+// it lists no issue.
 func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
 	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int
@@ -444,7 +443,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				where `+partOf+` and t.to_id = f.key
 					and (t.from_kind = '`+KindPlan+`'
 						or (t.from_kind = '`+KindStep+`' and (n.attributes->>'`+AttributeRating+`')::int <> 0))
-				offset 0)
+			)
 		), listed as (
 			select k.key, k.title, k.closed_at
 			from kept k
@@ -467,11 +466,8 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		from (values (1)) as answer (one)
 		left join (listed l
 			left join native_fixes f on f.issue_key = l.key
-			left join lateral (
-				select n.kind, n.id, n.attributes, n.made_by, n.made_at
-				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-				where `+partOf+` and t.to_id = l.key and t.from_kind in ('`+KindStep+`', '`+KindPlan+`')
-				offset 0) n on true)
+			left join (workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id)
+				on `+partOf+` and t.to_id = l.key and t.from_kind in ('`+KindStep+`', '`+KindPlan+`'))
 			on true
 		order by l.closed_at desc, l.key
 	`, project, store.MicrosecondCeiling(window.Since), store.MicrosecondCeiling(window.Until), filter.PlannedOrRated, limit)
