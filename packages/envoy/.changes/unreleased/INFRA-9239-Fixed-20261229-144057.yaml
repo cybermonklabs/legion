@@ -10,6 +10,9 @@ body: |-
   the object format that their commit ids have.
   The conflict worker refuses to start with a `MERGE_WINDOW_GIT_DIR` whose absolute path holds a colon,
   which git reads as two directories.
+  When an issue's history opens at a place down the page, its first read of handoff texts asks for the
+  handoffs near that place. A handoff that was near only before the page scrolled there no longer starts
+  that read.
 time: 2026-12-29T14:40:57Z
 custom:
   Issue: INFRA-9239
