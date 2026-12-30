@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 type worldOptions struct {
@@ -61,7 +62,7 @@ func runWorlds(ctx context.Context, names []string, run func(ctx context.Context
 	return runs, context.Cause(ctx)
 }
 
-func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (worldRun, error) {
+func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (ran worldRun, failed error) {
 	log := newRunLog(nil)
 	if err := os.MkdirAll(opts.dir, 0o755); err != nil {
 		return worldRun{}, err
@@ -75,12 +76,20 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 	}
 	defer b.close(progress)
 	log.Accepted = b.cmp.counted
-	recorder, err := startTest("the recorder", opts.binaries[sidebyside.ComparisonBase], filepath.Join(envoyDir(opts.base), opts.recorders[sidebyside.ComparisonBase]), sidebyside.RecordTest, sidebyside.RecordFlag, opts.dir,
+	recorder, err := startTest("the recorder", opts.binaries[comparison.Base], filepath.Join(envoyDir(opts.base), opts.recorders[comparison.Base]), sidebyside.RecordTest, sidebyside.RecordFlag, opts.dir,
 		filepath.Join(opts.dir, "record.log"), opts.env)
 	if err != nil {
 		return worldRun{}, err
 	}
-	defer recorder.stop(time.Minute)
+	defer func() {
+		switch err := recorder.stop(time.Minute); {
+		case err == nil:
+		case log.failedDrives() != "":
+			say(progress, "%s: %v: the report names the drives that failed there", opts.name, err)
+		default:
+			failed = errors.Join(failed, fmt.Errorf("the recorder failed, so what it recorded may lack a part: %w", err))
+		}
+	}()
 	if err := b.record(ctx, recorder, opts.dir, recordBounds{world: opts.recordBound, beat: beat}, progress); err != nil {
 		return worldRun{}, err
 	}
@@ -123,11 +132,12 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 	}
 	defer differing.Close()
 	r := &runner{cmp: b.cmp, client: newClient(), sides: b.sides, shapes: b.shapes, keys: keys, origin: record.World.Origin, log: log, progress: progress,
-		evidence: evidenceWriter(differing), private: private}
+		evidence: evidenceWriter(differing), private: private, world: opts.name}
 	if err := r.sendAll(ctx, log.Requests); err != nil {
 		return worldRun{}, err
 	}
-	ran := worldRun{log: log, tables: b.tables, windows: b.cmp.Spans()}
+	ran = worldRun{log: log, tables: b.tables, windows: b.cmp.Spans()}
+	log.Passed = b.cmp.Passed()
 	if log.Stopped != nil {
 		say(progress, "%s: stopped at request %d, after which the %s never settled", opts.name, log.Stopped.Request, strings.Join(log.Stopped.Never, " and the "))
 		return ran, nil
@@ -135,6 +145,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 	if err := b.compareLater(ctx, len(log.Requests), log); err != nil {
 		return worldRun{}, err
 	}
+	log.Passed = b.cmp.Passed()
 	if err := b.stopSides(); err != nil {
 		return worldRun{}, fmt.Errorf("a side failed as it stopped, after the last request: %w", err)
 	}
@@ -148,22 +159,40 @@ type joined struct {
 	windows map[string]any
 }
 
-func joinRuns(runs []worldRun) joined {
-	whole := joined{log: newRunLog(append(slices.Clone(notCoveredByDesign), unsetParts(runs)...)), windows: map[string]any{}}
-	tables, end := map[string]bool{}, 0
+// numbering answers, for each world, where one of its requests stands in the whole run: its boot is every
+// world's, and what comes after its last request comes after every world's.
+func numbering(runs []worldRun) []func(at int) int {
+	end := 0
 	for _, run := range runs {
 		end += len(run.log.Requests)
 	}
-	for _, run := range runs {
-		first := len(whole.log.Requests)
-		number := func(at int) int {
+	numbers, first := make([]func(at int) int, len(runs)), 0
+	for k, run := range runs {
+		from, count := first, len(run.log.Requests)
+		numbers[k] = func(at int) int {
 			switch {
 			case at < 0:
 				return at
-			case at >= len(run.log.Requests):
+			case at >= count:
 				return end
 			}
-			return first + at
+			return from + at
+		}
+		first += count
+	}
+	return numbers
+}
+
+func joinRuns(runs []worldRun) joined {
+	whole := joined{log: newRunLog(append(slices.Clone(notCoveredByDesign), unsetParts(runs)...)), windows: map[string]any{}}
+	tables, numbers := map[string]bool{}, numbering(runs)
+	passed := map[comparison.Passed]int{}
+	for k, run := range runs {
+		number := numbers[k]
+		for _, at := range run.log.Passed {
+			count := at.Count
+			at.Count = 0
+			passed[at] += count
 		}
 		for _, found := range run.log.Differences {
 			found.Request = number(found.Request)
@@ -186,13 +215,13 @@ func joinRuns(runs []worldRun) joined {
 			whole.log.Rewritten = append(whole.log.Rewritten, row)
 		}
 		whole.log.Moved += run.log.Moved
-		for k, count := range run.log.Accepted {
-			for len(whole.log.Accepted) <= k {
+		for entry, count := range run.log.Accepted {
+			for len(whole.log.Accepted) <= entry {
 				whole.log.Accepted = append(whole.log.Accepted, 0)
 			}
-			whole.log.Accepted[k] += count
+			whole.log.Accepted[entry] += count
 		}
-		count := worldCount{World: run.name, Recorded: len(run.log.Requests), Base: run.log.Sent[sidebyside.ComparisonBase], Head: run.log.Sent[sidebyside.ComparisonHead]}
+		count := worldCount{World: run.name, Recorded: len(run.log.Requests), Base: run.log.Sent[comparison.Base], Head: run.log.Sent[comparison.Head]}
 		if run.log.Stopped != nil {
 			stopped := *run.log.Stopped
 			count.Recorded += stopped.Unsent
@@ -213,16 +242,22 @@ func joinRuns(runs []worldRun) joined {
 			maps.Copy(whole.log.Owed[route], owed)
 		}
 		for table, private := range run.log.Private {
-			held := whole.log.Private[table]
-			whole.log.Private[table] = [2]bool{held[sidebyside.ComparisonBase] || private[sidebyside.ComparisonBase], held[sidebyside.ComparisonHead] || private[sidebyside.ComparisonHead]}
+			if held := whole.log.Private[table]; held == [2]bool{} || private == [2]bool{true, true} {
+				whole.log.Private[table] = private
+			}
 		}
 		for _, table := range run.tables {
 			tables[table] = true
 		}
 		if run.windows != nil {
-			whole.windows[run.log.Requests[0].World] = run.windows
+			whole.windows[run.name] = run.windows
 		}
 	}
+	for at, count := range passed {
+		at.Count = count
+		whole.log.Passed = append(whole.log.Passed, at)
+	}
+	slices.SortFunc(whole.log.Passed, comparison.Passed.Order)
 	whole.tables = slices.Sorted(maps.Keys(tables))
 	return whole
 }
@@ -253,7 +288,7 @@ type both struct {
 	processes []*process
 	sides     [2]*sideServers
 	cmp       *comparer
-	shapes    map[string]sidebyside.ComparisonTable
+	shapes    map[string]comparison.Table
 	watched   [2][]string
 	tables    []string
 	name      string
@@ -276,8 +311,8 @@ func newBoth(ctx context.Context, opts worldOptions) (*both, error) {
 	b := &both{admin: admin, name: opts.name, server: opts.databaseURL, cmp: newComparer()}
 	b.cmp.accepted, b.cmp.counted = opts.accepted, make([]int, len(opts.accepted))
 	for which := range b.sides {
-		b.clones[which] = fmt.Sprintf("side_by_side_%s_%s", hex.EncodeToString(suffix), sidebyside.ComparisonSide(which))
-		b.sides[which] = newSide(sidebyside.ComparisonSide(which))
+		b.clones[which] = fmt.Sprintf("side_by_side_%s_%s", hex.EncodeToString(suffix), comparison.Side(which))
+		b.sides[which] = newSide(comparison.Side(which))
 	}
 	return b, nil
 }
@@ -340,7 +375,7 @@ func recordingPlace(dir string) string {
 }
 
 func (b *both) cloneWorld(ctx context.Context, world sidebyside.World) error {
-	if err := cloneSeed(ctx, b.admin, b.server, world.Database, b.clones[sidebyside.ComparisonBase], b.clones[sidebyside.ComparisonHead]); err != nil {
+	if err := cloneSeed(ctx, b.admin, b.server, world.Database, b.clones[comparison.Base], b.clones[comparison.Head]); err != nil {
 		return err
 	}
 	for which, name := range b.clones {
@@ -363,13 +398,14 @@ func (b *both) serve(ctx context.Context, opts worldOptions, world sidebyside.Wo
 	b.cmp.SetGitHubTokenKey(world.GitHubTokenKey)
 	var started [2]time.Time
 	for which, root := range [2]string{opts.base, opts.head} {
-		name := sidebyside.ComparisonSide(which).String()
+		name := comparison.Side(which).String()
 		serve := sidebyside.Serve{Form: sidebyside.Form, World: world, DatabaseURL: b.addresses[which],
 			Ready: filepath.Join(opts.dir, "ready-"+name+".json"), ServerLog: filepath.Join(opts.dir, "server-"+name+".log")}
 		path := filepath.Join(opts.dir, "serve-"+name+".json")
-		if err := writeJSON(path, serve); err != nil {
+		if err := writePrivate(path, serve); err != nil {
 			return err
 		}
+		defer os.Remove(path)
 		started[which] = time.Now()
 		served, err := startTest("the "+name, opts.binaries[which], filepath.Join(envoyDir(root), opts.recorders[which]), sidebyside.ServeTest, sidebyside.ServeFlag, path,
 			filepath.Join(opts.dir, "serve-"+name+".log"), opts.env)
@@ -380,7 +416,7 @@ func (b *both) serve(ctx context.Context, opts worldOptions, world sidebyside.Wo
 	}
 	client := newClient()
 	for which, s := range b.sides {
-		path := filepath.Join(opts.dir, "ready-"+sidebyside.ComparisonSide(which).String()+".json")
+		path := filepath.Join(opts.dir, "ready-"+comparison.Side(which).String()+".json")
 		if err := b.processes[which].waitFile(ctx, path, opts.bootBound); err != nil {
 			return err
 		}
@@ -389,49 +425,52 @@ func (b *both) serve(ctx context.Context, opts worldOptions, world sidebyside.Wo
 			return err
 		}
 		if ready.Form != sidebyside.Form {
-			return fmt.Errorf("the %s's ready file is of form %d, and this run reads form %d", sidebyside.ComparisonSide(which), ready.Form, sidebyside.Form)
+			return fmt.Errorf("the %s's ready file is of form %d, and this run reads form %d", comparison.Side(which), ready.Form, sidebyside.Form)
 		}
 		s.servers, s.control, s.tagKey = ready.Servers, ready.Control, ready.TagKey
 		if err := s.settle(ctx, client); err != nil {
-			return fmt.Errorf("the %s's boot: %w", sidebyside.ComparisonSide(which), err)
+			return fmt.Errorf("the %s's boot: %w", comparison.Side(which), err)
 		}
 		if _, err := s.published(ctx, client); err != nil {
-			return fmt.Errorf("the %s's boot: %w", sidebyside.ComparisonSide(which), err)
+			return fmt.Errorf("the %s's boot: %w", comparison.Side(which), err)
 		}
-		b.cmp.SetBootWindow(sidebyside.ComparisonSide(which), sidebyside.ComparisonWindow{Started: started[which], Finished: time.Now()})
+		b.cmp.SetBootWindow(comparison.Side(which), comparison.Window{Started: started[which], Finished: time.Now()})
 	}
 	tables := map[string]bool{}
-	var rows [2][]sidebyside.ComparisonChange
+	var rows [2][]comparison.Change
 	for which, s := range b.sides {
 		var err error
 		if b.watched[which], err = sidebyside.InstallChangeLog(ctx, s.pool); err != nil {
-			return fmt.Errorf("the %s: %w", sidebyside.ComparisonSide(which), err)
+			return fmt.Errorf("the %s: %w", comparison.Side(which), err)
 		}
 		for _, table := range b.watched[which] {
 			tables[table] = true
 		}
 		if rows[which], err = snapshot(ctx, s.pool, b.watched[which]); err != nil {
-			return fmt.Errorf("the %s: %w", sidebyside.ComparisonSide(which), err)
+			return fmt.Errorf("the %s: %w", comparison.Side(which), err)
 		}
 	}
 	b.tables = slices.Sorted(maps.Keys(tables))
 	var err error
-	if b.shapes, err = tableShapes(ctx, b.sides[sidebyside.ComparisonBase].pool); err != nil {
+	if b.shapes, err = tableShapes(ctx, b.sides[comparison.Base].pool); err != nil {
 		return err
 	}
-	b.charge(log, sidebyside.ComparisonAtBoot, rows)
+	b.charge(log, atBoot, comparison.AtBoot, rows)
 	return nil
 }
 
-func (b *both) charge(log *runLog, at int, rows [2][]sidebyside.ComparisonChange) {
-	for _, found := range b.cmp.Rows(at, b.shapes, rows[sidebyside.ComparisonBase], rows[sidebyside.ComparisonHead]) {
+const atBoot = "(the servers' boot)"
+
+func (b *both) charge(log *runLog, place string, at int, rows [2][]comparison.Change) {
+	b.cmp.SetRequest(place, at)
+	for _, found := range b.cmp.Rows(b.shapes, rows[comparison.Base], rows[comparison.Head]) {
 		found.World = b.name
 		log.Differences = append(log.Differences, found)
 	}
 }
 
 func (b *both) compareLater(ctx context.Context, end int, log *runLog) error {
-	var rows [2][]sidebyside.ComparisonChange
+	var rows [2][]comparison.Change
 	for which, s := range b.sides {
 		tables, err := sidebyside.PublicTables(ctx, s.pool)
 		if err != nil {
@@ -442,7 +481,7 @@ func (b *both) compareLater(ctx context.Context, end int, log *runLog) error {
 			return err
 		}
 	}
-	b.charge(log, end, rows)
+	b.charge(log, afterLast, end, rows)
 	return nil
 }
 

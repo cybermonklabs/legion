@@ -53,6 +53,9 @@ func (o *SearchOrder) Before(ctx context.Context, q Querier, target string) erro
 	return nil
 }
 
+// orderSearchItems rewrites the table until no dead row of it is left, which a transaction still open can
+// keep. The flush sends the server's statistics the rows that this session killed before n_dead_tup is read:
+// ANALYZE has already taken them off, so without it the count reads zero while a dead row stands.
 func orderSearchItems(ctx context.Context, q Querier) error {
 	ctx, cancel := context.WithTimeout(ctx, searchOrderWait)
 	defer cancel()
@@ -65,7 +68,8 @@ func orderSearchItems(ctx context.Context, q Querier) error {
 			cluster public.search_items using side_by_side_order;
 			drop index public.side_by_side_order;
 			analyze public.search_items;
-			commit`); err != nil {
+			commit;
+			select pg_stat_force_next_flush()`); err != nil {
 			return err
 		}
 		rows, err := q.Query(ctx, `select n_dead_tup from pg_stat_user_tables where relid = 'public.search_items'::regclass`)

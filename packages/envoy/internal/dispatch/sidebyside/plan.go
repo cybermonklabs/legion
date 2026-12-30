@@ -110,8 +110,8 @@ var MixedElsewhere = map[string]string{
 const elsewhere = "envoy-dispatch's own wiring mounts it beside package api's routes, and the run serves those alone"
 
 // PlannedRequest is one request of a route's plan: the rank of the item each hole names, 0 for the
-// one named most, the caller kind, the search's shape, and whether it repeats an earlier read under
-// the tag that read was answered.
+// one named most, the caller kind, the search's shape, and whether it is sent under the tag that the
+// same read gives the same caller.
 type PlannedRequest struct {
 	Ranks       map[string]int
 	Caller      string

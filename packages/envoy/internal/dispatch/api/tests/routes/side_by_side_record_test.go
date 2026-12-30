@@ -160,24 +160,7 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 		}
 		rec.End(t)
 	}
-	for _, route := range slices.Sorted(maps.Keys(steps)) {
-		for _, step := range steps[route] {
-			note("%s step %s", route, step.Name)
-			answered := 0
-			if !t.Run(name+": "+step.NameMethod(), func(t *testing.T) {
-				rec.drive(t, route, step.Name, step.Method != http.MethodGet)
-				world.stopQueuedRuns(t)
-				answered = rec.sendStep(t, world.tour, step)
-			}) {
-				record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: route, Step: step.Name,
-					Reason: "its tour step failed: the recorder's log names the failure", Failed: true})
-			} else if step.Status == 0 && answered/100 != 2 {
-				record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: route, Step: step.Name,
-					Reason: fmt.Sprintf("the write is refused with %d to the person whose run it is, so nothing it leaves names the run", answered)})
-			}
-			rec.End(t)
-		}
-	}
+	record.Unbuilt = append(record.Unbuilt, rec.sendSteps(t, world, steps, note)...)
 	if building.tours() && !building.generates() {
 		rec.recordRefusals(t, world.tour, steps, record.Unbuilt, note)
 	}
@@ -212,6 +195,8 @@ func sideBySideSteps(selection sidebyside.Selection, building sideBySideWorld, t
 		case why != "":
 		case step.SetupIsolated != nil:
 			why = "the step sets up a tour of its own, whose world the run does not serve"
+		case step.Unserved != "":
+			why = step.Unserved
 		case step.Unowned && !building.server.public:
 			why = "no project holds the step's session, so only a world whose projects are public serves it"
 		default:
@@ -457,9 +442,7 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 				}
 				request.Answer.QuestionMapAAD = aad
 			}
-			if rec.own {
-				rec.answered = *request.Answer
-			}
+			rec.answered = *request.Answer
 			rec.settle(t)
 			rows, err := rec.logged.Next(t.Context(), rec.database)
 			if err != nil {
@@ -560,6 +543,35 @@ func (rec *sideBySideRecording) Callers(t *testing.T, w *callerWorld, mount call
 		answers[kind.id] = rec.answered
 	}
 	return answers
+}
+
+func (rec *sideBySideRecording) sendSteps(t *testing.T, world *callerWorld, steps map[string][]testserver.TourStep, note func(format string, args ...any)) []sidebyside.Unbuilt {
+	t.Helper()
+	var unbuilt []sidebyside.Unbuilt
+	for _, route := range slices.Sorted(maps.Keys(steps)) {
+		for _, step := range steps[route] {
+			note("%s step %s", route, step.Name)
+			answered, why := 0, ""
+			sent := t.Run(rec.world.Name+": "+step.NameMethod(), func(t *testing.T) {
+				rec.drive(t, route, step.Name, step.Method != http.MethodGet)
+				world.stopQueuedRuns(t)
+				answered = rec.sendStep(t, world.tour, step)
+			})
+			switch {
+			case !sent:
+				why = "its tour step failed: the recorder's log names the failure"
+			case step.Status == 0 && answered/100 != 2:
+				why = fmt.Sprintf("the write is refused with %d to the person whose run it is, so nothing it leaves names the run", answered)
+			case step.Refused != nil:
+				why = step.Refused(rec.answered.Body)
+			}
+			if why != "" {
+				unbuilt = append(unbuilt, sidebyside.Unbuilt{World: rec.world.Name, Mount: route, Step: step.Name, Reason: why, Failed: !sent, Sent: sent})
+			}
+			rec.End(t)
+		}
+	}
+	return unbuilt
 }
 
 func (rec *sideBySideRecording) sendStep(t *testing.T, tour *testserver.RouteTour, step testserver.TourStep) int {

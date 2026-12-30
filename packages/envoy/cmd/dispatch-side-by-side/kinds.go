@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 type kindTotal struct {
@@ -23,6 +25,7 @@ type routeKinds struct {
 	Kinds    map[sidebyside.Kind]int `json:"kinds"`
 	Answered map[string]int          `json:"answered"`
 	Headers  []string                `json:"headers,omitempty"`
+	Changed  map[string]int          `json:"changed_as,omitempty"`
 }
 
 type unmadeKind struct {
@@ -51,7 +54,7 @@ type baseAnswer struct {
 	Members []string
 }
 
-func answeredBy(got answer) baseAnswer {
+func answeredBy(got comparison.Answer) baseAnswer {
 	kept := baseAnswer{Status: got.Status}
 	if got.Status < http.StatusBadRequest {
 		return kept
@@ -79,6 +82,7 @@ func countKinds(requests []sidebyside.Request) ([]kindTotal, []routeKinds) {
 	at := map[sidebyside.Kind]*kindTotal{}
 	routes := map[string]map[sidebyside.Kind]int{}
 	headers := map[string][]string{}
+	changed := map[string]map[string]int{}
 	for _, request := range requests {
 		if !request.Sent() || request.Kind == "" {
 			continue
@@ -103,6 +107,12 @@ func countKinds(requests []sidebyside.Request) ([]kindTotal, []routeKinds) {
 		if request.Kind == sidebyside.KindHeader && request.Detail != "" {
 			headers[request.Mount] = append(headers[request.Mount], request.Detail)
 		}
+		if request.Kind == sidebyside.KindGuard || slices.Contains(sidebyside.DeclaredKinds, request.Kind) {
+			if changed[request.Mount] == nil {
+				changed[request.Mount] = map[string]int{}
+			}
+			changed[request.Mount][request.Caller]++
+		}
 	}
 	var totals []kindTotal
 	for _, kind := range slices.Sorted(maps.Keys(at)) {
@@ -111,7 +121,7 @@ func countKinds(requests []sidebyside.Request) ([]kindTotal, []routeKinds) {
 	var byRoute []routeKinds
 	for _, route := range slices.Sorted(maps.Keys(routes)) {
 		slices.Sort(headers[route])
-		byRoute = append(byRoute, routeKinds{Route: route, Kinds: routes[route], Headers: slices.Compact(headers[route])})
+		byRoute = append(byRoute, routeKinds{Route: route, Kinds: routes[route], Headers: slices.Compact(headers[route]), Changed: changed[route]})
 	}
 	return totals, byRoute
 }
@@ -345,6 +355,9 @@ func (r kindReport) sections(line func(format string, args ...any)) {
 		line("| %s | %d | %d | %d |", total.Kind, total.Requests, total.Routes, total.Setups)
 	}
 	line("")
+	line("A route's valid request goes as each caller. A changed request, one of a kind that the run makes of the route's declaration or a guarded write, goes as one accepted caller of the route alone, "+
+		"but where its case is another caller. The list of requests by route at the end names the callers that sent each route's changed requests.")
+	line("")
 	line("## Kinds of request a route was not sent (%d)", len(r.Unmade))
 	line("")
 	for _, missing := range r.Unmade {
@@ -385,8 +398,21 @@ func (r kindReport) byRoute(line func(format string, args ...any)) {
 			}
 			counts = append(counts, count)
 		}
+		if len(sent.Changed) > 0 {
+			counts = append(counts, "the changed ones as "+callersSaid(sent.Changed))
+		}
 		line("- %s (%s): %s", sent.Route, classesSaid(sent.Answered), strings.Join(counts, "; "))
 	}
+}
+
+func callersSaid(requests map[string]int) string {
+	callers := slices.SortedFunc(maps.Keys(requests), func(a, b string) int {
+		return cmp.Or(cmp.Compare(requests[b], requests[a]), cmp.Compare(a, b))
+	})
+	for k, caller := range callers {
+		callers[k] = fmt.Sprintf("%s %d", caller, requests[caller])
+	}
+	return strings.Join(callers, ", ")
 }
 
 const shownRoutes = 5

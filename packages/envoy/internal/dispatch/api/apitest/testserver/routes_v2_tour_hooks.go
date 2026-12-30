@@ -24,14 +24,33 @@ type tourGroup struct {
 	steps func() []TourStep
 }
 
-var tourGroups = map[string]tourGroup{}
+// TourRegistry is a list of steps by the groups that add them. The tour's own is filled while the
+// program starts and is read by tests that run in parallel, so a test that adds a group fills another.
+type TourRegistry struct{ groups map[string]tourGroup }
 
-func addTourSteps(group string, steps func() []TourStep) {
-	if _, added := tourGroups[group]; added {
+var tourRegistry TourRegistry
+
+func (registry *TourRegistry) add(group, file string, steps func() []TourStep) {
+	if _, added := registry.groups[group]; added {
 		panic("the route tour's group " + group + " is added twice")
 	}
+	if registry.groups == nil {
+		registry.groups = map[string]tourGroup{}
+	}
+	registry.groups[group] = tourGroup{file: filepath.Base(file), steps: steps}
+}
+
+func (registry *TourRegistry) AddTourSteps(group string, steps func() []TourStep) {
 	_, file, _, _ := runtime.Caller(1)
-	tourGroups[group] = tourGroup{file: filepath.Base(file), steps: steps}
+	registry.add(group, file, steps)
+}
+
+// AddTourSteps adds a group of steps to the tour, from a file's init. It is exported for a file that
+// is no part of this package: the --steps file of cmd/dispatch-side-by-side, which that command lays
+// over package routes_test to send a build steps that its own tour does not hold.
+func AddTourSteps(group string, steps func() []TourStep) {
+	_, file, _, _ := runtime.Caller(1)
+	tourRegistry.add(group, file, steps)
 }
 
 func comparedAlone(steps func() []TourStep) func() []TourStep {
@@ -63,11 +82,13 @@ func TourSteps() []TourStep {
 	return slices.DeleteFunc(WrittenSteps(), func(step TourStep) bool { return step.Hook() || step.Compared })
 }
 
-func WrittenSteps() []TourStep {
+func WrittenSteps() []TourStep { return tourRegistry.Steps() }
+
+func (registry *TourRegistry) Steps() []TourStep {
 	var steps []TourStep
-	for _, group := range slices.Sorted(maps.Keys(tourGroups)) {
-		for _, step := range tourGroups[group].steps() {
-			step.File = tourGroups[group].file
+	for _, group := range slices.Sorted(maps.Keys(registry.groups)) {
+		for _, step := range registry.groups[group].steps() {
+			step.File = registry.groups[group].file
 			steps = append(steps, step)
 		}
 	}

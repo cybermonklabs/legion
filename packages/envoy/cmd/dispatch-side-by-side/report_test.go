@@ -3,11 +3,13 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 func TestTheReportNamesWhatTheRunDidNotCover(t *testing.T) {
@@ -24,9 +26,14 @@ func TestTheReportNamesWhatTheRunDidNotCover(t *testing.T) {
 			{World: "reads", Mount: "GET /api/v2/asks", Caller: "none"},
 			{World: "writes", Mount: "POST /api/v2/asks", Caller: "cookie", Writes: true},
 		},
+		Passed: []comparison.Passed{
+			{Why: "the moment the answer was sent", LeftOut: true, Place: "header Date", Route: "GET /api/v2/asks", Count: 2},
+			{Why: "the moment the answer was sent", LeftOut: true, Place: "header Date", Route: "POST /api/v2/asks", Count: 1},
+			{Rule: "a generated id", Why: "it is random", Place: "table asks column id", Table: "asks", Route: "POST /api/v2/asks", Count: 1},
+		},
 		Changed: map[string]bool{"asks": true, "events": true, "duty_holds": true},
 		Owed:    map[string]map[string]bool{"POST /api/v2/asks": {"search_items_queue": true}},
-		Differences: []sidebyside.ComparisonDifference{
+		Differences: []comparison.Difference{
 			{Request: 2, Where: "table asks column words", Row: "id=1", Base: `"a"`, Head: `"b"`},
 		},
 	}
@@ -48,20 +55,20 @@ func TestTheReportNamesWhatTheRunDidNotCover(t *testing.T) {
 	if want := []notCovered{{What: "POST /api/v2/asks", Why: "leaves work owed in search_items_queue after the settle"}}; !slices.Equal(got.Background, want) {
 		t.Errorf("background work: %+v, want %+v", got.Background, want)
 	}
-	leftOut := map[string]bool{}
-	for _, field := range got.LeftOut {
-		leftOut[field.What] = field.Why != ""
+	asks := []string{"GET /api/v2/asks", "POST /api/v2/asks"}
+	wantPassed := []passedField{
+		{Why: "the moment the answer was sent", LeftOut: true, Place: "header Date", Routes: asks, Count: 3},
+		{Rule: "a generated id", Why: "it is random", Place: "table asks column id", Routes: asks[1:], Count: 1},
 	}
-	for _, what := range []string{"header Date", "header Traceparent", "header Etag", "table duty_holds"} {
-		if !leftOut[what] {
-			t.Errorf("the fields left out name no %q with its reason: %+v", what, got.LeftOut)
-		}
+	if !reflect.DeepEqual(got.Passed, wantPassed) {
+		t.Errorf("fields let pass: %+v, want %+v", got.Passed, wantPassed)
 	}
 	if len(got.Differences) != 1 || got.Differences[0].Route != "POST /api/v2/asks" || got.Differences[0].Caller != "cookie" || got.Differences[0].Where != "table asks column words" {
 		t.Errorf("differences: %+v, want the one difference charged to POST /api/v2/asks as cookie", got.Differences)
 	}
 	summary := got.markdown()
-	for _, named := range []string{"GET /api/v2/hidden", "PUT /api/v2/asks/{id}/hold", "issues", "projects", "table asks column words", "header Date"} {
+	for _, named := range []string{"GET /api/v2/hidden", "PUT /api/v2/asks/{id}/hold", "issues", "projects", "table asks column words",
+		"header Date, 3 times: ", "table asks column id, 1 time: POST /api/v2/asks"} {
 		if !strings.Contains(summary, named) {
 			t.Errorf("the summary names no %q:\n%s", named, summary)
 		}
@@ -80,7 +87,12 @@ func TestASubjectLimitsWhatTheReportNamesAsNotCoveredButNotItsDifferences(t *tes
 	run := &runLog{
 		Requests:    []sidebyside.Request{{World: "writes", Mount: "POST /api/v2/asks", Caller: "cookie", Writes: true}},
 		Changed:     map[string]bool{},
-		Differences: []sidebyside.ComparisonDifference{{Request: 0, Where: "table issues column title", Row: "key=A-1", Base: `"a"`, Head: `"b"`}},
+		Passed: []comparison.Passed{
+			{Why: "sent", LeftOut: true, Place: "header Date", Route: "GET /api/v2/issues", Count: 1},
+			{Why: "sent", LeftOut: true, Place: "header Date", Route: "POST /api/v2/asks", Count: 1},
+			{Why: "encoded", LeftOut: true, Place: "table doc_updates column update", Table: "doc_updates", Route: "POST /api/v2/asks", Count: 1},
+		},
+		Differences: []comparison.Difference{{Request: 0, Where: "table issues column title", Row: "key=A-1", Base: `"a"`, Head: `"b"`}},
 	}
 	of, err := readSubject(writeSubject(t, `{"name":"asks","routes":["ANY /api/v2/asks"],"tables":["asks"]}`), input)
 	if err != nil {
@@ -93,13 +105,8 @@ func TestASubjectLimitsWhatTheReportNamesAsNotCoveredButNotItsDifferences(t *tes
 	if want := []string{"asks"}; !slices.Equal(got.UnchangedTables, want) {
 		t.Errorf("tables no request changed: %q, want only the subject's %q", got.UnchangedTables, want)
 	}
-	for _, field := range got.LeftOut {
-		if strings.Contains(field.What, "doc_updates") {
-			t.Errorf("the fields left out name %q, a field of a table outside the subject", field.What)
-		}
-	}
-	if !slices.ContainsFunc(got.LeftOut, func(field notCovered) bool { return field.What == "header Date" }) {
-		t.Errorf("the fields left out name no header Date, which every answer leaves out: %+v", got.LeftOut)
+	if want := []passedField{{Why: "sent", LeftOut: true, Place: "header Date", Routes: []string{"POST /api/v2/asks"}, Count: 1}}; !reflect.DeepEqual(got.Passed, want) {
+		t.Errorf("fields let pass: %+v, want only those of the subject's routes and tables, %+v", got.Passed, want)
 	}
 	if len(got.Differences) != 1 || got.Differences[0].Where != "table issues column title" {
 		t.Errorf("differences: %+v, want the difference in issues, a table outside the subject", got.Differences)
@@ -133,7 +140,7 @@ func TestASubjectThatNamesNothingIsRefused(t *testing.T) {
 func TestAFilteredRunsReportSaysSoAtItsTop(t *testing.T) {
 	t.Parallel()
 	input := []sidebyside.Mount{{Method: "GET", Pattern: "/api/v2/asks", Driven: true}}
-	run := &runLog{Changed: map[string]bool{}}
+	run := &runLog{Changed: map[string]bool{}, Requests: []sidebyside.Request{{World: "reads", Mount: "GET /api/v2/asks", Caller: "cookie"}}}
 	summary := newReport(input, nil, run, scope{filter: []string{"GET /api/v2/asks"}}).markdown()
 	head, _, _ := strings.Cut(summary, "**No difference.**")
 	if !strings.Contains(head, "--route") || !strings.Contains(head, "no record") {
@@ -168,9 +175,9 @@ func TestTheReportChargesABootDifferenceToItsWorldAndGivesTheRecordersReason(t *
 			{World: "writes", Mount: "GET /api/v2/asks", Step: "one by its slug", Reason: "its tour step failed"},
 			{World: "hooks", Mount: "GET /api/v2/asks", Reason: "its drive failed"},
 		},
-		Differences: []sidebyside.ComparisonDifference{
-			{Request: sidebyside.ComparisonAtBoot, World: "writes, test hooks off", Where: "table issues column title", Base: `"a"`, Head: `"b"`},
-			{Request: 1, World: "reads, test hooks off", Where: "table made_later", Base: "inserted", Head: sidebyside.ComparisonAbsent},
+		Differences: []comparison.Difference{
+			{Request: comparison.AtBoot, World: "writes, test hooks off", Where: "table issues column title", Base: `"a"`, Head: `"b"`},
+			{Request: 1, World: "reads, test hooks off", Where: "table made_later", Base: "inserted", Head: comparison.Absent},
 		},
 	}
 	got := newReport(input, nil, run, scope{})
@@ -209,10 +216,10 @@ func TestTheReportLeadsWithTheFirstDifferenceAndCountsTheCascadeAfterIt(t *testi
 		},
 		Changed: map[string]bool{},
 		Owed:    map[string]map[string]bool{},
-		Differences: []sidebyside.ComparisonDifference{
-			{Request: 1, Where: "body /write_recipients/event_ids/0", Base: "57", Head: sidebyside.ComparisonAbsent},
-			{Request: 1, Where: "event ask.follower_added #3 of issue T-1", Base: "written", Head: sidebyside.ComparisonAbsent},
-			{Request: 1, Where: "table graph_tuples", Row: "seq=1457", Base: "inserted", Head: sidebyside.ComparisonAbsent},
+		Differences: []comparison.Difference{
+			{Request: 1, Where: "body /write_recipients/event_ids/0", Base: "57", Head: comparison.Absent},
+			{Request: 1, Where: "event ask.follower_added #3 of issue T-1", Base: "written", Head: comparison.Absent},
+			{Request: 1, Where: "table graph_tuples", Row: "seq=1457", Base: "inserted", Head: comparison.Absent},
 			{Request: 2, Where: "published outbox /0/dedupe_key", Base: `"dispatch-58"`, Head: `"dispatch-57"`},
 			{Request: 2, Where: "table graph_tuples column source_event", Row: "seq=1460", Base: "58", Head: "57"},
 			{Request: 2, Where: "table graph_tuples column source_event", Row: "seq=1461", Base: "58", Head: "57"},

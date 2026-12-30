@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func init() { addTourSteps("design-gate-changes", designGateChangesTourSteps) }
+func init() { AddTourSteps("design-gate-changes", designGateChangesTourSteps) }
 
 func designGateChangesTourSteps() []TourStep {
 	return []TourStep{{

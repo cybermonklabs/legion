@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 var idOrdered = map[string]string{
@@ -19,39 +20,50 @@ var idOrdered = map[string]string{
 
 const listPage = 200
 
-func (r *runner) wholeList(ctx context.Context, s *sideServers, sent sidebyside.Request) ([]any, error) {
+// wholeList reads a side's whole list, a page at a time. A page that is none, or that repeats an item, as a
+// server that reads no offset answers, ends it there and says so.
+func (r *runner) wholeList(ctx context.Context, s *sideServers, sent sidebyside.Request) (comparison.List, error) {
 	target, err := url.Parse(sent.Target)
 	if err != nil {
-		return nil, fmt.Errorf("read the list's target: %w", err)
+		return comparison.List{}, fmt.Errorf("read the list's target: %w", err)
 	}
-	items := []any{}
+	list, held := comparison.List{}, map[string]bool{}
+	list.Offset, _ = strconv.Atoi(target.Query().Get("offset"))
 	for {
 		query := target.Query()
 		query.Set("limit", strconv.Itoa(listPage))
-		query.Set("offset", strconv.Itoa(len(items)))
+		query.Set("offset", strconv.Itoa(len(list.Items)))
 		target.RawQuery = query.Encode()
 		sent.Target = target.String()
 		proof, err := r.prove(sent)
 		if err != nil {
-			return nil, err
+			return comparison.List{}, err
 		}
 		got, err := s.send(ctx, r.client, sent, proof)
 		if err != nil {
-			return nil, err
+			return comparison.List{}, err
 		}
-		page, _, listed := sidebyside.ComparisonListOf(got.comparison())
+		page, listed := comparison.ItemsOf(got)
 		if !listed {
-			return nil, fmt.Errorf("the list's page at %d answered %d: %s", len(items), got.Status, got.Body)
+			list.Broken = fmt.Sprintf("its page at %d answered %d: %s", len(list.Items), got.Status, got.Body)
+			return list, nil
 		}
-		items = append(items, page...)
+		for _, item := range page {
+			if held[string(item)] {
+				list.Broken = fmt.Sprintf("its page at %d repeats an item: %s", len(list.Items)-len(list.Items)%listPage, item)
+				return list, nil
+			}
+			held[string(item)] = true
+			list.Items = append(list.Items, item)
+		}
 		if len(page) < listPage {
-			return items, nil
+			return list, nil
 		}
 	}
 }
 
 func emptiedLists(recorded, left, right []byte) []string {
-	value, err := sidebyside.DecodeComparisonJSON(recorded)
+	value, err := comparison.DecodeJSON(recorded)
 	if err != nil {
 		if len(recorded) > 0 && len(left) == 0 && len(right) == 0 {
 			return []string{"body"}
@@ -61,7 +73,7 @@ func emptiedLists(recorded, left, right []byte) []string {
 	filled, served := map[string]bool{}, map[string]bool{}
 	filledLists("", value, filled)
 	for _, body := range [][]byte{left, right} {
-		if value, err := sidebyside.DecodeComparisonJSON(body); err == nil {
+		if value, err := comparison.DecodeJSON(body); err == nil {
 			filledLists("", value, served)
 		}
 	}
@@ -79,7 +91,7 @@ func filledLists(pointer string, value any, filled map[string]bool) {
 	switch v := value.(type) {
 	case map[string]any:
 		for name, member := range v {
-			filledLists(pointer+sidebyside.ComparisonPointerStep(sidebyside.Generated.ReplaceAllString(name, "*")), member, filled)
+			filledLists(pointer+comparison.PointerStep(sidebyside.Generated.ReplaceAllString(name, "*")), member, filled)
 		}
 	case []any:
 		if len(v) > 0 {

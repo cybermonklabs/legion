@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func init() { addTourSteps("ask-flows", askFlowTourSteps) }
+func init() { AddTourSteps("ask-flows", askFlowTourSteps) }
 
 func askFlowTourSteps() []TourStep {
 	alice := TourPerson("alice")

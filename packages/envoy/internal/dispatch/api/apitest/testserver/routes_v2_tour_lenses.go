@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func init() { addTourSteps("lenses", lensesTourSteps) }
+func init() { AddTourSteps("lenses", lensesTourSteps) }
 
 func lensesTourSteps() []TourStep {
 	alice := TourPerson("alice")

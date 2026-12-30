@@ -12,11 +12,12 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 type runLog struct {
 	Requests        []sidebyside.Request
-	Differences     []sidebyside.ComparisonDifference
+	Differences     []comparison.Difference
 	Changed         map[string]bool
 	Owed            map[string]map[string]bool
 	Unbuilt         []sidebyside.Unbuilt
@@ -32,9 +33,10 @@ type runLog struct {
 	Moved           int
 	Unmade          []sidebyside.UnmadeFor
 	Answered        []baseAnswer
-	Rewritten       []sidebyside.ComparisonRewrite
+	Rewritten       []comparison.Rewrite
 	Stopped         *stoppedWorld
 	Accepted        []int
+	Passed          []comparison.Passed
 }
 
 type worldCount struct {
@@ -88,7 +90,7 @@ type routeCount struct {
 }
 
 type located struct {
-	sidebyside.ComparisonDifference
+	comparison.Difference
 	Route  string `json:"route"`
 	Step   string `json:"step,omitempty"`
 	Setup  int    `json:"setup,omitempty"`
@@ -109,7 +111,7 @@ func placeOf(where string) string {
 	if strings.HasPrefix(where, "event ") {
 		return eventPlace.ReplaceAllString(where, "event $1$2")
 	}
-	return sidebyside.ComparisonPointer(where)
+	return comparison.Pointer(where)
 }
 
 type report struct {
@@ -125,10 +127,11 @@ type report struct {
 	SetupRequests   int               `json:"setup_requests"`
 	Sent            []routeCount      `json:"sent"`
 	NotSent         []notCovered      `json:"not_sent"`
+	Pointless       []notCovered      `json:"sent_without_their_point"`
 	UnchangedTables []string          `json:"unchanged_tables"`
 	NoPrivateRows   []notCovered      `json:"no_private_rows"`
-	LeftOut         []notCovered      `json:"left_out"`
-	Matched         []notCovered      `json:"matched_not_held_equal"`
+	Passed          []passedField     `json:"passed"`
+	Done            []notCovered      `json:"done_to_both_sides"`
 	Background      []notCovered      `json:"background_not_covered"`
 	NotCovered      []notCovered      `json:"not_covered"`
 	Replayed        []notCovered      `json:"replayed_not_served"`
@@ -218,7 +221,7 @@ func (of scope) table(name string) bool {
 }
 
 func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope) report {
-	r := report{Subject: of.subject, Filter: of.filter, Steps: of.steps, Rewritten: countRewritten(run), kindReport: newKindReport(input, run, of), guardReport: newGuardReport(run, of)}
+	r := report{Subject: of.subject, Filter: of.filter, Steps: of.steps, Rewritten: countRewritten(run), Passed: passedFields(run.Passed, of), Done: doneToBothSides, kindReport: newKindReport(input, run, of), guardReport: newGuardReport(run, of)}
 	for k, order := range of.accepted {
 		counted := acceptedCount{acceptance: order}
 		if k < len(run.Accepted) {
@@ -276,7 +279,11 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 			accounted[[2]string{drive.Mount, drive.Step}] = true
 			r.Unproven = append(r.Unproven, named)
 		}
-		if of.route(drive.Mount) {
+		switch {
+		case !of.route(drive.Mount):
+		case drive.Sent:
+			r.Pointless = append(r.Pointless, named)
+		default:
 			r.NotSent = append(r.NotSent, named)
 		}
 	}
@@ -318,99 +325,22 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 			continue
 		case run.NoPath[table]:
 			why = "its rows reach no project"
-		case !private[sidebyside.ComparisonBase] && !private[sidebyside.ComparisonHead]:
+		case !private[comparison.Base] && !private[comparison.Head]:
 			why = "no row in a private project on the base or the head before the requests, from the seed or a Setup"
-		case !private[sidebyside.ComparisonBase]:
-			why = "no row in a private project on the base before the requests, from the seed or a Setup"
-		case !private[sidebyside.ComparisonHead]:
-			why = "no row in a private project on the head before the requests, from the seed or a Setup"
+		case !private[comparison.Base]:
+			why = "no row in a private project on the base before the requests, from the seed or a Setup, in the world where the head has one"
+		case !private[comparison.Head]:
+			why = "no row in a private project on the head before the requests, from the seed or a Setup, in the world where the base has one"
 		default:
 			continue
 		}
 		r.NoPrivateRows = append(r.NoPrivateRows, notCovered{What: table, Why: why})
 	}
-	for name, why := range sidebyside.TraceHeaders {
-		r.LeftOut = append(r.LeftOut, notCovered{What: "header " + name, Why: why})
-	}
-	for name, why := range sidebyside.LeftOutHeaders {
-		r.LeftOut = append(r.LeftOut, notCovered{What: "header " + name, Why: why})
-	}
-	for name, why := range sidebyside.DerivedHeaders {
-		r.LeftOut = append(r.LeftOut, notCovered{What: "header " + name, Why: why})
-	}
-	for table, why := range sidebyside.ProcessTables {
-		if of.table(table) {
-			r.LeftOut = append(r.LeftOut, notCovered{What: "table " + table, Why: why})
-		}
-	}
-	for table, why := range sidebyside.UnorderedTables {
-		if of.table(table) {
-			r.LeftOut = append(r.LeftOut, notCovered{What: "the order of the rows of table " + table, Why: why})
-		}
-	}
-	for member, why := range sidebyside.LeftOutAnswerMembers {
-		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of an answer", Why: why})
-	}
-	for route, members := range sidebyside.LeftOutRouteMembers {
-		for member, why := range members {
-			r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of an answer of " + route, Why: why})
-		}
-	}
-	for member, why := range sidebyside.LeftOutEnvelopeMembers {
-		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of a published envelope", Why: why})
-	}
-	for column, why := range sidebyside.LeftOutColumns {
-		if of.table(column) {
-			r.LeftOut = append(r.LeftOut, notCovered{What: "column " + column, Why: why})
-		}
-	}
-	for column, members := range sidebyside.LeftOutColumnMembers {
-		for member, why := range members {
-			if of.table(column) {
-				r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of column " + column, Why: why})
-			}
-		}
-	}
-	for column, spec := range sidebyside.SegmentedColumns {
-		if of.table(column) {
-			r.LeftOut = append(r.LeftOut, notCovered{What: "the transaction ids in column " + column, Why: spec.Why})
-		}
-	}
-	slices.SortFunc(r.LeftOut, func(a, b notCovered) int { return cmp.Compare(a.What, b.What) })
 	for _, route := range slices.Sorted(maps.Keys(run.Owed)) {
 		owed := slices.Sorted(maps.Keys(run.Owed[route]))
 		r.Background = append(r.Background, notCovered{What: route, Why: "leaves work owed in " + strings.Join(owed, ", ") + " after the settle"})
 	}
 	r.NotCovered = run.NotCovered
-	for _, member := range slices.Sorted(maps.Keys(sidebyside.ComputedTimes)) {
-		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: sidebyside.ComputedTimes[member] + sidebyside.ComputedMatch})
-	}
-	for _, name := range slices.Sorted(maps.Keys(sidebyside.ComputedColumns)) {
-		if table, _, _ := strings.Cut(name, "."); of.table(table) {
-			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: sidebyside.ComputedColumns[name] + sidebyside.ComputedMatch})
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(sidebyside.MicrosecondColumns)) {
-		if of.table(name) {
-			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: sidebyside.MicrosecondColumns[name] + sidebyside.MicrosecondsMatch})
-		}
-	}
-	for _, member := range slices.Sorted(maps.Keys(sidebyside.Ages)) {
-		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: sidebyside.Ages[member] + sidebyside.AgesMatch})
-	}
-	for _, column := range slices.Sorted(maps.Keys(sidebyside.SealedTokens)) {
-		if name := sidebyside.ConnectionsTable + "." + column; of.table(name) {
-			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: sidebyside.SealedMatch})
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(sidebyside.TimesLeft)) {
-		r.Matched = append(r.Matched, notCovered{What: "header " + name, Why: sidebyside.TimesLeft[name] + sidebyside.TimesLeftMatch})
-	}
-	for _, mount := range input {
-		if order, listed := idOrdered[mount.Name()]; listed {
-			r.Matched = append(r.Matched, notCovered{What: "the rows " + mount.Name() + " lists", Why: "it lists them " + order})
-		}
-	}
 	for _, drive := range slices.Sorted(maps.Keys(replayed)) {
 		r.Replayed = append(r.Replayed, notCovered{What: drive, Why: "its Setup wrote " + strings.Join(slices.Sorted(maps.Keys(replayed[drive])), ", ") +
 			" through the store, outside a request; the run wrote those rows on each side, so their comparison shows only that each side's ids were mapped"})
@@ -420,13 +350,13 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 	for _, found := range run.Differences {
 		switch {
 		case found.Request < 0:
-			r.Differences = append(r.Differences, located{ComparisonDifference: found, Route: "(the servers' boot)"})
+			r.Differences = append(r.Differences, located{Difference: found, Route: atBoot})
 		case found.Request >= len(run.Requests):
-			r.Differences = append(r.Differences, located{ComparisonDifference: found, Route: "(after the last request)"})
+			r.Differences = append(r.Differences, located{Difference: found, Route: afterLast})
 		default:
 			request := run.Requests[found.Request]
 			found.World = request.World
-			r.Differences = append(r.Differences, located{ComparisonDifference: found, Route: request.Mount, Step: request.Step, Setup: request.Setup,
+			r.Differences = append(r.Differences, located{Difference: found, Route: request.Mount, Step: request.Step, Setup: request.Setup,
 				Caller: request.Caller, Target: request.Method + " " + request.Target})
 			if request.Replay != nil {
 				r.Differences[len(r.Differences)-1].Target = "the Setup's store writes, replayed"
@@ -492,10 +422,16 @@ func (r report) verdict() (int, string) {
 	if r.SameCode {
 		why += "; both sides are the same code, so the run judges no change"
 	}
+	if r.Plan == "" {
+		why += "; with no --plan, no request of production's mix was sent"
+	}
 	return exit, why
 }
 
 func (r report) outcome() (int, string) {
+	if r.Requests == 0 {
+		return 2, "no request was sent, so the run shows nothing"
+	}
 	var amiss []string
 	short, unsettled := 0, 0
 	for _, count := range r.ByWorld {
@@ -602,8 +538,18 @@ func (r report) markdown() string {
 		line("%d requests named a time their drive read from the recorder's clock; both sides were sent it moved to the run's.", r.MovedTimes)
 		line("")
 	}
+	sent := 0
 	for _, count := range r.ByWorld {
-		if stopped := count.Stopped; stopped != nil {
+		sent += count.Recorded
+		if count.Stopped != nil {
+			sent -= count.Stopped.Unsent
+		}
+	}
+	for _, count := range r.ByWorld {
+		if stopped := count.Stopped; stopped != nil && stopped.Request >= sent {
+			line("**After its last request, the %s of the world %s never settled.** What a side wrote there was not compared.", strings.Join(stopped.Never, " and the "), count.World)
+			line("")
+		} else if stopped != nil {
 			line("**The world %s stopped at request %d, after which the %s never settled: %d of its %d lines were not sent.** What request %d wrote was not compared.",
 				count.World, stopped.Request, strings.Join(stopped.Never, " and the "), stopped.Unsent, count.Recorded, stopped.Request)
 			line("")
@@ -694,6 +640,7 @@ func (r report) markdown() string {
 		line("- %s: %d lines recorded, %d sent to the base and %d to the head", count.World, count.Recorded, count.Base, count.Head)
 	}
 	section("Routes, and drives of a route, sent nothing", r.NotSent)
+	section("Drives sent to both sides whose answer shows nothing of what they are for", r.Pointless)
 	line("")
 	r.kindReport.sections(line)
 	r.guardReport.sections(line)
@@ -703,8 +650,8 @@ func (r report) markdown() string {
 	line("")
 	line("%s", strings.Join(r.UnchangedTables, ", "))
 	section("Tables with no private-project row", r.NoPrivateRows)
-	section("Values left out of the comparison (but for a trace header and a table, whether each side holds one, how many times and as which JSON kind is compared)", r.LeftOut)
-	section("Values matched rather than held equal", r.Matched)
+	r.passedSections(line)
+	section("What the run does to both sides", r.Done)
 	section("Background work not covered", r.Background)
 	section("Store writes replayed, not served", r.Replayed)
 	section("Not covered", r.NotCovered)

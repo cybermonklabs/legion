@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 func (s *sideServers) rewrite(request sidebyside.Request) sidebyside.Request {
@@ -86,7 +87,7 @@ func inPlaceOf(name sidebyside.Name, recorded map[string]any, written []map[stri
 	for _, row := range written {
 		alike := 0
 		for column, value := range recorded {
-			if other, held := row[column]; held && column != "id" && sidebyside.RenderComparisonValue(other) == sidebyside.RenderComparisonValue(value) {
+			if other, held := row[column]; held && column != "id" && comparison.Render(other) == comparison.Render(value) {
 				alike++
 			}
 		}
@@ -99,9 +100,9 @@ func inPlaceOf(name sidebyside.Name, recorded map[string]any, written []map[stri
 	}
 	switch {
 	case len(nearest) == 1:
-		return sidebyside.PlainComparisonValue(nearest[0]["id"]), true
+		return comparison.Plain(nearest[0]["id"]), true
 	case len(nearest) > 1 && len(nearest) == name.Alike:
-		return sidebyside.PlainComparisonValue(nearest[name.Place]["id"]), true
+		return comparison.Plain(nearest[name.Place]["id"]), true
 	}
 	return "", false
 }
@@ -124,7 +125,7 @@ func (s *sideServers) rewriteText(text string) string {
 
 const pageKey = "page_token="
 
-func (s *sideServers) learn(recorded *sidebyside.Answer, got answer) {
+func (s *sideServers) learn(recorded *sidebyside.Answer, got comparison.Answer) {
 	if recorded == nil {
 		return
 	}
@@ -138,8 +139,8 @@ func (s *sideServers) learn(recorded *sidebyside.Answer, got answer) {
 			}
 		}
 	}
-	mine, merr := sidebyside.DecodeComparisonJSON(recorded.Body)
-	theirs, terr := sidebyside.DecodeComparisonJSON(got.Body)
+	mine, merr := comparison.DecodeJSON(recorded.Body)
+	theirs, terr := comparison.DecodeJSON(got.Body)
 	if merr != nil || terr != nil {
 		s.learnText(string(recorded.Body), string(got.Body))
 		return
@@ -174,7 +175,7 @@ func (s *sideServers) learnText(recorded, got string) {
 	if recorded == got {
 		return
 	}
-	mine, theirs := sidebyside.ComparisonTextSegments(recorded), sidebyside.ComparisonTextSegments(got)
+	mine, theirs := comparison.Segments(recorded), comparison.Segments(got)
 	if len(mine) != len(theirs) {
 		return
 	}

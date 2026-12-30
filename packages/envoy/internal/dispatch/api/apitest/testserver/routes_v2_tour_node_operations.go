@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func init() { addTourSteps("node-operations", nodeOperationsTourSteps) }
+func init() { AddTourSteps("node-operations", nodeOperationsTourSteps) }
 
 func nodeOperationsTourSteps() []TourStep {
 	return []TourStep{{
