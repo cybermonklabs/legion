@@ -70,8 +70,8 @@ func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 		{"a write into the caller's own session", "notes", `{"session":"` + MadeUpWritesSession + `"}`, http.StatusOK, ""},
 		{"a body that its own check refuses", "colours", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
 		{"a body that its own check admits", "colours", `{"colour":"red"}`, http.StatusOK, ""},
-		{"a body that names an earlier fault than its decode", "layers", `{"layers":5,"coats":"two"}`, http.StatusBadRequest, "invalid JSON body: the layers: "},
-		{"a body that knows of no earlier fault", "layers", `{"layers":["red"],"coats":"two"}`, http.StatusBadRequest, "layersFirst.coats"},
+		{"a body that names an earlier fault than its decode", "layers", `{"layers":5,"coats":"two"}`, http.StatusBadRequest, `"invalid JSON body: the layers: the value takes a list, not a number"`},
+		{"a body that knows of no earlier fault", "layers", `{"layers":["red"],"coats":"two"}`, http.StatusBadRequest, `"invalid JSON body: coats takes a whole number, not a string"`},
 	} {
 		if got := send(sent.name, sent.body); got.Code != sent.status || !strings.Contains(got.Body.String(), sent.holds) {
 			t.Errorf("%s, %s: answered %d %s, want %d holding %q", sent.why, sent.body, got.Code, got.Body.String(), sent.status, sent.holds)

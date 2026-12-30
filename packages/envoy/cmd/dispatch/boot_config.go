@@ -20,6 +20,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/verification"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -52,6 +53,7 @@ type bootConfig struct {
 	VerdictAppID                  string
 	RedeliveryHook                string
 	ClosePullRequests             bool
+	SessionCopyForm               subjectnames.SessionCopyForm
 	MergeWindowRepos              []string
 	VerificationRepos             verification.RepoEntries
 	MergeWindowWorkerURL          string
