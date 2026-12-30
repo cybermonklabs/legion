@@ -651,7 +651,8 @@ pub enum Observer {
 #[serde(deny_unknown_fields)]
 pub struct Own {
     /// Each path that it made, changed, renamed or removed. A directory that it only made ends with `/`: what is below that
-    /// stays as it was. Any other path stands for all below it too. An output of the unit counts without being named here.
+    /// stays as it was. Any other path stands for all below it too, and `/` for every place: a unit that wrote where nobody knows
+    /// says that. An output of the unit counts without being named here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
     /// Those of its own places at which it looked after that.
@@ -667,6 +668,13 @@ pub struct Own {
     /// A moment after all that it did. Where it is left out, the one counts at which the engine heard of its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<u64>,
+}
+
+impl Own {
+    /// Whether this path of [`Own::changed`] stands for all below it too.
+    pub(crate) fn has_below(path: &str) -> bool {
+        !path.ends_with('/') || path == "/"
+    }
 }
 
 /// How a unit ran.

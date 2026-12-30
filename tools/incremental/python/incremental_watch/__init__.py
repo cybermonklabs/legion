@@ -49,6 +49,8 @@ Nothing names these:
 - the extended attributes of a file: `os.getxattr("words.txt", "user.note")`;
 - the file system that a path is on: `shutil.disk_usage("data").free`;
 - a file that Python's own `ssl` reads: `context.load_verify_locations("ca.pem")`;
+- a database that SQLite opens beside another one, where the process was not started with the
+  library: `connection.execute("attach database 'more.db' as more")`;
 - a shared library that is looked for by its name alone and is not there: `ctypes.CDLL("libx.so")`;
 - the content of a module that was imported before the stage and that a library or a pickle takes by
   its name: `pickle.load(file)`; an import statement of the project is up to the host;

@@ -195,6 +195,25 @@ FAULTS = {
         "nobody looks once more, at the end of a build, at what the compiles looked at",
         [("main.rs", "    engine.look_back();\n", '    if !leanplug::fault("unlooked") {\n        engine.look_back();\n    }\n')],
     ),
+    "meanwhile": (
+        "nobody says that something which a module read changed while it compiled",
+        [("engine/say.rs", "        News::Nothing => return None,\n", '        News::Nothing => return None,\n        News::Meanwhile(_) if crate::fault("meanwhile") => return None,\n')],
+    ),
+    "not-opened": (
+        "a run says that something changed at a path where a module could not open what is there",
+        [
+            ("engine/engine.rs", "        note.answer == Answer::Absent && now == Some(", '        note.answer == Answer::Absent && !crate::fault("not-opened") && now == Some('),
+            ("engine/engine.rs", "        let is_known = note.answer != Answer::Absent;\n", '        let is_known = note.answer != Answer::Absent || crate::fault("not-opened");\n'),
+        ],
+    ),
+    "failed-saw": (
+        "a run says of a module that failed that all changed which it sees of what is below it",
+        [("engine/engine.rs", "                    (Rc::new(Record { sees, ..", '                    let sees = sees.filter(|_| !crate::fault("failed-saw"));\n                    (Rc::new(Record { sees, ..')],
+    ),
+    "own-doing": (
+        "nobody notices that a module may have written what it had read",
+        [("compile.rs", "                wrote_unsaid = true;\n", '                wrote_unsaid = !crate::fault("own-doing");\n')],
+    ),
     "all-again": (
         "a module that ran in a build is decided once more in it by its record alone, as one that did not",
         [("engine/engine.rs", "let own = self.ran_already(&unit.unit, withdrawn);", 'let own = if crate::fault("all-again") { None } else { self.ran_already(&unit.unit, withdrawn) };')],
@@ -271,7 +290,7 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
-OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "answered", "leftover", "unread", "settled"}
+OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "meanwhile", "own-doing", "not-opened", "failed-saw", "all-again", "answered", "leftover", "unread", "settled"}
 
 
 def names():
