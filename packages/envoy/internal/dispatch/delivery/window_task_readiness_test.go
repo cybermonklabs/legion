@@ -602,34 +602,50 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 
 // GitHub keeps an approval at an earlier commit, a merge of main into the branch included, until it
 // dismisses it, unless the base's rules want an approval after the last push. Readiness counts as
-// GitHub does where the rules were read and do not want that; where they want it, or were not read,
-// only an approval at the head counts. A dismissed approval never counts.
+// GitHub does where the rules were read and do not want that, and GitHub said no classic branch
+// protection applies, as its review settings are unreadable; otherwise only an approval at the head
+// counts. A dismissed approval never counts, nor does one a dismissal event names while the review
+// list still says it approves.
 func TestReadinessApprovalsCountWhatGitHubKeeps(t *testing.T) {
 	t.Parallel()
-	const earlier = `{"databaseId":51,"state":"APPROVED","submittedAt":"2026-12-10T12:00:00Z","author":{"login":"alice"},"commit":{"oid":"h1"}}`
-	const current = `{"databaseId":52,"state":"APPROVED","submittedAt":"2026-12-10T12:01:00Z","author":{"login":"bob"},"commit":{"oid":"h2"}}`
-	const dismissed = `{"databaseId":53,"state":"DISMISSED","submittedAt":"2026-12-10T12:02:00Z","author":{"login":"carol"},"commit":{"oid":"h1"}}`
-	const dismissedAtHead = `{"databaseId":54,"state":"DISMISSED","submittedAt":"2026-12-10T12:03:00Z","author":{"login":"dave"},"commit":{"oid":"h2"}}`
+	const earlier = `{"id":"review-51","databaseId":51,"state":"APPROVED","submittedAt":"2026-12-10T12:00:00Z","author":{"login":"alice"},"commit":{"oid":"h1"}}`
+	const earlierNoNode = `{"databaseId":51,"state":"APPROVED","submittedAt":"2026-12-10T12:00:00Z","author":{"login":"alice"},"commit":{"oid":"h1"}}`
+	const current = `{"id":"review-52","databaseId":52,"state":"APPROVED","submittedAt":"2026-12-10T12:01:00Z","author":{"login":"bob"},"commit":{"oid":"h2"}}`
+	const dismissed = `{"id":"review-53","databaseId":53,"state":"DISMISSED","submittedAt":"2026-12-10T12:02:00Z","author":{"login":"carol"},"commit":{"oid":"h1"}}`
+	const dismissedAtHead = `{"id":"review-54","databaseId":54,"state":"DISMISSED","submittedAt":"2026-12-10T12:03:00Z","author":{"login":"dave"},"commit":{"oid":"h2"}}`
 	kept := &mergewindow.GitHubReadinessRules{Ref: "main", Reviews: mergewindow.ReviewRules{Approvals: 1}}
 	lastPush := &mergewindow.GitHubReadinessRules{Ref: "main", Reviews: mergewindow.ReviewRules{Approvals: 1, LastPushApproval: true}}
+	dismissal := func(node, commit string) []windowReadinessReviewRef {
+		return []windowReadinessReviewRef{{Node: node, Commit: commit}}
+	}
 	for _, tc := range []struct {
 		name, opinions string
 		rules          *mergewindow.GitHubReadinessRules
+		classic        bool
+		held           []windowReadinessReviewRef
 		want           int
 		allCurrent     bool
 	}{
-		{"an approval before a merge of main counts where GitHub keeps it", earlier, kept, 1, true},
-		{"an approval before a merge of main and one at the head count both", earlier + "," + current, kept, 2, true},
-		{"a dismissed approval does not count", dismissed, kept, 0, false},
-		{"a dismissed approval beside a kept one counts only the kept one", dismissed + "," + earlier, kept, 1, true},
-		{"a dismissed approval at the head does not count", dismissedAtHead, kept, 0, false},
-		{"control: an approval at the head counts", current, kept, 1, true},
-		{"under the last-push rule, an earlier approval does not count", earlier, lastPush, 0, false},
-		{"under the last-push rule, an earlier and a current approval count one", earlier + "," + current, lastPush, 1, false},
-		{"under the last-push rule, current and earlier count one", current + "," + earlier, lastPush, 1, false},
-		{"under the last-push rule, an approval at the head counts", current, lastPush, 1, true},
-		{"with the rules unread, an earlier approval does not count", earlier, nil, 0, false},
-		{"with the rules unread, an approval at the head counts", current, nil, 1, true},
+		{name: "an approval before a merge of main counts where GitHub keeps it", opinions: earlier, rules: kept, want: 1, allCurrent: true},
+		{name: "an approval before a merge of main and one at the head count both", opinions: earlier + "," + current, rules: kept, want: 2, allCurrent: true},
+		{name: "a dismissed approval does not count", opinions: dismissed, rules: kept},
+		{name: "a dismissed approval beside a kept one counts only the kept one", opinions: dismissed + "," + earlier, rules: kept, want: 1, allCurrent: true},
+		{name: "a dismissed approval at the head does not count", opinions: dismissedAtHead, rules: kept},
+		{name: "control: an approval at the head counts", opinions: current, rules: kept, want: 1, allCurrent: true},
+		{name: "under the last-push rule, an earlier approval does not count", opinions: earlier, rules: lastPush},
+		{name: "under the last-push rule, an earlier and a current approval count one", opinions: earlier + "," + current, rules: lastPush, want: 1},
+		{name: "under the last-push rule, current and earlier count one", opinions: current + "," + earlier, rules: lastPush, want: 1},
+		{name: "under the last-push rule, an approval at the head counts", opinions: current, rules: lastPush, want: 1, allCurrent: true},
+		{name: "with the rules unread, an earlier approval does not count", opinions: earlier},
+		{name: "with the rules unread, an approval at the head counts", opinions: current, want: 1, allCurrent: true},
+		{name: "under classic branch protection, an earlier approval does not count", opinions: earlier, rules: kept, classic: true},
+		{name: "under classic branch protection, an approval at the head counts", opinions: current, rules: kept, classic: true, want: 1, allCurrent: true},
+		{name: "a dismissal event keeps an earlier approval the list still shows out", opinions: earlier, rules: kept, held: dismissal("review-51", "h1")},
+		{name: "a dismissal event keeps an approval at the head the list still shows out", opinions: current, rules: kept, held: dismissal("review-52", "h2")},
+		{name: "control: a dismissal event of another review leaves the approval counted", opinions: earlier, rules: kept,
+			held: dismissal("review-59", "h1"), want: 1, allCurrent: true},
+		{name: "with a dismissal event held, a listed approval without its node does not count", opinions: earlierNoNode, rules: kept,
+			held: dismissal("review-59", "h1")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -637,7 +653,7 @@ func TestReadinessApprovalsCountWhatGitHubKeeps(t *testing.T) {
 			if err := json.Unmarshal([]byte(`{"headRefOid":"h2","latestOpinionatedReviews":{"nodes":[`+tc.opinions+`]}}`), &pull); err != nil {
 				t.Fatal(err)
 			}
-			if got, allCurrent := readinessApprovals(pull, tc.rules); got != tc.want || allCurrent != tc.allCurrent {
+			if got, allCurrent := readinessApprovals(pull, tc.rules, !tc.classic, tc.held); got != tc.want || allCurrent != tc.allCurrent {
 				t.Fatalf("approvals of h2 = %d, all of them counted = %t, want %d and %t", got, allCurrent, tc.want, tc.allCurrent)
 			}
 		})
@@ -645,26 +661,33 @@ func TestReadinessApprovalsCountWhatGitHubKeeps(t *testing.T) {
 }
 
 // A native task's pull request, approved before a merge of main into its branch, stays ready where
-// the base's rules do not want an approval after the last push, as GitHub keeps that approval. Under
-// that rule, or once the approval is dismissed, it is not ready.
+// the base's rules do not want an approval after the last push and no classic branch protection
+// applies, as GitHub keeps that approval. Under that rule, under classic protection, where the
+// branch read fails, or once the approval is dismissed, it is not ready.
 func TestAnApprovalBeforeAMergeOfMainKeepsANativeTaskReady(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("a", 40)
 	approval := func(state, commit string) map[string]any {
-		return map[string]any{"databaseId": 701, "state": state, "submittedAt": "2026-12-30T12:00:00Z",
+		return map[string]any{"id": "review-701", "databaseId": 701, "state": state, "submittedAt": "2026-12-30T12:00:00Z",
 			"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": commit}}
 	}
 	for _, row := range []struct {
-		name     string
-		review   map[string]any
-		decision string
-		lastPush bool
-		want     string
+		name                          string
+		review                        map[string]any
+		decision                      string
+		lastPush, classic, branchGone bool
+		want                          string
 	}{
 		{name: "an approval before a merge of main", review: approval("APPROVED", "approved-7"), decision: "APPROVED", want: "YES"},
 		{name: "control: an approval at the head", review: approval("APPROVED", head), decision: "APPROVED", want: "YES"},
 		{name: "an approval before a merge of main under the last-push rule", review: approval("APPROVED", "approved-7"), decision: "APPROVED",
 			lastPush: true, want: "UNKNOWN"},
+		{name: "an approval before a merge of main under classic branch protection", review: approval("APPROVED", "approved-7"), decision: "APPROVED",
+			classic: true, want: "UNKNOWN"},
+		{name: "an approval before a merge of main where the branch read fails", review: approval("APPROVED", "approved-7"), decision: "APPROVED",
+			branchGone: true, want: "UNKNOWN"},
+		{name: "control: an approval at the head under classic branch protection", review: approval("APPROVED", head), decision: "APPROVED",
+			classic: true, want: "YES"},
 		{name: "a dismissed approval", review: approval("DISMISSED", "approved-7"), decision: "REVIEW_REQUIRED", want: "NO"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -679,6 +702,7 @@ func TestAnApprovalBeforeAMergeOfMainKeepsANativeTaskReady(t *testing.T) {
 			fake.pulls = []map[string]any{p}
 			fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request", "parameters": map[string]any{
 				"required_approving_review_count": 1, "require_last_push_approval": row.lastPush}}}
+			fake.readinessClassic, fake.readinessClassicGone = row.classic, row.branchGone
 			fake.mu.Unlock()
 			if err := r.sweepGitHubReadiness(t.Context()); err != nil {
 				t.Fatal(err)

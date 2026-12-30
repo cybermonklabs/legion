@@ -62,9 +62,9 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
 	p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
-		map[string]any{"databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
+		map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
 			"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "head-7"}},
-		map[string]any{"databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:01:00Z",
+		map[string]any{"id": "review-702", "databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:01:00Z",
 			"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}},
 	}
 	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
@@ -81,9 +81,75 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
 		t.Fatalf("the stale aggregate restored the approval: %v", err)
 	}
+	if got := readGitHubReadinessTest(t, r)["head_approvals"]; got != 1.0 {
+		t.Fatalf("with the dismissal held, approvals = %v, want Bob's alone", got)
+	}
 	fake.readinessReviewNode["state"] = "DISMISSED"
 	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
 		t.Fatalf("an applied dismissal hid Bob's remaining approval and blocked coverage: %v", err)
+	}
+	if got := readGitHubReadinessTest(t, r)["head_approvals"]; got != 1.0 {
+		t.Fatalf("with the dismissal proven, approvals = %v, want Bob's alone", got)
+	}
+}
+
+// An approval at an earlier commit counts where GitHub keeps it, so a dismissal event must keep it
+// out of the count while the review list and the aggregate decision still say it approves: while
+// the event waits for its proof, after the proof, and until the list says DISMISSED.
+func TestReadinessFenceKeepsADismissedEarlierApprovalOutOfTheCount(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	p := readinessTestPull("MERGEABLE", "base")
+	alice := map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
+		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "approved-7"}}
+	p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{alice}
+	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
+		"parameters": map[string]any{"required_approving_review_count": 1}}}
+	fake.pulls = []map[string]any{p}
+	fake.readinessReviewNode = map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED",
+		"commit": map[string]any{"oid": "approved-7"}, "pullRequest": map[string]any{"number": 7, "headRefOid": "head-7", "reviewDecision": "APPROVED",
+			"repository": map[string]any{"nameWithOwner": "acme/widgets"}}}
+	primeReadiness(t, r)
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_approvals"] != 1.0 {
+		t.Fatalf("control: the earlier approval did not count before its dismissal: %v, %v", err, readGitHubReadinessTest(t, r))
+	}
+	body := windowReviewBody(7, 701, "alice", "dismissed", "approved-7", "head-7", "2026-09-03T12:00:00Z")
+	body["action"] = "dismissed"
+	body["review"].(map[string]any)["node_id"] = "review-701"
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "dismissed-701", "pr.7.review", "pull_request_review", body)); err != nil {
+		t.Fatal(err)
+	}
+	count := func(step string) {
+		t.Helper()
+		if got, ok := readGitHubReadinessTest(t, r)["head_approvals"]; ok {
+			t.Fatalf("%s: approvals = %v, want none", step, got)
+		}
+	}
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("the held dismissal did not hold the aggregate: %v", err)
+	}
+	count("with the dismissal held")
+	fake.readinessReviewNode["state"] = "DISMISSED"
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	count("in the pass that proved the dismissal")
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	count("in a later pass while the list still says APPROVED")
+	alice["state"] = "DISMISSED"
+	p["reviewDecision"] = "REVIEW_REQUIRED"
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	count("once the list says DISMISSED")
+	var proven []byte
+	if err := r.pool.QueryRow(ctx, `select github_readiness_fence->'dismissed' from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 7`).Scan(&proven); err != nil || proven != nil {
+		t.Fatalf("the fence kept the proven dismissal %s after the list caught up: %v", proven, err)
 	}
 }
 
