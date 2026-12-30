@@ -472,6 +472,57 @@ function endsAtRow(text: string) {
 const notFailed = { cause_unknown: 2_000 };
 const failed = { failed_model_request: 2_000 };
 
+// Each error format the store holds for refusals and refused routes (2026-10-26 to 2026-12-30),
+// with made-up text that keeps each real prefix and the words that make it a refusal, and the
+// R2/R6 reading of each.
+test("each refusal and refused-route format in the store is no failed request; a 429 is one", () => {
+  const cases: [string, string, Record<string, number>][] = [
+    ["stopReason: refusal\nThe made-up review is still running.", "refusal", notFailed],
+    ["stopReason: error\nRefusal (cyber): made-up safeguard text", "refusal", notFailed],
+    [
+      "stopReason: error\nOpenAI refused content of this session (cyber_policy); no request goes to example/model-a until later",
+      "refusal",
+      notFailed,
+    ],
+    ["stopReason: error\ncyber_policy: This content was flagged (made up)", "refusal", notFailed],
+    ["stopReason: none\nThis content was flagged for a made-up risk.", "refusal", notFailed],
+    [
+      "stopReason: none\nInvalid prompt: your prompt was flagged as potentially violating a made-up rule",
+      "refusal",
+      notFailed,
+    ],
+    ["stopReason: error\ninvalid_prompt: Invalid prompt: made up", "refusal", notFailed],
+    [
+      "stopReason: error\nCodex error event: This content was flagged for a made-up risk",
+      "refusal",
+      notFailed,
+    ],
+    [
+      'stopReason: error\nThe route is cooling; no request goes to example/model-a until later (error: 429 {"type":"rate_limit_error"})',
+      "no_request",
+      notFailed,
+    ],
+    [
+      "stopReason: error\nThe route is cooling; no request goes to example/model-a until later (refusal: Refusal (cyber): made up)",
+      "refusal",
+      notFailed,
+    ],
+    [
+      "stopReason: none\nError running remote compact task: Invalid prompt: your prompt was flagged as potentially violating a made-up rule",
+      "refusal",
+      notFailed,
+    ],
+    [
+      'stopReason: error\n429 {"type":"error","error":{"type":"rate_limit_error"}}',
+      "rate_limit",
+      failed,
+    ],
+    ["stopReason: error\nA made-up upstream fault", "other", failed],
+  ];
+  for (const [row, kind, members] of cases)
+    expect([row, errorKind(row), endsAtRow(row)]).toEqual([row, kind, members]);
+});
+
 test("README lines 57-58 at 5b5bf0e3: misalignment_policy_violation is a provider's safety block, never a failed request", () => {
   const row = "stopReason: error\nmisalignment_policy_violation: the provider blocked this request";
   expect(endsAtRow(row)).toEqual(notFailed);
