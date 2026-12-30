@@ -4,46 +4,41 @@ Run named Go tests and the e2e scripts of `scripts/e2e` in a Kubernetes build Jo
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
-Both PostgreSQL sidecars run the production worker image that `daemon-go-job.yaml` pins by digest.
+The PostgreSQL sidecar runs the production worker image that `daemon-go-job.yaml` pins by digest.
 That image holds PostgreSQL 18.7 with pgvector 0.8.7 and pg_textsearch 1.5.1, the versions `//bazel/postgres:server` runs, and its `postgresql.conf.sample` preloads pg_textsearch with `pg_textsearch.compress_segments` off.
-Its entrypoint is `legion`, so each sidecar's command runs `initdb` on an empty data directory and starts `postgres` with settings from `.github/scripts/postgres-service-settings.sh --command`, listening on every address and with no Unix socket.
+Its entrypoint is `legion`, so the sidecar's command runs `initdb` on an empty data directory and starts `postgres` with settings from `.github/scripts/postgres-service-settings.sh --command`, listening on every address and with no Unix socket.
 It uses the `en_US.utf8` locale, PostgreSQL's supported SCRAM password-hashing defaults for the default login, and a 1 GiB `/dev/shm`.
-Both sidecars require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
+The sidecar requires password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
 Two differences remain:
 
-- The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
+- The sidecar keeps dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
 
 - Bazel's `postgres_bun` service runs on a separate server.
-  The Job gives those tests a separate 4,096-iteration login on its primary server.
+  The Job gives those tests a separate 4,096-iteration login on its PostgreSQL server.
 
 Before the first step, the Job reads each setting back and checks that the role is a superuser.
 A mismatched setting or a role that is not a superuser stops the Job before it reports a test verdict.
-It stops before any verdict unless each sidecar refuses a wrong password with PostgreSQL error code `28P01`.
+It stops before any verdict unless the sidecar refuses a wrong password with PostgreSQL error code `28P01`.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
-The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
 The client uses `go list` in the tested module to resolve each package argument, including Go import paths, to one package in the checkout.
-It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
+It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied.
 The client runs the query in Bazel's batch mode with its output base under `TMPDIR` and removes the output base at exit.
-For a timed service test, it follows the evaluated `service` label to the executable that declares the environment and services.
+For a timed service test, it follows the evaluated `service` label to the executable that declares the services.
 It refuses the request if that referenced rule is missing.
-A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
 For a step with several packages, the client runs `go test -list` with the Job's race setting to find which test binaries contain each requested name.
 It refuses a name absent from all the packages.
 Only the packages that contain a test receive that name.
 If the test binary cannot build or list its tests, the client prints Go's diagnostics and names the failed package before removing its temporary checkout.
 The commit and input patch still contain the files named in those diagnostics.
-The client groups packages only when they have the same server and test list.
-It runs ordinary steps first and marks pg_stat steps with `"database": "pg_stat"` in `config.json`.
+The client groups packages only when they have the same PostgreSQL login and test list.
 The client refuses a package it cannot resolve or for which Bazel returns no test rules.
-One exception is a Go package added by `--patch` that has neither `BUILD` nor `BUILD.bazel` in its directory: it runs on the ordinary server and the Job records this in the step's error log.
-The client also refuses a pg_stat rule without a readable test list, or a `select()` in an attribute that sets routing or the pg_stat server's options.
+One exception is a Go package added by `--patch` that has neither `BUILD` nor `BUILD.bazel` in its directory: it runs with the ordinary PostgreSQL login and the Job records this in the step's error log.
+The client also refuses a `select()` in an attribute that sets routing.
 The Go Job has no Bazel build configuration with which to choose a branch of a `select()`.
-For a pg_stat test rule, it also refuses repeated Go run filters and Go skip filters; either can make the test binary select a different set of tests.
-For a whole-package step, the Job runs the two sets on their respective servers and reports their results under the same step number.
-If Bazel's evaluated test rules declare the `//bazel/postgres:server_bun` service, named and whole-package steps use a separate login for that package's tests on the primary server.
+If Bazel's evaluated test rules declare the `//bazel/postgres:server_bun` service, named and whole-package steps use a separate login for that package's tests on the Job's server.
 That login uses 4,096 SCRAM iterations for Bun's SQL client, including Oh My Pi's session store.
-Tests on the `pg_stat` server still use port 5433.
+A step that uses that login has `"database": "postgres_bun"` in `config.json`.
 When packages declare different database requirements, `config.json` keeps one step and lists the invocations in `runs`.
 The Job combines these invocations under that step number.
 The client takes each package's product from the checkout directory that `go list` resolves it to, not from the step's working directory: a package in `packages/envoy` or beneath it is Envoy's, a package in `packages/daemon` or beneath it is the daemon's, and any other package is ordinary.
@@ -146,7 +141,7 @@ Fixture commands and the Envoy database-skip query share these settings, but the
 With a change base, the Job stages that commit's migration files for the selected migration fixtures before Bazel builds them.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
-The Job provides `postgres` and `postgres_pg_stat` and supplies the `postgres_bun` login on its primary server.
+The Job provides `postgres` and supplies the `postgres_bun` login on the same server.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
 It provides no other service that `bazel/go/services.bzl` declares, such as `seaweedfs`, `nats_event_store`, `postgres17` or a ClickHouse service.
 Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.
@@ -314,7 +309,7 @@ For a step of Envoy's packages, the Job runs the shared `database-skips.sh` chec
 It reads the allowances and opt-in targets of each package in that package's own directory, whatever directory the step runs in.
 The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result or holds each test as a bare word where this tree holds JSON.
 The Job applies the table to every Envoy package, even where its Bazel targets do not run a skip checker.
-For a whole package, the selections from the two database servers together are the inventory of that build.
+For a whole package, the tests that the Job can run are the inventory of that build.
 A whole-package step checks for stale allowance rows in both plain and race builds.
 It leaves out opt-in tests and tests that another CI build declares but this Job build does not.
 The Job queries Bazel in the tested checkout and uses the CI Go target resolver to identify tests selected only by by-hand entry points or by targets tagged `ci-excluded`.
@@ -400,7 +395,7 @@ Before a script runs, the Job looks for each of its tools on the step's `PATH` w
 It installs none: when one is missing, the step fails with exit status 127, its log names each missing tool, and the script does not run.
 Each script runs with these in its environment.
 
-- `DATABASE_URL` names a database of its own, `script_step_<n>`, which the Job creates on its primary PostgreSQL server: `postgres://postgres:ci@localhost:5432/script_step_<n>?sslmode=disable`.
+- `DATABASE_URL` names a database of its own, `script_step_<n>`, which the Job creates on its PostgreSQL server: `postgres://postgres:ci@localhost:5432/script_step_<n>?sslmode=disable`.
 
 - `TMPDIR` names a directory of its own on the Job's disk.
 
@@ -412,7 +407,7 @@ Each script runs with these in its environment.
 
 - Standard input is empty.
 
-The Go tests' database and NATS variables, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `DISPATCH_PG_STAT_DATABASE_URL`, `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `JOB_NATS_SERVER`, are not in its environment.
+The Go tests' database and NATS variables, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `JOB_NATS_SERVER`, are not in its environment.
 A script step uses no NATS server of the Job's, so pass `--no-nats` for a Job of script steps alone.
 For a script step the client stages the Go module downloads of `packages/envoy`, which the e2e scripts build.
 `step-<n>.log` holds the script's standard output and error; `step-<n>.stderr.log` holds the Job's own notes on the step.

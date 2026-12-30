@@ -474,7 +474,7 @@ func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s found in %s\n", name, host, took)
 	}
 	if record && made && err == nil {
-		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(serverVariable())))
+		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(DatabaseURLEnv)))
 	}
 	return name, err
 }
@@ -485,7 +485,7 @@ func findOrMakeOpen(end time.Time, bounded bool) (name string, made bool, host s
 		return "", false, "", err
 	}
 	if !set {
-		return "", false, "", errors.New(serverVariable() + " is unset")
+		return "", false, "", errors.New(DatabaseURLEnv + " is unset")
 	}
 	server, _ := url.Parse(raw)
 	c, err := templateConnection(*server, end, bounded)

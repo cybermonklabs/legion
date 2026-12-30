@@ -49,8 +49,7 @@ class PlannerTest(unittest.TestCase):
     def plan(self, directory, packages, tests):
         work = self.root.parent
         (work / "requested.json").write_text(json.dumps([dict(dir=directory, packages=packages, tests=tests)]), encoding="utf-8")
-        server = dict(name="//bazel/postgres:server_pg_stat", attribute=[])
-        rules = [server, *(dict(name=f"//{path}:t_test", attribute=[]) for path in self.tests)]
+        rules = [dict(name=f"//{path}:t_test", attribute=[]) for path in self.tests]
         (work / "rules.jsonl").write_text("".join(json.dumps(dict(rule=rule)) + "\n" for rule in rules), encoding="utf-8")
         for args in (("query", self.root, work / "requested.json", work / "resolved.json", self.root, "HEAD", "false"),
                      ("route", self.root, work / "resolved.json", work / "rules.jsonl", "postgres", "false")):
