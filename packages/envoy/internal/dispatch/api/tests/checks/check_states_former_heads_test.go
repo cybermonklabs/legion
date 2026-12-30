@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -740,7 +740,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 			rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
 			if verify {
 				reconciler := rig.Reconciler(t, client, nil)
-				verifyKey := "verify." + cistore.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", apitest.EachHeadH1)
+				verifyKey := "verify." + cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", apitest.EachHeadH1)
 				testwait.Until(t, "a verify pass marking "+rig.Issue+" for the former head H1", func() (int, bool) {
 					reconciler.Verify(t.Context())
 					marks := dueMarksHeld(t, rig.Database, rig.Issue)

@@ -904,6 +904,14 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
 			a.ExistingNetwork = pulumi.StringRef("projects/example-project/global/networks/" + lower)
 		}},
+		{"a seed inside the adopted network path", "adoptedNetwork.network", func(a *gcp.DispatchArgs) {
+			a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{Network: "projects/example-project/global/networks/" + lower}
+		}},
+		{"a seed inside the adopted subnet path", "adoptedNetwork.subnetwork", func(a *gcp.DispatchArgs) {
+			a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{
+				Network: exampleExistingNetworkPath, Subnetwork: "projects/example-project/regions/us-central1/subnetworks/" + lower,
+			}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
