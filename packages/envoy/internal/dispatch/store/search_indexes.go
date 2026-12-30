@@ -139,9 +139,9 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]SearchIndexBuildResul
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
 
-// BuildSearchIndexesInStep builds small search indexes without dropping an INVALID leftover,
-// whose concurrent drop can wait behind a transaction after a migration cancelled its build.
-// It leaves that cleanup to the background pass and returns ErrIndexBuildDeferred.
+// BuildSearchIndexesInStep builds small search indexes and drops none, since a concurrent drop
+// can wait behind a transaction. It leaves an INVALID leftover and each change of a definition,
+// whose swap ends in a drop, to the background pass and returns ErrIndexBuildDeferred.
 func (s *Store) BuildSearchIndexesInStep(ctx context.Context) ([]SearchIndexBuildResult, error) {
 	return s.buildSearchIndexesWith(ctx, searchIndexes, true)
 }
@@ -244,6 +244,9 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 		if catalog.settled() {
 			continue
 		}
+		if deferLeftover && catalog.swaps() {
+			return built, deferredIndexBuild{reasons: []error{fmt.Errorf("the background pass changes the definition of the search index %s", index.Name)}}
+		}
 		if catalog.replaced() && catalog.nextBuilt() && catalog.old == searchIndexMissing {
 			if err := s.swapSearchIndex(ctx, conn, locking, index.Name); err != nil {
 				failedIndex = index.Name
@@ -271,6 +274,11 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 		for _, leftover := range catalog.leftovers(index.Name, keepNext) {
 			if err := s.dropSearchIndex(ctx, conn, locking, leftover); err != nil {
 				failedIndex = index.Name
+				return built, err
+			}
+		}
+		if !swap {
+			if err := deleteFirstTry(ctx, conn, "public", searchIndexNext(index.Name)); err != nil {
 				return built, err
 			}
 		}
@@ -361,8 +369,7 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 				failedIndex = index.Name
 				return built, err
 			}
-		}
-		if err := deleteFirstTry(ctx, conn, "public", index.Name); err != nil {
+		} else if err := deleteFirstTry(ctx, conn, "public", index.Name); err != nil {
 			return built, err
 		}
 	}
@@ -406,6 +413,9 @@ func (s *Store) swapSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgm
 			return err
 		}
 	}
+	if err := deleteFirstTry(ctx, tx, "public", searchIndexNext(name)); err != nil {
+		return fmt.Errorf("delete the first try of the search index %s's replacement: %w", name, err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the swap of the search index %s: %w", name, err)
 	}
@@ -417,7 +427,7 @@ func (s *Store) dropSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgm
 	started := time.Now()
 	slog.Info(searchIndexDroppingLine, "index", name)
 	if err := locking.ExecIndexDrop(ctx, conn, pgmigrate.IndexDrop{Name: "search index " + name, Index: name}, nil); err != nil {
-		return err
+		return backgroundGiveWay(err)
 	}
 	slog.Info(searchIndexDroppedLine, "index", name, "took", time.Since(started).String())
 	return s.afterSearchIndexStatement(ctx, "drop index concurrently if exists "+name)
@@ -547,6 +557,10 @@ type searchIndexCatalog struct {
 
 func (c searchIndexCatalog) replaced() bool {
 	return c.current == searchIndexValid && !c.currentDefined
+}
+
+func (c searchIndexCatalog) swaps() bool {
+	return c.replaced() || c.next != searchIndexMissing || c.old != searchIndexMissing
 }
 
 func (c searchIndexCatalog) nextBuilt() bool {

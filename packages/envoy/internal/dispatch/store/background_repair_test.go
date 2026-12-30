@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func TestABM25RepackWarningSurvivesFailedFirstTryCleanup(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	built, err := database.buildSearchIndexes(ctx, []SearchIndex{index})
-	if !ReadSQLState(err).Is("42501") || len(built) != 1 || built[0] != index.Name {
+	if !ReadSQLState(err).Is("42501") || !slices.Equal(built, []SearchIndexBuildResult{{Name: index.Name, Outcome: SearchIndexBuilt}}) {
 		t.Fatalf("build = %v (%v), want the completed index and cleanup refusal", built, err)
 	}
 	if _, valid, found := indexValidity(t, database, index.Name); !found || !valid {
@@ -139,7 +140,7 @@ func TestASearchPassInTheStepLeavesALeftoverToTheBackgroundPass(t *testing.T) {
 	database.locking.IndexBuildTimeout = 2 * time.Second
 	built, err := database.BuildSearchIndexesInStep(ctx)
 	if !errors.Is(err, ErrIndexBuildDeferred) || len(built) != 0 {
-		t.Fatalf("the in-step pass beside an old reader = %q, %v; want nothing built and ErrIndexBuildDeferred", built, err)
+		t.Fatalf("the in-step pass beside an old reader = %+v, %v; want nothing built and ErrIndexBuildDeferred", built, err)
 	}
 	if oid, valid, found := indexValidity(t, database, name); !found || valid || oid != leftover {
 		t.Fatalf("after the in-step pass %s is found %t, valid %t, oid %d; want the untouched INVALID leftover %d", name, found, valid, oid, leftover)
