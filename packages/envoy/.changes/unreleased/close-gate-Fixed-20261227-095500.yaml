@@ -1,58 +1,10 @@
 kind: Fixed
 body: |-
-  Dispatch closes an issue with a merged pull request, through a PATCH, a status
-  change that is not a dry run or the verified POST /close, only when the close's
-  live read and one database snapshot of the stored facts both decide every check
-  yes, except for an authorized PATCH fold or verified cancellation. The current
-  parent's proven architect can fold a child into another readable issue with
-  folded_into, fold_reason and expected_sequence; this skips the check read and
-  confirmation and records disposition cancelled. For the verified POST /close,
-  a managing parent's reason can cancel unfinished work with 200 and disposition
-  cancelled when no child remains open, even when a check fails. A successful
-  mutable GitHub answer absent from storage needs a fill only when storage and
-  established request-only inputs do not pass every check. The same request's
-  fixed-commit ancestry answer can confirm without a stored row, but a stored
-  answer takes precedence. A changed or vanished observed ancestry row makes
-  that attempt stale; a never-fetched pair stays missing. Expired, vanished or
-  changed mutable stored facts still prevent confirmation, and a failed GitHub
-  read keeps its failed answer. Facts the database never holds come from the
-  close's request answers. A refusal is confirmed against what its live read
-  observed, including each check's reason. The confirming
-  transaction reads each containing-merge answer once more at its end, and the
-  verified POST /close then reads its blockers again, so a write that lands
-  between its reads makes it read again or names the blocker. A status change checks
-  authority before any write-time reread or settlement, counts stored ancestry
-  holds as shared facts, confirms members it had not read before the first write,
-  and carries each issue's stale-window count across confirmations. The close keys
-  default-branch answers by one case-folded repository name and asks again for a
-  whole read after another writer clears one. Each GitHub
-  answer is reused within a comparison generation of a close request, except that
-  a verified close samples each exact supersession branch again before the
-  transaction. Stored CI evidence and listener records are read again on each
-  attempt. ISSUE_CHECKS_CHANGED is returned when facts keep changing through the
-  retry windows. A status change's dry run still reads each issue on its own and
-  confirms nothing.
-  The live read uses the captured Verification approval selector, and frozen
-  refusal replay distinguishes each stored pull request's head SHA and state.
-  A result discovers heads whenever any before-merge check of the issue needs
-  its repository. Closed-unmerged-only discoveries add no open-head evidence.
-  A verified close skips evidence writes when storage already passes every check.
-  Needed open or merged evidence records ordinary attribution events outside the
-  protected issues. A move touching a protected issue or dropped alias preserves
-  the stored row's state, credit, attribution completeness, input digest and other
-  evidence. It clears checked_at, takes a fresh unread_marks value for ordinary
-  eventful refresh, and accepts no evidence.
-  Needed answers affecting a stored closed row use the ordinary eventful writer
-  before the close commits, while keeping the caller's original expected revision.
-  The verified POST returns main's named blockers before any stored-proof fill.
-  A held answer changing an open blocker's state or credit clears checked_at and
-  takes a fresh unread_marks value while it remains open and credited to that
-  issue, keeping the blocker and other evidence until the timer writes the answer
-  and its events. Both marks advance on already-unread rows, so an older GitHub
-  read cannot consume the newer refresh obligation. Neither mark creates an event,
-  changes a revision or completes a discovery claim.
-  Recovered process default branches replace failed or unseen request answers
-  without another GitHub read, preserving read-only spelling and freshness.
+  Dispatch closes an issue with a merged pull request only when the facts it has stored
+  also pass every check, where a live answer of GitHub that Dispatch had not stored could
+  close it before. A PATCH, a status change, an issue-state PUT and the verified
+  POST /close store what they learned first, and answer 503 ISSUE_CHECKS_CHANGED when
+  a fact cannot be looked up or stored; the same close can be sent again.
 time: 2026-12-27T09:55:00Z
 custom:
   Issue: INFRA-8661

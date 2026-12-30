@@ -683,65 +683,24 @@ The three share one module, which pins their dependency versions, and one image;
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
 - A results read discovers whole-read requests before persisting them in one conditional batch.
-  A close persists the whole-read requests of its live read and of each pre-run, including a pre-run that fails, in short transactions that take none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
-  Only pending requests are deduplicated: a later attempt asks again after a flush, because another writer may have cleared the stored request.
+  Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
-- Except for an authorized PATCH fold or verified cancellation, a PATCH close, a status change or an issue-state PUT that is not a dry run and the verified `POST /close` decide their checks twice with the same deciding code: over the live read, and over a captured view of the stored facts that decision reads, together with the basis the same write proposes.
-  One database statement captures the stored and proposed facts, the walked landings' branch memberships, each repository's candidate merges and the stored rows saying one holds another, the Verification document with the approval that selects which version's checks every close reads, its version, results, retractions and supersessions, the current deploys of each repository a check reads, and the stored CI each view reads: the CI record of each of its heads, CI maps, former heads, fallback supersession marks and the serving mode.
-  The live read and the captured view decide containment with one rule over those rows.
-  A child's containing merges are read after that statement in the same transaction, and their values join the view.
-  The confirming transaction does not exclude delivery evidence writers: an append to the issue or its parent waits on the owner locks that it holds, but another pull request's head write or the move of a parent's row can land between its reads.
-  So it ends by reading once more each containing-merge answer that the decisions before it read, an empty one included.
-  A changed answer, or a containing-merge question that no read before the transaction answered, makes the attempt stale.
-  The verified `POST /close` reads its blockers twice.
-  The read before the transaction refuses a pull request that was open at a passing head while the checks were read and then merged at another head, which the last read no longer shows as open.
-  The read after the confirmation refuses a delivery that a write took away meanwhile; its blockers answer the request even where the confirmation is stale, except those that rest on the stale checks.
-  The confirming transaction remains READ COMMITTED; it calls the workflow store's one containing-merge reader rather than copying that reader into the snapshot SQL.
+- A close of an issue with a merged pull request is decided twice by the same code when its checks decide it: over the live read, and over one captured view of the stored facts together with the basis that the write proposes.
+  A fold, a reasoned cancellation and a verified `POST /close` that its first read of the blockers refuses take no second decision.
+  The second decision reaches no server, database or request, and a fact its view lacks is a miss, so no close rests on an answer that Dispatch failed to store.
+  It takes from the live read only what cannot change, whether one commit holds another, and what a close never reads from the database: whether an exact branch carries a commit, the default branch and the check runs GitHub lists.
+  The verified POST asks for each exact branch again right before its transaction.
 
-- The decision over a captured view holds no server, database reader or request: it reads the view and a value of the close attempt's request-only answers, and a fact the view lacks is a miss.
-  One close request takes each answer from GitHub once per comparison generation, keyed by what it asks: a commit's pull requests, a merged pull request's refresh, commit ancestry, a branch comparison, repository default branches and the check runs listed at a head.
-  A verified close samples each exact supersession branch again before the transaction.
-  The request-only answers a captured decision may read are fixed-commit ancestry and exact branch answers, failed lookups, the attempt's default branches, raw check-run listings and listener records, settled merge-refresh outcomes and the attempt's discovery outcomes.
-  A stored answer, and a default branch the process cache recovered, decide before a failed GitHub answer cached by the request, with no second GitHub call.
-  The same request's answer for the same repository and fixed commit pair can answer confirmation on this or a later attempt without a stored ancestry row; a stored answer takes precedence, and an observed row that vanishes or changes makes that attempt stale.
-  A successful mutable GitHub answer absent from storage needs a fill only when storage and the established request-only inputs do not pass every check; otherwise the close stores no head or attribution event for that answer.
-  A mutable stored fact that expired, vanished or changed during confirmation remains a miss even when another alternative passes, and a failed GitHub lookup retains its failed answer.
-  Authorized fills reuse the fetched head and its attribution guard, outside every close transaction and lock.
-  Open and merged evidence records ordinary attribution changes outside the protected issues, but leaves finalization and settlement to the ordinary writer.
-  A change touching a protected issue leaves each stored open or merged row's state, credit, attribution completeness, input digest and other evidence intact, clears `checked_at` and takes a fresh `unread_marks` value for ordinary eventful refresh; no evidence from that change is accepted.
-  An already-unread row takes a new value too, so a read that began before this deferral cannot consume its obligation.
-  A needed answer affecting a stored closed row instead uses the ordinary eventful writer before the close commits, because scheduled open-head recovery cannot recover that row.
-  The verified POST retains the caller's original expected revision; events that move it require a reread and a new request.
-  Group discovery remains eventful and retains its external-change and revision rechecks.
-  A result adds no discovery dependency only when it is outside the scope of every `before_merge` check of the issue.
-  Before the transaction, a storage-only run finds missing facts in at most ten captures and fills them through the live sources, following a landing exactly where `delivery.LandingHolds` says it holds the merge; the view a write proposes refreshes no merged row.
-  A failed fill supplies the same failed answer the live read used, so it is not retried as a missing fact.
+- A closing transaction calls GitHub for nothing and writes no delivery evidence: the close fetches and stores what it lacks before the transaction.
+  It locks the advisory deploy keys of the programs its checks read, then the dependency write lock, then, with `check_admission`, the delivery evidence, and last the owners of the issue and its parent.
+  Without `check_admission` a head write of another issue's pull request can land between its reads, so it reads each containing merge once more at its end.
+  The verified POST appends no event to the issue it closes before that transaction, since the caller's `expected_revision` would be stale; it leaves such a change to the ordinary writer.
+  A status change of a group confirms every member before its first commit.
 
-- Except for an authorized PATCH fold or verified cancellation, confirmation permits a close only when every stored check answers yes, no fact it read is missing, and its answers agree with the live read.
-  The verified POST first computes blockers from stored pull requests and live check answers, preserving the refusal and reasoned-cancellation order before stored proof or any fill.
-  When a refusal uses a stored open pull request whose held answer changes its state or credit, the close clears `checked_at` and takes a fresh `unread_marks` value, conditional on the row still being open and credited to the closing issue, and releases rather than completes its claim.
-  That mark advances even on an already-unread row, so an older GitHub read cannot end the newly owed refresh.
-  It creates no event or revision and preserves the open-pull blocker and all other evidence for the current and subsequent requests until the ordinary timer applies the answer with its events.
-  For the verified `POST /close`, a managing parent's reason can cancel unfinished work with 200 and disposition `cancelled` when no child remains open, even when a check fails.
-  An authorized PATCH fold by the current parent's proven architect cancels the child into another readable issue with `folded_into`, `fold_reason` and `expected_sequence`; it skips the check read and confirmation and records disposition `cancelled`.
-  A refusal is confirmed against the decision over the live read's own branch observations and request-only answers, frozen when the live read ends and before any fill, comparing each answer and its reason.
-  Both preparation and confirmation use that frozen refusal view; a request-only head is replaced by storage only when repository, pull-request number, head SHA and state match.
-  A stable request-only refusal can therefore stand when the stored decision passes.
-  A missing or changed fact makes the close fill and read again; a write or expiry that recreates that condition after each attempt's fill ends in 503 `ISSUE_CHECKS_CHANGED` when that round's windows run out.
-  Each PATCH write has three stale windows; a status change has separate refusal and settlement rounds with four windows per issue, followed by each write's three-window round.
-  An issue-state PUT decides on the Verification that its own write prepares, confirms every issue it closes in that write's one transaction, and reads all of them again when one is stale, at most three times.
-  A group keeps each issue's stale counts across its returns to confirmation and confirms unread members before its first commit.
-  Until that commit, a read that stores a fact other members use, a branch row or ancestry hold included, sends them back to confirmation.
-  A group checks the caller's authority before a write-time reread or settlement, including rereads of its other members.
-
-- A check result, retraction or document version that changed before confirmation also makes the close read again, after the check of the basis the write proposes.
-  409 `ISSUE_CHECKS_NOT_PASSING` comes from a refusal the confirmation upholds; 409 `ISSUE_CLOSE_BASIS_CHANGED` comes from the basis the write proposes when it changes the compared heads, the repository the issue resolves to, or the decision with no missing facts.
-  A writer's default branch is checked against the process cache under one case-folded repository name; a read-only caller takes a process entry only under the spelling its last successful write used, and a failed read under another spelling keeps the entry's branch under its own spelling; no confirming transaction asks GitHub.
-  Heads, merges and branch membership known only to the request can refuse a close but cannot permit one; commit ancestry learned by the request can answer the stored decision.
-  A status change's dry run reads as a read-only caller with no close request of its own, so each issue of a group is read apart; it decides from that live read alone, checks the proposed basis against stored rows, and confirms nothing, so it can answer 200 where the close then answers 503.
-  An issue-state PUT's dry run reads the same way, and it checks each issue's stored inputs once more without deciding again.
-  The read of a verified close's state (`GET /api/v2/issues/{key}/close`) is a dry run as well: it reads as a read-only caller and checks its read against stored rows alone, among them each stored branch answer its read looked up, which it reads again row by row, so a change in the effective branch answer during the read makes it read again.
+- A close answers 503 `ISSUE_CHECKS_CHANGED` when each of its attempts found a changed input, or a fact that Dispatch could not look up or store.
+  It leaves the issue open, and a retry reads everything again.
+  A dry run stores nothing and decides no check again over the stored facts, so it can answer 200 where the close answers 503.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;

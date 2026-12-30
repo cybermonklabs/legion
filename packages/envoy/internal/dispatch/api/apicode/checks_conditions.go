@@ -14,8 +14,8 @@ var (
 	IssueChecksUnpassed = Condition{"the issue has a merged pull request and a check of its Verification document does not pass for a reason other than a failed read"}
 	// IssueChecksUnread means every non-passing answer is missing because its read failed.
 	IssueChecksUnread = Condition{"the issue has a merged pull request and each check of its Verification document that does not pass is one whose read failed"}
-	// IssueCloseChecksChanged means no close attempt could confirm the check answers against stored state.
-	IssueCloseChecksChanged = Condition{"the close could not confirm the issue's Verification check answers against stored state on any attempt"}
+	// IssueCloseChecksChanged means the stored inputs moved, or an answer stayed unconfirmed, on every close attempt.
+	IssueCloseChecksChanged = Condition{"the inputs to the issue's Verification checks changed, or their answers could not be confirmed against stored state, during every close attempt"}
 	// IssueCloseBasisMoves means the request would change which pull requests decide the checks.
 	IssueCloseBasisMoves = Condition{"closing the issue and changing the pull requests that decide its Verification checks in the same write"}
 )
