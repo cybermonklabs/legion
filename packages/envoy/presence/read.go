@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -99,7 +100,9 @@ const leaderGetsInFlight = 32
 
 func lastOn(ctx context.Context, legacy nats.JetStreamContext, subject string) (*nats.RawStreamMsg, error) {
 	return bus.AskTwice(func() (*nats.RawStreamMsg, error) {
-		return legacy.GetLastMsg(presenceStream, subject, nats.Context(ctx))
+		message, err := legacy.GetLastMsg(presenceStream, subject, nats.Context(ctx))
+		eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
+		return message, err
 	}, func(message *nats.RawStreamMsg) bool { return message.Subject == subject })
 }
 
@@ -194,6 +197,7 @@ func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byt
 	}
 	switch {
 	case page.Error != nil:
+		eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
 		return streamInfoPage{}, page.Error
 	case page.Cluster == nil || page.Cluster.Leader == "":
 		return streamInfoPage{}, errNoLeader
