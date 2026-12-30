@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1740,30 +1741,36 @@ func (p *admittedParkRig) ownNotice(t *testing.T, key string, notice admittedPar
 	})
 }
 
+func (p *admittedParkRig) taskClaimOf(key string) api.OperatorClaim {
+	for _, c := range p.rigOf(key).api.claims() {
+		if c.Issue == key && strings.Contains(string(c.Token), "-task-") {
+			return c
+		}
+	}
+	return api.OperatorClaim{}
+}
+
 func (p *admittedParkRig) tasksRun(t *testing.T) {
 	t.Helper()
-	var keys []string
 	for _, tree := range p.trees {
-		keys = append(keys, tree.root)
-		if tree.outside != "" {
-			keys = append(keys, tree.outside)
+		var root, team api.OperatorClaim
+		if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+			root, team = p.taskClaimOf(tree.root), p.taskClaimOf(tree.outside)
+			return idleRigWorking(root) && root.Locator != nil && team.UpdateRound != ""
+		}) {
+			t.Fatalf("%s's task claim %s is %s at generation %d (last start failure %q, round %q) and runs no process after its pod's update round, or the outside team %s's own task claim %s waits for no round of its pod",
+				tree.root, root.Token, root.State, root.Generation, root.LastStartFailure, root.UpdateRound, tree.outside, team.Token)
 		}
-	}
-	var tasks, idle []string
-	if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
-		tasks, idle = nil, nil
-		for _, c := range p.api.claims() {
-			if !slices.Contains(keys, c.Issue) || !strings.Contains(string(c.Token), "-task-") {
-				continue
-			}
-			tasks = append(tasks, string(c.Token))
-			if !idleRigWorking(c) || c.Locator == nil {
-				idle = append(idle, fmt.Sprintf("%s %s at generation %d, last start failure %q, round %q", c.Token, c.State, c.Generation, c.LastStartFailure, c.UpdateRound))
+		if !claimHeldIn(team, supervise.StateQueued, nil) || team.Locator != nil || team.Budgets.LaunchFailures != 0 || team.LastStartFailure != "" {
+			t.Fatalf("the outside team %s's own task claim %s is %s at generation %d with %d launch failures, last start failure %q and process %+v; want it queued, uncharged, while round %s of its pod waits for the outside task processes",
+				tree.outside, team.Token, team.State, team.Generation, team.Budgets.LaunchFailures, team.LastStartFailure, team.Locator, team.UpdateRound)
+		}
+		for _, hold := range p.holds[tree.name] {
+			if runs, how := hold.worker.runs(); !runs {
+				t.Fatalf("the outside team %s's process %d for %s's task %s ended (%s) while round %s of its pod waited", tree.outside, hold.worker.pid, hold.source, hold.task, how, team.UpdateRound)
 			}
 		}
-		return len(tasks) > 0 && len(idle) == 0
-	}) {
-		t.Fatalf("of the %d task claims %v of the roots and outside teams, these run no process: %v", len(tasks), tasks, idle)
+		t.Logf("%s's task claim %s runs a process in a pod built with its role; the outside team %s's own task claim %s waits, queued at generation %d with no launch failure, for round %s of its pod, which holds its %d original task processes",
+			tree.root, root.Token, tree.outside, team.Token, team.Generation, team.UpdateRound, len(p.holds[tree.name]))
 	}
-	t.Logf("each of the %d task claims of the roots and outside teams runs a process in a pod built with its role: %v", len(tasks), tasks)
 }
