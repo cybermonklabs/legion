@@ -220,14 +220,9 @@ function surfaceFor(tool: string): CommandSurface {
   return surface;
 }
 
-function textTwin(surface: CommandSurface, flag: string): string | undefined {
-  const entry = surface.flags.get(flag);
-  if (entry?.action !== "set") return undefined;
-  if (surface.spec.name === LOCAL_FILE_FIELD.tool && entry.field === LOCAL_FILE_FIELD.field) {
-    return undefined;
-  }
-  for (const [twin, other] of surface.flags) {
-    if (other.field === entry.field && other.action === "file") return twin;
+function fileTwin(flags: ReadonlyMap<string, FlagEntry>, field: string): string | undefined {
+  for (const [flag, entry] of flags) {
+    if (entry.field === field && entry.action === "file") return flag;
   }
   return undefined;
 }
@@ -682,8 +677,8 @@ export function parseCommand(
               ? literalDashRefusal(flag)
               : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
           );
-        } else if (STDIN_PATHS.has(value) && !stdinLiterals.has(flag)) {
-          const twin = textTwin(surface, flag);
+        } else if (STDIN_PATHS.has(value) && !isLocalFile && !stdinLiterals.has(flag)) {
+          const twin = fileTwin(surface.flags, field);
           if (twin !== undefined) {
             stdinLiterals.add(flag);
             problems.push(
