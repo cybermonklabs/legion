@@ -866,6 +866,7 @@ func issueKeyBodyRows() []issueKeyRow {
 			imported("plan.tasks.0.qualified_needs.0.reference", "dispatch://$/tasks/default/work"))),
 		valid(refused(taskImport, "plan.tasks[].dependency_inputs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported("plan.tasks.0.dependency_inputs.0.issue", "$"))),
 		valid(answered(taskImport, "attempts[].report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.0.report.issue", "$"))),
+		valid(answered(taskImport, "attempts[].launches[].placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.0.launches.0.placement.place_key", "legion/$"))),
 		valid(answered(taskImport, "attempts[].prepared_placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.1.prepared_placement.place_key", "$"))),
 		valid(answered(taskImport+"/continuation", "attempt.report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase, setting(map[string]any{"attempt.report.issue": "$"}))),
 		valid(answered(taskImport+"/continuation", "attempt.launches[].placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase,
@@ -1016,7 +1017,7 @@ func taskImportBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFor
 		"attempts": []any{
 			map[string]any{"id": work, "task": "work", "team_run": team, "current": true, "decision": "pass",
 				"launches": []any{map[string]any{"number": 1, "session": session, "retired": true, "binding_id": uuid.NewString(),
-					"placement": map[string]any{"workspace": "issue", "place_key": issue.Key, "repository": apitest.PreparedFixtureRepo}}},
+					"placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue.Key, "repository": apitest.PreparedFixtureRepo}}},
 				"report": map[string]any{"id": uuid.NewString(), "issue": issue.Key, "run": work, "launch": 1, "session": session,
 					"status": report.Applied, "summary": "Did the work.", "commit": apitest.PreparedFixtureI}},
 			map[string]any{"id": uuid.NewString(), "task": "review", "team_run": team, "current": true,

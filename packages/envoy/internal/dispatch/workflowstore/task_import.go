@@ -113,6 +113,9 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 	case w.Plan.TaskForm(), input.Plan.Issue != "" && input.Plan.Issue != w.Issue:
 		return answer, false, ErrTaskStale
 	}
+	if slices.ContainsFunc(input.Attempts, func(a TaskImportAttempt) bool { return !w.importedLaunchesPlaced(input.Plan, a) }) {
+		return answer, false, ErrTaskStale
+	}
 	if input.TeamRun != "" {
 		team, err := uuid.Parse(input.TeamRun)
 		if err != nil || team.String() != input.TeamRun || team == uuid.Nil || slices.ContainsFunc(input.Attempts, func(a TaskImportAttempt) bool {
@@ -288,6 +291,35 @@ func (w *TaskWorkflow) preparedPlacementMatches(task PlanTask, place *report.Pla
 		w.Repository != nil && strings.EqualFold(place.Repository, *w.Repository) && strings.EqualFold(place.Repository, task.Repository) &&
 		place.PullRequest > 0 && place.PullRequest <= math.MaxInt32 && place.PullRequest == task.PullRequest &&
 		commitid.Valid(place.Revision) && !commitid.Zero(place.Revision)
+}
+
+func (w *TaskWorkflow) importedLaunchesPlaced(plan TaskImportPlan, a TaskImportAttempt) bool {
+	own := "default/" + a.Task
+	if i := slices.IndexFunc(plan.Tasks, func(task report.PlanTask) bool { return task.ID == a.Task }); i >= 0 && plan.Tasks[i].BlockID != "" {
+		own = plan.Tasks[i].BlockID
+	}
+	branch := "legion/" + w.Issue
+	for _, launch := range a.Launches {
+		place := launch.Placement
+		if place == nil {
+			continue
+		}
+		switch place.Workspace {
+		case "issue":
+			if place.PlaceKey != branch && place.PlaceKey != w.Issue && place.PlaceKey != own {
+				return false
+			}
+		case "worktree":
+			part, legion := strings.CutPrefix(place.PlaceKey, branch+".")
+			rest, native := strings.CutPrefix(place.PlaceKey, w.Issue+"/")
+			if (!legion || part == "") && (!native || rest == "") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func importedTaskDefinitions(input TaskImportPlan) []PlanTask {

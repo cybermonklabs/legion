@@ -2459,7 +2459,7 @@ workflowstore.TaskWorkflowImport attempts[].inputs[].attests none
 workflowstore.TaskWorkflowImport attempts[].launches[].agent_key none
 workflowstore.TaskWorkflowImport attempts[].launches[].binding_id none
 workflowstore.TaskWorkflowImport attempts[].launches[].number none
-workflowstore.TaskWorkflowImport attempts[].launches[].placement.place_key none
+workflowstore.TaskWorkflowImport attempts[].launches[].placement.place_key issue
 workflowstore.TaskWorkflowImport attempts[].launches[].placement.pull_id none
 workflowstore.TaskWorkflowImport attempts[].launches[].placement.pull_request none
 workflowstore.TaskWorkflowImport attempts[].launches[].placement.repository none
