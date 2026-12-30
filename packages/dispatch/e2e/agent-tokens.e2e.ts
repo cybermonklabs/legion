@@ -680,14 +680,12 @@ async function scopeBoxDrawn(box: Locator) {
   const [label] = await touchTargets(box.locator("xpath=ancestor::label[1]"));
   if (label === undefined) throw new Error("a scope box needs its label");
   const mark = await box.evaluate((button) => {
-    const { left, top, right, bottom, width, height } = button.getBoundingClientRect();
-    return { left, top, right, bottom, width, height };
+    const { left, top, right, bottom } = button.getBoundingClientRect();
+    return { left, top, right, bottom };
   });
-  const { left, top, right, bottom } = label.target;
+  const { left, top, right } = label.target;
   const tap = { x: (left + right) / 2, y: top + 1 };
   return {
-    mark: { width: mark.width, height: mark.height },
-    target: { width: right - left, height: bottom - top },
     tap,
     onLabel: label.reached.top,
     onMark: tap.x >= mark.left && tap.x <= mark.right && tap.y >= mark.top && tap.y <= mark.bottom,
@@ -1473,7 +1471,29 @@ test("at 390 px with a coarse pointer each scope box of the New token dialog kee
   for (let index = 0; index < count; index += 1) {
     const box = boxes.nth(index);
     const name = (await box.getAttribute("aria-label")) ?? `scope box ${index}`;
-    const drawn = await scopeBoxDrawn(box);
+    const drawn = await box.evaluate((button) => {
+      button.scrollIntoView({ block: "center" });
+      const label = button.closest("label");
+      if (label === null) throw new Error("a scope box needs its label");
+      const mark = button.getBoundingClientRect();
+      const face = label.getBoundingClientRect();
+      const before = getComputedStyle(label, "::before");
+      let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+      if (before.position === "absolute") {
+        const width = Number.parseFloat(before.width);
+        const height = Number.parseFloat(before.height);
+        const x = face.left + face.width / 2;
+        const y = face.top + face.height / 2;
+        left = Math.min(left, x - width / 2);
+        right = Math.max(right, x + width / 2);
+        top = Math.min(top, y - height / 2);
+        bottom = Math.max(bottom, y + height / 2);
+      }
+      return {
+        mark: { width: mark.width, height: mark.height },
+        target: { width: right - left, height: bottom - top },
+      };
+    });
     expect(drawn.mark, `${name}'s mark`).toEqual({ width: 16, height: 16 });
     expect(drawn.target.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
     expect(drawn.target.height, `${name}'s target height`).toBeGreaterThanOrEqual(44);
