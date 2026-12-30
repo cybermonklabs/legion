@@ -399,6 +399,28 @@ export const NAMED_CASES: readonly NamedCase[] = [
       setup: setupNamed(name),
     })
   ),
+  ...[
+    "Details, 65 rows, window 40, pages evicted",
+    "Details, 53 rows, window 60, pages evicted",
+  ].map(
+    (name): NamedCase => ({
+      group: "refresh while open, the open's window waits",
+      name: "after the next open's read fails, a refresh made while the list is open fails once the list is closed, and the next open says so",
+      prefix: [
+        "open",
+        "close",
+        "add-first",
+        "answer page@0",
+        "open",
+        "fail page@0",
+        "add-first",
+        "close",
+        "fail page@0",
+        "open",
+      ],
+      setup: setupNamed(name),
+    })
+  ),
   {
     group: "read again joins a refresh",
     name: "after a remount, presses over held rows while a refresh that removes a row is out, then a read again that joins that refresh",

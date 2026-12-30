@@ -26,6 +26,12 @@ export function referencedByRowKey(edge: GraphEdge): string {
   return `${edge.node.kind}:${edge.node.id}:${edge.kind}:${edge.direction}:${edge.block?.id ?? ""}`;
 }
 
+export function citesFromIssueConversation(edge: GraphEdge, issueKey: string): boolean {
+  return (
+    isBlockItemKind((blockItem(edge.node) ?? edge.node).kind) && edge.node.issue_key === issueKey
+  );
+}
+
 export function edgesBySource<E extends GraphEdge>(
   edges: readonly E[]
 ): Map<string, { edges: E[]; nodes: Set<string> }> {

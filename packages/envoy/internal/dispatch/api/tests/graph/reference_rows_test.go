@@ -719,7 +719,7 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 					ran.Store(true)
 				}
 			}
-			handler, database, deps, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{AfterReferenceViewer: afterViewer}})
+			handler, database, deps, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{AfterReferenceViewer: afterViewer})
 			testserver.SeedMember(t, database, deps, erin, "full", "PRIV")
 			target := route + "?" + apitest.ReferenceRowsQuery(reference, "header").Encode()
 			read := func(login string) string {
@@ -794,7 +794,14 @@ func TestReferencedByListsNoLinkOfTheConversationTree(t *testing.T) {
 	discuss(quiet)
 
 	reader := referenceRowsPerson(handler, "alice", true)
-	for _, issue := range []string{cited, quiet} {
+	for _, listed := range []struct {
+		issue string
+		rows  map[string]int
+	}{
+		{cited, map[string]int{"header": 13, "details": 12}},
+		{quiet, map[string]int{"header": 0, "details": 0}},
+	} {
+		issue := listed.issue
 		var comments, asks int
 		if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where from_kind = 'comment'), count(*) filter (where from_kind = 'ask')
 			from graph_tuples where to_kind = 'issue' and to_id = $1 and kind = 'part_of' and asserted`, issue).Scan(&comments, &asks); err != nil {
@@ -806,8 +813,9 @@ func TestReferencedByListsNoLinkOfTheConversationTree(t *testing.T) {
 		node, whole := referenceRowsWhole(t, reader, "dispatch://"+issue)
 		for _, surface := range []string{"header", "details"} {
 			want := referenceRowsOracle(whole, issue, surface, func(referenceRowsEdge) bool { return false })
-			if issue == cited && len(want.edges) < 12 {
-				t.Fatalf("the whole read lists %d of the 12 comments that name %s", len(want.edges), cited)
+			if len(want.edges) != listed.rows[surface] {
+				t.Fatalf("the whole read lists %d links of %s on %s, want the %d comments that name it and none that only stands under it",
+					len(want.edges), issue, surface, listed.rows[surface])
 			}
 			query := apitest.ReferenceRowsQuery("dispatch://"+issue, surface)
 			counted := reader.get(t, "/api/v2/reference-row-count?"+query.Encode())
