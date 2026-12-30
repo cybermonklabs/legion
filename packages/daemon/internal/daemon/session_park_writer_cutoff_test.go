@@ -50,6 +50,7 @@ const (
 	parkWriterHeld          = "notifications.held.dispatch.issue."
 	parkWriterNotices       = "notifications.dispatch.issue."
 	parkHeldQuiet           = 10 * time.Second
+	parkTakeWithin          = time.Minute
 )
 
 type parkWriterRig struct {
@@ -1190,14 +1191,43 @@ func (p *parkWriterRig) entered(t *testing.T, gate *parkGate, tree admittedParkT
 func (p *parkWriterRig) heldPark(t *testing.T, h *parkHolds, tree admittedParkTree, token claim.Token) {
 	t.Helper()
 	h.holdCleanup(tree.root, true)
+	var before int64
+	if err := p.pool.QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox").Scan(&before); err != nil {
+		t.Fatalf("read the last outbox row before %s's park: %v", tree.root, err)
+	}
 	event := p.sessionPark(t, tree)
-	idleRigEventually(t, "the daemon to take "+tree.root+"'s park while its cleanup is held", func() bool {
-		return p.row(t, tree.root).stoppedBy == tree.root && len(h.heldStops(tree.root)) > 0
+	var stops []string
+	testwait.WithinPolling(t, parkTakeWithin, idleRigPoll, "the daemon to take "+tree.root+"'s park and queue its stop rows, which do not run", func() bool {
+		stops = p.stopRows(t, tree.root, before)
+		return p.row(t, tree.root).stoppedBy == tree.root && len(stops) > 0
 	})
 	var fence int64
 	_ = p.pool.QueryRow(t.Context(), "select stopped_start_row from claims where token = $1", string(token)).Scan(&fence)
-	t.Logf("the daemon took %s's park at sequence %d; the test holds its stop rows %v; claim %s has stopped_start_row %d",
-		tree.root, event.Seq, h.heldStops(tree.root), token, fence)
+	t.Logf("the daemon took %s's park at sequence %d; its stop rows %v wait (the hook held %v); claim %s has stopped_start_row %d",
+		tree.root, event.Seq, stops, h.heldStops(tree.root), token, fence)
+}
+
+func (p *parkWriterRig) stopRows(t *testing.T, key string, after int64) []string {
+	t.Helper()
+	rows, err := p.pool.Query(t.Context(), `select id, payload->>'op', coalesce(payload->>'role', '') from outbox
+		where issue = $1 and id > $2 and kind = 'supervise' and payload->>'op' in ('end_session', 'step_stop') order by id`, key, after)
+	if err != nil {
+		t.Fatalf("read the stop rows of %s: %v", key, err)
+	}
+	defer rows.Close()
+	var stops []string
+	for rows.Next() {
+		var id int64
+		var op, role string
+		if err := rows.Scan(&id, &op, &role); err != nil {
+			t.Fatalf("read a stop row of %s: %v", key, err)
+		}
+		stops = append(stops, fmt.Sprintf("row %d: %s of the %s", id, op, role))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the stop rows of %s: %v", key, err)
+	}
+	return stops
 }
 
 func (p *parkWriterRig) heldLaunchStartsNothing(t *testing.T, h *parkHolds, tree admittedParkTree, gate *parkGate, token claim.Token, task string) {
