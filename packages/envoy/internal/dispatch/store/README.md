@@ -1456,8 +1456,9 @@ The header is no part of the HTTP API's contract, and is removed with the switch
 
 After a restart of the database every graph is cold until a pass has read it again: the tables that record warm graphs are unlogged, so crash recovery empties them as it empties shared buffers, and after a clean restart their epoch no longer matches.
 Without `meaningColdBudget`, a search in that state would hold its meaning slot for about 13.7 s, and the four slots that a process has by default would fill within about 2 s at 2 searches a second.
-That second starts when the search starts to read vectors, and again when a list of a filter's items sends its arm to a walk, because the second limits cold walks and a list is none.
-So the walks of cold graphs end at most one second after the last such list, and a search holds its slot no longer than its own limit (`SearchStatementBound`): a list with nothing else waiting can run until `meaningShareReserve` before it.
+That second starts when the search starts to read vectors, and again whenever a list of a filter's items ends, because the second limits cold walks and a list is none.
+So the walks of cold graphs end at most one second after the last list.
+A list may take half of its share of the search's time (`filteredTimeout`), and no search passes its own limit (`SearchStatementBound`).
 An `envoy_dispatch_meaning_graph_misses{kind}` that stays above 0 says that shared buffers no longer hold the recorded graphs beside the rest of the working set.
 It names a kind and not a graph, because a graph's name holds its project's key and `/metrics` asks for no credential.
 The log line `dispatch: recorded meaning vector graphs missed shared buffers since the last reading` names the graphs.
