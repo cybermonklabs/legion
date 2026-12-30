@@ -21,7 +21,6 @@ type Transport interface {
 	Connected() bool
 	ConnectionChanged() <-chan struct{}
 	MaxPayload() int64
-	// Alone reports that the deployment has no bus, so this process has no other to ask.
 	Alone() bool
 }
 

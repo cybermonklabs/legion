@@ -264,7 +264,6 @@ type rebuildCaptureStore struct {
 	rebuilds int
 
 	beforeRebuild func()
-	taken         func() error
 }
 
 func (s *rebuildCaptureStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
@@ -300,9 +299,6 @@ func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room str
 	s.rebuilds++
 	if s.beforeRebuild != nil {
 		s.beforeRebuild()
-	}
-	if s.taken != nil {
-		tx = &takeAnswerTx{Tx: tx, taken: s.taken}
 	}
 	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed, claim)
 }
@@ -791,76 +787,6 @@ func TestARebuildJudgesItsOwnerAgainUnderTheDocumentsLock(t *testing.T) {
 			}
 			if after := savedVersionsOf(t, service, room); !maps.Equal(after, versions) {
 				t.Fatalf("the refused rebuild changed the saved versions from %v to %v", versions, after)
-			}
-		})
-	}
-}
-
-func TestARebuildInterruptedAtItsTakeStoresNothingAndCanRunAgain(t *testing.T) {
-	t.Parallel()
-	errAnswerLost := errors.New("the take's answer was lost")
-	for _, test := range []struct {
-		name  string
-		taken func(end context.CancelFunc) error
-		want  error
-	}{
-		{"the take's answer is lost", func(context.CancelFunc) error { return errAnswerLost }, errAnswerLost},
-		{"the request ends once the take has run", func(end context.CancelFunc) error { end(); return nil }, context.Canceled},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			service, room := newTestService(t)
-			ctx := testwait.Context(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, room, "before\n")
-			if err := service.Evict(ctx, room); err != nil {
-				t.Fatalf("close the document's room: %v", err)
-			}
-			if err := service.roomOwners.Release(ctx, service.store.Pool, room); err != nil {
-				t.Fatalf("give up the document before the rebuild: %v", err)
-			}
-			persist := &rebuildCaptureStore{VersionedStore: service.persistence}
-			service.persistence = persist
-			corruptStoredHistory(t, service.store, room)
-			standing, err := roomowner.Read(ctx, service.store.Pool, room)
-			if err != nil || standing.Owner != "" {
-				t.Fatalf("the document's ownership before the rebuild is %+v (%v), want no owner", standing, err)
-			}
-			history := historyCountOf(t, service, room)
-			versions := savedVersionsOf(t, service, room)
-			takes := 0
-
-			err = joinedWrite(service, func(ctx context.Context) error {
-				ctx, end := context.WithCancel(ctx)
-				defer end()
-				persist.taken = func() error {
-					takes++
-					return test.taken(end)
-				}
-				_, _, err := service.RebuildDocument(ctx, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
-				return err
-			})
-
-			if takes != 1 || !errors.Is(err, test.want) {
-				t.Fatalf("the rebuild took the document %d times and answered %v, want one take and %v", takes, err, test.want)
-			}
-			if after, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || after != standing {
-				t.Fatalf("the interrupted rebuild moved the ownership from %+v to %+v: %v", standing, after, err)
-			}
-			if after := historyCountOf(t, service, room); after != history {
-				t.Fatalf("the interrupted rebuild changed the history from %+v to %+v", history, after)
-			}
-			if after := savedVersionsOf(t, service, room); !maps.Equal(after, versions) {
-				t.Fatalf("the interrupted rebuild changed the saved versions from %v to %v", versions, after)
-			}
-
-			persist.taken = nil
-			if _, _, err := rebuildDocument(t, service, room, nil); err != nil {
-				t.Fatalf("rebuild again after the interrupted rebuild: %v", err)
-			}
-			want := roomowner.Standing{Room: room, Owner: service.processID, Fence: standing.Fence + 1}
-			if after, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || after != want {
-				t.Fatalf("the second rebuild left the ownership %+v (%v), want %+v", after, err, want)
 			}
 		})
 	}

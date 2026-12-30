@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -233,19 +235,49 @@ func TestRetryingRoomsKeepLongTurnsUnderContention(t *testing.T) {
 	}
 }
 
-func TestACanceledRoomLockWaitRunsNoWork(t *testing.T) {
+func TestEightRetryingRoomsLeaveALockPlaceForANewRoom(t *testing.T) {
 	t.Parallel()
+	const rooms = lockWaitPlaces
+	database := storetest.Open(t)
+	locks := newRoomLockWaits(database)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
+	retrying := make(chan struct{}, rooms)
+	ended := make(chan error, rooms)
+	var waiting sync.WaitGroup
+	defer waiting.Wait()
+	defer cancel()
+	nothing := func(pgx.Tx) error { return nil }
+	for range rooms {
+		waiting.Go(func() {
+			first := true
+			ended <- locks.underLock(ctx, func(pgx.Tx) error {
+				if first {
+					first = false
+					return &pgconn.PgError{Code: pgerrcode.LockNotAvailable}
+				}
+				retrying <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}, nothing)
+		})
+	}
+	for range lockRetryPlaces {
+		testwait.Receive(t, "a room to hold its place for a retry", retrying)
+	}
+	testwait.Eventually(t, "every room to retry", func() bool {
+		locks.mu.Lock()
+		defer locks.mu.Unlock()
+		return locks.retrying.Len() == rooms
+	})
+	free := make(chan error, 1)
+	waiting.Go(func() { free <- locks.underLock(ctx, nothing, nothing) })
+	if err := testwait.Receive(t, "a new room to take its free lock while eight rooms retry", free); err != nil {
+		t.Fatalf("take a free lock: %v", err)
+	}
 	cancel()
-	called := false
-	work := func(pgx.Tx) error {
-		called = true
-		return nil
-	}
-	if err := newRoomLockWaits(nil).underLock(ctx, work, work); !errors.Is(err, context.Canceled) {
-		t.Fatalf("the canceled lock wait returned %v, want context.Canceled", err)
-	}
-	if called {
-		t.Fatal("the canceled lock wait ran work")
+	for range rooms {
+		if err := testwait.Receive(t, "a retrying room to end with its context", ended); !errors.Is(err, context.Canceled) {
+			t.Errorf("a retrying room ended with %v, want context.Canceled", err)
+		}
 	}
 }

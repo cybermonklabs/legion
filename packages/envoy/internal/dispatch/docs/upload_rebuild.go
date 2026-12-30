@@ -98,7 +98,7 @@ func capRebuildRefused(kind capRebuildKind, cause string) error {
 	switch cause {
 	case roomOpenHere, roomOpenElsewhere:
 		next = words.closeThen
-	case roomOwnerUnanswered:
+	case roomOwnerUnanswered, roomOwnerCutOff:
 		next, refusal = words.afterAnswer, fmt.Errorf("%w: %w", ErrDocumentLive, ErrDocumentTooLarge)
 	case roomOtherBuild:
 		next = words.afterDeploy

@@ -51,12 +51,12 @@ func TestADisconnectedOwnerRefusesARebuildWhileARemotePageIsOpen(t *testing.T) {
 	if !errors.Is(err, ErrDocumentLive) {
 		t.Fatalf("upload rebuild by a disconnected owner: %v, want ErrDocumentLive", err)
 	}
-	rebuildRefused(t, taskA, room, "a disconnected owner", err, roomOwnerUnanswered, uploadAfterAnswer, history)
+	rebuildRefused(t, taskA, room, "a disconnected owner", err, roomOwnerCutOff, uploadAfterAnswer, history)
 	corruptStoredHistory(t, database, room)
 	history = historyCountOf(t, taskA, room)
 	_, _, err = rebuildDocument(t, taskA, room, nil)
 
-	requireLiveRebuildRefusal(t, err, savedVersion(t, database, room), roomOwnerUnanswered, askAfterTwoMinutes)
+	requireLiveRebuildRefusal(t, err, savedVersion(t, database, room), roomOwnerCutOff, askAfterTwoMinutes)
 	if after := historyCountOf(t, taskA, room); after != history {
 		t.Fatalf("the refused rebuild changed the history from %+v to %+v", history, after)
 	}

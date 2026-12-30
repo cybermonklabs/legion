@@ -255,7 +255,7 @@ func (s *Service) judgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID s
 		return roomowner.Claim{}, "", fmt.Errorf("%w: judge the document's owner for rebuild: %v", ErrServiceUnavailable, err)
 	}
 	if claim.Owner() == s.processID && !s.roomBus.Connected() && !s.roomBus.Alone() {
-		return roomowner.Claim{}, roomOwnerUnanswered, nil
+		return roomowner.Claim{}, roomOwnerCutOff, nil
 	}
 	return claim, "", nil
 }
@@ -279,6 +279,7 @@ const (
 	roomOpenHere        = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 	roomOpenElsewhere   = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
 	roomOwnerUnanswered = "may be open because a room question was unanswered or refused, or the current owner's absence could not be confirmed"
+	roomOwnerCutOff     = "is owned by this Dispatch process, which has lost its connection to the other processes, so it may be open in one of them"
 	roomOtherBuild      = "may be open in a Dispatch process of another build, which a deploy runs beside this one"
 	roomRebuilding      = "is being rebuilt by another request now"
 	askAfterTwoMinutes  = "Stop. Ask a person whether to rebuild the document after two minutes"
