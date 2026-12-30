@@ -232,12 +232,12 @@ SERVICES = {
         },
         data = [],
     ),
-    "clickhouse_before_stage_visits_check_steps_bounded": struct(
-        label = "//bazel/clickhouse:server_before_stage_visits_check_steps_bounded",
+    "clickhouse_before_public_views_events_quota": struct(
+        label = "//bazel/clickhouse:server_before_public_views_events_quota",
         env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_stage_visits_check_steps_bounded.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "before 20261227063100",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_stage_visits_check_steps_bounded.http}",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261230113000",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.http}",
         },
         data = [],
     ),

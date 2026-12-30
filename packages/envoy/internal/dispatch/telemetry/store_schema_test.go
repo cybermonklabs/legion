@@ -101,7 +101,7 @@ FROM events.bus WHERE JSONExtractString(body, 'event_id') = 'private-receipt'`);
 // The runner records when it applied each version: every version a run applies holds an applied_at
 // from the run, never the epoch a column with no default reads (1970-01-01), which is what a
 // version table made with no default held. The target's store holds the versions older than its
-// cutoff (clickhouse_before_stage_visits_check_steps_bounded), which Bazel applied with the same
+// cutoff (clickhouse_before_public_views_events_quota), which Bazel applied with the same
 // runner, so the run applies the rest: the table then holds one row for each version the run
 // applied, and the version and applied_at of each version the store held as they were before the
 // run.
