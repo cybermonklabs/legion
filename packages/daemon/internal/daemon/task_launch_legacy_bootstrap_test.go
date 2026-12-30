@@ -152,8 +152,12 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		admission    string
 		worker       bool
 		over         string
+		bootWake     bool
 	}{
 		{name: "first_import", delivery: true},
+		// The boot found the release restart unfinished: its wake goes through the supervisor, which posts it again
+		// while the import is pending, and the real import then ends the captured launch.
+		{name: "boot_wake_of_an_unfinished_release_restart", delivery: true, bootWake: true},
 		{name: "continuation", continuation: true, delivery: true},
 		{name: "live_first_import_after_same_session_advances", live: "advanced"},
 		{name: "live_first_import_after_another_session_takes_the_claim", live: "replaced"},
@@ -244,6 +248,13 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				// requeued the released claim on its kept session (supervise's requeueReleaseRestart).
 				current.Generation++
 			}
+			const probe = 7 * time.Second
+			clock := &heldClock{}
+			if tc.bootWake {
+				// The boot requeued the unfinished release restart and still owes its relaunch (ReleaseUnfinishedLaunch).
+				current.BootRelaunchOwed = true
+				r.sup.deps.Clock, r.sup.deps.Timeouts.Probe = clock, probe
+			}
 			const deliveryID = "retained-build-delivery"
 			var deliveries string
 			if tc.delivery {
@@ -261,6 +272,15 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			machine, _, err := createPinnedForTest(t, r.sup, ctx, current)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.bootWake && !machine.Claim().BootRelaunchOwed {
+				t.Fatalf("the premise: the boot owes the relaunch of %s: %+v", owner.Token, machine.Claim())
+			}
+			// supervisorDrained waits until the supervisor decided each event posted to the claim before it.
+			supervisorDrained := func() {
+				done := make(chan struct{})
+				r.sup.drained(owner.Token, done)
+				<-done
 			}
 			if tc.delivery {
 				if p := machine.Claim().Pending; p == nil || p.ID != deliveryID || p.TaskLaunch != nil {
@@ -479,10 +499,24 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				generation = 0
 			}
 			start := supervise.RequestSpawn{Claim: owner.Token, ReleaseStart: &supervise.ReleaseStart{Generation: generation, Row: 12}}
-			startErr := machine.Handle(ctx, start)
+			var startErr error
+			if tc.bootWake {
+				start = supervise.RequestSpawn{Claim: owner.Token, Unfinished: true, UnfinishedGeneration: new(current.Generation)}
+				if !r.sup.post(owner.Token, start) {
+					t.Fatalf("no machine of %s took the boot's wake", owner.Token)
+				}
+				supervisorDrained()
+			} else {
+				startErr = machine.Handle(ctx, start)
+			}
 			if tc.retired || tc.unrelated {
 				if startErr != nil {
 					t.Fatal(startErr)
+				}
+			} else if tc.bootWake {
+				if live, _ := clock.armed(probe); live != 1 || !machine.Claim().BootRelaunchOwed {
+					t.Errorf("the pending import must leave the boot's wake owed, with the supervisor's re-post armed: armed %d, owed %t",
+						live, machine.Claim().BootRelaunchOwed)
 				}
 			} else if !errors.Is(startErr, supervise.ErrLaunchWaits) {
 				t.Errorf("the pending import must leave the bare restart owed: %v", startErr)
@@ -587,7 +621,16 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
 				t.Fatalf("read the task again while the replacement registers: %v", err)
 			}
-			if err := machine.Handle(ctx, start); err != nil {
+			if tc.bootWake {
+				if fired := clock.fire(probe); fired != 1 {
+					t.Fatalf("the supervisor's re-post of the boot's wake fired %d times, want once", fired)
+				}
+				supervisorDrained()
+				if live, _ := clock.armed(probe); live != 0 || machine.Claim().BootRelaunchOwed {
+					t.Fatalf("the re-posted boot's wake must settle once the import ended the captured launch: armed %d, owed %t",
+						live, machine.Claim().BootRelaunchOwed)
+				}
+			} else if err := machine.Handle(ctx, start); err != nil {
 				t.Fatalf("finish the repeated bare release restart: %v", err)
 			}
 			next, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
