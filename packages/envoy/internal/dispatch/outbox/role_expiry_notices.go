@@ -191,9 +191,10 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	if err != nil {
 		return err
 	}
-	notice, kind, post, eventID, refusal := read.KeptCopyExpiry, read.CopyKind(), read.post, read.eventID, read.refusal
+	notice, kind, post, eventID := read.KeptCopyExpiry, read.CopyKind(), read.post, read.eventID
 	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
 		var written holderWrite
+		refusal := read.refusal
 		if refusal == nil {
 			switch kind {
 			case bus.KeptCopyDispatchDelivery:
