@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -138,6 +139,7 @@ const callerIAPEmail = "alice@example.com"
 type callerIAP struct {
 	keys     *oidctest.Issuer
 	signing  *oidctest.Key
+	keysURL  string
 	verifier *oidc.IAPVerifier
 }
 
@@ -146,7 +148,13 @@ func newCallerIAP(t *testing.T) *callerIAP {
 	keys := oidctest.New(t)
 	signing := oidctest.NewES256Key(t, "callers-iap-key")
 	keys.Publish(signing)
-	return &callerIAP{keys: keys, signing: signing, verifier: oidc.NewIAPVerifier(callerIAPAudience, oidc.NewKeysAt(keys.URL()+"/keys"))}
+	iap := callerIAPAt(keys.URL() + "/keys")
+	iap.keys, iap.signing = keys, signing
+	return iap
+}
+
+func callerIAPAt(keysURL string) *callerIAP {
+	return &callerIAP{keysURL: keysURL, verifier: oidc.NewIAPVerifier(callerIAPAudience, oidc.NewKeysAt(keysURL))}
 }
 
 func (iap *callerIAP) identity(database *store.Store) identity.IAPIdentity {
@@ -186,6 +194,7 @@ type callerWorld struct {
 	key                            *testserver.BrokerCaller
 	cookies                        map[string]*http.Cookie
 	personalTokens                 map[string]string
+	ended                          map[string]string
 	iapAssertion                   string
 	serviceListed, serviceUnlisted string
 	cut                            string
@@ -196,6 +205,100 @@ type callerWorld struct {
 	tour                           *testserver.RouteTour
 	listener                       *httptest.Server
 	signIns                        map[string]*callerWorld
+	fakes                          callerFakes
+	appKey                         string
+	armed                          []string
+	note                           func(state sidebyside.State)
+}
+
+type callerFakes struct {
+	GitHub        string `json:"github"`
+	GitHubOAuth   string `json:"github_oauth,omitempty"`
+	Envoy         string `json:"envoy"`
+	AgentSecrets  string `json:"agent_secrets"`
+	Broker        string `json:"broker"`
+	ServiceIssuer string `json:"service_issuer"`
+	IAPKeys       string `json:"iap_keys"`
+	Model         string `json:"model,omitempty"`
+}
+
+func callerSignIn(database *store.Store, iapKeys, login string, principal auth.Principal) *callerIdentity {
+	return &callerIdentity{
+		cookie: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
+		iap:    callerIAPAt(iapKeys).identity(database),
+		header: &apitest.OnePrincipalIdentity{Header: apitest.HeaderIdentity(database), LoginField: login, PrincipalField: principal},
+	}
+}
+
+func callerReadsOptions(t *testing.T, server callerServer, fakes callerFakes, database *store.Store, appKey string) testserver.TestServerOptions {
+	t.Helper()
+	stream := agentstream.NewMemory()
+	stream.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
+		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, apitest.PlannerSessionID)))
+	return testserver.TestServerOptions{
+		Store:                    database,
+		TestHooks:                server.hooks,
+		IssueCreateScope:         server.issueCreateScope,
+		NoCompactionQueue:        true,
+		DocumentRoomIdle:         apitest.RepairRoomsNeverIdleOut,
+		SearchItemsWorkerRuns:    true,
+		App:                      &auth.AppConfig{ClientID: apitest.DriveAppClientID, PEM: appKey},
+		GithubAPIBase:            fakes.GitHub,
+		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.DrivePerson, apitest.DrivePrincipal),
+		GithubOAuth:              githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, fakes.GitHubOAuth, fakes.GitHubOAuth),
+		EnvoyURL:                 fakes.Envoy,
+		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
+		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
+		DashboardAssets:          testserver.HoldingSourceMap(apitest.DriveSourceMap),
+		CiStamps:                 testserver.StampedCIStamps{},
+		Oidc:                     apitest.ServiceVerifierAt(t, fakes.ServiceIssuer),
+		ProjectRepositoryReaders: callerProjectRepositoryReaders,
+		PrivacyStores:            callerPrivacyStores,
+		AccessAccounts:           callerProjectRepositoryReaders,
+		SessionMoveConsumers:     callerProjectRepositoryReaders,
+		Admins:                   callerAdmins,
+		ExclusionRosterReaders:   callerExclusionRosterReaders,
+		AgentStream:              stream,
+		AgentSecretsURL:          fakes.AgentSecrets,
+		BrokerTokens:             apitest.StubBrokerTokensAt(t, fakes.Broker, apitest.ServeDelegationForTest),
+		ListenerRosterUncached:   true,
+		Logger:                   callerQuiet,
+		DocumentLogger:           callerQuiet,
+	}
+}
+
+func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, database *store.Store, appKey string) testserver.TestServerOptions {
+	t.Helper()
+	agentStream := agentstream.NewMemory()
+	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	return testserver.TestServerOptions{
+		Store:                    database,
+		TestHooks:                server.hooks,
+		IssueCreateScope:         server.issueCreateScope,
+		NoCompactionQueue:        true,
+		DocumentRoomIdle:         apitest.RepairRoomsNeverIdleOut,
+		EnvoyURL:                 fakes.Envoy,
+		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: appKey},
+		GithubAPIBase:            fakes.GitHub,
+		AgentSecretsURL:          fakes.AgentSecrets,
+		BrokerTokens:             apitest.StubBrokerTokensAt(t, fakes.Broker, apitest.ServeDelegationForTest),
+		Oidc:                     apitest.ServiceVerifierAt(t, fakes.ServiceIssuer),
+		ProjectRepositoryReaders: callerProjectRepositoryReaders,
+		PrivacyStores:            core.PrivacyStores{callerProjectRepositoryReaders[0]: "archive", {Subject: apitest.PrivacyTestStoreSubject}: "archive"},
+		PushPublicKey:            apitest.PushTestPublicKey,
+		AccessAccounts:           append(slices.Clone(callerProjectRepositoryReaders), core.ServiceSubject{Subject: apitest.TourAccessAccount}),
+		SessionMoveConsumers:     callerProjectRepositoryReaders,
+		Admins:                   callerAdmins,
+		ExclusionRosterReaders:   map[string]string{apitest.DriveProject: callerRosterService, apitest.TourExclusionProject: apitest.TourExclusionService},
+		ListenerRosterUncached:   true,
+		Logger:                   callerQuiet,
+		DocumentLogger:           callerQuiet,
+		AgentStream:              agentStream,
+		RewriteDefine:            api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(fakes.Model), Rules: reviewer.DefaultRules}),
+		DashboardAssets:          testserver.HoldingSourceMap(apitest.TourSourceMap),
+		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.TourPrincipalLogin, apitest.TourPrincipal),
+		CiStamps:                 testserver.StampedCIStamps{},
+	}
 }
 
 var callerQuiet = slog.New(slog.DiscardHandler)
@@ -210,46 +313,32 @@ const callerRosterService = "roster-reader"
 
 var callerExclusionRosterReaders = map[string]string{apitest.DriveProject: callerRosterService}
 
-func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP) *callerWorld {
+func callerReadsListener(t *testing.T) string {
+	t.Helper()
+	return testserver.DriveListener(t, apitest.DriveSessionsJSON, map[string][]string{apitest.DriveSession: {
+		"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}})
+}
+
+func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *callerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
 	drive := &testserver.DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &testserver.DriveGitHub{}, Values: map[string]string{}}
 	githubBase := drive.Github.Serve(t)
-	signIn := &callerIdentity{
-		cookie: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(raw.Pool)},
-		iap:    iap.identity(raw),
-		header: &apitest.OnePrincipalIdentity{Header: apitest.HeaderIdentity(raw), LoginField: apitest.DrivePerson, PrincipalField: apitest.DrivePrincipal},
+	broker := ciphertokentest.NewStubBroker(t)
+	fakes := callerFakes{
+		GitHub:        callerReadsGitHub(t, githubBase),
+		GitHubOAuth:   githubBase,
+		Envoy:         callerReadsListener(t),
+		AgentSecrets:  apitest.NewTourSecretsBroker(t).Server.URL,
+		Broker:        broker.Server.URL,
+		ServiceIssuer: service.URL(),
+		IAPKeys:       iap.keysURL,
 	}
-	stream := agentstream.NewMemory()
-	stream.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
-		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, apitest.PlannerSessionID)))
-	drive.Rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Store:                    raw,
-		TestHooks:                server.hooks,
-		IssueCreateScope:         server.issueCreateScope,
-		SearchItemsWorkerRuns:    true,
-		App:                      &auth.AppConfig{ClientID: apitest.DriveAppClientID, PEM: callerAppKey(t)},
-		GithubAPIBase:            callerReadsGitHub(t, githubBase),
-		Identity:                 signIn,
-		GithubOAuth:              githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, githubBase, githubBase),
-		EnvoyURL:                 testserver.DriveListener(t, apitest.DriveSessionsJSON, map[string][]string{apitest.DriveSession: {"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}}),
-		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
-		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
-		DashboardAssets:          testserver.HoldingSourceMap(apitest.DriveSourceMap),
-		CiStamps:                 testserver.StampedCIStamps{},
-		Oidc:                     service.Verifier(t),
-		ProjectRepositoryReaders: callerProjectRepositoryReaders,
-		PrivacyStores:            callerPrivacyStores,
-		AccessAccounts:           callerProjectRepositoryReaders,
-		SessionMoveConsumers:     callerProjectRepositoryReaders,
-		Admins:                   callerAdmins,
-		ExclusionRosterReaders:   callerExclusionRosterReaders,
-		AgentStream:              stream,
-		AgentSecretsURL:          apitest.NewTourSecretsBroker(t).Server.URL,
-		ListenerRosterUncached:   true,
-		Logger:                   callerQuiet,
-		DocumentLogger:           callerQuiet,
-	})
+	appKey := callerAppKey(t)
+	options := callerReadsOptions(t, server, fakes, raw, appKey)
+	options.Logger, options.DocumentLogger = logs, logs
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	drive.Rig = &testserver.BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served}
 	if server.hooks {
 		callerHookedDocuments(t, drive.Rig.Served, &drive.Rig.Deps, raw)
 	}
@@ -271,76 +360,68 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	drive.Values["definition"] = definition
 	drive.Values["goingRun"] = testserver.StoppedGoingRun(t, drive.Rig.Handler, testserver.PersonalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
 	seedGoingPlan(t, raw, drive.Values["goingRun"], drive.Values["issue"])
+	var armed []string
 	if server.hooks {
-		for _, pause := range []string{"live-write-pauses/after-commit", "socket-pauses/before-token", "write-pauses/after-read", "compaction-pauses/after-fold"} {
-			target := "/api/v1/artifacts/" + drive.Values["spec"] + "/_test/" + pause
-			if armed := apitest.DispatchRequest(t, drive.Rig.Handler, http.MethodPut, target, nil, "alice"); armed.Code != http.StatusNoContent {
-				t.Fatalf("arm the pause %s: status=%d body=%s", target, armed.Code, apitest.CutBody(armed.Body.String()))
-			}
-		}
+		armed = callerPauses(drive.Values["spec"])
+		armSideBySidePauses(t, drive.Rig.Handler, armed)
 	}
 	world := &callerWorld{
 		server: server, handler: drive.Rig.Handler, database: raw, deps: drive.Rig.Deps, served: drive.Rig.Served,
-		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive,
+		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive, fakes: fakes, appKey: appKey, armed: armed,
 	}
 	world.equip(t, service, iap)
 	return world
 }
 
-func newCallerWrites(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP) *callerWorld {
+func callerPauses(spec string) []string {
+	var targets []string
+	for _, pause := range []string{"live-write-pauses/after-commit", "socket-pauses/before-token", "write-pauses/after-read", "compaction-pauses/after-fold"} {
+		targets = append(targets, "/api/v1/artifacts/"+spec+"/_test/"+pause)
+	}
+	return targets
+}
+
+func armSideBySidePauses(t *testing.T, handler http.Handler, targets []string) {
+	t.Helper()
+	for _, target := range targets {
+		if armed := apitest.DispatchRequest(t, handler, http.MethodPut, target, nil, "alice"); armed.Code != http.StatusNoContent {
+			t.Fatalf("arm the pause %s: status=%d body=%s", target, armed.Code, apitest.CutBody(armed.Body.String()))
+		}
+	}
+}
+
+func newCallerWrites(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *callerWorld {
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := testserver.NewFakeListener(t, nil, nil)
-	listenerURL := testserver.TourDeliveryListener(t, fakeURL)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
-	githubURL := callerWritesGitHub(t, github)
 	secrets := apitest.NewTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
-	agentStream := agentstream.NewMemory()
-	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
-	statements := &apitest.StatementCounter{}
-	signIn := &callerIdentity{
-		cookie: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
-		iap:    iap.identity(database),
-		header: &apitest.OnePrincipalIdentity{Header: apitest.HeaderIdentity(database), LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal},
+	fakes := callerFakes{
+		GitHub:        callerWritesGitHub(t, github),
+		Envoy:         testserver.TourDeliveryListener(t, fakeURL),
+		AgentSecrets:  secrets.Server.URL,
+		Broker:        brokerTokens.Server.URL,
+		ServiceIssuer: service.URL(),
+		IAPKeys:       iap.keysURL,
+		Model:         stand.URL,
 	}
-	handler, traced, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store:                    database,
-		TestHooks:                server.hooks,
-		IssueCreateScope:         server.issueCreateScope,
-		EnvoyURL:                 listenerURL,
-		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: callerAppKey(t)},
-		GithubAPIBase:            githubURL,
-		AgentSecretsURL:          secrets.Server.URL,
-		BrokerTokens:             apitest.StubBrokerTokens(t, brokerTokens),
-		Oidc:                     service.Verifier(t),
-		ProjectRepositoryReaders: callerProjectRepositoryReaders,
-		PrivacyStores:            callerPrivacyStores,
-		PushPublicKey:            apitest.PushTestPublicKey,
-		AccessAccounts:           callerProjectRepositoryReaders,
-		SessionMoveConsumers:     callerProjectRepositoryReaders,
-		Admins:                   callerAdmins,
-		ExclusionRosterReaders:   callerExclusionRosterReaders,
-		ListenerRosterUncached:   true,
-		Logger:                   callerQuiet,
-		DocumentLogger:           callerQuiet,
-		AgentStream:              agentStream,
-		RewriteDefine:            api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		DashboardAssets:          testserver.HoldingSourceMap(apitest.TourSourceMap),
-		Identity:                 signIn,
-		Tracer:                   statements,
-		CiStamps:                 testserver.StampedCIStamps{},
-	})
+	appKey := callerAppKey(t)
+	options := callerWritesOptions(t, server, fakes, database, appKey)
+	options.Logger, options.DocumentLogger = logs, logs
+	statements := &apitest.StatementCounter{}
+	options.Tracer = statements
+	handler, traced, deps, served := testserver.NewRegisteredTestServer(t, options)
 	if server.hooks {
 		callerHookedDocuments(t, served, &deps, database)
 	}
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range api.ServerRoutesForTest(served) {
-		if core.ApiRouteV2BoundForTest(route) {
+		if core.ApiRouteV2BoundForTest(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
@@ -348,7 +429,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		Handler: handler, Database: traced, Served: served, Routes: routes,
 		Listener: listener, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  service,
-		AgentStream:    agentStream,
+		AgentStream:    options.AgentStream.(*agentstream.Memory),
 		PersonToken:    testserver.PersonalTokenOwnedBy(t, traced, "alice", model.ScopePerson),
 		ScopelessToken: testserver.PersonalTokenOwnedBy(t, traced, "alice"),
 		RewriteModel:   stand,
@@ -356,7 +437,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	}
 	world := &callerWorld{
 		server: server, handler: handler, database: traced, deps: deps, served: served,
-		broker: brokerTokens, key: testserver.NewBrokerCaller(t), session: apitest.TourSession, tour: tour,
+		broker: brokerTokens, key: testserver.NewBrokerCaller(t), session: apitest.TourSession, tour: tour, fakes: fakes, appKey: appKey,
 	}
 	world.equip(t, service, iap)
 	return world
@@ -404,7 +485,7 @@ func callerHookedDocuments(t *testing.T, served *api.ServerForTest, deps *core.D
 	t.Helper()
 	service := docs.New(docs.Deps{
 		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(apitest.TestServerURL, nil, nil),
-		Logger: callerQuiet, TestHooks: true,
+		Logger: deps.Logger, TestHooks: true, RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, NoCompactionQueue: true,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -421,6 +502,7 @@ func callerHookedDocuments(t *testing.T, served *api.ServerForTest, deps *core.D
 	})
 	api.ServerDepsForTest(served).Docs = service
 	deps.Docs = service
+	watchQuietDocuments(apitest.CleanupsOf(t), database, served, service)
 }
 
 func callerGitHubJSON(body string) http.HandlerFunc {
