@@ -619,9 +619,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		c = m.View().Claim
 	}
+	// A launch whose agent reads its task by command drops a bound delivery it has not started (below);
+	// giving that delivery a GitHub role first would let it be sent before the drop.
 	if pending := c.Pending; pending != nil && pending.TaskLaunch != nil && *pending.TaskLaunch == launch.TaskLaunch &&
 		pending.TaskLaunchProof == launch.TaskLaunchProof && pending.GitHubLeaseRole == "" &&
-		c.Locator.HasGitHubRoleRoute() && sup.deps.GitHubLeaseRole != nil {
+		c.Locator.HasGitHubRoleRoute() && sup.deps.GitHubLeaseRole != nil && (!noDelivery || c.State == supervise.StateWorking) {
 		resolved, err := selectedTaskGitHubRole(ctx, sup.deps, snapshot, attempt, taskRole)
 		if err != nil {
 			return err
@@ -814,7 +816,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: text, PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
-	if c.Locator.HasGitHubRoleRoute() && sup.deps.GitHubLeaseRole != nil && (binding.Session != "" || adoptQueued) {
+	if c.Locator.HasGitHubRoleRoute() && sup.deps.GitHubLeaseRole != nil && (binding.Session != "" || adoptQueued) && !noDelivery {
 		delivery.Role = taskRole
 		delivery.GitHubLeaseRole, err = selectedTaskGitHubRole(ctx, sup.deps, snapshot, attempt, taskRole)
 		if err != nil {
