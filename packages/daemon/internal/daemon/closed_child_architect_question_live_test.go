@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -61,14 +63,9 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParentLive(t *testing.T) {
 		return err == nil && state == notify.StateLive && holder == session
 	})
 	stored := r.d.stored(owner)
-	var opened time.Time
-	r.await("the architect to finish a real turn before the failure is routed", paneReady, func() bool {
+	r.await("the architect to finish its opening model turn before the failure is routed", paneReady, func() bool {
 		held := r.claim(owner)
-		if held.Session != session || held.LastTurnEnd == nil || !claimHeldIn(held, supervise.StateIdle, stored) || turn.count() == 0 {
-			return false
-		}
-		opened = *held.LastTurnEnd
-		return true
+		return turn.observedOpening(held, session) && claimHeldIn(held, supervise.StateIdle, stored)
 	})
 	failure.registerHolder(t, session)
 	if seen := turn.turnCount(); seen != 0 {
@@ -100,12 +97,27 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParentLive(t *testing.T) {
 			return false
 		}
 	})
+	var sessionFile string
 	r.await("the parent architect to finish the failure turn in the same session", paneReady, func() bool {
 		held := r.claim(owner)
-		return held.Session == session && held.LastTurnEnd != nil && held.LastTurnEnd.After(opened) &&
-			claimHeldIn(held, supervise.StateIdle, stored)
+		if held.SessionFile == "" || !closedChildTurnEndedIn(held, session, result.observed) ||
+			!claimHeldIn(held, supervise.StateIdle, stored) {
+			return false
+		}
+		sessionFile = held.SessionFile
+		return true
 	})
-	if count := firstMessageInputCount(t, r, owner, failure.result); count != 1 || turn.turnCount() != 1 {
+	body, err := os.ReadFile(sessionFile)
+	if err != nil {
+		t.Fatalf("read architect session %s's transcript: %v", session, err)
+	}
+	count := 0
+	for _, input := range sessionsReadTranscript(body).inputs {
+		if strings.Contains(input, failure.result) {
+			count++
+		}
+	}
+	if count != 1 || turn.turnCount() != 1 {
 		t.Fatalf("architect session %s saw the failure in %d transcript inputs and %d first model inputs, want one of each",
 			session, count, turn.turnCount())
 	}
@@ -119,6 +131,11 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParentLive(t *testing.T) {
 		t.Fatalf("the parent architect's turn did not receive the receipt for question %s: %s", id, result.text)
 	}
 	t.Logf("the architect's tool receipt and smoke's Inbox both name question %s on %s from session %s", id, failure.parent, session)
+}
+
+func closedChildTurnEndedIn(held api.OperatorClaim, session string, observed time.Time) bool {
+	return held.Session == session && held.LastTurnStart != nil && held.LastTurnEnd != nil &&
+		!held.LastTurnStart.After(observed) && held.LastTurnEnd.After(observed)
 }
 
 type closedChildNoticePublication struct {
@@ -180,21 +197,26 @@ func (w *closedChildNoticeWire) publications() []closedChildNoticePublication {
 }
 
 type closedChildQuestionResult struct {
-	text   string
-	failed bool
+	text     string
+	failed   bool
+	observed time.Time
 }
 
 type closedChildQuestionTurn struct {
 	*modelStandin
-	result chan closedChildQuestionResult
-	mu     sync.Mutex
-	starts int
+	result   chan closedChildQuestionResult
+	mu       sync.Mutex
+	openings []time.Time
+	starts   int
 }
 
 func newClosedChildQuestionTurn(t *testing.T, failure closedChildCheckCase) *closedChildQuestionTurn {
 	t.Helper()
 	const call = "toolu_closed_child_question"
-	turn := &closedChildQuestionTurn{modelStandin: &modelStandin{name: rigModelProvider}, result: make(chan closedChildQuestionResult, 1)}
+	turn := &closedChildQuestionTurn{
+		modelStandin: &modelStandin{name: rigModelProvider},
+		result:       make(chan closedChildQuestionResult, 1),
+	}
 	turn.serve(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if !strings.HasSuffix(req.URL.Path, "/v1/messages") {
 			w.Header().Set("Content-Type", "application/json")
@@ -210,18 +232,27 @@ func newClosedChildQuestionTurn(t *testing.T, failure closedChildCheckCase) *clo
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if text, failed, found := input.toolResult(call); found {
+		latest := closedChildLatestMessage(input)
+		if len(latest.Messages) == 0 || isSideQuestion(body) || strings.Contains(body, roleProfileSkillHintMarker) {
+			streamAnthropicText(w, rigModelProvider, "I will watch the child issue.")
+			return
+		}
+		if text, failed, found := latest.toolResult(call); found {
 			select {
-			case turn.result <- closedChildQuestionResult{text: text, failed: failed}:
+			case turn.result <- closedChildQuestionResult{text: text, failed: failed, observed: time.Now()}:
 			default:
 			}
 			streamAnthropicText(w, rigModelProvider, "The question command returned.")
 			return
 		}
-		text := input.userText()
-		if isSideQuestion(body) || strings.Contains(body, roleProfileSkillHintMarker) ||
-			!failure.namesFailure(text) || !strings.Contains(text, "closed-check-failed on "+failure.child) ||
+		text := latest.userText()
+		if !failure.namesFailure(text) || !strings.Contains(text, "closed-check-failed on "+failure.child) ||
 			!strings.Contains(text, "open one Dispatch question on "+failure.parent) {
+			if text != "" {
+				turn.mu.Lock()
+				turn.openings = append(turn.openings, time.Now())
+				turn.mu.Unlock()
+			}
 			streamAnthropicText(w, rigModelProvider, "I will watch the child issue.")
 			return
 		}
@@ -237,6 +268,29 @@ func newClosedChildQuestionTurn(t *testing.T, failure closedChildCheckCase) *clo
 		streamAnthropicToolUse(w, rigModelProvider, call, "bash", map[string]any{"command": command, "i": "Ask the parent issue's decision owner"})
 	}))
 	return turn
+}
+
+func closedChildLatestMessage(input roleProfileMessages) roleProfileMessages {
+	for i := len(input.Messages) - 1; i >= 0; i-- {
+		var message struct {
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(input.Messages[i], &message) == nil && !isDateCwdReminder(message.Content) {
+			return roleProfileMessages{Messages: input.Messages[i : i+1]}
+		}
+	}
+	return roleProfileMessages{}
+}
+
+func (turn *closedChildQuestionTurn) observedOpening(held api.OperatorClaim, session string) bool {
+	turn.mu.Lock()
+	defer turn.mu.Unlock()
+	for _, observed := range turn.openings {
+		if closedChildTurnEndedIn(held, session, observed) {
+			return true
+		}
+	}
+	return false
 }
 
 func (turn *closedChildQuestionTurn) turnCount() int {
