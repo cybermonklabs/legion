@@ -63,6 +63,7 @@ type liveDispatch struct {
 	listingArrived    chan struct{}
 	parkedListing     bool
 	fed               map[string]int64
+	numberedHistory   bool
 	reviewLists       map[string]string
 	blocks            []dispatch.DocumentBlock
 	documentBlocks    map[string][]dispatch.DocumentBlock
@@ -436,7 +437,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
 		req.URL.Query().Has("after") {
-		if b.feeds(key) {
+		if b.servesNumberedIssueHistory(key) {
 			w.Header().Set("Content-Type", "application/json")
 			b.logAfter(key, req, w)
 			return
@@ -483,7 +484,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.readLog(req, w)
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && req.URL.Query().Has("ids"):
 		b.readEvent(key, req, w)
-	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && b.feeds(key):
+	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && b.servesNumberedIssueHistory(key):
 		b.logAfter(key, req, w)
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events"):
 		b.serveEvents(key, req, w)
@@ -1498,11 +1499,11 @@ func (b *liveDispatch) reviewsOf(artifact string) string {
 	return b.reviewLists[artifact]
 }
 
-func (b *liveDispatch) feeds(key string) bool {
+func (b *liveDispatch) servesNumberedIssueHistory(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	_, fed := b.fed[key]
-	return fed
+	return fed || b.numberedHistory
 }
 
 func (b *liveDispatch) logAfter(key string, req *http.Request, w http.ResponseWriter) {
