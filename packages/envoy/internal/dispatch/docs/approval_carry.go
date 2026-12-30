@@ -157,7 +157,7 @@ func approvalOrigin(newest model.ArtifactReview) int {
 
 type versionAsks struct {
 	nodes   map[string]*pmdoc.Node
-	rows    map[string]model.Ask
+	rows    map[string]asks.Ask
 	answers map[string]askNodeAnswer
 	sources map[string]copiedSource
 }
@@ -308,14 +308,14 @@ func holdsDecision(tree *pmdoc.Node) bool {
 	return held
 }
 
-func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model.Ask) bool {
+func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode asks.Ask) bool {
 	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
 	return showsItsAsksState(node, source.ask, onNode, source.document)
 }
 
-func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
+func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode asks.Ask) bool {
 	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
@@ -326,10 +326,10 @@ func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
 		return true
 	}
 	block, err := parseAskBlock(node)
-	return err == nil && block.asks(model.NewAskEditPrevious(ask))
+	return err == nil && block.asks(ask.Previous())
 }
 
-func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) bool {
+func showsItsAsksState(node *pmdoc.Node, ask, onNode asks.Ask, copied string) bool {
 	return !withoutStoredAskAttributes(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
 		!keptAskState(onNode, copied)(attributesOf(node)) ||
@@ -418,7 +418,7 @@ func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, ear
 	return stored != nil && holdsRendering(*stored, stamp, declared, markdown), nil
 }
 
-func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {
+func carriedAtNamedVersion(open *asks.Ask, carried string, version int) bool {
 	named := open.Approval.Document(carried)
 	return named == nil || named.Version == version
 }

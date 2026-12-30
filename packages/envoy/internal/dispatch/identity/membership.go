@@ -55,10 +55,12 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	if err != nil {
 		return 0, err
 	}
-	if found {
-		if left := m.timeLeft(membership); left > 0 {
-			return left, nil
-		}
+	// A passkey member holds no refresh token; the shared refresh confirms them by their passkey.
+	if !found || (membership.RefreshToken == "" && (!membership.PasskeyConfirmed || m.Passkeys == nil)) {
+		return 0, ErrNoIdentity
+	}
+	if left := m.timeLeft(membership); left > 0 {
+		return left, nil
 	}
 	refresh := func() (any, error) {
 		c := m.Clock
