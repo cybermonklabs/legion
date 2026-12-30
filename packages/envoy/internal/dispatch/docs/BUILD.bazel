@@ -164,7 +164,6 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/ctxlock",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/asks",

@@ -27,15 +27,6 @@ func (m *Mutex) LockContext(ctx context.Context) error {
 	}
 }
 
-func (m *Mutex) TryLock() bool {
-	select {
-	case m.ready() <- struct{}{}:
-		return true
-	default:
-		return false
-	}
-}
-
 func (m *Mutex) Unlock() {
 	select {
 	case <-m.ready():
