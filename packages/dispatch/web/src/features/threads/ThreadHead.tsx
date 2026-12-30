@@ -132,7 +132,6 @@ export function ThreadHead({
             kind === undefined
               ? undefined
               : {
-                  compact: false,
                   compactInTightHead: ofAsk && !showOwner ? "thread" : undefined,
                   kind,
                 },

@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useContext, useRef, useState } from "react";
+import { type ReactNode, useContext, useRef, useState } from "react";
 
 import { dsCardHead } from "../../theme/classes";
 import { useHeadNote } from "./head-note";
@@ -10,27 +10,30 @@ import {
   type HeadPlaces,
   HeadRefusalPlace,
 } from "./head-parts";
+import { useCompactKind } from "./kind-fit";
 import { PaneItemHead, usePaneItemHead } from "./pane-item-nav";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 export function CardHead({
-  controlsRef,
   copy,
-  frame,
   head,
 }: {
-  controlsRef?: (element: HTMLSpanElement | null) => void;
   copy: string | undefined;
-  frame?: RefObject<HTMLDivElement | null>;
   head: HeadPlaces;
 }): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const inPaneHead = usePaneItemHead();
-  const ownFrame = useRef<HTMLDivElement>(null);
-  const band = frame ?? ownFrame;
+  const band = useRef<HTMLDivElement>(null);
+  const [controls, setControls] = useState<HTMLSpanElement | null>(null);
   const [refusalHost, setRefusalHost] = useState<HTMLSpanElement | null>(null);
   useHeadNote(band, refusalHost);
-  const drawn: DrawnHead = { controlsRef, head, onRefusalHost: setRefusalHost, refusalHost };
+  const drawn: DrawnHead = {
+    compactKind: useCompactKind(band, controls, head),
+    controlsRef: setControls,
+    head,
+    onRefusalHost: setRefusalHost,
+    refusalHost,
+  };
   if (inPaneHead) return <PaneItemHead copy={copy} drawn={drawn} frame={band} />;
   const wrap = head.flow === "wrap";
   const lines =
