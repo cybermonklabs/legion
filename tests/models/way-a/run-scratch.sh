@@ -136,7 +136,7 @@ export -f copy_of
 basefaults() { local f mod mode names
   awk -F'\t' '{n = split($4, ms, ","); for (i = 1; i <= n; i++) {k = $1 "\t" $3 "\t" ms[i]; a[k] = a[k] (a[k] == "" ? "" : "|") $2; b = $3 "\t" ms[i]; if (!((b, $2) in s)) {s[b, $2] = 1; c[b]++; g = "none\t" b "\t" int((c[b] - 1) / 15); d[g] = d[g] (d[g] == "" ? "" : "|") $2}}}
     END {for (k in a) print k "\t" a[k]; for (g in d) {split(g, p, "\t"); print p[1] "\t" p[2] "\t" p[3] "\t" d[g]}}' $d/base-rows.tsv | sort |
-    while IFS=$'\t' read -r f mod mode names; do x=$(copy_of "$f" "$mode" two) || { echo "BAD $f" >&2; continue; }; printf '%s\t%s\t%s\t%s\n' "$x" "$mod" "$f.$mode" "$names"; done | work_off > "$work/base.got"
+    while IFS=$'\t' read -r f mod mode names; do x=$(copy_of "$f" "$mode" two) || { echo "BAD $f" >&2; continue; }; printf '%s\t%s\t%s\t%s\n' "$x" "$mod" "$f.$mode" "$names"; done | P=8 work_off > "$work/base.got"
   awk -F'\t' 'NR == FNR {split($0, g, " "); got[g[1], g[2], g[3]] = g[4]; next} {n = split($4, ms, ","); for (i = 1; i <= n; i++) {o = got["none." ms[i], $3, $2]; v = got[$1 "." ms[i], $3, $2]; w = o == "red" && v == "green"; print (w ? "CAUGHT" : "NOT"), $1, $2, $3, ms[i], "form=" o, "copy=" v; all[$1] = 1; if (w) c[$1] = 1}}
     END {for (f in all) {t++; if (f in c) k++; else print "UNCAUGHT", f}; print "faults=" t, "caught=" k; exit k < t}' "$work/base.got" $d/base-rows.tsv; }
 sim_one() { local f main init mode sess inv x t=$SECONDS out e bad; IFS=$'\t' read -r f main init mode sess inv <<< "$1"
@@ -148,7 +148,7 @@ sim_one() { local f main init mode sess inv x t=$SECONDS out e bad; IFS=$'\t' re
   [ $e = 0 ] && bad=""
   echo "SIM $f $main $init $mode $sess exit=$e broken=[$bad] seconds=$((SECONDS-t))"; [ $e -gt 1 ] && tail -3 "$out" | cut -c1-200; return 0; }
 export -f sim_one
-basesims() { export corenames="$(echo $core)"; xargs -d '\n' -P 4 -I{} bash -c 'sim_one "$1"' _ {} < $d/base-sims.tsv | sort; }
+basesims() { export corenames="$(echo $core)"; xargs -d '\n' -P 7 -I{} bash -c 'sim_one "$1"' _ {} < $d/base-sims.tsv | sort; }
 
 
 # The files of the shared part's author start from the mode "single-own"; the copies change the mode from "batch".
