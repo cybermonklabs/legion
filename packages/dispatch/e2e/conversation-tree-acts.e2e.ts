@@ -511,6 +511,22 @@ test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an op
   await page.keyboard.press("Enter");
   const field = question.locator("[data-ask-answer]");
   await expect(field, "Enter on the chosen option puts the caret in the field").toBeFocused();
+  await page.emulateMedia({ forcedColors: "active" });
+  const button = await question
+    .locator("[data-ask-action]")
+    .evaluate((element) => element.getBoundingClientRect().top);
+  const frame = await field.evaluate((element) => {
+    const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(element);
+    const width = Number.parseFloat(outlineWidth);
+    const foot = element.getBoundingClientRect().bottom + Number.parseFloat(outlineOffset) + width;
+    return { foot, style: outlineStyle, width };
+  });
+  expect(frame, "in forced colours the field has a focus frame").toMatchObject({
+    style: "solid",
+    width: 2,
+  });
+  expect(frame.foot, "the frame stops at the button under it").toBeLessThanOrEqual(button);
+  await page.emulateMedia({ forcedColors: null });
   await page.keyboard.press("Control+Enter");
   await expect
     .poll(
