@@ -571,6 +571,13 @@ func (m blockManifest) readsLinkedImages() bool {
 	})
 }
 
+func (m blockManifest) stagesLinkedImages() bool {
+	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
+		link, declared := node.AttributeVersions["link"]
+		return node.Name == "image" && declared && link.CreatableSince != nil && *link.CreatableSince > m.Version
+	})
+}
+
 func (p *dispatchProcess) createImageLinks(t *testing.T, on bool) {
 	t.Helper()
 	p.call(t, http.MethodPut, "/api/v1/artifacts/_test/create-staged", fmt.Sprintf(`{"on":%t,"image_links_only":true}`, on), http.StatusNoContent)
@@ -585,7 +592,11 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	builds.startCurrent(t, nil)
 	sides := builds.documentSides(t)
 	previous, current := sides[0], sides[1]
-	current.process.createImageLinks(t, true)
+	for _, side := range sides {
+		if side.manifest.stagesLinkedImages() {
+			side.process.createImageLinks(t, true)
+		}
+	}
 	keepsTheLink := previous.manifest.readsLinkedImages()
 	project := uniqueProjectKey(t, "LIM")
 	current.process.createProject(t, project, "Pictures across two builds")

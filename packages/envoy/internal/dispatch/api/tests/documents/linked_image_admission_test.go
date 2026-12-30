@@ -70,6 +70,8 @@ func TestAnEditorBuiltBeforeLinkedImagesWritesOnlyWhereItCanRemoveNoLink(t *test
 			want := spec
 			if c.writable {
 				want = "Before, edited.\n\n" + c.line + "\n"
+			}
+			if c.writable || c.line == plain {
 				sendFromPeer(t, peer, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 					tree, err := pmdoc.ReadInTransaction(txn, fragment)
 					if err != nil {
