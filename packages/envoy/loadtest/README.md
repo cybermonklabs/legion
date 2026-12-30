@@ -247,6 +247,7 @@ The cluster copy uses a runner pod for load and separate Postgres, listener, dis
 Dispatch calls `dispatch-listener`, which runs Dispatch's own image; sessions, webhooks and the driver use `listener`, which runs `--listener-image`.
 When `--registered-session-multiple` is below `--session-multiple`, Dispatch calls `session-list` instead: its `roster-front` forwards to `dispatch-listener` and adds only the unregistered sessions to the lists.
 The second listener requests and limits 500m CPU and 1Gi memory, matching the live production `dispatch-listener` Deployment.
+The first listener is one pod too, of 1 CPU and 3Gi unless `--listener-cpu` and `--listener-memory` give it more: a larger load takes a larger pod, not more pods, and `REPORT.md` and `SHAPES.md` name its size.
 `REPORT.md` names each listener's mean CPU, its CPU limit and its share of that limit; a full listener is reported without a new void rule.
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to one server of 16 CPUs and 32Gi (`--dispatch-replicas`, `--dispatch-cpu`, `--dispatch-memory`).
 The runner takes 8 CPU and 16 Gi, or `up --runner-cpu`, `--runner-memory` and `--runner-compute-class`: a neighbour load at ten times receives some 80 GB a minute, more than a shared node gives one pod with room to spare.
@@ -581,13 +582,15 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Issue changes set the fields a copied change set, then restore their initial values. No change closes an issue.
      Plans and *summary.json.mix.write_content* count each route's sampled rows and exclusions, explain safety omissions in `not_replayed`, and name missing-content fallbacks in `fallback`.
 
-   - Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
+   - Production `tenfold` needs `--github-fake`; with it, `tenfold`, `shape` and the pre-window phase need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
 
    - Under `--layout split`, `--background-multiple M` (≤ copy multiple) adds the pre-window phase; a failed step, or an open-documents drive that does not stay open through step 4 and exit on SIGTERM with its report, stops the run naming its error.
 
    - Steps count covered background work at both window edges (`loadgen background`), giving reasons for excluded, inactive or unmeasured loops.
 
    - With `--github-fake`, `loadgen pr-subscribers` holds the day's peak PR subscriptions × multiple through teardown.
+
+   - With `--webhook-rates`, `loadgen ci-records` reads at both window edges how late Dispatch's CI record watch is, per head; no verdict reads it.
 
    - Stand-ins (`loadgen`) cover chat, model gateway, embedding, broker, merge window, file store, Legion and identity on a 04:00Z–04:00Z sample of the mix's day, or (all but Legion) `--<name>-no-record` plus a stated fallback.
 

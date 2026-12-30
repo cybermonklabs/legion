@@ -291,6 +291,7 @@ steps=(
   "steps 5 and 6's raise and count|$(rline2 "secrets='/work/secrets/background-start-pw." 'sh -c name=')"
   "step 7's start of the worker|$(rline 'scale deployment dispatch-worker --replicas 1')"
   "step 7's Legion window|$(rline "/loadgen/publishing?mode=window")"
+  "the reader of the CI record watch|$(rline2 "secrets='/work/secrets/ci-records-pw." 'sh -c name=')"
   "the window's run|$(rline2 "secrets='/work/secrets/replay-mix-pw." 'sh -c name=')"
   "the window's webhook sender|$(rline2 "secrets='/work/secrets/webhooks-pw." 'sh -c name=')"
   "the read of the window's attribution passes|$(rline '/work/loadgen attribution-passes ')"
@@ -359,6 +360,11 @@ got=$(grep '^pr-subscribers-pw ' "$fake/runner-starts") || fail "replay-mix star
 [[ $got == *"/work/loadgen pr-subscribers -listener http://listener.$ns.svc:9020 -listener-token-file /work/secrets/pr-subscribers-pw."*"/listener-token -nats nats://nats.$ns.svc:4222 -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -multiple 10 -out /work/steps/pw/pr-subscribers.json" ]] ||
   fail "the subscribers are not loadgen pr-subscribers at the run's multiple on the seeded heads with the listener's token by file: $got"
 grep -qx 'pr-subscribers-pw' "$fake/runner-stops" || fail "replay-mix did not stop loadgen pr-subscribers: $(cat "$fake/runner-stops" 2>/dev/null)"
+got=$(grep '^ci-records-pw ' "$fake/runner-starts") || fail "replay-mix started no loadgen ci-records"
+[[ $got == *"/work/loadgen ci-records -meta /work/steps/pw/meta.json -pg-file /work/secrets/ci-records-pw."*"/pg-url -nats nats://nats.$ns.svc:4222 -heads /work/copy/seeded-heads.json -out /work/steps/pw/ci-records.json" ]] ||
+  fail "the reader of the CI record watch does not read the run's window, the copy's database by file, its NATS and its heads into the step: $got"
+[ "$(grep -xE 'ci-records-pw|pg-pw' "$fake/runner-stops" | paste -sd' ')" = "ci-records-pw pg-pw" ] ||
+  fail "replay-mix did not end the reader of the CI record watch as the window ended, before pg-statements: $(cat "$fake/runner-stops" 2>/dev/null)"
 got=$(grep '^replay-mix-pw ' "$fake/runner-starts") || fail "the window ran no loadgen run"
 [[ $got == *" -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,pr_subscribers,phase,webhooks,attribution "* ]] ||
   fail "the window's run does not declare each harness part, including the CI lane, the phase, webhook sender and, on a seed's copy, the attribution pass: $got"
@@ -389,8 +395,8 @@ jq -e '.clock == {source: "coordinator /proc/uptime CLOCK_BOOTTIME, fixed epoch 
   "$run_dir/steps/pw/phase.json" >/dev/null ||
   fail "phase.json lost a causal domain, common BOOTTIME clock or final watermark: $(cat "$run_dir/steps/pw/phase.json")"
 cmp -s "$run_dir/steps/pw/phase.json" "$fake/runner/work/steps/pw/phase.json" || fail "phase.json did not reach the runner's step directory"
-grep -qF 'rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json' "$fake/kubectl.log" &&
-  grep -qE '^pw [^ ]+ .* background-start\.json background-end\.json( |$)' "$fake/job-files-runs" ||
+grep -qF 'rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json replay-prepared.json' "$fake/kubectl.log" &&
+  grep -qE '^pw [^ ]+ .* background-start\.json background-end\.json .*webhooks\.json( |$)' "$fake/job-files-runs" ||
   fail "replay-mix does not ship the phase's files, the two background counts and the window sender's record with the step's files: $(cat "$fake/job-files-runs")"
 
 ! grep -qF -- ' -c envoy-dispatch --timestamps ' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"

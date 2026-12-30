@@ -21,6 +21,7 @@ func TestTheLayoutTableShowsThePoolSizesTheRunSet(t *testing.T) {
 	for _, row := range []string{
 		"| dispatch | api,rooms | 2 | 4 | 8Gi | DISPATCH_POOL_SIZE_ROOMS=6, DISPATCH_POOL_SIZE_SHARED=32 |",
 		"| dispatch-worker | worker | 1 | 2 | 4Gi | the defaults |",
+		"The step's layout.json holds no size of the listener.",
 	} {
 		if !strings.Contains(b.String(), row) {
 			t.Errorf("the Layout table lacks %q:\n%s", row, b.String())

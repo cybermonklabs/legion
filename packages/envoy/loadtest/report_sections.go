@@ -24,7 +24,15 @@ const (
 type stepLayout struct {
 	Layout      string             `json:"layout"`
 	Deployments []layoutDeployment `json:"deployments"`
+	Listener    *layoutListener    `json:"listener,omitempty"`
 	Pods        []layoutPod        `json:"pods"`
+}
+
+// layoutListener is the size of the run's one listener pod, which takes the sessions and the webhooks. A
+// larger load takes a larger pod, so the result names the size beside production's one pod.
+type layoutListener struct {
+	CPU    string `json:"cpu"`
+	Memory string `json:"memory"`
 }
 
 type layoutDeployment struct {
@@ -187,6 +195,7 @@ type reportBackground struct {
 	Prewindow        *reportPrewindow        `json:"prewindow,omitempty"`
 	PrewindowNotPart string                  `json:"prewindow_not_part,omitempty"`
 	Webhooks         *webhooksSummary        `json:"webhooks,omitempty"`
+	CIRecords        *ciRecordsRecord        `json:"ci_records,omitempty"`
 	CompactionSweep  *compactionSweepReading `json:"compaction_sweep,omitempty"`
 	UpkeepRecount    *upkeepRecountReading   `json:"upkeep_recount,omitempty"`
 	OneSourceSeed    *copyOneSourceSeed      `json:"one_source_seed,omitempty"`
@@ -203,6 +212,11 @@ func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {
 	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
 	for _, d := range l.Deployments {
 		fmt.Fprintf(b, "| %s | %s | %d | %s | %s | %s |\n", d.Name, strings.Join(d.Roles, ","), d.Replicas, d.CPU, d.Memory, poolSettingsText(d.Pools))
+	}
+	if l.Listener == nil {
+		fmt.Fprintf(b, "\nThe step's %s holds no size of the listener.\n", layoutFileName)
+	} else {
+		fmt.Fprintf(b, "\nThe sessions and the webhooks go to one listener pod of %s CPU and %s.\n", l.Listener.CPU, l.Listener.Memory)
 	}
 	if len(l.Pods) == 0 {
 		return
@@ -226,6 +240,47 @@ func poolSettingsText(pools map[string]string) string {
 	return strings.Join(parts, ", ")
 }
 
+// owedLoop is what one background loop owed before and after the measured window. A cell is a count, or
+// says that the loop was unmeasured, inactive or not counted at that end.
+type owedLoop struct {
+	Loop  string `json:"loop"`
+	Unit  string `json:"unit"`
+	Start string `json:"start"`
+	End   string `json:"end"`
+	How   string `json:"how"`
+}
+
+func (bg reportBackground) owedLoops() []owedLoop {
+	var rows []owedLoop
+	for at, f := range []*backgroundFile{bg.Start, bg.End} {
+		if f == nil {
+			continue
+		}
+		for _, l := range f.Loops {
+			i := slices.IndexFunc(rows, func(r owedLoop) bool { return r.Loop == l.Loop })
+			if i < 0 {
+				i = len(rows)
+				rows = append(rows, owedLoop{Loop: l.Loop, Unit: l.Unit, Start: "—", End: "—"})
+			}
+			r, cell := &rows[i], countOf(f, l.Loop)
+			if at == 0 {
+				r.Start, r.How = cell, l.How
+				continue
+			}
+			r.End = cell
+			why := map[string]string{"unmeasured": l.Unmeasured, "inactive": l.Inactive}[cell]
+			if why == "" || strings.Contains(r.How, why) {
+				continue
+			}
+			if r.How != "" {
+				r.How += "; "
+			}
+			r.How += "at the window's end, " + cell + ": " + why
+		}
+	}
+	return rows
+}
+
 func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	fmt.Fprint(b, "\n## Background work\n\n")
 	if bg.Start == nil && bg.End == nil {
@@ -234,41 +289,6 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 		return
 	}
 	defer renderPrewindowMarkdown(b, bg)
-	type row struct {
-		unit, how, start, end string
-	}
-	rows := map[string]*row{}
-	var order []string
-	add := func(f *backgroundFile, end bool) {
-		if f == nil {
-			return
-		}
-		for _, l := range f.Loops {
-			r := rows[l.Loop]
-			if r == nil {
-				r = &row{unit: l.Unit, start: "—", end: "—"}
-				rows[l.Loop] = r
-				order = append(order, l.Loop)
-			}
-			cell := countOf(f, l.Loop)
-			if !end {
-				r.start, r.how = cell, l.How
-				continue
-			}
-			r.end = cell
-			why := map[string]string{"unmeasured": l.Unmeasured, "inactive": l.Inactive}[cell]
-			if why != "" && !strings.Contains(r.how, why) {
-				ended := "at the window's end, " + cell + ": " + why
-				if r.how == "" {
-					r.how = ended
-				} else {
-					r.how += "; " + ended
-				}
-			}
-		}
-	}
-	add(bg.Start, false)
-	add(bg.End, true)
 	switch {
 	case bg.Start == nil:
 		fmt.Fprintf(b, "The step holds no %s: the owed work at the window's start was not counted.\n\n", backgroundStartFile)
@@ -280,9 +300,8 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	}
 	fmt.Fprintln(b, "| loop | unit | owed at start | owed at end | how |")
 	fmt.Fprintln(b, "| --- | --- | --- | --- | --- |")
-	for _, name := range order {
-		r := rows[name]
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", name, r.unit, r.start, r.end, strings.ReplaceAll(r.how, "|", "\\|"))
+	for _, r := range bg.owedLoops() {
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", r.Loop, r.Unit, r.Start, r.End, strings.ReplaceAll(r.How, "|", "\\|"))
 	}
 	fmt.Fprintf(b, "\n%s\n", compactionSweepSentence(bg.CompactionSweep))
 	fmt.Fprintf(b, "\n%s\n", searchUpkeepSentence(bg.Start, bg.End))
