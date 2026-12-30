@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "parentcopy",
+    srcs = [
+        "activate.go",
+        "apply.go",
+        "batch.go",
+        "doc.go",
+        "export.go",
+        "gate.go",
+        "issue_queue.go",
+        "issue_text.go",
+        "marks.go",
+        "run.go",
+        "slots.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/upkeep/parentcopy",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/versions",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
+    ],
+)
