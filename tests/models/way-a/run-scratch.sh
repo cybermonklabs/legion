@@ -150,7 +150,7 @@ sim_one() { local f main init mode sess inv x t=$SECONDS out e bad; IFS=$'\t' re
   x=$(work="$work/simcopy/$f.$main.$init.$mode"; mkdir -p "$work"; copy_of "$f" "$mode" "$sess") || { echo "BAD $f $main $init $mode"; return; }
   case $inv in core) inv=$corenames;; paths) inv="AtLeastOnceP DirectMailPrivate";; marks) inv="MarkedNotFrozenWithMail MarkedWokenForMail NothingMeansHandled";; stranded) inv=NoStranded;; variant) inv="VP1 VP2 VP3";; esac
   # A rule that the form breaks itself hides each later one, so a row can leave it out.
-  [ -z "$less" ] || { inv=" $inv "; [[ $inv == *" $less "* ]] || { echo "BAD $f $main has no $less"; return; }; inv=${inv/ $less / }; }
+  [ -z "$less" ] || { inv=" $inv "; local z; for z in ${less//,/ }; do [[ $inv == *" $z "* ]] || { echo "BAD $f $main has no $z"; return; }; inv=${inv/ $z / }; done; }
   out="$work/sim.$f.$main.$init.$mode"
   timeout -k 10 "$LIMIT" "$q" run "$x" --main "$main" --init "$init" --invariants $inv --max-samples "${BASESAMPLES:-20000}" --max-steps 60 --seed 0x51a7 --verbosity 2 > "$out" 2>&1; e=$?
   bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$inv" | grep .)" | tr '\n' ' ')
@@ -269,16 +269,25 @@ whys() { fault_why restored-mailbox-id-kept $d/way_a.qnt wayAReadService rsOldMa
     fault_why list-not-kept $d/$src.qnt wayARuns listNotKeptTest single-own; done; return 0; }
 # The searches with no fault, on ours, on the snapshot that ours is made from, and on the newest file of its author.
 conj_of() { m="$1" conjuncts "$2"; }
-form_one() { local src main init mode sess inv seed x out e bad names; IFS=$'\t' read -r src main init mode sess inv seed <<< "$1"
+form_one() { local src main init mode sess inv seed less z x out e bad names; IFS=$'\t' read -r src main init mode sess inv seed less <<< "$1"
   mkdir -p "$work/form/$src"; x=$(work="$work/form/$src.$main.$mode.$seed"; mkdir -p "$work"; m="$d/$src.qnt" copy_of none "$mode" "$sess") || { echo "BAD $1"; return; }
   case $inv in core) names=$({ conj_of "$d/$src.qnt" wayAChecks | grep -v wayAOtherChecks; conj_of "$d/$src.qnt" wayAOtherChecks; } | tr '\n' ' ');; marks) names="MarkedNotFrozenWithMail MarkedWokenForMail NothingMeansHandled";; esac
+  for z in ${less//,/ }; do names=" $names "; [[ $names == *" $z "* ]] || { echo "BAD $1"; return; }; names=${names/ $z / }; done
   out="$work/form/$src.$main.$mode.$seed.out"
   timeout -k 10 "$LIMIT" "$q" run "$x" --main "$main" --init "$init" --invariants $names --max-samples 20000 --max-steps 60 --seed "$seed" --mbt --out-itf "$out.json" --verbosity 2 > "$out" 2>&1; e=$?
   bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$names" | grep .)" | tr '\n' ' '); [ $e = 0 ] && bad=""
-  echo "FORM $src $main $init $mode $sess seed=$seed exit=$e broken=[$bad] states=$(grep -c '^\[State' "$out")"
+  echo "FORM $src $main $init $mode $sess seed=$seed exit=$e broken=[$bad] states=$(grep -c '^\[State' "$out")${less:+ without=$less}"
   [ $e -gt 1 ] && tail -4 "$out" | cut -c1-300
   [ $e = 1 ] && { echo "##### $src $main $mode seed=$seed [$bad]"; node $d/itf.cjs "$out.json" 180 | tail -${TAIL:-60}; } > "$out.brief"; return 0; }
 export -f form_one conj_of conjuncts
+# Two more rules that break on the form: each on the three sources by three seeds, then the searches without them.
+formmore() { local src s; export corenames="$(echo $core)"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' none wayASim initLogRestore single-own two core NoRepeat resend-only wayASim initLogRestore single-own two core NoRepeat \
+    none wayAMarksSim initLongStop single-own two marks MarkedNotFrozenWithMail,NothingMeansHandled | xargs -d '\n' -P 3 -I{} bash -c 'sim_one "$1"' _ {} | sort
+  for src in way_a base working; do for s in 0x51a7 0xb1 0xb2; do
+    printf '%s\twayASim\tinitLogRestore\tsingle-own\ttwo\tcore\t%s\t\n' $src $s
+    printf '%s\twayAMarksSim\tinitLongStop\tsingle-own\ttwo\tmarks\t%s\tMarkedNotFrozenWithMail\n' $src $s; done; done | xargs -d '\n' -P 7 -I{} bash -c 'form_one "$1"' _ {} | sort | tee "$work/formmore.out"
+  cat "$work"/form/*.brief 2>/dev/null | head -1500; [ "$(grep -c '^FORM' "$work/formmore.out")" = 18 ]; }
 forms() { local src s; for src in way_a base working; do for s in 0x51a7 0xb1 0xb2; do
     printf '%s\twayAMarksSim\tinitLongStop\tsingle-own\ttwo\tmarks\t%s\n' $src $s
     printf '%s\twayATinyLossTlc\tinit\tsingle-own\tone\tcore\t%s\n' $src $s
@@ -300,6 +309,7 @@ for want in "$@"; do
     basefaults) step basefaults basefaults || rc=1 ;;
     basesims) step basesims basesims || rc=1 ;;
     simform) step simform simform || rc=1 ;;
+    formmore) step formmore formmore || rc=1 ;;
     oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
     peel:*) step peel peels ${want#peel:} || rc=1 ;;
     near) step near near || rc=1 ;;
