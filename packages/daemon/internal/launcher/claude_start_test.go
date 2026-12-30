@@ -21,7 +21,7 @@ import (
 
 func (c *keeperRig) next(t *testing.T, dsnFile string, generation uint64) *keeperRig {
 	t.Helper()
-	return &keeperRig{t: t, k: keeperOnDisk(t, c, dsnFile, generation), conn: c.conn, log: c.log, transcript: c.transcript, record: c.record}
+	return &keeperRig{t: t, k: keeperOnDisk(t, c, dsnFile, generation), conn: c.conn, log: c.log, transcript: c.transcript, sources: c.sources, record: c.record}
 }
 
 func (c *keeperRig) confirmOverSocketAndDie(t *testing.T, line string) {
