@@ -134,7 +134,7 @@ func (l *ownerLanes) place(ctx context.Context, c *chain, window int) error {
 		if send.dest.lane == nil || send.reading == reading {
 			continue
 		}
-		private, err := reading.private(send.dest.lane)
+		private, err := reading.private(&ownerLane{project: send.event.project(), writtenPrivate: send.dest.lane.writtenPrivate})
 		taken := private && send.privateCopyTaken()
 		if err != nil || taken {
 			send.reading = nil
