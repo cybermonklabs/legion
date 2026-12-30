@@ -14,6 +14,47 @@ import {
   marker,
   prepareCodex,
 } from "./host-records-codex-host";
+import {
+  codexCorrectedWords,
+  codexKilledAfterTheHook,
+  codexKilledAtTheTake,
+  codexLateWhileDispatchIsAway,
+  codexOtherModeAfterTheUpgrade,
+  codexRetryWithItsOwnKey,
+} from "./host-records-codex-later-copies";
+import { codexEarlyReturn, codexEarlyReturnResumeOnly, codexEarlyReturnMissingRecords } from "./host-records-early-return";
+import { codexDroppedHook } from "./host-records-codex-dropped-hook";
+import { codexReplayInodeFollows, codexNatsPersonAndTopic } from "./host-records-codex-follow-restore";
+import { codexQueuedOrder, codexRetryAfter72h } from "./host-records-codex-review-orders";
+import { isAnsweredRow, isAskedRow, requireNoScriptFault } from "./host-records-codex-code-mode";
+import { codexCodeMode } from "./host-records-codex-code-mode-cases";
+import { codexCutOffTurn } from "./host-records-codex-cut-off";
+import { codexLostControllerLane } from "./host-records-codex-lost-lane";
+import {
+  codexForkTopics,
+  codexForkTopicsSaveBeforeRegister,
+  codexForkTopicsNewProcess,
+  codexLoadedForkResume,
+  codexLoadedNewResume,
+} from "./host-records-codex-fork-topics";
+import { codexTornSentUpgrade, codexTornSentReturnAndBack } from "./host-records-codex-torn-sent-upgrade";
+import { codexNewThreadRoleHeld, codexNewThreadRoleAbsent } from "./host-records-codex-role-new";
+import {
+  codexNewThreadRoleMovedKill,
+  codexNewThreadRolePerson,
+  codexNewThreadRoleWaiting,
+} from "./host-records-codex-moved-mail";
+import {
+  codexPodQueueOfAThreadThatWent,
+  codexQueueHistoryUnreadableOnce,
+  codexResumeHookCut,
+  codexResumeSharedTopic,
+  codexToolsAfterNew,
+  codexSourceEventUnderAnotherEnvelope,
+  codexWorkerKilledBeforeTheAdd,
+  codexWorkerPluginRestart,
+} from "./host-records-codex-review-cases";
+import { codexLoadedRoleResume } from "./host-records-codex-role-resume";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import { podRun } from "./host-records-codex-pod";
@@ -38,6 +79,7 @@ import type { Rig } from "./host-records-host";
 import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Schedule, Selection } from "./host-records-options";
+import { noticeWithoutATool } from "./host-records-codex-notice-turn";
 import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
 import { type RetrySession, retriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
@@ -51,7 +93,12 @@ import {
   saveFinal,
   until,
 } from "./host-records-runtime";
-import { damagedRecords, type RecordsHost, silentRecords } from "./host-records-unanswered-records";
+import {
+  damagedRecords,
+  type RecordsHost,
+  removedRecords,
+  silentRecords,
+} from "./host-records-unanswered-records";
 
 export type CodexContext = {
   rig: Rig;
@@ -121,6 +168,7 @@ export class CodexScenarios {
     this.relay.recordFiles.push({ session: () => host.id, path: () => host.recordsPath });
     return host;
   }
+  /** How a session is stopped at a row: Codex stands still until the message is in its queue and the plugin's own process is stopped. */
   private cutSession(host: CodexHost): CutSession {
     return {
       relay: this.relay,
@@ -247,10 +295,7 @@ export class CodexScenarios {
       host
         .rollouts()
         .some(({ rows }) =>
-          rows.some(
-            ({ row }) =>
-              row.payload?.type === "function_call" && row.payload.call_id === `call_${id}`
-          )
+          rows.some(({ row }) => isAskedRow(row, id))
         )
         ? true
         : undefined
@@ -390,10 +435,7 @@ export class CodexScenarios {
       !host
         .rollouts()
         .some(({ rows }) =>
-          rows.some(
-            ({ row }) =>
-              row.payload?.type === "function_call_output" && row.payload.call_id === `call_${tool}`
-          )
+          rows.some(({ row }) => isAnsweredRow(row, tool))
         ),
       "The tool ended before the whole burst came, so this run shows no burst"
     );
@@ -782,6 +824,78 @@ export class CodexScenarios {
     let hasFailed = false;
     try {
       switch (`${schedule.case}/${schedule.name}`) {
+        case "handled/loaded-role-resume":
+          await codexLoadedRoleResume(this, dir);
+          break;
+        case "handled/new-thread-role-held":
+          await codexNewThreadRoleHeld(this, dir);
+          break;
+        case "handled/new-thread-role-absent":
+          await codexNewThreadRoleAbsent(this, dir);
+          break;
+        case "handled/new-thread-role-person":
+          await codexNewThreadRolePerson(this, dir);
+          break;
+        case "handled/new-thread-role-moved-kill":
+          await codexNewThreadRoleMovedKill(this, dir);
+          break;
+        case "handled/new-thread-role-waiting":
+          await codexNewThreadRoleWaiting(this, dir);
+          break;
+        case "handled/worker-plugin-restart":
+          await codexWorkerPluginRestart(this, dir);
+          break;
+        case "handled/worker-killed-before-the-add":
+          await codexWorkerKilledBeforeTheAdd(this, dir);
+          break;
+        case "handled/pod-thread-archived-queued":
+          await codexPodQueueOfAThreadThatWent(this, dir, "archive");
+          break;
+        case "handled/pod-thread-deleted-queued":
+          await codexPodQueueOfAThreadThatWent(this, dir, "delete");
+          break;
+        case "upgrade/source-event-under-another-envelope":
+          await codexSourceEventUnderAnotherEnvelope(this, dir);
+          break;
+        case "upgrade/queue-history-unreadable-once":
+          await codexQueueHistoryUnreadableOnce(this, dir);
+          break;
+        case "follows/resume-hook-cut":
+          await codexResumeHookCut(this, dir);
+          break;
+        case "follows/tools-after-new":
+          await codexToolsAfterNew(this, dir);
+          break;
+        case "follows/resume-shared-topic":
+          await codexResumeSharedTopic(this, dir, false);
+          break;
+        case "follows/resume-shared-topic-role":
+          await codexResumeSharedTopic(this, dir, true);
+          break;
+        case "upgrade/torn-sent-upgrade":
+          await codexTornSentUpgrade(this, dir);
+          break;
+        case "upgrade/torn-sent-return-and-back":
+          await codexTornSentReturnAndBack(this, dir);
+          break;
+        case "follows/fork-topics":
+          await codexForkTopics(this, dir);
+          break;
+        case "follows/fork-topics-save-before-register":
+          await codexForkTopicsSaveBeforeRegister(this, dir);
+          break;
+        case "follows/fork-topics-new-process":
+          await codexForkTopicsNewProcess(this, dir);
+          break;
+        case "follows/loaded-fork-resume":
+          await codexLoadedForkResume(this, dir);
+          break;
+        case "follows/loaded-new-resume":
+          await codexLoadedNewResume(this, dir);
+          break;
+        case "handled/cut-off-turn":
+          await codexCutOffTurn(this, dir);
+          break;
         case "conformance/store-unavailable":
         case "outage/before-admission":
           await this.outage(await this.started(dir), "read");
@@ -797,6 +911,12 @@ export class CodexScenarios {
           break;
         case "outage/records-damaged":
           await damagedRecords(this.recordsOf(await this.started(dir)));
+          break;
+        case "outage/records-removed":
+          await removedRecords(this.recordsOf(await this.started(dir)));
+          break;
+        case "outage/notice-without-a-tool":
+          await noticeWithoutATool(this, await this.started(dir));
           break;
         case "outage/line-stops-nothing":
           await lineStopsNothing(this.lineOf(await this.started(dir)));
@@ -847,6 +967,20 @@ export class CodexScenarios {
           );
           break;
         }
+        case "handled/code-mode-first-output":
+        case "handled/code-mode-turn-end":
+        case "handled/code-mode-escape":
+          await codexCodeMode(this, schedule.name, dir);
+          break;
+        case "handled/dropped-hook":
+          await codexDroppedHook(this, dir);
+          break;
+        case "handled/nats-restore-person-and-topic":
+          await codexNatsPersonAndTopic(this, dir);
+          break;
+        case "handled/queued-before-next":
+          await codexQueuedOrder(this, dir);
+          break;
         case "handled/after-answer":
           await this.afterAnswer(await this.started(dir));
           break;
@@ -918,6 +1052,39 @@ export class CodexScenarios {
         case "handled/codex-go-back":
           await goBack(this, dir);
           break;
+        case "upgrade/killed-after-the-hook":
+          await codexKilledAfterTheHook(this, dir);
+          break;
+        case "upgrade/killed-at-the-take":
+          await codexKilledAtTheTake(this, dir);
+          break;
+        case "upgrade/other-mode-after-the-upgrade":
+          await codexOtherModeAfterTheUpgrade(this, dir);
+          break;
+        case "handled/retry-with-its-own-key":
+          await codexRetryWithItsOwnKey(this, dir);
+          break;
+        case "handled/corrected-words":
+          await codexCorrectedWords(this, dir);
+          break;
+        case "handled/late-while-dispatch-is-away":
+          await codexLateWhileDispatchIsAway(this, dir);
+          break;
+        case "upgrade/early-return":
+          await codexEarlyReturn(this, dir);
+          break;
+        case "upgrade/early-return-synthetic-resume-only":
+          await codexEarlyReturnResumeOnly(this, dir);
+          break;
+        case "upgrade/early-return-missing-records":
+          await codexEarlyReturnMissingRecords(this, dir);
+          break;
+        case "upgrade/replay-inode-follows":
+          await codexReplayInodeFollows(this, dir);
+          break;
+        case "upgrade/attempt-two-after-72h":
+          await codexRetryAfter72h(this, dir);
+          break;
         case "upgrade/legacy-takeover":
           await legacyTakeover(this, dir);
           break;
@@ -957,6 +1124,9 @@ export class CodexScenarios {
           );
           break;
         }
+        case "follows/lost-controller-lane":
+          await codexLostControllerLane(this, dir);
+          break;
         case "origin/session-dispatch-collision":
           await originCollision(this, dir);
           break;
@@ -975,8 +1145,10 @@ export class CodexScenarios {
         default:
           throw new Refusal(`No Codex implementation for ${schedule.case}/${schedule.name}`);
       }
+      requireNoScriptFault();
     } catch (error) {
       hasFailed = true;
+      requireNoScriptFault(error);
       throw error;
     } finally {
       await saveFinal(this.hosts.slice(from), hasFailed);
