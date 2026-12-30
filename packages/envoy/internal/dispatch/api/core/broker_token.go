@@ -13,8 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -24,12 +24,12 @@ import (
 )
 
 func isDispatchJudge(actor model.Actor) bool {
-	return actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
+	return actor.Kind == "session" && actor.Service != nil && *actor.Service == cipheroauth.DispatchJudge
 }
 
 func hasDispatchJudgeShape(credential *model.Credential) bool {
 	return credential != nil && credential.ReadOnly &&
-		credential.ProjectScope == ciphertoken.ProjectScopeNone && len(credential.Projects) == 0
+		credential.ProjectScope == cipheroauth.ProjectScopeNone && len(credential.Projects) == 0
 }
 
 func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool {
@@ -129,16 +129,16 @@ func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphert
 
 func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
-	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	oneProject := (caller.ProjectScope == cipheroauth.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
 	switch {
 	case caller.ApproveOnly:
 		scopes = brokerApproveOnlyScopes
 	case caller.Approve:
 		scopes = brokerSignInApproveScopes
-	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson && caller.Consented != nil:
+	case caller.Person != "" && caller.ProjectScope == cipheroauth.ProjectScopePerson && caller.Consented != nil:
 		scopes = caller.Consented
-	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson:
+	case caller.Person != "" && caller.ProjectScope == cipheroauth.ProjectScopePerson:
 		scopes = brokerPersonScopes
 	case caller.LegionStatus && oneProject:
 		scopes = daemonTokenScopes

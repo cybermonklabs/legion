@@ -8,8 +8,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,13 +19,13 @@ import (
 
 func LiveDaemonToken(jkt string) ciphertoken.Introspection {
 	token := apitest.LiveNamedToken(jkt)
-	token.Session, token.Scope = core.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject, ciphertoken.ScopeLegionStatus
+	token.Session, token.Scope = core.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject, cipheroauth.ScopeLegionStatus
 	return token
 }
 
 func LiveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
 	token := apitest.LiveNamedToken(jkt)
-	token.Session, token.Scope, token.Projects = core.LegionDaemonSessionPrefixForTest+key, ciphertoken.ScopeLegionStatus, []string{key}
+	token.Session, token.Scope, token.Projects = core.LegionDaemonSessionPrefixForTest+key, cipheroauth.ScopeLegionStatus, []string{key}
 	return token
 }
 

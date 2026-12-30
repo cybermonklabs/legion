@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -35,7 +35,7 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 	} {
 		req := httptest.NewRequest(route.Method, "/api/v2/probe", nil)
 		req = core.AdmitCallerForTest(req, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
-			Actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
+			Actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: cipheroauth.ProjectScopeDeploys}},
 		}))
 		res := httptest.NewRecorder()
 		api.ServerWriteNeedsASignedInPersonForTest(s, route, func(w http.ResponseWriter, _ *http.Request) {
@@ -391,7 +391,7 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 	const token, public = "the-deploy-records-token", "the-job-token-it-replaces"
 	rig.Broker.Says(token, apitest.DeploysOnlyToken(caller.Jkt))
 	publicAnswer := apitest.DeploysOnlyToken(caller.Jkt)
-	publicAnswer.ProjectScope, publicAnswer.Scope = ciphertoken.ProjectScopePublic, ""
+	publicAnswer.ProjectScope, publicAnswer.Scope = cipheroauth.ProjectScopePublic, ""
 	rig.Broker.Says(public, publicAnswer)
 
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "DEPL", "A public project's issue", "A document to approve.\n")

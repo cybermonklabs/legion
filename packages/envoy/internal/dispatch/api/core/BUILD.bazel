@@ -458,6 +458,8 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
@@ -469,8 +471,6 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",
-        "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",

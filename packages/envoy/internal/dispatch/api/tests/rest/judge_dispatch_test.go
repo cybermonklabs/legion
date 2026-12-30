@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -16,26 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/cipher/judge"
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -45,8 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -64,56 +47,22 @@ type judgeDispatchFixture struct {
 	rig          *testserver.PrivateProjectRig
 	judge, other *http.Client
 	services     map[string]*cipherclient.Client
-	dispatch     judge.Dispatch
+	dispatch     ciphertest.JudgeDispatch
 	issuer       *apitest.ServiceTokenIssuer
 }
 
 func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	t.Helper()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	issuers := []oidc.NamedIssuer{{URL: issuer.URL()}}
-	pods, err := kubernetes.New(kubernetes.Config{
-		Issuers: issuers, ExchangeIssuers: issuers, ExchangeAudience: judgeExchangeAudience,
-		Reads: []kubernetes.ReadEntry{
+	brokerURL := ciphertest.NewExchangeBroker(t, ciphertest.ExchangeConfig{
+		IssuerURL: issuer.URL(), Audience: judgeExchangeAudience,
+		Reads: []ciphertest.ExchangeRead{
 			{Account: judgeFixtureAccount, Service: judgeFixtureService, Session: judgeFixtureService},
 			{Account: publisherFixtureAccount, Service: publisherFixtureService, Session: publisherFixtureService},
 			{Account: readerFixtureAccount, Service: "example-reader", Session: "example-reader"},
 		},
+		IntrospectAs: apitest.ServiceTokenSubject,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokens := oauthstore.New(brokerstoretest.Open(t).Pool)
-	_, err = tokens.Secret(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	provider, err := oauth.New(oauth.Config{
-		DeviceLifetime: time.Minute, RefreshLifetime: time.Hour, AccessLifetime: time.Minute, ProofSkew: time.Minute,
-		Exchange: oauth.ExchangeConfig{Registry: registry},
-	}, tokens)
-	if err != nil {
-		t.Fatal(err)
-	}
-	brokerMux := http.NewServeMux()
-	brokerMux.HandleFunc("POST /v1/oauth/token", func(w http.ResponseWriter, r *http.Request) {
-		provider.Token(w, r, oauth.TokenHooks{})
-	})
-	brokerMux.HandleFunc("POST "+ciphertoken.IntrospectPath, func(w http.ResponseWriter, r *http.Request) {
-		answer, err := provider.IntrospectAs(r.Context(), r.FormValue("token"), identity.Account{Kind: kubernetes.Kind, Address: apitest.ServiceTokenSubject})
-		if err != nil {
-			http.Error(w, "introspection failed", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(answer)
-	})
-	broker := httptest.NewServer(brokerMux)
-	testcleanup.Add(t, broker.Close)
 
 	dispatchServer := httptest.NewUnstartedServer(nil)
 	testcleanup.Add(t, dispatchServer.Close)
@@ -122,7 +71,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 		Oidc: issuer.Verifier(t), AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
 		BrokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
-				BrokerURL: broker.URL, Origins: []string{origin},
+				BrokerURL: brokerURL, Origins: []string{origin},
 				Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, "fixture-introspection-caller")),
 				Replay:  dpopreplay.NewPatientDPoPProofsForTest(database.Pool), ServesReadOnly: true,
 				Address: auth.ForwardedAddress,
@@ -143,12 +92,12 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 		claims := issuer.Claims(account, judgeExchangeAudience)
 		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": "judge-fixture-pod"}}
 		projected := apitest.AccountTokenFile(t, issuer.Mint(t, issuer.Signing, claims))
-		key, err := proof.NewKey()
+		key, err := ciphertest.NewKey()
 		if err != nil {
 			t.Fatal(err)
 		}
 		trade, err := cipherclient.New(cipherclient.Config{
-			BrokerURL: cipheraddr.New(broker.URL), Key: key, Subject: cipherclient.NewProjectedToken(projected), NoLauncherCredential: true,
+			BrokerURL: cipheraddr.New(brokerURL), Key: key, Subject: cipherclient.NewProjectedToken(projected), NoLauncherCredential: true,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -162,7 +111,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	judgeHTTP := client(judgeTrade)
 	return judgeDispatchFixture{rig: rig, judge: judgeHTTP, other: client(exchange(readerFixtureAccount)), issuer: issuer,
 		services: map[string]*cipherclient.Client{judgeFixtureService: judgeTrade, publisherFixtureService: exchange(publisherFixtureAccount)},
-		dispatch: judge.Dispatch{BaseURL: dispatchServer.URL, HTTP: judgeHTTP},
+		dispatch: ciphertest.JudgeDispatch{BaseURL: dispatchServer.URL, HTTP: judgeHTTP},
 	}
 }
 
@@ -219,10 +168,10 @@ func TestTheJudgeReadsPublicDispatchWithAccessAccountsListed(t *testing.T) {
 	for _, path := range judgeFixturePaths(private, privateAsk) {
 		f.expectStatus(t, f.judge, http.MethodGet, path, http.StatusNotFound)
 	}
-	if assignee, err := f.dispatch.Assignee(t.Context(), private); assignee != "" || !errors.Is(err, judge.ErrNoIssue) {
+	if assignee, err := f.dispatch.Assignee(t.Context(), private); assignee != "" || !errors.Is(err, ciphertest.ErrJudgeNoIssue) {
 		t.Fatalf("private assignee = %q, %v; want no issue", assignee, err)
 	}
-	if ask, err := f.dispatch.Ask(t.Context(), privateAsk); ask.ID != "" || !errors.Is(err, judge.ErrNoAsk) {
+	if ask, err := f.dispatch.Ask(t.Context(), privateAsk); ask.ID != "" || !errors.Is(err, ciphertest.ErrJudgeNoAsk) {
 		t.Fatalf("private ask = %+v, %v; want no ask", ask, err)
 	}
 	broker := testserver.NewContractRig(t)
@@ -230,31 +179,13 @@ func TestTheJudgeReadsPublicDispatchWithAccessAccountsListed(t *testing.T) {
 	assertJudgeUsesPublicContentOnly(t, broker, f, public, private, privateAsk)
 }
 
-func assertPrivateAssigneeFallsBack(t *testing.T, broker *apitest.ContractRig, dispatch *judge.Dispatch, issue string) {
+func assertPrivateAssigneeFallsBack(t *testing.T, broker *apitest.ContractRig, dispatch *ciphertest.JudgeDispatch, issue string) {
 	t.Helper()
-	broker.RequestMachine.Assignees = dispatch
-	log := &storetest.LockedLog{}
-	broker.RequestMachine.Log = slog.New(slog.NewTextHandler(log, nil))
+	logged := broker.Broker.ReadAssigneesFrom(dispatch)
 
-	key := apitest.ContractSigningKey(t)
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	enrollment, credential := uuid.NewString(), uuid.NewString()
-	ctx := t.Context()
-	if _, err := broker.BrokerStore.Pool.Exec(ctx, `insert into launcher_credentials
-		(id, host, key_thumbprint, public_jwk, expires_at) values ($1, 'test-host', $2, '{}', now() + interval '1 hour')`,
-		credential, thumbprint); err != nil {
-		t.Fatal(err)
-	}
 	project, _, _ := strings.Cut(issue, "-")
 	claim := "legion-" + strings.ToLower(project+"-"+issue) + "-planner"
-	if _, err := broker.BrokerStore.Pool.Exec(ctx, `insert into enrollments
-		(id, kind, runtime_id, claim, thumbprint, launcher_credential_id, lease_expires_at)
-		values ($1, 'pod', 'test-pod', $2, $3, $4, now() + interval '1 hour')`, enrollment, claim, thumbprint, credential); err != nil {
-		t.Fatal(err)
-	}
+	enrollment, key := broker.Broker.NewPodEnrollment(t, claim)
 	req := broker.Request(t, apitest.ContractSession{EnrollmentID: enrollment, Key: key}, "Check this shared credential", "SHARED_KEY")
 	if req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("request state = %q, record = %v; want a pending human decision", req.State, req.RecordID)
@@ -265,65 +196,18 @@ func assertPrivateAssigneeFallsBack(t *testing.T, broker *apitest.ContractRig, d
 			t.Errorf("the shared request is not listed for %s after an unreadable assignee", reader)
 		}
 	}
-	if count := strings.Count(log.String(), requests.AssigneeUnreadMessage); count != 1 || !strings.Contains(log.String(), "issue="+issue) {
+	if count := strings.Count(logged(), ciphertest.AssigneeUnreadMessage); count != 1 || !strings.Contains(logged(), "issue="+issue) {
 		t.Errorf("routing logged %d assignee failures; want one naming the missing issue %s", count, issue)
 	}
-}
-
-type judgeReadProbe struct {
-	http.RoundTripper
-	reads chan judgeReadStatus
-}
-
-type judgeReadStatus struct {
-	path   string
-	status int
-}
-
-func (p judgeReadProbe) RoundTrip(r *http.Request) (*http.Response, error) {
-	response, err := p.RoundTripper.RoundTrip(r)
-	read := judgeReadStatus{path: r.URL.Path}
-	if response != nil {
-		read.status = response.StatusCode
-	}
-	p.reads <- read
-	return response, err
-}
-
-type judgeHandoffProbe struct {
-	*requests.Machine
-	set      *policy.Set
-	handoffs chan map[string]any
-}
-
-func (p judgeHandoffProbe) JudgeRequestState(context.Context, string) (string, error) {
-	return "pending", nil
-}
-
-func (p judgeHandoffProbe) RecordScope(context.Context, string) (*policy.Set, string, error) {
-	return p.set, "fixture-scope", nil
-}
-
-func (p judgeHandoffProbe) LogJudged(_ context.Context, _, _ string, row map[string]any) (requests.JudgedLog, error) {
-	p.handoffs <- row
-	return requests.JudgedLog{Write: requests.JudgedWritten}, nil
 }
 
 func assertJudgeUsesPublicContentOnly(t *testing.T, broker *apitest.ContractRig, f judgeDispatchFixture, public, private, privateAsk string) {
 	t.Helper()
 	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE",
 		apitest.AccountTokenFile(t, f.issuer.MintMethod(t, apitest.ServiceTokenAudience)))
-	broker.RequestMachine.Projects = projectaccess.New(f.dispatch.BaseURL, account, nil)
+	broker.Broker.ReadProjectsFrom(f.dispatch.BaseURL, account)
 	enrollment := broker.NewSession(t, apitest.BrokerTestPerson)
 	const key = "SHARED_KEY"
-	current := policytest.Current(t, memory.New(policytest.Judged(
-		policytest.Secret(key, policy.OwnerShared, policy.TierHuman, "fixture-value"), 900, "Read the cited decision.")))
-	probe := judgeHandoffProbe{Machine: broker.RequestMachine, set: current.Get(), handoffs: make(chan map[string]any, 1)}
-	read := f.dispatch
-	client := *read.HTTP
-	reads := make(chan judgeReadStatus, 8)
-	client.Transport = judgeReadProbe{RoundTripper: client.Transport, reads: reads}
-	read.HTTP = &client
 	modelCalls := make(chan []byte, 4)
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -331,34 +215,27 @@ func assertJudgeUsesPublicContentOnly(t *testing.T, broker *apitest.ContractRig,
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer model.Close()
-	runner := judge.New(t.Context(), judge.Options{
-		Policy: current, Dispatch: read, Requests: probe,
-		Model: judge.Model{ID: "test-model", Endpoint: agentloop.Endpoint{
-			Kind: agentloop.OpenAIChat, BaseURL: model.URL,
-			Token: func(context.Context) (string, error) { return "fixture-model-token", nil },
-		}},
+	runner := broker.Broker.NewJudgeRunner(t, ciphertest.JudgeRun{
+		Dispatch: f.dispatch, ModelURL: model.URL, EnrollmentID: enrollment.EnrollmentID, Secret: key, Approver: apitest.ContractApprover,
 	})
-	pending := requests.PendingRequest{RecordID: "fixture-request", EnrollmentID: enrollment.EnrollmentID,
-		Secrets: []string{key}, Decided: []string{key}, LifetimeSeconds: new(600), Approver: apitest.ContractApprover}
-	pending.Reason = "Read the decision on " + private
-	runner.Consider(pending)
-	row := testwait.Receive(t, "private request handed to a person", probe.handoffs)
+	reads := runner.Reads
+	runner.Consider("Read the decision on " + private)
+	row := testwait.Receive(t, "private request handed to a person", runner.Handoffs)
 	if row["asked"] != false || !strings.Contains(apitest.AsJSON(t, row), "belongs to a private project") || len(reads) != 0 || len(modelCalls) != 0 {
 		t.Fatalf("private request: row=%v, content reads=%d, model calls=%d; want project handoff before any content read", row, len(reads), len(modelCalls))
 	}
 
-	pending.Reason = "Read dispatch://" + public + "/ask/" + privateAsk
-	runner.Consider(pending)
-	row = testwait.Receive(t, "public request completed after the model call", probe.handoffs)
+	runner.Consider("Read dispatch://" + public + "/ask/" + privateAsk)
+	row = testwait.Receive(t, "public request completed after the model call", runner.Handoffs)
 	if row["asked"] != true || len(reads) != 3 || len(modelCalls) == 0 {
 		t.Fatalf("public reason: row=%v, content reads=%d, model calls=%d; want model input after exactly three content reads", row, len(reads), len(modelCalls))
 	}
 	body := <-modelCalls
-	var last judgeReadStatus
+	var last ciphertest.JudgeRead
 	for range 3 {
 		last = <-reads
 	}
-	if last.path != "/api/v1/asks/"+privateAsk || last.status != http.StatusNotFound {
+	if last.Path != "/api/v1/asks/"+privateAsk || last.Status != http.StatusNotFound {
 		t.Fatalf("cited private ask read = %+v; want the actual private UUID and 404", last)
 	}
 	var call struct {
@@ -384,7 +261,7 @@ func assertJudgeUsesPublicContentOnly(t *testing.T, broker *apitest.ContractRig,
 			}
 			text = parts[0].Text
 		}
-		var data judge.Data
+		var data ciphertest.JudgeData
 		if err := json.Unmarshal([]byte(text), &data); err != nil {
 			t.Fatal(err)
 		}
@@ -473,12 +350,12 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 		projects                           []string
 		readOnly                           bool
 	}{
-		{name: "judge-not-read-only", service: judgeFixtureService, projectScope: ciphertoken.ProjectScopePublic},
-		{name: "judge-project-scoped", service: judgeFixtureService, scope: ciphertoken.ScopeRead,
-			projectScope: oauthwire.ProjectScopeReadPerson, readOnly: true},
+		{name: "judge-not-read-only", service: judgeFixtureService, projectScope: cipheroauth.ProjectScopePublic},
+		{name: "judge-project-scoped", service: judgeFixtureService, scope: cipheroauth.ScopeRead,
+			projectScope: cipheroauth.ProjectScopeReadPerson, readOnly: true},
 		{name: "judge-named-project", service: judgeFixtureService,
-			projectScope: ciphertoken.ProjectScopeNamed, projects: []string{apitest.BrokerTestProject}},
-		{name: "publisher-not-read-only", service: publisherFixtureService, projectScope: ciphertoken.ProjectScopePublic},
+			projectScope: cipheroauth.ProjectScopeNamed, projects: []string{apitest.BrokerTestProject}},
+		{name: "publisher-not-read-only", service: publisherFixtureService, projectScope: cipheroauth.ProjectScopePublic},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := apitest.ReadOnlyToken(caller.Jkt)
@@ -490,7 +367,7 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 				t.Fatalf("the verifier resolved %+v (%v), want the %s service before its shape gate", actor, err, row.service)
 			}
 			if credential := actor.Credential; credential.ReadOnly != row.readOnly ||
-				credential.ProjectScope != oauthwire.BaseProjectScope(row.projectScope) || !slices.Equal(credential.Projects, row.projects) {
+				credential.ProjectScope != cipheroauth.BaseProjectScope(row.projectScope) || !slices.Equal(credential.Projects, row.projects) {
 				t.Fatalf("the verifier resolved credential %+v, not the malformed shape under test", credential)
 			}
 			var routes []routeProbe
@@ -539,14 +416,14 @@ func TestCallerIntrospectionKeepsEachServiceShapeCondition(t *testing.T) {
 		change        func(*model.Credential)
 	}{
 		{"judge-not-read-only", judgeFixtureService, func(credential *model.Credential) { credential.ReadOnly = false }},
-		{"judge-project-scoped", judgeFixtureService, func(credential *model.Credential) { credential.ProjectScope = ciphertoken.ProjectScopePerson }},
+		{"judge-project-scoped", judgeFixtureService, func(credential *model.Credential) { credential.ProjectScope = cipheroauth.ProjectScopePerson }},
 		{"judge-named-project", judgeFixtureService, func(credential *model.Credential) { credential.Projects = []string{apitest.BrokerTestProject} }},
 		{"publisher-not-read-only", publisherFixtureService, func(credential *model.Credential) { credential.ReadOnly = false }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			actor, _, err := api.ServerBrokerTokenActorForTest(f.rig.Served, f.Class(row.service).Request(t, http.MethodGet, "/api/v2/me", nil))
 			if err != nil || actor.Service == nil || *actor.Service != row.service || actor.Credential == nil ||
-				!actor.Credential.ReadOnly || actor.Credential.ProjectScope != ciphertoken.ProjectScopeNone || len(actor.Credential.Projects) != 0 {
+				!actor.Credential.ReadOnly || actor.Credential.ProjectScope != cipheroauth.ProjectScopeNone || len(actor.Credential.Projects) != 0 {
 				t.Fatalf("the real broker's %s token resolved to %+v (%v), want its valid read-only shape", row.service, actor, err)
 			}
 			credential := *actor.Credential

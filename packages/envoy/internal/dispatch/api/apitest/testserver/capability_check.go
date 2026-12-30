@@ -17,7 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -73,7 +74,7 @@ func capabilityRequestCaller(t *testing.T, rig *BrokerTokenRig, database *store.
 			t.Fatalf("read the actual capability credential's broker identity: %d %s", response.Code, response.Body)
 		}
 		caller.person, caller.session, caller.pod = answer.Person, answer.Session, answer.PersonPod
-		caller.tieSession = answer.Person != "" && answer.ProjectScope != ciphertoken.ProjectScopeResults
+		caller.tieSession = answer.Person != "" && answer.ProjectScope != cipheroauth.ProjectScopeResults
 		parts := strings.Split(request.Header.Get("DPoP"), ".")
 		if len(parts) != 3 {
 			t.Fatal("the capability request has no readable DPoP claims")
