@@ -74,6 +74,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
 
+- The runtime suite (`internal/runtime/runtimetest`) checks the same process contract in tmux and Agent Sandbox for Oh My Pi and Claude Code.
+  A runtime that can freeze a place without replacing its processes also tests freeze and thaw through `runtime.Freezer`.
+
 - Tasks that reuse an agent wait for that agent to be free.
   An independent task with an available agent may start while another task is running.
 
@@ -141,6 +144,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
+  Dispatch's typed answer alone decides whether a native issue takes a slot.
+  Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
@@ -317,6 +322,55 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   A pod's home goes with the pod; each role's `/tmp` and `/var/tmp` are on the pod's volume.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
+
+- A Claude Code launch that names its claim takes ownership of its session before the launcher reads the session's saved files: claim, session, launch generation and an id of that one opening, in a row of the session table.
+  Each of its saves reads that row in the transaction of the write, and is refused where another opening owns the session.
+  A new opening adds an empty line to the row of each of its files, or makes the row, so a launcher that compares only a row's byte length with the one it last saved finds that the row moved.
+  For the same reason each of its saves leaves the row longer than it was.
+  After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
+  A launcher of a release without this ownership that starts late, and reads the rows only after a later opening took them, can still save over them.
+  In the same transaction the opening adds the whole lines of the transcript and of the host-record file that the row lacks, up to the first one that is not valid UTF-8 or holds a zero byte, and before the agent starts it writes the row to the file.
+  So the file begins with the exact bytes of its row, except where the two really differ and the local file is taken: the first save then replaces the row.
+  Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
+  The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
+  At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
+  Where a file holds exactly the bytes of its row, empty lines included, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
+  The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
+  The names of its three files are part of that ownership: an opening that names other files is refused, so the names are fixed from the first release on.
+  The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
+  The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
+  A start writes the saved records back where the local file is missing or does not begin with them.
+  A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.
+
+- Before a requested save answers that transcript rows or host records are saved, it reads them back from the database and compares them with the file.
+  On one connection it reads back only the records behind the prefix that it confirmed last, where the new prefix extends that one; a new connection starts again from the first byte, since it can reach a restored database.
+  The receipt of a row names its session, journal, transcript incarnation, launch generation and opening.
+  The save socket takes rows of the keeper's own transcript and a prefix of its own host-record file, and refuses a row of any other path.
+  An opening that another one replaced gets no receipt and saves nothing more.
+  A new opening notes a transcript write by a launcher that takes no ownership, as during a rollback, and each later opening reports it until the host acknowledges it with a checkpoint that is saved.
+
+- The Claude bridge reports a sent person's input as withdrawn only when exact lifecycle evidence says it was cancelled before starting.
+  Otherwise a Stop returns outcome-not-known without listing it as withdrawn.
+  A line that repeats an input (`repeats`) is a later copy of the same message.
+  It takes the place of a copy that still waits, or that went to Claude Code and has no answer yet: that copy's own line then ends as `repeat_pending`, so Claude Code gets the message once.
+  Two connections are read in no fixed order, so a message's first line can also come after its later copy.
+  The later copy then keeps its place, and the first line ends as `repeat_pending`, or with the answer that a Stop already gave.
+  A later copy of a message that Claude Code confirmed is refused as `repeat_pending` and never queued, so the plugin gives it back and finds the message's line in the transcript when it comes again.
+  Claude Code can echo an input and then drop it, so an echo confirms nothing by itself.
+  One that comes after Claude Code started the input, or said that it completed, counts.
+  An earlier one is only noted, and it counts once Claude Code says that the input completed, or names it in a result that ran a turn, also after its step.
+  An input that Claude Code dropped stays dropped, also when an echo of it comes after that, so a later copy goes to Claude Code.
+  An echo of a message's first line with no other word can also mean that Claude Code had the input before, so the bridge refuses that line as `repeat_pending` and ends its step.
+  It still counts the message as with Claude Code: a later copy waits for what Claude Code says of it, and a Stop that caught the line says that the outcome is not known.
+  An input whose step ended with none of these stays open.
+  Its answer can come at any later time or never, so it gives its place at its connection back; a connection has 64 places, and reads no further line while messages that wait hold all of them.
+  Claude Code's later word that it dropped such an input makes the message not taken, and a Stop answers outcome-not-known.
+  A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
+  A later copy of a message that a Stop answered gets the Stop's answer, `withdrawn` or `not_known`, and does not run; once Claude Code says that it dropped each input of the message, `not_known` becomes `withdrawn`.
+  Where a copy names an input that this bridge never had, as after a move to a new pod, a Stop answers outcome-not-known, since the first copy may have run at the earlier bridge.
+  A connection that asked for no capabilities gets `withdrawn` for each person's message that a Stop found with Claude Code, and never `not_known`: a plugin that does not ask takes that for a failed delivery, and the message would come again after the Stop.
+  It gets `repeat_pending` only for a line that names an input (`inputUuid` or `repeats`), and such a plugin names none.
+  Stable input UUIDs prevent a repeated tuple from creating another synthetic turn, and capability-negotiated inbox replies are correlated by request id so an unsettled repeat cannot block later mail.
 
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.

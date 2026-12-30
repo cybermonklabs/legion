@@ -224,6 +224,8 @@ function chordText(
 
 export const PANEL_ATTRIBUTE = "data-anchored-panel";
 const IN_PANEL = `[${PANEL_ATTRIBUTE}]`;
+export const WAITING_PANEL_ATTRIBUTE = "data-waiting-panel";
+const WAITING_PANEL = `[${WAITING_PANEL_ATTRIBUTE}]`;
 const LIST_TRIGGER = '[aria-haspopup="listbox"]';
 
 const COMMIT_ON_BLUR_TYPES: Record<string, true> = {
@@ -266,7 +268,12 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }
-  if (takesText(target) || target.closest(IN_PANEL) !== null) {
+  const panel = target.closest(IN_PANEL);
+  if (
+    takesText(target) ||
+    (panel !== null && panel.getAttribute("aria-modal") !== "true") ||
+    document.querySelector(WAITING_PANEL) !== null
+  ) {
     return true;
   }
   if (target instanceof HTMLInputElement) {

@@ -7,12 +7,11 @@ import {
   textPrimaryOnSurface,
 } from "../theme/classes";
 import {
-  card,
   textMutedOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
-import { usePanelDismiss } from "./usePanelDismiss";
+import { PanelPopover } from "./PanelPopover";
 
 export interface ContextUsage {
   readonly contextWindow: number;
@@ -50,9 +49,6 @@ export interface ContextRingProps {
 export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): ReactNode {
   const share = contextShare(usage);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-
-  usePanelDismiss({ onOpenChange, open, panelRef, triggerRef });
 
   if ((usage === undefined || share === undefined) && !open) return null;
   const reading = usage === undefined || share === undefined ? undefined : { share, usage };
@@ -65,7 +61,7 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
       : `${count.format(reading.usage.tokens)} of ${count.format(reading.usage.contextWindow)} tokens`;
   const filled = reading === undefined ? 0 : (CIRCUMFERENCE * reading.share) / 100;
   return (
-    <span className="relative shrink-0">
+    <span className="shrink-0">
       <button
         aria-expanded={open}
         aria-haspopup="dialog"
@@ -113,38 +109,44 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
           )}
         </span>
       </button>
-      {open ? (
-        <div
-          aria-label="Context window"
-          className={`absolute right-0 bottom-full z-10 mb-2 w-80 max-w-[calc(100vw-1rem)] rounded-lg border p-3 shadow-lg ${card}`}
-          data-testid="agent-context-popover"
-          ref={panelRef}
-          role="dialog"
-        >
-          <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>Context window</p>
-          {reading === undefined ? (
-            <p className={`mt-1 text-xs ${textSecondaryOnSurface}`}>{NO_READING_TEXT}</p>
-          ) : (
-            <>
-              <p className={`mt-1 text-xs tabular-nums ${textMutedOnSurface}`}>
-                {figures} · {reading.share}%
-              </p>
+      <PanelPopover
+        align="right"
+        anchorRef={triggerRef}
+        className="w-80 p-3"
+        data-testid="agent-context-popover"
+        escapeAnywhere
+        focusOnOpen={false}
+        label="Context window"
+        makesRoom={false}
+        onOpenChange={onOpenChange}
+        open={open}
+        side="top"
+        sideOffset={8}
+        tabLeavesTo="next"
+      >
+        <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>Context window</p>
+        {reading === undefined ? (
+          <p className={`mt-1 text-xs ${textSecondaryOnSurface}`}>{NO_READING_TEXT}</p>
+        ) : (
+          <>
+            <p className={`mt-1 text-xs tabular-nums ${textMutedOnSurface}`}>
+              {figures} · {reading.share}%
+            </p>
+            <span
+              aria-hidden="true"
+              className={`mt-2 block h-1.5 w-full overflow-hidden rounded-full ${progressTrack}`}
+            >
               <span
-                aria-hidden="true"
-                className={`mt-2 block h-1.5 w-full overflow-hidden rounded-full ${progressTrack}`}
-              >
-                <span
-                  className={`block h-full rounded-full bg-current ${shareText}`}
-                  style={{ width: `${reading.share}%` }}
-                />
-              </span>
-              <p className={`mt-2 text-xs ${textSecondaryOnSurface}`}>
-                {near ? NEARLY_FULL_TEXT : FILLING_TEXT}
-              </p>
-            </>
-          )}
-        </div>
-      ) : null}
+                className={`block h-full rounded-full bg-current ${shareText}`}
+                style={{ width: `${reading.share}%` }}
+              />
+            </span>
+            <p className={`mt-2 text-xs ${textSecondaryOnSurface}`}>
+              {near ? NEARLY_FULL_TEXT : FILLING_TEXT}
+            </p>
+          </>
+        )}
+      </PanelPopover>
     </span>
   );
 }

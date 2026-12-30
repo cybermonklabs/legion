@@ -1,10 +1,10 @@
-import { Button, Dialog, DialogPopup, Field, Input } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
 import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { usePackageDialog } from "../shell/useDialog";
+import { AppDialog } from "../shell/AppDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
 const BLANK_REFUSAL = "The new version needs a summary of what changed.";
@@ -27,7 +27,6 @@ export function NameVersionDialog({
   const [summary, setSummary] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const held = useHeldThroughAnswer(saving);
-  const dialog = usePackageDialog({ initialFocusRef: inputRef, onClose, open });
 
   if (!open) {
     return null;
@@ -52,49 +51,49 @@ export function NameVersionDialog({
   };
 
   return (
-    <Dialog {...dialog.root}>
-      <DialogPopup
-        {...dialog.popup}
-        aria-label="Name this version"
-        backdrop={40}
-        className="space-y-3 xl:any-pointer-coarse:space-y-4"
-        placement="top-card"
-        width="sm"
-      >
-        <h2 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Name this version</h2>
-        <Field label="What changed?">
-          <Input
-            {...heldField(held)}
-            onChange={(event) => setSummary(event.target.value)}
-            onKeyDown={handleInputKeyDown}
-            ref={inputRef}
-            value={summary}
-          />
-        </Field>
-        {error === null ? null : (
-          <p className={`text-sm ${dangerText}`} role="alert">
-            {error instanceof SendStoppedError
-              ? stoppedWriteNote("the new version", "made", {
-                  anew: "Saving it again names a new version.",
-                })
-              : "Could not name this version. Try again."}
-          </p>
-        )}
-        <div className="flex items-center justify-end gap-2">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button
-            onClick={(event) => {
-              armHeldClick(event);
-              commit();
-            }}
-            pending={held}
-            refused={refusal}
-            variant="primary"
-          >
-            {held ? "Saving…" : "Save"}
-          </Button>
-        </div>
-      </DialogPopup>
-    </Dialog>
+    <AppDialog
+      backdrop={40}
+      className="space-y-3 xl:any-pointer-coarse:space-y-4"
+      initialFocusRef={inputRef}
+      label="Name this version"
+      onClose={onClose}
+      placement="top-card"
+      width="sm"
+    >
+      <h2 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Name this version</h2>
+      <Field label="What changed?">
+        <Input
+          {...heldField(held)}
+          onChange={(event) => setSummary(event.target.value)}
+          onKeyDown={handleInputKeyDown}
+          ref={inputRef}
+          value={summary}
+        />
+      </Field>
+      {error === null ? null : (
+        <p className={`text-sm ${dangerText}`} role="alert">
+          {error instanceof SendStoppedError
+            ? stoppedWriteNote("the new version", "made", {
+                anew: "Saving it again names a new version.",
+              })
+            : "Could not name this version. Try again."}
+        </p>
+      )}
+      <div className="flex items-center justify-end gap-2">
+        <Button onClick={onClose}>Cancel</Button>
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
+            commit();
+          }}
+          pending={held}
+          refused={refusal}
+          tabIndex={refusal === undefined ? undefined : -1}
+          variant="primary"
+        >
+          {held ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </AppDialog>
   );
 }

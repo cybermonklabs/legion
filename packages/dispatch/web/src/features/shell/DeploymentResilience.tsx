@@ -145,8 +145,6 @@ function spendAskedChunkReload(): void {
   spendChunkReload(askedAt);
 }
 
-/**
- */
 function chunkReloadRecordable(now: number): boolean {
   try {
     const before = window.sessionStorage.getItem(CHUNK_RELOADS_STORAGE_KEY);
@@ -275,8 +273,6 @@ function holdsUnkeptInput(): boolean {
   return false;
 }
 
-/**
- */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const reload = usePersonReload();
@@ -324,38 +320,38 @@ export function DeploymentResilience(): ReactNode {
     return () => window.removeEventListener("focus", checkForUpdate);
   }, []);
 
-  if (!updateAvailable) {
-    return null;
-  }
-
   return (
-    <section
-      aria-label="A new version is available"
-      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-(--layer-notice) mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
-      ref={bannerRef}
-      role="status"
-    >
-      <p className={`text-sm ${textSecondaryOnSurface}`}>
-        {reload.held
-          ? UNSAVED_HOLD_WORDS
-          : "A new version is available - Reload to receive all updates"}
-      </p>
-      <div className="flex shrink-0 items-center gap-2">
-        <Button onClick={reload.press} type="button" variant="primary">
-          Reload
-        </Button>
-        <Button
-          aria-label="Dismiss update notice"
-          onClick={() => {
-            dismissed.current = true;
-            setUpdateAvailable(false);
-          }}
-          type="button"
-          variant="ghost"
+    <div aria-live="off" className="contents">
+      {updateAvailable ? (
+        <section
+          aria-label="A new version is available"
+          className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-(--layer-notice) mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
+          ref={bannerRef}
+          role="status"
         >
-          Dismiss
-        </Button>
-      </div>
-    </section>
+          <p className={`text-sm ${textSecondaryOnSurface}`}>
+            {reload.held
+              ? UNSAVED_HOLD_WORDS
+              : "A new version is available - Reload to receive all updates"}
+          </p>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button onClick={reload.press} type="button" variant="primary">
+              Reload
+            </Button>
+            <Button
+              aria-label="Dismiss update notice"
+              onClick={() => {
+                dismissed.current = true;
+                setUpdateAvailable(false);
+              }}
+              type="button"
+              variant="ghost"
+            >
+              Dismiss
+            </Button>
+          </div>
+        </section>
+      ) : null}
+    </div>
   );
 }
