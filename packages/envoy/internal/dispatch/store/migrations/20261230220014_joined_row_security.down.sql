@@ -25,6 +25,8 @@ drop trigger zz_row_security_stamp_unfilled on public.pull_request_window_facts;
 drop trigger zz_row_security_stamp on public.pull_request_window_facts;
 drop trigger zz_row_security_stamp_unfilled on public.pull_request_window_checks;
 drop trigger zz_row_security_stamp on public.pull_request_window_checks;
+drop trigger zz_row_security_stamp_unfilled on public.pull_request_window_check_first_reads;
+drop trigger zz_row_security_stamp on public.pull_request_window_check_first_reads;
 drop trigger zz_row_security_stamp_unfilled on public.pull_request_reviews;
 drop trigger zz_row_security_stamp on public.pull_request_reviews;
 drop trigger zz_row_security_stamp_unfilled on public.pull_request_reads_owed;

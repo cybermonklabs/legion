@@ -3312,7 +3312,7 @@ if tg_op = 'INSERT' or (new.payload is distinct from old.payload or new.type is 
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.payload ->> 'repo'), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(case when t.type in ('issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') then jsonb_build_array(t.payload -> 'number') when t.type = 'merge_window.stack_lending_changed' then jsonb_path_query_array(t.payload, '$.lending[*].lower') || jsonb_path_query_array(t.payload, '$.lending[*].lender') else '[]'::jsonb end) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.payload ->> 'repo'), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
-marked_every_project := coalesce(((t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array['access_group.changed', 'github_repository.invalidated', 'message.accepted', 'message.answered', 'message.created', 'message.deleted', 'message.delivery', 'message.edited', 'message.withdrawn', 'plan.recorded', 'priority.updated', 'references.published', 'step.recorded', 'user_agent_state.updated']) or t.type <> all (array['access_group.changed', 'architecture.sync_failed', 'architecture.synced', 'artifact.approved', 'artifact.changes_requested', 'artifact.created', 'artifact.human_edited', 'artifact.removed', 'artifact.renamed', 'artifact.restored', 'artifact.version', 'ask.anchor_refreshed', 'ask.answered', 'ask.asked_of', 'ask.edited', 'ask.follower_added', 'ask.follower_removed', 'ask.handed_back', 'ask.opened', 'ask.resolved', 'ask.rewrite_failed', 'ask.rewriting', 'block.invalid', 'block.repaired', 'check.state_changed', 'child.added', 'child.removed', 'child.status', 'comment.anchor_refreshed', 'comment.answered', 'comment.created', 'comment.deleted', 'comment.delivery', 'comment.edited', 'comment.reopened', 'comment.resolved', 'controller.feed', 'decision.kept', 'deploy.recorded', 'deploy.written', 'document.retired', 'github_repository.invalidated', 'handoff.recorded', 'issue.claimed', 'issue.closed', 'issue.created', 'issue.deployed', 'issue.eligibility_changed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed', 'issue.released', 'issue.role_holders_changed', 'issue.stopped', 'issue.updated', 'merge_bot.group_recorded', 'merge_window.stack_lending_changed', 'message.accepted', 'message.answered', 'message.created', 'message.deleted', 'message.delivery', 'message.edited', 'message.withdrawn', 'plan.recorded', 'priority.updated', 'project.access_changed', 'project.controller_changed', 'project.created', 'project.updated', 'references.published', 'result.recorded', 'result.retracted', 'result.superseded', 'role.undelivered', 'settings.architecture_source.updated', 'settings.project_default_assignee.updated', 'settings.repo_project.updated', 'settings.spec_source.updated', 'step.recorded', 'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted', 'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed', 'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated', 'workflow.report.accepted', 'workflow.task.changed', 'workflow.wait.acknowledged', 'workflow.wait.declared', 'pull_request.finalized', 'workflow.task.github_readiness.changed'])) or t.type = 'merge_bot.group_recorded' or t.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and t.payload ->> 'repo' is null), false);
+marked_every_project := coalesce(((t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array['access_group.changed', 'github_repository.invalidated', 'message.accepted', 'message.answered', 'message.created', 'message.deleted', 'message.delivery', 'message.edited', 'message.withdrawn', 'plan.recorded', 'priority.updated', 'references.published', 'step.recorded', 'user_agent_state.updated']) or t.type <> all (array['access_group.changed', 'architecture.sync_failed', 'architecture.synced', 'artifact.approved', 'artifact.changes_requested', 'artifact.created', 'artifact.human_edited', 'artifact.removed', 'artifact.renamed', 'artifact.restored', 'artifact.version', 'ask.anchor_refreshed', 'ask.answered', 'ask.asked_of', 'ask.edited', 'ask.follower_added', 'ask.follower_removed', 'ask.handed_back', 'ask.opened', 'ask.resolved', 'ask.rewrite_failed', 'ask.rewriting', 'block.invalid', 'block.repaired', 'check.state_changed', 'child.added', 'child.removed', 'child.status', 'comment.anchor_refreshed', 'comment.answered', 'comment.created', 'comment.deleted', 'comment.delivery', 'comment.edited', 'comment.reopened', 'comment.resolved', 'controller.feed', 'decision.kept', 'deploy.recorded', 'deploy.written', 'document.retired', 'github_repository.invalidated', 'handoff.recorded', 'issue.claimed', 'issue.closed', 'issue.created', 'issue.deployed', 'issue.eligibility_changed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed', 'issue.released', 'issue.role_holders_changed', 'issue.stopped', 'issue.updated', 'merge_bot.group_recorded', 'merge_window.stack_lending_changed', 'message.accepted', 'message.answered', 'message.created', 'message.deleted', 'message.delivery', 'message.edited', 'message.withdrawn', 'node.changed', 'plan.recorded', 'priority.updated', 'project.access_changed', 'project.controller_changed', 'project.created', 'project.updated', 'references.published', 'result.recorded', 'result.retracted', 'result.superseded', 'role.undelivered', 'settings.architecture_source.updated', 'settings.project_default_assignee.updated', 'settings.repo_project.updated', 'settings.spec_source.updated', 'step.recorded', 'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted', 'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed', 'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated', 'workflow.report.accepted', 'workflow.task.changed', 'workflow.wait.acknowledged', 'workflow.wait.declared', 'pull_request.finalized', 'workflow.task.github_readiness.changed'])) or t.type = 'merge_bot.group_recorded' or t.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and t.payload ->> 'repo' is null), false);
 if tg_op = 'UPDATE' and not was_unfilled then was_unfilled := ('*' = any(old.target_project_keys)) and not marked_every_project; end if;
 t := new;
 t := new;
@@ -7503,6 +7503,75 @@ return new;
 end
 $$;
 revoke all on function public.pull_request_reviews_row_security_stamp() from public;
+create or replace function public.pull_request_window_check_first_reads_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.pull_request_window_check_first_reads%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_values text[] := '{}'::text[];
+source_fact_1_exists boolean := false;
+source_fact_2_required boolean := false; source_fact_2_parties text[] := '{}'::text[];
+source_fact_3_exists boolean := false;
+source_fact_4_exists boolean := false;
+source_fact_5_exists boolean := false;
+source_fact_6_exists boolean := false;
+source_fact_7_exists boolean := false;
+
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_window_check_first_reads' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_window_check_first_reads_source_rule' and fill.done_at is not null) then
+  new.target_project_keys := old.target_project_keys;
+  new.target_owner_required := old.target_owner_required;
+  new.target_parties := old.target_parties;
+  new.source_rule_required := old.source_rule_required;
+  new.words_unread := old.words_unread;
+  return new;
+end if;
+t := new;
+if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
+end if;
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo)) then
+if (t.number) is not null then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+    perform 1 from public.pull_request_items p where (p.number = t.number) and (p.repo = regexp_replace(lower(t.repo), '\.git$', '')) order by p.repo, p.number for key share;
+  end if;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_items p where (p.number = t.number) and (p.repo = regexp_replace(lower(t.repo), '\.git$', '')) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_exists, source_fact_4_exists, source_fact_5_exists, source_fact_6_exists, source_fact_7_exists;
+end if;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select project from (select null::text as project where false) source where project <> '!') copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  if exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied) then
+    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+    new.copied_owner_required := true;
+  else
+    new.copied_parties := '{}'::text[];
+    new.copied_owner_required := false;
+  end if;
+end if;
+t := new;
+select * into k from (select case when (not (not source_fact_1_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_6_exists) then null::boolean else not (source_fact_4_exists) or (source_fact_5_exists) or (source_fact_3_exists) or exists (select from jsonb_array_elements(jsonb_build_array(t.number)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) end as key_source_rule_required, case when (source_fact_7_exists) then null::boolean else (source_fact_3_exists) or exists (select from jsonb_array_elements(jsonb_build_array(t.number)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) end as key_words_unread from (values (0)) one) expected;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+new.source_rule_required := k.key_source_rule_required;
+new.words_unread := k.key_words_unread;
+return new;
+end
+$$;
+revoke all on function public.pull_request_window_check_first_reads_row_security_stamp() from public;
 create or replace function public.pull_request_window_checks_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -14648,6 +14717,11 @@ get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_pull_request_reviews', (coalesce(nullif(current_setting('dispatch.keys_passed_pull_request_reviews', true), ''), '0')::bigint + passed)::text, true);
 end if;
+update public.pull_request_window_check_first_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (lower(t.repo) = any(array[case when right(p.repo, 4) <> '.git' then p.repo end, p.repo || '.git']) and p.number = t.number and p.repo = regexp_replace(lower(t.repo), '\.git$', '')) and ('pull_request_window_check_first_reads' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_pull_request_window_check_first_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_pull_request_window_check_first_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.pull_request_window_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (lower(t.repo) = any(array[case when right(p.repo, 4) <> '.git' then p.repo end, p.repo || '.git']) and p.number = t.number and p.repo = regexp_replace(lower(t.repo), '\.git$', '')) and ('pull_request_window_checks' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
@@ -14667,7 +14741,7 @@ else
   if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.number is distinct from old.number or new.repo is distinct from old.repo) then return null; end if;
   if old.target_project_keys is null and new.target_project_keys is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null and not (fill.table_name = 'events' and fill.done_at is not null and not exists (select from public.key_fills own where own.table_name = 'events_source_rule' and own.started_at is not null)));
-    if not (started && array['events', 'pull_request_item_heads', 'merge_window_merge_groups', 'merge_bot_stagings', 'delivery_runs', 'ci_merged_head_runs', 'delivery_changes', 'merge_bot_merges', 'merge_bot_outcomes', 'merge_bot_pull_request_claims', 'merge_bot_run_causes', 'merge_bot_staging_cancels', 'merge_bot_staging_left', 'merge_bot_staging_pushes', 'merge_bot_tells', 'merge_bot_tree_checks', 'merge_window_events', 'merge_window_label_writes', 'merge_window_stack_lending', 'pull_request_attribution_moves', 'pull_request_event_window_checks', 'pull_request_former_heads', 'pull_request_reads_owed', 'pull_request_reviews', 'pull_request_window_checks', 'pull_request_window_facts', 'pull_request_window_files']) then return null; end if;
+    if not (started && array['events', 'pull_request_item_heads', 'merge_window_merge_groups', 'merge_bot_stagings', 'delivery_runs', 'ci_merged_head_runs', 'delivery_changes', 'merge_bot_merges', 'merge_bot_outcomes', 'merge_bot_pull_request_claims', 'merge_bot_run_causes', 'merge_bot_staging_cancels', 'merge_bot_staging_left', 'merge_bot_staging_pushes', 'merge_bot_tells', 'merge_bot_tree_checks', 'merge_window_events', 'merge_window_label_writes', 'merge_window_stack_lending', 'pull_request_attribution_moves', 'pull_request_event_window_checks', 'pull_request_former_heads', 'pull_request_reads_owed', 'pull_request_reviews', 'pull_request_window_check_first_reads', 'pull_request_window_checks', 'pull_request_window_facts', 'pull_request_window_files']) then return null; end if;
   end if;
   perform 1 from public.pull_request_items held where held.ctid = new.ctid for update;
 if (started is null or 'events' = any(started)) then
@@ -15064,6 +15138,20 @@ update public.pull_request_reviews t set "target_project_keys" = t."target_proje
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_pull_request_reviews', (coalesce(nullif(current_setting('dispatch.keys_passed_pull_request_reviews', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (started is null or 'pull_request_window_check_first_reads' = any(started)) then
+update public.pull_request_window_check_first_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where lower(t.repo) = any(array[case when right(p.repo, 4) <> '.git' then p.repo end, p.repo || '.git']) and p.number = t.number and p.repo = regexp_replace(lower(t.repo), '\.git$', '');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_pull_request_window_check_first_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_pull_request_window_check_first_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_window_check_first_reads' = any(started)) then
+update public.pull_request_window_check_first_reads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where lower(t.repo) = any(array[case when right(p.repo, 4) <> '.git' then p.repo end, p.repo || '.git']) and p.number = t.number and p.repo = regexp_replace(lower(t.repo), '\.git$', '');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_pull_request_window_check_first_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_pull_request_window_check_first_reads', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (started is null or 'pull_request_window_checks' = any(started)) then
