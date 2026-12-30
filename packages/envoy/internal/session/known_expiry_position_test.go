@@ -72,6 +72,29 @@ func TestAnOpenSetClosesOnlyOnceItsSessionHasCaughtUp(t *testing.T) {
 	}
 }
 
+func TestNoProofPassesWhatARelayWaitsFor(t *testing.T) {
+	t.Parallel()
+	old := positionNow.Add(-47 * time.Hour)
+	for _, row := range []struct {
+		name     string
+		waiting  []ExpiryCandidate
+		through  uint64
+		caughtUp bool
+	}{
+		{"nothing waits", nil, 9, true},
+		{"old mail waits", []ExpiryCandidate{positionMail(4, 60*time.Hour)}, 3, false},
+		{"mail that is stored ahead of this clock waits", []ExpiryCandidate{positionMail(4, -time.Hour)}, 3, true},
+	} {
+		relay := StartExpiryProgress(bus.SessionPosition{StreamID: positionStream, Start: 1}, time.Time{}, nil)
+		for _, message := range row.waiting {
+			relay.Take(message, message.Sequence)
+		}
+		if proof := relay.Limit(ExpiryProof{From: 1, Through: 9, CaughtUp: true, At: positionNow}, old); proof.Through != row.through || proof.CaughtUp != row.caughtUp {
+			t.Errorf("%s: the proof is %+v, want it through %d and caught up: %t", row.name, proof, row.through, row.caughtUp)
+		}
+	}
+}
+
 func TestTheMarginIsCountedOnTheConsumersClock(t *testing.T) {
 	t.Parallel()
 	e := KnownExpiry{Open: openAfter(4, positionAge-time.Second)}
