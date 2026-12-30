@@ -261,7 +261,7 @@ func (w *workflowRuntime) reconcileTaskAdmissionRead(ctx context.Context, listed
 		reconcile = w.admission.Reconcile
 	}
 	settle := func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		return reconcile(ctx, tx, candidates, 0, intake.DispatchConsumerPosition{})
+		return reconcile(ctx, tx, candidates, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 	}
 	if recovery != nil && (len(candidates) > 0 || len(retained) > 0) {
 		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)

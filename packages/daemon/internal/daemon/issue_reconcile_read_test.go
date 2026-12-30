@@ -222,8 +222,9 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 
 func (r *issueReconcileRig) release(t *testing.T) {
 	t.Helper()
-	if _, err := intake.ApplyFact(t.Context(), r.w.pool, "dispatch", "reconcile-release",
-		intake.DispatchConsumerPosition{AckFloorStream: 1 << 40, Idle: true}, r.w.handlers...); err != nil {
+	position := heldPosition(r.w.admission, 1<<40)
+	position.Source = dispatchSourceOf(t, r.w.consumers)
+	if _, err := intake.ApplyFact(t.Context(), r.w.pool, "dispatch", "reconcile-release", position, r.w.handlers...); err != nil {
 		t.Fatalf("release the hold: %v", err)
 	}
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)
@@ -343,7 +344,7 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 		t.Fatalf("%s after the replay during the hold = %+v, want it at work as it stood", reconcileRunning, got)
 	}
 
-	_, target := rig.w.admission.HoldTarget()
+	_, target := rig.w.admission.HoldBarrier()
 	behind, err := rig.w.consumers.DispatchPosition(t.Context(), target)
 	if err != nil {
 		t.Fatalf("read the Dispatch position before catch-up: %v", err)
