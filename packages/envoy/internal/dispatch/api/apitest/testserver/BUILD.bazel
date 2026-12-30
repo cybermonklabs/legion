@@ -397,7 +397,10 @@ go_library(
         "write_advice_declined_asks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver",
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/acpview/rights:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
