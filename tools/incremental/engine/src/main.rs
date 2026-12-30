@@ -23,7 +23,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--take-turns] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
@@ -49,6 +49,9 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
           the directories sets and loads that older engines kept
 version   prints the commit from which this program was built, with +dirty where its tree differed from it
 
+--take-turns
+          two units that disturbed each other when they ran side by side run one after the other in the next run, so that the
+          run after it can keep both. Without it both start again in each run
 --force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
@@ -84,6 +87,7 @@ struct Options {
     beside: usize,
     watch: Watch,
     is_forced: bool,
+    takes_turns: bool,
     key: Option<PathBuf>,
     plain: Vec<String>,
 }
@@ -109,6 +113,7 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--drop-refused") => options.drop_refused = true,
             Some("--force") => options.is_forced = true,
+            Some("--take-turns") => options.takes_turns = true,
             Some("--watch") => options.is_watched = true,
             Some("--beside") => {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
@@ -239,6 +244,9 @@ fn run(options: &Options) -> Result<bool> {
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     if options.is_forced {
         engine.force_all();
+    }
+    if options.takes_turns {
+        engine.take_turns(options.jobs);
     }
     if let Some(load) = &load {
         start_load(options, &mut engine, load, root)?;

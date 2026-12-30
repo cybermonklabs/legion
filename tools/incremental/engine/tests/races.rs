@@ -250,7 +250,7 @@ fn until_rest(plugin: &mut Closures, scratch: &Scratch, jobs: usize) -> Vec<Vec<
             return runs;
         }
         runs.push(started);
-        assert!(runs.len() < 12, "it does not come to rest: {runs:?}");
+        assert!(runs.len() < 12, "it does not come to rest: {runs:?}, and the last one: {:?}", plugin.started.borrow());
     }
 }
 
@@ -289,7 +289,7 @@ impl Drop for Limit {
 fn two_units_that_raced_run_one_after_the_other_in_the_next_run_and_then_rest() {
     let _limit = Limit::new(60);
     let scratch = Scratch::new();
-    // `c` disturbs nobody. It has no record that can be used, so it runs each time, and waits until those two have ended.
+    // `c` disturbs nobody. It has no record that can be used, so it runs each time, beside whichever of those two runs.
     let skips = Cell::new(true);
     let does = |name: &str| {
         let ran = run(&scratch, name, if name == "c" { Says::default() } else { BOTH }, 0);
@@ -298,6 +298,7 @@ fn two_units_that_raced_run_one_after_the_other_in_the_next_run_and_then_rest() 
     };
     let mut plugin = Closures::new(["a", "b", "c"].map(unit).into(), |_, asked| yes(asked), does);
     plugin.takes = 3;
+    plugin.takes_turns = true;
     let names = |plugin: &Closures| -> Vec<String> {
         plugin.started.borrow_mut().drain(..).flatten().map(|one| one.unit).collect()
     };
@@ -306,12 +307,31 @@ fn two_units_that_raced_run_one_after_the_other_in_the_next_run_and_then_rest() 
     assert_eq!(names(&plugin), ["a", "b", "c"]);
     let (_, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!(later, BTreeMap::new());
-    assert_eq!(names(&plugin), ["a", "b", "c"], "nothing runs beside one that raced");
+    assert_eq!(names(&plugin), ["a", "c", "b"], "`b` waits for `a`, and `c` for nobody");
     skips.set(false);
     scratch.drive(&mut plugin);
     assert_eq!(names(&plugin), ["c"]);
     let ends = scratch.drive(&mut plugin);
     assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
+/// Nobody asked for turns, so the two run at once in each run and meet each time, also after a run in which they took turns. With
+/// turns they rest after one more run.
+#[test]
+fn units_that_raced_take_turns_only_in_a_run_that_asks_for_it() {
+    let _limit = Limit::new(60);
+    let scratch = Scratch::new();
+    let does = |name: &str| run(&scratch, name, BOTH, 0);
+    let mut plugin = Closures::new(["a", "b"].map(unit).into(), |_, asked| yes(asked), does);
+    plugin.takes = 2;
+    for number in 0..5 {
+        let (_, later) = drive_and_later(&scratch, &mut plugin);
+        assert_eq!(later.keys().collect::<Vec<_>>(), ["a", "b"], "run {number}");
+    }
+    plugin.takes_turns = true;
+    assert_eq!(until_rest(&mut plugin, &scratch, 4).len(), 1);
+    plugin.takes_turns = false;
+    assert_eq!(until_rest(&mut plugin, &scratch, 4).len(), 0);
 }
 
 /// Only `a` looked, so only its record names the two. `b` waits for it all the same, and it for `b`. Where the other one is
@@ -332,6 +352,7 @@ fn one_record_that_names_the_other_unit_is_enough_and_a_unit_that_does_not_run_h
             };
             let mut plugin = Closures::new(order.map(unit).into(), |_, asked| yes(asked), does);
             plugin.takes = 2;
+            plugin.takes_turns = true;
             let (_, later) = drive_and_later(&scratch, &mut plugin);
             assert_eq!(later.keys().collect::<Vec<_>>(), ["a"]);
             std::thread::sleep(std::time::Duration::from_millis(70));
@@ -368,6 +389,7 @@ fn the_record_of_the_unit_that_is_given_out_later_is_enough_too() {
     let units = vec![unit("x"), needs("a", &["x"]), unit("b")];
     let mut plugin = Closures::new(units, |_, asked| yes(asked), does);
     plugin.takes = 2;
+    plugin.takes_turns = true;
     plugin.slowest = Some("b".to_owned());
     let (_, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!(later.keys().collect::<Vec<_>>(), ["a"]);
@@ -386,12 +408,13 @@ fn two_units_of_one_request_that_raced_go_in_two() {
     let of_one = |name: &str| Unit { asker: Some("module".to_owned()), ..unit(name) };
     let mut plugin = Closures::new(["a", "b"].map(of_one).into(), |_, asked| yes(asked), does);
     plugin.takes = 4;
+    plugin.takes_turns = true;
     let runs = until_rest(&mut plugin, &scratch, 4);
     assert_eq!(runs, [vec![vec!["a".to_owned(), "b".to_owned()]], vec![vec!["a".to_owned()], vec!["b".to_owned()]]]);
 }
 
-/// A unit that raced runs alone the next time. Were it only kept apart from those with which it raced, four units, of which two
-/// run at once, would meet another one in each run, and many units would take as many runs.
+/// Of many units that all meet at one place each met only those that ran beside it. Were it kept apart from these alone, by their
+/// names, four units, of which two run at once, would meet another one in each run, and many units would take as many runs.
 #[test]
 fn units_of_which_only_some_run_at_once_rest_too() {
     let _limit = Limit::new(120);
@@ -403,10 +426,44 @@ fn units_of_which_only_some_run_at_once_rest_too() {
             let units = names.iter().map(|name| unit(name)).collect();
             let mut plugin = Closures::new(units, |_, asked| yes(asked), does);
             plugin.takes = jobs;
+            plugin.takes_turns = true;
             let runs = until_rest(&mut plugin, &scratch, jobs);
             assert_eq!(runs.len(), 2, "{count} units, {jobs} at once: {runs:?}");
         }
     }
+}
+
+/// Three units each leave another thing at a place at which all look. So two of them are always to run again, however they run. They
+/// take turns once, since each could have left the same thing, and run at once from then on.
+#[test]
+fn units_that_never_rest_take_turns_only_once() {
+    let _limit = Limit::new(60);
+    let (scratch, count) = (Scratch::new(), Cell::new(0));
+    let does = |name: &str| {
+        count.set(count.get() + 1);
+        let text = format!("{name} {}", count.get());
+        scratch.write("r/x", &text);
+        let asked = vec![got(file("r/x"), &incremental::world::digest(text.as_bytes()))];
+        Ran { own: own(BOTH, 0), ..done(name, asked) }
+    };
+    let of_one = |name: &str| Unit { asker: Some("module".to_owned()), ..unit(name) };
+    let mut plugin = Closures::new(["a", "b", "c"].map(of_one).into(), |_, asked| yes(asked), does);
+    plugin.takes = 4;
+    plugin.takes_turns = true;
+    // The requests of each run, each with its units.
+    let runs: Vec<String> = (0..6)
+        .map(|_| {
+            plugin.started.borrow_mut().clear();
+            drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(70));
+            let units = |units: &Vec<incremental::message::Do>| {
+                units.iter().map(|one| one.unit.as_str()).collect::<Vec<_>>().join("+")
+            };
+            plugin.started.borrow().iter().map(units).collect::<Vec<_>>().join(" ")
+        })
+        .collect();
+    // `c` left what lies there, so it is kept at first, and runs once the other two have changed that.
+    assert_eq!(runs, ["a+b+c", "a b c", "a+b c", "a+b c", "a+b c", "a+b c"]);
 }
 
 /// Made-up projects: which places each unit changes and looks at, who asks for it, whom it needs, how many may run beside it.
@@ -442,6 +499,7 @@ fn no_project_hangs_because_a_unit_waits_for_the_one_with_which_it_raced() {
         let does = |name: &str| run(&scratch, name, says[name], 0);
         let mut plugin = Closures::new(units, |_, asked| yes(asked), does);
         plugin.takes = jobs;
+        plugin.takes_turns = true;
         plugin.slowest = (next(2) == 0).then(|| format!("u{}", next(count)));
         until_rest(&mut plugin, &scratch, jobs);
     }

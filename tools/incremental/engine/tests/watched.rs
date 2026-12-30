@@ -1020,6 +1020,95 @@ fn the_engine_takes_the_digests_that_the_recorder_made() {
     assert!(String::from_utf8_lossy(&stamps).contains(&digest));
 }
 
+/// The recorder sees that `two` changed what `one` looks at while both ran. So the record of `one` is not used, and in the next run
+/// one of the two waits until the other one has ended. `other`, which has nothing to do with it, runs beside `one`. What `two`
+/// writes is what was there, so all rest then.
+#[test]
+fn units_that_raced_by_what_the_recorder_saw_take_turns_and_any_other_one_runs_beside_them() {
+    // With `memory/meet` the units `one` and `other` wait for each other, some seconds at most.
+    let units = [
+        "one=beside:echo begin-one >> memory/when; until [ -e memory/wrote ]; do sleep 0.01; done; cat shared; \
+         : > memory/looked; . ./meet.sh; echo end-one >> memory/when",
+        "two=beside:echo begin-two >> memory/when; cat two.txt; echo same > shared; : > memory/wrote; \
+         until [ -e memory/looked ]; do sleep 0.01; done; echo end-two >> memory/when",
+        "other=beside:echo begin-other >> memory/when; cat other.txt; . ./meet.sh; echo end-other >> memory/when",
+    ];
+    let mut project = Project::new(&units, &["--take-turns", "--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+    project.hands_out = true;
+    let meet = "n=0; while [ -e memory/meet ] && [ $(grep -c begin-o memory/when) -lt 2 ] && [ $n -lt 1000 ]; do \
+                sleep 0.01; n=$((n+1)); done; sleep 0.2";
+    project.scratch.write("meet.sh", meet);
+    project.scratch.write("shared", "same\n");
+    // All three run. Gives why, what the run said, and whether the second of these came before the first one in the log.
+    let next = |text: &str| {
+        for input in ["two.txt", "other.txt"] {
+            project.scratch.write(input, text);
+        }
+        project.scratch.write("memory/when", "");
+        let (units, said) = project.said();
+        assert!(units.values().all(|how| how.starts_with("ran")), "{units:?}");
+        let log = project.scratch.read("memory/when");
+        let at = |what: &str| log.lines().position(|line| line == what).unwrap_or_else(|| panic!("no {what} in {log}"));
+        let is_beside = |one: &str, other: &str| {
+            at(&format!("begin-{one}")) < at(&format!("end-{other}"))
+                && at(&format!("begin-{other}")) < at(&format!("end-{one}"))
+        };
+        (format!("{units:?}"), said, [is_beside("one", "two"), is_beside("one", "other")])
+    };
+    let (_, said, beside) = next("one");
+    assert_eq!((beside, said.contains("take turns")), ([true; 2], false), "{said}");
+    project.scratch.write("memory/meet", "");
+    let (why, said, beside) = next("two");
+    assert!(why.contains("raced: shared: two changed it beside this one"), "{why}");
+    assert_eq!(beside, [false, true], "{said}");
+    let line = |unit: &str, other: &str| {
+        format!(
+            "2 units take turns in this run, such as {unit} after {other}: one of them changes shared while another one looks there. \
+             Where one needs what another one makes there, declare it, and none waits for that"
+        )
+    };
+    let told: Vec<&str> = said.lines().filter(|line| line.contains("take turns")).collect();
+    assert!(told == [line("one", "two")] || told == [line("two", "one")], "{said}");
+    assert_eq!(project.ran(), NONE, "it took its turn, so its record holds");
+    // The control: those that did not race when they ran last run beside each other.
+    project.scratch.write("shared", "another\n");
+    assert_eq!(next("three").2, [true; 2]);
+}
+
+/// Each of these waits for what the next one does, and names no other one as one that it needs. Side by side all end. Where they
+/// take turns that would never end, so after a while all start. That costs its time once, and not for each of them, and is not
+/// tried again, also where another reason starts them.
+#[test]
+fn units_that_wait_for_each_other_without_needing_each_other_end_although_they_raced() {
+    let units = [
+        "one=beside:cat one.txt shared; echo same > shared; next=2; . ./wait.sh; : > memory/1",
+        "two=beside:cat shared; echo same > shared; next=3; . ./wait.sh; : > memory/2",
+        "three=beside:cat shared; echo same > shared; next=4; . ./wait.sh; : > memory/3",
+        "four=beside:cat shared; echo same > shared; until [ -e memory/all ]; do sleep 0.01; done; : > memory/4",
+    ];
+    let mut project = Project::new(&units, &["--take-turns", "--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+    project.hands_out = true;
+    // Neither waits for ever, so that this ends where the engine lets nobody go.
+    let wait = "date +%s >> memory/began; [ $next = 2 ] && : > memory/all; n=0; \
+                until [ -e memory/$next ]; do sleep 0.01; n=$((n+1)); [ $n -lt 4000 ] || { : > memory/gave-up; break; }; done";
+    project.scratch.write("wait.sh", wait);
+    project.scratch.write("shared", "same\n");
+    for (text, waits) in [("1", false), ("2", true), ("3", false)] {
+        project.scratch.write("one.txt", text);
+        for file in ["all", "1", "2", "3", "4", "began"] {
+            let _ = std::fs::remove_file(project.scratch.path(&format!("memory/{file}")));
+        }
+        let (units, said) = project.said();
+        assert!(units.values().all(|how| how.starts_with("ran")), "{text}: {units:?}");
+        assert_eq!(said.matches("take turns in this run").count(), usize::from(waits), "{text}: {said}");
+        assert_eq!(said.contains("runs much longer than the last time"), waits, "{text}: {said}");
+        assert!(!project.scratch.path("memory/gave-up").exists(), "{text}: {said}");
+        let began: Vec<u64> = project.scratch.read("memory/began").lines().map(|line| line.parse().unwrap()).collect();
+        let took = began.iter().max().unwrap() - began.iter().min().unwrap();
+        assert!(took < 18, "{text}: {took} s from the first to the last begin\n{said}");
+    }
+}
+
 #[test]
 fn a_file_that_the_kit_changed_is_put_back_although_the_kit_was_killed() {
     let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
