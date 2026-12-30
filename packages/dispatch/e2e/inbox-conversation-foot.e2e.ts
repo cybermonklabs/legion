@@ -1993,7 +1993,7 @@ test("replies at the foot at 1440 px: the reader's choice holds while another it
 });
 
 for (const config of WINDOWS) {
-  for (const kind of ["question", "thread"] as const) {
+  for (const kind of ["question", "decision"] as const) {
     // SLOW(>=2s): one item with no reply seeded, then its foot read.
     test(`replies at the foot at ${config.width} px: a ${kind} with no reply has the box and its buttons at its foot, with no line`, async ({
       page,
