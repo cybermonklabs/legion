@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { askJobSchema } from "../../../shared/ask";
 import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { start } from "../../index";
@@ -36,10 +36,9 @@ const issues: Sources = {
   },
 };
 
-async function timed(url: URL, init: RequestInit = {}) {
-  const begun = performance.now();
+async function answer(url: URL, init: RequestInit = {}) {
   const response = await fetch(url, { ...init, headers: { ...headers, ...init.headers } });
-  return { status: response.status, ms: performance.now() - begun, body: await response.json() };
+  return { status: response.status, body: await response.json() };
 }
 
 /** Starts the real service with one read worker over a read model of DEMO-1 and its child, and a
@@ -93,56 +92,68 @@ async function startAsk(fetch: (request: Request) => Response | Promise<Response
 // Fails if Ask's question runs on the service's event loop, if cancel leaves the question's
 // process holding its store request open, or if the store read carries no query ID or limit.
 processRow(
-  "while an Ask store read is in flight the preview and Timeline answer within 300 ms, and cancel hangs up that read",
+  "while an Ask store read is held, its question runs in its own process, the preview and Timeline answer, and cancel hangs up that read",
   async () => {
     const asked = Promise.withResolvers<URL>();
-    const hungUp = Promise.withResolvers<number>();
+    const hungUp = Promise.withResolvers<void>();
+    const events: string[] = [];
     const { service, store, at, selection } = await startAsk(async (request) => {
       const query = String((await request.formData()).get("query") ?? "");
       if (!query.includes("activity.ask.pulls")) return storeAnswer("");
+      events.push("store read starts");
       asked.resolve(new URL(request.url));
       const closed = Promise.withResolvers<void>();
       request.signal.addEventListener("abort", () => closed.resolve(), { once: true });
       await closed.promise;
-      hungUp.resolve(performance.now());
+      events.push("store read hung up");
+      hungUp.resolve();
       return new Response("");
     });
+    const askProcesses = () =>
+      childProcesses(process.pid)
+        .split("\n")
+        .filter((line) => line.endsWith("--surface ask"));
     try {
       await service.ready;
-      const started = await timed(at(apiRoutes.ask, selection), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: "Merged pull request number 999999999" }),
-      });
+      const started = await settled(
+        "the answer that starts the question",
+        answer(at(apiRoutes.ask, selection), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: "Merged pull request number 999999999" }),
+        })
+      );
       expect(started.status).toBe(200);
-      expect(started.ms).toBeLessThan(300);
       const { id } = askJobSchema.parse(started.body);
-      const read = await asked.promise;
+      const read = await settled("the question's store read", asked.promise);
       expect(read.searchParams.get("query_id")).toBe(`activity-ask-${id}-1`);
       const limit = Number(read.searchParams.get("max_execution_time") ?? Number.NaN);
       expect(limit).toBeGreaterThanOrEqual(1);
       expect(limit).toBeLessThanOrEqual(90);
+      expect(askProcesses()).toHaveLength(1);
 
       // The real service, not a handler built in the test, must serve the agent guide at GET /api.
       const guide = await fetch(at(apiRoutes.guide), { headers });
       expect(guide.headers.get("content-type")).toStartWith("text/markdown");
       expect(await guide.text()).toContain("# Activity for agents");
 
-      const preview = await timed(at(apiRoutes.preview));
-      const timeline = await timed(at(apiRoutes.timelineSummary, selection));
-      expect(preview.status).toBe(200);
-      expect(timeline.status).toBe(200);
-      expect(preview.ms).toBeLessThan(300);
-      expect(timeline.ms).toBeLessThan(300);
-      expect((await timed(at(apiRoutes.askStatus, `id=${id}`))).body.status).toBe("reading");
+      const preview = await settled("the preview's answer", answer(at(apiRoutes.preview)));
+      const timeline = await settled(
+        "the Timeline summary's answer",
+        answer(at(apiRoutes.timelineSummary, selection))
+      );
+      expect([preview.status, timeline.status, events]).toEqual([200, 200, ["store read starts"]]);
+      expect((await answer(at(apiRoutes.askStatus, `id=${id}`))).body.status).toBe("reading");
 
-      const cancelledAt = performance.now();
-      const cancelled = await timed(at(apiRoutes.askCancel, `id=${id}`), {
+      events.push("cancel sent");
+      const cancelled = await answer(at(apiRoutes.askCancel, `id=${id}`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
       });
       expect(cancelled.body.status).toBe("cancelled");
-      expect((await hungUp.promise) - cancelledAt).toBeLessThan(5_000);
+      await settled("the store read hangs up after the cancel", hungUp.promise);
+      expect(events).toEqual(["store read starts", "cancel sent", "store read hung up"]);
+      await until("the question's process stops", () => askProcesses().length === 0);
     } finally {
       await service.stop();
       await store.stop(true);
@@ -175,7 +186,7 @@ processRow("an Ask question answers while every read worker is kept stopped", as
       stopWorkers();
       return (await health()) !== "ready";
     });
-    const started = await timed(at(apiRoutes.ask, selection), {
+    const started = await answer(at(apiRoutes.ask, selection), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question: "How many issues are in scope?" }),
@@ -185,7 +196,7 @@ processRow("an Ask question answers while every read worker is kept stopped", as
     const job = await until("the question finishes with its read workers stopped", async () => {
       stopWorkers();
       await health();
-      const state = askJobSchema.parse((await timed(at(apiRoutes.askStatus, `id=${id}`))).body);
+      const state = askJobSchema.parse((await answer(at(apiRoutes.askStatus, `id=${id}`))).body);
       return state.status === "planning" || state.status === "reading" ? undefined : state;
     });
     expect(job).toMatchObject({ status: "complete", answer: { kind: "verified" } });

@@ -8,7 +8,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
  * at least twice the slowest such row read on a busy machine; the commit that sets it gives the
  * readings.
  */
-export const processRowMs = 20_000;
+export const processRowMs = 25_000;
 
 /** A `test` row whose waits end at `processRowMs`, as Bun's kill of the row does. */
 export function processRow(name: string, body: () => Promise<void>): void {

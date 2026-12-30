@@ -1,5 +1,5 @@
 import { expect, spyOn } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -125,30 +125,50 @@ processRow(
 );
 
 processRow(
-  "after a killed read, a spare worker answers the next read while a store read is in flight",
+  "after a killed read, a loaded spare answers the next read while the replacement still waits to load and a store read is in flight",
   async () => {
     const directory = temp();
-    const { pool } = await recordedPool(2, { directory });
+    const gate = join(directory, "replacements");
+    const { pool, spawned } = await recordedPool(2, { directory }, gate);
     const started = (prefix: string) =>
       readdirSync(directory).filter((name) => name.startsWith(prefix));
+    const client = new AbortController();
     try {
-      const handle = (deadlineMs: number, path: string) =>
-        createHandler(pool, { deadlineMs })(new Request(`http://localhost${path}`, { headers }));
-      const store = handle(10_000, "/api/fixture/store?id=a&ms=5000");
-      await until("the store read to start", () => started("store-").length === 1);
+      const handle = (deadlineMs: number, path: string, signal?: AbortSignal) =>
+        createHandler(pool, { deadlineMs })(
+          new Request(`http://localhost${path}`, { headers, signal })
+        );
+      const store = handle(60_000, "/api/fixture/store?id=held&ms=60000", client.signal);
+      await until("the store read to start", () => started("store-held-").length === 1);
       const slow = handle(10_000, "/api/fixture/slow");
       await until("the slow read to start", () => started("slow-").length === 1);
       const stuck = handle(1_000, "/api/fixture/stuck");
       await until("the stuck read to start", () => started("stuck-").length === 1);
-      // Two reads of the read model run, so this one waits for one of them.
+      const loaded = spawned.map(({ pid }) => pid);
       const next = handle(10_000, "/api/fixture/fast");
       expect((await stuck).status).toBe(503);
-      const killedAt = performance.now();
-      expect((await next).status).toBe(200);
-      // The model lane's spare takes it at once, not the killed worker's replacement.
-      expect(performance.now() - killedAt).toBeLessThan(500);
-      expect([(await store).status, (await slow).status]).toEqual([200, 200]);
+      const answer = await next;
+      const storeFile = join(directory, started("store-held-")[0] ?? "");
+      expect({
+        status: answer.status,
+        loadedBeforeTheKill: loaded.includes((await answer.json()).pid),
+        replacementsMayLoad: existsSync(gate),
+        storeReadEnded: readFileSync(storeFile, "utf8").includes(","),
+      }).toEqual({
+        status: 200,
+        loadedBeforeTheKill: true,
+        replacementsMayLoad: false,
+        storeReadEnded: false,
+      });
+      expect((await slow).status).toBe(200);
+      client.abort();
+      await settled("the held store read", store);
+      await until("the worker to cancel the held store read", () =>
+        existsSync(join(directory, "cancelled-held"))
+      );
     } finally {
+      client.abort();
+      writeFileSync(gate, "");
       await pool.close();
     }
   }
