@@ -1679,7 +1679,7 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 		DedupeKey:      source.DedupeKey + ":dependency:" + target.issue,
 		IssuedAt:       source.IssuedAt,
 		Payload:        string(payload),
-		PayloadSummary: target.issue + " task dependency changed",
+		PayloadSummary: source.Topic + " task dependency changed",
 		TraceID:        source.TraceID,
 	}
 	return destination{
