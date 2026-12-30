@@ -16,9 +16,6 @@ import (
 
 const roomFaultsHook = "/api/v1/artifacts/_test/room-faults"
 
-// Without DISPATCH_TEST_HOOKS neither path of the room faults is mounted, so no request can break
-// the rooms of a deployment. With them, a caller with no identity is refused, and a document
-// service built without its own hooks refuses the write.
 func TestTheRoomFaultHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 	t.Parallel()
 	unmounted, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})

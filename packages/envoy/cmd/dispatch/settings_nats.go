@@ -24,7 +24,7 @@ var _ = declareSettingGroup(settingGroup{
 				"Dispatch refuses either variable set to nothing but whitespace, a file it cannot read or that " +
 				"holds nothing but whitespace, and a seed that is no valid user seed, naming the variable and the " +
 				"reason, never the path. It reads the seed once at start and hands it to the publisher, the outbox, the agent " +
-				"conversation relay and each intake, so a file rewritten after start changes nothing for the " +
+				"conversation relay, the document rooms and each intake, so a file rewritten after start changes nothing for the " +
 				"running process. When `redeliver-webhooks`, `ci-backfill` or `ci-lane` connects to NATS, it reads the seed once for that run. Dispatch reads the variable itself only when the seed file " +
 				"variable is unset."},
 		{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",

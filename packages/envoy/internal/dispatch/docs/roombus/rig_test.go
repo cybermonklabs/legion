@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const document = "doc-1"
@@ -26,7 +27,7 @@ var roomKeys = [][]byte{bytes.Repeat([]byte{1}, 32)}
 
 func connectRooms(t *testing.T, url, name string) *envoybus.Rooms {
 	t.Helper()
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, func(string) (string, bool) { return "", false }, roomKeys)
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, func(string) (string, bool) { return "", false }, natscred.Credential{}, roomKeys)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, rooms.Close()) })
 	testwait.Eventually(t, name+"'s connection to the bus", rooms.Connected)

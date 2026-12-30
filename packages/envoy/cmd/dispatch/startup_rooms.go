@@ -16,7 +16,7 @@ func (state *startupState) connectRooms(keys auth.SigningKeys) roombus.Transport
 	if state.boot.NATSDisabled {
 		return roombus.None()
 	}
-	rooms, err := envoybus.ConnectRooms("dispatch-rooms", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, keys.Derive(roomKeysInfo))
+	rooms, err := envoybus.ConnectRooms("dispatch-rooms", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, keys.Derive(roomKeysInfo))
 	if err != nil {
 		slog.Error("dispatch: connect the room bus", "error", err)
 		state.exitBoot()

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type roomTap struct {
@@ -180,7 +181,7 @@ func tapRooms(t *testing.T, pair *dispatchPair) *roomTap {
 	}
 	tap.flush(t)
 
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/tap", []string{pair.nats}, func(string) (string, bool) { return "", false }, auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/tap", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{}, auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
 	if err != nil {
 		t.Fatalf("connect the room tap: %v", err)
 	}

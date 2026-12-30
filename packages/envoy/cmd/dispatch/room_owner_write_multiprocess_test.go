@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
@@ -69,7 +70,7 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 	}
 	pair.b.documentText(t, artifactID)
 
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/tap", []string{pair.nats}, func(string) (string, bool) { return "", false }, auth.SingleSigningKey(multiprocessSigningKey).Derive("dispatch document rooms v1"))
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/tap", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{}, auth.SingleSigningKey(multiprocessSigningKey).Derive("dispatch document rooms v1"))
 	if err != nil {
 		t.Fatalf("connect the room bus tap: %v", err)
 	}

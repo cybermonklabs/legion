@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const rotationRoomSpec = "Intro.\n\nThe pear is ripe.\n\nThe plum is ripe.\n\nOutro."
@@ -67,7 +68,7 @@ func awaitOnTheRoomBus(t *testing.T, pair *dispatchPair, process *dispatchProces
 	if err != nil {
 		t.Fatalf("parse the signing keys the process was given: %v", err)
 	}
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/asker", []string{pair.nats}, func(string) (string, bool) { return "", false }, keys.Derive(roomKeysInfo))
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/asker", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{}, keys.Derive(roomKeysInfo))
 	if err != nil {
 		t.Fatalf("connect to the room bus: %v", err)
 	}

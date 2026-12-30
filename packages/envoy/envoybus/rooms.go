@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const RoomSubjectPrefix string = bus.RoomSubjectPrefix
@@ -26,8 +27,12 @@ type Rooms struct {
 	rooms *bus.Rooms
 }
 
-func ConnectRooms(name string, urls []string, environment func(string) (string, bool), keys [][]byte) (*Rooms, error) {
-	options := append(connectOptions(name, environment), bus.WithWriteDeadline(roomWriteDeadline))
+func ConnectRooms(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, keys [][]byte) (*Rooms, error) {
+	option, err := bus.WithProcessCredential(credential)
+	if err != nil {
+		return nil, err
+	}
+	options := append(connectOptions(name, environment), bus.WithWriteDeadline(roomWriteDeadline), option)
 	rooms, err := bus.ConnectRooms(urls, keys, options...)
 	if err != nil {
 		return nil, err

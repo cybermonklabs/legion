@@ -71,6 +71,7 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -3529,7 +3530,7 @@ func requireOwnerAsked(t *testing.T, tap *roomTap, want roombus.Query) {
 
 func requireRoomBusAnswers(t *testing.T, ctx context.Context, pair *dispatchPair, artifact string, want map[string]bool) {
 	t.Helper()
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/asker", []string{pair.nats}, func(string) (string, bool) { return "", false },
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/asker", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{},
 		auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
 	if err != nil {
 		t.Fatalf("connect to the room bus: %v", err)
