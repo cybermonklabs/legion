@@ -94,7 +94,7 @@ export function PaneItemHead({
         className={
           wide
             ? "relative col-start-2 row-start-1 min-w-0 self-center py-2"
-            : `@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`
+            : `ds-press-below @container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`
         }
         data-pane-head-second={wide ? undefined : ""}
       >

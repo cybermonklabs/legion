@@ -394,11 +394,11 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const below = inIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : "";
   return (
     <span
-      className={
+      className={`${inReadingView ? "ds-press-below" : ""} ${
         wrap
           ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${below}`
           : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 ${below}`
-      }
+      }`}
       data-ask-head-controls=""
       ref={controlsRef}
     >
