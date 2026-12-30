@@ -11,6 +11,7 @@ import {
   openBar,
   planSeen,
   pressRepeatedEnter,
+  runsStarted,
   runView,
   showPlan,
   ticks,
@@ -297,6 +298,58 @@ test("Enter on a row's tick follows the same rule: it brings in rows until every
     ticks()[0]?.focus();
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+function approveControl(): HTMLElement {
+  return screen.getByRole("button", { name: /^Approve \d+ change/u });
+}
+
+test("Enter on the focused Approve button follows the same rule as Enter in the box: it brings in a row not yet in view and approves nothing", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140, 140, 140]);
+  try {
+    await planSeen(bar, rowsOf(5));
+    expect(enterHint()).toBe("Enter to see the rest of the plan");
+    approveControl().focus();
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    expect(runView().scrollTop).toBe(330);
+    approveControl().focus();
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    expect(runView().scrollTop).toBe(630);
+    await tick(600, 100);
+    approveControl().focus();
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("with words in the box, Enter on a tick or on the Approve button approves nothing, sends nothing, and puts the focus back in the box", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140], 700);
+  try {
+    await planSeen(bar, rowsOf(3));
+    expect(enterHint()).toBe("Enter to approve");
+    await bar.user.click(box());
+    await bar.user.paste("also set DEMO-30 to P2");
+    expect(enterHint()).toBe("Enter to send");
+    const sent = runsStarted(bar).length;
+    for (const target of [ticks()[0], approveControl()]) {
+      target?.focus();
+      await enter(bar);
+      expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+      expect(runsStarted(bar)).toHaveLength(sent);
+      expect(document.activeElement).toBe(box());
+      expect(box().value).toBe("also set DEMO-30 to P2");
+    }
   } finally {
     place.restore();
     bar.restore();
