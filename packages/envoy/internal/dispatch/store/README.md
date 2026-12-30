@@ -236,7 +236,7 @@ It looks for nothing else in a block, so before the replay it misses, among othe
 
 - a grant to `dispatch_app` or `dispatch_row_limited` that a block makes if the role exists, in a file numbered below `20261225163000`: whether the replay makes it depends on the server that cuts.
 
-After the replay the cut also refuses, by the object and the role, each right on a table, a column, a sequence, a function, a type or a schema that names a role other than `PUBLIC`, the object's owner and the roles that the baseline makes, and each change of the owner's own rights on such an object, since a server can lack the one role and give the other another name.
+After the replay the cut also refuses, by the object and the role, each right on a table, a column other than a system column, a sequence, a function, a type or a schema that names a role other than `PUBLIC`, the object's owner and the roles that the baseline makes, and each change of the owner's own rights on such an object, since a server can lack the one role and give the other another name.
 It refuses each row policy that names a role other than `PUBLIC` and the roles that the baseline makes.
 It refuses comments on the objects that the files make, save on an extension, on an object that belongs to one, or on a role.
 It refuses a right on the database, and a relation, a function, a type or a schema that the files make and that belongs to another role than the one that the cut runs as.
