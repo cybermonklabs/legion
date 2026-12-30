@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -149,8 +150,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"XDG_CONFIG_HOME": t.TempDir(),
 			"DISPATCH_APP_ID": "4242",
 		}), &noApp, &stderr)
-		if want := "redeliver-webhooks: no GitHub App private key (DISPATCH_APP_PEM_B64) to sign with\n"; code != 1 || noApp.String() != want {
-			t.Errorf("redeliver-webhooks with no App: exit %d, stdout %q; want 1 and %q", code, noApp.String(), want)
+		if prefix := "redeliver-webhooks: no GitHub App private key"; code != 1 || !strings.HasPrefix(noApp.String(), prefix) {
+			t.Errorf("redeliver-webhooks with no App: exit %d, stdout %q; want 1 and a refusal starting with %q", code, noApp.String(), prefix)
 		}
 	},
 	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
@@ -354,6 +355,30 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 })
+
+func TestRedeliverWebhooksNamesBothSettingsOfAMissingAppKey(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, url := testnats.Start(t)
+	databaseURL := storetest.Open(t).Pool.Config().ConnString()
+	_, key := githubtest.Key(t)
+	for name, app := range map[string]map[string]string{
+		"neither setting":   nil,
+		"client ID alone":   {"DISPATCH_APP_CLIENT_ID": "Iv1.keyless"},
+		"private key alone": {"DISPATCH_APP_PEM_B64": key},
+	} {
+		t.Run(name, func(t *testing.T) {
+			settings := map[string]string{"NATS_URLS": url, "DATABASE_URL": databaseURL, "XDG_CONFIG_HOME": t.TempDir()}
+			maps.Copy(settings, app)
+			var stdout logtest.Buffer
+			var stderr bytes.Buffer
+			code := runSubcommand(t.Context(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(settings), &stdout, &stderr)
+			want := "redeliver-webhooks: no GitHub App private key to sign with: set DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64\n"
+			if code != 1 || stdout.String() != want {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 1 and %q", code, stdout.String(), stderr.String(), want)
+			}
+		})
+	}
+}
 
 func loadApp(t *testing.T, values map[string]string) (string, string, error) {
 	t.Helper()
