@@ -392,11 +392,8 @@ func inUserNamespaces(pid int, roles []unix.Stat_t) (descendant, bool, error) {
 		return descendant{}, false, err
 	}
 	process := descendant{pid: pid, parent: parent, start: start, live: task != 0}
-	link := "/proc/" + strconv.Itoa(pid) + "/ns/user"
-	if process.live && task != pid {
-		link = "/proc/" + strconv.Itoa(pid) + "/task/" + strconv.Itoa(task) + "/ns/user"
-	}
-	file, err := os.Open(link)
+	// All threads of a process are in one user namespace, and a main thread that is dead still names it.
+	file, err := os.Open("/proc/" + strconv.Itoa(pid) + "/ns/user")
 	if err != nil {
 		if f := fault.ProcNamespaceLinkError(err); f != nil && f.Class != fault.Gone {
 			return process, false, fmt.Errorf("open the user namespace of process %d: %w", pid, f.Err)
