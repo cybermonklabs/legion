@@ -977,6 +977,8 @@ go_test(
 
 # gazelle:exclude copy_dump_test.go
 # gazelle:exclude copy_private_ids_test.go
+# gazelle:exclude copy_private_oracle_test.go
+# gazelle:exclude copy_private_recursive_test.go
 # gazelle:exclude copy_private_regression_test.go
 # gazelle:exclude copy_value_tuples_test.go
 # gazelle:exclude copy_version_forms_test.go
@@ -1041,6 +1043,8 @@ go_test(
         "copy_kept_test.go",
         "copy_newer_schema_test.go",
         "copy_owned_test.go",
+        "copy_private_oracle_test.go",
+        "copy_private_recursive_test.go",
         "copy_private_text_test.go",
         "copy_repositories_test.go",
         "copy_rule_inventory_test.go",
