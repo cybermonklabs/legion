@@ -158,19 +158,13 @@ function mailListener(window: number) {
     events,
     stored,
     registered: () => topics.has(TOPIC),
-    send: (
-      sender: string,
-      text: string,
-      delivered = 0,
-      eventId?: string,
-      changed: object = {}
-    ): number => {
+    send: (sender: string, text: string, delivered = 0, changed: object = {}): number => {
       const seq = stored.length + 1;
       const line = text.split("\n")[0] ?? "";
       stored.push({
         seq,
         data: JSON.stringify({
-          event_id: eventId ?? `evt-${seq}`,
+          event_id: `evt-${seq}`,
           source: "agent",
           source_event_id: `source-${seq}`,
           source_session: sender,
@@ -907,7 +901,7 @@ describe("mail for a task subagent that has ended", () => {
       parent.state.wake = async () => {
         woken ??= await parent.startChild();
       };
-      listener.send("slack", "no source says who sent this", 0, undefined, {
+      listener.send("slack", "no source says who sent this", 0, {
         source: undefined,
       });
       listener.send("ses_peer", "are you there?");
@@ -1244,7 +1238,9 @@ describe("mail for a task subagent that has ended", () => {
       const session: unknown[] = [];
       const child = await first.startChild({ session });
       expect(await child.address()).toBe(ADDRESS);
-      oldListener.send("ses_first_peer", "the old question", 0, "same-restored-event");
+      oldListener.send("ses_first_peer", "the old question", 0, {
+        event_id: "same-restored-event",
+      });
       await clock.steps(1_000, 100);
       expect(child.got).toHaveLength(1);
       session.push(reply("stop"));
@@ -1256,7 +1252,7 @@ describe("mail for a task subagent that has ended", () => {
       const second = await startParent(clock, listener, files, before);
       const back = await second.startChild({ session });
       expect(await back.address()).toBe(ADDRESS);
-      listener.send("ses_second_peer", "the new question", 0, "same-restored-event");
+      listener.send("ses_second_peer", "the new question", 0, { event_id: "same-restored-event" });
       await clock.steps(2_000, 100);
       expect(back.got).toHaveLength(1);
       expect(back.got[0]).toContain("the new question");
@@ -1516,11 +1512,11 @@ describe("mail for a task subagent that has ended", () => {
       const left = await first.end("killed");
       testAgentRoster().splice(0);
       const second = await startParent(clock, listener, files, left);
-      listener.send("ses_other", "a later question", 0, "evt-1");
+      listener.send("ses_other", "a later question", 0, { event_id: "evt-1" });
       await clock.steps(35_000, 500);
       expect(second.texts()).toEqual(["a later question"]);
       expect(settledSeqs(listener)).toEqual([1, 2]);
-      listener.send("ses_third", "a third sender's question", 0, "evt-1");
+      listener.send("ses_third", "a third sender's question", 0, { event_id: "evt-1" });
       await clock.steps(180_000, 1_000);
       expect(second.texts()).toEqual(["a later question", "a third sender's question"]);
       expect(settledSeqs(listener)).toEqual([1, 2, 3]);

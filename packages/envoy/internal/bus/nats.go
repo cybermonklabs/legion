@@ -2385,8 +2385,8 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 					return nil, c.lostOrClosed(errHandleReplaced, true)
 				}
 				if room > 0 {
-					limit, answered := c.payloadLimitOf(handleConn)
-					if !answered || limit <= 0 {
+					limit, known := c.payloadLimitOf(handleConn)
+					if !known || limit <= 0 {
 						return nil, c.lostOrClosed(ErrReconnecting, true)
 					}
 					if err := tooLargeLeaving(room, int64(MessageBytes(out)), limit); err != nil {
