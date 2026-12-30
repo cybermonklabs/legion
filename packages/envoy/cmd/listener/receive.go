@@ -268,6 +268,18 @@ func (r *durableReceiver) Stop(ctx context.Context) {
 	}
 }
 
+// awaitStopped waits, until ctx ends, for the receive loop Stop ended to return, its hand-back
+// included, and reports whether it returned. Stop returns at its own budget's end, so a hand-back
+// that outlasts that budget runs on, and stopListener waits here before it closes the lease's
+// connection and drains the main client, either of which would end it. A receiver never started
+// has no loop to wait for.
+func (r *durableReceiver) awaitStopped(ctx context.Context) bool {
+	r.mu.Lock()
+	done := r.done
+	r.mu.Unlock()
+	return done == nil || closedWithin(ctx, done)
+}
+
 func (r *durableReceiver) copiesHeld() []uint64 {
 	if r.consumerHolds == nil {
 		return nil

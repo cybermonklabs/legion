@@ -348,10 +348,10 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    These bounds add up to 11.25 s (`handBackMax`), so a hand-back whose every step runs to its bound outlasts the 10 s budget.
    The stopped relays' settle is not in `handBackMax`: the shutdown's next step waits up to 750 ms (`relaySettleGrace`) for each stopped relay to settle the frame it had unanswered.
    The budget also bounds how long the shutdown waits for the receive stop.
-   Past it the shutdown goes on to the relays, the HTTP stop and the kept reports with no time left, then to the NATS drains and the exit, while the hand-back may still be running.
-   The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
-   `client.Drain` ends the subscription of a hand-back still lingering or draining, and `os.Exit(1)` ends only a mark write still in flight on the lease's own connection.
-   So a longer grace period in the runtime keeps no mark, and the next holder then holds until its messages settle or its 7 s cap, as it does after any stop that wrote none.
+   Past it the shutdown goes on to the relays, the HTTP stop and the kept reports with no time left, while the hand-back may still be running.
+   Before it closes the lease's own connection and drains the NATS client (step 7), the shutdown waits for that hand-back until 11.25 s (`handBackMax`) after the stop began, so a hand-back inside its bounds writes its mark however soon the steps in between return.
+   A hand-back still running then is cut off by the listener's own shutdown, not the runtime's kill: the lease's connection closes under a mark write still in flight, and `client.Drain` ends the subscription of a hand-back still lingering or draining.
+   So a longer grace period in the runtime keeps no more marks, and after a stop that wrote none the next holder holds until its messages settle or its 7 s cap.
    A listener without a lease drains its subscription and NAKs what it has not handled at once, in stream order;
 
 3. each relay the term's end stopped settles the frame it had unanswered, up to 750 ms (`relaySettleGrace`), out of what the receive stop left of the budget, then returns to the server, with a nak, every message it still holds, the frames the settle left in doubt among them (`sessionRelays.release`), and has the server confirm those naks, so the pod that receives the durable next is delivered them at once.
@@ -366,7 +366,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 6. the reports that the listener still keeps are tried at once, within what is left of the 10 s, and the cache watchers stop;
 
-7. the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
+7. once the receive stop's hand-back has ended, or 11.25 s have passed since the stop began (step 2), the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
    All of these share 13 s.
    At their end each report that is still open logs its line and is counted (`docs/architecture.md`, "Kept reports");
 

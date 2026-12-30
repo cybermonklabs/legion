@@ -1707,6 +1707,8 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	clk := cmp.Or(parts.clock, clock.Real())
 	shutdownCtx, cancel := clock.WithShownTimeout(clk, context.Background(), listenerStopHTTPGrace())
 	defer cancel()
+	handBackCtx, endHandBack := clock.WithShownTimeout(clk, context.Background(), handBackMax)
+	defer endHandBack()
 	loops.receiver.Stop(shutdownCtx)
 
 	parts.relays.stop(shutdownCtx)
@@ -1747,6 +1749,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		c.cache.StopWatch()
 	}
 	parts.known.StopWatch()
+	if !loops.receiver.awaitStopped(handBackCtx) {
+		logger.Warn("the receive stop's hand-back still running at its bound; the lease's close and the main client's drain end it")
+	}
 	observeBeforeDrain()
 	clientCtx, endClient := clock.WithShownTimeout(clk, context.Background(), stopClientDrain)
 	defer endClient()

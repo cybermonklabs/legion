@@ -24,21 +24,77 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A holder's graceful stop runs on the main client's connection: the term's subscription is on it
-// (durableReceiver.subscribeLocked) and the hand-back drains that subscription, so the main
-// client's drain, the last step of stopListener, ends a hand-back still running. Before that drain
-// the stop spends at most stopHTTPGrace, which the receive stop shares with the relays and the
-// HTTP stop, and then the role lane's stop on the lane's own connection, stopLaneGrace. A
-// worst-case hand-back (handBackMax) may use up the relays' and the HTTP stop's share of
-// stopHTTPGrace, as the stop's own docs state (stopHTTPGrace, stopListener), but it fits inside
-// those two budgets together. Their sum is a bound, not a floor: it is the most the stop spends
-// before the main client's drain, so the hand-back ends first whenever the steps before that drain
-// run to their bounds; a lane that drains sooner brings that drain sooner, and it ends the
-// hand-back with no mark written.
+// A holder's graceful stop runs on two connections: the term's subscription is on the main client's
+// (durableReceiver.subscribeLocked), and the clean-hand-back mark, the hand-back's last step, is
+// written on the lease's own. stopListener closes neither until the hand-back has ended or
+// handBackMax has run from the stop's start
+// (TestTheStopClosesTheLeaseConnectionOnlyOnceTheHandBackEndsOrItsBoundRunsOut). That wait makes
+// no stop longer than its worst case: before the main client's drain the stop spends at most
+// stopHTTPGrace, which the receive stop shares with the relays and the HTTP stop, and then the role
+// lane's stop on the lane's own connection, stopLaneGrace, and a worst-case hand-back fits inside
+// those two budgets together.
 func TestTheHandBackFitsTheStopBudgetBeforeTheMainClientsDrain(t *testing.T) {
 	t.Parallel()
 	if budget := stopHTTPGrace + stopLaneGrace; handBackMax >= budget {
 		t.Fatalf("a graceful stop's hand-back takes up to %s, want less than the %s the stop spends at most before the main client's drain (stopHTTPGrace and stopLaneGrace)", handBackMax, budget)
+	}
+}
+
+// A graceful stop whose hand-back outlasts the receive stop's budget (stopHTTPGrace) closes the
+// lease's connection and drains the main client only once that hand-back has ended, or once
+// handBackMax has run from the stop's start, whichever comes first, so a hand-back inside its bound
+// writes its mark on an open connection however soon the steps between return. The rows run
+// stopListener on a fake clock, with a role lane that has nothing to drain and returns at once, and
+// a receiver whose loop, the hand-back, the row ends itself. In the first the hand-back is still
+// running 10.5 s into the stop, and the stop, past every step before the drain, keeps the lease's
+// connection open until the row ends the hand-back. In the second the hand-back never ends, and the
+// stop closes the lease's connection at handBackMax and logs that the hand-back was still running.
+func TestTheStopClosesTheLeaseConnectionOnlyOnceTheHandBackEndsOrItsBoundRunsOut(t *testing.T) {
+	t.Parallel()
+	const stillRunning = "the receive stop's hand-back still running at its bound; the lease's close and the main client's drain end it"
+	for _, row := range []struct {
+		name string
+		ends bool
+	}{
+		{"a hand-back still running 10.5 s into the stop", true},
+		{"a hand-back that outlasts handBackMax", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeptRig(t, setupPublishTestClientOn(t, testnats.URL(t)))
+			handBack, disconnected, lastDrain := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var ended sync.Once
+			endHandBack := func() { ended.Do(func() { close(handBack) }) }
+			t.Cleanup(endHandBack)
+			receiver := &durableReceiver{logger: rig.cfg.logger, stop: func() {}, done: handBack}
+			receiver.lease.Store(&lease{disconnect: func() { close(disconnected) }})
+			start := rig.clock.Now()
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				parts := rig.parts(newRoleForwarder(rig.cfg), newRoleKeepGuards(), func() { close(lastDrain) })
+				stopListener(rig.cfg.logger, parts, listenerLoops{receiver: receiver})
+			}()
+			rig.clock.AwaitArmedAt(t, "the receive stop's budget", start.Add(stopHTTPGrace))
+			rig.clock.AwaitArmedAt(t, "the hand-back's bound", start.Add(handBackMax))
+			rig.clock.Set(start.Add(10500 * time.Millisecond))
+			testwait.Receive(t, "the stop to pass every step before the main client's drain", lastDrain)
+			select {
+			case <-disconnected:
+				t.Fatalf("the stop closed the lease's connection 10.5 s into it, with the hand-back still running inside its %s bound", handBackMax)
+			case <-time.After(200 * time.Millisecond):
+			}
+			if row.ends {
+				endHandBack()
+			} else {
+				rig.clock.Set(start.Add(handBackMax))
+			}
+			testwait.Receive(t, "the stop to close the lease's connection", disconnected)
+			testwait.Receive(t, "the stop to end", stopped)
+			if warned := strings.Contains(rig.logs.String(), stillRunning); warned == row.ends {
+				t.Fatalf("the stop logged %q: %t, want %t:\n%s", stillRunning, warned, !row.ends, rig.logs.String())
+			}
+		})
 	}
 }
 
