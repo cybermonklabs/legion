@@ -137,6 +137,8 @@ Reading-only historical inputs remain `UNKNOWN`.
 Dispatch opens one stream before constructing its installation-sending clients.
 The daemon opens one stream before its owned token manager sends, and uses that stream through the process-wide REST transport.
 Both emit JSON records to stderr in production without an opt-in setting.
+Dispatch sends its receipt records through the same bounded diagnostic queue as its other request-time diagnostics, without counting them as access lines.
+A full queue can drop a receipt, so a blocked log pipe does not hold a GitHub request or the receipt mutex.
 The daemon's `githubrest` GraphQL path and Dispatch's `Client.GraphQL` both pass the body already read to the shared pricing hook.
 The token-command viewer lookup (`tokencommand.viewerLogin`) has no pricing hook and is recorded unpriced; it supplies no hidden charge.
 The conflict-merge account query requests `rateLimit{cost}` in its existing request.
@@ -145,6 +147,9 @@ No extra GitHub read supplies a price.
 The stream keeps only its sequence and number of open attempts, not an in-memory history.
 It emits an `open`, each attempt and its terminal records, a checkpoint every minute, and a `close` at orderly shutdown, after which no client on the counter sends without a receipt, but for the daemon exception under Independent membership.
 A failed receipt write still consumes its sequence, so a later record exposes the loss.
+A queue drop also consumes its sequence; a gap or missing closing coverage makes the reader's verdict `UNKNOWN`.
+Dispatch emits the stream's close before draining its diagnostic queue, but a full queue, a write failure or a forced exit can still lose that record.
+An attempt still open at close stays unfinished in that stream; a later answer or price emits no receipt.
 An abrupt exit can leave no close; retain the first checkpoint after the interval end to establish closing coverage for a process that is still running.
 An unfinished attempt cannot become a zero merely because the process stopped.
 

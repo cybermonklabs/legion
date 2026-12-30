@@ -73,9 +73,7 @@ func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 	}
 	requireRepairBootIssues(t, database, repairBootRepaired())
 	requireRepairBootComments(t, database, "ACME-1")
-	if !process.loggedLine(parentStatusRepairFinished.with("reopened", "1")) {
-		t.Errorf("the boot logged no count of one reopened issue:\n%s", process.Output.String())
-	}
+	process.awaitLoggedLine(t, parentStatusRepairFinished.with("reopened", "1"))
 	requireRepairRule(t, process, true)
 	stopRepairBoot(t, process)
 
