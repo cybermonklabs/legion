@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -37,11 +38,34 @@ func isTextBearingType(dataType, udtName string) bool {
 
 func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
-	handler, _ := newCopyTestServerWith(t, database, func(*dispatchapi.DepsInput) {})
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
 	return handler
 }
 
+func newStoppableCopyTestServer(t *testing.T, database *store.Store) (http.Handler, func()) {
+	t.Helper()
+	handler, _, stop := startCopyTestServer(t, database, func(*dispatchapi.DepsInput) {})
+	return handler, stop
+}
+
+func stopBeforePlanting(t *testing.T, ctx context.Context, database *store.Store, stop func()) {
+	t.Helper()
+	stop()
+	var owed int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_settlements_pending`).Scan(&owed); err != nil || owed != 0 {
+		t.Fatalf("the stopped server left %d documents to settle, and a settlement deletes rows a test plants: %v", owed, err)
+	}
+}
+
 func newCopyTestServerWith(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background) {
+	t.Helper()
+	handler, background, stop := startCopyTestServer(t, database, set)
+	t.Cleanup(stop)
+	return handler, background
+}
+
+func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
@@ -61,18 +85,21 @@ func newCopyTestServerWith(t *testing.T, database *store.Store, set func(*dispat
 	deps, err := dispatchapi.NewDeps(input)
 	if err != nil {
 		cancel()
+		_ = docSvc.Shutdown(context.Background())
 		t.Fatalf("api.NewDeps: %v", err)
 	}
 	mux := http.NewServeMux()
 	bg := dispatchapi.Register(mux, ctx, deps)
-	t.Cleanup(func() {
-		cancel()
-		bg.Wait()
-		if err := docSvc.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown docs service: %v", err)
-		}
-	})
-	return mux, bg
+	var once sync.Once
+	return mux, bg, func() {
+		once.Do(func() {
+			cancel()
+			bg.Wait()
+			if err := docSvc.Shutdown(context.Background()); err != nil {
+				t.Errorf("shutdown docs service: %v", err)
+			}
+		})
+	}
 }
 
 func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {
