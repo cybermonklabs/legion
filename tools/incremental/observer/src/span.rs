@@ -394,6 +394,7 @@ pub struct Spans {
     forks: HashMap<i32, Vec<u64>>,
     /// Every process of the work that was ever seen.
     known: HashSet<i32>,
+    heard: mem::Heard,
     /// The spans in which a process was made.
     forked: HashSet<usize>,
     /// How many lists there were, with those that went into a longer one.
@@ -427,6 +428,7 @@ impl Spans {
             reapers: HashSet::new(),
             forks: HashMap::new(),
             known: HashSet::new(),
+            heard: mem::Heard::default(),
             forked: HashSet::new(),
             named: 0,
             name,
@@ -622,7 +624,9 @@ impl Spans {
     fn left_running(&self, target: usize, by: i32) -> Option<i32> {
         let Target { root, at, .. } = self.targets[target];
         let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
-        let is_others = |orphan: i32| self.is_others(root, orphan);
+        // Another recorder of this program heard it: an orphan of another work, which the kernel gave to this program too.
+        let is_others =
+            |orphan: i32| self.is_others(root, orphan) || self.heard.is_anothers(orphan, self.new_line(orphan).began);
         let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others };
         self.forked.contains(&target).then(|| mem::started_below(by, at, &orphans)).flatten()
     }
@@ -840,6 +844,9 @@ impl Spans {
         if self.lines.get(&tid).is_none_or(|line| line.is_open) {
             let line = self.new_line(tid);
             self.known.extend(&line.chain);
+            if let Some(who) = line.chain.first().filter(|_| line.began != 0) {
+                self.heard.hears(*who, line.began);
+            }
             if let Some(who) = line.chain.first().filter(|_| line.stack != 0) {
                 self.stacks.insert(*who, (line.began, line.stack));
                 if let Some(root) = line.root.filter(|root| *root == (*who, line.began)) {
