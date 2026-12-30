@@ -751,6 +751,29 @@ test("a row whose parent the walk already took goes on from the row before it in
   expect(await reloadedTexts(rows)).toEqual(shown)
 })
 
+test("a row whose parent the transcript lacks stops when every row near it in time is later", async () => {
+  const rows = [
+    { ...user("later", null, "a later question"), ...at(2_000) },
+    { ...user("q2", "lost", "the second question"), ...at(1_000) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(3_000) },
+  ]
+  expect(await reloadedTexts(rows)).toEqual(["the second question", "the second answer"])
+})
+
+test.each([
+  ["a closer time earlier in the file", 1_000],
+  ["the same time, the earlier row in the file", 3_000],
+])("a row whose parent the transcript lacks goes on from %s", async (_, otherAt) => {
+  const rows = [
+    { ...user("chosen", null, "the chosen question"), ...at(3_000) },
+    { ...user("other", null, "the other question"), ...at(otherAt) },
+    { ...user("q2", "lost", "the second question"), ...at(4_000) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(5_000) },
+  ]
+  const shown = ["the chosen question", "the second question", "the second answer"]
+  expect(await reloadedTexts(rows)).toEqual(shown)
+})
+
 test("a transcript that keeps growing by appends while it is read is still read", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")

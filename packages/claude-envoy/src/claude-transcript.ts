@@ -602,13 +602,13 @@ function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeR
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
-  let byTime: readonly TimedRow[] | undefined
+  let parentAt: ParentAt | undefined
   let leaf = resumedLeaf(native)
   while (leaf !== undefined) {
     let row = visited.has(leaf) ? undefined : native.rows.get(leaf)
     if (row === undefined) {
-      byTime ??= rowsByTime(native)
-      row = parentByTime(byTime, chain.at(-1), visited)
+      parentAt ??= parentByTime(native, visited)
+      row = parentAt(chain.at(-1))
     }
     if (row === undefined) break
     visited.add(row.uuid)
@@ -682,35 +682,36 @@ function resumedLeaf({ leaf, rows }: JsonlIndex<NativeRow>): string | undefined 
 const PARENT_BY_TIME_MS = 5_000
 
 type TimedRow = NativeRow & { readonly time: number }
+type ParentAt = (child: NativeRow | undefined) => NativeRow | undefined
 
-function rowsByTime({ rows }: JsonlIndex<NativeRow>): TimedRow[] {
-  return [...rows.values()]
+function parentByTime({ rows }: JsonlIndex<NativeRow>, walked: ReadonlySet<string>): ParentAt {
+  const byTime = [...rows.values()]
     .filter((row): row is TimedRow => row.time !== undefined)
+    .reverse()
     .sort((left, right) => left.time - right.time)
-}
-
-function parentByTime(
-  byTime: readonly TimedRow[],
-  child: NativeRow | undefined,
-  walked: ReadonlySet<string>,
-): NativeRow | undefined {
-  const time = child?.time
-  if (time === undefined) return undefined
-  let low = 0
-  let high = byTime.length
-  while (low < high) {
-    const middle = (low + high) >>> 1
-    if ((byTime[middle]?.time ?? time) <= time) low = middle + 1
-    else high = middle
+  const takenFrom = byTime.map((_, index) => index)
+  return (child) => {
+    const time = child?.time
+    if (time === undefined) return undefined
+    let low = 0
+    let high = byTime.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if ((byTime[middle]?.time ?? time) <= time) low = middle + 1
+      else high = middle
+    }
+    let found = low - 1
+    for (let row = byTime[found]; row !== undefined && walked.has(row.uuid); row = byTime[found]) {
+      found = (takenFrom[found] ?? 0) - 1
+    }
+    for (let index = low - 1; index > found; ) {
+      const next = (takenFrom[index] ?? 0) - 1
+      takenFrom[index] = found + 1
+      index = next
+    }
+    const row = byTime[found]
+    return row !== undefined && time - row.time <= PARENT_BY_TIME_MS ? row : undefined
   }
-  let closest: TimedRow | undefined
-  for (let index = low - 1; index >= 0; index--) {
-    const row = byTime[index]
-    if (row === undefined || time - row.time > PARENT_BY_TIME_MS) break
-    if (closest !== undefined && row.time < closest.time) break
-    if (!walked.has(row.uuid)) closest = row
-  }
-  return closest
 }
 
 interface TimelinePlaces {
