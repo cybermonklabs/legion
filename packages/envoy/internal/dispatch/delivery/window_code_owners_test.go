@@ -1308,9 +1308,6 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 	}
 	codeOwnersPass(t, r)
 	migrateSavedWindowLists(t, r.pool)
-	if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","forced":"true","after":"replacement"}`); err != nil {
-		t.Fatal(err)
-	}
 	pageFiles := make([]any, 2000)
 	for i := range pageFiles {
 		pageFiles[i] = file(fmt.Sprintf("docs/file-%d", i), "")
@@ -1489,7 +1486,7 @@ func migrateSavedWindowLists(t *testing.T, pool *store.Pool) {
 		drop view merge_window_current_file_lists;
 		drop table merge_window_base_force_pushes;
 		drop table if exists merge_window_file_bootstrap_budget;
-		delete from schema_migrations where version = 20261222175400`); err != nil {
+		delete from schema_migrations where version in (20261222175400, 20261230194435)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(t.Context()); err != nil {
