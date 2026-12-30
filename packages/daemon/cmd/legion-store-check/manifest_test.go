@@ -6,12 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 func TestThePrecheckNamesEachStopOfItsMigrationAndNoOther(t *testing.T) {
 	t.Parallel()
-	all, err := migrations.All()
+	all, err := store.Migrations()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestTheManifestHoldsTheMigrationsThatItReviewed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := migrations.All()
+	all, err := store.Migrations()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func TestTheManifestHoldsTheMigrationsThatItReviewed(t *testing.T) {
 
 func newMigrations(t *testing.T) (count int) {
 	t.Helper()
-	all, err := migrations.All()
+	all, err := store.Migrations()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,25 +73,6 @@ func newMigrations(t *testing.T) (count int) {
 		}
 	}
 	return count
-}
-
-func unreviewedMigrations(t *testing.T) (added []any) {
-	t.Helper()
-	m, err := loadManifest(reviewedJSON)
-	if err != nil {
-		t.Fatal(err)
-	}
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, migration := range all {
-		name, digest := migrationName(migration), migrationDigest(migration)
-		if _, same := m.reviewed(name, digest); migration.Version > oldStoreVersion && !same {
-			added = append(added, map[string]any{"name": name, "sha256": digest, "effect": "adds"})
-		}
-	}
-	return added
 }
 
 func TestADigestKeepsItsValueUnderANewNumberAndNewComments(t *testing.T) {
@@ -136,6 +118,9 @@ func TestAnIncompleteManifestDoesNotLoad(t *testing.T) {
 			"holds its rows, so it rests on nothing"},
 		"an unread kind that does not hold": {`{"unread":[{"name":"k","reason":"r","verdict":"no longer needed"}]}`, "the unread entry k does not hold"},
 		"an unknown field":                  {`{"migration":[]}`, "unknown field"},
+		"a protected class without a line":  {`{}`, "no line says which rows are the pauses"},
+		"a protected class without a control row": {`{"classes":[{"name":"pauses","table":"project_pauses","where":"true","source":"s"}]}`,
+			"lacks its name, table, condition, source or control row"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

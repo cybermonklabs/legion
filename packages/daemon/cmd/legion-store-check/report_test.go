@@ -79,7 +79,7 @@ func TestARefusedEntryOfTheListIsNamedWithoutItsOwner(t *testing.T) {
 		"EXTENSION - dblink ":                             "definition extension dblink: only in the store",
 		"MATERIALIZED VIEW DATA public totals someone":    "definition materialized view data totals: only in the store",
 		"POLICY other issues readers someone":             "definition policy other.issues.readers: only in the store",
-		"PROCEDURE public tidy(integer) someone":          "definition procedure tidy(integer): only in the store",
+		"PROCEDURE public tidy(integer) someone":          "definition procedure (no plain name): only in the store",
 		"PUBLICATION - feed some one":                     "definition publication (no plain name): only in the store",
 		"OPERATOR public = someone":                       "definition operator (no plain name): only in the store",
 		"A KIND THAT NOBODY KNOWS public secrets someone": "definition object (no plain name): only in the store",
@@ -130,5 +130,5 @@ func TestOnlyTheFileOfNamesTurnsStoredTextIntoAWord(t *testing.T) {
 	}
 }
 
-var ownWords = []string{`""`, `"an unknown one"`, "name", "digest", "class.migration", "obsoleteHolds", "migrationName(c.pending[applied])", "condition", "kind", "outcomesTable",
+var ownWords = []string{`""`, `"an unknown one"`, "name", "digest", "class.migration", "obsoleteHolds", "migrationName(left[0])", "migrationName(migration)", "one.Table", "cmp.Or(text, string(noWord))", "condition", "kind", "outcomesTable",
 	"held.name", "role", "c.database(role)", "c.worker.User", "dump.sha256", "setting.name", "err.Error()", "d.Column", "cmp.Or(d.Expr, d.Column)", "strings.Join(entry.Cause, \", \")", "refusals[at]"}

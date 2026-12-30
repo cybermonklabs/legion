@@ -84,9 +84,12 @@ func (c *check) passDump(ctx context.Context, dump *privateDump) (*passedDump, w
 	if err := errors.Join(os.WriteFile(dump.functions(), []byte(functions.String()), 0o600), os.WriteFile(dump.others(), []byte(others.String()), 0o600)); err != nil {
 		return nil, "", unknown("the check cannot write beside its copy of the dump")
 	}
-	dumped, err := c.readDumpedVersions(ctx, dump)
-	if err != nil {
-		return nil, "", err
+	var dumped []int64
+	if slices.ContainsFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, "TABLE ") }) {
+		var err error
+		if dumped, err = c.readDumpedVersions(ctx, dump); err != nil {
+			return nil, "", err
+		}
 	}
 	baseReads := slices.ContainsFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, "TABLE public "+outcomesTable+" ") })
 	should, err := c.referenceObjects(ctx, dumped, baseReads)
@@ -277,15 +280,17 @@ func (c *check) referenceObjects(ctx context.Context, dumped []int64, baseReads 
 	if err := c.copies.create(ctx, reference, ""); err != nil {
 		return nil, err
 	}
-	booting := pg.Track(ctx, pg.ClassBoot)
-	st, err := c.openCopy(booting, reference)
-	if err != nil {
-		return nil, err
-	}
-	_, err = st.PG().Migrate(booting, slices.DeleteFunc(slices.Clone(c.build), func(m migrations.Migration) bool { return !slices.Contains(dumped, int64(m.Version)) }))
-	st.Close()
-	if err != nil {
-		return nil, err
+	if len(dumped) > 0 {
+		booting := pg.Track(ctx, pg.ClassBoot)
+		st, err := c.openCopy(booting, reference)
+		if err != nil {
+			return nil, err
+		}
+		_, err = st.PG().Migrate(booting, slices.DeleteFunc(slices.Clone(c.build), func(m migrations.Migration) bool { return !slices.Contains(dumped, int64(m.Version)) }))
+		st.Close()
+		if err != nil {
+			return nil, err
+		}
 	}
 	conn, err := c.copies.connect(ctx, reference)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -72,8 +73,10 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+var programsBuild = buildMigrations
+
 func faultyBuild(added map[string]string) ([]migrations.Migration, error) {
-	all, err := migrations.All()
+	all, err := programsBuild()
 	for i := range all {
 		all[i].SQL += added[migrationName(all[i])]
 	}
@@ -84,6 +87,21 @@ const faultyMigration = "open_check_claims_over"
 
 func losing(sql string) options {
 	return options{build: map[string]string{faultyMigration: "\n" + sql}}
+}
+
+const recordedByAnother = "recover_quiet_tree_notices"
+
+func losingAtTheEnd(t *testing.T, sql string) options {
+	t.Helper()
+	build, err := buildMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := len(build) - 1
+	for migrationName(build[last]) == recordedByAnother {
+		last--
+	}
+	return options{build: map[string]string{migrationName(build[last]): "\n" + sql}}
 }
 
 func programCopyRefusal() error {
@@ -183,6 +201,9 @@ type options struct {
 	path        string
 	environment []string
 	during      func(*os.Process, *server)
+	given       func(*check)
+	back        string
+	after       func(*check)
 }
 
 func rowCounts(t *testing.T, store string) (map[string]int64, []int64) {
@@ -228,14 +249,14 @@ func checkStore(t *testing.T, store string, o options) outcome {
 	}
 	sum := sha256.Sum256(content)
 	record := map[string]any{"project": "FIX", "name": "seeded", "sha256": hex.EncodeToString(sum[:]), "versions": versions, "rows": rows}
-	if o.record != nil {
-		o.record(record)
-	}
 	return checkDump(t, dump, record, o)
 }
 
 func checkDump(t *testing.T, dump string, record map[string]any, o options) outcome {
 	t.Helper()
+	if o.record != nil {
+		o.record(record)
+	}
 	if err := programCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
@@ -324,15 +345,13 @@ func (o *outcome) readReports(t *testing.T, dir string) {
 
 func reviewedFor(t *testing.T, o options) (encoded []byte, changed bool) {
 	t.Helper()
-	added := unreviewedMigrations(t)
-	if o.manifest == nil && o.build == nil && len(added) == 0 {
+	if o.manifest == nil && o.build == nil {
 		return reviewedJSON, false
 	}
 	var reviewed map[string]any
 	if err := json.Unmarshal(reviewedJSON, &reviewed); err != nil {
 		t.Fatal(err)
 	}
-	reviewed["migrations"] = append(reviewed["migrations"].([]any), added...)
 	if o.build != nil {
 		reviewBuild(t, reviewed["migrations"].([]any), o.build)
 	}
@@ -380,6 +399,27 @@ func (o outcome) last() string {
 
 func (o outcome) everything() string {
 	return o.stdout + o.stderr + o.markdown + o.json
+}
+
+type reportedGroup struct {
+	Stage, Table, Difference string
+	Rows                     int64
+	Issues, Unreviewed       []string
+	Values                   map[string]string
+	Reviews                  []struct{ ID, Verdict string }
+}
+
+func (o outcome) groups(t *testing.T) []reportedGroup {
+	t.Helper()
+	var report struct{ Groups []reportedGroup }
+	if err := json.Unmarshal([]byte(o.json), &report); err != nil {
+		t.Fatal(err)
+	}
+	return report.Groups
+}
+
+func (g reportedGroup) reviewed(id, verdict string) bool {
+	return slices.ContainsFunc(g.Reviews, func(review struct{ ID, Verdict string }) bool { return review.ID == id && review.Verdict == verdict })
 }
 
 func requireOK(t *testing.T, o outcome) {

@@ -32,18 +32,34 @@ func rehearse(t *testing.T, store string, o options, last word) outcome {
 	c := &check{manifest: m, report: r, build: build, copies: &copies{admin: admin, worker: worker, tls: "disable", prefix: strings.TrimSuffix(store, untouched),
 		made: map[string]bool{untouched: true}, report: r}}
 	defer c.copies.dropAll(context.WithoutCancel(ctx))
+	if o.given != nil {
+		o.given(c)
+	}
 	dir := t.TempDir()
 	steps := []struct {
 		name word
 		run  func(context.Context) (word, error)
-	}{{"versions", c.takeStore}, {"stops", c.stops}, {"migrate", c.migrate}, {"diff", c.migrationDiff}, {"boot", c.boot}, {"base reads", c.judgeBaseReads}, {"read", c.read}}
+	}{{"versions", c.takeStore}, {"stops", c.stops}, {"migrate", c.migrate}, {"diff", c.migrationDiff}, {"boot", c.boot}, {"base reads", c.judgeBaseReads}, {"read", c.read},
+		{"way back", func(ctx context.Context) (word, error) {
+			if err := c.copies.create(ctx, again, untouched); err != nil {
+				return "", err
+			}
+			alter(t, c.copies.database(again), "set role "+storeOwner+";"+o.back)
+			return c.compare(ctx, "way back", untouched, again, false, nil)
+		}}}
+	if o.back != "" {
+		steps = append(steps[:1], steps[len(steps)-1])
+	}
 	for _, step := range steps {
-		if err = r.run(step.name, func() (word, error) { return step.run(ctx) }); err != nil || step.name == last {
+		if err = r.run(step.name, func() (word, error) { return step.run(ctx) }); err != nil || r.broken && step.name == "versions" || step.name == last {
 			break
 		}
 	}
+	if o.after != nil {
+		o.after(c)
+	}
 	if err == nil && !slices.ContainsFunc(r.Steps, func(s stepResult) bool { return s.Name == last }) {
-		t.Fatalf("no step has the name %s", last)
+		t.Fatalf("the check ended before the step %s:\n%s", last, out.String())
 	}
 	result := outcome{code: r.end(dir, err), stdout: out.String()}
 	result.readReports(t, dir)

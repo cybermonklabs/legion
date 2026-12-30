@@ -51,6 +51,7 @@ type manifest struct {
 	Words      []string              `json:"words"`
 	Changes    []change              `json:"changes"`
 	Unread     []unreadRule          `json:"unread"`
+	Classes    []class               `json:"classes"`
 }
 
 type reviewedMigration struct {
@@ -191,7 +192,7 @@ func (m *manifest) validate() error {
 		}
 		byID[string(entry.ID)] = entry
 		faults = append(faults, judged(entry.ID, entry.Verdict, entry.Reason, entry.Evidence), entry.founded())
-		if !slices.Contains([]difference{rowsDeleted, rowsChanged, columnDropped, tableDropped}, entry.Difference) || entry.Table == "" {
+		if !slices.Contains([]difference{rowsDeleted, rowsChanged, rowsAdded, columnDropped, tableDropped}, entry.Difference) || entry.Table == "" {
 			fault("change %s names no table or an unknown difference", entry.ID)
 		}
 		if (entry.Difference == rowsChanged || entry.Difference == columnDropped) != (len(entry.Columns) > 0) {
@@ -236,6 +237,16 @@ func (m *manifest) validate() error {
 		faults = append(faults, judged(rule.Name, rule.Verdict, rule.Reason, rule.Evidence))
 		if rule.Verdict != verdictHold {
 			fault("the unread entry %s does not hold", rule.Name)
+		}
+	}
+	for _, name := range protectedClasses {
+		if !slices.ContainsFunc(m.Classes, func(one class) bool { return one.Name == name }) {
+			fault("no line says which rows are the %s", name)
+		}
+	}
+	for _, one := range m.Classes {
+		if one.Name == "" || one.Table == "" || one.Where == "" || one.Source == "" || len(one.Control) == 0 {
+			fault("the class %q lacks its name, table, condition, source or control row", one.Name)
 		}
 	}
 	return errors.Join(faults...)

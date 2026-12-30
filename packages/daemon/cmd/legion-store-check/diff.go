@@ -21,6 +21,7 @@ type comparison struct {
 	from, to func(context.Context) (*pgx.Conn, error)
 
 	groups    map[string]*group
+	classes   []classCount
 	was, is   *pgx.Conn
 	wasRow    *pgx.Conn
 	isRow     *pgx.Conn
@@ -78,6 +79,11 @@ func (c *comparison) run(ctx context.Context) ([]*group, error) {
 		}
 		*open.into = conn
 	}
+	if !c.exact() {
+		if err := c.countClasses(ctx); err != nil {
+			return nil, err
+		}
+	}
 	old, err := tablesOf(ctx, c.was)
 	if err != nil {
 		return nil, err
@@ -116,7 +122,11 @@ func (c *comparison) run(ctx context.Context) ([]*group, error) {
 			return nil, err
 		}
 		if count > 0 {
-			c.add(&judgedTable{label: t.label(), name: c.names.relation(t.schema, t.name)}, loss{difference: rowsAdded}, nil, nil, count)
+			var unreviewed []string
+			if c.exact() {
+				unreviewed = []string{""}
+			}
+			c.add(&judgedTable{label: t.label(), name: c.names.relation(t.schema, t.name)}, loss{difference: rowsAdded}, nil, unreviewed, count)
 		}
 	}
 	groups := slices.Collect(maps.Values(c.groups))
@@ -128,6 +138,8 @@ func (c *comparison) run(ctx context.Context) ([]*group, error) {
 	})
 	return groups, nil
 }
+
+func (c *comparison) exact() bool { return c.causes == nil }
 
 func (g *group) said() string {
 	said := ""
@@ -161,7 +173,7 @@ func (d discriminator) place(table word) place {
 }
 
 func (c *comparison) groupsOf(t *table) (names []discriminator, exprs []string) {
-	for _, d := range c.manifest.Tables[t.label()].Groups {
+	for _, d := range c.manifest.groupsOf(t) {
 		if t.column(d.Column) != nil {
 			names, exprs = append(names, d), append(exprs, "coalesce("+d.sql()+", '')")
 		}
@@ -354,7 +366,12 @@ func (c *comparison) settle(ctx context.Context, t *comparedTable, batch *differ
 			values: before.groups, moved: after.groups, issue: before.issue})
 	}
 	for _, key := range batch.added {
-		c.add(&t.judgedTable, loss{difference: rowsAdded, values: is[key].groups, issue: is[key].issue}, nil, nil, 1)
+		one := loss{difference: rowsAdded, now: is[key].row, values: is[key].groups, issue: is[key].issue}
+		if c.exact() || t.protects(one.values) {
+			losses = append(losses, one)
+		} else {
+			c.add(&t.judgedTable, one, nil, nil, 1)
+		}
 	}
 	return c.everyLoss(&t.judgedTable, losses)
 }
@@ -434,7 +451,7 @@ func (c *comparison) judge(ctx context.Context, t *judgedTable, losses []loss) e
 	explained, unproven := make([][]*change, len(losses)), make([][]*change, len(losses))
 	for i := range c.manifest.Changes {
 		entry := &c.manifest.Changes[i]
-		if entry.Table != t.label || !slices.ContainsFunc(entry.Cause, c.causes) {
+		if entry.Table != t.label || c.exact() || !slices.ContainsFunc(entry.Cause, c.causes) {
 			continue
 		}
 		var at []int
@@ -498,7 +515,7 @@ func (c *comparison) hold(ctx context.Context, entry *change, losses []loss, at 
 			old[i], now[i] = losses[n].old, losses[n].now
 		}
 		rows, err := read.conn.Query(ctx, `select given.place::int from unnest($1::text[], $2::text[]) with ordinality as given(o, n, place),
-			lateral (select given.o::jsonb as old, nullif(given.n, '')::jsonb as new) as pair where (`+read.condition+`) order by 1`, old, now)
+			lateral (select nullif(given.o, '')::jsonb as old, nullif(given.n, '')::jsonb as new) as pair where (`+read.condition+`) order by 1`, old, now)
 		if err != nil {
 			return nil, err
 		}
@@ -523,12 +540,12 @@ func (c *comparison) add(t *judgedTable, one loss, entries []*change, unreviewed
 	for i, value := range one.values {
 		d := t.names[i]
 		g.order = append(g.order, d.Name)
-		g.Values[d.Name] = c.names.value(d.place(t.name), c.stage, value, count)
+		g.Values[d.Name] = c.valueOf(t, d, value, count)
 		if one.moved != nil && t.known[i] && one.moved[i] != value {
 			if g.Now == nil {
 				g.Now = map[word]word{}
 			}
-			g.Now[d.Name] = c.names.value(d.place(t.name), c.stage, one.moved[i], count)
+			g.Now[d.Name] = c.valueOf(t, d, one.moved[i], count)
 		}
 	}
 	for _, entry := range entries {
@@ -549,4 +566,11 @@ func (c *comparison) add(t *judgedTable, one loss, entries []*change, unreviewed
 	}
 	stands.Count += count
 	stands.seen.add(one.issue)
+}
+
+func (c *comparison) valueOf(t *judgedTable, d discriminator, text string, count int64) word {
+	if d.Name == classGroup {
+		return word(cmp.Or(text, string(noWord)))
+	}
+	return c.names.value(d.place(t.name), c.stage, text, count)
 }

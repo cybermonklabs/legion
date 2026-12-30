@@ -99,6 +99,7 @@ type report struct {
 	Steps    []stepResult `json:"steps"`
 	Findings []finding    `json:"findings"`
 	Groups   []*group     `json:"groups"`
+	Classes  []classCount `json:"classes"`
 	Notes    []word       `json:"notes"`
 
 	step       word
@@ -253,12 +254,16 @@ func (r *report) markdown() string {
 	for _, note := range r.Notes {
 		line("- %s", note)
 	}
-	line("\n## Every difference, with its reason\n\n| when | difference | rows | issues | verdict | cause | reason |\n|---|---|---|---|---|---|---|")
+	line("\n## Protected classes\n\n| when | class | table | before | after | control row |\n|---|---|---|---|---|---|")
+	for _, one := range r.Classes {
+		line("| %s | %s | %s | %d | %d | %s |", one.Stage, one.Class, one.Table, one.Before, one.After, one.control())
+	}
+	line("\n## Every difference, with its reason\n\n| when | difference | class | rows | issues | verdict | cause | reason |\n|---|---|---|---|---|---|---|---|")
 	for _, g := range r.Groups {
 		row := func(verdict, cause, reason word) {
-			line("| %s | %s | %d | %s | %s | %s | %s |", g.Stage, cell(g.text()), g.Count, shown(g.Issues), verdict, cell(cause), cell(reason))
+			line("| %s | %s | %s | %d | %s | %s | %s | %s |", g.Stage, cell(g.text()), cmp.Or(g.Values[classGroup], noWord), g.Count, shown(g.Issues), verdict, cell(cause), cell(reason))
 		}
-		if g.Difference == rowsAdded {
+		if g.Difference == rowsAdded && len(g.Reviews)+len(g.Unreviewed) == 0 {
 			row("added", "", "")
 			continue
 		}

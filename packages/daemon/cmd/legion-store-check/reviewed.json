@@ -11,7 +11,8 @@
         "issues.released",
         "outbox.start-named",
         "core_obligation_tables.owed",
-        "core_subjects.minted"
+        "core_subjects.minted",
+        "outbox.start-owed"
       ]
     },
     {
@@ -106,7 +107,8 @@
         "pod_wake_backstops.armed",
         "listener_reports",
         "project_pause_pod_holds",
-        "pod_replacements.pause_hold_id"
+        "pod_replacements.pause_hold_id",
+        "outbox.start-resumed"
       ]
     },
     {
@@ -410,7 +412,7 @@
     },
     {
       "name": "admission_timer_notices_dropped",
-      "sha256": "0c6fd981fea752f3ca392c54b8e1277fc1668271dc776e0e7fec7d06736d2046",
+      "sha256": "da24d7b0f2524f6c0114fcc5c76a91c4b7042bc4de3a157288a8aef50d42156b",
       "effect": [
         "outbox.design-gate-overdue",
         "outbox.tree-stalled",
@@ -1568,14 +1570,11 @@
       "table": "outbox",
       "difference": "deleted",
       "match": {
-        "kind": [
-          "notice",
-          "controller_notice"
-        ],
+        "kind": "notice",
         "notice": "tree-stalled"
       },
       "migration": "admission_timer_notices_dropped",
-      "reason": "It tells the controller that no agent works on a tree. The new daemon sends no such message.",
+      "reason": "It tells an agent that nobody works on a tree. The daemon keeps such a message to the controller, by the statements that store.Migrations puts around this migration, and deletes this one.",
       "verdict": "hold",
       "evidence": "the tree seen at work, or its architect told."
     },
@@ -1609,9 +1608,9 @@
           "outage"
         ]
       },
-      "after": "exists (select from core_live_obligations o join core_obligation_tables t on t.core = o.core and t.project = o.project where o.core = old#>>'{payload,core}' and o.project = old#>>'{payload,project}' and o.issue = old->>'issue' and o.kind = old#>>'{payload,obligation,kind}' and o.subject = old#>>'{payload,obligation,subject}' and o.episode::text = old#>>'{payload,obligation,episode}' and t.state#>'{Table,Entries}' @> jsonb_build_array(jsonb_build_object('ID', jsonb_build_object('Kind', o.kind, 'Subject', o.subject, 'Episode', o.episode))))",
+      "after": "exists (select from core_live_obligations o join core_obligation_tables t on t.core = o.core and t.project = o.project where o.core = old#>>'{payload,core}' and o.project = old#>>'{payload,project}' and o.issue = old->>'issue' and o.kind = old#>>'{payload,obligation,kind}' and o.subject = old#>>'{payload,obligation,subject}' and o.episode::text = old#>>'{payload,obligation,episode}' and t.state#>'{Table,Entries}' @> jsonb_build_array(jsonb_build_object('ID', jsonb_build_object('Kind', o.kind, 'Subject', o.subject, 'Episode', o.episode)))) and (old#>>'{payload,obligation,kind}' <> 'start' or exists (select from task_workflow_imports i where i.issue = old->>'issue' and i.tasks @> jsonb_build_array(jsonb_build_object('legacy_task', split_part(old#>>'{payload,obligation,subject}', '/', 2)))))",
       "migration": "obligation_timers_removed",
-      "reason": "A timer of an obligation. The new daemon times none. The obligation that it names still stands, in core_live_obligations and in the table of its project.",
+      "reason": "A timer of an obligation. The new daemon times none: time alone tells no one of an obligation (INFRA-6532, R7). The obligation still stands, in core_live_obligations and in the table of its project. Where it is a start that waited for its agent, the import of the issue's tasks holds its task, and the new daemon starts it from there.",
       "verdict": "kept elsewhere",
       "basis": "rows",
       "evidence": "what became of the obligation that the timer names."
@@ -2177,6 +2176,35 @@
       "basis": "rows"
     },
     {
+      "id": "outbox.start-owed",
+      "table": "outbox",
+      "difference": "added",
+      "match": {
+        "kind": "supervise",
+        "op": "start"
+      },
+      "after": "new#>'{payload,resendEntry}' = 'true' and exists (select from core_live_obligations o where o.core = 'workflow' and o.issue = new->>'issue' and o.kind = new#>>'{payload,obligation,kind}' and o.subject = new#>>'{payload,obligation,subject}' and o.episode::text = new#>>'{payload,obligation,episode}') and not exists (select from outbox q where q.id::text <> new->>'id' and q.kind = 'supervise' and q.payload->>'op' = 'start' and q.issue = new->>'issue' and coalesce(q.payload->>'claim', lower('legion-' || q.project || '-' || q.issue || '-' || (q.payload->>'role'))) = coalesce(new#>>'{payload,claim}', lower('legion-' || (new->>'project') || '-' || (new->>'issue') || '-' || (new#>>'{payload,role}'))))",
+      "migration": "obsolete_holds",
+      "reason": "The hold of a step ended, so the migration queues the start of its agent. It names the obligation that it settles, and no other start of that agent is queued.",
+      "verdict": "kept elsewhere",
+      "basis": "rows"
+    },
+    {
+      "id": "outbox.start-resumed",
+      "table": "outbox",
+      "difference": "added",
+      "match": {
+        "kind": "supervise",
+        "op": "start"
+      },
+      "before": "exists (select from claims c where c.token = coalesce(new#>>'{payload,claim}', lower('legion-' || (new->>'project') || '-' || (new->>'issue') || '-' || (new#>>'{payload,role}'))) and c.issue = new->>'issue' and c.state = 'suspended' and c.suspended_by = 'released')",
+      "after": "not exists (select from outbox q where q.id::text <> new->>'id' and q.kind = 'supervise' and q.payload->>'op' = 'start' and q.issue = new->>'issue' and coalesce(q.payload->>'claim', lower('legion-' || q.project || '-' || q.issue || '-' || (q.payload->>'role'))) = coalesce(new#>>'{payload,claim}', lower('legion-' || (new->>'project') || '-' || (new->>'issue') || '-' || (new#>>'{payload,role}'))))",
+      "migration": "idle_release_removed",
+      "reason": "The release of a pod had suspended this agent. The new daemon has no such suspension, so the migration queues its start. No other start of that agent is queued.",
+      "verdict": "kept elsewhere",
+      "basis": "rows"
+    },
+    {
       "id": "processed_events.kept-forgotten-recorded",
       "table": "processed_events",
       "difference": "deleted",
@@ -2238,6 +2266,134 @@
       "reason": "It reads whether an approval still applies after a push to the base of an open pull request. No code of the new build makes that comparison.",
       "verdict": "hold",
       "evidence": "for each decision that is outstanding after a push to the base, proof that the original approval still applies to the current head. A second review does not replace that proof."
+    }
+  ],
+  "classes": [
+    {
+      "name": "live sessions",
+      "table": "claims",
+      "where": "not coalesce((to_jsonb(claims)->>'over')::boolean, (to_jsonb(claims)->>'retired')::boolean)",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/store/claims.go:750; the new daemon has over in the place of retired",
+      "control": {"over": false, "retired": false}
+    },
+    {
+      "name": "attempts",
+      "table": "step_starts",
+      "where": "true",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/record/run_waits.go:98",
+      "control": {}
+    },
+    {
+      "name": "workspaces",
+      "table": "claims",
+      "where": "locator is not null",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/store/claims.go:935",
+      "control": {"locator": {}}
+    },
+    {
+      "name": "workspaces",
+      "table": "issue_pod_disks",
+      "where": "true",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/store/issue_pod_disks.go:42",
+      "control": {}
+    },
+    {
+      "name": "pauses",
+      "table": "project_pauses",
+      "where": "ended_at is null",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/store/pause.go:354",
+      "control": {}
+    },
+    {
+      "name": "queued starts",
+      "table": "outbox",
+      "where": "kind = 'supervise' and payload->>'op' = 'start'",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/store/idle.go:32",
+      "control": {"kind": "supervise", "payload": {"op": "start"}}
+    },
+    {
+      "name": "wait deadlines",
+      "table": "outbox",
+      "where": "kind in ('check_wake', 'check_look', 'check_bound', 'wait_due', 'core_point', 'retro_bound')",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/record/outbox.go:32-38, 69",
+      "control": {"kind": "wait_due"}
+    },
+    {
+      "name": "wait deadlines",
+      "table": "plan_tasks",
+      "where": "step_wait <> ''",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/record/plan.go:1354",
+      "control": {"step_wait": "agent"}
+    },
+    {
+      "name": "wait deadlines",
+      "table": "production_checks",
+      "where": "closed_at is null",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/record/store_production_checks.go:38",
+      "control": {}
+    },
+    {
+      "name": "wait deadlines",
+      "table": "run_retros",
+      "where": "opened_at is not null and ended_at is null",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/record/run_retro.go:211",
+      "control": {"opened_at": "2026-12-20T00:00:00Z"}
+    },
+    {
+      "name": "wait deadlines",
+      "table": "task_retros",
+      "where": "ended_at is null",
+      "source": "legion 0e6ce3b9, packages/daemon/internal/record/run_retro.go:242",
+      "control": {}
+    },
+    {
+      "name": "wait deadlines",
+      "table": "pod_wake_backstops",
+      "where": "not fired",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/store/wake.go:281",
+      "control": {"fired": false}
+    },
+    {
+      "name": "valid evidence",
+      "table": "task_attestations",
+      "where": "true",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/record/plan.go:1224",
+      "control": {}
+    },
+    {
+      "name": "valid evidence",
+      "table": "step_sign_offs",
+      "where": "true",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/record/step_starts.go:590",
+      "control": {}
+    },
+    {
+      "name": "valid evidence",
+      "table": "phases",
+      "where": "true",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/record/step_starts.go:776",
+      "control": {}
+    },
+    {
+      "name": "valid evidence",
+      "table": "design_gates",
+      "where": "true",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/record/store_design_gates.go:76",
+      "control": {}
+    },
+    {
+      "name": "valid evidence",
+      "table": "submitted_reviews",
+      "where": "true",
+      "source": "legion 6ca8f1c4, packages/daemon/internal/record/submitted_reviews.go:94",
+      "control": {}
+    },
+    {
+      "name": "stale intake failures",
+      "table": "intake_failures",
+      "where": "given_up_at is null and consumer = 'legion-go-' || project || '-dispatch' and encode(subject, 'escape') ~ '^notifications\\.dispatch\\.issue\\.([A-Z][A-Z0-9]*\\.)?[A-Z][A-Z0-9]*-[0-9]+\\.check\\.state_changed$'",
+      "source": "legion 50e4ea29, packages/daemon/internal/intake/giveup.go:561, and packages/envoy/consumernames/family.go:24 for the consumer's name",
+      "control": {"project": "FIX", "consumer": "legion-go-FIX-dispatch", "subject": "\\x6e6f74696669636174696f6e732e64697370617463682e69737375652e4649582d312e636865636b2e73746174655f6368616e676564"}
     }
   ]
 }

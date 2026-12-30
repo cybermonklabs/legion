@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -9,15 +10,12 @@ const queueRow = `insert into outbox (kind, issue, payload, attempts, next_at, l
 
 const keptPod = "The daemon did not close this issue's pod. Its workspace holds work that no branch or tag on origin holds."
 
-func requireRetired(t *testing.T, o outcome, id string, rows string) {
+func retired(t *testing.T, o outcome, id string, rows int64) bool {
 	t.Helper()
 	requireOK(t, o)
-	for _, m := range strings.Split(o.markdown, "\n") {
-		if strings.Contains(m, "| "+rows+" | FIX-1 | no longer needed |") {
-			return
-		}
-	}
-	t.Errorf("report.md does not say that %s row(s) of %s are no longer needed", rows, id)
+	return slices.ContainsFunc(o.groups(t), func(g reportedGroup) bool {
+		return g.Rows == rows && slices.Equal(g.Issues, []string{"FIX-1"}) && g.reviewed(id, string(verdictUnneeded))
+	})
 }
 
 func TestTheNoticeOfARestingRootRetiresAndTheTasksOwnWaitsStay(t *testing.T) {
@@ -31,7 +29,16 @@ insert into dispatch_issues (key, project, status, blockers, dispatch_seq, paren
 	}
 	t.Run("the notice", func(t *testing.T) {
 		t.Parallel()
-		requireRetired(t, rehearse(t, seed(t), options{}, "read"), "outbox.resting-root", "1")
+		if !retired(t, rehearse(t, seed(t), options{}, "read"), "outbox.resting-root", 1) {
+			t.Error("the report does not say that the entry outbox.resting-root lets the notice go")
+		}
+	})
+	t.Run("a store that never had it", func(t *testing.T) {
+		t.Parallel()
+		o := rehearse(t, seededStore(t), options{}, "read")
+		if retired(t, o, "outbox.resting-root", 1) || !retired(t, o, "outbox.provider-errors", 1) {
+			t.Error("another notice of the issue passes for the notice of a resting root")
+		}
 	})
 	for name, c := range map[string]struct {
 		sql  string
@@ -81,7 +88,7 @@ func TestTheRetiredWordsOfTheWorkspaceTakeNoOtherMessageWithThem(t *testing.T) {
 		}
 		o := rehearse(t, store, options{}, "read")
 		requireOK(t, o)
-		if !strings.Contains(o.markdown, "outbox deleted kind=role_message kept_pod=true | 2 | FIX-1 | no longer needed |") {
+		if !strings.Contains(o.markdown, "outbox deleted kind=role_message kept_pod=true | none | 2 | FIX-1 | no longer needed |") {
 			t.Error("report.md does not count the two kept-pod messages alone")
 		}
 	})

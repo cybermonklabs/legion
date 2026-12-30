@@ -10,7 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const outcomesTable = "base_merge_read_outcomes"
+const (
+	outcomesTable         = "base_merge_read_outcomes"
+	outcomesVersion int64 = 20261225192954
+)
 
 const (
 	baseMergeRead    = "base_merge_read"
@@ -255,9 +258,13 @@ func (c *check) readUntouchedBaseReads(ctx context.Context, conn *pgx.Conn) erro
 	if c.baseReads, err = readBaseReads(ctx, conn); err != nil {
 		return err
 	}
-	if c.baseReads.stands {
+	expected := slices.Contains(c.expectedVersions(), outcomesVersion)
+	switch {
+	case c.baseReads.stands && !expected:
 		c.report.find(nil, "the new daemon does not know the table %s, which holds %d row(s) of %d open request(s)",
 			word(outcomesTable), total(c.baseReads.table), c.baseReads.requests)
+	case !c.baseReads.stands && expected:
+		c.report.find(nil, "the store has no table %s, which its version %d makes", word(outcomesTable), outcomesVersion)
 	}
 	return nil
 }

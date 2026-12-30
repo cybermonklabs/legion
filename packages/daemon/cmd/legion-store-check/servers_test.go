@@ -215,6 +215,17 @@ func (s *server) execute(database, sql string) error {
 	})
 }
 
+func (s *server) written(t *testing.T) (state string) {
+	t.Helper()
+	if err := s.on("postgres", func(ctx context.Context, conn *pgx.Conn) error {
+		return conn.QueryRow(ctx, `select concat_ws(' | ', (select string_agg(datname, ' ' order by datname) from pg_database),
+			(select string_agg(rolname, ' ' order by rolname) from pg_roles), pg_snapshot_xmax(pg_current_snapshot()))`).Scan(&state)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
 func (s *server) databases(t *testing.T) (names []string) {
 	t.Helper()
 	if err := s.on("postgres", func(ctx context.Context, conn *pgx.Conn) error {

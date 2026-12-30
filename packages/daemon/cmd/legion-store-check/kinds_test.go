@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"strings"
@@ -29,7 +28,8 @@ var rowsOfOldBuilds = []queuedRow{
 	{"controller_notice", "FIX-1", `{"kind":"triage","reason":"new"}`, ""},
 	{"controller_notice", "FIX-1", `{"kind":"pod-wait-held","role":"implementer","reason":"The last read of its workspace failed."}`, "boot.outbox.pod-wait-held"},
 	{"controller_notice", "FIX-1", `{"kind":"closed-check-failed","reason":"a fail"}`, "outbox.closed-check-failed"},
-	{"controller_notice", "FIX-1", `{"kind":"tree-stalled","reason":"a stall"}`, "outbox.tree-stalled"},
+	{"controller_notice", "FIX-1", `{"kind":"tree-stalled","reason":"a stall"}`, ""},
+	{"notice", "FIX-1", `{"kind":"tree-stalled","role":"architect","reason":"a stall"}`, "outbox.tree-stalled"},
 	{"controller_notice", "FIX-1", `{"kind":"provider-errors","role":"architect","reason":"errors"}`, "outbox.provider-errors-architect"},
 	{"core_outage", "FIX-1", `{"project":"FIX","action":"join","item":1,"effect":1}`, "outbox.core_outage"},
 	{"core_point", "FIX-1", `{"core":"workflow","project":"FIX","id":2,"due":2,"obligation":{"kind":"step","subject":"s","episode":1},"point":"alert"}`, "outbox.core_point"},
@@ -180,17 +180,8 @@ insert into run_retros (issue, generation, tree, started_at, retro_started_at, o
 	}
 	requireRefused(t, o, "base reads", "forward_merge_read: 2 stored (FIX-1), hold")
 	requireRefused(t, o, "stops", "claim.suspended.controller: 1 in the workflow (FIX-5)")
-	var report struct {
-		Groups []struct {
-			Rows    int64
-			Reviews []struct{ ID, Verdict string }
-		}
-	}
-	if err := json.Unmarshal([]byte(o.json), &report); err != nil {
-		t.Fatal(err)
-	}
 	holds, findings := map[string]int64{}, 2
-	for _, g := range report.Groups {
+	for _, g := range o.groups(t) {
 		for _, review := range g.Reviews {
 			if review.Verdict == string(verdictHold) {
 				holds[review.ID] += g.Rows
@@ -206,6 +197,27 @@ insert into run_retros (issue, generation, tree, started_at, retro_started_at, o
 	}
 }
 
+const (
+	quietTreeTold   = `update issues set moved_at = now() - interval '1 hour', tree_stalled_told_at = now() - interval '1 hour' where key = 'FIX-1';`
+	quietTreeNotice = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('controller_notice', 'FIX-1', '{"kind":"tree-stalled","reason":"a stall"}', 0, now(), '');`
+)
+
+func TestANoticeOfAQuietTreeStaysAndItsMarkIsClearedOnlyWhereItWasLost(t *testing.T) {
+	t.Parallel()
+	t.Run("a store that takes both migrations at once", func(t *testing.T) {
+		t.Parallel()
+		store := seededStore(t)
+		alter(t, store, quietTreeTold+quietTreeNotice)
+		requireOK(t, rehearse(t, store, options{}, "read"))
+	})
+	t.Run("a store that lost its notice already", func(t *testing.T) {
+		t.Parallel()
+		store := migratedStore(t)
+		alter(t, store, quietTreeTold+`delete from schema_version where version = 20261229215009`)
+		requireRefused(t, rehearse(t, store, options{}, "diff"), "diff", "issues changed [tree_stalled_told_at]", "FIX-1", "hold (issues.quiet-tree-told)")
+	})
+}
+
 func TestTheTimerOfAnEndedLookOrRetroIsNoFinding(t *testing.T) {
 	t.Parallel()
 	store := seededStore(t)
@@ -217,7 +229,7 @@ insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('check_look', 'FIX-2', '{"look":1,"openedAt":"2026-12-20T00:00:00Z"}', 0, now(), ''), ('retro_bound', 'FIX-2', '{"generation":1}', 0, now(), '')`)
 	o := rehearse(t, store, options{}, "diff")
 	requireOK(t, o)
-	for _, want := range []string{"outbox deleted kind=check_look | 1 | FIX-2 | no longer needed |", "outbox deleted kind=retro_bound | 1 | FIX-2 | no longer needed |"} {
+	for _, want := range []string{"outbox deleted kind=check_look class=wait deadlines | wait deadlines | 1 | FIX-2 | no longer needed |", "outbox deleted kind=retro_bound class=wait deadlines | wait deadlines | 1 | FIX-2 | no longer needed |"} {
 		if !strings.Contains(o.markdown, want) {
 			t.Errorf("report.md does not list %q", want)
 		}

@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -99,6 +103,28 @@ func TestABaseReadWithAnOutcomeOwesNothing(t *testing.T) {
 			requireRefused(t, o, "base reads", held)
 		})
 	}
+}
+
+func TestATargetWithoutAnOutcomeStandsInItsRequestAlone(t *testing.T) {
+	t.Parallel()
+	store := storeWithBaseReads(t)
+	alter(t, store, baseReadRow, 2001, "["+pull("201", currentFence, "")+"]")
+	for name, c := range map[string]struct{ row, code, constraint, column string }{
+		"a target beside no request":     {"(2002, 'acme/widgets', 201, 'no_answer')", "23503", "base_merge_read_outcomes_outbox_id_fkey", ""},
+		"a target without an outcome":    {"(2001, 'acme/widgets', 201, null)", "23502", "", "outcome"},
+		"a target with an empty outcome": {"(2001, 'acme/widgets', 201, '')", "23514", "base_merge_read_outcomes_outcome_check", ""},
+	} {
+		err := storesServer(t).on(store, func(ctx context.Context, conn *pgx.Conn) error {
+			_, err := conn.Exec(ctx, "insert into base_merge_read_outcomes (outbox_id, repo, number, outcome) values "+c.row)
+			return err
+		})
+		var refused *pgconn.PgError
+		if !errors.As(err, &refused) || refused.Code != c.code || refused.ConstraintName != c.constraint || refused.ColumnName != c.column {
+			t.Errorf("%s: error %v; want PostgreSQL to refuse it with %s for %s%s", name, err, c.code, c.constraint, c.column)
+		}
+	}
+	o := rehearse(t, store, options{given: recorded(t, store, []int64{outcomesVersion})}, "base reads")
+	requireRefused(t, o, "base reads", "FIX: 1 target(s) are still owed an answer, and the new daemon never asks for them again (0 more are not current)", "FIX-1")
 }
 
 func TestQueuedBaseWorkOfAnotherBuildIsRefused(t *testing.T) {

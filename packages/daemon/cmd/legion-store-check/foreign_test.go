@@ -90,11 +90,12 @@ func TestADumpWithOtherDefinitionsThanTheBuildMakesIsNotRestored(t *testing.T) {
 			alter table processed_events add column payload text not null default 'pending';
 			create table messages (id bigint);
 			create sequence planted_sequence;
-			create table "` + planted + `" (id int)`,
+			create table "` + planted + `" (id int);
+			create table "case(private label)" (id int)`,
 			"schema", foreignDefinitions, []string{
 				"definition view planted_view: only in the store", "definition constraint issues.issues_status_check: only in the store", "definition column issues.title: differs",
 				"definition column processed_events.payload: only in the store", "definition table messages: only in the store",
-				"definition sequence planted_sequence: only in the store", "definition table (no plain name): only in the store"}},
+				"definition sequence planted_sequence: only in the store", "definition table (no plain name): only in the store", "definition table (no plain name): only in the store"}},
 		"triggers, indexes and what is missing": {`create trigger claims_tree_fence after insert on schema_version for each row execute function legion_tree_fence();
 			drop trigger claims_tree_fence on claims;
 			create trigger claims_tree_fence after insert on claims for each row execute function legion_tree_fence();

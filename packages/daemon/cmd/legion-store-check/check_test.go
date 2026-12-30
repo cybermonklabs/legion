@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/testexec"
 
@@ -141,7 +143,7 @@ func TestWhatIsRestoredIsWhatWasHashed(t *testing.T) {
 					}
 				}})
 			}
-			code := run(t.Context(), inputs{dump: dump, dsn: scratchServer(t).dsn, artifacts: t.TempDir()}, reviewedNow(t), io.MultiWriter(out...))
+			code := run(t.Context(), inputs{dump: dump, dsn: scratchServer(t).dsn, artifacts: t.TempDir()}, reviewedJSON, io.MultiWriter(out...))
 			said := changed.text.String()
 			if code != c.code {
 				t.Errorf("exit %d, want %d:\n%s", code, c.code, said)
@@ -207,12 +209,6 @@ func TestAFirstCheckThatDoesNotFinishGivesNothingToTheNext(t *testing.T) {
 			t.Errorf("%s: exit %d, want 2", name, code)
 		}
 	}
-}
-
-func reviewedNow(t *testing.T) []byte {
-	t.Helper()
-	encoded, _ := reviewedFor(t, options{})
-	return encoded
 }
 
 func requireUnknown(t *testing.T, o outcome) {
@@ -415,8 +411,14 @@ func TestAStoreThatADaemonOnKubernetesRefusesIsRefused(t *testing.T) {
 func migratedStore(t *testing.T) string {
 	t.Helper()
 	name := seededStore(t)
+	migrateAsTheDaemon(t, name)
+	return name
+}
+
+func migrateAsTheDaemon(t *testing.T, name string) {
+	t.Helper()
 	ctx := pg.Track(t.Context(), pg.ClassBoot)
-	st, err := store.Open(ctx, storesServer(t).address(name))
+	st, err := store.Open(ctx, strings.Replace(storesServer(t).address(name), "//postgres@", "//"+storeOwner+"@", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +427,35 @@ func migratedStore(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return name
+}
+
+func TestTheCheckMigratesAStoreAsTheDaemonDoes(t *testing.T) {
+	t.Parallel()
+	seeded := seededStore(t)
+	alter(t, seeded, quietTreeTold+quietTreeNotice)
+	daemons := copyOf(t, seeded)
+	migrateAsTheDaemon(t, daemons)
+	read := func(database string) (state string) {
+		rows, versions := rowCounts(t, database)
+		if err := storesServer(t).on(database, func(ctx context.Context, conn *pgx.Conn) error {
+			return conn.QueryRow(ctx, `select concat_ws(' | ', (select string_agg(concat_ws(' ', kind, issue, payload->>'kind'), ', ' order by kind, issue, payload->>'kind') from outbox),
+				'told ' || (select tree_stalled_told_at is not null from issues where key = 'FIX-1'))`).Scan(&state)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(rows, versions, state)
+	}
+	var checks string
+	rehearse(t, seeded, options{after: func(c *check) { checks = read(c.copies.database(migrated)) }}, "migrate")
+	want := read(daemons)
+	if checks != want {
+		t.Errorf("the check's migration leaves\n%s\nand the daemon's own leaves\n%s", checks, want)
+	}
+	for _, kept := range []string{"controller_notice FIX-1 tree-stalled", "| told true"} {
+		if !strings.Contains(want, kept) {
+			t.Errorf("the daemon's own migration leaves\n%s\nwithout %q", want, kept)
+		}
+	}
 }
 
 func TestAnImportThatTheNewDaemonHasFinishedIsNotCalledOK(t *testing.T) {

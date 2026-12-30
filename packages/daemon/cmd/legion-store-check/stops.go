@@ -51,6 +51,9 @@ var stopClasses = []stopClass{
 }
 
 func (c *check) stops(ctx context.Context) (word, error) {
+	if c.empty() {
+		return nothingToLose, nil
+	}
 	conn, err := c.copies.connect(ctx, untouched)
 	if err != nil {
 		return "", err

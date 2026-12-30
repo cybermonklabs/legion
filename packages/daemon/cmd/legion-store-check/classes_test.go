@@ -1,0 +1,336 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func checkBare(t *testing.T, store string, versions []int64, rows map[string]int64, o options) outcome {
+	t.Helper()
+	dump := dumpOf(t, store)
+	content, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	return checkDump(t, dump, map[string]any{"project": "SANDBOX", "name": "clone", "sha256": hex.EncodeToString(sum[:]), "versions": versions, "rows": rows}, o)
+}
+
+func TestAnEmptyDatabaseIsMigratedBootedAndRead(t *testing.T) {
+	t.Parallel()
+	o := checkBare(t, template(t, "bare"), []int64{}, map[string]int64{}, options{})
+	if want := "legion-store-check: OK: SANDBOX loses no stored work"; o.code != 0 || o.last() != want {
+		t.Errorf("exit %d, last line %q; want exit 0 and %q", o.code, o.last(), want)
+	}
+	build, err := buildMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for step, says := range map[string]string{
+		"versions": fmt.Sprintf("an empty database of SANDBOX, %d migrations will be applied", len(build)),
+		"reviewed": string(nothingToLose),
+		"stops":    string(nothingToLose),
+		"migrate":  fmt.Sprintf("%d migrations applied", len(build)),
+		"boot":     "rows added", "boot again": "rows added", "read": "", "way back": "0 groups of rows deleted, changed or dropped, 0 rows added",
+	} {
+		if !strings.HasPrefix(o.step(step), "step "+step+": ok") || !strings.Contains(o.step(step), says) {
+			t.Errorf("step line %q; want it ok and to say %q", o.step(step), says)
+		}
+	}
+}
+
+func TestADatabaseThatIsNotTheEmptyOneOfItsRecordIsNotTakenOver(t *testing.T) {
+	t.Parallel()
+	t.Run("a table of the daemon alone", func(t *testing.T) {
+		t.Parallel()
+		o := checkBare(t, template(t, "issues_alone", "create table issues (key text primary key, project text)"), []int64{}, map[string]int64{"public.issues": 0}, options{})
+		requireUnknown(t, o)
+		if !strings.Contains(o.last(), "it holds no schema versions") {
+			t.Errorf("last line %q; want it to say what the dump lacks", o.last())
+		}
+	})
+	t.Run("an empty database without a record", func(t *testing.T) {
+		t.Parallel()
+		o := checkBare(t, template(t, "bare"), nil, nil, options{noRecord: true})
+		requireUnknown(t, o)
+		if !strings.Contains(o.last(), "no record says of which project") {
+			t.Errorf("last line %q; want it to say that no project is named", o.last())
+		}
+	})
+	t.Run("an empty database whose record names versions and a table", func(t *testing.T) {
+		t.Parallel()
+		o := checkBare(t, template(t, "bare"), []int64{oldStoreVersion}, map[string]int64{"public.issues": 5}, options{})
+		requireRefused(t, o, "versions", "the restored store holds other schema versions (0) than the record names (1)")
+		requireRefused(t, o, "versions", "the record names public.issues, which the restored store does not hold")
+	})
+	t.Run("an empty database whose record declares a version", func(t *testing.T) {
+		t.Parallel()
+		o := checkBare(t, template(t, "bare"), []int64{}, map[string]int64{}, options{record: func(record map[string]any) { record["expected_versions"] = []int64{outcomesVersion} }})
+		requireRefused(t, o, "versions", "the store does not hold version 20261225192954, which the record expects of it")
+	})
+}
+
+func (o outcome) counted(t *testing.T, stage, class, table string) (before, after int64, verified bool) {
+	t.Helper()
+	var report struct {
+		Classes []struct {
+			Stage, Class, Table string
+			Before, After       int64
+			Verified            bool
+		}
+	}
+	if err := json.Unmarshal([]byte(o.json), &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, one := range report.Classes {
+		if one.Stage == stage && one.Class == class && one.Table == table {
+			return one.Before, one.After, one.Verified
+		}
+	}
+	t.Errorf("report.json counts no %s in %s for the stage %s", class, table, stage)
+	return -1, -1, false
+}
+
+const staleFailure = `insert into intake_failures (project, consumer, subject, stream_seq, stored_at, payload, event_source, deliveries, first_failed_at, updated_at, last_error)
+	select 'FIX', $1, convert_to($2, 'UTF8'), $3, now(), '\x7b7d', 'dispatch', 1, now(), now(), 'e'`
+
+func TestEachProtectedClassIsCountedBeforeAndAfter(t *testing.T) {
+	t.Parallel()
+	store := seededStore(t)
+	for i, subject := range []string{"notifications.dispatch.issue.FIX-1.check.state_changed", "notifications.dispatch.issue.FIX.FIX-1.check.state_changed",
+		"notifications.dispatch.issue.FIX-1.status.changed", "notifications.dispatch.issue.FIX-1.check.state_changed"} {
+		consumer := "legion-go-FIX-dispatch"
+		if i == 3 {
+			consumer = "legion-go-FIX-github"
+		}
+		alter(t, store, staleFailure, consumer, subject, i+1)
+	}
+	o := rehearse(t, store, options{}, "boot")
+	requireOK(t, o)
+	for _, want := range []struct {
+		stage, class, table string
+		before, after       int64
+	}{
+		{"migration", "live sessions", "claims", 6, -1},
+		{"migration", "attempts", "step_starts", 4, 4},
+		{"migration", "workspaces", "claims", 2, -1},
+		{"migration", "pauses", "project_pauses", 1, 1},
+		{"migration", "queued starts", "outbox", 1, 1},
+		{"migration", "wait deadlines", "outbox", 1, 0},
+		{"migration", "wait deadlines", "production_checks", 0, 0},
+		{"migration", "wait deadlines", "task_retros", 0, 0},
+		{"migration", "valid evidence", "phases", 3, 3},
+		{"migration", "stale intake failures", "intake_failures", 2, 2},
+		{"boot", "pauses", "project_pauses", 1, 1},
+		{"boot", "attempts", "step_starts", 4, 4},
+	} {
+		if before, after, verified := o.counted(t, want.stage, want.class, want.table); before != want.before || want.after >= 0 && after != want.after || !verified {
+			t.Errorf("%s, %s in %s: %d before and %d after, verified %v; want %d and %d", want.stage, want.class, want.table, before, after, verified, want.before, want.after)
+		}
+	}
+	for _, want := range []string{"| migration | pauses | project_pauses | 1 | 1 | found |", "| migration | wait deadlines | outbox | 1 | 0 | found |",
+		"| migration | wait deadlines | production_checks | 0 | 0 | found: empty, verified |"} {
+		if !strings.Contains(o.markdown, want) {
+			t.Errorf("report.md does not say %q", want)
+		}
+	}
+}
+
+const waitingStart = `insert into core_live_obligations (core, project, issue, generation, kind, subject, episode)
+		values ('workflow', 'FIX', 'FIX-1', 1, 'start', 'FIX-1/default/2/implementer/agent-wait', 2);
+	update core_obligation_tables set state = jsonb_set(state, '{Table,Entries,1}', '{"ID":{"Kind":"start","Subject":"FIX-1/default/2/implementer/agent-wait","Episode":2},
+		"Owner":"","Created":1,"WorkPoint":2,"AlertPoint":3,"OutagePoint":4,"Deadline":5,"WorkDue":false,"OwnerTold":false,"Alerted":false,"Outage":0}') where project = 'FIX';
+	insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('core_point', 'FIX-1',
+		'{"core":"workflow","project":"FIX","id":4,"due":2,"obligation":{"kind":"start","subject":"FIX-1/default/2/implementer/agent-wait","episode":2},"point":"work"}', 0, now(), '');`
+
+func TestTheTimerOfAWaitingStartGoesOnlyWhereItsTaskIsImported(t *testing.T) {
+	t.Parallel()
+	t.Run("its task is imported", func(t *testing.T) {
+		t.Parallel()
+		store := seededStore(t)
+		alter(t, store, waitingStart)
+		o := rehearse(t, store, options{}, "diff")
+		requireOK(t, o)
+		if !slices.ContainsFunc(o.groups(t), func(g reportedGroup) bool {
+			return g.Difference == "deleted" && g.Values["kind"] == "core_point" && g.Rows == 2 && g.reviewed("outbox.core_point", string(verdictKept))
+		}) {
+			t.Error("the report does not list both timers with the entry that lets them go")
+		}
+	})
+	t.Run("its task is not imported", func(t *testing.T) {
+		t.Parallel()
+		store := seededStore(t)
+		alter(t, store, waitingStart)
+		o := rehearse(t, store, losing(`delete from task_workflow_imports where issue = 'FIX-1';`), "diff")
+		requireRefused(t, o, "diff", "outbox deleted kind=core_point", "1 row(s) (FIX-1), hold (outbox.core_point)")
+	})
+}
+
+func TestAConditionThatMissesItsControlRowIsUnknown(t *testing.T) {
+	t.Parallel()
+	o := rehearse(t, seededStore(t), options{manifest: func(manifest map[string]any) {
+		for _, one := range manifest["classes"].([]any) {
+			if one := one.(map[string]any); one["name"] == "pauses" {
+				one["where"] = "ended_at is not null"
+			}
+		}
+	}}, "diff")
+	requireUnknown(t, o)
+	if want := "the class pauses in project_pauses is not counted: its condition does not find its control row"; !strings.Contains(o.stdout, want) {
+		t.Errorf("the output does not say %q", want)
+	}
+}
+
+const (
+	anotherStart   = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) select kind, issue, payload, attempts, next_at, last_error from outbox where kind = 'supervise' and payload->>'op' = 'start' and issue = '%ISSUE%';`
+	anotherAttempt = `do $again$ declare held text; begin
+		select string_agg(quote_ident(attname), ', ') into held from pg_attribute
+			where attrelid = 'step_starts'::regclass and attnum > 0 and not attisdropped and attgenerated = '' and attidentity = '' and attname not in ('attempt', 'run');
+		execute format('insert into step_starts (attempt, run, %s) select row((attempt).place, (attempt).starts + 1)::retained_attempt, ''ended'', %s from step_starts where issue = ''FIX-1'' and (attempt).place = 2', held, held);
+	end $again$;`
+)
+
+func TestWorkThatIsAddedToAProtectedClassIsRefused(t *testing.T) {
+	t.Parallel()
+	start := strings.ReplaceAll(anotherStart, "%ISSUE%", "FIX-1")
+	for name, c := range map[string]struct {
+		sql, step string
+		says      []string
+	}{
+		"a second start, by the migration": {start, "diff", []string{"outbox added kind=supervise op=start class=queued starts", "hold (outbox.start-owed): The rows do not prove what this entry says"}},
+		"a second start, by the boot": {`create function planted_boot_add() returns trigger language plpgsql as $$ begin ` + start + ` return null; end $$;
+			create trigger planted_boot_add after update on leader for each statement execute function planted_boot_add();`, "boot",
+			[]string{"outbox added kind=supervise op=start class=queued starts", "no reviewed change explains it"}},
+		"a second attempt of one step": {anotherAttempt, "diff", []string{"step_starts added", "class=attempts: 1 row(s)", "no reviewed change explains it"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireRefused(t, rehearse(t, seededStore(t), losing(c.sql), word(c.step)), c.step, append(c.says, "(FIX-1)")...)
+		})
+	}
+}
+
+func TestAStartThatAMigrationOwesIsReviewedAndASecondOneIsNot(t *testing.T) {
+	t.Parallel()
+	held := rowsForEveryReason + `delete from outbox where issue = 'FIX-8';`
+	const released = `insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row, id, suspended)
+		overriding system value values ('fix', 'FIX-5', 1, 1, 0, 'reviewer', 1, 1, 71, '{legion-fix-fix-5-reviewer}')`
+	for name, c := range map[string]struct {
+		sql, issue string
+		entries    []string
+	}{
+		"a hold of a step ends":    {held, "FIX-8", []string{"outbox.start-owed"}},
+		"a release of a pod stops": {released, "FIX-5", []string{"outbox.start-resumed"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := seededStore(t)
+			alter(t, store, c.sql)
+			o := rehearse(t, store, options{}, "diff")
+			for _, id := range c.entries {
+				if !slices.ContainsFunc(o.groups(t), func(g reportedGroup) bool {
+					return g.Difference == "added" && slices.Contains(g.Issues, c.issue) && g.reviewed(id, string(verdictKept))
+				}) {
+					t.Errorf("no added row of %s rests on the entry %s", c.issue, id)
+				}
+			}
+			for _, g := range o.groups(t) {
+				if g.Difference == "added" && len(g.Unreviewed) > 0 {
+					t.Errorf("%d added row(s) of %s %v rest on no entry", g.Rows, g.Table, g.Values)
+				}
+			}
+			twice := seededStore(t)
+			alter(t, twice, c.sql)
+			o = rehearse(t, twice, losing(strings.ReplaceAll(anotherStart, "%ISSUE%", c.issue)), "diff")
+			requireRefused(t, o, "diff", "outbox added kind=supervise op=start", "2 row(s) ("+c.issue+")", "hold (outbox.start-", "The rows do not prove what this entry says")
+		})
+	}
+}
+
+func TestTheWayBackNamesTheRowThatDiffers(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		sql  string
+		says []string
+	}{
+		"a changed row at the same count": {`update project_pauses set reason = 'another'`, []string{"project_pauses changed [reason]"}},
+		"a row that is gone":              {`delete from outbox where id = 1001`, []string{"outbox deleted kind=dispatch_message", "FIX-1"}},
+		"a row more":                      {`insert into processed_events (source, event_id) values ('dispatch', 'one-more')`, []string{"processed_events added source=dispatch"}},
+		"a table more, with a row":        {`create table task_retros as select 1 as id`, []string{"task_retros added"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireRefused(t, rehearse(t, seededStore(t), options{back: c.sql}, "way back"), "way back", append(c.says, "no reviewed change explains")...)
+		})
+	}
+}
+
+func recorded(t *testing.T, store string, expected []int64) func(*check) {
+	t.Helper()
+	rows, versions := rowCounts(t, store)
+	return func(c *check) {
+		c.record, c.project = &snapshotRecord{Project: "FIX", Versions: versions, Expected: expected, Rows: rows}, "FIX"
+	}
+}
+
+func TestAVersionThatTheRecordDeclaresIsExpectedOfItsStore(t *testing.T) {
+	t.Parallel()
+	declared := []int64{outcomesVersion}
+	for name, c := range map[string]struct {
+		sql      string
+		expected []int64
+		says     string
+	}{
+		"the declared version, after its drain": {"", declared, ""},
+		"the same store without a declaration":  {"", nil, "the new daemon does not know version 20261225192954, which this store holds"},
+		"the declared version is missing": {"delete from schema_version where version = 20261225192954", declared,
+			"the store does not hold version 20261225192954, which the record expects of it"},
+		"the declared version's table is missing": {"drop table base_merge_read_outcomes", declared, "the store has no table base_merge_read_outcomes, which its version 20261225192954 makes"},
+		"the table without a declaration":         {"delete from schema_version where version = 20261225192954", nil, "the new daemon does not know the table base_merge_read_outcomes"},
+		"a second version that is not declared": {"insert into schema_version (version) values (20261225192955)", declared,
+			"the new daemon does not know version 20261225192955, which this store holds"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := storeWithBaseReads(t)
+			if c.sql != "" {
+				alter(t, store, c.sql)
+			}
+			o := rehearse(t, store, options{given: recorded(t, store, c.expected)}, "read")
+			if c.says == "" {
+				requireOK(t, o)
+				return
+			}
+			requireRefused(t, o, "versions", c.says)
+		})
+	}
+}
+
+func TestAPartOfTheSchemaThatIsMissingAfterTheMigrationIsNamed(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ sql, says string }{
+		"the version of the imports": {"delete from schema_version where version = 20261228153458;", "the store does not hold the version 20261228153458 (task_workflow_imports)"},
+		"the function of the fence":  {"drop function legion_tree_fence() cascade;", "the store does not hold the function legion_tree_fence()"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			o := rehearse(t, seededStore(t), losingAtTheEnd(t, c.sql), "diff")
+			requireRefused(t, o, "migrate", "after the migration "+c.says)
+			requireRefused(t, o, "diff", "not run, because the store was not migrated")
+		})
+	}
+}
+
+func TestAStoreOfTwoProjectsIsNotTakenForTheRecordsOne(t *testing.T) {
+	t.Parallel()
+	store := seededStore(t)
+	alter(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, issue_state, repo, default_branch, github_repo, dispatch_status) values
+		('OTHER-1', 'OTHER-1', 'OTHER', 'runs', 'implementing', 1, 'in_progress', 'a', 11, 'admitted', 'acme/widgets', 'main', 'acme/widgets', 'in_progress')`)
+	requireRefused(t, checkStore(t, store, options{}), "versions", "the store holds issues of FIX OTHER, and the record names the project FIX")
+}

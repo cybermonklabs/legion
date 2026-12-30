@@ -197,13 +197,48 @@ func TestAServerThatDiesInTheMiddleIsUnknownAtEveryStep(t *testing.T) {
 	}
 }
 
-func TestAServerThatIsAnotherAfterAStepIsUnknown(t *testing.T) {
+func TestAServerThatIsAnotherGetsNoWriteAndIsUnknown(t *testing.T) {
 	t.Parallel()
-	dump, s := dumpOf(t, seededStore(t)), serverOfItsOwn(t)
-	out := &killer{after: "step stops: ", kill: func() { s.restart(t) }}
-	code := run(t.Context(), inputs{dump: dump, dsn: s.dsn, artifacts: t.TempDir()}, reviewedNow(t), out)
-	if code != exitUnknown || strings.Contains(out.text.String(), "step migrate: ") {
-		t.Errorf("exit %d; want exit 2 and no step after the restart:\n%s", code, out.text.String())
+	dump := dumpOf(t, seededStore(t))
+	for name, c := range map[string]struct {
+		after, never string
+		fresh        bool
+	}{
+		"the same server, started again between two steps": {"step stops: ", "step migrate: ", false},
+		"the same server, started again inside a step":     {"  boot calls not run", "step boot again: ", false},
+		"a fresh server at the same address":               {"step stops: ", "step migrate: ", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := serverOfItsOwn(t)
+			next := s
+			if c.fresh {
+				next = serverOfItsOwn(t)
+			}
+			if err := next.execute("postgres", "alter system set autovacuum = off"); err != nil {
+				t.Fatal(err)
+			}
+			var before string
+			out := &killer{after: c.after, kill: func() {
+				if c.fresh {
+					_ = next.program.Process.Signal(syscall.SIGINT)
+					<-next.ended
+					s.dir = next.dir
+				}
+				s.restart(t)
+				before = s.written(t)
+			}}
+			code := run(t.Context(), inputs{dump: dump, dsn: s.dsn, artifacts: t.TempDir()}, reviewedJSON, out)
+			if code != exitUnknown || strings.Contains(out.text.String(), c.never) {
+				t.Errorf("exit %d; want exit 2 and no line %q:\n%s", code, c.never, out.text.String())
+			}
+			if strings.Contains(before, "legion_store_check_") == c.fresh {
+				t.Errorf("the server holds %q after its start, so this case is not the one that it names", before)
+			}
+			if after := s.written(t); after != before {
+				t.Errorf("the check wrote to another server than the one on which it began: it held %q and holds %q", before, after)
+			}
+		})
 	}
 }
 

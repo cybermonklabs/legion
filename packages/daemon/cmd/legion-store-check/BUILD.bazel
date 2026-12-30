@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "boot.go",
         "check.go",
+        "classes.go",
         "copies.go",
         "diff.go",
         "dump.go",
@@ -53,6 +54,7 @@ go_test(
     srcs = [
         "base_reads_test.go",
         "check_test.go",
+        "classes_test.go",
         "decisions_test.go",
         "foreign_test.go",
         "harness_test.go",
@@ -77,7 +79,7 @@ go_test(
         "testdata/old-store.sql",
         "testdata/seed.sql",
     ],
-    shards = 28,  # keep
+    shards = 38,  # keep
     tags = ["cpu:4"],
     tools = ["postgresql_server"],  # keep
     deps = [

@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 type word string
@@ -55,7 +54,7 @@ type vocabulary struct{ values, identifiers map[string]bool }
 
 var listed = sync.OnceValue(func() vocabulary {
 	v := vocabulary{map[string]bool{}, map[string]bool{}}
-	all, err := migrations.All()
+	all, err := store.Migrations()
 	if err != nil {
 		return v
 	}
@@ -216,14 +215,21 @@ const (
 	onlyInBuild word = "only in the build"
 )
 
-var definitionName = regexp.MustCompile(`^[A-Za-z0-9_.]+(\([A-Za-z0-9_., \[\]]*\))?$`)
+var (
+	definitionName = regexp.MustCompile(`^[A-Za-z0-9_.]+$`)
+	functionName   = regexp.MustCompile(`^[A-Za-z0-9_.]+(\([A-Za-z0-9_., \[\]]*\))?$`)
+)
 
 func definition(kind string, state word, name ...string) word {
 	if kind != "schema" && len(name) > 0 && name[0] == "public" {
 		name = name[1:]
 	}
 	printed := strings.Join(slices.DeleteFunc(slices.Clone(name), func(part string) bool { return part == "" }), ".")
-	if len(printed) > 200 || !definitionName.MatchString(printed) {
+	plain := definitionName
+	if kind == "function" {
+		plain = functionName
+	}
+	if len(printed) > 200 || !plain.MatchString(printed) {
 		printed = "(no plain name)"
 	}
 	return say("definition %s %s: %s", word(kind), word(printed), state)
@@ -301,6 +307,8 @@ func (n *names) cause(err error) word {
 		return "the check was stopped"
 	case errors.Is(err, store.ErrRetainedTaskInput):
 		return word(store.ErrRetainedTaskInput.Error())
+	case errors.Is(err, errOtherServer):
+		return word(errOtherServer.Error())
 	case errors.Is(err, errNotBegun):
 		return word(errNotBegun.Error())
 	case serverFault(err):
@@ -323,7 +331,7 @@ func (n *names) cause(err error) word {
 	return "a value that the build refuses"
 }
 
-var buildMigrations = migrations.All
+var buildMigrations = store.Migrations
 
 func (n *names) recorded(name string) word {
 	if schema, table, whole := strings.Cut(name, "."); whole && (schema == "public" || n.knows(schema)) && n.knows(table) {

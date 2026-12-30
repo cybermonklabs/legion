@@ -25,8 +25,7 @@ import (
 type copies struct {
 	admin    *pgx.ConnConfig
 	worker   *pgx.ConnConfig
-	address  string
-	instance serverInstance
+	server   pinned
 	tls      string
 	prefix   string
 	made     map[string]bool
@@ -102,7 +101,8 @@ func openCopies(ctx context.Context, dsn string, r *report) (*copies, error) {
 		return nil, unknown("the scratch server does not answer: %s", r.names.cause(err))
 	}
 	defer hangUp(ctx, conn)
-	if c.address, _, err = net.SplitHostPort(conn.PgConn().Conn().RemoteAddr().String()); err != nil {
+	var address, instance string
+	if address, _, err = net.SplitHostPort(conn.PgConn().Conn().RemoteAddr().String()); err != nil {
 		return nil, unknown("the scratch server has no address that the check can keep to")
 	}
 	var others int
@@ -111,9 +111,10 @@ func openCopies(ctx context.Context, dsn string, r *report) (*copies, error) {
 		freshDatabases).Scan(&others, &superuser); err != nil {
 		return nil, unknown("the scratch server does not list its databases: %s", r.names.cause(err))
 	}
-	if c.instance, err = instanceOf(ctx, conn); err != nil {
+	if err := conn.QueryRow(ctx, readInstance).Scan(&instance); err != nil {
 		return nil, unknown("the scratch server does not say which server it is: %s", r.names.cause(err))
 	}
+	c.server = pinned{address, instance}
 	if others > 0 {
 		return nil, unknown("the scratch server holds %d database(s) that a fresh server has not, so the check does not start on it", others)
 	}
@@ -130,45 +131,47 @@ const noSuperuser = "the user of SCRATCH_DSN is no superuser of the scratch serv
 
 const insufficientPrivilege = "42501"
 
-type serverInstance struct {
-	system  int64
-	started time.Time
-}
-
-func instanceOf(ctx context.Context, conn *pgx.Conn) (s serverInstance, err error) {
-	return s, conn.QueryRow(ctx, "select system_identifier, pg_postmaster_start_time() from pg_control_system()").Scan(&s.system, &s.started)
-}
+const readInstance = "select concat_ws(' ', system_identifier, extract(epoch from pg_postmaster_start_time())) from pg_control_system()"
 
 func (c *copies) sameServer(ctx context.Context) bool {
 	conn, err := c.administer(ctx)
 	if err != nil {
 		return false
 	}
-	defer hangUp(ctx, conn)
-	is, err := instanceOf(ctx, conn)
-	return err == nil && is.system == c.instance.system && is.started.Equal(c.instance.started)
+	hangUp(ctx, conn)
+	return true
 }
 
-type fixedAddress string
+type pinned struct{ address, instance string }
 
-func (a fixedAddress) keep(config *pgx.ConnConfig) {
-	if a != "" {
-		config.LookupFunc = func(context.Context, string) ([]string, error) { return []string{string(a)}, nil }
+var errOtherServer = errors.New("the scratch server is another one than at the start")
+
+func (p pinned) keep(config *pgx.ConnConfig) {
+	if p.instance == "" {
+		return
+	}
+	config.LookupFunc = func(context.Context, string) ([]string, error) { return []string{p.address}, nil }
+	config.ValidateConnect = func(ctx context.Context, conn *pgconn.PgConn) error {
+		answers, err := conn.Exec(ctx, readInstance).ReadAll()
+		if err == nil && (len(answers) != 1 || len(answers[0].Rows) != 1 || string(answers[0].Rows[0][0]) != p.instance) {
+			err = errOtherServer
+		}
+		return err
 	}
 }
 
-func (a fixedAddress) TraceConnectStart(ctx context.Context, data pgx.TraceConnectStartData) context.Context {
-	a.keep(data.ConnConfig)
+func (p pinned) TraceConnectStart(ctx context.Context, data pgx.TraceConnectStartData) context.Context {
+	p.keep(data.ConnConfig)
 	return ctx
 }
 
-func (fixedAddress) TraceConnectEnd(context.Context, pgx.TraceConnectEndData) {}
+func (pinned) TraceConnectEnd(context.Context, pgx.TraceConnectEndData) {}
 
-func (fixedAddress) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (pinned) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
 }
 
-func (fixedAddress) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (pinned) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (c *copies) hire(ctx context.Context, conn *pgx.Conn) error {
 	statements := []string{"create role " + c.worker.User + " login nosuperuser nocreatedb nocreaterole noreplication nobypassrls password '" + c.worker.Password + "'"}
@@ -188,14 +191,14 @@ func (c *copies) database(role string) string { return c.prefix + role }
 
 func (c *copies) administer(ctx context.Context) (*pgx.Conn, error) {
 	config := c.admin.Copy()
-	fixedAddress(c.address).keep(config)
+	c.server.keep(config)
 	maps.Copy(config.RuntimeParams, quietServer)
 	return pgx.ConnectConfig(ctx, config)
 }
 
 func (c *copies) connect(ctx context.Context, role string) (*pgx.Conn, error) {
 	config := c.worker.Copy()
-	fixedAddress(c.address).keep(config)
+	c.server.keep(config)
 	config.Database = c.database(role)
 	return pgx.ConnectConfig(ctx, config)
 }
@@ -270,8 +273,8 @@ func (c *copies) dropAll(ctx context.Context) {
 func (c *copies) environment() []string {
 	set := []string{"PATH=" + os.Getenv("PATH"), "PGHOST=" + c.worker.Host, "PGPORT=" + strconv.Itoa(int(c.worker.Port)),
 		"PGUSER=" + c.worker.User, "PGPASSWORD=" + c.worker.Password, "PGSSLMODE=" + c.tls, "PGPASSFILE=" + os.DevNull}
-	if c.address != "" {
-		set = append(set, "PGHOSTADDR="+c.address)
+	if c.server.address != "" {
+		set = append(set, "PGHOSTADDR="+c.server.address)
 	}
 	if c.tls == "verify-full" {
 		set = append(set, "PGSSLROOTCERT=system")
@@ -392,42 +395,18 @@ func tablesOf(ctx context.Context, conn *pgx.Conn) ([]*table, error) {
 	})
 }
 
-type fingerprint struct {
-	rows int64
-	hash string
-}
-
-func fingerprints(ctx context.Context, conn *pgx.Conn) (map[string]fingerprint, error) {
+func countTables(ctx context.Context, conn *pgx.Conn) (map[string]int64, error) {
 	tables, err := tablesOf(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
-	prints := make(map[string]fingerprint, len(tables))
+	counts := make(map[string]int64, len(tables))
 	for _, t := range tables {
-		var p fingerprint
-		if err := conn.QueryRow(ctx, `select count(*), coalesce(sum(hashtextextended((stored.*)::text, 0)::numeric), 0)::text from `+t.from()+` stored`).
-			Scan(&p.rows, &p.hash); err != nil {
+		var rows int64
+		if err := conn.QueryRow(ctx, "select count(*) from "+t.from()).Scan(&rows); err != nil {
 			return nil, err
 		}
-		prints[t.schema+"."+t.name] = p
+		counts[t.schema+"."+t.name] = rows
 	}
-	return prints, nil
-}
-
-func (n *names) differingTables(before, after map[string]fingerprint) []word {
-	var differ []word
-	for name, was := range before {
-		if is, stands := after[name]; !stands {
-			differ = append(differ, n.recorded(name)+" is missing")
-		} else if is != was {
-			differ = append(differ, say("%s held %d rows and holds %d", n.recorded(name), was.rows, is.rows))
-		}
-	}
-	for name := range after {
-		if _, stood := before[name]; !stood {
-			differ = append(differ, n.recorded(name)+" is new")
-		}
-	}
-	slices.Sort(differ)
-	return differ
+	return counts, nil
 }

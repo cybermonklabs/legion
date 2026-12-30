@@ -54,9 +54,19 @@ const (
 )
 
 func (s *Store) Migrate(ctx context.Context) (int, error) {
-	all, err := migrations.All()
+	all, err := Migrations()
 	if err != nil {
 		return 0, err
+	}
+	return s.pool.pg.Migrate(ctx, all)
+}
+
+// Migrations are the migrations as Migrate runs them. A program that rehearses or judges the daemon's
+// migration takes them from here: Migrate changes the SQL of one, which migrations.All does not show.
+func Migrations() ([]migrations.Migration, error) {
+	all, err := migrations.All()
+	if err != nil {
+		return nil, err
 	}
 	for i := range all {
 		if all[i].Version == admissionTimerNoticesDroppedVersion {
@@ -65,7 +75,7 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 			break
 		}
 	}
-	return s.pool.pg.Migrate(ctx, all)
+	return all, nil
 }
 
 const preserveQuietTreeNoticesBeforeRetirement = `
