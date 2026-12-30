@@ -89,6 +89,8 @@ jobs:
           HELPER_REF: ${{ steps.merge.outputs.helper_ref }}
           GIT_NO_LAZY_FETCH: '1'
           SELECTION: ${{ inputs.selection }}
+          # The planners' one switch for the build service: ci-package-parts.py's build_service() reads it.
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
           base=$(git rev-parse HEAD^1)

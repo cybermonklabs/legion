@@ -2,14 +2,15 @@
 
   ci-larger-parts.py plan LABELS  prepare-packages: print the parts for the tests that LABELS lists, one
                                   a line, as JSON ["1", ..., "K"]: the fewest parts of at most
-                                  LABELS_PER_WORKER tests. Print nothing when one job can run them all.
+                                  LABELS_PER_WORKER tests. Print nothing when one job can run them all,
+                                  or when ci-package-parts.py's build_service() is false.
   ci-larger-parts.py take         package-part: keep this worker's tests in $RUNNER_TEMP/affected-targets.txt
                                   and write their receipt to $BEP_DIR/part.json.
   ci-larger-parts.py check        ci: check that the workers' artifacts in $RUNNER_TEMP/package-results
                                   hold the receipts of exactly these parts, with ci-package-parts.py's check.
 
-ci.yaml plans larger parts only for a Full CI run that holds the BUILD_SERVICE secret. On GitHub's
-runners alone, each worker would build the whole graph again, so one ci job runs every larger test.
+Only a run that can use the build service splits (LEGION_BUILD_SERVICE, read by build_service()). On
+GitHub's runners alone, each worker would build the whole graph again, so one ci job runs every test.
 
 Each worker and the ci job divide their own selection, sorted, among the planned number of parts:
 label i goes to part i mod K + 1, so each part gets the same mix of tests whatever their names. The
@@ -57,14 +58,14 @@ def divide(labels, parts):
 
 def main():
     command, *args = sys.argv[1:] or ['']
-    if command == 'plan' and len(args) == 1:
-        parts = plan(selection(args[0]))
+    if command not in ('plan', 'take', 'check') or len(args) != (command == 'plan'):
+        sys.exit(__doc__)
+    router = runpy.run_path(str(Path(__file__).with_name('ci-package-parts.py')))
+    if command == 'plan':
+        parts = plan(selection(args[0])) if router['build_service']() else []
         if parts:
             print(json.dumps(parts, separators=(',', ':')))
         return
-    if command not in ('take', 'check') or args:
-        sys.exit(__doc__)
-    router = runpy.run_path(str(Path(__file__).with_name('ci-package-parts.py')))
     selected = Path(os.environ['RUNNER_TEMP']) / 'affected-targets.txt'
     labels = selection(selected)
     parts = divide(labels, json.loads(os.environ['LEGION_PACKAGE_PARTS']))

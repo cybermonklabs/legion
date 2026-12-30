@@ -120,6 +120,15 @@ def planned_parts(base, head):
     return plan(packages | modules)
 
 
+def build_service():
+    """Whether this run's jobs can use the build service: ci.yaml's prepare-packages sets
+    LEGION_BUILD_SERVICE to 'true' or 'false' from the BUILD_SERVICE secret. Unset is 'false'."""
+    value = os.environ.get('LEGION_BUILD_SERVICE', 'false')
+    if value not in ('true', 'false'):
+        sys.exit(f"LEGION_BUILD_SERVICE must be 'true' or 'false', got {value!r}.")
+    return value == 'true'
+
+
 def receipt(name, labels):
     return {'part': name, 'labels': labels, 'head': os.environ['TESTED_SHA'],
             'base': os.environ['LEGION_BASE_SHA'], 'run': os.environ['GITHUB_RUN_ID'],

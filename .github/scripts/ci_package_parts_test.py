@@ -363,7 +363,7 @@ class LargerPartsCommandTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.env = dict(PATH=os.environ['PATH'], RUNNER_TEMP=str(self.root), LEGION_BASE_SHA='b' * 40,
-                        TESTED_SHA='a' * 40, GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2')
+                        TESTED_SHA='a' * 40, GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2', LEGION_BUILD_SERVICE='true')
         self.selected = self.root / 'affected-targets.txt'
         self.results = self.root / 'package-results'
         self.results.mkdir()
@@ -429,6 +429,16 @@ class LargerPartsCommandTest(unittest.TestCase):
         self.command('check', LEGION_PACKAGE_PARTS='["1","2","3"]')
         shutil.rmtree(receipt.parent)
         self.command('check', fails=True, LEGION_PACKAGE_PARTS='["1","2","3"]')
+
+    def test_no_parts_without_the_build_service_and_only_true_or_false_switch_it(self):
+        labels = shards(9 * PER_WORKER + 19)
+        self.assertEqual(len(json.loads(self.plan(labels))), 10)
+        self.assertEqual('', self.plan(labels, LEGION_BUILD_SERVICE='false'))
+        del self.env['LEGION_BUILD_SERVICE']
+        self.assertEqual('', self.plan(labels))
+        for value in ('', 'True', '1', 'yes'):
+            with self.subTest(value=value):
+                self.assertIn('LEGION_BUILD_SERVICE', self.plan(labels, fails=True, LEGION_BUILD_SERVICE=value))
 
     def test_rejects_patterns_duplicates_and_other_part_lists(self):
         for labels in (['//...'], ['//pkg:all'], ['//pkg:*'], ['//p/../q:test'], ['pkg:test'], [WEB, WEB]):

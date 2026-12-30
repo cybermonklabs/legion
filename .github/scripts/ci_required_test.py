@@ -997,6 +997,7 @@ sh_test rule //pkg/new:moved
             self.assertNotIn('working-directory', step)
         self.assertEqual(helpers['with']['ref'], plan['env']['HELPER_REF'])
         self.assertEqual('1', plan['env']['GIT_NO_LAZY_FETCH'])
+        self.assertEqual("${{ secrets.BUILD_SERVICE != '' }}", plan['env']['LEGION_BUILD_SERVICE'])
         self.assertIn('cat-file blob "$base:.github/$helper"', plan['run'])
         self.assertIn('python3 -I "$trusted/scripts/ci-package-parts.py" plan', plan['run'])
         self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}'}, prepare['outputs'])
@@ -1151,8 +1152,10 @@ sh_test rule //pkg/new:moved
         labels = [f'//packages/dispatch:e2e_full_shard_{number}' for number in range(1, 9 * per_worker + 20)]
         env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
                    GITHUB_WORKSPACE=str(self.root), HELPER_REF='', GIT_NO_LAZY_FETCH='1', SELECTION='larger')
-        for count, workers in [(len(labels), 10), (per_worker + 1, 2), (per_worker, 0)]:
-            with self.subTest(count=count):
+        for count, workers, service in [(len(labels), 10, 'true'), (len(labels), 0, 'false'),
+                                        (per_worker + 1, 2, 'true'), (per_worker, 0, 'true')]:
+            with self.subTest(count=count, service=service):
+                env['LEGION_BUILD_SERVICE'] = service
                 self.results('source file //:BUILD.bazel\nsource file //packages/dispatch:BUILD.bazel\n' +
                              ''.join(f'sh_test rule {label}\n' for label in labels[:count]))
                 output.write_text('')
