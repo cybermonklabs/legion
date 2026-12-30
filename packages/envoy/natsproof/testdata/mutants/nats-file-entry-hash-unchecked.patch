@@ -1,6 +1,6 @@
 # nats-file-entry-hash-unchecked: the entry of a file is taken for the hash of the file.
 # package: ./natsproof/
-# must fail: TestLiveAccountsOfAFileThatDoesNotNameItselfAreNotCompared
+# must fail: TestLiveAccountsOfAFileThatDoesNotNameItselfAreNotCompared/an_entry_of_before
 --- a/packages/envoy/natslayout/file_entry.go
 +++ b/packages/envoy/natslayout/file_entry.go
 @@ -75,7 +75,7 @@

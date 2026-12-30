@@ -26,9 +26,14 @@ type answers func(reading int, servers []natscensus.ServerAccounts)
 
 func answeringHub(t *testing.T, file []byte, change answers) (natsproof.Hub, *int) {
 	t.Helper()
-	accounts, err := natsproof.Loaded(file)
-	require.NoError(t, err)
 	entry, err := natslayout.FileEntryOf(file)
+	require.NoError(t, err)
+	return hubNaming(t, file, entry, change)
+}
+
+func hubNaming(t *testing.T, file []byte, entry string, change answers) (natsproof.Hub, *int) {
+	t.Helper()
+	accounts, err := natsproof.Loaded(file)
 	require.NoError(t, err)
 	readings := 0
 	return natsproof.WithoutPause(natsproof.Hub{
@@ -48,17 +53,6 @@ func answeringHub(t *testing.T, file []byte, change answers) (natsproof.Hub, *in
 		},
 		Proofs: &proofs{data: map[string]string{natsproof.LayoutKey: "an old proof", "other": "kept"}},
 	}), &readings
-}
-
-func hubOnFile(t *testing.T, file []byte) (natsproof.Hub, *int) {
-	t.Helper()
-	runs := file
-	if _, err := natsproof.Loaded(file); err != nil {
-		runs = openFile(t)
-	}
-	hub, readings := answeringHub(t, runs, nil)
-	hub.File = func(context.Context) ([]byte, error) { return file, nil }
-	return hub, readings
 }
 
 func refusal(t *testing.T, ctx context.Context, hub natsproof.Hub, differs bool) string {
@@ -139,8 +133,8 @@ func TestLiveAccountsDifferWhereTwoReadingsShowTheSame(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			hub, readings := answeringHub(t, file, func(reading int, servers []natscensus.ServerAccounts) {
-				if change := row.readings[reading-1]; change != nil {
-					change(servers)
+				if reading <= len(row.readings) && row.readings[reading-1] != nil {
+					row.readings[reading-1](servers)
 				}
 			})
 			_, err := natsproof.Compare(testwait.Context(t), hub)
@@ -225,6 +219,7 @@ func TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared(t *testi
 	t.Parallel()
 	const openExport = `{"service": "example.project-7.open"}`
 	const firstImport = `{"service": {"account": "EXAMPLE_A", "subject": "example.project-7.one"}}`
+	const streamImport = `{"stream": {"account": "EXAMPLE_A", "subject": "_INBOX.example-reply.machine-9.>"}}`
 	for name, row := range map[string]struct{ from, to, hidden string }{
 		"a limit":                       {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    limits {\n      max_connections: 5\n    }\n  }\n", `account "EXAMPLE_C": limits`},
 		"the place of an account token": {openExport, `{"service": "example.*.open", "account_token_position": 2}`, `account "EXAMPLE_A": an export: account_token_position`},
@@ -233,18 +228,26 @@ func TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared(t *testi
 		"a prefix of a service import":  {firstImport, strings.TrimSuffix(firstImport, "}") + `, "prefix": "example"}`, `account "EXAMPLE_B": an import: prefix`},
 		"two mappings that overlap":     {`"example.split.*": `, `"example.split.one": "example.new", "example.split.*": `, `account "EXAMPLE_A": the order of two mappings that overlap`},
 		"two of the global account":     {`mappings: {"example.project-7.global": `, `mappings: {"example.>": "example.new.>", "example.project-7.global": `, `the top level: the order of two mappings that overlap`},
-		"a traced import":               {firstImport, strings.TrimSuffix(firstImport, "}") + `, "allow_trace": true}`, `account "EXAMPLE_B": an import: allow_trace`},
+		"a traced import":               {streamImport, strings.TrimSuffix(streamImport, "}") + `, "allow_trace": true}`, `account "EXAMPLE_B": an import: allow_trace`},
+		"a traced export":               {openExport, `{"service": "example.project-7.open", "allow_trace": true}`, `account "EXAMPLE_A": an export: allow_trace`},
 		"a JetStream limit":             {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    jetstream {\n      max_streams: 5\n    }\n  }\n", `account "EXAMPLE_C": a jetstream`},
-		"a setting of no server":        {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    example_setting: 5\n  }\n", `account "EXAMPLE_C": example_setting`},
 		"an option of the server":       {"  timeout: 2\n}\n", "  timeout: 2\n}\nmax_payload: 1024\n", "the top level: max_payload"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hub, readings := hubOnFile(t, named(t, configMap, replacedOnce(t, openText(t), row.from, row.to)))
+			hub, readings := answeringHub(t, named(t, configMap, replacedOnce(t, openText(t), row.from, row.to)), nil)
 			require.Contains(t, refusal(t, testwait.Context(t), hub, false), row.hidden)
 			require.Zero(t, *readings)
 		})
 	}
+	t.Run("a setting of no server", func(t *testing.T) {
+		t.Parallel()
+		file := named(t, configMap, replacedOnce(t, openText(t), "  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    example_setting: 5\n  }\n"))
+		hub, readings := answeringHub(t, openFile(t), nil)
+		hub.File = func(context.Context) ([]byte, error) { return file, nil }
+		require.Contains(t, refusal(t, testwait.Context(t), hub, false), `account "EXAMPLE_C": example_setting`)
+		require.Zero(t, *readings)
+	})
 	_, user := testnats.User(t)
 	for name, row := range map[string]struct{ from, to string }{
 		"how long an answer may take": {openExport, `{"service": "example.project-7.open", "response_type": "singleton", "response_threshold": "1m"}`},
@@ -267,7 +270,7 @@ func TestLiveAccountsOfAnAccountThatNamesAPathAreNotCompared(t *testing.T) {
 	for _, name := range []string{"../example", "example/one", ".", ".."} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hub, readings := hubOnFile(t, named(t, configMap, replacedOnce(t, openText(t), "  EXAMPLE_C {}\n", fmt.Sprintf("  %q {\n    jetstream: enabled\n  }\n", name))))
+			hub, readings := answeringHub(t, named(t, configMap, replacedOnce(t, openText(t), "  EXAMPLE_C {}\n", fmt.Sprintf("  %q {\n    jetstream: enabled\n  }\n", name))), nil)
 			require.Contains(t, refusal(t, testwait.Context(t), hub, false), fmt.Sprintf("the account %q", name))
 			require.Zero(t, *readings)
 		})
@@ -275,18 +278,20 @@ func TestLiveAccountsOfAnAccountThatNamesAPathAreNotCompared(t *testing.T) {
 }
 
 // A file without its own entry, or with the entry of another text, is compared with no server, though
-// each server may run it.
+// every server runs it and names what it holds.
 func TestLiveAccountsOfAFileThatDoesNotNameItselfAreNotCompared(t *testing.T) {
 	t.Parallel()
 	text := openText(t)
-	for name, file := range map[string]string{
-		"no entry":           text,
-		"an entry of before": replacedOnce(t, string(named(t, configMap, text)), "  EXAMPLE_C {}\n", ""),
+	before := string(named(t, configMap, text))
+	entry, err := natslayout.FileEntryOf([]byte(before))
+	require.NoError(t, err)
+	for name, row := range map[string]struct{ file, entry string }{
+		"no entry":           {text, ""},
+		"an entry of before": {replacedOnce(t, before, "  EXAMPLE_C {}\n", ""), entry},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hub, readings := answeringHub(t, openFile(t), nil)
-			hub.File = func(context.Context) ([]byte, error) { return []byte(file), nil }
+			hub, readings := hubNaming(t, []byte(row.file), row.entry, nil)
 			require.Contains(t, refusal(t, testwait.Context(t), hub, false), natslayout.FileEntryKey)
 			require.Zero(t, *readings)
 		})

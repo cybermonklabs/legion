@@ -153,19 +153,20 @@ func requireOneDigest(t *testing.T, one, other []byte) {
 	require.Equal(t, want, got, "the digest leaves the row out")
 }
 
-// One error names every difference: both servers that differ, and on one of them each account.
+// One error names every difference: both servers that differ, the first and the second, and on one of them
+// each account. Every other difference here is on the third, so no server is left out unnoticed.
 func TestLiveAccountsThatDifferOnTwoServersAreAllNamed(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, openText(t))
 	text := string(r.file)
-	r.give(t, 1, []byte(replacedOnce(t, text, "  EXAMPLE_C {}\n", "")))
+	r.give(t, 0, []byte(replacedOnce(t, text, "  EXAMPLE_C {}\n", "")))
 	several := replacedOnce(t, text, "  EXAMPLE_C {}\n", "  EXAMPLE_C {}\n  EXAMPLE_D {}\n")
-	r.give(t, 2, []byte(replacedOnce(t, several, `"weight": 30`, `"weight": 40`)))
+	r.give(t, 1, []byte(replacedOnce(t, several, `"weight": 30`, `"weight": 40`)))
 	err := r.requireRefused(t, r.hub(), true)
-	for _, name := range []string{`"n2"`, `lacks the account "EXAMPLE_C"`, `"n3"`, `has the account "EXAMPLE_D"`, `"EXAMPLE_A" lacks 1 mapping`} {
+	for _, name := range []string{`"n1"`, `lacks the account "EXAMPLE_C"`, `"n2"`, `has the account "EXAMPLE_D"`, `"EXAMPLE_A" lacks 1 mapping`} {
 		require.Contains(t, err, name)
 	}
-	require.NotContains(t, err, `"n1"`)
+	require.NotContains(t, err, `"n3"`)
 }
 
 // A server that runs the accounts of the hub's file and names another one, or none, runs another file.
