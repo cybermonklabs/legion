@@ -7,8 +7,8 @@ import { editAsk, getArtifactText, getIssueEvents, replyToMessageDelivery } from
 import {
   askNow,
   asTester,
-  badgeOf,
   BLOCK,
+  badgeOf,
   callsOf,
   editsOf,
   FIRST_LINE,
