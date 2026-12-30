@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -202,5 +203,79 @@ func TestGoalStageRecordRequiresItsOwnHead(t *testing.T) {
 	evidence, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, *fixtureActions(t), "main", "", "", stage)
 	if err == nil || !strings.Contains(err.Error(), "disagrees with staging head") || len(evidence.FailedTargets) != 0 {
 		t.Fatalf("read a pull request for a stage without a saved head: %+v, %v", evidence, err)
+	}
+}
+
+// A record's run_id is <repository>/<run>/<attempt>/<job><suffix>, where the suffix is all that
+// follows bazel-bep in its artifact's name (docs/testing/which-tests-a-ci-job-ran.md, #16838).
+// Artifact bazel-bep-sessions of main's run 52666882263 (2026-12-30) holds
+// cybermonklabs/legion/52666882263/1/main-cache-sessions. Before #16569 every part wrote
+// main-cache: artifact bazel-bep-programs of run 52409180907 (2026-12-28) holds
+// cybermonklabs/legion/52409180907/1/main-cache, which no longer names its part.
+func TestGoalBindsMainRecordsByTheirRunID(t *testing.T) {
+	const repoPath = "/repos/cybermonklabs/legion"
+	const head = "ff734861425cd01a5673e5badcfdd6481a6635d8"
+	const diagnostic = "command-local fetch error"
+	const stream = `{"id":{"started":{}},"started":{"command":"build"}}
+{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":"ff734861425cd01a5673e5badcfdd6481a6635d8"}}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}`
+	for _, tc := range []struct {
+		name, artifact, runID, run string
+		bound                      bool
+	}{
+		{"a part's record since 16569", "bazel-bep-sessions", "cybermonklabs/legion/52666882263/1/main-cache-sessions", "52666882263", true},
+		{"a part's record that names no part", "bazel-bep-programs", "cybermonklabs/legion/52409180907/1/main-cache", "52409180907", false},
+		{"a sole job's record", "bazel-bep", "cybermonklabs/legion/52409180907/1/main-cache", "52409180907", true},
+		{"another part's record", "bazel-bep-sessions", "cybermonklabs/legion/52666882263/1/main-cache-web", "52666882263", false},
+		{"a part's record of another attempt", "bazel-bep-sessions", "cybermonklabs/legion/52666882263/2/main-cache-sessions", "52666882263", false},
+		{"a sole job's record that names a part", "bazel-bep", "cybermonklabs/legion/52409180907/1/main-cache-sessions", "52409180907", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := `{"version":1,"producer":"github-actions","run_id":"` + tc.runID + `","head_sha":"` + head + `",` +
+				`"command":"build","termination":"exited","event_file":"complete","events_read":true,"exit_code":1,` +
+				`"failed_targets":[],"first_error":{"phase":"build","text":"` + diagnostic + `"}}`
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case repoPath + "/actions/runs/" + tc.run + "/artifacts":
+					_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":7,"name":%q,"workflow_run":{"id":%s,"head_sha":%q}}]}`, tc.artifact, tc.run, head)
+				case repoPath + "/actions/runs/" + tc.run:
+					_, _ = fmt.Fprintf(w, `{"id":%s,"run_attempt":1,"event":"push","head_sha":%q}`, tc.run, head)
+				case repoPath + "/actions/artifacts/7/zip":
+					z := zip.NewWriter(w)
+					for _, member := range [][2]string{{"bep.json", stream}, {"ci-failed-targets.json", record}} {
+						entry, err := z.Create(member[0])
+						if err == nil {
+							_, err = fmt.Fprint(entry, member[1])
+						}
+						if err != nil {
+							t.Error(err)
+						}
+					}
+					if err := z.Close(); err != nil {
+						t.Error(err)
+					}
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			c := &apiClient{http: server.Client(), github: server.URL}
+			id, err := strconv.ParseInt(tc.run, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := workflowRun{ID: id, Attempt: 1, Event: "push", Path: ".github/workflows/main-cache.yaml", HeadSHA: head}
+			file, err := c.goalBazelEvidence(t.Context(), "cybermonklabs/legion", run, tc.artifact, stagingRead{}, "main-cache", true)
+			if tc.bound {
+				if err != nil || file == nil || !strings.Contains(file.Infrastructure, diagnostic) {
+					t.Fatalf("main's record %s in %s was not read as this run's: file %+v, error %v", tc.runID, tc.artifact, file, err)
+				}
+				return
+			}
+			if file != nil || err == nil || strings.Contains(err.Error(), diagnostic) {
+				t.Fatalf("main's record %s in %s was read as this run's: file %+v, error %v", tc.runID, tc.artifact, file, err)
+			}
+		})
 	}
 }
