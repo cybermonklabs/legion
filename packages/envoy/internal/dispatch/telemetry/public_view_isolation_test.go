@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,19 +18,28 @@ const hiddenValue = "HIDDEN_TITLE"
 
 type rawPublicView struct {
 	view, insert, value, key, hidden, visible, rule, hiddenRule string
+	control                                                     viewControl
 }
 
+var ruleInWhere = viewControl{"has its rule in WHERE", []string{"PREWHERE ", "WHERE "}}
+
+// events.ci_job_steps_public has a condition of its own in WHERE, which the rule joins there.
+var jobStepsRuleInWhere = []string{"WITH rowNumberInAllBlocks() AS apart\n", "", "\nWHERE steps_read", "\n    AND steps_read", "PREWHERE ", "WHERE "}
+
 var rawPublicViews = []rawPublicView{
-	{"github_deliveries_public", "", "payload", "event_id", "hidden-pr", "public-pr", "named_repository", "acme/private"},
-	{"ci_jobs_public", `INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, name) VALUES
-		('acme/private', '1', '1', '1', 'HIDDEN_TITLE'), ('acme/public', '2', '1', '2', 'public')`,
-		"name", "repository", "acme/private", "acme/public", "repository", "acme/private"},
+	{"github_deliveries_public", "", "payload", "event_id", "hidden-pr", "public-pr", "named_repository", "acme/private", ruleInWhere},
+	{"ci_jobs_public", `INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, name, steps, steps_read) VALUES
+		('acme/private', '1', '1', '1', 'HIDDEN_TITLE', [(1, 'HIDDEN_TITLE', 'completed', 'success', NULL, NULL)], 1),
+		('acme/public', '2', '1', '2', 'public', [(1, 'public', 'completed', 'success', NULL, NULL)], 1)`,
+		"name", "repository", "acme/private", "acme/public", "repository", "acme/private", ruleInWhere},
+	{"ci_job_steps_public", "", "step", "repository", "acme/private", "acme/public", "repository", "acme/private",
+		viewControl{"has no FINAL and has its rule in WHERE", slices.Concat([]string{" FINAL\n", "\n"}, jobStepsRuleInWhere)}},
 	{"ci_runs_public", `INSERT INTO events.ci_runs (repository, run_id, run_attempt, name) VALUES
 		('acme/private', '1', '1', 'HIDDEN_TITLE'), ('acme/public', '2', '1', 'public')`,
-		"name", "repository", "acme/private", "acme/public", "repository", "acme/private"},
+		"name", "repository", "acme/private", "acme/public", "repository", "acme/private", ruleInWhere},
 	{"ci_markers_public", `INSERT INTO events.ci_markers (repository, delivery_id, reason) VALUES
 		('acme/private', 'hidden-delivery', 'HIDDEN_TITLE'), ('acme/public', 'public-delivery', 'public')`,
-		"reason", "repository", "acme/private", "acme/public", "repository", "acme/private"},
+		"reason", "repository", "acme/private", "acme/public", "repository", "acme/private", ruleInWhere},
 }
 
 // legion_reader's own conditions run on no hidden row of a public view that keeps rows by repository
@@ -41,8 +51,12 @@ var rawPublicViews = []rawPublicView{
 // no error may print hiddenValue or the hidden repository, a throwIf may not throw (the throw alone
 // tells the reader the row exists), and no row the probe returns is the hidden one. Column statistics
 // are on, ClickHouse 26.8's default, which is what let a reader's condition into the view's PREWHERE
-// ahead of its rule. Controls: the visible row reads; and each view made again with its rule in WHERE,
-// as before the migration, leaks to at least one probe.
+// ahead of its rule. Controls: the visible row reads; and each view of that migration made again with its
+// rule in WHERE, as before the migration, leaks to at least one probe.
+//
+// events.ci_job_steps_public is not of that migration. It takes the same probes, on the steps of the rows
+// of events.ci_jobs. Its control is a construct of this test: the view's statement with no FINAL and with
+// its rule in WHERE. That control shows only that the probes can fail on a view of steps.
 func TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView(t *testing.T) {
 	store := migratedStore(t)
 	ctx := t.Context()
@@ -98,9 +112,12 @@ func TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView(t *testing.T) {
 		for _, leak := range leaks(view) {
 			t.Errorf("events.%s, as legion_reader: %s", view.view, leak)
 		}
-		restore := changedView(t, store, view.view, "PREWHERE ", "WHERE ")
-		if len(leaks(view)) == 0 {
-			t.Errorf("control: events.%s with its rule in WHERE leaks to no probe, so the probes cannot fail", view.view)
+		restore := changedView(t, store, view.view, view.control.replacements...)
+		if failed := leaks(view); len(failed) == 0 {
+			t.Errorf("control: events.%s that %s fails no probe, so the probes cannot fail", view.view, view.control.what)
+		} else {
+			probe, _, _ := strings.Cut(failed[0], ":")
+			t.Logf("control: events.%s that %s fails this probe: %s", view.view, view.control.what, probe)
 		}
 		restore()
 	}

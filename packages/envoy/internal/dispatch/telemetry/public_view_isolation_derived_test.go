@@ -34,9 +34,10 @@ var derivedViewsSeed = []string{
 	`INSERT INTO events.ci_run_requests (repository, run_id, run_attempt, requested_at)
 		SELECT if(number % 10 = 0, 'priv/repo', 'pub/repo'), number + 1, 1, toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(3000)`,
 	`INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, action_rank, status, conclusion, name, workflow_name, created_at, started_at, completed_at,
-			head_sha, runner_name, default_branch, steps_read)
+			head_sha, runner_name, default_branch, steps, steps_read)
 		SELECT if(number % 10 = 0, 'priv/repo', 'pub/repo'), toString(number + 1), '1', toString(number + 1), 'completed', 4, 'completed', 'success', 'job', 'flow',
-			toDateTime64('2026-12-27 12:00:00', 3, 'UTC') AS at, at, toDateTime64('2026-12-27 12:01:00', 3, 'UTC'), hex(cityHash64(number)), 'runner', 'main', 1 FROM numbers(3000)`,
+			toDateTime64('2026-12-27 12:00:00', 3, 'UTC') AS at, at, toDateTime64('2026-12-27 12:01:00', 3, 'UTC') AS ended, hex(cityHash64(number)), 'runner', 'main',
+			[(1, if(number % 10 = 0, 'priv step', 'pub step'), 'completed', 'success', at, ended)], 1 FROM numbers(3000)`,
 	`INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, event, head_sha, pull_requests, created_at, run_started_at, updated_at)
 		SELECT if(number % 10 = 0, 'priv/repo', 'pub/repo'), toString(number + 1), '1', 'completed', 3, 'completed', if(number % 2 = 0, 'cancelled', 'success'), 'flow',
 			if(number % 2 = 0, 'push', 'pull_request'), hex(cityHash64(number)), [number + 1],
@@ -91,7 +92,8 @@ func comparePublicRows(t *testing.T, store *telemetrytest.Store, view, shown, co
 	}
 }
 
-type derivedViewRead struct{ parameters, fails string }
+// count, where it is set, is what the read must answer under every setting.
+type derivedViewRead struct{ parameters, fails, count string }
 
 type derivedView struct {
 	name, shown, columns, rule string
@@ -101,7 +103,14 @@ type derivedView struct {
 
 func throws(parameters string, conditions ...string) (reads []derivedViewRead) {
 	for _, condition := range conditions {
-		reads = append(reads, derivedViewRead{parameters, condition})
+		reads = append(reads, derivedViewRead{parameters: parameters, fails: condition})
+	}
+	return reads
+}
+
+func counting(count string, reads []derivedViewRead) []derivedViewRead {
+	for i := range reads {
+		reads[i].count = count
 	}
 	return reads
 }
@@ -119,13 +128,17 @@ func checkDerivedPublicViews(t *testing.T, views []derivedView) {
 				for _, settings := range []string{"", " SETTINGS optimize_move_to_prewhere_if_final = 1", " SETTINGS enable_analyzer = 0", " SETTINGS short_circuit_function_evaluation = 'disable'",
 					" SETTINGS enable_analyzer = 0, optimize_move_to_prewhere_if_final = 1, short_circuit_function_evaluation = 'disable'"} {
 					query := fmt.Sprintf("SELECT count() FROM events.%s%s WHERE throwIf(%s) = 0%s", public, read.parameters, read.fails, settings)
-					if _, err := store.Client(telemetrytest.Reader).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
+					rows, err := store.Client(telemetrytest.Reader).Query(ctx, query)
+					switch {
+					case telemetry.IsCode(err, throwIfNonZero):
 						failed = append(failed, query)
 						if firstOnly {
 							return failed
 						}
-					} else if err != nil && settings == "" {
+					case err != nil && (settings == "" || read.count != ""):
 						t.Fatalf("%s: %v", query, err)
+					case read.count != "" && strings.TrimSpace(rows) != read.count:
+						t.Errorf("%s answers %q, want %s", query, rows, read.count)
 					}
 				}
 			}
@@ -135,8 +148,10 @@ func checkDerivedPublicViews(t *testing.T, views []derivedView) {
 			t.Errorf("events.%s: a read met a row that the view leaves out: %s", public, query)
 		}
 		restore := changedView(t, store, public, view.open...)
-		if len(failed(true)) == 0 {
+		if controlFailed := failed(true); len(controlFailed) == 0 {
 			t.Errorf("control: events.%s in its former form fails no read, so the reads cannot fail", public)
+		} else {
+			t.Logf("control: events.%s made again for the control fails this read: %s", public, controlFailed[0])
 		}
 		restore()
 	}
@@ -173,6 +188,9 @@ func TestADerivedPublicViewOfIssuesReturnsItsPublicRowsAlone(t *testing.T) {
 	})
 }
 
+// events.ci_job_steps_public is of migration 20261229231500_repository_ci_timeouts_and_missing_runs. Each of
+// its reads must count its 2,700 public steps under every setting, so with both planners. Its control keeps
+// FINAL and has the rule in WHERE.
 func TestADerivedPublicViewOfCIReturnsItsPublicRowsAlone(t *testing.T) {
 	const (
 		repository = "(repository = '%s', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00')"
@@ -182,6 +200,7 @@ func TestADerivedPublicViewOfCIReturnsItsPublicRowsAlone(t *testing.T) {
 	checkDerivedPublicViews(t, []derivedView{
 		{"ci_run_requests", "", "repository, run_id, run_attempt, requested_at", "repository = 'pub/repo'", throws("", "repository = 'priv/repo'"),
 			[]string{"WITH rowNumberInAllBlocks() AS apart\n", "", "PREWHERE ", "WHERE "}},
+		{"ci_job_steps", "", "*", "repository = 'pub/repo'", counting("2700", throws("", "repository = 'priv/repo'", "step = 'priv step'")), jobStepsRuleInWhere},
 		{"project_ci_jobs", project, "*", "repository = 'pub/repo'", throws(project, "repository = 'priv/repo'"), []string{derivedViewNoLimit, ""}},
 		{"project_ci_runs", project, "*", "repository = 'pub/repo'", throws(project, "repository = 'priv/repo'"), []string{derivedViewNoLimit, ""}},
 		{"repository_ci_rework", shownRepository, "*", "1", throws(leftOutRepository, "toString(run_id) != ''"), []string{derivedViewNoLimit, ""}},

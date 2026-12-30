@@ -632,12 +632,24 @@ PREWHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) >
     AND repository != ''
     AND repository NOT IN (SELECT repository FROM events.private_repositories);
 
+-- events.ci_job_steps is a view over events.ci_jobs, so its public view reads that table, in the form
+-- that 20261229030000_public_views_derived gives a view that reads one table. The column list must match
+-- events.ci_job_steps'. steps_read is no part of the table's key, so it stays in WHERE, which reads the
+-- newest action of a job that FINAL keeps.
 CREATE OR REPLACE VIEW events.ci_job_steps_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.ci_job_steps
-WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+WITH rowNumberInAllBlocks() AS apart
+SELECT repository, run_id, run_attempt, job_id, name AS job, workflow_name, head_sha,
+    step.number AS number, step.name AS step, step.status AS status, step.conclusion AS conclusion,
+    step.started_at AS started_at, step.completed_at AS completed_at,
+    if(step.started_at IS NOT NULL AND step.completed_at IS NOT NULL AND step.completed_at >= step.started_at,
+        dateDiff('millisecond', step.started_at, step.completed_at) / 1000, NULL) AS seconds
+FROM events.ci_jobs FINAL
+ARRAY JOIN steps AS step
+PREWHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
     AND repository != ''
-    AND repository NOT IN (SELECT repository FROM events.private_repositories);
+    AND repository NOT IN (SELECT repository FROM events.private_repositories)
+WHERE steps_read = 1;
 
 -- A view's column list is fixed when it is made, so the public views of the views above whose columns
 -- changed are made again, with the rule and form of 20261229030000_public_views_derived.
