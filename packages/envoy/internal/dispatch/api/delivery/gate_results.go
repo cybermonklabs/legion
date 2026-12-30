@@ -225,7 +225,7 @@ func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, h
 			continue
 		}
 		delete(observed, prior)
-		previous, _, err := g.s.readIssueChecks(ctx, issue, prior, false, &core.CiGate{}, nil)
+		previous, _, err := g.S.ReadIssueChecks(ctx, issue, prior, false, &core.CiGate{}, nil)
 		if err != nil {
 			return err
 		}
@@ -265,7 +265,7 @@ func (g *GateReader) forwardTaskParent(ctx context.Context, repo, base, head str
 	if err != nil {
 		return "", err
 	}
-	github := g.s.Deps.GitHub
+	github := g.S.Deps.GitHub
 	commit, err := github.GitCommit(ctx, token, owner, name, head)
 	if err != nil {
 		return "", err
