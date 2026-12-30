@@ -30,7 +30,7 @@ func recoversList(t *testing.T) *followRun {
 func (r *followRun) losesTheListAgain() {
 	r.Helper()
 	r.beats("l1", 0)
-	if due := r.f.next(r.now); due.list == nil || due.list.Start {
+	if due := r.f.next(r.now, false); due.list == nil || due.list.Start {
 		r.Fatalf("for a heartbeat without a list %+v goes, want the query", due.list)
 	}
 	r.hears(noList())
@@ -172,7 +172,7 @@ func TestFollows_FO22_AWholeListNamesTheLastEntry(t *testing.T) {
 	}
 	whole := func(r *followRun, lastWrite string) uint64 {
 		r.Helper()
-		due := r.f.next(r.now)
+		due := r.f.next(r.now, false)
 		if due.list == nil || !due.list.Whole || due.list.LastWrite != lastWrite || due.news != nil || due.asksHost {
 			r.Fatalf("%+v goes, want the whole list after the entry %q alone", due.list, lastWrite)
 		}
@@ -202,7 +202,7 @@ func TestFollows_FO22_AWholeListNamesTheLastEntry(t *testing.T) {
 			r.brings("save l1:20 [c]")
 			r.saves()
 			r.wishes(topicA, false)
-			if due := r.f.next(r.now); due.list == nil || due.list.LastWrite != "" {
+			if due := r.f.next(r.now, false); due.list == nil || due.list.LastWrite != "" {
 				t.Fatalf("%+v goes, want a change without the last entry", due.list)
 			}
 		})
@@ -272,7 +272,7 @@ func TestFollows_FO5_TheQuestionToTheHostStands(t *testing.T) {
 				disturbs(r)
 				r.brings()
 				r.saves()
-				due := r.f.next(r.now)
+				due := r.f.next(r.now, false)
 				if due.list == nil || due.list.Whole || due.list.Base.ListSeq != run.seq {
 					t.Fatalf("after the save goes %+v, want a list on the adopted base", due.list)
 				}
@@ -280,7 +280,7 @@ func TestFollows_FO5_TheQuestionToTheHostStands(t *testing.T) {
 					return
 				}
 				r.hears(storedList("l1", 22))
-				r.f.next(r.now)
+				r.f.next(r.now, false)
 				if p := r.f.pending(topicC); p == nil || p.id != "host 40" {
 					t.Fatalf("the change that is left is %+v, want the host's own follow of c", p)
 				}
@@ -502,7 +502,7 @@ func TestFollows_LO11_ALowerWholeListKeepsTheFirstList(t *testing.T) {
 	r.f.disconnect()
 	r.f.renewed("other rights", r.now)
 	r.f.connect(true, r.now)
-	r.f.next(r.now)
+	r.f.next(r.now, false)
 	r.hears(storedList("l1", 9, topicC))
 	if m := r.f.mail(); !m.reads || m.first != (listNumber{"l1", 9}) {
 		t.Fatalf("under other rights the mailbox gets %+v, want reads and the first list 9", m)
@@ -629,7 +629,7 @@ func TestFollows_FO4_AHeartbeatsRemovalBringsNoTopicBackAfterGone(t *testing.T) 
 		t.Run(fmt.Sprint("in the stay ", stay), func(t *testing.T) {
 			t.Parallel()
 			r := followsNone(t, stay, topicC, topicB)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.beats("l2", 5, namesGone(topicC))
 			r.brings("save l1:11 [], " + cGone)
 			r.saves()
@@ -659,7 +659,7 @@ func TestFollows_LO11_TheHostIsAskedOnceNoSaveStrikesItsChanges(t *testing.T) {
 			r := signedInWith(t, run.had...)
 			r.f.listWasAsked = run.isWhole
 			slow := "save l1:12 [" + shortTopics(run.has...) + "], " + r.wishes(topicA, run.ends)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			stored := storedList("l1", 12, run.has...)
 			if run.refused != "" {
 				stored.Refused = []native.SessionTopicRefusal{{Topic: topicA, Reason: run.refused}}
@@ -710,10 +710,10 @@ func TestFollows_LO11_TheHostIsAskedOnceNoSaveStrikesItsChanges(t *testing.T) {
 		t.Parallel()
 		r := behindASlowSave(t, topicC)
 		wish := r.wishes(topicB, false)
-		r.f.next(r.now)
+		r.f.next(r.now, false)
 		r.hears(storedList("l1", 12, topicC, topicB))
 		r.beats("l1", 9)
-		r.f.next(r.now)
+		r.f.next(r.now, false)
 		r.hears(changedList("l1", 9, topicC))
 		r.brings()
 		r.saves()

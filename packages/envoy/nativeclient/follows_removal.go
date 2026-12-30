@@ -18,7 +18,7 @@ func (r *followRemoval) isOlderThan(list listNumber) bool {
 	return list.logID == r.list.logID && list.seq > r.list.seq
 }
 
-func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, stored native.SessionListRequest) {
+func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, stored native.SessionListRequest, off []string) {
 	has := n.list
 	for t, r := range f.removals {
 		holds := slices.Contains(has.topics, t)
@@ -29,7 +29,7 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, st
 			if list.logID != r.list.logID || r.isOlderThan(list) {
 				r.list = list
 			}
-		case r.isTold && saves >= r.saves, holds && r.isOlderThan(list):
+		case r.isTold && saves >= r.saves, holds && r.isOlderThan(list) && !slices.Contains(off, t):
 			delete(f.removals, t)
 		case holds:
 			has.takenOff[t] = r.reason
@@ -50,7 +50,9 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, st
 func (f *follows) undecided(takenOff map[string]string) map[string]string {
 	adding := slices.Clone(f.adding)
 	for _, try := range f.tries {
-		adding = append(adding, try.request.Add...)
+		if !try.stale {
+			adding = append(adding, try.request.Add...)
+		}
 	}
 	for _, t := range adding {
 		if r := f.removals[t]; r != nil && takenOff[t] != "" {

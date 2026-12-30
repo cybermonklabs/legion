@@ -53,7 +53,7 @@ func TestFollows_FO12_ARemovalEndsEachMarkedFollow(t *testing.T) {
 			r.brings("list add a, on l1:11")
 			marked := r.follows(topicC, true)
 			tells(r)
-			n := r.f.next(r.now).news
+			n := r.f.next(r.now, false).news
 			if n == nil || n.takenOff[topicC] != closedWord || n.takenOn[topicC] != "" || !slices.ContainsFunc(n.answered, func(a followAnswer) bool {
 				return a.topic == topicC && !a.ends && a.refused == nil && a.number == marked
 			}) {
@@ -64,7 +64,7 @@ func TestFollows_FO12_ARemovalEndsEachMarkedFollow(t *testing.T) {
 			r.hasNoFollowOf(topicC)
 			for range 4 {
 				if r.f.call.number == 0 {
-					if due := r.f.next(r.now); due.list != nil && slices.Contains(due.list.Add, topicC) {
+					if due := r.f.next(r.now, false); due.list != nil && slices.Contains(due.list.Add, topicC) {
 						t.Fatalf("the change %d or %d goes out after the removal: %+v", marked, again, due.list)
 					}
 				}
@@ -93,7 +93,7 @@ func TestFollows_FO12_ARemovalLeavesANewWishAndAnEnd(t *testing.T) {
 			r.brings("list add a, on l1:11")
 			run.wishes(r)
 			r.beats("l1", 11, namesGone(topicC))
-			if n := r.f.next(r.now).news; n == nil || n.takenOff[topicC] != closedWord {
+			if n := r.f.next(r.now, false).news; n == nil || n.takenOff[topicC] != closedWord {
 				t.Fatalf("the host is to save %+v, want the removal of c", n)
 			}
 			r.hears(withoutTopic(storedList("l1", 12, topicA), topicC))
@@ -103,7 +103,7 @@ func TestFollows_FO12_ARemovalLeavesANewWishAndAnEnd(t *testing.T) {
 			r.now = r.now.Add(2 * time.Second)
 			r.saves()
 			var w followWorld
-			due := r.f.next(r.now)
+			due := r.f.next(r.now, false)
 			if due.list == nil {
 				t.Fatal("no list goes after the save")
 			}
@@ -313,14 +313,14 @@ func TestFollows_FO12_TheSavedListLosesTheTopicForARestart(t *testing.T) {
 			first := storedList("l1", 11, topicC, topicB)
 			first.List.LeavesOut = []native.SessionTopicGap{{Topic: topicC, What: []string{"ci"}}, {Topic: topicB, What: []string{"ci"}}}
 			r.hears(first)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.saves()
 			if older != "never comes" {
 				r.follows(topicA, false)
 				r.brings("list add a, on l1:11")
 			}
 			r.beats("l1", 13, namesGone(topicC))
-			n := r.f.next(r.now).news
+			n := r.f.next(r.now, false).news
 			a := storedList("l1", 12, topicC, topicB, topicA)
 			a.List.LeavesOut = first.List.LeavesOut
 			if older == "comes while the save waits" {
@@ -331,16 +331,16 @@ func TestFollows_FO12_TheSavedListLosesTheTopicForARestart(t *testing.T) {
 				r.hears(a)
 			}
 			if older != "never comes" {
-				n = r.f.next(r.now).news
+				n = r.f.next(r.now, false).news
 				r.saves()
 			}
 			if slices.Contains(n.list.topics, topicC) || !slices.Contains(n.list.topics, topicB) || n.list.leaves[topicC] != nil || n.list.leaves[topicB] == nil {
 				t.Fatalf("the saved list is %+v, want it without c alone", *n.list)
 			}
 			again := runsWith(t, followRecord{followed: *n.list})
-			again.f.next(again.now)
+			again.f.next(again.now, false)
 			again.hears(changedList("l1", 14, topicC, topicB, topicA))
-			if n := again.f.next(again.now).news; n == nil || n.takenOn[topicC] != changedElsewhere || n.takenOn[topicB] != "" || len(n.takenOff) != 0 {
+			if n := again.f.next(again.now, false).news; n == nil || n.takenOn[topicC] != changedElsewhere || n.takenOn[topicB] != "" || len(n.takenOff) != 0 {
 				t.Fatalf("after the start the host is to save %+v, want that another program follows c", n)
 			}
 		})
@@ -378,7 +378,7 @@ func TestFollows_FO12_AWholeListAfterTheNoticeLacksTheTopic(t *testing.T) {
 			r.now = r.now.Add(5 * time.Second)
 			r.brings("list start, whole [b], on l1:10")
 			r.hears(storedList("l1", 14, topicB))
-			due := r.f.next(r.now)
+			due := r.f.next(r.now, false)
 			if due.list != nil && slices.Contains(due.list.Add, topicC) != wishes || due.list == nil && wishes {
 				t.Fatalf("after the whole list goes %+v, want the follow of c %t", due.list, wishes)
 			}
@@ -402,12 +402,12 @@ func TestFollows_FO12_AWholeListOfTheHostKeepsItsNewFollow(t *testing.T) {
 			r.brings("list start, whole [b c], since the move 7, on l1:10")
 			for range 2 {
 				r.hears(a)
-				r.f.next(r.now)
+				r.f.next(r.now, false)
 			}
 			r.isRefused(native.SessionCallRefusalUnavailable, 30000)
 			r.f.tries = nil
 			r.beats("l1", 10, namesGone(topicC))
-			n := r.f.next(r.now).news
+			n := r.f.next(r.now, false).news
 			if n == nil || n.takenOff[topicC] != closedWord {
 				t.Fatalf("the host is to save %+v, want the removal of c", n)
 			}
@@ -444,10 +444,10 @@ func TestFollows_FO12_AStoredFollowEndsItsRemoval(t *testing.T) {
 			r.brings("save "+listText(answer.log, answer.seq, topicC)+", followed c #40", "list saved b, on "+at)
 			r.saves()
 			r.hears(storedList(answer.log, answer.seq+1, topicC))
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.saves()
 			r.beats(answer.log, 0)
-			if due := r.f.next(r.now); due.list == nil || due.list.Start {
+			if due := r.f.next(r.now, false); due.list == nil || due.list.Start {
 				t.Fatalf("for a heartbeat without a list %+v goes, want the query", due.list)
 			}
 			r.hears(noList())
@@ -502,7 +502,7 @@ func TestFollows_FO17_AFollowThatANoticeEndsIsNone(t *testing.T) {
 			}
 			r.brings("list add c, on l1:12")
 			r.hears(storedList("l1", 13, topicB, topicC))
-			if n := r.f.next(r.now).news; n == nil || len(n.answered) != 1 || n.answered[0].topic != topicC || n.answered[0].number != 40 {
+			if n := r.f.next(r.now, false).news; n == nil || len(n.answered) != 1 || n.answered[0].topic != topicC || n.answered[0].number != 40 {
 				t.Fatalf("the answer to the follow of c is saved as %+v, want the host's", n)
 			}
 			r.saves()
@@ -572,11 +572,11 @@ func TestFollows_FO14_AnOlderWishThatStillWaitsExplainsToo(t *testing.T) {
 			t.Parallel()
 			r := signedInWith(t, run.had...)
 			r.wishes(topicC, run.ends)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.f.disconnect()
 			r.wishes(topicC, !run.ends)
 			r.f.connect(false, r.now)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.hears(changedList("l1", 13, run.has...))
 			r.brings("save "+listText("l1", 13, run.has...), run.goes)
 		})
@@ -601,7 +601,7 @@ func TestFollows_FO12_ARemovalIsNoRestoredFollow(t *testing.T) {
 			r.brings("asks the host")
 			if run.beats {
 				r.beats("l1", 9, namesGone(topicC))
-				if n := r.f.next(r.now).news; n == nil || n.takenOff[topicC] != closedWord || len(n.answered) != 0 {
+				if n := r.f.next(r.now, false).news; n == nil || n.takenOff[topicC] != closedWord || len(n.answered) != 0 {
 					t.Fatalf("the host is to save %+v, want the removal of c alone", n)
 				}
 			}
@@ -610,12 +610,12 @@ func TestFollows_FO12_ARemovalIsNoRestoredFollow(t *testing.T) {
 				r.saves()
 				r.hasNoFollowOf(topicC)
 			}
-			n := r.f.next(r.now).news
+			n := r.f.next(r.now, false).news
 			if n == nil || n.takenOn[topicC] != "" || n.takenOn[topicB] != changedElsewhere || n.takenOff[topicB] != "" || !run.beats && n.takenOff[topicC] != closedWord || run.beats && n.takenOff[topicC] != "" {
 				t.Fatalf("the host is to save %+v, want b as restored, and c as removed once", n)
 			}
 			r.saves()
-			due := r.f.next(r.now)
+			due := r.f.next(r.now, false)
 			if due.list == nil || slices.Contains(due.list.Add, topicC) || !slices.Contains(due.list.Add, topicB) {
 				t.Fatalf("after the save goes %+v, want b without c", due.list)
 			}
@@ -665,7 +665,7 @@ func TestFollows_FO12_BetweenTwoTriesTheCallIsOpen(t *testing.T) {
 		r.f.disconnect()
 		r.f.connect(false, r.now)
 		r.beats("l1", 11, namesGone(topicC))
-		if n := r.f.next(r.now).news; n == nil || n.takenOff[topicC] != closedWord {
+		if n := r.f.next(r.now, false).news; n == nil || n.takenOff[topicC] != closedWord {
 			t.Fatalf("the host is to save %+v, want that c is gone", n)
 		}
 	})
@@ -679,7 +679,7 @@ func TestFollows_FO12_BetweenTwoTriesTheCallIsOpen(t *testing.T) {
 		r.now = r.now.Add(5 * time.Second)
 		r.brings("list start, on l1:11")
 		r.beats("l1", 11, namesGone(topicC))
-		if n := r.f.next(r.now).news; n == nil || n.takenOff[topicC] != closedWord {
+		if n := r.f.next(r.now, false).news; n == nil || n.takenOff[topicC] != closedWord {
 			t.Fatalf("the host is to save %+v, want that c is gone", n)
 		}
 	})
@@ -850,7 +850,7 @@ func TestFollows_FO21_ATopicThatWasAwayBehindASlowSaveIsToldAsBack(t *testing.T)
 		r.brings("list add c, on l1:14")
 		r.hears(storedList("l1", 15, topicA, topicD, topicC))
 		r.saves()
-		n := r.f.next(r.now).news
+		n := r.f.next(r.now, false).news
 		if n == nil || len(n.takenOn)+len(n.takenOff) != 0 || !strings.HasSuffix(saveText(n), ended+", "+followed) {
 			t.Fatalf("the host is to save %+v, want the two answers alone", n)
 		}
@@ -963,7 +963,7 @@ func TestFollows_FO12_AfterAWaitingListARealReturnIsTold(t *testing.T) {
 	r.brings("save l1:6 [c], on c changed_elsewhere")
 	r.saves()
 	r.beats("l1", 7, namesGone(topicC))
-	r.f.next(r.now)
+	r.f.next(r.now, false)
 	if len(r.f.news) != 1 || saveText(r.f.news[0]) != "save l1:6 [], "+cGone {
 		t.Fatalf("%d saves wait, want the second removal", len(r.f.news))
 	}
@@ -1010,4 +1010,144 @@ func TestFollows_FO21_ARefusalAfterAReturnIsANewOne(t *testing.T) {
 	r.brings("save l1:12 [c], on c changed_elsewhere")
 	r.saves()
 	r.brings("save l1:13 [], " + closedWord + " c #0, gap, slept, over")
+}
+
+func TestFollows_FO21_WhatWasToldAsOnIsToldAsGoneToo(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicD)
+	r.follows(topicC, true)
+	r.brings("list add c, on l1:11")
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list add c, on l1:11")
+	r.hears(changedList("l1", 12, topicD, topicC))
+	r.brings("save l1:12 [d c]", "list add c, on l1:12")
+	r.hears(changedList("l1", 13, topicD))
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list add c, on l1:13")
+	r.hears(changedList("l1", 14, topicD, topicC))
+	r.saves()
+	r.brings("save l1:14 [d c], on c changed_elsewhere")
+	r.saves()
+	r.now = r.now.Add(10 * time.Second)
+	r.brings("list add c, on l1:14")
+	r.hears(changedList("l1", 15, topicD))
+	r.brings("save l1:15 [d], off c changed_elsewhere")
+}
+
+func TestFollows_FO12_ARemovalIsNamedAsSavedOnlyOnceItIsAlsoAfterAMove(t *testing.T) {
+	t.Parallel()
+	r := runsWith(t, savedList(10))
+	r.brings("list start, on l1:10")
+	a := storedList("l1", 11, topicC)
+	a.Added = []string{topicC}
+	r.hears(a)
+	r.brings("save l1:11 [c], on c move")
+	r.saves()
+	r.brings("list saved c, on l1:11")
+	r.hears(withoutTopic(changedList("l1", 12), topicC))
+	r.brings("save l1:12 [], " + cGone)
+	r.saves()
+	r.brings("list saved c, on l1:12")
+}
+
+func TestFollows_FO12_AReplacedCallHidesNoRemoval(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.follows(topicC, true)
+	r.brings("list add c, on l1:11")
+	r.beats("l1", 11, wantsNames)
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list start, on l1:11")
+	r.beats("l1", 11, namesGone(topicC))
+	r.brings("save l1:11 [], " + cGone + ", removed c #2")
+	r.saves()
+	r.hears(changedList("l1", 13))
+	r.brings("save l1:13 []", "list start, on l1:13")
+}
+
+func TestFollows_MV2_TheSaveOfAnOlderRefusalTellsNoNewerOne(t *testing.T) {
+	t.Parallel()
+	refuses := func(seq uint64, reason string, cameBy uint64) native.SessionListResult {
+		a := storedList("l1", seq)
+		a.List.CameBy = cameBy
+		a.Refused = []native.SessionTopicRefusal{{Topic: topicB, Reason: reason}}
+		return a
+	}
+	r := runsWith(t, savedList(10))
+	r.brings("list start, on l1:10")
+	r.hears(refuses(11, closedWord, 0))
+	r.brings("save l1:11 [], " + closedWord + " b #0")
+	r.beats("l1", 12, wantsNames)
+	r.brings("list start, on l1:11")
+	r.hears(refuses(13, native.SessionTopicReasonNotTakenOver, 9))
+	r.saves()
+	r.brings("save l1:13 [], not_taken_over b #0")
+	r.beats("l1", 13, wantsNames)
+	r.brings("list start, on l1:13")
+	r.saves()
+	r.hears(refuses(14, native.SessionTopicReasonNotTakenOver, 9))
+	r.brings("save l1:14 []")
+}
+
+func TestFollows_FO12_AHeartbeatWithoutTheRemovalLeavesTheReturnToTheWaitingList(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.beats("l1", 8, namesGone(topicC))
+	r.brings("save l1:11 [], "+cGone, "list on l1:11")
+	r.hears(changedList("l1", 9, topicC))
+	r.beats("l1", 5)
+	r.saves()
+	r.brings("asks the host")
+	r.f.hostList(nil, true, r.now)
+	r.brings("save l1:9 [c], on c changed_elsewhere")
+}
+
+func TestFollows_FO7_AnEndAndASavedNameThatAreTooLargeTogetherGoOneByOne(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicA, topicB)
+	r.beats("l1", 11, namesGone(topicB))
+	r.brings("save l1:11 [a], off b " + closedWord)
+	r.saves()
+	ended := r.wishes(topicA, true)
+	r.brings("list remove a, saved b, on l1:11")
+	r.isRefused(native.SessionCallRefusalListTooLarge, 0)
+	r.brings("list remove a, on l1:11")
+	r.hears(withoutTopic(storedList("l1", 12), topicB))
+	r.brings("save l1:12 [], "+ended, "list saved b, on l1:12")
+}
+
+func TestFollows_FO24_TheLibraryWakesForTheLaterOfTwoWaits(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	r.hears(changedList("l1", 12, topicC))
+	r.brings("save l1:12 [c]", "list add a, on l1:12")
+	r.saves()
+	older := r.f.call.number
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list add a, on l1:12")
+	r.isRefusedOf(older, native.SessionCallRefusalUnavailable, time.Minute)
+	r.hears(changedList("l1", 13, topicC))
+	r.brings("save l1:13 [c]")
+	r.saves()
+	if at := r.f.wake(r.now); at != r.now.Add(time.Minute) {
+		t.Fatalf("the library wakes after %s, want after the minute that the service has named", at.Sub(r.now))
+	}
+}
+
+func TestFollows_FO30_ALossThatWasToldUsesTheMarkUp(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	r.hears(changedList("l1", 12))
+	r.brings("save l1:12 [], off c changed_elsewhere", "list add a, on l1:12")
+	r.hears(changedList("l1", 13, topicC))
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list add a, on l1:13")
+	r.follows(topicC, true)
+	r.hears(changedList("l1", 14))
+	r.saves()
+	r.brings("save l1:14 []")
 }

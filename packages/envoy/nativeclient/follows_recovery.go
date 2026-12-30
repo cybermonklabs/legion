@@ -79,7 +79,7 @@ type followAdoption struct {
 	result *native.SessionListResult
 	news   followNews
 	sent   followSent
-	seq    uint64
+	off    []string
 	isLeft bool
 }
 
@@ -202,7 +202,7 @@ func (f *follows) isChanged(number uint64, r *native.SessionListResult, now time
 		f.pauses.changes = joined(f.pauses.changes, f.sent.changes)
 		f.pauses.saved = joined(f.pauses.saved, f.sent.request.Saved)
 	}
-	a := &followAdoption{result: r, news: n, sent: f.sent, seq: r.List.ListSeq}
+	a := &followAdoption{result: r, news: n, sent: f.sent}
 	if addsBack && !isGiven {
 		f.asks(a)
 		return
@@ -220,7 +220,7 @@ func (f *follows) takesIn(a *followAdoption) {
 	if f.log != "" && f.log != a.result.List.LogID {
 		f.signs, f.owes = followNeed{true, f.calls}, followNeed{true, f.calls}
 	}
-	f.adopt(a.result, a.news, a.sent, listNumber{a.result.List.LogID, a.seq})
+	f.adopt(a.result, a.news, a.sent, a.off)
 }
 
 func (f *follows) restored(l *native.SessionList) []string {
@@ -237,7 +237,7 @@ func (f *follows) restored(l *native.SessionList) []string {
 	return restored
 }
 
-func (f *follows) adopt(r *native.SessionListResult, n followNews, sent followSent, at listNumber) {
+func (f *follows) adopt(r *native.SessionListResult, n followNews, sent followSent, off []string) {
 	has := f.listOf(r.List)
 	if r.PathChangeSaved != "" {
 		has.path = r.PathChangeSaved
@@ -251,7 +251,7 @@ func (f *follows) adopt(r *native.SessionListResult, n followNews, sent followSe
 	}
 	f.takes(r.List)
 	n.list, n.isAdopted = &has, true
-	f.hearsRemovals(&n, at, sent.saves, stored)
+	f.hearsRemovals(&n, listNumber{r.List.LogID, r.List.ListSeq}, sent.saves, stored, off)
 	f.judges(&n, r)
 	if r.Gap != nil && !f.gapped[r.List.SessionListBase] {
 		g := *r.Gap
@@ -379,7 +379,7 @@ func (f *follows) renewed(context string, now time.Time) {
 		return
 	}
 	f.context, f.tokenAsked, f.rights.isFresh = context, false, true
-	f.restate, f.restateAt, f.pauses.until = followNeed{true, f.calls}, time.Time{}, time.Time{}
+	f.restate = followNeed{true, f.calls}
 	f.call.at = f.call.earliest(now)
 }
 

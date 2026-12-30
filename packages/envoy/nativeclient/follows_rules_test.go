@@ -125,7 +125,7 @@ func (r *followRun) beats(logID string, seq uint64, more ...func(*followBeat)) {
 
 func (r *followRun) brings(want ...string) {
 	r.Helper()
-	due := r.f.next(r.now)
+	due := r.f.next(r.now, false)
 	var got []string
 	if due.asksHost {
 		got = append(got, "asks the host")
@@ -670,7 +670,7 @@ func TestFollows_FO30_AGapAndAMarkHaveSavesOfTheirOwn(t *testing.T) {
 	r := signedInWith(t, topicC)
 	answers := func(topic string, a native.SessionListResult) (followed string) {
 		followed = r.wishes(topic, false)
-		r.f.next(r.now)
+		r.f.next(r.now, false)
 		r.hears(a)
 		return followed
 	}
@@ -759,26 +759,26 @@ func TestFollows_HB11_WhichHeartbeatConfirmsTheList(t *testing.T) {
 		"a closed connection":   {func(r *followRun, _ *followBeat) { r.f.disconnect() }, false},
 		"a list waits": {func(r *followRun, h *followBeat) {
 			r.wishes(topicA, false)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.hears(storedList("l1", 12, topicC, topicA))
 			h.answers++
 		}, false},
 		"the list that waits": {func(r *followRun, h *followBeat) {
 			r.wishes(topicA, false)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.hears(storedList("l1", 12, topicC, topicA))
 			h.answers++
 			h.list.seq, h.write = 12, callID(12)
 		}, false},
 		"a lower list waits for the host": {func(r *followRun, h *followBeat) {
 			r.wishes(topicA, false)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.hears(changedList("l1", 3))
 			h.answers++
 		}, false},
 		"the mark waits": {func(r *followRun, h *followBeat) {
 			r.beats("l1", 0)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.hears(noList())
 			h.answers++
 		}, false},
@@ -845,7 +845,7 @@ func TestFollows_FO29_WhenMailMayBeRead(t *testing.T) {
 	reads(1, "l1", 12)
 	r.f.connect(true, r.now)
 	shut("under new rights")
-	r.f.next(r.now)
+	r.f.next(r.now, false)
 	r.saves()
 	r.hears(storedList("l1", 14, topicC, topicA))
 	reads(2, "l1", 14)
@@ -968,7 +968,7 @@ func TestFollows_LO12_NothingStartsBesideARecovery(t *testing.T) {
 				disturbs(r)
 				r.brings()
 				r.hears(storedList("l1", 12))
-				r.f.next(r.now)
+				r.f.next(r.now, false)
 				r.saves()
 				r.brings()
 			})
@@ -1129,7 +1129,7 @@ func TestFollows_EN3_ARefusedCallHoldsUpNoEnd(t *testing.T) {
 }
 
 func (r *followRun) ends() {
-	r.f.end(r.now.Add(10 * time.Second))
+	r.f.end(r.now.Add(10*time.Second), endPauseMost)
 }
 
 func (r *followRun) isOver() {
@@ -1178,7 +1178,7 @@ func TestFollows_FO18_NoPauseHoldsTheEnd(t *testing.T) {
 		return func(t *testing.T) *followRun {
 			r := signedInWith(t, topicC)
 			r.wishes(topicA, false)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.isRefused(code, 20000)
 			return r
 		}
@@ -1195,8 +1195,8 @@ func TestFollows_FO18_NoPauseHoldsTheEnd(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := begins(t)
-			r.f.end(r.now.Add(4 * time.Second))
-			if due := r.f.next(r.now); due.list == nil || due.list.End == "" {
+			r.f.end(r.now.Add(4*time.Second), endPauseMost)
+			if due := r.f.next(r.now, false); due.list == nil || due.list.End == "" {
 				t.Fatalf("after the host's word %+v goes, want the end of the list", due.list)
 			}
 		})
@@ -1312,7 +1312,7 @@ func TestFollows_FO18_WithoutAnAnswerTheEndNamesTheNewestList(t *testing.T) {
 			r.ends()
 			r.waitsToEnd(0)
 			run.happens(r)
-			due := r.f.next(r.now)
+			due := r.f.next(r.now, false)
 			if !r.f.closing || r.f.ended != (run.named == "") {
 				t.Fatalf("the core is closing %t, ended %t", r.f.closing, r.f.ended)
 			}
@@ -1413,11 +1413,11 @@ func TestFollows_FO18_TheEndWaitsForNothingElse(t *testing.T) {
 			a := changedList("l1", 12, topicC, topicA)
 			a.ContextID = "other rights"
 			r.hears(a)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			if r.f.given {
 				r.saves()
 			}
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			if !r.f.tokenAsked {
 				t.Fatal("the core asks for no token")
 			}
@@ -1625,7 +1625,7 @@ func TestFollows_FO7_AfterACallThatWasTooLongEachFollowGoesAlone(t *testing.T) {
 	r.isRefused(native.SessionCallRefusalListTooLarge, 0)
 	r.brings("list add b, on l1:11")
 	r.isRefused(native.SessionCallRefusalListTooLarge, 0)
-	r.f.next(r.now)
+	r.f.next(r.now, false)
 	r.saves()
 	r.hears(storedList("l1", 12, topicC, topicA))
 	r.brings("save l1:12 [c a], " + a)
@@ -2088,7 +2088,7 @@ func TestFollows_FO17_ANoticeNamesTheHostsFollowBesideTheLibrarysOwn(t *testing.
 	r.wishes(topicA, false)
 	r.brings("list add a, on l1:12")
 	r.hears(storedList("l1", 13, topicC, topicB, topicA))
-	r.f.next(r.now)
+	r.f.next(r.now, false)
 	r.beats("l1", 13, namesGone(topicC))
 	r.beats("l1", 14)
 	r.brings("list on l1:13")
@@ -2122,16 +2122,16 @@ func TestFollows_FO12_AChangeThatTheJoinedSaveAnswersExplainsNothing(t *testing.
 				r = signedInWith(t, topicB)
 			}
 			slow := r.wishes(topicA, false)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.hears(storedList("l1", 12, run.had...))
-			if n := r.f.next(r.now).news; n == nil {
+			if n := r.f.next(r.now, false).news; n == nil {
 				t.Fatalf("the save that is slow does not go: %s", slow)
 			}
 			first := r.wishes(topicC, run.ends)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.hears(storedList("l1", 13, run.has...))
 			second := r.wishes(topicC, !run.ends)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.hears(storedList("l1", 14, run.had...))
 			r.wishes(topicD, false)
 			r.brings("list add d, on l1:14")
@@ -2149,10 +2149,10 @@ func TestFollows_FO17_ATopicInLaterIsNotGoneInAJoinedSave(t *testing.T) {
 	r.brings("save l1:10 [c b], off a private_project")
 	r.hears(inLater(storedList("l1", 12, topicB), topicC))
 	r.wishes(topicD, false)
-	r.f.next(r.now)
+	r.f.next(r.now, false)
 	r.hears(storedList("l1", 13, topicB, topicD))
 	r.saves()
-	if n := r.f.next(r.now).news; n == nil || n.takenOff[topicC] != "" || len(n.changes) != 1 {
+	if n := r.f.next(r.now, false).news; n == nil || n.takenOff[topicC] != "" || len(n.changes) != 1 {
 		t.Fatalf("the host is to save %+v, want the library's own follow of c and no word that c is gone", n)
 	}
 }
@@ -2427,7 +2427,7 @@ func TestFollows_FO8_AJoinedSaveKeepsTheReasonOfATopicFromAMove(t *testing.T) {
 	for name, joins := range map[string]func(r *followRun){
 		"another answer": func(r *followRun) {
 			r.wishes(topicD, false)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.hears(changedList("l1", 14, topicB, topicA, topicC))
 		},
 		"a heartbeat": func(r *followRun) { r.beats("l1", 13, namesGone(topicB)) },
@@ -2436,9 +2436,9 @@ func TestFollows_FO8_AJoinedSaveKeepsTheReasonOfATopicFromAMove(t *testing.T) {
 			t.Parallel()
 			r := signedInWith(t, topicB)
 			r.wishes(topicA, false)
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.hears(storedList("l1", 12, topicB, topicA))
-			r.f.next(r.now)
+			r.f.next(r.now, false)
 			r.beats("l1", 12, wantsNames)
 			r.brings("list start, on l1:12")
 			a := storedList("l1", 13, topicB, topicA, topicC)
@@ -2446,7 +2446,7 @@ func TestFollows_FO8_AJoinedSaveKeepsTheReasonOfATopicFromAMove(t *testing.T) {
 			r.hears(a)
 			joins(r)
 			r.saves()
-			if n := r.f.next(r.now).news; n == nil || n.takenOn[topicC] != takenOnByMove {
+			if n := r.f.next(r.now, false).news; n == nil || n.takenOn[topicC] != takenOnByMove {
 				t.Fatalf("the host is to save %+v, want that c came by the move", n)
 			}
 		})
@@ -2554,12 +2554,12 @@ func TestFollows_LO11_ALowerOwnListIsTheFirstOneOnlyUnderNewRights(t *testing.T)
 	t.Parallel()
 	r := signedInWith(t, topicC)
 	r.wishes(topicA, false)
-	r.f.next(r.now)
+	r.f.next(r.now, false)
 	r.hears(storedList("l1", 8, topicC, topicA))
 	if first := r.f.mail().first; first != (listNumber{"l1", 11}) {
 		t.Fatalf("after a lower own list the first one is %+v, want 11", first)
 	}
-	r.f.next(r.now)
+	r.f.next(r.now, false)
 	r.saves()
 	r.f.disconnect()
 	r.f.connect(true, r.now)
@@ -2638,7 +2638,7 @@ func TestFollows_FO21_AWishThatWasAnsweredBehindASlowSaveExplainsNothing(t *test
 	t.Parallel()
 	brings := func(r *followRun, a native.SessionListResult) {
 		r.Helper()
-		if due := r.f.next(r.now); due.list == nil || due.news != nil {
+		if due := r.f.next(r.now, false); due.list == nil || due.news != nil {
 			r.Fatalf("%+v comes, want a list behind the slow save", due)
 		}
 		r.hears(a)
@@ -2674,7 +2674,7 @@ func TestFollows_FO21_AWishThatWasAnsweredBehindASlowSaveExplainsNothing(t *test
 		r := behindASlowSave(t, topicB)
 		followed := r.wishes(topicC, false)
 		brings(r, changedList("l1", 13, topicB))
-		if due := r.f.next(r.now); due.list == nil || !slices.Equal(due.list.Add, []string{topicC}) {
+		if due := r.f.next(r.now, false); due.list == nil || !slices.Equal(due.list.Add, []string{topicC}) {
 			t.Fatalf("%+v comes, want the follow once more", due)
 		}
 		r.isRefused(native.SessionCallRefusalListTooLarge, 0)

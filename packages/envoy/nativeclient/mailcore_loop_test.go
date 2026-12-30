@@ -11,9 +11,10 @@ import (
 
 func (w *coreCase) ends(forGood bool) {
 	w.t.Helper()
-	w.c.stops()
 	if forGood {
-		w.c.list.end(w.now.Add(10 * time.Second))
+		w.c.ends(w.now.Add(10*time.Second), endPauseMost)
+	} else {
+		w.c.stops()
 	}
 	w.pump()
 }
@@ -187,8 +188,7 @@ func TestMailCore_EN6_AReceiptAndARefusalGoWhileNoListStands(t *testing.T) {
 		if !forGood {
 			continue
 		}
-		w.c.stops()
-		w.c.list.end(w.now.Add(20 * time.Second))
+		w.c.ends(w.now.Add(20*time.Second), endPauseMost)
 		w.pump()
 		w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
 		if !w.c.isBusy() {
@@ -224,8 +224,7 @@ func TestMailCore_EN6_OnAConnectionWithoutAPageTheEndWaitsForNoReceipt(t *testin
 	w.c.list.beats(followBeat{list: listNumber{listAt(100).LogID, 0}, answers: w.c.list.answers}, w.now)
 	w.pump()
 	w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
-	w.c.stops()
-	w.c.list.end(w.now.Add(20 * time.Second))
+	w.c.ends(w.now.Add(20*time.Second), endPauseMost)
 	w.pump()
 	if w.c.isBusy() || len(w.receipts) != receipts {
 		t.Fatalf("the end waits %t and %d receipts go, want neither: no page has come, and none will", w.c.isBusy(), len(w.receipts)-receipts)
@@ -262,8 +261,7 @@ func TestMailCore_EN4_AHeartbeatAfterTheEndStopsNoWaiting(t *testing.T) {
 			w.page(pageOf(1, 1))
 			w.handles(nameOf(1))
 			w.reconnects("ours")
-			w.c.stops()
-			w.c.list.end(w.now.Add(20 * time.Second))
+			w.c.ends(w.now.Add(20*time.Second), endPauseMost)
 			w.pump()
 			at := listAt(100)
 			w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, names: wantsNames, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1}, w.now)
@@ -465,4 +463,30 @@ func TestMailCore_EN6_TheEndWaitsForNoReceiptThatCannotGo(t *testing.T) {
 			t.Fatalf("the core is busy %t and %+v goes, want the end", w.c.isBusy(), w.list)
 		}
 	})
+}
+
+func TestMailCore_EN6_TheEndWaitsForTheReceiptOfAGapThatAnUnsavedListNamesToo(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	gap := caseGap(1)
+	w.page(coreGapPage(1, gap))
+	w.confirmReceipt()
+	w.handles(gapKey(gap.GapID))
+	w.c.box.receipted(w.c.box.receipt.number, &native.SessionCallAnswer[native.SessionPlaces]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 5000}}, w.now)
+	w.pump()
+	w.follows(topicB)
+	a := coreList(native.SessionListStatusStored, 110)
+	a.Gap = &gap
+	w.answer(a)
+	receipts := len(w.receipts)
+	w.c.ends(w.now.Add(20*time.Second), endPauseMost)
+	w.pump()
+	if !w.c.isBusy() || w.list != nil && w.list.End != "" {
+		t.Fatalf("the core is busy %t and %+v goes, want the end to wait for the receipt of the gap", w.c.isBusy(), w.list)
+	}
+	w.passes(5 * time.Second)
+	if len(w.receipts) != receipts+1 {
+		t.Fatalf("%d receipts go once the wait is over, want one", len(w.receipts)-receipts)
+	}
 }

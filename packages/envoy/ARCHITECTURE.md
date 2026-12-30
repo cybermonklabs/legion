@@ -817,9 +817,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.
   So the loop hands on the answer to each of them until the call is over, and one that it gives up counts as answered with nothing.
   What the list is doing is asked in one place (`state` in `follows_recovery.go`), for a first try and for a repeat alike, so no try passes a question to the host or a save that holds the next list.
-  A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name.
+  A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name, and a wait that it names still holds.
   A list that others always overtake goes again at once after the first `changed` and then with growing pauses.
-  The count and its pause belong to what those lists carried: they end once all of it is stored or no longer waits, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
+  The count and its pause belong to what those lists carried: they end once all of it is stored or nothing is left to send, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
+  For the same reason no token cuts a pause short: a list whose rights nobody has met before asks for a new token at once, and the next list still waits.
+  New rights of the host come with a new connection, and on that the list goes at once.
   A list that already has the program's own rights leaves none to state, so a waiting change goes on it at once.
   The service alone counts the bytes of a call, so ends that are too long together go out again as half as many until it takes them, and a follow is dropped only if it was refused with nothing beside it.
   That a list was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.

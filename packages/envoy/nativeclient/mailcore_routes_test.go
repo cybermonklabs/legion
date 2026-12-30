@@ -236,3 +236,37 @@ func TestMailCore_RI1_RightsThatChangeThereAndBack(t *testing.T) {
 		}
 	})
 }
+
+func TestMailCore_FO24_NewRightsInAPauseGoAtOnceOnTheNextConnection(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	theirs := func(seq uint64) native.SessionListResult {
+		a := coreList(native.SessionListStatusChanged, seq)
+		a.ContextID = fmt.Sprint("theirs ", seq)
+		return a
+	}
+	at := listAt(120)
+	w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1}, w.now)
+	w.pump()
+	for seq := uint64(120); seq < 123; seq++ {
+		for w.list == nil {
+			if w.c.list.tokenAsked {
+				w.c.list.renewed("ours", w.now)
+			} else {
+				w.now = w.c.wake(w.now)
+			}
+			w.pump()
+		}
+		w.answer(theirs(seq))
+		if w.save != nil {
+			w.persist()
+		}
+	}
+	if wakes := w.c.wake(w.now); w.list != nil || !wakes.After(w.now) {
+		t.Fatalf("the list %+v goes and the library wakes at %s, want its pause", w.list, wakes)
+	}
+	w.reconnects("narrow")
+	if w.list == nil {
+		t.Fatal("under the new rights no list goes on the next connection")
+	}
+}

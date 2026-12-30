@@ -59,8 +59,8 @@ func (c *mailCore) stops() { c.box.ending = true }
 
 func (c *mailCore) ends(until time.Time, pause time.Duration) {
 	c.stops()
-	c.list.end(until)
-	c.list.endPause = pause
+	c.list.end(until, pause)
+	c.settles()
 }
 
 func (c *mailCore) isBusy() bool {
@@ -171,8 +171,7 @@ func (c *mailCore) isSaved(save uint64, now time.Time) {
 func (c *mailCore) isPutOff(save uint64, now time.Time) { c.list.isPutOff(save, now) }
 
 func (c *mailCore) next(now time.Time) mailDue {
-	c.list.held = c.list.state() == listWaitsToEnd && c.isBusy()
-	due := mailDue{list: c.list.next(now)}
+	due := mailDue{list: c.list.next(now, c.list.state() == listWaitsToEnd && c.isBusy())}
 	if n := due.list.news; n != nil {
 		due.list.news = nil
 		if c.saving == nil || c.saving.number != n.number {

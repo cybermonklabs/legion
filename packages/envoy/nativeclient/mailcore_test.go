@@ -514,7 +514,7 @@ func TestMailCore_EN3_ASaveThatSucceedsAfterTheEndLeavesTheEndAlone(t *testing.T
 	w := signedCore(t)
 	w.follows(topicB)
 	w.answer(coreList(native.SessionListStatusChanged, 120))
-	w.c.list.end(w.now.Add(10 * time.Second))
+	w.c.ends(w.now.Add(10*time.Second), endPauseMost)
 	w.persist()
 	if w.save != nil || w.list == nil || w.list.End != "list-120" {
 		t.Fatalf("after the end the host is to save %+v and the call is %+v, want the end of list-120 alone", w.save, w.list)
@@ -527,7 +527,7 @@ func TestMailCore_EN3_AFailedSaveDoesNotComeAfterTheEnd(t *testing.T) {
 	w.follows(topicB)
 	w.answer(coreList(native.SessionListStatusChanged, 120))
 	w.cannotSave()
-	w.c.list.end(w.now.Add(10 * time.Second))
+	w.c.ends(w.now.Add(10*time.Second), endPauseMost)
 	w.hears(1)
 	if w.read != nil {
 		t.Fatalf("after the end the read %+v goes, want none", w.read)
