@@ -125,3 +125,4 @@ A control must reach its named assertion and exit nonzero there.
 `packages/daemon/internal/record/closed_child_backlog_test.go` covers a child's move to backlog or triage before the event applies.
 `packages/daemon/internal/daemon/boot_listing_write_test.go` covers selecting the author of a child's newest status change, reading history across an event page boundary, and retrying a listing after a server error.
 Its boot and retry edit cases also check that a newer title edit cannot replay a person's already-applied move.
+`packages/daemon/internal/workflow/linger_closed_member_test.go` covers a child whose own done close already closed its claims: the root's done close writes no second `issue_close` for them, also when a restart left them queued.
