@@ -18,7 +18,7 @@ use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
 use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
 use crate::say;
-use crate::store::{Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
+use crate::store::{LOOKED_AT, Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
@@ -254,6 +254,8 @@ pub struct Engine<'a> {
     told_old: BTreeSet<String>,
     /// The units that stay as they ended for this run ([`Engine::later`]), by what was decided of each last.
     later: BTreeMap<String, Later>,
+    /// How the results of this project are named, where they come before those of others ([`Engine::own_first`]).
+    own: OwnNames,
     /// The most earlier runs that a unit of this run rests on ([`Unit::carry_runs`]).
     most_runs: usize,
     /// What the units changed that run at the same time ([`Ran::own`]).
@@ -365,6 +367,9 @@ fn has_known(record: &Record, before: &[NoteNo]) -> bool {
         is_next || list[at..].contains(note)
     })
 }
+
+/// The names of a project by the key under which its results have them ([`Engine::own_first`]), each with its end.
+pub type OwnNames = BTreeMap<String, BTreeMap<String, Option<u64>>>;
 
 /// How many results of a unit are picked, one after the other, before all count at once ([`Engine::pick`]). One serves a unit
 /// that holds, also by an older result where a file was set back. The second one serves it where an answer of the plug-in was.
@@ -740,6 +745,7 @@ impl<'a> Engine<'a> {
             stay: BTreeSet::new(),
             told_old: BTreeSet::new(),
             later: BTreeMap::new(),
+            own: OwnNames::new(),
             most_runs: 0,
             races: Races::default(),
             struck: BTreeSet::new(),
@@ -2325,7 +2331,7 @@ impl<'a> Engine<'a> {
         // count showed that keeping it here saves anything.
         let at = self.begin_looks()?;
         self.today.begin(at, self.ended(), &self.world, &self.store.facts);
-        let newest = units.filter_map(|unit| Some((unit, self.store.records(unit).first()?.clone())));
+        let newest = units.filter_map(|unit| Some((unit, self.results(unit).next()?.clone())));
         let newest: Vec<(&str, Rc<Record>)> = newest.collect();
         // Records share lists, and most of what a unit rests on stands in lists that thousands of them share.
         let mut lists: Set<*const NoteNo> = Set::default();
@@ -2341,6 +2347,33 @@ impl<'a> Engine<'a> {
         found?;
         profile::note("units_changed", changed.len() as u64);
         Ok(changed)
+    }
+
+    /// Several projects can share this store, and each names itself in what it writes ([`Maker::by`]). From now on the results
+    /// of this one come first for each unit, and those of the others after them. Of two results that hold, one of this project
+    /// counts, also where another one is newer.
+    ///
+    /// `own` has for each key of that name all names that this project had, each with when it ended, in milliseconds since
+    /// 1970, or `None` for one that it still has. What was made under a name after its end is of another project: that one
+    /// is a copy of this one, or this one a copy of it, and both had the name before.
+    ///
+    /// Only that order changes. Which result may be used, what a unit asks because of its last runs, and what is removed go by
+    /// the time alone.
+    pub fn own_first(&mut self, own: OwnNames) {
+        self.own = own;
+    }
+
+    /// The results of this unit in the order in which a decision looks at them: the newest first, and before those of others
+    /// each of this project ([`Engine::own_first`]).
+    fn results(&self, unit: &str) -> impl Iterator<Item = &Rc<Record>> {
+        let is_ours = |record: &Record| {
+            self.own.iter().all(|(key, names)| {
+                let end = record.maker.by.get(key).and_then(|name| names.get(name));
+                end.is_some_and(|end| end.is_none_or(|end| record.at_ms <= end))
+            })
+        };
+        let all = self.store.all(unit).iter();
+        all.clone().filter(move |record| is_ours(record)).chain(all.filter(move |record| !is_ours(record)))
     }
 
     /// Which of these units hold. All that they need is settled. Each answer is found within this call, so after all that
@@ -2890,7 +2923,7 @@ impl<'a> Engine<'a> {
                 // One that may not be used, such as that of a run that failed, takes no place from one that may.
                 let may_hold = |record: &&Rc<Record>| self.excluded(record, withdrawn).is_none();
                 let older = self.older_of_same(&unit.unit, &before).filter(may_hold).take(OLDER);
-                let records = self.store.records(&unit.unit).iter().chain(older);
+                let records = self.results(&unit.unit).take(LOOKED_AT).chain(older);
                 let lost = self.lost(unit);
                 let why_not = |record: &Record| self.excluded(record, withdrawn).or_else(|| lost.clone());
                 let mut records: Vec<_> = records.map(|record| (record.clone(), why_not(record))).collect();
@@ -2930,7 +2963,7 @@ impl<'a> Engine<'a> {
     /// The records of this unit that are not among the newest and have these answers to what is known of it before it runs. Of
     /// the others none holds.
     fn older_of_same(&self, unit: &str, before: &[NoteNo]) -> impl Iterator<Item = &Rc<Record>> {
-        self.store.older(unit).iter().filter(move |record| has_known(record, before))
+        self.results(unit).skip(LOOKED_AT).filter(move |record| has_known(record, before))
     }
 
     /// Adds to each of these units of which no record was picked all other records that can hold, however many there are:
@@ -2959,7 +2992,7 @@ impl<'a> Engine<'a> {
             let usable = others.filter(|record| self.excluded(record, withdrawn).is_none());
             older.extend(usable.map(|record| (no, record.clone())));
             if !one.records.iter().any(|(record, _)| self.is_there(record)) {
-                let mut others = self.store.older(one.unit).iter().filter(is_new);
+                let mut others = self.results(one.unit).filter(is_new);
                 there.extend(others.find(|record| self.is_there(record)).map(|record| (no, record.clone())));
             }
         }
@@ -3961,10 +3994,9 @@ impl<'a> Engine<'a> {
         if !self.world.is_foreseeing() {
             return None;
         }
-        let older = self.store.older(unit).iter().take(OLDER);
         // It was decided with all that can hold.
         let known = self.held.get(unit).map(|held| self.older_of_same(unit, &held.before));
-        let records = self.store.records(unit).iter().chain(older).chain(known.into_iter().flatten());
+        let records = self.results(unit).take(LOOKED_AT + OLDER).chain(known.into_iter().flatten());
         let rest = |rest: &Question| World::answers(rest).then(|| self.world.foreseen_by(rest)).flatten();
         self.find_asked(unit, records, |_, question| self.world.untold(question), |_, question| rest(question))
     }
@@ -3974,8 +4006,7 @@ impl<'a> Engine<'a> {
     /// says none: then nobody knows, and nobody is said to read there.
     pub fn places_of(&self, unit: &str, writes: &[Below]) -> Vec<PathBuf> {
         let places = self.world.places();
-        let older = self.store.older(unit).iter().take(OLDER);
-        let outputs = self.store.records(unit).iter().chain(older).flat_map(|record| record.outputs.values());
+        let outputs = self.results(unit).take(LOOKED_AT + OLDER).flat_map(|record| record.outputs.values());
         let outputs = outputs.filter_map(|kept| if let Kept::Path(path, _) = kept { Some(path) } else { None });
         let paths: Vec<&Below> = outputs.chain(writes).collect();
         let mut ways = Ways::new(&self.world);
@@ -4011,10 +4042,7 @@ impl<'a> Engine<'a> {
             |no: QuestionNo, question: &Question| writes.of(no, question).iter().find(|by| *by != unit).cloned();
         match self.used(unit) {
             Some(record) => self.find_asked(unit, std::iter::once(&record), writer, writer),
-            None => {
-                let older = self.store.older(unit).iter().take(OLDER);
-                self.find_asked(unit, self.store.records(unit).iter().chain(older), writer, writer)
-            }
+            None => self.find_asked(unit, self.results(unit).take(LOOKED_AT + OLDER), writer, writer),
         }
     }
 
