@@ -223,7 +223,7 @@ export class ClaudeWork {
   }
 
   #subagentRows(): AgentStreamSubagent[] {
-    const rows = this.#subagents.list()
+    const rows = this.#subagents.list().map((row) => ({ ...row, toolCallId: row.id }))
     const mint = this.#deps.transcriptCursor
     if (mint === undefined) return rows
     const named = new Map<string, string>()
