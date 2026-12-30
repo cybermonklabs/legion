@@ -28,6 +28,7 @@ import type {
 import { afterComponents } from "../../components/after-components";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { usePaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
@@ -136,12 +137,14 @@ export const ThreadFrameHead = createContext<ReactNode>(null);
 export const ColumnThread = createContext(false);
 
 const ThreadTurnView = memo(function ThreadTurnView({
+  elementTiming,
   first,
   threadOn,
   turn,
   turnActions,
   unread,
 }: {
+  elementTiming: string | undefined;
   first?: boolean;
   threadOn: OpenAskOwner | null;
   turn: ThreadTurn;
@@ -154,6 +157,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
     <PostBody
       taskComments={WHOLE_TEXT}
       deleted={turn.deleted}
+      elementTiming={elementTiming}
       markdown={turn.body}
       preservePaintedNodes
       source={textSourceOf(turn.kind, turn.id, turn.issue, turn.questionDocument)}
@@ -301,6 +305,7 @@ function ThreadTurns({
   const columnThread = useContext(ColumnThread);
   const held = usePaneHoldsFoot() && (framed || columnThread);
   const [order, setOrder] = useThreadOrder();
+  const mark = usePaintMark();
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
     collapse: true,
@@ -328,6 +333,7 @@ function ThreadTurns({
     >
       <div ref={turn.id === newestId ? markNewest : undefined}>
         <ThreadTurnView
+          elementTiming={turn === root ? mark : undefined}
           first={turn.id === firstUnreadId}
           threadOn={threadOn}
           turn={turn}
@@ -661,12 +667,13 @@ function MessageThreadBody({
   );
 }
 
-export function replyAskIssueHead(
+export function useReplyAskIssueHead(
   thread: MyReplyThreadRow
 ): Pick<AskCardHead, "issue" | "priority"> {
+  const elementTiming = usePaintMark("inbox-content");
   if (thread.issue === undefined) return {};
   return {
-    issue: { ...thread.issue, status: thread.issue_status, elementTiming: "inbox-content" },
+    issue: { ...thread.issue, status: thread.issue_status, elementTiming },
     priority: {
       priority: thread.priority ?? null,
       priority_from: thread.priority_from ?? null,
@@ -697,6 +704,7 @@ function AskThreadBody({
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
   const document = threadDocument(thread);
+  const issueHead = useReplyAskIssueHead(thread);
   const pane = usePaneScroll();
   useInboxOpenResult(
     open,
@@ -730,7 +738,7 @@ function AskThreadBody({
         }
         ask={document === undefined ? read.data.ask : { ...read.data.ask, document }}
         frame={frame}
-        head={head ?? replyAskIssueHead(thread)}
+        head={head ?? issueHead}
         initialThread={read.data}
         key={read.data.ask.id}
         owner={document}

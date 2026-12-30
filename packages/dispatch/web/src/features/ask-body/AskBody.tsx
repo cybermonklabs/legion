@@ -402,7 +402,7 @@ export function AskBody({
         .querySelector<HTMLElement>("[data-ask-request-changes]")
         ?.focus({ preventScroll: true });
     }
-  }, [reasonRequired, reasonFieldShownBefore]);
+  }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
   const optionsRef = useRef<HTMLFieldSetElement>(null);
   const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({

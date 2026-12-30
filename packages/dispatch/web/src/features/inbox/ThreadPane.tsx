@@ -16,10 +16,10 @@ import { ApprovalLines } from "./ReadingPaneHead";
 import {
   ColumnThread,
   FramedThread,
-  replyAskIssueHead,
   ThreadBody,
   ThreadFrameHead,
   type TurnActions,
+  useReplyAskIssueHead,
 } from "./ThreadBody";
 import { ThreadPaneHead } from "./ThreadPaneHead";
 import { WithinIssueContext } from "./within-issue";
@@ -182,10 +182,11 @@ export function AskThreadPane({
 }): ReactNode {
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
   const viewer = useQuery(whoAmIQuery()).data?.login;
+  const issueHead = useReplyAskIssueHead(thread);
   const ask = read.data?.ask;
   const decision = ask !== undefined && isDecisionAsk(ask);
   const head: AskCardHead = {
-    ...replyAskIssueHead(thread),
+    ...issueHead,
     actions: {
       assigns: ask?.state === "open",
       dismissThread: thread,

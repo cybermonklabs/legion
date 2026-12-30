@@ -8,8 +8,16 @@ import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
-import type { IssueDetails, IssueReferenceSummary, MyReplyThreadRow } from "../../api/types";
+import type {
+  CommentRead,
+  HandoffSummary,
+  IssueDetails,
+  IssueReferenceSummary,
+  MyReplyThreadRow,
+} from "../../api/types";
+import { PaintMark } from "../../components/list/paint-mark";
 import { DocumentRuntime } from "../doc/runtime";
+import { HandoffPane } from "../issue-threads/HandoffPane";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskAssignWritesProvider } from "./AssignToMe";
@@ -303,6 +311,110 @@ for (const { closed, name, read, status } of [
       }
     } finally {
       view.unmount();
+    }
+  });
+}
+
+const ROOT_WORDS = "The mirror caught up after the restart.";
+
+function rootRead(deleted: boolean): CommentRead {
+  return {
+    comment: {
+      author: { id: "bob", kind: "user" },
+      body: deleted ? "" : ROOT_WORDS,
+      created_at: "2026-10-12T00:00:00Z",
+      deleted_at: deleted ? "2026-10-12T00:10:00Z" : null,
+      deleted_by: deleted ? { id: "bob", kind: "user" } : null,
+      edited_at: null,
+      id: "comment-1",
+      issue_key: "CORE-7",
+    },
+    replies: [
+      {
+        author: { id: "bob", kind: "user" },
+        body: "Agreed.",
+        created_at: "2026-10-12T01:00:00Z",
+        edited_at: null,
+        id: "comment-2",
+        issue_key: "CORE-7",
+      },
+    ],
+  } as unknown as CommentRead;
+}
+
+const handoff: HandoffSummary = {
+  author: { id: "e2e-implementer", kind: "session", origin: { session_title: "Implementer" } },
+  created_at: "2026-10-12T01:00:00Z",
+  id: "handoff-1",
+  issue_key: "CORE-7",
+  phase: "implement",
+  version: 2,
+};
+
+const PAGE_PAINT = "issue-panel-content";
+
+function named(container: HTMLElement, name: string): (string | null)[] {
+  return [...container.querySelectorAll(`[elementtiming="${name}"]`)].map(
+    (element) => element.textContent
+  );
+}
+
+for (const { draw, item, words } of [
+  {
+    draw: (withinIssue) => <ThreadPane thread={subjectThread(false)} withinIssue={withinIssue} />,
+    item: "comment",
+    words: ROOT_WORDS,
+  },
+  {
+    draw: (withinIssue) => <ThreadPane thread={subjectThread(false)} withinIssue={withinIssue} />,
+    item: "deleted comment",
+    words: "Deleted by bob",
+  },
+  {
+    draw: (withinIssue) => (
+      <SnoozeWrites>
+        <AskAssignWritesProvider>
+          <ThreadPane
+            thread={{ ...subjectThread(false), kind: "ask", thread_id: "ask-a" }}
+            withinIssue={withinIssue}
+          />
+        </AskAssignWritesProvider>
+      </SnoozeWrites>
+    ),
+    item: "question",
+    words: "Which approach?",
+  },
+  {
+    draw: () => <HandoffPane handoff={handoff} />,
+    item: "handoff",
+    words: "Implement handoff, version 2",
+  },
+] satisfies readonly {
+  readonly draw: (withinIssue: string | undefined) => ReactNode;
+  readonly item: string;
+  readonly words: string;
+}[]) {
+  test(`an opened ${item}'s first words take the page's name for its first paint, and the Inbox keeps its own`, async () => {
+    getComment.mockResolvedValue(rootRead(item === "deleted comment"));
+    const getAsk = mockAskReads([issueAsk({ issue_key: "CORE-7" })]);
+    const getHandoff = spyOn(api, "getHandoff").mockRejectedValue(new Error("no handoff is read"));
+    const page = renderThread(<PaintMark value={PAGE_PAINT}>{draw("CORE-7")}</PaintMark>);
+    try {
+      await waitFor(() => expect(named(page.view.container, PAGE_PAINT).at(0)).toStartWith(words));
+      for (const text of named(page.view.container, PAGE_PAINT)) expect(text).toStartWith(words);
+      expect(named(page.view.container, "inbox-content")).toEqual([]);
+    } finally {
+      page.view.unmount();
+    }
+    const inbox = renderThread(draw(undefined));
+    try {
+      await screen.findAllByText(words, { exact: false });
+      expect(named(inbox.view.container, PAGE_PAINT)).toEqual([]);
+      expect(named(inbox.view.container, "inbox-content").length > 0).toBe(item !== "handoff");
+    } finally {
+      inbox.view.unmount();
+      getAsk.mockRestore();
+      getHandoff.mockRestore();
     }
   });
 }

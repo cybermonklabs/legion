@@ -2,6 +2,7 @@ import { type ReactNode, useId } from "react";
 
 import type { HandoffSummary } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
+import { usePaintMark } from "../../components/list/paint-mark";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { HandoffFields } from "../conversation/HandoffTurn";
@@ -13,6 +14,7 @@ import { handoffTitle } from "./handoff-rows";
 
 export function HandoffPane({ handoff }: { handoff: HandoffSummary }): ReactNode {
   const fieldsId = useId();
+  const mark = usePaintMark();
   return (
     <PaneFrame head={null} label="Selected handoff">
       <PaneCard key={handoff.id}>
@@ -21,6 +23,7 @@ export function HandoffPane({ handoff }: { handoff: HandoffSummary }): ReactNode
             <h2
               className={`min-w-0 text-sm font-semibold ${textPrimaryOnCanvas}`}
               data-inbox-thread-subject=""
+              {...{ elementtiming: mark }}
             >
               {handoffTitle(handoff)}
             </h2>

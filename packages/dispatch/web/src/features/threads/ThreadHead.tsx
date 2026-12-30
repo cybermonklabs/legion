@@ -3,6 +3,7 @@ import { type ReactNode, useContext } from "react";
 
 import { issueQuery } from "../../api/queries";
 import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "../../api/types";
+import { usePaintMark } from "../../components/list/paint-mark";
 import { askUrgency } from "../../components/list/urgency-words";
 import { askSettledState, sessionHandles } from "../inbox/AskFrameHead";
 import type { OwnedAsk } from "../inbox/ask-name";
@@ -50,6 +51,7 @@ export function ThreadHead({
   reference,
 }: ThreadHeadProps): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
+  const elementTiming = usePaintMark("inbox-content");
   const issue = owner !== null && "issue" in owner ? owner.issue : undefined;
   const document = owner !== null && "document" in owner ? owner.document : undefined;
   const session = owner !== null && "session" in owner ? owner.session : undefined;
@@ -92,7 +94,7 @@ export function ThreadHead({
                 document === undefined
                   ? undefined
                   : {
-                      elementTiming: "inbox-content",
+                      elementTiming,
                       look: "text",
                       name: document.name,
                       project: document.project,
@@ -101,11 +103,11 @@ export function ThreadHead({
               issue:
                 issue === undefined
                   ? undefined
-                  : { elementTiming: "inbox-content", issueKey: issue.key, title: issue.title },
+                  : { elementTiming, issueKey: issue.key, title: issue.title },
               session:
                 session === undefined
                   ? undefined
-                  : { elementTiming: "inbox-content", name: session.name, to: openPage },
+                  : { elementTiming, name: session.name, to: openPage },
             }
           : undefined,
         kind:
