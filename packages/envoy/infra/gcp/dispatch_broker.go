@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -147,6 +148,10 @@ func validDispatchGitHubReadBrokerHost(parsed *url.URL) bool {
 		host = dispatchGitHubReadBrokerDNSHost(parsed)
 	} else if !httpguts.ValidHostHeader(parsed.Host) {
 		return false
+	}
+	if strings.Trim(host, "0123456789.") == "" {
+		_, err := netip.ParseAddr(host)
+		return err == nil
 	}
 	host = strings.TrimSuffix(host, ".")
 	if len(host) > 253 {

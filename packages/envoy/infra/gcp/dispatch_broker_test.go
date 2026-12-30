@@ -333,9 +333,45 @@ func TestDispatchGitHubReaderBrokerURLAuthority(t *testing.T) {
 	}
 }
 
+func TestDispatchGitHubReaderBrokerURLNumericHost(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, host, port string
+		refused          bool
+	}{
+		{"out of range IPv4 octet", "192.0.2.999", ":443", true},
+		{"IPv4 with trailing dot", "192.0.2.1.", "", true},
+		{"abbreviated IPv4", "192.0.2", "", true},
+		{"all numeric hostname", "1234", "", true},
+		{"IPv4 literal", "192.0.2.1", ":443", false},
+		{"DNS hostname with numeric labels", "192.0.2.1.example", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			brokerURL := "https://" + tc.host + tc.port
+			inputs := dispatchGitHubReaderInputs()
+			inputs["agentSecretsUrl"] = property.New(brokerURL)
+			m, _, err := constructDispatch(t, inputs, true)
+			if tc.refused {
+				require.ErrorContains(t, err, "agentSecretsUrl")
+				require.NotContains(t, err.Error(), tc.host)
+				require.Empty(t, m.Registrations())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, brokerURL, appEnv(t, m)["DISPATCH_AGENT_SECRETS_URL"])
+		})
+	}
+}
+
 func TestDispatchRelayOnlyRetainsItsBrokerURLInputs(t *testing.T) {
 	t.Parallel()
-	for _, legacyURL := range []string{"https://:443", dispatchBrokerURL + ":0", "http://secrets.default.svc.cluster.local:65536", "https://\u00adbroker.example"} {
+	for _, legacyURL := range []string{
+		"https://:443",
+		dispatchBrokerURL + ":0",
+		"http://secrets.default.svc.cluster.local:65536",
+		"https://\u00adbroker.example",
+		"https://192.0.2.999:443",
+	} {
 		t.Run(legacyURL, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
 			inputs["agentSecretsUrl"] = property.New(legacyURL)
