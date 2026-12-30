@@ -39,6 +39,70 @@ export async function delayWordReads(page: Page, stream: RegExp, ms: number): Pr
   });
 }
 
+/**
+ * Holds each event of a stream the URL pattern names inside the page, until its stage: an event
+ * named in `stages` passes no sooner than that many ms after its stream opened, and never before
+ * an earlier event. One hold can thus delay a run's first step, another its first word and a third
+ * its whole answer, so a control can tell the three apart. An event named in no stage passes as
+ * soon as the events before it have. It wraps the page's fetch, so call it before the page loads.
+ */
+export async function stageStreamEvents(
+  page: Page,
+  stream: RegExp,
+  stages: Readonly<Record<string, number>>
+): Promise<void> {
+  await page.addInitScript(
+    ({ flags, held, source }) => {
+      const pattern = new RegExp(source, flags);
+      const pageFetch = window.fetch.bind(window);
+      const until = (at: number) =>
+        new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, at - performance.now())));
+      const staged = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await pageFetch(input, init);
+        const url = input instanceof Request ? input.url : String(input);
+        if (!pattern.test(url) || response.body === null) return response;
+        const opened = performance.now();
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        const encoder = new TextEncoder();
+        const ready: string[] = [];
+        let rest = "";
+        let passed = opened;
+        const body = new ReadableStream<Uint8Array>({
+          cancel: (reason) => reader.cancel(reason),
+          async pull(controller) {
+            while (ready.length === 0) {
+              const read = await reader.read();
+              if (read.done) {
+                if (rest !== "") controller.enqueue(encoder.encode(rest));
+                controller.close();
+                return;
+              }
+              rest += decoder.decode(read.value, { stream: true });
+              for (let end = rest.indexOf("\n\n"); end !== -1; end = rest.indexOf("\n\n")) {
+                ready.push(rest.slice(0, end + 2));
+                rest = rest.slice(end + 2);
+              }
+            }
+            const event = ready.shift() ?? "";
+            const name = /^event: ?(.*)$/mu.exec(event)?.[1]?.trim() ?? "";
+            passed = Math.max(passed, opened + (held[name] ?? 0));
+            await until(passed);
+            controller.enqueue(encoder.encode(event));
+          },
+        });
+        return new Response(body, {
+          headers: response.headers,
+          status: response.status,
+          statusText: response.statusText,
+        });
+      };
+      window.fetch = staged as typeof window.fetch;
+    },
+    { flags: stream.flags, held: stages, source: stream.source }
+  );
+}
+
 /** The selectors of what a command-bar run paints, each matched inside the page. */
 export interface RunWatch {
   readonly step?: string;

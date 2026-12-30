@@ -16,6 +16,7 @@ import {
   reportRunFigures,
   runEnded,
   runFiguresOf,
+  stageStreamEvents,
 } from "./model-aid-latency-lib";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -26,6 +27,16 @@ const RUN_FIRST_WORD_BAR_MS = 8_000;
 const PLAN_FIRST_ROW_BAR_MS = 9_000;
 
 const RUN_EVENTS = /\/api\/v2\/going-runs\/[^/]+\/events/u;
+const CARD_STREAM = /\/api\/v2\/going-requests\/[^/]+\/stream/u;
+
+// The card control's holds: its first word, then its end, each in its own window.
+const CARD_WORD_HOLD_MS = 6_000;
+const CARD_WHOLE_HOLD_MS = 9_000;
+// The run control's holds: its first step, its first word, then its whole answer, each in its own
+// window, so a step timed at the first word, or a word timed at the whole answer, falls outside.
+const RUN_STEP_HOLD_MS = 9_000;
+const RUN_WORD_HOLD_MS = 12_000;
+const RUN_WHOLE_HOLD_MS = 15_000;
 const PANEL = '[data-testid="going-side-panel"]';
 const BAR = '[role="dialog"][aria-label="Search"]';
 
@@ -184,7 +195,7 @@ test.beforeEach(async () => {
   });
 });
 
-test("delaying the card stream by six seconds breaks the first-word assertion", async ({
+test("holding the card's first word six seconds and its end nine breaks the first-word assertion", async ({
   browser,
 }, info) => {
   test.skip(
@@ -205,22 +216,28 @@ test("delaying the card stream by six seconds breaks the first-word assertion", 
   const session = await asUser(browser, "alice");
   try {
     const page = await session.newPage();
-    let holdStream = false;
-    await page.route(/\/api\/v2\/going-requests\/[^/]+\/stream$/u, async (route) => {
-      if (holdStream && route.request().method() === "GET") await sleep(6_000);
-      await route.continue();
+    await stageStreamEvents(page, CARD_STREAM, {
+      end: CARD_WHOLE_HOLD_MS,
+      text: CARD_WORD_HOLD_MS,
     });
     const bar = await openCardBar(page);
     const box = bar.getByRole("combobox");
     await box.fill("quasar observation lo");
     await armPress(page, bar, watch);
-    holdStream = true;
     await box.press("s");
-    const press = await pressEnded(page, 20_000);
-    await reportFigures(info, "six-second delivery hold", figuresOf([press]));
+    const press = await pressEnded(page, 30_000);
+    await reportFigures(info, "six-second word hold, nine-second end hold", figuresOf([press]));
     expect(press.outcome).toBe("shown");
     if (press.outcome === "shown") {
-      expect(press.firstWordMs).toBeGreaterThan(6_000);
+      expect(press.firstWordMs, "the first word, after its hold").toBeGreaterThan(
+        CARD_WORD_HOLD_MS
+      );
+      expect(press.firstWordMs, "the first word, before the end's hold").toBeLessThan(
+        CARD_WHOLE_HOLD_MS
+      );
+      expect(press.wholeMs, "the whole answer, after the end's hold").toBeGreaterThan(
+        CARD_WHOLE_HOLD_MS
+      );
       expect(() => expect(press.firstWordMs).toBeLessThanOrEqual(CARD_FIRST_WORD_BAR_MS)).toThrow();
     }
   } finally {
@@ -228,7 +245,7 @@ test("delaying the card stream by six seconds breaks the first-word assertion", 
   }
 });
 
-test("delaying the run's event stream by nine seconds breaks the first-step and first-word bars", async ({
+test("holding the run's first step nine seconds, its first word twelve and its whole answer fifteen breaks the first-step and first-word bars", async ({
   browser,
 }, info) => {
   needsRealModels();
@@ -236,17 +253,30 @@ test("delaying the run's event stream by nine seconds breaks the first-step and 
   const session = await asUser(browser, "alice");
   try {
     const page = await session.newPage();
-    await delayWordReads(page, RUN_EVENTS, 9_000);
+    await stageStreamEvents(page, RUN_EVENTS, {
+      call: RUN_STEP_HOLD_MS,
+      end: RUN_WHOLE_HOLD_MS,
+      replace: RUN_WORD_HOLD_MS,
+      reply: RUN_WHOLE_HOLD_MS,
+      text: RUN_WORD_HOLD_MS,
+    });
     const run = await askInThePanel(page, "When are quasar observations scheduled");
     const figures = runFiguresOf([run]);
-    await reportRunFigures(info, "nine-second event hold", figures, [
+    await reportRunFigures(info, "nine, twelve and fifteen second event holds", figures, [
       "first_step_ms",
       "first_word_ms",
       "whole_ms",
     ]);
     expect(run.outcome, "the held run still answers").toBe("shown");
-    expect(figures.times.first_step_ms.p90).toBeGreaterThan(9_000);
-    expect(figures.times.first_word_ms.p90).toBeGreaterThan(9_000);
+    const { first_step_ms: step, first_word_ms: word, whole_ms: whole } = figures.times;
+    expect([step.n, word.n, whole.n], "the run's step, word and whole answer").toEqual([1, 1, 1]);
+    expect(step.p90, "the first step, after its hold").toBeGreaterThan(RUN_STEP_HOLD_MS);
+    expect(step.p90, "the first step, before the word's hold").toBeLessThan(RUN_WORD_HOLD_MS);
+    expect(word.p90, "the first word, after its hold").toBeGreaterThan(RUN_WORD_HOLD_MS);
+    expect(word.p90, "the first word, before the whole answer's hold").toBeLessThan(
+      RUN_WHOLE_HOLD_MS
+    );
+    expect(whole.p90, "the whole answer, after its hold").toBeGreaterThan(RUN_WHOLE_HOLD_MS);
     expect(() =>
       expect(figures.times.first_step_ms.p90).toBeLessThanOrEqual(RUN_FIRST_STEP_BAR_MS)
     ).toThrow();
@@ -336,8 +366,10 @@ const KEY_PAINT_BAR_MS = 200;
 
 /**
  * Presses q twenty times in the open bar and gives each press's time from the key event to the
- * frame that draws it, sorted. holdMs blocks the page for that long in each keydown, as a slow
- * handler would.
+ * animation frame that draws it, sorted. The time ends in that frame's requestAnimationFrame
+ * callback, once the box holds the new letter, which runs just before the browser paints the
+ * frame: it leaves out the paint itself. holdMs blocks the page for that long in each keydown, as
+ * a slow handler would.
  */
 async function keyPaintTimes(page: Page, holdMs: number): Promise<number[]> {
   const bar = await openCardBar(page);
@@ -387,7 +419,7 @@ test("blocking each key press for 300 ms breaks the key-press bar", async ({ bro
   const session = await asUser(browser, "alice");
   try {
     const times = await keyPaintTimes(await session.newPage(), 300);
-    reportKeyPaint("300 ms key hold", times);
+    reportKeyPaint("300 ms key hold, to the frame before its paint", times);
     expect(times[17]).toBeGreaterThan(300);
     expect(() => expect(times[17]).toBeLessThanOrEqual(KEY_PAINT_BAR_MS)).toThrow();
   } finally {
@@ -399,7 +431,7 @@ test("a key press with the bar open, twenty presses", async ({ browser }) => {
   const session = await asUser(browser, "alice");
   try {
     const times = await keyPaintTimes(await session.newPage(), 0);
-    reportKeyPaint("key press", times);
+    reportKeyPaint("key press, to the frame before its paint", times);
     expect(times[17]).toBeLessThanOrEqual(KEY_PAINT_BAR_MS);
   } finally {
     await session.close();
@@ -467,6 +499,18 @@ test("a run's first step and first word with the real model, twenty Ask runs", a
     expect(figures.failed, "runs that failed").toBe(0);
     expect(figures.times.first_step_ms.n, "runs that painted a step").toBe(QUESTIONS.length);
     expect(figures.times.first_word_ms.n, "runs that painted a word").toBe(QUESTIONS.length);
+    expect(figures.times.whole_ms.n, "runs that painted a whole answer").toBe(QUESTIONS.length);
+    for (const [index, run] of runs.entries()) {
+      if (run.outcome !== "shown") continue;
+      expect(
+        run.first_word_ms ?? Number.NaN,
+        `run ${index + 1}: its first word, no later than its whole answer`
+      ).toBeLessThanOrEqual(run.whole_ms);
+      expect(
+        run.first_step_ms ?? Number.NaN,
+        `run ${index + 1}: its first step, no later than its whole answer`
+      ).toBeLessThanOrEqual(run.whole_ms);
+    }
     expect.soft(figures.times.first_step_ms.p90).toBeLessThanOrEqual(RUN_FIRST_STEP_BAR_MS);
     expect.soft(figures.times.first_word_ms.p90).toBeLessThanOrEqual(RUN_FIRST_WORD_BAR_MS);
   } finally {

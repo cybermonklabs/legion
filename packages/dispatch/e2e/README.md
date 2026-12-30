@@ -42,9 +42,9 @@ DISPATCH_E2E_MODELS=real DISPATCH_E2E_DECISIONS=real \
   e2e/bar-latency.e2e.ts -g "event stream|first step|first row"
 ```
 
-Each of the two timings has a control row before it, which holds every read of the run's event stream (`delayWordReads` of `e2e/model-aid-latency-lib.ts`) and expects the bar to fail.
+Each of the two timings has a control row before it, which holds the run's event stream and expects the bar to fail. The plan's control holds every read of the stream ten seconds (`delayWordReads` of `e2e/model-aid-latency-lib.ts`). The run's control holds its events in the page (`stageStreamEvents`): its first step nine seconds, its first word twelve and its whole answer fifteen, and expects each time between its own hold and the next, so a step timed at the first word, or a word timed at the whole answer, fails it. The row of twenty runs also expects each run's first step and first word no later than its whole answer.
 
-The card's rows (check c33) run with `DISPATCH_E2E_MODELS=real` as well. Their control row holds the card's stream for six seconds with the stand-in models, and the bar asks nothing without a decision model, so that row runs with both stand-ins:
+The card's rows (check c33) run with `DISPATCH_E2E_MODELS=real` as well. Their control row holds the card's first word six seconds and its end nine, in the page, and expects the first word between the two, with the stand-in models, and the bar asks nothing without a decision model, so that row runs with both stand-ins:
 
 ```bash
 cd packages/dispatch
@@ -53,7 +53,7 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake \
   e2e/bar-latency.e2e.ts -g "six seconds|key press"
 ```
 
-The key press row needs no model. Its control row blocks each key press for 300 ms in the page and expects the 200 ms bar to fail; both rows run in any model mode.
+The key press row needs no model. Its time ends in the animation frame that draws the letter, just before the browser paints that frame, so it leaves out the paint itself. Its control row blocks each key press for 300 ms in the page and expects the 200 ms bar to fail; both rows run in any model mode.
 
 `//packages/dispatch:e2e_going_plan_card` runs the plan card's first turn so in CI, `//packages/dispatch:e2e_going_plan_turns` runs its later turns, `//packages/dispatch:e2e_going_plan_kept` its kept plans, `//packages/dispatch:e2e_going_plan_follow` the follow-up under a long result, and `//packages/dispatch:e2e_going_plan_stop` the stop while the changes land.
 
