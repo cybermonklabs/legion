@@ -83,6 +83,10 @@ func TestLoadManagedPodWorkerProtection(t *testing.T) {
 	}{
 		{"with protection", worker + protection + `}}`, false},
 		{"without protection or Engineering settings", worker + `}}`, true},
+		{"with a pin of no uid", worker + strings.Replace(protection, `"uid":"stream-binding"`, `"uid":""`, 1) + `}}`, true},
+		{"with a pin of generation 0", worker + strings.Replace(protection, `"uid":"stream-binding","generation":2`, `"uid":"stream-binding","generation":0`, 1) + `}}`, true},
+		{"with a policy named twice", worker + strings.Replace(protection, `{"policy":{"name":"protected-pod-v1-stream"`, `{"policy":{"name":"protected-pod-v1-write"`, 1) + `}}`, true},
+		{"with a binding named twice", worker + strings.Replace(protection, `"binding":{"name":"protected-pod-v1-stream"`, `"binding":{"name":"protected-pod-v1-write"`, 1) + `}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := validEnv()
