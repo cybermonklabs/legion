@@ -129,7 +129,7 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 		if !reflect.DeepEqual(writtenOnly, wantWritten) {
 			t.Errorf("%s: SelectionInput names %v written only; want %v", row.name, writtenOnly, wantWritten)
 		}
-		input.Map = cichecks.Map{Apps: map[string]int64{"approval": legionApp, "Dispatch verification": windowApp}}
+		input.Map = cichecks.Map{Apps: map[string]int64{"approval": legionApp, "Dispatch verification": windowApp, "lint": legionApp}}
 		input.OpenCurrent, input.Repo, input.Place = false, "acme/widgets", "acme/widgets at the head"
 		answers := cichecks.Select(input, []string{"approval", "Dispatch verification", "lint"})
 		if got := answers["Dispatch verification"]; got.Case != cichecks.CaseAbsent {

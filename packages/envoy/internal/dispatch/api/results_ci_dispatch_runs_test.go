@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -43,11 +42,7 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 		return ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+name+`"`)
 	}
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", c1+"\n"+c2("lint"))
-	documents, ok := served.deps.Docs.(*docs.Service)
-	if !ok {
-		t.Fatalf("the test server's document service is %T, which takes no browser's write", served.deps.Docs)
-	}
-	writeBrowserDocument(t, documents, verification.Artifact.ID, c1+"\n"+c2("Legion merge order"))
+	writeBrowserDocument(t, documentServiceIn(t, served.deps.Docs), verification.Artifact.ID, c1+"\n"+c2("Legion merge order"))
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	run := func(id int64, name, conclusion string, app int64, slug string) map[string]any {
 		r := completedRun(id, name, conclusion)
