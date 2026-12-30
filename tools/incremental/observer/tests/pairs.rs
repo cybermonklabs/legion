@@ -127,6 +127,14 @@ impl End {
         self.gaps.is_empty() && self.broken[on].is_empty()
     }
 
+    /// The facts that could tell it, and what it saw beside what it sees alone.
+    fn text(&self) -> String {
+        let is_of_case = |fact: &&Fact| format!("{fact:?}").contains("(\"case");
+        let facts: Vec<&Fact> = self.facts.iter().filter(is_of_case).collect();
+        let on: Vec<_> = (0..2).filter(|on| self.is_kept(*on)).map(|on| (on, &self.alone[on])).collect();
+        format!("saw {:?}\nalone {on:?}\nfacts {facts:?}", self.saw)
+    }
+
     fn is_wrong(&self) -> bool {
         (0..2).any(|on| self.is_kept(on) && self.alone[on].as_ref().is_some_and(|alone| *alone != self.saw))
     }
@@ -618,10 +626,11 @@ fn no_unit_of_a_pair_by_chance_is_kept_with_what_it_does_not_see_alone() {
             }
             let orders = by_chance(number);
             for (unit, end) in ["a", "b"].iter().zip(cases.case(&orders, number % 8 == 0)) {
+                let orders = orders.join("; ");
                 kept += u64::from(end.is_kept(0) || end.is_kept(1));
                 met += u64::from(number % 8 == 0 && end.alone[0].as_ref().is_some_and(|alone| *alone != end.saw));
                 if end.is_wrong() {
-                    wrong.push(format!("PAIRS_FROM={number} PAIRS=1, unit {unit}: {orders:#?}\n{end:#?}"));
+                    wrong.push(format!("PAIRS_FROM={number} PAIRS=1, unit {unit}: {orders}\n{}", end.text()));
                 }
             }
         }
@@ -631,9 +640,9 @@ fn no_unit_of_a_pair_by_chance_is_kept_with_what_it_does_not_see_alone() {
         all.into_iter().map(|one| one.join().expect("a thread of the search")).collect()
     });
     let (kept, met) = found.iter().fold((0, 0), |(kept, met), one| (kept + one.0, met + one.1));
-    let wrong: Vec<&String> = found.iter().flat_map(|(_, _, wrong)| wrong).collect();
+    let wrong: Vec<Vec<&str>> = found.iter().flat_map(|(_, _, wrong)| wrong).map(|one| one.lines().collect()).collect();
     println!("{many} pairs from {from}: {kept} of {} units kept; {met} of {} saw the other one", 2 * many, many / 4);
-    assert!(wrong.is_empty(), "{} kept wrongly, the first: {}", wrong.len(), wrong[0]);
+    assert!(wrong.is_empty(), "{} kept wrongly: {wrong:#?}", wrong.len());
     assert!(many < 100 || (kept > many / 10 && met > many / 40), "the search sees too little: {kept} kept, {met} met");
 }
 

@@ -120,8 +120,22 @@ struct Flight {
     /// The number of the call.
     nr: i32,
     at: Vec<(Arc<Place>, u8)>,
-    /// It changes what is at one of them.
-    changes: bool,
+    /// What it changes.
+    makes: Vec<Reach>,
+}
+
+/// Whether a change strikes the answer to a question of this kind about a place.
+type Reach = Box<dyn Fn(&Place, u8) -> bool + Send>;
+
+/// What a look finds of the changes by others.
+#[derive(PartialEq)]
+enum Others {
+    /// None of them is on its way.
+    Rest,
+    /// The kernel can be at one of them right now.
+    AtWork,
+    /// One was made in the meantime.
+    Made,
 }
 
 /// What one watched process used.
@@ -273,6 +287,11 @@ impl World {
 }
 
 impl State {
+    /// Whether what one of the two does is the other one's own.
+    fn are_one(&self, one: usize, other: usize) -> bool {
+        self.spans.is_own(one, other) || self.spans.is_own(other, one)
+    }
+
     /// Whose the answer to a question of this kind about a place is.
     fn owner(&self, at: &Place, kind: u8, target: usize) -> Owner {
         self.owned.owner(at, kind, target, &|by| self.spans.is_own(by, target))
@@ -383,7 +402,22 @@ impl World {
             state.spans.gap(target, "identity", b"", what.to_owned());
         }
         let known = state.places.get(&*key(path, kind)).copied();
-        let to = state.leads(known, path, kind);
+        let mut to = state.leads(known, path, kind);
+        let mut others = self.is_met(&state, tid, target, &to, kind);
+        while others == Others::Made {
+            // The path was followed before that.
+            to = Arc::new(state.owned.place(path, kind != LINK));
+            others = self.is_met(&state, tid, target, &to, kind);
+        }
+        if others == Others::AtWork {
+            self.has_moved(
+                &mut state,
+                target,
+                kind,
+                path,
+                "another unit was about to change it when the work asked for it",
+            );
+        }
         self.flies(tid, target, &to, kind);
         if let Some(place) = known
             && state.spans.has_with(target, &Item::Path(place, kind), who.program)
@@ -438,6 +472,9 @@ impl World {
             }
         }
         state.spans.note(target, Item::Path(place, kind), who.program);
+        if others == Others::AtWork {
+            self.close_one(&mut state, place); // the next one that asks gets the answer after the change
+        }
         if let Some((kind, what)) = gap {
             state.spans.gap(target, kind, path, what);
         }
@@ -483,28 +520,49 @@ impl World {
 
     /// The work is about to change a place, and the call of another unit that asked for it can still be on its way in the
     /// kernel. Nobody knows then which of the two it makes first.
-    fn meets(&self, state: &mut State, tid: i32, target: usize, is_it: &dyn Fn(&Place, u8) -> bool) {
+    fn meets(&self, state: &mut State, tid: i32, target: usize, is_it: Reach) {
         let mut met = Vec::new();
-        for (other, flight) in self.flights().iter_mut() {
-            if *other == tid {
-                flight.changes = true;
-                continue;
-            }
-            let is_other = !state.spans.is_own(flight.span, target) && !state.spans.is_own(target, flight.span);
-            if is_other
+        let mut flights = self.flights();
+        for (other, flight) in flights.iter() {
+            if *other != tid
+                && !state.are_one(flight.span, target)
                 && let Some((to, kind)) = flight.at.iter().find(|(to, kind)| is_it(to, *kind))
                 && mem::may_be_in(*other, flight.nr)
             {
-                met.push((flight.span, to.clone(), *kind, flight.changes));
+                met.push((flight.span, to.clone(), *kind));
             }
         }
-        for (span, to, kind, changes) in met {
-            let what = "another unit changed it while the call that asked for it was under way";
-            self.has_moved(state, span, kind, &to.name, what);
-            if changes {
-                self.has_moved(state, target, kind, &to.name, what);
+        if let Some(flight) = flights.get_mut(&tid) {
+            flight.span = target;
+            flight.makes.push(is_it);
+        }
+        drop(flights);
+        for (span, to, kind) in met {
+            self.has_moved(
+                state,
+                span,
+                kind,
+                &to.name,
+                "another unit changed it while the call that asked for it was under way",
+            );
+        }
+    }
+
+    /// The same from the other side: the work is about to look at a place, and the change of another unit can still be on its
+    /// way.
+    fn is_met(&self, state: &State, tid: i32, target: usize, to: &Place, kind: u8) -> Others {
+        let mut found = Others::Rest;
+        for (other, flight) in self.flights().iter_mut() {
+            if *other != tid && !state.are_one(flight.span, target) && flight.makes.iter().any(|is_it| is_it(to, kind))
+            {
+                if mem::may_be_in(*other, flight.nr) {
+                    return Others::AtWork;
+                }
+                flight.makes.clear();
+                found = Others::Made;
             }
         }
+        found
     }
 
     /// Asks what is at the end of a path and what is in it.
@@ -731,7 +789,8 @@ impl World {
     /// A name is about to come to the directory of a place or to go from it: who lists that from now on gets other names.
     fn close_listing(&self, state: &mut State, tid: i32, target: usize, name: &[u8]) {
         let dir = split(name).0;
-        self.meets(state, tid, target, &|to, kind| kind == NAMES && to.name == dir);
+        let at = dir.to_vec();
+        self.meets(state, tid, target, Box::new(move |to, kind| kind == NAMES && to.name == at));
         for place in state.open_at(dir) {
             if state.answers[place].names.is_some() {
                 self.end(state, place);
@@ -813,7 +872,8 @@ impl World {
     /// Something else is at this very place from now on: every answer about it is closed, and every one that a path gave which
     /// went through it.
     fn close(&self, state: &mut State, tid: i32, target: usize, name: &[u8]) {
-        self.meets(state, tid, target, &|to, _| to.name == name || to.by.iter().any(|at| at == name));
+        let at = name.to_vec();
+        self.meets(state, tid, target, Box::new(move |to, _| to.name == at || to.by.contains(&at)));
         self.settle_file(state, name);
         for place in state.open_at(name) {
             self.end(state, place);
@@ -821,7 +881,8 @@ impl World {
     }
 
     fn close_rights(&self, state: &mut State, tid: i32, target: usize, name: &[u8]) {
-        self.meets(state, tid, target, &|to, kind| right(kind).is_some() && to.name == name);
+        let at = name.to_vec();
+        self.meets(state, tid, target, Box::new(move |to, kind| right(kind).is_some() && to.name == at));
         for place in state.open_at(name) {
             if state.answers[place].right != 0 {
                 self.end(state, place);
@@ -849,9 +910,10 @@ impl World {
 
     /// Something else is at a place from now on, with all that is below it.
     fn close_below(&self, state: &mut State, tid: i32, target: usize, name: &[u8]) {
-        let is_below = |to: &Place| below(&to.name, name) || to.by.iter().any(|at| below(at, name));
-        self.meets(state, tid, target, &|to, _| is_below(to));
-        let is_it = |place: &&usize| state.answers[**place].leads.iter().flatten().any(|to| is_below(to));
+        let is_below = |to: &Place, name: &[u8]| below(&to.name, name) || to.by.iter().any(|at| below(at, name));
+        let at = name.to_vec();
+        self.meets(state, tid, target, Box::new(move |to, _| is_below(to, &at)));
+        let is_it = |place: &&usize| state.answers[**place].leads.iter().flatten().any(|to| is_below(to, name));
         let places: Vec<usize> = state.places.values().filter(is_it).copied().collect();
         for place in places {
             self.end(state, place);
@@ -892,7 +954,8 @@ impl World {
         let name = self.way(tid, path, true).name;
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
-        self.meets(&mut state, tid, who.span, &|to, kind| to.name == name && right(kind).is_none());
+        let at = name.clone();
+        self.meets(&mut state, tid, who.span, Box::new(move |to, kind| to.name == at && right(kind).is_none()));
         let mut names = vec![name.clone()];
         for place in self.settle_file(&mut state, &name) {
             let is_asked = state.spans.targets[who.span].has(&Item::Path(place, FILE));
@@ -1296,7 +1359,7 @@ impl World {
         if flights.len() >= 256 && flights.len().is_power_of_two() && !flights.contains_key(&call.tid) {
             flights.retain(|tid, _| !mem::is_gone(*tid));
         }
-        flights.insert(call.tid, Flight { span: SHARED, nr: call.nr, at: Vec::new(), changes: false });
+        flights.insert(call.tid, Flight { span: SHARED, nr: call.nr, at: Vec::new(), makes: Vec::new() });
     }
 
     fn surely(&self, call: &Call, what: impl FnOnce()) {
