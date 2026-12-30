@@ -179,7 +179,7 @@ func TestSourceRuleDurableCountsNoneOfTheListenersOwnReports(t *testing.T) {
 	callerKeyCount(t, client, bus.LegionWakeTopic, 3)
 	callerKeyCount(t, client, contracts.LegionWakeSubject(project), 2)
 	for _, topic := range []string{contracts.LegacyAgentSubject(target), "notifications.team.source-reported"} {
-		if err := publishDeliveryException(client, listenerTestEnvelope(topic, "source-exception-"+id.New()), "delivery_failed", ""); err != nil {
+		if err := publishDeliveryException(clock.Real(), client, listenerTestEnvelope(topic, "source-exception-"+id.New()), "delivery_failed", ""); err != nil {
 			t.Fatal(err)
 		}
 		callerKeyCount(t, client, bus.ExceptionTopicPrefix+topic, 1)
