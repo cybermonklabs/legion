@@ -179,7 +179,7 @@ func (c *askedContext) Err() error {
 func TestAReplacedHistoryAdmitsNothingOnceItsReadHasEndedAtAnyStep(t *testing.T) {
 	t.Parallel()
 	writer := newProofHistory(t, 311)
-	stored := &givenRows{updates: [][]byte{writer.write("First.\n"), writer.write("First.\n\nSecond.\n")}}
+	stored := &storedOrderReplayTx{updates: [][]byte{writer.write("First.\n"), writer.write("First.\n\nSecond.\n")}}
 	fits := writer.write("First.\n\nSecond, typed.\n")
 	holds := func(ends int, last []byte) (held bool, asked int, err error) {
 		ctx := &askedContext{Context: context.Background(), ends: ends}
