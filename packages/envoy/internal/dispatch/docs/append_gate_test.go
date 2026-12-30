@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type slowSecondRead struct {
+const readsStoredUpdates = "select version, update from doc_updates"
+
+type slowUpdatesRead struct {
 	pgx.Tx
 	reads         int
 	before, after func(ctx context.Context)
@@ -34,13 +37,16 @@ func (rows *lastRowRead) Next() bool {
 	return false
 }
 
-func (tx *slowSecondRead) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+func (tx *slowUpdatesRead) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if !strings.Contains(sql, readsStoredUpdates) {
+		return tx.Tx.Query(ctx, sql, args...)
+	}
 	tx.reads++
-	if tx.reads == 2 && tx.before != nil {
+	if tx.before != nil {
 		tx.before(ctx)
 	}
 	rows, err := tx.Tx.Query(ctx, sql, args...)
-	if err == nil && tx.reads == 2 && tx.after != nil {
+	if err == nil && tx.after != nil {
 		return &lastRowRead{Rows: rows, after: func() { tx.after(ctx) }}, nil
 	}
 	return rows, err
@@ -74,7 +80,7 @@ func newReplacedHistoryAppend(t *testing.T) replacedHistoryAppend {
 	return replacedHistoryAppend{tx: tx, room: artifactID, read: read}
 }
 
-func (a replacedHistoryAppend) gate(t *testing.T, ctx context.Context, update []byte, slow *slowSecondRead) (latest int64, admitted int, replaced bool, err error) {
+func (a replacedHistoryAppend) gate(t *testing.T, ctx context.Context, update []byte, slow *slowUpdatesRead) (latest int64, admitted int, replaced bool, err error) {
 	t.Helper()
 	slow.Tx = a.tx
 	if _, err := a.tx.Exec(ctx, `set local idle_in_transaction_session_timeout = `+strconv.FormatInt(appendIdleBound.Milliseconds(), 10)); err != nil {
@@ -82,8 +88,8 @@ func (a replacedHistoryAppend) gate(t *testing.T, ctx context.Context, update []
 	}
 	latest, admitted, replaced, err = gateAppend(ctx, nil, slow, a.room, &roomCursor{generation: a.read.generation - 1}, appendBrowser,
 		[]BrowserUpdate{{Update: update}}, a.read, maxUpdateItems, closeMargin)
-	if slow.reads < 2 {
-		t.Fatalf("the append gate read the stored document in %d queries, want a second one after the wait", slow.reads)
+	if slow.reads != 1 {
+		t.Fatalf("the append gate read the stored updates %d times, want once", slow.reads)
 	}
 	return latest, admitted, replaced, err
 }
@@ -102,7 +108,7 @@ func (a replacedHistoryAppend) requireIdleBoundBack(t *testing.T, when string) {
 func TestAnAppendOnAReplacedHistoryOutlastsTheIdleBoundWhileItReadsTheStoredDocument(t *testing.T) {
 	t.Parallel()
 	replacing := newReplacedHistoryAppend(t)
-	latest, admitted, replaced, err := replacing.gate(t, context.Background(), emptyUpdateV1, &slowSecondRead{before: func(context.Context) {
+	latest, admitted, replaced, err := replacing.gate(t, context.Background(), emptyUpdateV1, &slowUpdatesRead{before: func(context.Context) {
 		testwait.Span(t, 2*appendIdleBound, "the wait is the decoding that the append's transaction sits idle for")
 	}})
 	if err != nil || latest != replacing.read.latest || admitted != 1 || !replaced {
@@ -130,10 +136,10 @@ func TestAnAppendRefusedOnAReplacedHistoryLeavesItsTransactionTheIdleBoundItHad(
 	}
 	for _, late := range []struct {
 		when string
-		read *slowSecondRead
+		read *slowUpdatesRead
 	}{
-		{"before its last statement", &slowSecondRead{before: reachLimit}},
-		{"after its last row", &slowSecondRead{after: reachLimit}},
+		{"before its last statement", &slowUpdatesRead{before: reachLimit}},
+		{"after its last row", &slowUpdatesRead{after: reachLimit}},
 	} {
 		_, admitted, _, err := replacing.gate(t, context.Background(), emptyUpdateV1, late.read)
 		if admitted != 0 || !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) || blamesDocument(err) {
@@ -144,7 +150,7 @@ func TestAnAppendRefusedOnAReplacedHistoryLeavesItsTransactionTheIdleBoundItHad(
 	}
 	coldReadTimeout = usual
 
-	_, _, _, err := replacing.gate(t, context.Background(), parkedUpdate(305), &slowSecondRead{})
+	_, _, _, err := replacing.gate(t, context.Background(), parkedUpdate(305), &slowUpdatesRead{})
 	if !errors.Is(err, ErrRoomBehindHead) {
 		t.Errorf("the append gate of an edit that the stored document cannot place = %v, want ErrRoomBehindHead", err)
 	}
@@ -152,9 +158,49 @@ func TestAnAppendRefusedOnAReplacedHistoryLeavesItsTransactionTheIdleBoundItHad(
 
 	canceled, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, _, _, err = replacing.gate(t, canceled, emptyUpdateV1, &slowSecondRead{after: func(context.Context) { cancel() }})
-	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrServiceUnavailable) {
-		t.Errorf("the append gate whose caller left = %v, want the caller's cancellation", err)
+	_, _, _, err = replacing.gate(t, canceled, emptyUpdateV1, &slowUpdatesRead{after: func(context.Context) { cancel() }})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrServiceUnavailable) || errors.Is(err, errWaitingTransaction) {
+		t.Errorf("the append gate whose caller left = %v, want the caller's cancellation from the read itself, and not from the transaction after it", err)
+	}
+}
+
+type askedContext struct {
+	context.Context
+	asked, ends int
+}
+
+func (c *askedContext) Err() error {
+	if c.asked++; c.ends > 0 && c.asked >= c.ends {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestAReplacedHistoryAdmitsNothingOnceItsReadHasEndedAtAnyStep(t *testing.T) {
+	t.Parallel()
+	writer := newProofHistory(t, 311)
+	stored := &givenRows{updates: [][]byte{writer.write("First.\n"), writer.write("First.\n\nSecond.\n")}}
+	fits := writer.write("First.\n\nSecond, typed.\n")
+	holds := func(ends int, last []byte) (held bool, asked int, err error) {
+		ctx := &askedContext{Context: context.Background(), ends: ends}
+		held, err = storedHistoryHolds(ctx, nil, stored, "room", 2, []BrowserUpdate{{Update: fits}, {Update: last}}, maxUpdateItems)
+		return held, ctx.asked, err
+	}
+	held, asked, err := holds(0, emptyUpdateV1)
+	if err != nil || !held {
+		t.Fatalf("the stored history holds two edits that fit it = %t, %v, want true", held, err)
+	}
+	for ends := 1; ends <= asked; ends++ {
+		if held, _, err := holds(ends, emptyUpdateV1); held || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the read that ended by its ask %d of %d holds the edits = %t, %v, want false and the end of the read", ends, asked, held, err)
+		}
+	}
+	held, refusing, err := holds(0, parkedUpdate(312))
+	if err != nil || held {
+		t.Fatalf("the stored history holds an edit that it cannot place = %t, %v, want false", held, err)
+	}
+	if refusing != asked-1 {
+		t.Errorf("the read asked whether it had ended %d times for a last edit that fits, and %d times for one that does not, want one more: after the last edit", asked, refusing)
 	}
 }
 
