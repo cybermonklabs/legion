@@ -19,8 +19,12 @@ import (
 
 var dumpFlags = []string{
 	"--no-owner", "--no-comments", "--no-statistics", "--column-inserts",
-	"--exclude-table=public.schema_migrations",
+	"--exclude-table=public.schema_migrations", "--exclude-table=public." + declarationsTable,
 }
+
+const declarationsTable = "index_build_declarations"
+
+var runnerTables = []string{"schema_migrations", declarationsTable}
 
 var sessionLine = regexp.MustCompile(`^(?:SET (?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|transaction_timeout|client_encoding|standard_conforming_strings|check_function_bodies|xmloption|client_min_messages|row_security|default_tablespace|default_table_access_method) = .*;|SELECT pg_catalog\.set_config\('search_path', '', false\);|\\(?:restrict|unrestrict) ` + dbcompare.RestrictKey + `|-- Dumped (?:from database|by pg_dump) version .*)$`)
 
