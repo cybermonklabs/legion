@@ -922,12 +922,22 @@ func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the store's migration set: %v", err)
 	}
-	applied, err := store.applyPending(ctx, set, pgmigrate.Through(9))
-	if err != nil {
+	store.migrations = slices.Clone(set)
+	marked := 0
+	for i := range store.migrations {
+		if store.migrations[i].Version == 8 {
+			store.migrations[i].SQL = "create table version_8_applied_again (id integer)"
+			marked++
+		}
+	}
+	if marked != 1 {
+		t.Fatalf("the store's set holds %d migrations of version 8, want 1", marked)
+	}
+	if err := store.MigrateThrough(ctx, 9); err != nil {
 		t.Fatalf("migrate past a hand-recorded version: %v", err)
 	}
-	if want := []int{9}; !reflect.DeepEqual(applied, want) {
-		t.Errorf("the run applied versions %v, want %v", applied, want)
+	if created := existingTables(t, store, "version_8_applied_again"); len(created) != 0 {
+		t.Errorf("the run applied hand-recorded version 8 again: it created %v", created)
 	}
 	if recorded, want := recordedVersions(t, store), []int{1, 2, 3, 4, 5, 6, 7, 8, 9}; !reflect.DeepEqual(recorded, want) {
 		t.Errorf("recorded versions = %v, want %v", recorded, want)
