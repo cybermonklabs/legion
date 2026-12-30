@@ -9,6 +9,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	dispatchlive "github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -135,7 +136,7 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 				return n, err
 			}
 		case "error":
-			var refusal dispatchlive.LiveError
+			var refusal dispatchwire.LiveError
 			_ = json.Unmarshal(data, &refusal)
 			return n, fmt.Errorf("the events subscription was refused: %s: %s", refusal.Code, refusal.Message)
 		case "event":
