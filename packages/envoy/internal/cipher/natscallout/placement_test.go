@@ -540,7 +540,9 @@ func with(grant natsgrant.Permissions, publish, subscribe []string) natsgrant.Pe
 // the configured account or a step's CLIENTS, and the census's grant with anything added: a $NRG
 // or a reply-inbox subscribe, any $SYS subscribe, or another system request. It refuses the PING
 // requests' wildcard form, the census's literals or its KICK in another kind's grant, and another
-// kind placed in $SYS.
+// kind placed in $SYS. The one other exception is a connection's request about its own login, in the
+// exact grants of the role service's two sign-ins (natsgrant.RoleStorage, natsgrant.RoleService) and
+// outside $SYS.
 func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	t.Parallel()
 	census := natsgrant.HoldCensus()
@@ -565,6 +567,11 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"ping-in-another-kind", "$SYS", with(natsgrant.JSRead(), []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz}, nil), false},
 		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub"), []string{natsgrant.HoldCensusKick}, nil), false},
 		{"another-kind-in-sys", "$SYS", natsgrant.Daemon(), false},
+		{"role-storage", "ROLE", natsgrant.RoleStorage(), true},
+		{"role-storage-in-sys", "$SYS", natsgrant.RoleStorage(), false},
+		{"role-storage-with-a-ping", "ROLE", with(natsgrant.RoleStorage(), []string{natsgrant.HoldCensusConnz}, nil), false},
+		{"role-storage-with-a-sys-subscribe", "ROLE", with(natsgrant.RoleStorage(), nil, []string{"$SYS.ACCOUNT.>"}), false},
+		{"login-info-in-another-kind", "CLIENTS", with(natsgrant.Daemon(), []string{natsgrant.LoginSubject}, nil), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -573,7 +580,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 			user, refused := admit(config.GlobalNATSAccount, Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
-				require.Equal(t, "$SYS", user.Audience)
+				require.Equal(t, row.account, user.Audience)
 				return
 			}
 			require.NotNil(t, refused, "the guard admitted %q into %s", row.grant, audience(user))

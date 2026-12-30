@@ -13,8 +13,8 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.slack.>"}
-      {"accounts": ["CLIENTS"], "service": "notifications.legion.wake"}
-      {"accounts": ["CLIENTS", "FANOUT"], "service": "notifications.legion.*.wake"}
+      {"accounts": ["CLIENTS", "ROLE"], "service": "notifications.legion.wake"}
+      {"accounts": ["CLIENTS", "FANOUT", "ROLE"], "service": "notifications.legion.*.wake"}
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.state"}
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.agents.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.controller"}
@@ -56,10 +56,8 @@ accounts {
       {"accounts": ["FANOUT"], "service": "notifications.envoy.fanout.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.authority.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.retire.>"}
-      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.>"}
-      {"accounts": ["ROLE"], "service": "notifications.envoy.kept.session.>"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.kept.daemon.>"}
-      {"accounts": ["ROLE"], "service": "notifications.envoy.deadletter.r.*.*"}
       {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.github.>"}
       {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.slack.>"}
       {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES"}
@@ -76,17 +74,40 @@ accounts {
       {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
+      {"accounts": ["FANOUT", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_positions"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout"}
-      {"accounts": ["FANOUT", "ROLE"], "service": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}
-      {"accounts": ["FANOUT"], "service": "private.*.notifications.legion.*.wake"}
-      {"accounts": ["ROLE"], "response_type": "singleton", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}
+      {"accounts": ["FANOUT", "ROLE"], "service": "private.*.notifications.legion.*.wake"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_groups"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}
+      {"accounts": ["ROLE"], "service": "$JS.FC.KV_envoy_role_leases.>"}
+      {"accounts": ["ROLE"], "service": "$KV.envoy_role_leases.>"}
+      {"accounts": ["ROLE"], "service": "$KV.envoy_role_succession.>"}
+      {"accounts": ["ROLE"], "service": "$KV.envoy_role_groups.group.*"}
+      {"accounts": ["ROLE"], "service": "$KV.envoy_role_outcomes.>"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.notice.*.*"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.>"}
+      {"accounts": ["ROLE"], "stream": "_INBOX_envoy.role-storage.service.roleleases.>"}
     ]
   }
   # The callout account: every static user and every admitted kind the step places nowhere else. It holds no JetStream, so each of its requests reaches a store only through a crossing it imports.
@@ -164,13 +185,37 @@ accounts {
   ROLE {
     imports: [
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
-      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.role.>"}}
-      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.session.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.role.*.*.*"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.daemon.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
-      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.deadletter.r.*.*"}}
-      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}}
-      {"service": {"account": "JETSTREAM", "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_groups"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_presence"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.FC.KV_envoy_role_leases.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_role_leases.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_role_succession.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_role_groups.group.*"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_role_outcomes.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.notice.*.*"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.*.wake"}}
+      {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.role-storage.service.roleleases.>"}}
     ]
   }
   # Fan-out alone, the only account fan-out's protected families cross from, so no other identity writes them.

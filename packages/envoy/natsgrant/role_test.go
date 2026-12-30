@@ -17,10 +17,19 @@ func TestTheRoleServicesGrantIsItsSendsItsHandOverAndItsReplies(t *testing.T) {
 			"_INBOX_envoy.dispatch.*.roles.>",
 			"_INBOX_envoy.daemon.*.roles.>",
 			"_INBOX_envoy.operator.*.roles.>",
+			"$SYS.REQ.USER.INFO",
 		},
 		Subscribe: []string{
-			"envoy.roles.v1.send.> envoy-roles",
 			"_INBOX_envoy.role-service.>",
+			"envoy.roles.v1.send.> envoy-roles",
+			"envoy.roles.v1.holders.> envoy-roles",
+			"envoy.roles.v1.successors.> envoy-roles",
+			"envoy.roles.v1.claim.> envoy-roles",
+			"envoy.roles.v1.read.> envoy-roles",
+			"envoy.roles.v1.catchup.> envoy-roles",
+			"envoy.roles.v1.receipt.> envoy-roles",
+			"envoy.roles.v1.refuse.> envoy-roles",
+			"envoy.roles.v1.release.> envoy-roles",
 			"$SRV.PING", "$SRV.PING.envoy-roles", "$SRV.PING.envoy-roles.*",
 			"$SRV.INFO", "$SRV.INFO.envoy-roles", "$SRV.INFO.envoy-roles.*",
 			"$SRV.STATS", "$SRV.STATS.envoy-roles", "$SRV.STATS.envoy-roles.*",
@@ -32,10 +41,27 @@ func TestARoleSessionIsBoundToItsSessionAndItsContext(t *testing.T) {
 	contextID := strings.Repeat("a", 64)
 	grant, err := natsgrant.RoleSession("ses_a", contextID)
 	require.NoError(t, err)
+	own := ".session.ses_a." + contextID
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"envoy.roles.v1.send.session.ses_a." + contextID},
-		Subscribe: []string{"_INBOX_envoy.session.ses_a." + contextID + ".roles.>"},
+		Publish: []string{
+			"envoy.roles.v1.send" + own, "envoy.roles.v1.claim" + own, "envoy.roles.v1.read" + own, "envoy.roles.v1.catchup" + own,
+			"envoy.roles.v1.receipt" + own, "envoy.roles.v1.refuse" + own, "envoy.roles.v1.release" + own,
+		},
+		Subscribe: []string{"_INBOX_envoy" + own + ".roles.>", "envoy.live" + own},
 	}, grant)
+	other := strings.Repeat("b", 64)
+	for _, verb := range []string{"claim", "read", "catchup", "receipt", "refuse", "release"} {
+		require.True(t, serverPublishes(grant, "envoy.roles.v1."+verb+own), "the session's own %s", verb)
+		for _, foreign := range []string{".session.ses_b." + contextID, ".session.ses_a." + other, ".dispatch.ses_a", own + ".more"} {
+			require.False(t, serverPublishes(grant, "envoy.roles.v1."+verb+foreign), "%s%s", verb, foreign)
+		}
+	}
+	for _, verb := range []string{"holders", "successors", "pass", "steal"} {
+		require.False(t, serverPublishes(grant, "envoy.roles.v1."+verb+own), "a verb that is no session's: %s", verb)
+	}
+	for _, foreign := range []string{"envoy.live.session.ses_b." + contextID, "envoy.live.session.ses_a." + other} {
+		require.False(t, serverAllows(grant.Subscribe, foreign), "%s", foreign)
+	}
 	for _, row := range [][2]string{{"*", contextID}, {"ses.a", contextID}, {"ses:a", contextID}, {"", contextID}, {"ses_a", "*"}, {"ses_a", ""}, {"ses_a", "projects"}} {
 		_, err := natsgrant.RoleSession(row[0], row[1])
 		require.Error(t, err, row)
@@ -52,6 +78,17 @@ func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
 	for _, id := range []string{"", "*", ">", "example.dispatch"} {
 		_, err := natsgrant.RoleDispatch(id)
 		require.Error(t, err, id)
+	}
+}
+
+func TestOnlyARoleSessionsGrantPublishesAHoldersCall(t *testing.T) {
+	calls := []string{"envoy.roles.v1.claim.>", "envoy.roles.v1.read.>", "envoy.roles.v1.catchup.>", "envoy.roles.v1.receipt.>", "envoy.roles.v1.refuse.>", "envoy.roles.v1.release.>"}
+	for name, grant := range grantTable(t) {
+		want := 0
+		if strings.HasPrefix(name, "RoleSession(") {
+			want = len(calls)
+		}
+		require.Len(t, collisions(grant, calls), want, "the holder's calls that %s publishes", name)
 	}
 }
 

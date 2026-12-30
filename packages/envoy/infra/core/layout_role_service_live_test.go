@@ -73,3 +73,57 @@ func TestARoleSendCrossesTheRoleServiceOnThePlacedLayout(t *testing.T) {
 		})
 	}
 }
+
+// Each call of a role's holder reaches the role service from the session that makes it and is answered
+// in the session's own reply prefix, at each step and with none, under the grants that the auth service
+// gives both. The session subscribes its own live subject, and is refused another session's call and
+// live subject.
+func TestAHoldersCallsReachTheRoleServiceAndAreAnswered(t *testing.T) {
+	t.Parallel()
+	for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepFirstHold, natslayout.StepContainment} {
+		t.Run("step-"+string(step), func(t *testing.T) {
+			t.Parallel()
+			const id = "layout-role-holder"
+			h := newRigHub(t, step)
+			var l natslayout.Layout
+			if step != natslayout.StepNone {
+				l = h.layout(t, nil)
+			}
+			s := startRigServer(t, "layout-"+string(step), "", h.text(t, l))
+			callout := h.startCallout(t, []string{s.url}, "")
+			roles, err := service(t, s.url, natsgrant.KindRoleService, "", "")
+			require.NoError(t, err)
+			session, err := callout.sessionClient(t, s.url, id)
+			require.NoError(t, err)
+			contextID, err := sessionAuthority.ContextID(id)
+			require.NoError(t, err)
+			reply, err := native.RoleServiceReplyPrefix(native.RoleCallerSession, id, contextID)
+			require.NoError(t, err)
+			live, err := native.SessionLiveSubject(id, contextID)
+			require.NoError(t, err)
+			_, err = session.SubscribeSync(live)
+			require.NoError(t, err)
+			answers, err := session.SubscribeSync(reply + ".>")
+			require.NoError(t, err)
+			ctx := rigContext(t)
+			for _, verb := range []string{"claim", "read", "catchup", "receipt", "refuse", "release", "holders", "successors"} {
+				_, err := roles.QueueSubscribe(native.RoleServicePrefix+verb+".>", native.RoleServiceName, func(m *natsgo.Msg) { _ = m.Respond([]byte(verb)) })
+				require.NoError(t, err)
+			}
+			require.NoError(t, roles.FlushWithContext(ctx))
+			for _, verb := range []string{"claim", "read", "catchup", "receipt", "refuse", "release"} {
+				call, err := native.RoleCallSubject(verb, id, contextID)
+				require.NoError(t, err)
+				require.NoError(t, session.PublishRequest(call, reply+"."+verb, nil))
+				answer, err := answers.NextMsgWithContext(ctx)
+				require.NoError(t, err, "%s was not answered", verb)
+				require.Equal(t, verb, string(answer.Data))
+			}
+			require.Empty(t, roles.errs.String(), "the server refused the role service")
+			require.Empty(t, session.errs.String(), "the server refused the session")
+			foreign, err := native.RoleCallSubject("claim", "another-session", contextID)
+			require.NoError(t, err)
+			requireRefusedPublish(t, session, foreign, reply+".foreign", nil)
+		})
+	}
+}

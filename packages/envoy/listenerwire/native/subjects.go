@@ -79,6 +79,10 @@ func underRole(prefix, project, role string) (string, error) {
 	return bounded(prefix + project + "." + role)
 }
 
+// RoleMailboxStream is the stream that holds the unread messages of every role, and MailboxStream
+// those of every session.
+const RoleMailboxStream = "ENVOY_ROLE_MAILBOXES"
+
 func RoleMailboxSubject(project, role string) (string, error) {
 	return underRole(RoleMailboxPrefix, project, role)
 }

@@ -37,6 +37,7 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"CaptureRead()":       CaptureRead(),
 		"RoleService()":       RoleService(),
 		"RolePassListener()":  RolePassListener(),
+		"RoleStorage()":       RoleStorage(),
 		"HoldProbe()":         HoldProbe(),
 		"HoldCensus()":        HoldCensus(),
 		"HeldDaemon()":        HeldDaemon(),
