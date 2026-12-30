@@ -1,0 +1,14 @@
+# nats-proof-takes-a-space-that-is-not-ascii: a subject with a space that is not ASCII is compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_subject_with_a_space_that_is_not_ASCII
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -13,7 +13,7 @@
+ 	"github.com/sjawhar/envoy/natslayout"
+ )
+ 
+-const word = `(?:(?:[^\s\pC\pZ\x{FFFD}.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
++const word = `(?:(?:[^\s\pC\x{FFFD}.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
+ 
+ var (
+ 	nameForm    = regexp.MustCompile(`^(?:\$G|[A-Za-z0-9_-]+)$`)

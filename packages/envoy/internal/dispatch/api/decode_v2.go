@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 const uploadFilePart = "file"
@@ -41,25 +42,23 @@ func markedDelegated(r *http.Request) *http.Request {
 }
 
 type v2DecoderKey struct {
-	pattern         string
-	queryType       reflect.Type
-	bodyType        reflect.Type
-	bodyKind        bodyKind
-	optional        bool
-	textChecked     bool
-	list            core.ListBoundsForAPI
-	bodyLimit       core.RouteBodyLimit
-	delegation      core.DelegationWriteForAPI
-	delegationState string
-	noSession       bool
-	sensitive       bool
+	pattern     string
+	queryType   reflect.Type
+	bodyType    reflect.Type
+	bodyKind    bodyKind
+	optional    bool
+	textChecked bool
+	list        core.ListBoundsForAPI
+	bodyLimit   core.RouteBodyLimit
+	noSession   bool
+	sensitive   bool
 }
 
 type v2Decoder struct {
 	v2DecoderKey
 	arms     map[string]reflect.Type
 	query    core.QuerySchema
-	tooLarge *core.ApiError
+	tooLarge *apicode.Refused
 }
 
 var (
@@ -91,7 +90,6 @@ func newV2Decoder(route core.ApiRoute) (*v2Decoder, error) {
 		bodyType: reflect.TypeOf(route.Body.Type), bodyKind: route.Body.Kind,
 		optional: route.Body.Optional, textChecked: route.Body.TextChecked,
 		list: route.List, bodyLimit: route.BodyLimitForAPI(),
-		delegation: route.Delegation, delegationState: route.DelegationState,
 		noSession: route.NoSession, sensitive: route.Body.Sensitive,
 	}, route.Body)
 }
@@ -150,8 +148,9 @@ func (e *queryKeyUnknownError) Error() string {
 func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {
-		name, status := core.RefusalPair(r, apicode.QueryKeyUnknown)
-		core.WriteJSON(w, status, core.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared})
+		core.WriteBody(w, r, apicode.QueryKeyUnknown, 0, func(name string) any {
+			return core.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared}
+		})
 		return
 	}
 	s.WriteHandlerError(w, r, err)
@@ -269,11 +268,7 @@ func checkV2Body(body core.RequestBodyForAPI) error {
 }
 
 func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
-	decoded := &core.V2Request{}
-	if read, ok := core.DecodedV2(r); ok {
-		copied := *read
-		decoded = &copied
-	}
+	decoded := heldV2Request(r)
 	if d.sensitive {
 		return r, nil
 	}
@@ -293,59 +288,101 @@ func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 	return withDecodedV2(r, decoded), nil
 }
 
+func heldV2Request(r *http.Request) *core.V2Request {
+	if read, ok := core.DecodedV2(r); ok {
+		copied := *read
+		return &copied
+	}
+	return &core.V2Request{}
+}
+
 func (d *v2Decoder) readJSON(r *http.Request, decoded *core.V2Request) error {
-	if d.optional && r.ContentLength == 0 {
-		decoded.Body = reflect.Zero(d.bodyType).Interface()
-		return nil
-	}
-	if refusal := core.JsonContentTypeRefusal(r); refusal != nil {
-		if decoded.Delegated {
-			return core.DelegationRefusal("this operation accepts JSON text, not an upload or form")
-		}
-		return refusal
-	}
-	data, err := core.ReadBounded(r, d.bodyLimit)
+	data, err := d.readJSONBytes(r)
 	if err != nil {
 		return err
 	}
-	if d.optional && len(data) == 0 {
-		decoded.Body = reflect.Zero(d.bodyType).Interface()
-		return nil
-	}
-	if decoded.Delegated {
-		if json.Unmarshal(data, &decoded.Members) == nil {
-			if err := delegationBodyRefusal(core.ApiRoute{Delegation: d.delegation, DelegationState: d.delegationState}, decoded.Members, data); err != nil {
-				return err
-			}
-		}
-	}
-	typ, err := d.armOf(r, data)
+	read, err := d.decodeBody(r, data)
 	if err != nil {
 		return err
 	}
-	value := reflect.New(typ)
-	r.Body = io.NopCloser(bytes.NewReader(data))
-	read := core.ReadJSONBody
-	if d.textChecked {
-		read = core.ReadJSONBodyAllowingNUL
-	}
-	if _, err := read(r, value.Interface(), d.bodyLimit.Bytes, d.tooLarge); err != nil {
-		return err
-	}
-	core.LogUndeclaredMembers(r, value.Interface(), data)
-	r.Body = io.NopCloser(bytes.NewReader(data))
-	if decoded.Members == nil {
-		var members map[string]json.RawMessage
-		if json.Unmarshal(data, &members) == nil {
-			decoded.Members = members
-		}
-	}
-	decoded.Raw = data
-	decoded.Body = value.Elem().Interface()
+	keepJSONBody(r, decoded, read, data)
 	return nil
 }
 
-func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
+func (d *v2Decoder) readJSONBytes(r *http.Request) ([]byte, error) {
+	if d.optional && r.ContentLength == 0 {
+		return nil, nil
+	}
+	if refusal := core.JsonContentTypeRefusal(r); refusal != nil {
+		if heldV2Request(r).Delegated {
+			return nil, core.DelegationRefusal("this operation accepts JSON text, not an upload or form")
+		}
+		return nil, refusal
+	}
+	return core.ReadBounded(r, d.bodyLimit)
+}
+
+func keepJSONBody(r *http.Request, decoded, read *core.V2Request, data []byte) {
+	if read.Raw != nil {
+		core.LogUndeclaredMembers(r, read.Body, data)
+		r.Body = io.NopCloser(bytes.NewReader(data))
+	}
+	decoded.Body, decoded.Members, decoded.Raw = read.Body, read.Members, read.Raw
+}
+
+func withJSONBody(r *http.Request, read *core.V2Request, data []byte) *http.Request {
+	decoded := heldV2Request(r)
+	keepJSONBody(r, decoded, read, data)
+	decoded.BodyRead = true
+	return withDecodedV2(r, decoded)
+}
+
+func (d *v2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Request, error) {
+	decoded := &core.V2Request{BodyRead: true}
+	if d.optional && len(data) == 0 {
+		decoded.Body = reflect.Zero(d.bodyType).Interface()
+		return decoded, nil
+	}
+	if int64(len(data)) > d.bodyLimit.Bytes {
+		return nil, d.tooLarge
+	}
+	typ, err := d.armOf(path, data)
+	if err != nil {
+		return nil, err
+	}
+	value := reflect.New(typ)
+	read, err := core.DecodeJSONValue(bytes.NewReader(data), value.Interface(), d.tooLarge)
+	if err == nil && !d.textChecked {
+		if refusal := core.UnstorableJSON("", read); refusal != nil {
+			err = refusal
+		}
+	}
+	if err != nil {
+		var mistyped *json.UnmarshalTypeError
+		if errors.As(json.Unmarshal(data, reflect.New(typ).Interface()), &mistyped) && mistyped.Field != "" {
+			member, _, _ := strings.Cut(mistyped.Field, ".")
+			return nil, &bodyInputRefusal{input: member, refusal: err}
+		}
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &decoded.Members); err != nil {
+		return nil, core.InvalidJSONBody(err)
+	}
+	decoded.Raw = data
+	decoded.Body = value.Elem().Interface()
+	return decoded, nil
+}
+
+type bodyInputRefusal struct {
+	input   string
+	refusal error
+}
+
+func (e *bodyInputRefusal) Error() string { return e.refusal.Error() }
+
+func (e *bodyInputRefusal) Unwrap() error { return e.refusal }
+
+func (d *v2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, error) {
 	if d.bodyKind != core.BodyStateUnionForAPI && d.bodyKind != core.BodyKindUnionForAPI {
 		return d.bodyType, nil
 	}
@@ -358,11 +395,11 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 			State *string `json:"state"`
 		}
 		if json.Unmarshal(data, &head) != nil || head.State == nil || d.arms[*head.State] == nil {
-			return nil, core.Errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))
+			return nil, &bodyInputRefusal{input: "state", refusal: core.Errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))}
 		}
 		return d.arms[*head.State], nil
 	}
-	kind, named := r.PathValue("kind"), core.PatternNames(d.pattern, "kind")
+	kind, named := path.PathValue("kind"), core.PatternNames(d.pattern, "kind")
 	if !named {
 		var head struct {
 			Kind *string `json:"kind"`
@@ -372,7 +409,7 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 		}
 	}
 	if d.arms[kind] == nil {
-		return nil, core.Errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))
+		return nil, &bodyInputRefusal{input: "kind", refusal: core.Errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))}
 	}
 	return d.arms[kind], nil
 }
@@ -407,16 +444,9 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
 		}
 	}()
-	if refusal := core.UnstorableForm(form.Value); refusal != nil {
-		return refusal
-	}
-	fields, err := uploadFields(d.bodyType, form.Value)
+	body, err := decodeUploadForm(d.bodyType, form.Value)
 	if err != nil {
 		return err
-	}
-	value := reflect.New(d.bodyType)
-	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
 	}
 	declared := core.MembersDeclaredBy(d.bodyType)
 	var ignored []string
@@ -434,7 +464,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		slices.Sort(ignored)
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
 	}
-	decoded.Body = value.Elem().Interface()
+	decoded.Body = body
 	files := form.File[uploadFilePart]
 	switch len(files) {
 	case 0:
@@ -456,12 +486,30 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	return nil
 }
 
+func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error) {
+	if refusal := core.UnstorableForm(values); refusal != nil {
+		return nil, refusal
+	}
+	fields, err := uploadFields(typ, values)
+	if err != nil {
+		return nil, err
+	}
+	if refusal := core.UnstorableJSON("", fields); refusal != nil {
+		return nil, refusal
+	}
+	value := reflect.New(typ)
+	if err := json.Unmarshal(fields, value.Interface()); err != nil {
+		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
+	}
+	return value.Elem().Interface(), nil
+}
+
 func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) {
 	object := map[string]json.RawMessage{}
 	for index := range typ.NumField() {
 		field := typ.Field(index)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if !core.PublicWireField(field) || name == "-" {
+		if !apiform.OnWire(field) || name == "-" {
 			continue
 		}
 		if name == "" {

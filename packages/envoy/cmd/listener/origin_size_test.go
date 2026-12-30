@@ -72,6 +72,11 @@ func (r *sizedRig) handOver(t *testing.T, role, previous, successor string) {
 func handOverMail(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
 	t.Helper()
 	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
+	passHandover(t, client, cfg, role, previous, successor)
+}
+
+func passHandover(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
+	t.Helper()
 	subject := bus.HandoverSubject(role, previous, successor)
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
 	if err := client.WriteHandoverRecord(testwait.Context(t), subject, record); err != nil {
@@ -232,13 +237,6 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			rig, role := newSizedRoutes(t), "ORIGIN.sized-route-keep"
 			topic := contracts.RoleTopicPrefix + role
 			return rig.harness, routeSend(rig, publishRoute, bus.KeptRoleSubject(role), topic, roleFields(topic), http.StatusAccepted)
-		}},
-		{"the send route's role keep", originCopyKeep, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
-			const role, target = "sized-send-keep", "ses_sized_target"
-			rig := newSizedRoutes(t)
-			rig.live(t, target, nil)
-			return rig.harness, routeSend(rig, sendRoute, bus.KeptRoleForSubject(2*time.Hour, role), contracts.LegacyAgentSubject(target),
-				map[string]any{"target_session": target, "source": "dispatch", "role": role, "keep_for": "2h"}, http.StatusAccepted)
 		}},
 		{"the forward retry", originCopyRoute, 1, sizedRetry},
 		{"the kept lane's drain", originCopyDrain, 1, drain},

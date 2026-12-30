@@ -14,7 +14,7 @@
 // particular it never writes a kept column that a trigger or a boot fill owns, such as an issue's
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
-// progress as the boot's reconciliation leaves it (issueColumns). Scale alone fills
+// progress as the boot's reconciliation leaves it (issueColumns). Scale, Sized and AccessTree fill
 // issue_resolved and priority_members through the functions their triggers call, in batches, and
 // session_titles in one statement, and the three hold the rows the triggers would write. The
 // fixture freezes the SQL and JSON shapes shared with the base server, without importing its
@@ -242,30 +242,42 @@ type Window struct {
 // statement, writes each part in a statement of its own, so a failure names the part, and all of
 // them in one transaction.
 func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
-	var l *layout
-	switch {
-	case profile == Production:
-		l = productionLayout()
-	case profile == Tenfold:
-		l = tenfoldLayout()
-	case profile == Tenth:
-		l = tenthLayout()
-	case profile.name == "sized":
-		l = sizedLayout(profile)
-	case profile == AccessTree:
-		l = accessTreeLayout()
-	case profile.name == "scale" && profile.issues > maxRankedNumber:
-		return Corpus{}, fmt.Errorf("issuelistseed: %s holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
-	case profile.name == "scale" && profile.issues > 0:
-		l = scaleLayout(profile.issues)
-	case profile.name == "production-at" && profile.issues > 0 && productionAtSizes(profile.issues)[0] > maxRankedNumber:
-		return Corpus{}, fmt.Errorf("issuelistseed: %s's largest project holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
-	case profile.name == "production-at" && profile.issues > 0:
-		l = productionAtLayout(profile.issues)
-	default:
-		return Corpus{}, fmt.Errorf("issuelistseed: no profile %s", profile)
+	l, err := layoutOf(profile)
+	if err != nil {
+		return Corpus{}, err
 	}
 	return seed(ctx, db, profile, l)
+}
+
+// Check refuses a profile that Seed refuses, with no database.
+func (p Profile) Check() error {
+	_, err := layoutOf(p)
+	return err
+}
+
+func layoutOf(profile Profile) (*layout, error) {
+	switch {
+	case profile == Production:
+		return productionLayout(), nil
+	case profile == Tenfold:
+		return tenfoldLayout(), nil
+	case profile == Tenth:
+		return tenthLayout(), nil
+	case profile.name == "sized":
+		return sizedLayout(profile), nil
+	case profile == AccessTree:
+		return accessTreeLayout(), nil
+	case profile.name == "scale" && profile.issues > maxRankedNumber:
+		return nil, fmt.Errorf("issuelistseed: %s holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
+	case profile.name == "scale" && profile.issues > 0:
+		return scaleLayout(profile.issues), nil
+	case profile.name == "production-at" && profile.issues > 0 && productionAtSizes(profile.issues)[0] > maxRankedNumber:
+		return nil, fmt.Errorf("issuelistseed: %s's largest project holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
+	case profile.name == "production-at" && profile.issues > 0:
+		return productionAtLayout(profile.issues), nil
+	default:
+		return nil, fmt.Errorf("issuelistseed: no profile %s", profile)
+	}
 }
 
 func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error) {

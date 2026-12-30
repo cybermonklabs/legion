@@ -98,9 +98,12 @@ type Hello2 struct {
 	TurnEnds bool `json:"turnEnds,omitempty"`
 }
 
+// AgentSecretsEnrollment asks for the enrolment to be written. Generation names the run it belongs to,
+// and a launcher refuses one that is not its present run. A daemon that speaks to a shim omits it.
 type AgentSecretsEnrollment struct {
 	ID           string `json:"id"`
 	EnrollmentID string `json:"enrollmentId"`
+	Generation   uint64 `json:"generation,omitempty"`
 }
 
 type AgentSecretsEnrollmentResult struct {
@@ -109,8 +112,10 @@ type AgentSecretsEnrollmentResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+// AgentSecretsToken asks for the pod's projected token. Generation reads as in AgentSecretsEnrollment.
 type AgentSecretsToken struct {
-	ID string `json:"id"`
+	ID         string `json:"id"`
+	Generation uint64 `json:"generation,omitempty"`
 }
 
 type AgentSecretsTokenResult struct {
@@ -121,18 +126,22 @@ type AgentSecretsTokenResult struct {
 }
 
 type LauncherHello struct {
-	Token              string `json:"token"`
-	Sandbox            string `json:"sandbox"`
-	Role               string `json:"role"`
-	PodUID             string `json:"podUid"`
-	LauncherID         string `json:"launcherId"`
-	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
-	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	CredentialWait     bool   `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool   `json:"pool,omitempty"`
+	Token              string   `json:"token"`
+	Sandbox            string   `json:"sandbox"`
+	Role               string   `json:"role"`
+	PodUID             string   `json:"podUid"`
+	LauncherID         string   `json:"launcherId"`
+	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
+	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
+	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
+	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
+	CredentialWait     bool     `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
+	Pool               bool     `json:"pool,omitempty"`
+	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	// Orders names the orders of the controller that this launcher takes, such as
+	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
+	Orders []string `json:"orders,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -194,6 +203,13 @@ type LauncherHelloAck struct {
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
 	KernelKills bool                 `json:"kernelKills,omitempty"`
 	AgentKills  bool                 `json:"agentKills,omitempty"`
+	// AgentRuns says that this daemon takes launcher_start_task, launcher_turn_ended and
+	// launcher_saved_report. A launcher sends none of them without it, because an unknown frame ends the
+	// connection.
+	AgentRuns bool `json:"agentRuns,omitempty"`
+	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
+	// keeps each one and the runner goes on with the ends of its turns.
+	DeclaredWaits bool `json:"declaredWaits,omitempty"`
 }
 
 type LauncherMemoryGuard struct {
@@ -314,8 +330,10 @@ const (
 )
 
 type LauncherChild struct {
-	Generation uint64 `json:"generation"`
-	PID        int    `json:"pid"`
+	Generation   uint64             `json:"generation"`
+	PID          int                `json:"pid"`
+	Agent        *LauncherAgent     `json:"agent,omitempty"`
+	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 }
 
 type LauncherExit struct {
@@ -346,6 +364,7 @@ type LauncherStart struct {
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
+	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
 }
 
 type LauncherGitHubCredential struct {
@@ -1046,18 +1065,29 @@ func (f Hello2) Validate() error {
 	if f.BootToken == "" {
 		return fmt.Errorf("%w: hello2 carries no bootToken", ErrMalformedFrame)
 	}
-	if f.AgentSecrets == nil {
+	return validateAgentSecrets("hello2", f.AgentSecrets)
+}
+
+// Validate reads the login of a child, which the daemon acts on. The rest of a state is a report.
+func (f LauncherState) Validate() error {
+	if f.Child == nil {
 		return nil
 	}
-	switch id := f.AgentSecrets; {
+	return validateAgentSecrets("launcher_state child", f.Child.AgentSecrets)
+}
+
+func validateAgentSecrets(kind string, id *AgentSecretsHello) error {
+	switch {
+	case id == nil:
+		return nil
 	case id.Thumbprint == "":
-		return fmt.Errorf("%w: hello2 agentSecrets carries no thumbprint", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets carries no thumbprint", ErrMalformedFrame, kind)
 	case !thumbprintShape.MatchString(id.Thumbprint):
-		return fmt.Errorf("%w: hello2 agentSecrets thumbprint is not a base64url SHA-256", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets thumbprint is not a base64url SHA-256", ErrMalformedFrame, kind)
 	case id.PodToken == "":
-		return fmt.Errorf("%w: hello2 agentSecrets carries no podToken", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets carries no podToken", ErrMalformedFrame, kind)
 	case strings.Count(id.PodToken, ".") != 2:
-		return fmt.Errorf("%w: hello2 agentSecrets podToken is not a JWT", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets podToken is not a JWT", ErrMalformedFrame, kind)
 	}
 	return nil
 }
@@ -1125,7 +1155,7 @@ func (f LauncherStart) Validate() error {
 			return fmt.Errorf("%w: launcher_start argv holds %s %d times, want it exactly once for resumeSession", ErrMalformedFrame, resume, held)
 		}
 	}
-	return nil
+	return f.validateAgent()
 }
 
 // Validate refuses an adoption the launcher cannot act on before it writes anything: one with no
@@ -1372,6 +1402,26 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LegionSetModel](trimmed)
 	case TypeTurnEndAck:
 		return decodeInto[TurnEndAck](trimmed)
+	case TypeLauncherStartTask:
+		return decodeInto[LauncherStartTask](trimmed)
+	case TypeLauncherStartTaskAnswer:
+		return decodeInto[LauncherStartTaskAnswer](trimmed)
+	case TypeLauncherTurnEnded:
+		return decodeInto[LauncherTurnEnded](trimmed)
+	case TypeLauncherTurnEndedAnswer:
+		return decodeInto[LauncherTurnEndedAnswer](trimmed)
+	case TypeLauncherSavedReport:
+		return decodeInto[LauncherSavedReport](trimmed)
+	case TypeLauncherSavedReportAnswer:
+		return decodeInto[LauncherSavedReportAnswer](trimmed)
+	case TypeLauncherCancelTurn:
+		return decodeInto[LauncherCancelTurn](trimmed)
+	case TypeLauncherCancelTurnAnswer:
+		return decodeInto[LauncherCancelTurnAnswer](trimmed)
+	case TypeLauncherCompact:
+		return decodeInto[LauncherCompact](trimmed)
+	case TypeLauncherCompactAnswer:
+		return decodeInto[LauncherCompactAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

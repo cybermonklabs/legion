@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { CARD_DELIVERED_ENTRY } from "../src/card-age";
 import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
@@ -44,6 +44,7 @@ const ENVOY_KINDS = [
   DISPATCH_FIRST_ENTRY,
   ENDED_SUBAGENT_MAIL_ENTRY,
   HANDLED_ATTEMPT_ENTRY,
+  HOST_RECORD_ENTRY,
   MESSAGE_TAKEN_ENTRY,
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,

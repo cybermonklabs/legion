@@ -5,6 +5,7 @@ import { agentRow, setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getAgentStates, listMyReplies } from "./api";
 import { controlRow } from "./filters";
 import { typeFilterCount } from "./inbox-filter";
+import { selectedRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -125,9 +126,10 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await expect(agentRow(page, THREAD_SESSION.session_id)).toHaveCount(1);
-    await expect(page.getByRole("link", { name: /^New repl/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^New repl/ })).toHaveCount(0);
 
     await page.goto("/");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", agentRowId(seeded.accepted));
     await expect(moreOf(page)).toHaveCount(0);
     const late = await seedCommentThread(
       seeded.issueKey,
