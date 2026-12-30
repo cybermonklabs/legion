@@ -20,7 +20,16 @@ import {
   type Turn,
   update,
 } from "./session-state";
-import { answered, blocked, heard, isClosed, longer, named, type Pace } from "./session-waits";
+import {
+  answered,
+  blocked,
+  heard,
+  isClosed,
+  longer,
+  named,
+  opened,
+  type Pace,
+} from "./session-waits";
 
 function paceOf(turn: Turn, attempt: Attempt): Pace {
   return attempt.kind === "refuse"
@@ -46,9 +55,10 @@ function settle(
 ): void {
   remove(turn, kind, call);
   const pace = turn.state.lanes[kind];
-  if (!canClear || isClosed(pace, turn.now)) return;
-  const isRepeated = turn.state.attempts.some((attempt) => attempt.kind === kind);
-  lane(turn, kind, isRepeated ? answered(pace, turn.now) : {});
+  if (!canClear) return;
+  if (!turn.state.attempts.some((attempt) => attempt.kind === kind))
+    lane(turn, kind, opened(pace, turn.now));
+  else if (!isClosed(pace, turn.now)) lane(turn, kind, answered(pace, turn.now));
 }
 
 export function malformed(turn: Turn, call: number): void {
@@ -205,8 +215,8 @@ function listAnswered(
 function owesRead(turn: Turn): void {
   update(turn, { mailbox: outdateReads(turn.state.mailbox) });
   const { attempts, lanes } = turn.state;
-  if (!attempts.some(({ kind }) => kind === "mail") && !isClosed(lanes.mail, turn.now))
-    lane(turn, "mail", {});
+  if (!attempts.some(({ kind }) => kind === "mail"))
+    lane(turn, "mail", opened(lanes.mail, turn.now));
 }
 
 function pageAnswered(
