@@ -51,10 +51,12 @@ fn who_reads_its_variables_knows_the_root_that_one_holds() {
 }
 
 #[test]
-fn what_another_process_was_started_with_is_nothing_that_a_process_reads_about_itself() {
+fn a_program_that_reads_the_variables_of_who_started_it_knows_the_root_that_one_holds() {
     let scratch = Scratch::new("place-another");
     let below = scratch.at.join("x").display().to_string();
-    assert!(!knows(&scratch.at, &scratch.at, &[ODD, "child-reads", "environ"], &below));
+    assert!(knows(&scratch.at, &scratch.at, &[ODD, "child-reads", "environ"], &below));
+    assert!(!knows(&scratch.at, &scratch.at, &[ODD, "child-reads", "environ"], "/nowhere"), "the control");
+    assert!(!knows(&scratch.at, &scratch.at, &[ODD, "child-reads", "status"], &below), "nothing of it is there");
 }
 
 #[test]
