@@ -396,6 +396,7 @@ func TestFirstLocalOwnerAloneTaskStartsTheChildArchitectInItsParentTree(t *testi
 
 type unstartedOwnerLaunchClient struct {
 	localOwnerAloneLaunchClient
+	dispatch.RunReports
 	retired    []uint64
 	mismatched []uint64
 }
