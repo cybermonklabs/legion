@@ -190,7 +190,7 @@ func versionAnswerType(stored string) string {
 	return cmp.Or(stored, "application/octet-stream")
 }
 
-func (s *Server) BytelessVersionRefusal(artifactID string, number int, sha *string) *ApiError {
+func (s *Server) BytelessVersionRefusal(artifactID string, number int, sha *string) *apicode.Refused {
 	if s.Deps.Files == nil {
 		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", Deref(sha))
 		return Errorf(apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
