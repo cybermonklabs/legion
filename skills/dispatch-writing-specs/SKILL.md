@@ -10,7 +10,7 @@ metadata:
 Agree on the design in Dispatch.
 Brainstorming covers the design.
 
-On an issue with no parent where a person has written in its conversation tree (the post's event names `under`), read `skill://dispatch-writing-specs/references/conversation-tree.md` now and follow it in place of everything here before "The plan".
+On an issue with no parent where a person has written in its conversation tree (the post's event names `under`), read `skill://dispatch-writing-specs/references/conversation-tree.md` and its commands in `skill://dispatch-writing-specs/references/conversation-tree-commands.md` now, and follow them in place of everything here before "The plan".
 
 **Done when:** The spec states the agreed outcomes and limits, and `verification.md` names the evidence and failures for them.
 
@@ -78,17 +78,6 @@ Part | Content
   Without the person's approval, remove the proposal alone. Keep each requirement that the person approved.
   An engineering choice that keeps the approved outcomes and adds no outcome or stronger guarantee needs no label. Put it in `Design` or the plan.
 
-- **Price what costs time.**
-  A requirement or check that names a wait of hours or days, a soak, a recurring job or alert, a production re-read of what a `before_merge` check proved, or a dependency on another change merging first states in its own text what it costs and what is lost without it.
-  Delete it where nothing is lost.
-
-- **Give each delivery a finish line.**
-  Do not add recurring duties to a delivery in progress.
-  After approval, treat a person's request to change the deliverable as a proposed requirement change to this spec.
-  A new issue is only for work a person must see or decide separately.
-  Resolve circular release conditions with a recorded decision.
-  If a release condition follows from a person's decision, get that person's decision before changing it.
-
 ## Rules for the text
 
 - Write the spec in `skill://asd-ste100`'s strict mode.
@@ -96,8 +85,6 @@ Part | Content
 - Describe the current design, not the person or how people reached it.
   Keep their words out of quotes and uploads.
   Link to what the person wrote, not to a spec's or proxy's retelling of it.
-
-- Call their words a rule only if they did.
 
 - Cite code by file and symbol, not by line number.
 

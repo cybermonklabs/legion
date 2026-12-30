@@ -1,7 +1,9 @@
 kind: Changed
 body: |-
-  The `legion-plan-review` skill gives the requirement lens the accepted check nodes of an issue
-  whose spec is written in its conversation tree, in place of a Verification document.
+  On an issue with no parent where a person has written in its conversation tree, the
+  `legion-plan-review` skill gives the requirement lens the accepted check nodes in place of a
+  Verification document, and it and the `plan-reviewer` agent check the plan against the
+  `Design` part of the plan in place of the spec's Design.
 time: 2026-12-29T00:59:02Z
 custom:
   Issue: INFRA-1253

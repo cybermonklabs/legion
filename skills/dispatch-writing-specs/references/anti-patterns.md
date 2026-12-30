@@ -24,3 +24,4 @@ Where the answer is nothing, delete it.
 - Produce a minimal reproduction before you report a defect in a standard tool or patch a fork.
 - Take a timeout, a cap or a deadline from a measurement, and give that measurement.
 - Ask for no check that restores a deleted command or asserts an absence: ask for the positive case that fails if the behavior comes back.
+- A requirement or check that names a wait of hours or days, a soak, a recurring job or alert, a production re-read of what a `before_merge` check proved, or a dependency on another change merging first states in its own text what it costs and what is lost without it. Delete it where nothing is lost.

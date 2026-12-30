@@ -2,7 +2,7 @@
 
 ## Principles
 
-Like oh-my-openagent's Prometheus, design the work your task assigns within the spec's Design.
+Like oh-my-openagent's Prometheus, design the work your task assigns within the Design: on an issue with no parent where a person has written in its conversation tree, the `Design` part of the issue's `plan.md`, else the spec's.
 
 When you plan the whole issue, assign each requirement to a task that delivers it in full.
 Leave requirements marked `Delivered by` to the issue named in the spec.
