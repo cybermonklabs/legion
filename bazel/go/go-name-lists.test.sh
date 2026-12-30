@@ -1854,6 +1854,54 @@ extra="$(tagged_leg leanlink)"$'\n'
 run_check model_tag_not_given
 only_findings "a model manifest that does not give that tag is refused, with one finding" \
   "tests/models/manifest.json: demo go_tests comparison names ^TestLean\$, which no _test.go file of $other that a linux/amd64 build compiles declares"
+# The models test of machine, which declares one Go test binary of $other. $1 is the gotags of that binary,
+# and $2 the tags that the declaration gives it.
+machine_test() {
+  RULE_GOTAGS=$1 rule "//$other:demo_lean" go_test auto "ci-inner,manual" -
+  leg_rule machine proofs "other, given = '$other', dict($2)"'
+declared, args[-2] = None, "machine"
+data = [f"//{other}:demo_lean", "//bazel/go:test2json"]
+env["MODELS_GO_TEST_BINARY"] = json.dumps({
+    "model": "machine", "module": other, "package": ".", "import_path": "example.com/other",
+    "binary": f"$(rlocationpath {data[0]})", "test2json": "$(rlocationpath //bazel/go:test2json)", **given})'
+}
+machine_lean='machine["go_tests"] += [dict(go_tests(lean="^TestLean$")[0], module="packages/daemon/internal/other", tags=["leanlink"])]; machine["properties"] += holds(leanAgrees="lean")'
+machine_plain='machine["go_tests"] += [dict(go_tests(plain="^TestA$")[0], module="packages/daemon/internal/other")]; machine["properties"] += holds(plainAgrees="plain")'
+model_manifest "$machine_lean; $machine_plain"
+extra="$(machine_test leanlink 'tags=["leanlink"]')"$'\n'
+run_check model_inner_tag_held
+check "a model's Go test binary with the tag that its declaration and its Go test give is accepted" "$(is "$status:$out" '0:')"
+[ "$status:$out" = '0:' ] || show_run
+extra="$(machine_test '' 'tags=["leanlink"]')"$'\n'
+run_check model_inner_tag_not_built
+only_findings "the same declaration of a binary without that tag is refused, with one finding" \
+  "$pkg:demo_machine: MODELS_GO_TEST_BINARY gives //$other:demo_lean the tags leanlink, which its gotags do not hold"
+extra="$(machine_test '' '')"$'\n'
+run_check model_inner_other_build
+check "an untagged binary is accepted beside a tagged Go test of its package, which has another build" "$(is "$status:$out" '0:')"
+[ "$status:$out" = '0:' ] || show_run
+model_manifest "$machine_lean"
+run_check model_inner_only_other_build
+check "and is accepted where that tagged Go test is the only one of its package" "$(is "$status:$out" '0:')"
+[ "$status:$out" = '0:' ] || show_run
+model_manifest
+run_check model_inner_no_test
+only_findings "and is refused where the model has no CI Go test in its package, with one finding" \
+  "$pkg:demo_machine: MODELS_GO_TEST_BINARY does not name its held inner and converter for a CI Go test in the model manifest"
+model_manifest "$machine_lean; machine[\"go_tests\"][-1][\"tags\"] = [\"smoke\", \"leanlink\"]"
+extra="$(machine_test '' 'tags=["leanlink", "smoke"]')"$'\n'
+run_check model_inner_tag_order
+only_findings "a binary without the tags that its declaration gives in another order is refused, with one finding" \
+  "$pkg:demo_machine: MODELS_GO_TEST_BINARY gives //$other:demo_lean the tags leanlink, smoke, which its gotags do not hold"
+model_manifest "$machine_plain"
+extra="$(machine_test '' 'tags=["leanlink"]')"$'\n'
+run_check model_inner_tag_of_no_test
+only_findings "a binary without its declaration's tag is refused where the only CI Go test has no tag, with one finding" \
+  "$pkg:demo_machine: MODELS_GO_TEST_BINARY gives //$other:demo_lean the tags leanlink, which its gotags do not hold"
+extra="$(machine_test leanlink,smoke 'tags=["leanlink"]')"$'\n'
+run_check model_inner_extra_tag
+check "and is accepted with that tag and one that its declaration does not give" "$(is "$status:$out" '0:')"
+[ "$status:$out" = '0:' ] || show_run
 extra=
 model_manifest 'machine["go_tests"][0].update(run="^TestGone$", tags=["smoke"])'
 run_check model_tag_names_nothing
