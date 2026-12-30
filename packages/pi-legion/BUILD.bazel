@@ -160,7 +160,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/daemon/internal/prompts:roles/controller.md",
     "//packages/daemon/internal/workflow:all_files",
-    "//packages/dispatch:all_files",
+    "//packages/dispatch:controller_scenario_inputs",
     "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
@@ -640,6 +640,11 @@ filegroup(
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["extensions/legion.ts"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(

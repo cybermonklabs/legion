@@ -53,6 +53,11 @@ func Answered(t testing.TB, options ...ConnectOption) []ConnectOption {
 	return bustest.Answered(t, options...)
 }
 
+func Held(t testing.TB, options ...ConnectOption) []ConnectOption {
+	t.Helper()
+	return bustest.Held(t, options...)
+}
+
 func AnsweredOnTheWallClock(t testing.TB, options ...ConnectOption) []ConnectOption {
 	t.Helper()
 	return bustest.AnsweredOnTheWallClock(t, options...)

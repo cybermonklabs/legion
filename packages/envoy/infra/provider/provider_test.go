@@ -235,7 +235,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.True(t, hub.IsComponent)
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
-		"natsReplicas", "streamMaxBytes", "streamsOperatorMade", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
+		"natsReplicas", "streamMaxBytes", "streamsOperatorMade", "notificationsRetention", "maxFileStoreGb", "syncAlways", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
 		"tailnet", "tailnetAuthKey", "tailnetIdentity",
@@ -474,6 +474,14 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, outsideTake.Plain)
 	require.False(t, outsideTake.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "requireOutsideTaskArchitectSession")
+	require.Equal(t, "array", dispatch.InputProperties["signingKeys"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchSigningKey", dispatch.InputProperties["signingKeys"].Items.Ref)
+	require.NotContains(t, dispatch.RequiredInputs, "signingKeys")
+	for _, input := range []string{"pushKeySecretName", "pushKeySecretKey", "keepGeneratedPushKey", "signInClientSecretName", "signInClientSecretKey", "listenerSharedToken"} {
+		require.True(t, dispatch.InputProperties[input].Plain, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
 	require.NotContains(t, dispatch.InputProperties, "nativeRemovalStep")
 	existingCluster := dispatch.InputProperties["existingCluster"]
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchCluster", existingCluster.Ref)

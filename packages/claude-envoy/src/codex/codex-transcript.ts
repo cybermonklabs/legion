@@ -2,14 +2,17 @@ import { createHash } from "node:crypto"
 import { type FSWatcher, type Stats, watch } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
 import { basename } from "node:path"
+import { fileURLToPath } from "node:url"
 import {
   type AgentStreamDeliveredMessage,
+  type AgentStreamEventKind,
   type AgentStreamSubagentState,
   agentStreamCardOrigin,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
+import { shellQuote } from "@legion/envoy-client/shell-quote"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import { rememberBounded } from "../bounded-set"
 import {
@@ -61,6 +64,7 @@ export type CodexTranscriptEvent =
       readonly id: string
       readonly origin: string
       readonly content?: string
+      readonly eventKind?: AgentStreamEventKind
       readonly notice?: string
       readonly card?: true
       readonly paths?: readonly string[]
@@ -98,6 +102,7 @@ export type CodexTranscriptEvent =
       readonly endedAt: number | undefined
       readonly exitCode?: number
       readonly changes?: readonly CodexFileChange[]
+      readonly call?: CodexItemCall
       readonly at: number
     }
 
@@ -105,6 +110,14 @@ export interface CodexFileChange {
   readonly path: string
   readonly change: "add" | "delete" | "update"
   readonly text: string
+}
+
+export interface CodexItemCall {
+  readonly name: string
+  readonly namespace?: string
+  readonly arguments: string
+  readonly output: string
+  readonly failed: boolean
 }
 
 export type CodexAgentStatus =
@@ -248,6 +261,18 @@ function contextOrigin(kind: string): string {
       return "Codex compaction"
     default:
       return "Codex context"
+  }
+}
+
+function contextKind(origin: string): AgentStreamEventKind | undefined {
+  switch (origin) {
+    case "Codex compaction":
+      return "compaction"
+    case "Codex shell command":
+    case "Codex agent message":
+      return undefined
+    default:
+      return "notice"
   }
 }
 
@@ -655,7 +680,15 @@ function contextEvents(
     }
     if (words === undefined) return []
     if (holdsPrompt(role, words, kind)) {
-      return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
+      return [
+        {
+          at,
+          eventKind: "notice",
+          id: itemId,
+          kind: "event",
+          origin: "Codex instructions changed",
+        },
+      ]
     }
     if (role === "developer" && kind !== "generic.turn_aborted") {
       if (
@@ -670,7 +703,7 @@ function contextEvents(
           ? deliveries.context(words)
           : undefined
       return delivered === undefined
-        ? [{ at, content: words, id: itemId, kind: "event", origin }]
+        ? [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
         : hookEvents(delivered, itemId, at)
     }
     const origin =
@@ -678,6 +711,7 @@ function contextEvents(
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
     const notice = noticeBody(role, kind, words)
+    const eventKind = contextKind(origin)
     return [
       {
         at,
@@ -685,6 +719,7 @@ function contextEvents(
         id: itemId,
         kind: "event",
         origin,
+        ...(eventKind !== undefined && { eventKind }),
         ...(notice !== undefined && { notice }),
       },
     ]
@@ -794,6 +829,88 @@ function fileChanges(value: unknown): CodexFileChange[] {
   return changes
 }
 
+const SHELLS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash"])
+
+export function commandLine(argv: unknown): string | undefined {
+  if (!Array.isArray(argv) || !argv.every((arg) => typeof arg === "string")) return undefined
+  const [program = "", flag, script = ""] = argv
+  const shell = SHELLS.has(program.slice(program.lastIndexOf("/") + 1))
+  const line =
+    shell && argv.length === 3 && (flag === "-c" || flag === "-lc")
+      ? script
+      : argv.map(shellQuote).join(" ")
+  return line.trim() === "" ? undefined : line
+}
+
+function localPath(value: unknown): string | undefined {
+  const given = text(value)
+  if (given === undefined || !given.startsWith("file:")) return given
+  try {
+    return fileURLToPath(given)
+  } catch {
+    return undefined
+  }
+}
+
+const PATCH_VERBS = { add: "Add", delete: "Delete", update: "Update" } as const
+
+function patchText(changes: readonly CodexFileChange[]): string {
+  const lines = ["*** Begin Patch"]
+  for (const { change, path, text: written } of changes) {
+    lines.push(`*** ${PATCH_VERBS[change]} File: ${path}`)
+    const body = written.endsWith("\n") ? written.slice(0, -1) : written
+    if (change === "delete" || written === "") continue
+    lines.push(...body.split("\n").map((line) => (change === "add" ? `+${line}` : line)))
+  }
+  return `${[...lines, "*** End Patch"].join("\n")}\n`
+}
+
+function itemCall(item: Json): CodexItemCall | undefined {
+  const status = text(item["status"])
+  const stopped = status === "failed" || status === "declined"
+  switch (item["type"]) {
+    case "CommandExecution": {
+      const cmd = commandLine(item["command"])
+      if (cmd === undefined || item["source"] === "user_shell") return undefined
+      const workdir = localPath(item["cwd"])
+      return {
+        arguments: JSON.stringify({ cmd, ...(workdir === undefined ? {} : { workdir }) }),
+        failed: stopped,
+        name: "exec_command",
+        output: text(item["aggregated_output"]) ?? "",
+      }
+    }
+    case "FileChange":
+      return {
+        arguments: patchText(fileChanges(item["changes"])),
+        failed: stopped,
+        name: "apply_patch",
+        output: [text(item["stdout"]), text(item["stderr"])].filter(Boolean).join("\n"),
+      }
+    case "McpToolCall":
+    case "DynamicToolCall": {
+      const name = text(item["tool"])
+      if (name === undefined) return undefined
+      const mcp = item["type"] === "McpToolCall"
+      const result = record(item["result"])
+      const error = mcp ? text(record(item["error"])?.["message"]) : text(item["error"])
+      const namespace = mcp ? `mcp__${text(item["server"]) ?? ""}` : text(item["namespace"])
+      return {
+        arguments: JSON.stringify(item["arguments"] ?? {}),
+        failed:
+          status === "failed" ||
+          error !== undefined ||
+          (mcp ? result?.["isError"] === true : item["success"] === false),
+        name,
+        ...(namespace === undefined ? {} : { namespace }),
+        output: error ?? contentText(mcp ? result?.["content"] : item["content_items"]),
+      }
+    }
+    default:
+      return undefined
+  }
+}
+
 function toolItem(payload: Json, item: Json, callId: string, at: number): CodexTranscriptEvent[] {
   if (!TOOL_ITEMS.has(item["type"])) return []
   const exitCode = item["exit_code"]
@@ -801,6 +918,7 @@ function toolItem(payload: Json, item: Json, callId: string, at: number): CodexT
     item["type"] === "FileChange" && item["status"] === "completed"
       ? fileChanges(item["changes"])
       : undefined
+  const call = itemCall(item)
   return [
     {
       at,
@@ -810,6 +928,7 @@ function toolItem(payload: Json, item: Json, callId: string, at: number): CodexT
       startedAt: millis(payload["started_at_ms"]),
       ...(typeof exitCode === "number" && Number.isSafeInteger(exitCode) ? { exitCode } : {}),
       ...(changes === undefined ? {} : { changes }),
+      ...(call === undefined ? {} : { call }),
     },
   ]
 }
@@ -842,8 +961,19 @@ function lineEvents(
       typeof line["ordinal"] === "number"
         ? `codex-line-${line["ordinal"]}`
         : `codex-${text(line["timestamp"]) ?? "undated"}-${createHash("sha256").update(raw).digest("hex").slice(0, 16)}`)
-  const event = (origin: string, content?: string): CodexTranscriptEvent[] => [
-    { at, id: id(), kind: "event", origin, ...(content === undefined ? {} : { content }) },
+  const event = (
+    origin: string,
+    content?: string,
+    eventKind?: AgentStreamEventKind,
+  ): CodexTranscriptEvent[] => [
+    {
+      at,
+      id: id(),
+      kind: "event",
+      origin,
+      ...(content === undefined ? {} : { content }),
+      ...(eventKind === undefined ? {} : { eventKind }),
+    },
   ]
   const kind = text(payload["type"])
   switch (line["type"]) {
@@ -915,7 +1045,7 @@ function lineEvents(
     case "inter_agent_communication":
       return event(agentOrigin(payload["author"]), text(payload["content"]))
     case "compacted":
-      return event("Codex compaction", text(payload["message"]))
+      return event("Codex compaction", text(payload["message"]), "compaction")
     case "response_item": {
       if (kind === "message") {
         const kinds = contentKinds(payload)
@@ -947,13 +1077,14 @@ function lineEvents(
         ]
       }
       if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {
-        return event("Codex compaction")
+        return event("Codex compaction", undefined, "compaction")
       }
       if (kind === "configuration_update") {
         const effort = text(record(payload["reasoning"])?.["effort"])
         return event(
           "Codex configuration update",
           effort === undefined ? undefined : `Reasoning effort: ${effort}`,
+          "notice",
         )
       }
       if (kind === "reasoning") {
