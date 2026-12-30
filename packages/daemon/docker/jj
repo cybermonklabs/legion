@@ -191,6 +191,7 @@ if [ "$at" -gt 0 ]; then
   case "$word" in
     git) [ "$next" = push ] || run "$@" ;;
     gerrit) [ "$next" = upload ] || run "$@" ;;
+    lattice) [ "$next" = publish ] || run "$@" ;;
     "" | *[!A-Za-z0-9_-]*) ;;
     *) case "$builtins" in *" $word "*) run "$@" ;; esac ;;
   esac
@@ -226,6 +227,11 @@ while :; do
       gerrit)
         final=builtin
         [ "$next" = upload ] && final=push
+        break
+        ;;
+      lattice)
+        final=builtin
+        [ "$next" = publish ] && final=push
         break
         ;;
       "") refuse "jj's command word is empty, which jj runs as an alias named \"\" and this wrapper does not read" ;;
@@ -407,7 +413,7 @@ while [ "$k" -lt "$#" ]; do
 done
 [ "$before" -gt 0 ] || argv="$argv$last"
 eval "set -- $argv"
-if [ "$final" = push ] && [ "$word" = git ]; then
+if [ "$final" = push ] && { [ "$word" = git ] || [ "$word" = lattice ]; }; then
   exec "$legion" jj --real "$real" -- "$force" --config-file=/dev/null "$@"
 fi
 run "$@"

@@ -7,17 +7,24 @@ import (
 )
 
 type jjPush struct {
-	args       []string
-	push       bool
-	leave      bool
-	options    []string
-	repository bool
-	end        int
-	configEnd  int
-	pushOnly   map[int]bool
-	noSnapshot bool
-	quiet      bool
-	revisions  []jjRevision
+	args        []string
+	push        bool
+	leave       bool
+	options     []string
+	repository  bool
+	end         int
+	configEnd   int
+	pushOnly    map[int]bool
+	noSnapshot  bool
+	quiet       bool
+	revisions   []jjRevision
+	lattice     bool
+	branch      string
+	lease       string
+	revisionArg string
+	unreadable  bool
+	help        bool
+	atOperation bool
 }
 
 func (p jjPush) revision(i int) (prefix, argument string) {
@@ -43,7 +50,7 @@ type jjRevision struct{ index, offset int }
 
 var jjGlobalValues = slices.Concat(jjWordValues, []string{"--config-toml"})
 
-var jjPushValues = slices.Concat(jjGlobalValues, []string{"--remote", "-b", "--bookmark", "-t", "--tag", "-r", "--revision", "--revisions", "-c", "--change", "--named", "-o", "--option"})
+var jjPushValues = slices.Concat(jjGlobalValues, []string{"--remote", "-b", "--bookmark", "-t", "--tag", "-r", "--revision", "--revisions", "-c", "--change", "--named", "-o", "--option", "--branch", "--expect-git-head"})
 
 type jjOccurrence struct {
 	name               string
@@ -59,6 +66,7 @@ func readJJPush(args []string) jjPush {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
+			p.unreadable = p.unreadable || i+1 != len(args)
 			p.end = i
 			break
 		}
@@ -69,18 +77,23 @@ func readJJPush(args []string) jjPush {
 		name, offset, option := jjOption(arg, values)
 		if !option {
 			switch {
-			case arg == "--dry-run" || jjHelpWord(arg):
-				p.leave = true
+			case jjHelpWord(arg):
+				p.leave, p.help = true, true
+			case arg == "--dry-run":
+				p.leave, p.unreadable = true, true
 			case arg == "--debug" || arg == "--no-integrate-operation" || arg == "--ignore-immutable":
 				p.pushOnly[i] = true
 			case arg == "--quiet":
 				p.pushOnly[i], p.quiet = true, true
 			case arg == "--ignore-working-copy":
 				p.pushOnly[i], p.noSnapshot = true, true
+			case arg == "--no-pager":
 			default:
 				if !strings.HasPrefix(arg, "-") && len(pair) < 2 {
 					pairAt[len(pair)] = i
 					pair = append(pair, arg)
+				} else {
+					p.unreadable = true
 				}
 			}
 			continue
@@ -88,6 +101,7 @@ func readJJPush(args []string) jjPush {
 		first, at := i, i
 		if offset < 0 {
 			if i+1 == len(args) {
+				p.unreadable = true
 				break
 			}
 			i++
@@ -103,17 +117,31 @@ func readJJPush(args []string) jjPush {
 				configLevel = len(pair)
 			}
 		case "--at-operation", "--at-op":
-			p.leave = true
+			p.leave, p.atOperation = true, true
 		case "--color":
 			for j := first; j <= at; j++ {
 				p.pushOnly[j] = true
 			}
-		case "-c", "--change", "-r", "--revision", "--revisions":
+		case "-r", "--revision":
+			p.unreadable = p.unreadable || p.revisionArg != ""
+			p.revisionArg = args[at][offset:]
+			p.revisions = append(p.revisions, jjRevision{index: at, offset: offset})
+		case "--branch":
+			p.unreadable = p.unreadable || p.branch != ""
+			p.branch = args[at][offset:]
+		case "--expect-git-head":
+			p.unreadable = p.unreadable || p.lease != ""
+			p.lease = args[at][offset:]
+		case "-c", "--change", "--revisions":
+			p.unreadable = true
 			p.revisions = append(p.revisions, jjRevision{index: at, offset: offset})
 		case "--named":
+			p.unreadable = true
 			if eq := strings.IndexByte(args[at][offset:], '='); eq >= 0 {
 				p.revisions = append(p.revisions, jjRevision{index: at, offset: offset + eq + 1})
 			}
+		default:
+			p.unreadable = true
 		}
 	}
 	for k, o := range occurrences {
@@ -127,6 +155,7 @@ func readJJPush(args []string) jjPush {
 		p.configEnd = pairAt[configLevel]
 	}
 	p.push = len(pair) == 2 && pair[0] == "git" && pair[1] == "push"
+	p.lattice = len(pair) == 2 && pair[0] == "lattice" && pair[1] == "publish"
 	return p
 }
 

@@ -158,6 +158,66 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	return pass.end(what)
 }
 
+// NativePush runs the configured push rules over records read from a Lattice revision range.
+func (g *Guard) NativePush(ctx context.Context, url, ref string, read func(func(Record) error) error) error {
+	const what = "the Lattice publish"
+	check, err := g.sharedCheck(what)
+	if err != nil {
+		return err
+	}
+	defer check.remove()
+	rules, err := g.rules(what)
+	if err != nil {
+		return err
+	}
+	if check.path == "" && rules == nil {
+		return nil
+	}
+	public, err := g.scanThrough(ctx, what, RepoFromURL(url))
+	if err != nil || !public {
+		return err
+	}
+	var input strings.Builder
+	var submit func(Record) error
+	var verdict func(string) error
+	if rules != nil {
+		pass := rules.newPass(ctx)
+		submit, verdict = pass.add, pass.end
+	}
+	add := func(record Record) error {
+		if check.path != "" {
+			input.WriteString(record.Text)
+			input.WriteByte('\n')
+		}
+		if submit != nil {
+			return submit(record)
+		}
+		return nil
+	}
+	if err := add(RefRecord(ref)); err != nil {
+		return verdict(what)
+	}
+	if err := read(add); err != nil {
+		if verdict != nil {
+			if result := verdict(what); result != nil {
+				return result
+			}
+		}
+		return &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+	}
+	if check.path != "" {
+		if err := g.shared(ctx, what, child{
+			argv: modeArgv(check.path, "check-public-text", "-"), stdin: strings.NewReader(input.String()),
+		}); err != nil {
+			return err
+		}
+	}
+	if verdict != nil {
+		return verdict(what)
+	}
+	return nil
+}
+
 func (g *Guard) planPush(ctx context.Context, req PushRequest, what string) (*pushRead, error) {
 	slug := RepoFromURL(req.URL)
 	public, err := g.scanThrough(ctx, what, slug)

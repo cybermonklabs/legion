@@ -86,6 +86,44 @@ func TestLatticeWorkReadUsesLatticeAndOriginBookmarks(t *testing.T) {
 	}
 }
 
+func TestLatticeReleaseReadRecognizesAnEarlierPublishedHead(t *testing.T) {
+	t.Parallel()
+	dir := makeLatticeLayout(t)
+	gitID := strings.Repeat("d", 40)
+	merged := strings.Repeat("e", 64)
+	held := strings.Repeat("a", 64)
+	pair := filepath.Join(dir, ".jj/repo/legion-published", gitID, merged)
+	if err := os.MkdirAll(filepath.Dir(pair), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pair, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		switch {
+		case slices.Contains(args, "map-ids"):
+			return "", &commandExitError{code: 4, stdout: gitID + " -\n"}
+		case !slices.Contains(args, "log"):
+			return "", fmt.Errorf("unexpected read %q", args)
+		case slices.Contains(args, `commit_id ++ " " ++ empty`):
+			return held + " true", nil
+		case slices.Contains(args, "--config-file"):
+			body, err := os.ReadFile(args[slices.Index(args, "--config-file")+1])
+			if err != nil || strings.Contains(string(body), "commit_id("+merged+")") {
+				return "", err
+			}
+			return merged, nil
+		}
+		return "", nil
+	}
+	if changed, count, err := ReadReleaseWork(run, "jj", dir, "", []string{gitID}); err != nil || changed || count != 0 {
+		t.Errorf("restored release read = %t, %d, %v, want zero work after the pull request merged", changed, count, err)
+	}
+	if changed, count, err := ReadReleaseWork(run, "jj", dir, "", nil); err != nil || changed || count != 1 {
+		t.Errorf("release read without merged head = %t, %d, %v, want one unpublished commit", changed, count, err)
+	}
+}
+
 func TestLatticeTaskCopySharesTheIssueRepository(t *testing.T) {
 	t.Parallel()
 	dir := makeLatticeLayout(t)
@@ -93,7 +131,7 @@ func TestLatticeTaskCopySharesTheIssueRepository(t *testing.T) {
 	id := strings.Repeat("a", 64)
 	var added []string
 	run := latticeTaskRunner(func(c Command) (Result, error) {
-		if c.Argv[0] != "jj" {
+		if c.Argv[0] != "jj" || slices.Contains(c.Argv, "git") {
 			return Result{}, fmt.Errorf("a Git step ran: %q", c.Argv)
 		}
 		switch {

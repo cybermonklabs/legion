@@ -37,12 +37,16 @@ type virtualCopy struct {
 func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string), virtual *virtualCopy) error {
 	cloneDir := workspace.Clone
 	workspaceName := filepath.Base(workspace.Dir)
-	remote := workspace.Bookmark + "@origin"
+	remote, tracking := workspace.Bookmark+"@origin", originRow(workspace.Bookmark)
 	rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
 	if err != nil {
 		return err
 	}
 	local, origin := rows.local, rows.origin
+	if workspace.Lattice && !origin.present && !origin.conflict {
+		origin = rows.lattice
+		remote, tracking = workspace.Bookmark+"@lattice", latticeRow(workspace.Bookmark)
+	}
 	var setAside []string
 	if local.conflict && local.hasDeletedSide() && origin.tracked && !origin.present && !workspace.TaskCopy {
 		if setAside, err = undescribedMove(ctx, run, workspace, local); err != nil {
@@ -59,7 +63,7 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 	case local.present && !local.conflict:
 		revision = local.added[0]
 	case origin.present:
-		if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(workspace.Bookmark)); err != nil {
+		if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", tracking); err != nil {
 			return err
 		}
 		revision = origin.added[0]
@@ -74,6 +78,9 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 	}
 	if revision == "" {
 		if workspace.TaskCopy {
+			if workspace.Lattice {
+				return fmt.Errorf("Branch %s has no local, published or imported bookmark. Prepare the branch with the working-copy command in the task brief", workspace.Bookmark)
+			}
 			return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin. Could not create workspace %s. Use the working-copy instructions in the task brief to prepare the branch on origin",
 				workspace.Bookmark, cloneDir, workspace.Dir)
 		}
@@ -262,7 +269,7 @@ func (r bookmarkRow) hasDeletedSide() bool {
 }
 
 type bookmarkRows struct {
-	local, origin bookmarkRow
+	local, origin, lattice bookmarkRow
 }
 
 // bookmarkRowTemplates print one row per side of a bookmark, its added and removed targets the
@@ -332,6 +339,8 @@ func parseBookmarkRows(out string) (rows bookmarkRows, bad string, ok bool) {
 			rows.local = row
 		case "origin":
 			rows.origin = row
+		case "lattice":
+			rows.lattice = row
 		}
 	}
 	return rows, "", true
