@@ -86,7 +86,12 @@ import (
 // read of its own, so a verdict reached before both are known says nothing about the stored issue,
 // and applying it would take the issue from a merged pull request that no later event restores.
 // The issue is only kept, never given: a pull request credited to nobody stays so until its ids
-// hold an issue. The rule a head write stores follows from the issue the row ends with
+// hold an issue. The one credit not kept is a merged pull request's certified cut-list credit under
+// the read's own ids (creditCut), which GitHub's 250-commit list may have given to the wrong issue:
+// an issue that the known ids hold replaces it, and where none does the write clears it and is
+// incomplete. The cleared row keeps creditCut with no issue as the sign that it waits, and each
+// later write is incomplete too until the ids are known: a complete one would say that the pull
+// request has no issue. The rule a head write stores follows from the issue the row ends with
 // (PullRequestHead.attributionRules), since a write that did not read every source keeps the row's.
 // A row that keeps an issue this way stores attributionRuleUnidentified. A row that ends with no
 // issue and that an id recorded later could credit stores attributionRuleUncredited: it names an
@@ -397,11 +402,13 @@ var issuesAwaitingRepositoryID = `subjects as (
 		where ` + issueNamesRepository + ` and ` + issueRepositoryIDUnrecorded + `
 	)`
 
-var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null and issue_key in (select key from awaiting)
-	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and pull_repository_id is not null and not exists (
+var pullRepositoryIDAwaited = `(pull_repository_id is not null and not exists (
 		select from project_repository_ids b
 		where b.repository_id = coalesce(held_repository_id, pull_repository_id)
 			and coalesce(b.recorded_at > facts_at - interval '1 minute', true)))`
+
+var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null and issue_key in (select key from awaiting)
+	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and ` + pullRepositoryIDAwaited + `)`
 
 // attributionNamed holds a repository by its name alone, for links that attribute nothing.
 func attributionNamed(repo string) string {
@@ -568,7 +575,7 @@ func spellingOrder(column, anchor string) string {
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
 				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at,
-					h.head_sha, h.base_ref, h.pull_request_id, h.pull_repository_id, h.held_repository_id
+					h.head_sha, h.base_ref, h.pull_request_id, h.pull_repository_id, h.held_repository_id, h.credit_origin
 				from pull_request_heads h
 				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
 				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1

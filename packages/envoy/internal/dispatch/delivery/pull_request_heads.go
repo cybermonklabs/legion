@@ -101,6 +101,7 @@ type headAttributionCheck struct {
 	headRepo          string
 	readVia           string
 	commitReadRefused bool
+	clearedForID      bool
 }
 
 func (c *headAttributionCheck) judge(ctx context.Context, db store.Queryer, repo string, number int, issue *string, source string) (again headAttributionResult, overtaken bool, err error) {
@@ -112,7 +113,7 @@ func (c *headAttributionCheck) judge(ctx context.Context, db store.Queryer, repo
 	if c.commitReadRefused && again.commitMessagesCanDecide() {
 		again.refuseCommitRead()
 	}
-	if !sameText(again.issueKey, issue) || again.source != source {
+	if !sameText(again.issueKey, issue) || again.source != source || again.clearedForID != c.clearedForID {
 		return again, true, nil
 	}
 	if c.readVia == "" {
@@ -260,7 +261,9 @@ func markHeadNotStored(err error) error {
 // Only a write that read every attribution source may replace the row's issue
 // (AttributionComplete); an incomplete one leaves issue_key and attribution_source exactly as
 // they stand, unless GitHub's ids show that the row's issue is another pull request's, one that had
-// the same repository name and number: then the write clears it. Three writes are incomplete: one
+// the same repository name and number: then the write clears it. A merged pull request's write that
+// ends a certified cut-list credit while a repository id is unknown is incomplete and clears too
+// (below). Three other writes are incomplete: one
 // whose envelope named no head repository and does not say GitHub named it null, which cannot tell
 // a branch of this repository from a fork's and so attributes nobody; one whose commit-message read failed or ran past its part of the message's
 // deadline, which for an envelope includes a rate limit (recordPullRequestHead) and for the
@@ -327,7 +330,11 @@ func markHeadNotStored(err error) error {
 // and whose issue its commits can still decide: the refusal settles that history alone, so any
 // other row keeps its read time and rule, and is unread where the refusal cleared its cut-list
 // credit;
-// unknown legacy credit is not inferred to be cut. A pull request keeps any other issue it holds
+// unknown legacy credit is not inferred to be cut. A row whose cut-list credit is cleared while an
+// id is unknown keeps creditCut (cutListCredit.cleared), which the last statement of each write
+// stores again, since a statement that names the credit ends it. No write clears that row a second
+// time: a clear leaves the row unread and its delivery inputs stale, so each event would bring
+// another whole read. A pull request keeps any other issue it holds
 // while an id is unknown (AttributionRuleVersion), and a complete write that only keeps an issue so
 // certifies the origin the row had before it, so a cut list never becomes the origin of an issue
 // that it did not credit.
@@ -398,7 +405,8 @@ func markHeadNotStored(err error) error {
 //
 //   - a write that carries no read: an envelope or a read-through that did not read every
 //     attribution source (AttributionComplete above), but an envelope whose merged pull request's
-//     whole history GitHub refuses for good (recordPullRequestHead), a refresh whose commit list
+//     whole history GitHub refuses for good (recordPullRequestHead) and a write that ends a cut-list
+//     credit because an id is unknown, a refresh whose commit list
 //     GitHub failed to return now (readPullRequestHead) but a parent's pull request's, which the
 //     timer reads again an hour on (PullRequestHead.owesRead), a delivery step's write over a row
 //     whose attribution is incomplete (applyVerifiedHistory), and an envelope that does not say the
@@ -721,22 +729,27 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			}
 		}
 	}
-	overtaken := false
+	overtaken, clearedForID := false, false
+	var judged *headAttributionResult
 	if check := head.attributionCheck; check != nil {
 		var again headAttributionResult
 		if again, overtaken, err = check.judge(ctx, tx, head.Repo, head.Number, readIssue, readSource); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
+		judged = &again
 		if overtaken {
 			head.AttributionComplete, head.IssueKey = false, left
 		} else {
 			head.AttributionReason, head.keptForID = again.reason, again.keptForID
 			head.creditableByID = head.creditableByID || again.creditableByID
+			clearedForID = again.clearedForID
 		}
 	}
 	if whole != nil && !overtaken {
+		judged = whole
 		head.IssueKey, head.AttributionSource, head.AttributionReason = whole.issueKey, whole.source, whole.reason
 		head.keptForID, head.creditableByID = whole.keptForID, head.creditableByID || whole.creditableByID
+		head.AttributionComplete, clearedForID = whole.complete, whole.clearedForID
 	}
 	var keptOrigin creditOrigin
 	if head.keptForID {
@@ -747,20 +760,28 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		keptOrigin = before.origin
 	}
 	var cut *cutListCredit
+	awaitsID := false
 	if head.State == "merged" {
-		cut, err = storedCutListCredit(ctx, tx, head.Repo, head.Number, pullIdentity{repositoryID: head.PullRepositoryID, pullID: head.PullRequestID, heldToHead: head.HeldRepositoryID > 0, headRepositoryID: head.HeldRepositoryID})
+		ids := pullIdentity{repositoryID: head.PullRepositoryID, pullID: head.PullRequestID, heldToHead: head.HeldRepositoryID > 0, headRepositoryID: head.HeldRepositoryID}
+		cut, err = storedCutListCredit(ctx, tx, head.Repo, head.Number, ids)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
+		if !head.AttributionComplete {
+			if awaitsID, err = cut.awaitsID(ctx, tx, PullRequestKey{Repo: head.Repo, Number: head.Number}, ids, judged); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
+			head.creditableByID = head.creditableByID || awaitsID
+		}
 	}
-	if overtaken {
+	if overtaken || clearedForID {
 		head.readInputs = nil
 	}
 	receipt, marked, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
 	}
-	if !receipt.found && cut != nil && head.creditsWholeHistory() {
+	if !receipt.found && cut != nil && (head.creditsWholeHistory() || clearedForID && head.commitKeys != nil) {
 		receipt, err = replaceCutListCredit(ctx, tx, head)
 		if err != nil {
 			return headWritten{}, err
@@ -818,7 +839,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	unread := written.due || head.FromEvent && wholeReadOf(ctx, head.Repo, head.Number).outcome == wholeReadTransient
-	if cut != nil && !head.AttributionComplete && head.State == "merged" {
+	if cut != nil && !cut.cleared && !head.AttributionComplete && head.State == "merged" {
 		stoodRead := false
 		if head.CheckedAt != nil {
 			if err := tx.QueryRow(ctx, `select checked_at is not null from pull_request_heads where repo = $1 and number = $2`,
@@ -826,10 +847,15 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				return headWritten{}, markHeadNotStored(fmt.Errorf("read whether the head of %s#%d stands read: %w", head.Repo, head.Number, err))
 			}
 		}
-		cleared, err := clearCutListCredit(ctx, tx, broker, head.Repo, head.Number, cut)
+		reason := cutListClearedReason
+		if clearedForID {
+			reason = head.AttributionReason
+		}
+		cleared, err := clearCutListCredit(ctx, tx, broker, head.Repo, head.Number, cut, reason, head.wholeHistory && clearedForID)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
+		written.credit.issue, written.credit.source = nil, string(sourceNone)
 		if stoodRead {
 			credited, uncredited := head.attributionRules()
 			if _, err := tx.Exec(ctx, stampRefusedHistoryHead, head.Repo, head.Number, *head.CheckedAt, credited, uncredited); err != nil {
@@ -891,6 +917,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, receipt.issue, refreshDelivery,
 			inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.BodyTrailerKeys); err != nil {
 			return headWritten{}, markHeadNotStored(err)
+		}
+	}
+	if awaitsID {
+		if _, err := tx.Exec(ctx, markCreditAwaitingID, head.Repo, head.Number); err != nil {
+			return headWritten{}, markHeadNotStored(fmt.Errorf("mark that %s#%d waits for a repository id: %w", head.Repo, head.Number, err))
 		}
 	}
 	written.moved = append(moved, written.moved...)
@@ -1117,30 +1148,36 @@ func (head *PullRequestHead) cutListVerdictByWholeKeys(ctx context.Context, tx p
 }
 
 type creditBefore struct {
-	issue  *string
-	source string
-	pullID int64
+	issue                        *string
+	source                       string
+	pullID, repositoryID, heldID int64
+	origin                       creditOrigin
+	complete, cut                bool
 }
 
 func attributionBefore(ctx context.Context, db store.Queryer, repoFull string, number int) (creditBefore, error) {
 	var headed bool
 	var headIssue, headSource, recordIssue, movedBy *string
-	var pullID int64
+	var before creditBefore
 	err := db.QueryRow(ctx, `
-		select h.repo is not null, h.issue_key, h.attribution_source, coalesce(h.pull_request_id, 0), r.issue_key,
+		select h.repo is not null, h.issue_key, h.attribution_source, coalesce(h.pull_request_id, 0),
+			coalesce(h.pull_repository_id, 0), coalesce(h.held_repository_id, h.pull_repository_id, 0), coalesce(h.credit_origin, 0),
+			coalesce(h.attribution_complete, false), r.issue_key,
 			(select e.payload->>'source' from events e
 			where e.issue_key = r.issue_key and e.type = $3 and e.payload->>'to' = r.issue_key
 				and lower(e.payload->>'repo') = lower(pr.repo) and e.payload->>'number' = pr.number::text
 			order by e.seq desc limit 1)
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
-		`+recordRowJoin("pr"), repoFull, number, AttributionEventType).Scan(&headed, &headIssue, &headSource, &pullID, &recordIssue, &movedBy)
+		`+recordRowJoin("pr"), repoFull, number, AttributionEventType).Scan(&headed, &headIssue, &headSource, &before.pullID,
+		&before.repositoryID, &before.heldID, &before.origin, &before.complete, &recordIssue, &movedBy)
 	if err != nil {
 		return creditBefore{}, fmt.Errorf("read what %s#%d is credited to: %w", repoFull, number, err)
 	}
 	switch {
 	case headed:
-		return creditBefore{issue: headIssue, source: *headSource, pullID: pullID}, nil
+		before.issue, before.source = headIssue, *headSource
+		return before, nil
 	case recordIssue != nil && movedBy != nil:
 		return creditBefore{issue: recordIssue, source: *movedBy}, nil
 	}
@@ -1411,20 +1448,23 @@ func (head PullRequestHead) creditsWholeHistory() bool {
 
 var cutListCreditTerms = `state = 'merged' and credit_origin = ` + strconv.Itoa(int(creditCut))
 
+const clearedCreditTerms = `issue_key is null and not attribution_complete`
+
 type cutListCredit struct {
-	issue *string
-	url   string
+	issue   *string
+	url     string
+	cleared bool
 }
 
 var storedCutListCreditQuery = `
-	select issue_key, url from pull_request_heads
+	select issue_key, url, ` + clearedCreditTerms + ` from pull_request_heads
 	where repo = $1 and number = $2 and coalesce(pull_repository_id, 0) = $3 and coalesce(pull_request_id, 0) = $4
 		and coalesce(held_repository_id, pull_repository_id, 0) = $5 and ` + cutListCreditTerms + `
 	for no key update`
 
 func storedCutListCredit(ctx context.Context, tx pgx.Tx, repo string, number int, ids pullIdentity) (*cutListCredit, error) {
 	var cut cutListCredit
-	err := tx.QueryRow(ctx, storedCutListCreditQuery, repo, number, ids.repositoryID, ids.pullID, ids.heldID()).Scan(&cut.issue, &cut.url)
+	err := tx.QueryRow(ctx, storedCutListCreditQuery, repo, number, ids.repositoryID, ids.pullID, ids.heldID()).Scan(&cut.issue, &cut.url, &cut.cleared)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
@@ -1434,8 +1474,23 @@ func storedCutListCredit(ctx context.Context, tx pgx.Tx, repo string, number int
 	return &cut, nil
 }
 
+func (cut *cutListCredit) awaitsID(ctx context.Context, db store.Queryer, row PullRequestKey, ids pullIdentity, judged *headAttributionResult) (bool, error) {
+	switch {
+	case cut == nil:
+		return false, nil
+	case cut.cleared:
+		return true, nil
+	case judged != nil:
+		return judged.awaitsID, nil
+	case cut.issue == nil:
+		return false, nil
+	}
+	before := creditBefore{issue: cut.issue, pullID: ids.pullID}
+	return before.awaitsID(ctx, db, attributionFacts{row: row, ids: ids}, nil, nil)
+}
+
 var replaceCutListCreditQuery = `
-	update pull_request_heads set issue_key = $5, attribution_source = $6, attribution_complete = true,
+	update pull_request_heads set issue_key = $5, attribution_source = $6, attribution_complete = $13,
 		read_inputs_digest = $10,
 		attribution_rule = least(attribution_rule, case when $5::text is null then $12::integer else $11::integer end)
 	where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4
@@ -1450,7 +1505,8 @@ func replaceCutListCredit(ctx context.Context, db store.Queryer, head PullReques
 	}
 	credited, uncredited := head.attributionRules()
 	written, err := scanHeadCredit(db.QueryRow(ctx, replaceCutListCreditQuery, head.Repo, head.Number, head.HeadSHA, head.BaseRef,
-		head.IssueKey, head.AttributionSource, head.PullRepositoryID, head.PullRequestID, heldID, head.readInputs, credited, uncredited))
+		head.IssueKey, head.AttributionSource, head.PullRepositoryID, head.PullRequestID, heldID, head.readInputs, credited, uncredited,
+		head.AttributionComplete))
 	if err != nil {
 		return headCredit{}, fmt.Errorf("%w: replace the cut list's credit of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
@@ -1470,16 +1526,25 @@ const clearCutListCreditQuery = `
 	set issue_key = null, attribution_inputs_stale = true, attribution_checked_at = null,
 		attribution_gone_since = null, attribution_retry_after = null,
 		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
-	where lower(pr.repo) = lower($1) and pr.number = $2 and exists (select from cleared)`
+	where lower(pr.repo) = lower($1) and pr.number = $2 and not $3::boolean and exists (select from cleared)`
 
-func clearCutListCredit(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, cut *cutListCredit) ([]model.Event, error) {
-	moves := attributionMoveEvents(repo, number, cut.url, cut.issue, nil, string(sourceNone), cutListClearedReason)
+var creditAwaitsIDQuery = `select ` + clearedCreditTerms + ` from pull_request_heads
+	where repo = $1 and number = $2 and ` + cutListCreditTerms + ` for no key update`
+
+var markCreditAwaitingID = `
+	update pull_request_heads set credit_origin = ` + strconv.Itoa(int(creditCut)) + `,
+		attribution_rule = case when attribution_rule = ` + strconv.Itoa(AttributionRuleVersion) + ` and ` + pullRepositoryIDAwaited + `
+			then ` + strconv.Itoa(attributionRuleUncredited) + ` else attribution_rule end
+	where repo = $1 and number = $2 and state = 'merged' and ` + clearedCreditTerms + ` and credit_origin is null`
+
+func clearCutListCredit(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, cut *cutListCredit, reason string, headOnly bool) ([]model.Event, error) {
+	moves := attributionMoveEvents(repo, number, cut.url, cut.issue, nil, string(sourceNone), reason)
 	if broker != nil {
 		if err := broker.LockOwners(ctx, tx, moves...); err != nil {
 			return nil, fmt.Errorf("clear the cut list's credit of %s#%d: %w", repo, number, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, clearCutListCreditQuery, repo, number); err != nil {
+	if _, err := tx.Exec(ctx, clearCutListCreditQuery, repo, number, headOnly); err != nil {
 		return nil, fmt.Errorf("clear the cut list's credit of %s#%d: %w", repo, number, err)
 	}
 	if broker == nil {
@@ -1540,27 +1605,33 @@ func (a *Attributor) applyFailedHistory(ctx context.Context, tx pgx.Tx, broker *
 	refused, at := historyRefusedForGood(failed.cause), payloadCommitHead(failed.payload)
 	stamps := refused && at.merged && held.state == "merged" && held.head == at.sha && held.base == at.base &&
 		held.ids.repositoryID > 0 && held.ids.pullID > 0 && samePullIdentity(held.ids, ids)
-	var credited, uncredited int
+	var attributed headAttributionResult
+	var judged *headAttributionResult
 	if stamps {
 		facts := heldFacts(repo, repo, failed.payload)
 		headRepo := heldHeadRepository(failed.payload, repo, repo)
-		attributed, err := a.headAttribution(ctx, silentLog, tx, facts, headRepo)
+		attributed, err = a.headAttribution(ctx, silentLog, tx, facts, headRepo)
 		if err != nil {
 			return headWritten{}, err
 		}
+		judged = &attributed
 		var baseUnordered bool
 		if err := tx.QueryRow(ctx, `select base_sha_unordered from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&baseUnordered); err != nil {
 			return headWritten{}, fmt.Errorf("read whether the base commit of %s#%d is ambiguous: %w", repo, number, err)
 		}
 		stamps = attributed.commitMessagesCanDecide() && !baseUnordered
-		credited, uncredited = (PullRequestHead{keptForID: attributed.keptForID, creditableByID: attributed.creditableByID}).attributionRules()
 	}
-	if cut != nil {
-		if written.moved, err = clearCutListCredit(ctx, tx, broker, repo, number, cut); err != nil {
+	awaitsID, err := cut.awaitsID(ctx, tx, PullRequestKey{Repo: repo, Number: number}, ids, judged)
+	if err != nil {
+		return headWritten{}, err
+	}
+	if cut != nil && !cut.cleared {
+		if written.moved, err = clearCutListCredit(ctx, tx, broker, repo, number, cut, cutListClearedReason, false); err != nil {
 			return headWritten{}, err
 		}
 	}
 	if stamps {
+		credited, uncredited := (PullRequestHead{keptForID: attributed.keptForID, creditableByID: attributed.creditableByID || awaitsID}).attributionRules()
 		if _, err := tx.Exec(ctx, stampRefusedHistoryHead+` and unread_marks <= $6`, repo, number, time.Now(), credited, uncredited, failed.unreadMarks); err != nil {
 			return headWritten{}, err
 		}
@@ -1575,9 +1646,14 @@ func (a *Attributor) applyFailedHistory(ctx context.Context, tx pgx.Tx, broker *
 				return headWritten{}, err
 			}
 		}
-	} else if cut != nil {
+	} else if cut != nil && !cut.cleared {
 		if _, err := tx.Exec(ctx, leaveHeadUnread, repo, number); err != nil {
 			return headWritten{}, err
+		}
+	}
+	if awaitsID {
+		if _, err := tx.Exec(ctx, markCreditAwaitingID, repo, number); err != nil {
+			return headWritten{}, fmt.Errorf("mark that %s#%d waits for a repository id: %w", repo, number, err)
 		}
 	}
 	return written, nil
@@ -2563,6 +2639,10 @@ var stampPullRequestHeadChecked = `
 // write left them (UpsertPullRequestHead). A read of a parent's pull request that GitHub failed to
 // answer now keeps the row's rule instead, and gives a row that no read had stamped the rule of one
 // that owes a read, since its unread mark is gone once checked_at is set (ReadParentPullRequests).
+// A row whose cleared cut-list credit waits for a repository id keeps that sign, and stores
+// attributionRuleUncredited while no project has recorded the id since the row's facts: under the
+// current rule nothing would offer the row once the id is recorded, and under the other rule once it
+// is, a pull request that is gone would come back every pass.
 //
 // unreadMarks is the number of the newest mark when the read began, 0 where none had been made. A
 // row with a later mark is left unread (UpsertPullRequestHead).
@@ -2571,14 +2651,28 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 }
 
 func stampHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time, rule *int) error {
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, rule, unreadMarks); err != nil {
+	if err := stampHead(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, rule, unreadMarks); err != nil {
 		return fmt.Errorf("stamp the head of %s#%d: %w", repoFull, number, err)
 	}
 	return nil
 }
 
+func stampHead(ctx context.Context, pool *store.Pool, stamp, repoFull string, number int, args ...any) error {
+	return duty.WriteFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var awaitsID bool
+		if err := tx.QueryRow(ctx, creditAwaitsIDQuery, repoFull, number).Scan(&awaitsID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.Exec(ctx, stamp, append([]any{repoFull, number}, args...)...); err != nil || !awaitsID {
+			return err
+		}
+		_, err := tx.Exec(ctx, markCreditAwaitingID, repoFull, number)
+		return err
+	})
+}
+
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
-	err := execDiscoveryWrite(ctx, pool, `
+	err := stampHead(ctx, pool, `
 		with stamped as (`+stampPullRequestHeadChecked+`
 			returning number, state, issue_key
 		), owed as (
@@ -2800,6 +2894,8 @@ type headAttributionResult struct {
 	recovered            *headAttributionCheck
 	keptForID            bool
 	creditableByID       bool
+	clearedForID         bool
+	awaitsID             bool
 }
 
 func (r *headAttributionResult) keyMessages() []string {
@@ -2809,8 +2905,11 @@ func (r *headAttributionResult) keyMessages() []string {
 	return r.messages
 }
 
-var readIssueUnidentified = `with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
-	select exists (select from issues i ` + refs.IssueRepoJoin + ` where i.key = $1 and not ` + anotherPullRequest("$3::bigint", "$4::bigint") + `
+var readIssueUnidentified = `with recursive subjects as (
+		select unnest($1::text[]) as key
+		union select l.issue_key from unnest($5::text[]) cited(url) join issue_external_links l on lower(l.url) = lower(cited.url)
+	), ` + refs.IssueRepoTerms + `
+	select exists (select from subjects s join issues i on i.key = s.key ` + refs.IssueRepoJoin + ` where not ` + anotherPullRequest("$3::bigint", "$4::bigint") + `
 		and ` + issueUnidentified("$2::bigint") + `)`
 
 func unidentifiedCredit(ctx context.Context, db store.Queryer, facts attributionFacts) (*creditBefore, error) {
@@ -2818,25 +2917,70 @@ func unidentifiedCredit(ctx context.Context, db store.Queryer, facts attribution
 	if err != nil {
 		return nil, err
 	}
+	before.cut = before.origin == creditCut && before.repositoryID == facts.ids.repositoryID &&
+		before.pullID == facts.ids.pullID && before.heldID == facts.ids.heldID() &&
+		(before.issue != nil || !before.complete)
+	if before.cut {
+		return &before, nil
+	}
 	if before.issue == nil {
 		return nil, nil
 	}
-	var unidentified bool
-	if err := db.QueryRow(ctx, readIssueUnidentified, before.issue, facts.ids.heldID(), before.pullID, facts.ids.pullID).Scan(&unidentified); err != nil {
-		return nil, fmt.Errorf("read whether the stored issue of %s#%d has its GitHub repository ids: %w", facts.row.Repo, facts.row.Number, err)
-	}
-	if !unidentified {
-		return nil, nil
+	unidentified, err := before.unidentifiedWith(ctx, db, facts, nil, nil)
+	if err != nil || !unidentified {
+		return nil, err
 	}
 	return &before, nil
 }
 
+func (before *creditBefore) awaitsID(ctx context.Context, db store.Queryer, facts attributionFacts, keys, cited []string) (bool, error) {
+	heldID := facts.ids.heldID()
+	if heldID <= 0 {
+		return true, nil
+	}
+	if unrecorded, err := repositoryIDUnrecorded(ctx, db, heldID); err != nil || unrecorded {
+		return unrecorded, err
+	}
+	return before.unidentifiedWith(ctx, db, facts, keys, cited)
+}
+
+func (before *creditBefore) unidentifiedWith(ctx context.Context, db store.Queryer, facts attributionFacts, keys, cited []string) (bool, error) {
+	if before.issue != nil {
+		keys = append(keys, *before.issue)
+	}
+	var unidentified bool
+	if err := db.QueryRow(ctx, readIssueUnidentified, keys, facts.ids.heldID(), before.pullID, facts.ids.pullID, cited).Scan(&unidentified); err != nil {
+		return false, fmt.Errorf("read whether the issues of %s#%d have their GitHub repository ids: %w", facts.row.Repo, facts.row.Number, err)
+	}
+	return unidentified, nil
+}
+
 func (r *headAttributionResult) keepUnidentified(credit *creditBefore) {
-	if credit == nil || sameText(r.issueKey, credit.issue) {
+	if credit == nil || credit.cut || sameText(r.issueKey, credit.issue) {
 		return
 	}
 	r.issueKey, r.source, r.keptForID = credit.issue, credit.source, true
 	r.reason = "it keeps " + *credit.issue + " until GitHub's repository ids of the pull request and of the issue's project are known"
+}
+
+func (r *headAttributionResult) clearUnidentified(ctx context.Context, db store.Queryer, credit *creditBefore, facts attributionFacts, inputs AttributionInputs, candidates []attributionCandidate) error {
+	if credit == nil || !credit.cut {
+		return nil
+	}
+	keys := slices.Concat(inputs.TitleKeys, inputs.BranchKeys, inputs.CommitKeys, inputs.BodyTrailerKeys, inputs.CommitTrailerKeys)
+	for _, candidate := range candidates {
+		keys = append(keys, candidate.key)
+	}
+	var err error
+	if r.awaitsID, err = credit.awaitsID(ctx, db, facts, keys, inputs.CitedIssues); err != nil || !r.awaitsID || r.issueKey != nil {
+		return err
+	}
+	r.complete, r.clearedForID, r.creditableByID = false, true, true
+	if credit.issue != nil {
+		r.reason = "a commit list that may be cut credited " + *credit.issue +
+			", and no issue replaces it until GitHub's repository ids of the pull request and of the issues' projects are known"
+	}
+	return nil
 }
 
 func (r *headAttributionResult) commitMessagesCanDecide() bool {
@@ -2845,7 +2989,7 @@ func (r *headAttributionResult) commitMessagesCanDecide() bool {
 
 func (r *headAttributionResult) refuseCommitRead() {
 	r.issueKey, r.source, r.complete = nil, string(sourceNone), false
-	r.commitReadRefused = true
+	r.commitReadRefused, r.clearedForID = true, false
 }
 
 func commitReadRefusedForGood(err error) bool {
@@ -2869,10 +3013,10 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	}
 	inputs := attributionInputsFrom(facts)
 	attributed.inputsDigest = readInputsDigest(inputs)
-	var kept *creditBefore
+	var before *creditBefore
 	if attributed.ownHead {
 		var err error
-		if kept, err = unidentifiedCredit(ctx, db, facts); err != nil {
+		if before, err = unidentifiedCredit(ctx, db, facts); err != nil {
 			return attributed, err
 		}
 	}
@@ -2891,12 +3035,15 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 		return candidate.decidingInput(facts.URL, facts.HeadRef, inputs.CitedIssues, &facts)
 	})
 	if err == nil {
-		attributed.keepUnidentified(kept)
+		attributed.keepUnidentified(before)
 	}
 	if err == nil && attributed.ownHead && attributed.issueKey == nil {
 		if attributed.creditableByID = len(candidates) > 0 || inputs.nameAnIssue(); !attributed.creditableByID {
 			attributed.creditableByID, err = repositoryIDUnrecorded(ctx, db, facts.ids.heldID())
 		}
+	}
+	if err == nil {
+		err = attributed.clearUnidentified(ctx, db, before, facts, inputs, candidates)
 	}
 	if err != nil || len(candidates) == 0 {
 		return attributed, err
@@ -3596,6 +3743,7 @@ func (a *Attributor) readPullRequestHead(
 	head.unreadMarks = marks
 	head.attributionCheck = &headAttributionCheck{
 		attributor: a, facts: facts, headRepo: headRepo, readVia: readVia, commitReadRefused: attributed.commitReadRefused,
+		clearedForID: attributed.clearedForID,
 	}
 	if attributed.historyCut && !attributed.historyElsewhere && attributed.complete && head.State == "merged" {
 		head.cutList = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
@@ -3750,7 +3898,8 @@ type CommitPulls struct {
 // A row whose commit messages could not be read is answered incomplete and with no read time
 // instead: it keeps the attribution the row holds and leaves the row unread
 // (UpsertPullRequestHead), so the reconcile reads it again, a merged row included, rather than
-// this read-through standing as the last word. A complete row is stamped read at now.
+// this read-through standing as the last word. A complete row, and one whose cut-list credit ends
+// because a repository id is unknown, is stamped read at now.
 //
 // repoFull comes from outside — the repository the check's issue resolves to — and every row is
 // keyed under it as it is given, but a parent's pull request of a repository the App is installed
@@ -3846,12 +3995,12 @@ func (a *Attributor) ReadCommitPulls(
 		head := headRow(key, readVia, payload, attributed, nil)
 		head.HeldRepositoryID = heldIdentity(repoFull, key, payload).storedHeldID()
 		head.unreadMarks = marks
-		if attributed.complete {
+		if attributed.complete || attributed.clearedForID {
 			facts := heldFacts(repoFull, key, payload)
 			facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
 			head.CheckedAt = &now
 			head.readInputs = readInputsOf(attributed, &now, true)
-			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: heldHeadRepository(payload, repoFull, key)}
+			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: heldHeadRepository(payload, repoFull, key), clearedForID: attributed.clearedForID}
 			if attributed.historyCut && !attributed.historyElsewhere && head.State == "merged" {
 				head.cutList = head.attributionCheck
 			}
@@ -3935,9 +4084,9 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		}
 	case state == "merged" && facts.ids.heldID() <= 0:
 		// A merged envelope that names no GitHub repository id can hold no issue (attributionHeld
-		// holds none by a name alone), so it reads no commit list: its write is complete, leaves
-		// the row the issue it holds (keepUnidentified), and leaves the row's identity refresh
-		// due (upsertHeadEnvelopeIdentityDue), whose read of GitHub brings the ids.
+		// holds none by a name alone), so it reads no commit list: its write leaves the row the
+		// issue it holds (keepUnidentified), except a cut list's credit of a row without ids too,
+		// and leaves the row's identity refresh due, whose read of GitHub brings the ids.
 		if attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, headRepo); err != nil {
 			return nil, markHeadNotStored(err)
 		}
@@ -3972,7 +4121,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 			noteWholeReadFailed(ctx, repoFull, number, attributed.commitReadErr)
 		}
 	}
-	settled := attributed.complete && attributed.kept == nil || historyRefusedForGood(attributed.commitReadErr)
+	settled := (attributed.complete || attributed.clearedForID) && attributed.kept == nil || historyRefusedForGood(attributed.commitReadErr)
 	var checkedAt *time.Time
 	if stated && settled {
 		now := time.Now()
@@ -3984,7 +4133,8 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	var check *headAttributionCheck
 	if settled {
 		facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
-		check = &headAttributionCheck{attributor: w.attributor, facts: facts, headRepo: headRepo, commitReadRefused: attributed.commitReadRefused}
+		check = &headAttributionCheck{attributor: w.attributor, facts: facts, headRepo: headRepo,
+			commitReadRefused: attributed.commitReadRefused, clearedForID: attributed.clearedForID}
 	}
 	before, reopened := envelopeHeadMove(payload)
 	var claim string
