@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -15,37 +16,37 @@ const issueRoleHoldersText = "holders, Legion's six roles in workflow order and 
 	"role the issue's plan defines, by name, [] when no session holds a role"
 
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := v2Body[issueRoleHoldersInput](r)
+	body := core.V2Body[issueRoleHoldersInput](r)
 	putIssueRoleHoldersFrom(s, w, r, body.asSetInput(), v1RoleHolderShape, true)
 }
 
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := v2Body[issueRoleHolderSetInput](r)
+	body := core.V2Body[core.IssueRoleHolderSetInput](r)
 	putIssueRoleHoldersFrom(s, w, r, body, sessionRoleHolderShape, true)
 }
 
-func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
+func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent core.IssueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
-	var storedSession issueRoleHolderSet
+	var storedSession core.IssueRoleHolderSet
 	read := func(q store.Queryer) error {
 		var found bool
-		if storedSession, found, err = readIssueRoleHolderSet(ctx, q, key); err == nil && !found {
-			err = errorf(apicode.IssueNotFound, "no issue %s", key)
+		if storedSession, found, err = core.ReadIssueRoleHolderSet(ctx, q, key); err == nil && !found {
+			err = core.Errorf(apicode.IssueNotFound, "no issue %s", key)
 		}
 		return err
 	}
-	if listed := admittedIssueWriteProject(ctx); listed != "" && legionProjectOf(key) == listed {
+	if listed := core.AdmittedIssueWriteProject(ctx); listed != "" && core.LegionProjectOf(key) == listed {
 		err = store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, read)
 	} else {
 		err = read(tx)
@@ -53,11 +54,11 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	if err != nil {
 		return false, zero, err
 	}
-	if !putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") {
+	if !core.PutChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), core.NoSetterRecorded, "") {
 		return false, zero, nil
 	}
-	if slices.ContainsFunc(storedSession.Holders, func(holder issueRoleHolderSetRecord) bool {
-		return holder.daemonProven != daemonProven
+	if slices.ContainsFunc(storedSession.Holders, func(holder core.IssueRoleHolderSetRecord) bool {
+		return holder.DaemonProven != daemonProven
 	}) {
 		return false, zero, nil
 	}

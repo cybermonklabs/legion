@@ -6,37 +6,20 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"slices"
-	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const readAttempts = 5
 
 var (
-	errGrantsChanged      = errors.New("api: the caller's grants changed between the gates of this read and its snapshot, so it starts again")
 	errGrantsKeepChanging = errors.New("api: the caller's grants changed between the gates and the snapshot of every attempt of this read")
 )
 
-var observeSnapshotOnceBegan func(ctx context.Context)
-
-type readAttempt struct {
-	mu                 sync.Mutex
-	began, again, last bool
-}
-
-type readAttemptKey struct{}
-
-func readAttemptOf(ctx context.Context) *readAttempt {
-	attempt, _ := ctx.Value(readAttemptKey{}).(*readAttempt)
-	return attempt
-}
-
 func (s *server) readAgainWhereGrantsChanged(pattern string, next http.HandlerFunc) http.HandlerFunc {
-	wildcards := PatternWildcards(pattern)
+	wildcards := core.PatternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if readAttemptOf(r.Context()) != nil {
+		if core.ReadAttemptOf(r.Context()) != nil {
 			next(w, r)
 			return
 		}
@@ -45,9 +28,9 @@ func (s *server) readAgainWhereGrantsChanged(pattern string, next http.HandlerFu
 			sent[i] = r.PathValue(wildcard)
 		}
 		for number := range readAttempts {
-			attempt := &readAttempt{last: number == readAttempts-1}
-			next(&readAttemptWriter{ResponseWriter: w, attempt: attempt}, r.WithContext(context.WithValue(r.Context(), readAttemptKey{}, attempt)))
-			if attempt.answers() {
+			attempt := &core.ReadAttempt{Last: number == readAttempts-1}
+			next(&readAttemptWriter{ResponseWriter: w, attempt: attempt}, r.WithContext(context.WithValue(r.Context(), core.ReadAttemptKey{}, attempt)))
+			if attempt.Answers() {
 				return
 			}
 			clear(w.Header())
@@ -57,83 +40,42 @@ func (s *server) readAgainWhereGrantsChanged(pattern string, next http.HandlerFu
 			}
 			dropSuccessorValues(r)
 		}
-		s.writeHandlerError(w, r, errGrantsKeepChanging)
+		s.WriteHandlerError(w, r, errGrantsKeepChanging)
 	}
-}
-
-func refuseChangedGrants(ctx context.Context, gates, snapshot model.Viewer) error {
-	attempt := readAttemptOf(ctx)
-	if attempt == nil {
-		return nil
-	}
-	attempt.mu.Lock()
-	defer attempt.mu.Unlock()
-	if attempt.began {
-		if observeSnapshotOnceBegan != nil {
-			observeSnapshotOnceBegan(ctx)
-		}
-		return nil
-	}
-	if sameViewer(gates, snapshot) {
-		return nil
-	}
-	attempt.again = true
-	return errGrantsChanged
-}
-
-func startsAgain(ctx context.Context) bool {
-	attempt := readAttemptOf(ctx)
-	if attempt == nil {
-		return false
-	}
-	attempt.mu.Lock()
-	defer attempt.mu.Unlock()
-	return attempt.again
-}
-
-func answeredByALaterAttempt(ctx context.Context) bool {
-	return startsAgain(ctx) && !readAttemptOf(ctx).last
-}
-
-func (a *readAttempt) answers() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.began = !a.again
-	return a.began
 }
 
 type readAttemptWriter struct {
 	http.ResponseWriter
-	attempt *readAttempt
+	attempt *core.ReadAttempt
 }
 
 func (w *readAttemptWriter) WriteHeader(status int) {
-	if w.attempt.answers() {
+	if w.attempt.Answers() {
 		w.ResponseWriter.WriteHeader(status)
 	}
 }
 
 func (w *readAttemptWriter) Write(body []byte) (int, error) {
-	if !w.attempt.answers() {
+	if !w.attempt.Answers() {
 		return len(body), nil
 	}
 	return w.ResponseWriter.Write(body)
 }
 
 func (w *readAttemptWriter) ReadFrom(body io.Reader) (int64, error) {
-	if !w.attempt.answers() {
+	if !w.attempt.Answers() {
 		return io.Copy(io.Discard, body)
 	}
 	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
 		return from.ReadFrom(body)
 	}
-	return io.Copy(writeOnly{w.ResponseWriter}, body)
+	return io.Copy(core.WriteOnly{Writer: w.ResponseWriter}, body)
 }
 
 func (w *readAttemptWriter) Flush() { _ = w.FlushError() }
 
 func (w *readAttemptWriter) FlushError() error {
-	if !w.attempt.answers() {
+	if !w.attempt.Answers() {
 		return nil
 	}
 	return http.NewResponseController(w.ResponseWriter).Flush()
@@ -141,9 +83,3 @@ func (w *readAttemptWriter) FlushError() error {
 
 // Unwrap gives http.ResponseController and accesslog.MarkClosedByClient the writer below.
 func (w *readAttemptWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-func sameViewer(a, b model.Viewer) bool {
-	return a.Person == b.Person && a.Session == b.Session && a.HeldTo == b.HeldTo &&
-		a.Restricted == b.Restricted && a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate &&
-		slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
-}

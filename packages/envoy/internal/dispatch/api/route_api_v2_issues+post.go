@@ -6,18 +6,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerMaintainsRankOrders, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPost,
 		Pattern:    "/issues",
-		Caller:     callerRule{Kind: callerIssueCreator},
-		Versions:   onlyV2,
-		Sight:      sightOpenOnly,
+		Caller:     core.CallerRule{Kind: core.CallerIssueCreatorForAPI},
+		Versions:   core.OnlyV2ForAPI,
+		Sight:      core.SightOpenOnlyForAPI,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
 			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+
 			"create names its project, an import included: external with no project, or an empty one, is 400 "+
@@ -69,26 +70,26 @@ var _ = declareRow(func(s *server) routeRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
-		Handler:                s.createIssueV2,
-		AuthorizeStoredSuccess: s.authorizeStoredIssueCreate,
+		Handler:                (&server{Server: s}).createIssueV2,
+		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredIssueCreate,
 		Resource:               "issues",
-		Kind:                   kindCollection,
+		Kind:                   core.KindCollectionForAPI,
 		Key:                    "{key}",
-		Body:                   requestBody{Kind: bodyJSON, Type: createIssueInput{}},
-		Shape: routeShape{
-			Status: http.StatusCreated, Response: model.Issue{}, Advice: writeAdvice{},
-			OtherAdvice: []any{suggestionsOnlyAdvice{}},
-			Also: []routeAnswer{{
+		Body:                   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateIssueInput{}},
+		Shape: core.RouteShape{
+			Status: http.StatusCreated, Response: model.Issue{}, Advice: core.WriteAdvice{},
+			OtherAdvice: []any{core.SuggestionsOnlyAdvice{}},
+			Also: []core.RouteAnswer{{
 				Status: http.StatusOK, Body: model.Issue{},
-				Advice: writeAdvice{}, OtherAdvice: []any{suggestionsOnlyAdvice{}},
+				Advice: core.WriteAdvice{}, OtherAdvice: []any{core.SuggestionsOnlyAdvice{}},
 			}},
-			Refusals: []routeAnswer{
-				{Status: http.StatusConflict, Body: issueDuplicateError{}},
-				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
+			Refusals: []core.RouteAnswer{
+				{Status: http.StatusConflict, Body: core.IssueDuplicateError{}},
+				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 			},
 		},
-		Scope: scopeProjectInBody,
-		Refusals: issueFieldRefusals(markdownWriteRefusals(
+		Scope: core.ScopeProjectInBodyForAPI,
+		Refusals: issueFieldRefusals(core.MarkdownWriteRefusals(
 			dependencyLoopRefusal, issueRefInvalidRefusal,
 			parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.IssueCreateWithoutScope, Code: apicode.IssueCreateScopeRequired},

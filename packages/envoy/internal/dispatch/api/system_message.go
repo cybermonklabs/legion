@@ -7,12 +7,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
-	ctx = asServer(ctx)
+	ctx = core.AsServer(ctx)
 	if actor.Kind != "system" || actor.ID == "" {
 		return "", fmt.Errorf("a system message's author must be a system actor, not %q %q", actor.Kind, actor.ID)
 	}
@@ -22,14 +23,14 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 	if posted, err := s.systemMessagePosted(ctx, actor, message); err != nil || posted {
 		return message.ID, err
 	}
-	input := createMessageInput{Body: message.Body}
-	delivery, err := validateCreateMessage(&input)
+	input := core.CreateMessageInput{Body: message.Body}
+	delivery, err := core.ValidateCreateMessage(&input)
 	if err != nil {
 		return "", err
 	}
 	issueKey := message.IssueKey
-	stored, _, err := s.createStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
-	if isUniqueViolation(err) {
+	stored, _, err := s.CreateStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
+	if core.IsUniqueViolation(err) {
 		if posted, readErr := s.systemMessagePosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr
 		}
@@ -43,7 +44,7 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, message model.SystemMessage) (bool, error) {
 	var issue *string
 	var kind, id string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select issue_key, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', '') from messages where id = $1::uuid
 	`, message.ID).Scan(&issue, &kind, &id)
 	switch {

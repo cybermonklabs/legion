@@ -8,9 +8,9 @@ import (
 )
 
 func (s *server) canReplayShortCard(ctx context.Context, id string, reader model.Actor) (bool, error) {
-	viewer, err := s.viewerOf(ctx, reader)
+	viewer, err := s.ViewerOf(ctx, reader)
 	if err != nil {
 		return false, err
 	}
-	return refs.ShortCardSourcesReadable(ctx, s.deps.Store.Pool, viewer, id)
+	return refs.ShortCardSourcesReadable(ctx, s.Deps.Store.Pool, viewer, id)
 }

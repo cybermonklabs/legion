@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -15,11 +16,11 @@ const preferIndexReads = `set_config('random_page_cost', '1.1', true)`
 func (s *server) openIssueListRead(ctx context.Context, queue func(batch *pgx.Batch)) (context.Context, *store.ReadSnapshot, error) {
 	first := &pgx.Batch{}
 	queue(first)
-	read, err := s.deps.Store.Pool.ReadSnapshot(ctx, first)
+	read, err := s.Deps.Store.Pool.ReadSnapshot(ctx, first)
 	if err != nil {
 		return ctx, nil, err
 	}
-	snapshotCtx, _, err := snapshotViewerOf(ctx, read.Tx())
+	snapshotCtx, _, err := core.SnapshotViewerOf(ctx, read.Tx())
 	if err != nil {
 		read.Rollback(ctx)
 		return ctx, nil, err
@@ -37,7 +38,7 @@ func sendIssueListRead(ctx context.Context, read *store.ReadSnapshot, batch *pgx
 func (s *server) readIssuePageByKeys(ctx context.Context, query string, arguments []any, moved bool, beside func(batch *pgx.Batch, keys []string) []string) ([]displaymodel.IssueSummary, error) {
 	var keys []string
 	ctx, read, err := s.openIssueListRead(ctx, func(batch *pgx.Batch) {
-		store.QueueExec(batch, "set the limits of an issue page's transaction", plainReadSettings+", "+preferIndexReads)
+		store.QueueExec(batch, "set the limits of an issue page's transaction", core.PlainReadSettings+", "+preferIndexReads)
 		queueIssueKeys(batch, &keys, query, arguments...)
 	})
 	if err != nil {
@@ -48,7 +49,7 @@ func (s *server) readIssuePageByKeys(ctx context.Context, query string, argument
 	if keys = beside(batch, keys); len(keys) > 0 {
 		queueIssuesByKey(batch, keys, moved, &issues)
 	}
-	hides := viewerHidesRows(ctx) && len(keys) > 0
+	hides := core.ViewerHidesRows(ctx) && len(keys) > 0
 	if err := sendIssueListRead(ctx, read, batch, !hides); err != nil {
 		return nil, err
 	}

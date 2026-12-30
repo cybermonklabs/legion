@@ -7,20 +7,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func (s *server) readCloseMergeInclusions(ctx context.Context, issue string, expected int64) (map[workflowstore.MergeInclusion]bool, error) {
-	client := s.deps.resultsGitHub()
+	client := s.Deps.ResultsGitHubForAPI()
 	if client == nil {
 		return nil, nil
 	}
-	pool := s.deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	var workflow *workflowstore.TaskWorkflow
 	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-	if admittedIssueWriteProject(ctx) != "" {
+	if core.AdmittedIssueWriteProject(ctx) != "" {
 		options = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	}
 	if err := pgx.BeginTxFunc(ctx, pool, options, func(tx pgx.Tx) error {
