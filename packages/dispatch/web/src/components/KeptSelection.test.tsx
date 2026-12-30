@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { cleanup, render, screen } from "@testing-library/react";
 import { type ReactNode, useLayoutEffect } from "react";
 
@@ -10,8 +10,10 @@ type End = readonly [Row | "outside", number];
 
 interface Change {
   readonly focuses?: Row;
+  readonly folds?: Row;
   readonly hides?: Row;
   readonly order: readonly Row[];
+  readonly selectionStays?: boolean;
 }
 
 let told = 0;
@@ -19,16 +21,20 @@ const tell = (): void => {
   told += 1;
 };
 
-function Rows({ focuses, hides, order }: Change): ReactNode {
+function Rows({ focuses, folds, hides, order, selectionStays = false }: Change): ReactNode {
   useLayoutEffect(() => {
-    document.getSelection()?.removeAllRanges();
+    if (!selectionStays) document.getSelection()?.removeAllRanges();
     if (focuses !== undefined) screen.getByRole("button", { name: `Open ${focuses}` }).focus();
     told = 0;
   });
   return (
     <ul>
       {order.map((row) => (
-        <li key={row} style={row === hides ? { display: "none" } : undefined}>
+        <li
+          hidden={row === folds}
+          key={row}
+          style={row === hides ? { display: "none" } : undefined}
+        >
           <span data-testid={row}>{WORDS[row]}</span>
           <button aria-label={`Open ${row}`} type="button" />
         </li>
@@ -114,6 +120,31 @@ test.each<[string, End, End, Change]>([
     expect(told).toBe(1);
   }
 );
+
+test("words in a row that is folded now stay unselected, and the page is told, in a browser without checkVisibility", () => {
+  const known = Object.getOwnPropertyDescriptor(Element.prototype, "checkVisibility");
+  if (known === undefined) throw new Error("this document has no checkVisibility to take away");
+  Object.defineProperty(Element.prototype, "checkVisibility", { ...known, value: undefined });
+  try {
+    selectThen(["a", 0], ["a", 5], { folds: "a", order: ["b", "c", "a"] });
+  } finally {
+    Object.defineProperty(Element.prototype, "checkVisibility", known);
+  }
+  expect(pageSelection().rangeCount).toBe(0);
+  expect(told).toBe(1);
+});
+
+test("words that stay selected when another row moves are not selected again, and the page is not told", () => {
+  const select = spyOn(pageSelection(), "setBaseAndExtent");
+  try {
+    selectThen(["a", 5], ["a", 0], { order: ["a", "c", "b"], selectionStays: true });
+    expect(select).toHaveBeenCalledTimes(1);
+  } finally {
+    select.mockRestore();
+  }
+  expect(pageSelection().toString()).toBe("Alpha");
+  expect(told).toBe(0);
+});
 
 test("words selected from outside the list are left to the browser", () => {
   selectThen(["outside", 0], ["a", 5], { order: ["a", "c", "b"] });
