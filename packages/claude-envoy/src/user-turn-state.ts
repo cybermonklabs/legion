@@ -1,10 +1,12 @@
 import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts"
+import { DELIVERY_DEDUPE_KEY_LIMIT } from "@legion/envoy-client/delivery"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
-import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { rememberBoundedEntry } from "./bounded-set"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {
@@ -20,7 +22,9 @@ const TURNS_DIRECTORY = "turns"
 const TURNS_FILE_SUFFIX = ".json"
 const SESSION_ENTRY_SUFFIXES = [TURNS_FILE_SUFFIX, TAKEN_SUFFIX, QUEUED_SUFFIX] as const
 
-const HANDLED_ATTEMPTS_MAX = 1_000
+const HANDLED_ATTEMPTS_BACKSTOP = DELIVERY_DEDUPE_KEY_LIMIT
+
+const WAITING_TURNS_MAX = 1_000
 
 const DELIVERED_ROWS_MAX = 1_000
 
@@ -38,6 +42,7 @@ const WaitingPostSchema = z.object({
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
   commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
+  handled_at: z.record(z.string(), z.number()).optional(),
   rows: z.array(DeliveredRowSchema).default([]),
   waiting: z.array(WaitingPostSchema).optional(),
 })
@@ -84,8 +89,12 @@ export interface UserTurnState {
 }
 
 export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
-  const handled = new Set(restored.handled)
-  const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
+  const restoredAt = Date.now()
+  const handled = new Set(restored.handled.slice(-HANDLED_ATTEMPTS_BACKSTOP))
+  const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_BACKSTOP))
+  const handledAt = new Map(
+    [...handled, ...commands.keys()].map((key) => [key, restored.handled_at?.[key] ?? restoredAt]),
+  )
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   const waiting = new Map(
@@ -97,10 +106,50 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
 
+  const unheld = (key: string): void => {
+    if (!handled.has(key) && !commands.has(key)) handledAt.delete(key)
+  }
+  const forget = (): void => {
+    const passed = Date.now() - DELIVERY_DUPLICATE_WINDOW_MS
+    const isOld = (key: string): boolean =>
+      (handledAt.get(key) ?? Number.POSITIVE_INFINITY) <= passed
+    for (const key of handled) {
+      if (!isOld(key)) break
+      handled.delete(key)
+      unheld(key)
+    }
+    for (const [key, receipt] of commands) {
+      if (receipt === "queued") continue
+      if (!isOld(key)) break
+      commands.delete(key)
+      unheld(key)
+    }
+  }
+  const stamp = (key: string): void => {
+    if (!handledAt.has(key)) handledAt.set(key, Date.now())
+  }
+  const rememberHandled = (key: string): void => {
+    stamp(key)
+    handled.add(key)
+    for (const oldest of handled) {
+      if (handled.size <= HANDLED_ATTEMPTS_BACKSTOP) break
+      handled.delete(oldest)
+      unheld(oldest)
+    }
+    forget()
+  }
+  const rememberCommand = (key: string, receipt: CommandReceipt): void => {
+    stamp(key)
+    rememberBoundedEntry(commands, key, receipt, HANDLED_ATTEMPTS_BACKSTOP, unheld)
+    forget()
+  }
+
   const snapshot = (): string => {
+    forget()
     const state: UserTurnStateFile = {
-      handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
+      handled: [...handled],
       commands: [...commands],
+      ...(handledAt.size > 0 && { handled_at: Object.fromEntries(handledAt) }),
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
       ...(waiting.size > 0 && {
         waiting: [...waiting].map(([attempt, { messageId, body, mode }]) => ({
@@ -129,21 +178,27 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   }
 
   return {
-    handled: (key) => handled.has(key),
+    handled: (key) => {
+      forget()
+      return handled.has(key)
+    },
     handle(key) {
-      rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
+      rememberHandled(key)
       return write()
     },
-    command: (key) => commands.get(key),
+    command: (key) => {
+      forget()
+      return commands.get(key)
+    },
     queueCommand(key) {
-      rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
+      rememberCommand(key, "queued")
       return write()
     },
     startCommand(key, checkRecipient, handoff, guardStart) {
       return afterWrites(() =>
         guardStart(() => {
           checkRecipient()
-          rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
+          rememberCommand(key, "started")
           try {
             writeAtomically(file, snapshot())
           } catch (error) {
@@ -160,10 +215,10 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       const refusal = (async () => {
         const status = commands.get(key)
         if (status === "started" || status === "answered") return true
-        rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
+        rememberCommand(key, "queued")
         await write()
         if (!(await reply())) return false
-        rememberBoundedEntry(commands, key, "answered", HANDLED_ATTEMPTS_MAX)
+        rememberCommand(key, "answered")
         try {
           await write()
         } catch (error) {
@@ -177,7 +232,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     },
     waiting: (key) => waiting.get(key),
     wait(key, turn) {
-      rememberBoundedEntry(waiting, key, turn, HANDLED_ATTEMPTS_MAX)
+      rememberBoundedEntry(waiting, key, turn, WAITING_TURNS_MAX)
       return write()
     },
     endWait: (messageId) => (dropWaiting(messageId) ? write() : Promise.resolve()),

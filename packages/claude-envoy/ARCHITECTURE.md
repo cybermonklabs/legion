@@ -29,6 +29,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   For a person's message `turns/<session>.json` keeps the text that `acceptUserTurn` returned until then.
   `src/mod-session.ts` decides from the mod's events when a request carried it, the frame then waits until the transcript holds its row, for a person's message at most 30 seconds, and the frame of a session that ended or was switched away from goes back to Envoy.
   A repeat of that open frame takes its turn from the kept text, since Dispatch accepts an attempt once.
+  The file keeps each attempt the session handled, and each command it finished, for 72 hours from when the session handled it, since Envoy and Dispatch can deliver a copy again only that long (`src/user-turn-state.ts`).
+  A count of 250,000 is only a backstop, and a queued command stays until it finishes.
   A message that comes again is written only where the conversation in the transcript does not hold it: Claude Code can save a waiting row as it exits, and a row of a turn that it took back can stand in the file outside the conversation.
 
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.

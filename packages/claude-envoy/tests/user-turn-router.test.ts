@@ -552,6 +552,29 @@ test("the attempts a session handled survive its restart, and the next process r
   }
 })
 
+test("an attempt the session handled is still refused after a restart inside the duplicate window, however many attempts came after it", async () => {
+  const directory = turnDirectory()
+  const sessions: Harness[] = []
+  try {
+    const first = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const before = await harness({ link: first.link, accept: () => accepted("ship it"), directory })
+    sessions.push(before)
+    expect(await before.router.route(frame(personSends("ship it")))).toBe(true)
+    for (let index = 0; index < 1_000; index += 1) await before.state.handle(`later-${index}#1`)
+    await before.state.idle()
+
+    const second = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const after = await harness({ link: second.link, accept: () => accepted("ship it"), directory })
+    sessions.push(after)
+
+    expect(await after.router.route(frame(personSends("ship it")))).toBe(false)
+    expect(after.accepts).toEqual([])
+    expect(second.calls).toEqual([])
+  } finally {
+    for (const session of sessions) await session.router.idle()
+  }
+})
+
 test("a message taken while no row could exist is never recorded as shown, so it is delivered again", async () => {
   const mod = fakeMod({
     "session.message": () => {

@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test"
+import { expect, setSystemTime, test } from "bun:test"
 import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
@@ -109,6 +110,35 @@ test("a relay that closes before a slash command can start refuses it without ha
   await expect(starting).rejects.toThrow("the relay closed")
   expect(await closing).toBe(true)
   expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
+})
+
+test("the session lets go of a handled attempt and a finished command once the duplicate window has passed since it handled them, across a restart too, and keeps a queued command", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const at = Date.UTC(2026, 11, 30, 12)
+  setSystemTime(new Date(at))
+  try {
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.handle("m1#1")
+    await state.queueCommand("m2#1")
+    expect(await state.settleCommand("m2#1", async () => true)).toBe(true)
+    await state.queueCommand("m3#1")
+
+    setSystemTime(new Date(at + DELIVERY_DUPLICATE_WINDOW_MS - 1))
+    const restored = userTurnState(file, await readUserTurnState(file))
+    expect(restored.handled("m1#1")).toBe(true)
+    expect(restored.command("m2#1")).toBe("answered")
+
+    setSystemTime(new Date(at + DELIVERY_DUPLICATE_WINDOW_MS))
+    expect(restored.handled("m1#1")).toBe(false)
+    expect(restored.command("m2#1")).toBeUndefined()
+    expect(restored.command("m3#1")).toBe("queued")
+    await restored.handle("m4#1")
+    const kept = await readUserTurnState(file)
+    expect(kept.handled).toEqual(["m4#1"])
+    expect(kept.commands).toEqual([["m3#1", "queued"]])
+  } finally {
+    setSystemTime()
+  }
 })
 
 test("a record nothing has touched for a month is swept, and a current one is kept", async () => {

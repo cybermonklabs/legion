@@ -1896,6 +1896,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(snapshot).toEqual({
           handled: [key],
           commands: [[key, status]],
+          handled_at: { [key]: expect.any(Number) },
           rows: [],
         })
         await mkdir(dirname(restoredFile), { recursive: true })
