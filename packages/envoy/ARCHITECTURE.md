@@ -1209,7 +1209,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Such a reader answers the server's flow control itself, on a `$JS.FC.` subject that names its own stream and consumer alone, and never for a message that carries an acknowledgement address.
 
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
-  A service that signs in with a platform token logs in again before then (`natscred.Service`'s keeper): 2 minutes before the shortest login a hub that draws login lengths can give ends (`natscred.ShortestCalloutLife`), on the same token until that token is due for its own renewal 10 minutes before it expires, and after that only on a later token, since each login on a token with less left would end sooner than the one before.
+  A service that signs in with a platform token logs in again before then (`natscred.Service`'s keeper): at the latest 2 minutes before the shortest login a hub that draws login lengths can give ends (`natscred.ShortestCalloutLife`).
+  The keeper draws that moment for each login, so two copies whose tokens end together do not stay in step and lose their connections together.
+  It uses a token again only while the token has more than 10 minutes left, since each login on a token with less left would end sooner than the one before.
   A connection of Dispatch, the listener, the intake receiver, the broker on the connection of its wake lane or the daemon that the hub ends anyway, or that loses its link, redials as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
   The listener's first waits stop at half a second, because its delivery lease would otherwise end during a short loss of the link.
   `bus.WithConnectInBackground` sets that rule, and so do the listener on each of its connections, Dispatch's `ci-backfill`, and the daemon where it signs in with its service token.
