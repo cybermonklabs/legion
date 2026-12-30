@@ -122,7 +122,7 @@ func restoreDumpOf(t *testing.T, source *store.Store) *store.Store {
 	t.Helper()
 	tools := requireR3RestoreTools(t, source)
 	archive := filepath.Join(testtmp.Dir(t, "dispatch.dump"), "dispatch.dump")
-	r3RunTool(t, tools.dump, source.Pool.Config().ConnString(), "--format=custom", "--no-owner", "--no-comments",
+	r3RunTool(t, tools.dump, source.Pool.Config().ConnString(), "--format=custom", "--exclude-table-data=public.embedding_queue", "--no-owner", "--no-comments",
 		"--no-privileges", "--file="+archive)
 	dsn := storetest.Empty(t)
 	r3RunTool(t, tools.restore, dsn, "--no-owner", "--no-privileges", "--exit-on-error", archive)
