@@ -566,8 +566,9 @@
 #       pull requests (-subscribed <step>/pr-subscribers.json), into <step>/webhooks.json. The sender
 #       is the only producer of what CI verify and the intakes work on, so a run of the pre-window
 #       phase on a copy with --github-fake needs --webhook-rates, or --webhook-no-record WHY, the
-#       words that state the named day holds no delivery, which the log gives; a run without the
-#       phase, a control or a reduced one, may leave both out.
+#       words that state why the run sends none (its day holds no delivery, or shape, which refuses
+#       --webhook-rates, runs it), which the log gives as they are; a run without the phase, a
+#       control or a reduced one, may leave both out.
 #       The named day: --embed-sample and --webhook-rates are of the mix's named day (its
 #       source.from to source.to), and so is each sample up kept the day of (state.json
 #       named_days, up's help); one of another day, or a state.json that records none, is refused
@@ -9403,7 +9404,7 @@ replay_mix_run() {
   REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" "
   note "replay-mix $name: mix ${base}, rate-multiple $rate, session-multiple $sess, mix-hour $hour, window $duration${probe:+, probe $probe}"
   [ -z "${OPT[webhook-no-record]:-}" ] ||
-    note "replay-mix $name: no webhook sender runs, in the pre-window phase or the window, since the named day holds no delivery to production's listener: ${OPT[webhook-no-record]}"
+    note "replay-mix $name: no webhook sender runs, in the pre-window phase or the window: ${OPT[webhook-no-record]}"
   ci_lane_setup "$name" "$dir"
 
   mapfile -t REPLAY_DISPATCH_DEPLOYMENTS < <(dispatch_replicas | cut -d' ' -f1)

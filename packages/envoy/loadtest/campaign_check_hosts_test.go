@@ -252,8 +252,8 @@ func TestCampaignDryRunWhoseCheckGaveNoResultKeepsItsReadingsAndFailsAtItsEnd(t 
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-none"}})
 	err := tc.run(append(testDryRunStart(tc.start), "-one-recall-check", "-no-controls")...)
 	st := tc.stateNow()
-	if err == nil || !strings.Contains(err.Error(), "has no result") || st.Outcome == nil || st.Outcome.Named == "" {
-		t.Fatalf("the dry run whose check gave no result ended with %v and %+v, want its shape named and then the failure; it printed:\n%s", err, st.Outcome, &tc.out)
+	if err == nil || !strings.Contains(err.Error(), "has no result") || st.Outcome == nil || st.Outcome.Ended == "" {
+		t.Fatalf("the dry run whose check gave no result ended with %v and %+v, want its runs ended and then the failure; it printed:\n%s", err, st.Outcome, &tc.out)
 	}
 	for _, j := range st.Jobs {
 		if j.Role == campaignRoleShape && !j.Judged {
@@ -270,8 +270,8 @@ func TestCampaignDryRunGoesOnPastARecallMiss(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss"}})
 	err := tc.run(testDryRunStart(tc.start)...)
 	st := tc.stateNow()
-	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
-		t.Fatalf("the dry run whose check missed ended with %v and %+v, want a named shape; it printed:\n%s", err, st.Outcome, &tc.out)
+	if err != nil || st.Outcome == nil || st.Outcome.Ended == "" {
+		t.Fatalf("the dry run whose check missed ended with %v and %+v, want its runs ended; it printed:\n%s", err, st.Outcome, &tc.out)
 	}
 	prepared := st.Dumps[0].Copies[slices.IndexFunc(st.Dumps[0].Copies, func(cp *campaignCopy) bool { return cp.Key == tableCopyPrepared })]
 	if prepared.Recall.Passed == nil || *prepared.Recall.Passed {
@@ -289,8 +289,8 @@ func TestCampaignWithOneCheckAndNoControlsChecksNoCloneAndRunsEachSecondRunAlone
 				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 			}
 			st := tc.stateNow()
-			if st.Outcome == nil || st.Outcome.Named == "" {
-				t.Fatalf("the campaign's outcome is %+v, want a named shape", st.Outcome)
+			if st.Outcome == nil || (st.Outcome.Named == "") != st.Config.DryRun {
+				t.Fatalf("the campaign's outcome is %+v, want a named shape, and none of a dry run", st.Outcome)
 			}
 			seconds := 0
 			for _, j := range st.Jobs {
@@ -301,8 +301,11 @@ func TestCampaignWithOneCheckAndNoControlsChecksNoCloneAndRunsEachSecondRunAlone
 					seconds++
 				}
 			}
-			if jobOfState(st, st.Outcome.Named, shapeKindSecond) == nil || seconds == 0 {
+			if !st.Config.DryRun && jobOfState(st, st.Outcome.Named, shapeKindSecond) == nil {
 				t.Errorf("the named shape %s has no second run among %v", st.Outcome.Named, shapeJobs(st, 0))
+			}
+			if st.Config.DryRun && seconds != 0 {
+				t.Errorf("the dry run made %d second runs among %v, want none", seconds, shapeJobs(st, 0))
 			}
 			clones := 0
 			for _, cp := range st.Dumps[0].Copies {
@@ -488,8 +491,8 @@ func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 	}
 	tc, err := dry(map[string][]string{"recall/prepared": {"recall-invalid"}, "recall/aprime": {"recall-no_proof"}}, nil)
 	st := tc.stateNow()
-	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
-		t.Fatalf("the dry run with an invalid and a no_proof check ended with %v and the outcome %+v, want a named shape; it printed:\n%s", err, st.Outcome, &tc.out)
+	if err != nil || st.Outcome == nil || st.Outcome.Ended == "" {
+		t.Fatalf("the dry run with an invalid and a no_proof check ended with %v and the outcome %+v, want its runs ended; it printed:\n%s", err, st.Outcome, &tc.out)
 	}
 	if !slices.ContainsFunc(tc.tools.reports, func(a []string) bool { return slices.Contains(a, "-recall-not-gating") }) {
 		t.Errorf("no shapes-report of the dry run took -recall-not-gating: %v", tc.tools.reports)
