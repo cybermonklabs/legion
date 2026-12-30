@@ -946,9 +946,6 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if m.legacyOwnerEnded(legacyUntil) {
-		return ErrGrantNotLive
-	}
 	if slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" }) {
 		if err := boundGoogleTokenHold(ctx, tx); err != nil {
 			return err
