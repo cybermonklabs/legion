@@ -158,6 +158,8 @@ pub struct Closures<'a> {
     pub before_put: Option<PutWith<'a>>,
     /// Each time that [`Plugin::before_put`] was asked: the unit, and the names of its outputs.
     pub puts_asked: RefCell<Vec<(String, Vec<String>)>>,
+    /// Each unit that [`Plugin::outputs_come_back`] named, in turn.
+    pub come_back: RefCell<Vec<String>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     /// How many requests it takes at a time.
@@ -203,6 +205,7 @@ impl<'a> Closures<'a> {
             foreseen: Vec::new(),
             before_put: None,
             puts_asked: RefCell::default(),
+            come_back: RefCell::default(),
             clock: None,
             takes: 1,
             slowest: None,
@@ -382,6 +385,11 @@ impl Plugin for Closures<'_> {
         let names = puts.iter().map(|put| put.name.clone()).collect();
         self.puts_asked.borrow_mut().push((unit.to_owned(), names));
         Ok(self.before_put.as_mut().map(|answer| answer(unit, puts)))
+    }
+
+    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
+        self.come_back.borrow_mut().push(unit.to_owned());
+        Ok(())
     }
 
     fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {

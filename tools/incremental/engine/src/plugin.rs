@@ -147,7 +147,8 @@ pub trait Plugin {
     /// `puts`: [`PutAnswer::Put`], or [`PutAnswer::Refuse`] with its words, where what stands there or beside it is
     /// somebody's that the plug-in keeps, or [`PutAnswer::Leave`]. The engine asks it before anything of the unit is
     /// written, in a run and in a status alike, and only where an output is not as the result has it: a unit whose outputs
-    /// are all in their places asks nothing. One refusal puts nothing of the unit back: it has no result then, and it does
+    /// are all in their places asks nothing. A run asks twice where a file goes that another result of the unit left: before
+    /// that, and before the outputs. One refusal puts nothing of the unit back: it has no result then, and it does
     /// not run. [`PutAnswer::Put`] says that what stands there may go, a symbolic link too. A plug-in that keeps nothing of
     /// anybody's has no word for these places, which is `None`: each is put back, but nothing is put over a link that stands
     /// where the result has a file or a directory, and the unit runs.

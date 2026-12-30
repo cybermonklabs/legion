@@ -150,6 +150,11 @@ pub enum Gap {
         /// The name of the output.
         output: String,
     },
+    /// Another result left a file where the one that is wanted has none, and nobody can tell whether somebody has it now.
+    OutputLeft {
+        /// The name of the output that it was.
+        output: String,
+    },
     /// The system does not let an output be put in its place.
     OutputUnput {
         /// The name of the output.
