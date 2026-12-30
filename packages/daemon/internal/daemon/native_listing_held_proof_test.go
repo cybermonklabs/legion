@@ -26,7 +26,7 @@ type listedProofSnapshots struct {
 	mu       sync.Mutex
 	snapshot dispatch.WorkflowSnapshot
 	reads    map[string]int
-	applied  map[string]int
+	applied  int
 }
 
 func (s *listedProofSnapshots) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -39,20 +39,17 @@ func (s *listedProofSnapshots) WorkflowSnapshot(_ context.Context, issue string)
 	return s.snapshot, nil
 }
 
-func (s *listedProofSnapshots) apply(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+func (s *listedProofSnapshots) apply(context.Context, dispatch.WorkflowSnapshot) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.applied == nil {
-		s.applied = make(map[string]int)
-	}
-	s.applied[hint.Issue+" "+hint.Kind]++
+	s.applied++
 	return nil
 }
 
-func (s *listedProofSnapshots) counts(read, applied string) (int, int) {
+func (s *listedProofSnapshots) counts(issue string) (reads, applied int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reads[read], s.applied[applied]
+	return s.reads[issue], s.applied
 }
 
 func (s *listedProofSnapshots) at(seq int64, handed bool) {
@@ -268,19 +265,20 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 	for _, key := range []string{writeChild, sibling} {
 		r.mark(key)
 	}
-	notice := writeChild + " " + intake.StopReachedEventType
+	notice := &countedIssueEventBoard{Client: r.w.dispatch, event: intake.IssueHint{Issue: writeChild, Event: 1003}}
+	r.w.dispatch = notice
 
 	r.listing(4, true)
-	wakes, offers := r.snaps.counts(sibling, notice)
-	if wakes == 0 || offers == 0 {
-		t.Fatalf("after the first listing at 4, the issue worker read %s %d times and ran %d notices of %s; want the notice at 3 run and the sibling woken",
-			sibling, wakes, offers, writeChild)
+	wakes, applied := r.snaps.counts(sibling)
+	if wakes == 0 || notice.reads != 1 || applied != 1 {
+		t.Fatalf("first listing at 4 read %s %d times, looked up the notice at 3 %d times, and applied %d snapshots, want a wake, one notice read, and one application",
+			sibling, wakes, notice.reads, applied)
 	}
 
 	r.listing(4, true)
-	if again, more := r.snaps.counts(sibling, notice); again != wakes || more != offers {
-		t.Fatalf("after the second listing at 4, the issue worker read %s %d times (%d before) and ran %d notices of %s (%d before); want no notice offered and no issue woken",
-			sibling, again, wakes, more, writeChild, offers)
+	if again, more := r.snaps.counts(sibling); again != wakes || notice.reads != 1 || more != applied {
+		t.Fatalf("second listing at 4 read %s %d times (%d before), looked up the notice at 3 %d times (1 before), and applied %d snapshots (%d before), want no extra work",
+			sibling, again, wakes, notice.reads, more, applied)
 	}
 	if got := r.child(); got.StoppedBy != listedProofSource || got.LastDispatchSeq != 2 || got.Generation != 2 {
 		t.Fatalf("%s after the second listing at 4 = stopped by %q, cursor %d, generation %d; want it held by %s at generation 2 with its cursor at 2",

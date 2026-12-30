@@ -276,7 +276,7 @@ func (r *nmRig) startWire() {
 		quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{pool: r.pool, dispatch: r.wire, dispatchProject: "LEGION", projectID: "legion", records: r.records,
 		engine: engine, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, r.wire, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, r.wire, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

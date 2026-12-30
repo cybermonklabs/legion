@@ -109,18 +109,6 @@ func owedListedReplay(q *taskIssueQueue, issue string) ([]int64, int) {
 
 func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Issue, arm string) {
 	t.Helper()
-	barrier := make(chan struct{})
-	apply := r.queue.apply
-	r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		if hint.Kind == listedProofBarrier {
-			select {
-			case <-barrier:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		return apply(ctx, snapshot, hint)
-	}
 	gate := &listedProofGate{Client: r.w.dispatch, event: 1006, reached: make(chan struct{}), release: make(chan struct{}), failed: make(chan struct{})}
 	r.w.dispatch = gate
 	r.listOnly(7, false, writeChild)
@@ -162,6 +150,15 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 		held := 2
 		if arm == listedRetryOneSlotFree {
 			held = 1
+		}
+		barrier := make(chan struct{})
+		r.queue.prepare = func(ctx context.Context, _ string) error {
+			select {
+			case <-barrier:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 		for range held {
 			if !r.queue.offer(t.Context(), intake.IssueHint{Issue: writeChild, Kind: listedProofBarrier, Event: 1007, Revision: 7}, nil) {
