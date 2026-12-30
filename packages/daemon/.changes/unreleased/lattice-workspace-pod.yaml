@@ -9,3 +9,8 @@ body: |-
   Set `ca.crt` in the `lattice-client` ConfigMap in the runtime namespace and allow the daemon's
   Role to read that ConfigMap. Daemon API contract entry `20261230042609` covers the new
   `workspace-init` argument and the worker image that reads it.
+  The pod restores the issue's last save with `vwsd restore --replace` and runs `jj lattice init`
+  only when the server holds no save. The launcher saves the issue workspace and its task copies
+  with `vwsd save` every five seconds and runs `jj lattice fetch` every minute. Roles publish with
+  `jj git push --remote origin`. The worker image needs Lattice's `jj` with `jj git` remotes and
+  `jj lattice map-ids`, and a `vwsd` with `restore --replace`.

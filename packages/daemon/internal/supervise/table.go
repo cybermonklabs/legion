@@ -180,7 +180,7 @@ func UpdateTask(round, reasons string, endsAt time.Time) string {
 		fmt.Sprintf("The reasons are: %s.", reasons) +
 		fmt.Sprintf(`
 
-The round is %[1]s. The round ends at %[2]s (UTC). The daemon does not inspect your checkout before replacement. If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume.
+The round is %[1]s. The round ends at %[2]s (UTC). The daemon does not inspect your checkout before replacement. If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume. When `+"`LEGION_LATTICE_SERVER`"+` is set and the replacement also uses a Lattice workspace, it restores the workspace from its last save, which the launcher records every five seconds; an edit after that save does not move. A replacement that uses a Git checkout reads only what you pushed.
 
 If every role answers, the round can end before that moment. It then ends once each role's last report names no subagent and no background job that runs, and no role is in a turn. Your plugin sends that report at the end of each turn. If a role does not answer, the round still ends at %[2]s. A turn in progress does not delay that moment. A subagent or a background job that runs does not delay it either: when the daemon replaces the pod, the pod goes, whatever runs in it.
 
