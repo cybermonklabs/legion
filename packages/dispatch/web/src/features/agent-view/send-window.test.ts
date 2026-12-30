@@ -8,8 +8,6 @@ const SENT = "2026-09-27T21:16:16.100Z";
 
 function attempt(overrides: Partial<CommentDelivery> = {}): CommentDelivery {
   return {
-    accepted_as: null,
-    accepted_at: null,
     attempt: 1,
     comment_id: "send",
     created_at: SENT,
