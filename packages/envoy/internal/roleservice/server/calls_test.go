@@ -562,7 +562,9 @@ func TestCallsAreAnsweredWhereTheNextShiftHasNoStores(t *testing.T) {
 	require.Equal(t, native.RoleClaimResultUnavailable, s.claim(t, "ses_holder", acme, &acme).Result, s.logs.String())
 	request := sendOf(t, "publish.a", acme, map[string]any{"topic": "notifications.role.ACME.reviewer"})
 	request.Project, request.Projects = "ACME", acme.Projects
-	if got := newSession(t, s.url, sender, acme).send(t, request); got.Outcome != native.RoleSendOutcomeUnavailable || listener.count.Load() != 0 {
+	got, err := newSession(t, s.url, sender, acme).ask(t, encoded(t, request))
+	require.NoError(t, err, s.logs.String())
+	if got.Outcome != native.RoleSendOutcomeUnavailable || listener.count.Load() != 0 {
 		t.Errorf("a send hears %+v, and a listener got %d messages that the holder never reads", got, listener.count.Load())
 	}
 }
