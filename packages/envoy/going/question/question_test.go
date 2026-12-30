@@ -567,6 +567,51 @@ func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *
 	}
 }
 
+func TestIssuesThatAreAskedForByAGroupAreListedInTheirGroups(t *testing.T) {
+	rows := []map[string]any{
+		{"key": "OPS-1", "title": "Quote commas", "status": "todo", "assignee": "gus@example.com", "project": "OPS", "labels": []any{"bug"}},
+		{"key": "OPS-2", "title": "Nightly backup", "status": "todo", "project": "OPS", "labels": []any{"bug"}},
+		{"key": "OPS-3", "title": "Harbour light", "status": "todo", "assignee": "ana@example.com", "project": "FERRY", "labels": []any{"alert", "bug"}},
+		{"key": "OPS-4", "title": "Second ferry", "status": "todo", "assignee": "gus@example.com", "project": "FERRY", "labels": []any{"alert", "bug"}},
+	}
+	for _, c := range []struct{ words, group, shape, title, column, order string }{
+		{"list all issues grouped by assignee", "assignee", shapeTable, "Issues by assignee", "assignee", "OPS-3 OPS-1 OPS-4 OPS-2"},
+		{"which issues are open, per project", "project", "none", "Issues by project", "project", "OPS-3 OPS-4 OPS-1 OPS-2"},
+		{"list the issues by label", "label", shapeTable, "Issues by label", "labels", "OPS-3 OPS-4 OPS-1 OPS-2"},
+		{"list the issues by status", "status", shapeTable, "Issues", "status", "OPS-1 OPS-2 OPS-3 OPS-4"},
+	} {
+		run := &fakeRun{}
+		a := newAnswer(run, Request{Words: c.words, Now: noon})
+		l := a.shapeListing(decisions{pickShape: {Choice: c.shape}, pickGroup: {Choice: c.group}, pickStatus: {Choice: "any"}, pickAssignee: {Choice: "any"}}, false, "", "")
+		l.rows, l.steps, l.source = rows, []int{1}, listed{whole: true}
+		if err := a.show(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		if len(run.drawn) != 1 {
+			t.Fatalf("%q drew %+v, want one table", c.words, run.drawn)
+		}
+		drawn := run.drawn[0]
+		spec, err := json.Marshal(drawn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := going.ParseRunBlock(spec); err != nil {
+			t.Errorf("%q: the table is refused: %v", c.words, err)
+		}
+		listed, err := drawn.Chain.Run(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := make([]string, len(listed))
+		for at, row := range listed {
+			keys[at] = fmt.Sprint(row["key"])
+		}
+		if got := strings.Join(keys, " "); got != c.order || drawn.Title != c.title || !slices.Contains(drawn.Columns, "key") || !slices.Contains(drawn.Columns, c.column) {
+			t.Errorf("%q lists %s under %q with the columns %v, want %s under %q with %s", c.words, got, drawn.Title, drawn.Columns, c.order, c.title, c.column)
+		}
+	}
+}
+
 func TestAGroupingThatTheWordsNameGivesWayOnlyWhereTheyAskForTheIssues(t *testing.T) {
 	rows := []map[string]any{
 		{"key": "OPS-1", "title": "Backups", "status": "todo", "assignee": "femi@example.com"},

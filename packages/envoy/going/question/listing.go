@@ -561,9 +561,15 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		return err
 	}
 	itemsAsked := l.items && l.shape != shapeChart
-	if group := groupings[l.group]; grouped && l.shape != shapeChart && (itemsAsked || l.oneGroup()) {
+	group, within := groupings[l.group], ""
+	if one := l.oneGroup(); grouped && l.shape != shapeChart && (itemsAsked || one) {
 		grouped, l.chain = false, l.filters()
-		l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
+		if !one {
+			within = group.field
+		}
+		if one || group.time {
+			l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
+		}
 	}
 	noun := l.noun()
 	if err := a.countFact(ctx, l, len(matched)); err != nil {
@@ -588,11 +594,18 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformCount, As: noun})
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockMetric, Title: l.title, Steps: refs, Chain: chain, Field: noun, Label: sentenceCase(noun)}, 1)
 	case (itemsAsked || l.shape == shapeTable) && len(matched) > 0 && !l.asks:
-		if len(matched) > listedMax {
-			a.facts = append(a.facts, fmt.Sprintf("The table lists the first %d of them by key, and %d more are not in it.", listedMax, len(matched)-listedMax))
+		chain, order := append(slices.Clone(l.chain), going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), "key"
+		columns := []string{"key", "title", "status", "assignee", "priority"}
+		if within != "" {
+			chain, order = append(chain, going.Transform{Op: going.TransformSort, Field: within, Order: "asc"}), groupColumn(l.group, group)
+			if !slices.Contains(columns, within) {
+				columns = append(columns, within)
+			}
 		}
-		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: append(slices.Clone(l.chain),
-			going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), Columns: []string{"key", "title", "status", "assignee", "priority"}}, len(matched))
+		if len(matched) > listedMax {
+			a.facts = append(a.facts, fmt.Sprintf("The table lists the first %d of them by %s, and %d more are not in it.", listedMax, order, len(matched)-listedMax))
+		}
+		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: chain, Columns: columns}, len(matched))
 	}
 	return nil
 }
