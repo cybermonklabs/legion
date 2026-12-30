@@ -10,13 +10,18 @@ package checks_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // rowRepairRecords is the listener's record of each repository's pull request #70 at eachHeadH1,
@@ -119,5 +124,152 @@ func TestTheResultsReadAsksAWholeReadOfAnInstalledParentsIncompleteRecord(t *tes
 				t.Errorf("the read leaves %q asking a whole read of #70, want %q", got, row.want)
 			}
 		})
+	}
+}
+
+func newScopedWholeReadRig(t *testing.T, verification string) (*parentMatrixRig, *reconcileStandIn, *cireconcile.Reconciler) {
+	t.Helper()
+	const number, sha = 70, apitest.EachHeadH1
+	rig := newCheckStatesRigWith(t, verification, apitest.CheckStatesRigOptions{})
+	r := &parentMatrixRig{CheckStatesRig: rig}
+	r.seedParentHead(t, matrixShape{headRepo: matrixFork}, matrixHolder{issueRepo: matrixFork, attributed: true})
+	for _, repo := range []string{matrixParent, matrixFork} {
+		record := partialParentState(repo, false)
+		record.Webhook, record.WebhookAt = true, time.Now().UnixMilli()
+		body, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("encode the partial record of %s: %v", repo, err)
+		}
+		rig.Listener.Put(record.Owner, record.Repo, number, sha, string(body))
+	}
+
+	standIn, client := newReconcileStandIn(t)
+	reconciler := rig.Reconciler(t, client, nil)
+	reconciler.Pass(t.Context())
+	rig.Exec(t, `update pull_request_heads set event_at = now() - interval '1 hour'
+		where repo = $1 and number = $2`, matrixParent, number)
+	rig.Exec(t, `update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version
+		where repo = $1 and number = $2`, matrixParent, number)
+	return r, standIn, reconciler
+}
+
+func TestTheSettlersForkScopedWholeReadRepairsOnlyTheFork(t *testing.T) {
+	t.Parallel()
+	const number, sha = 70, apitest.EachHeadH1
+	check := apitest.CiCheckOrdinary + ` ci_check="` + apitest.CheckStatesJob + `" ci_repo="` + matrixFork + `"`
+	r, standIn, reconciler := newScopedWholeReadRig(t, apitest.CheckStatesBlock("unit", check, "CI runs the fork's unit job."))
+	rig := r.CheckStatesRig
+	parentOwner, parentName, _ := strings.Cut(matrixParent, "/")
+	forkOwner, forkName, _ := strings.Cut(matrixFork, "/")
+	parentBefore := rig.Listener.State(parentOwner, parentName, number, sha)
+	r.settle(t)
+
+	countRequests := func() int {
+		standIn.mu.Lock()
+		defer standIn.mu.Unlock()
+		return len(standIn.requests)
+	}
+	wantWholeRead := func(from int, repo string) {
+		t.Helper()
+		requests := standIn.requests[from:]
+		runsURL := "GET /repos/" + repo + "/commits/" + sha + "/check-runs"
+		var lists int
+		for _, request := range requests {
+			if request == runsURL {
+				lists++
+			}
+			if strings.Contains(request, "/repos/") && (repo == "" || !strings.Contains(request, "/repos/"+repo+"/")) {
+				t.Errorf("whole read for %q sent %s to another repository", repo, request)
+			}
+		}
+		if repo != "" && lists != 1 {
+			t.Errorf("whole read for %s listed its check runs %d times, want 1 (requests %v)", repo, lists, requests)
+		}
+	}
+	from := countRequests()
+	standIn.concluded(sha, 902, "success")
+	arrived, release := standIn.Hold(sha)
+	defer release()
+	done := goPass(t, reconciler)
+	select {
+	case <-arrived:
+	case <-done:
+		t.Fatalf("the worker finished without reading check runs for the fork-scoped request at %.7s", sha)
+	case <-t.Context().Done():
+		t.Fatalf("the worker did not reach the check run listing: %v", t.Context().Err())
+	}
+
+	if err := delivery.RequestCIWholeReads(t.Context(), rig.Database.Pool, []delivery.CIWholeRead{{Repo: matrixParent, Number: number, SHA: sha}}); err != nil {
+		t.Fatalf("queue the legacy parent request while the fork read is in flight: %v", err)
+	}
+	release()
+	testwait.Receive(t, "the fork-scoped pass to finish", done)
+	wantWholeRead(from, matrixFork)
+
+	if got := rig.Listener.State(forkOwner, forkName, number, sha); !got.RunsWhole || got.Checks[apitest.CheckStatesJob].CheckRunID != 902 {
+		t.Errorf("the fork record is whole=%t and holds run %d, want whole with run 902", got.RunsWhole, got.Checks[apitest.CheckStatesJob].CheckRunID)
+	}
+	if got := rig.Listener.State(parentOwner, parentName, number, sha); got.RunsWhole || got.Hash() != parentBefore.Hash() {
+		t.Errorf("the fork read changed the parent's partial record: whole=%t hash=%s, want whole=false hash=%s", got.RunsWhole, got.Hash(), parentBefore.Hash())
+	}
+	if got := apitest.CiReadWholeSHA(t, rig.Database, matrixParent, number); got != sha {
+		t.Errorf("after the fork read the legacy parent request names %q, want %s", got, sha)
+	}
+
+	from = countRequests()
+	standIn.concluded(sha, 903, "success")
+	reconciler.Pass(t.Context())
+	wantWholeRead(from, matrixParent)
+	if got := apitest.CiReadWholeSHA(t, rig.Database, matrixParent, number); got != "" {
+		t.Errorf("after the parent read the legacy request names %q, want it cleared", got)
+	}
+	from = countRequests()
+	reconciler.Pass(t.Context())
+	wantWholeRead(from, "")
+}
+
+func TestTwoCIScopesAskOneAutomaticWholeReadPerSettlement(t *testing.T) {
+	t.Parallel()
+	const number, sha = 70, apitest.EachHeadH1
+	check := apitest.CiCheckOrdinary + ` ci_check="` + apitest.CheckStatesJob + `"`
+	verification := apitest.CheckStatesBlock("fork-unit", check+` ci_repo="`+matrixFork+`"`, "CI runs the fork's unit job.") + "\n" +
+		apitest.CheckStatesBlock("parent-unit", check+` ci_repo="`+matrixParent+`"`, "CI runs the parent's unit job.")
+	r, standIn, reconciler := newScopedWholeReadRig(t, verification)
+	standIn.concluded(sha, 904, "success")
+	r.settle(t)
+	from := len(standIn.requests)
+	reconciler.Pass(t.Context())
+	if got := standIn.runsRead(sha); got != 1 {
+		t.Errorf("the first pass made %d check run listings, want one (provider requests %v)", got, standIn.requests[from:])
+	}
+	forkOwner, forkName, _ := strings.Cut(matrixFork, "/")
+	if got := r.Listener.State(forkOwner, forkName, number, sha); got.RunsWhole {
+		t.Error("the first pass completed the fork's record, want the parent's request to take the one read")
+	}
+	if got := dueMarksHeld(t, r.Database, r.Issue); got == 0 {
+		t.Fatal("the repair left no check state mark for the next settlement")
+	}
+	testserver.SettleOwed(t, r.CheckStatesRig)
+	from = len(standIn.requests)
+	reconciler.Pass(t.Context())
+	if got := standIn.requests[from:]; len(got) != 0 {
+		t.Errorf("the repair's mark alone caused another pass to send provider requests %v, want none", got)
+	}
+
+	since := testserver.DatabaseNow(t, r.Database.Pool).UnixMilli()
+	testwait.Until(t, "the next webhook to carry a new observation time", func() (int64, bool) {
+		now := time.Now().UnixMilli()
+		return now, now > since
+	})
+	r.Listener.Webhook(forkOwner, forkName, number, sha, "fork-event", 905, "completed", "success", apitest.CiRunCompletedAt)
+	standIn.concluded(sha, 906, "success")
+	r.settle(t)
+	beforeWebhookRepair := standIn.runsRead(sha)
+	reconciler.Pass(t.Context())
+	if got := standIn.runsRead(sha) - beforeWebhookRepair; got != 1 {
+		t.Errorf("a new independent fork webhook led to %d check run listings, want one", got)
+	}
+	if got := r.Listener.State(forkOwner, forkName, number, sha); !got.RunsWhole || got.Checks[apitest.CheckStatesJob].CheckRunID != 906 {
+		t.Errorf("after the new fork webhook the fork has whole=%t and run %d, want whole with run 906", got.RunsWhole, got.Checks[apitest.CheckStatesJob].CheckRunID)
 	}
 }

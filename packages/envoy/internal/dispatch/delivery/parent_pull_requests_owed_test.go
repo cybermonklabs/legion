@@ -301,6 +301,24 @@ func TestTheMigrationRetainsOnlyEligibleMovesTheOlderBuildSettled(t *testing.T) 
 	}
 }
 
+func TestTheRetainMoveTriggerHasNoPublicExecuteGrant(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	var publicExecute bool
+	if err := pool.QueryRow(ctx, `
+		select exists (
+			select from pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+			where a.grantee = 0 and a.privilege_type = 'EXECUTE'
+		)
+		from pg_catalog.pg_proc p where p.oid = 'public.pull_request_moves_retain()'::regprocedure
+	`).Scan(&publicExecute); err != nil {
+		t.Fatalf("read the retain-move trigger function's privileges: %v", err)
+	}
+	if publicExecute {
+		t.Error("PUBLIC can execute pull_request_moves_retain")
+	}
+}
+
 func TestAWriteThatOwesTheMoveDuringItsReadStands(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -377,7 +395,73 @@ func TestARowWhoseMoveReadFailsIsCheckedAgainAtTheNextPass(t *testing.T) {
 	}
 }
 
-func TestHistoricalInstalledParentMovesWaitForOneBuildAndAreCheckedOnce(t *testing.T) {
+func TestASettledParentMoveWaitsForVerifiedStoredEvidenceWithoutGitHubReads(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	const number, pullID = 65, 65001
+	now := time.Now().UTC()
+	p := r.serve(writerPull{repo: parentRepo, number: number, pullID: pullID, headRepo: forkRepo,
+		headID: writerForkID, headRef: "legion/" + r.issue})
+	storeForkKeyedRow(t, r.ctx, r.pool, number, p.url(), "open", r.issue, now)
+	if _, err := r.pool.Exec(r.ctx, `
+		update pull_request_heads set pull_request_id = $3, pull_repository_id = $4,
+			head_repo = $1, head_repo_id = $5, head_sha = $6, head_ref = $7
+		where repo = $1 and number = $2`, forkRepo, number, pullID, writerBaseID, writerForkID, p.sha(), p.headRef); err != nil {
+		t.Fatal(err)
+	}
+	deleteForkMoveDebt(t, r.ctx, r.pool, 1)
+
+	client, sent := recordedClient(t, r.fake)
+	reconcile := NewReconcile(r.pool, client, events.NewBroker(), NewAttributor())
+	if moved, _, err := reconcile.moveParentPullRequests(r.ctx); err != nil {
+		t.Fatal(err)
+	} else if moved != 0 || len(sent()) != 0 {
+		t.Fatalf("the historical pass moved %d rows and sent %q, want no move and no GitHub request", moved, sent())
+	}
+	var retained bool
+	if err := r.pool.QueryRow(r.ctx, `select exists (select from pull_request_moves_retained where repo = $1 and number = $2)`,
+		forkRepo, number).Scan(&retained); err != nil || !retained {
+		t.Fatalf("the move remains retained = %t, error %v, want true", retained, err)
+	}
+
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, pullRepoID: writerBaseID})
+	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
+		parentRepo, number, pullID); err != nil {
+		t.Fatal(err)
+	}
+	if moved, _, err := reconcile.moveParentPullRequests(r.ctx); moved != 1 || err != nil {
+		t.Fatalf("the pass with verified evidence moved %d rows, error %v, want one move", moved, err)
+	}
+	if got := sent(); len(got) != 0 {
+		t.Errorf("the pass with verified evidence sent %q, want no GitHub request", got)
+	}
+	if r.row(forkRepo, number).found {
+		t.Error("the fork-keyed duplicate is still stored")
+	}
+	if row := r.row(parentRepo, number); !row.found || row.headRepoID != writerForkID || row.issue != r.issue {
+		t.Errorf("the surviving parent row is %+v, want the verified fork ID %d and credit to %s", row, writerForkID, r.issue)
+	}
+}
+
+func storeMatchingParentMoveHead(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) {
+	t.Helper()
+	pullID, parentID, forkID := testPullRequestID(parentRepo, number), testRepositoryID(parentRepo), testRepositoryID(forkRepo)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: parentRepo, Number: number, HeadSHA: fmt.Sprintf("%040x", number), HeadRef: "legion/work",
+		BaseRef: "main", State: "open", AttributionSource: string(sourceNone), AttributionComplete: true,
+		Title: "the work", URL: parentURL(number), EventAt: &at, CheckedAt: &at, HeadRepo: forkRepo,
+		HeadRepoID: forkID, HeldRepositoryID: forkID, PullRepositoryID: parentID, PullRequestID: pullID,
+	}); err != nil {
+		t.Fatalf("store the observed parent head %s#%d: %v", parentRepo, number, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update pull_request_heads set pull_request_id = $3, pull_repository_id = $4, head_repo = $1, head_repo_id = $5
+		where repo = $1 and number = $2`, forkRepo, number, pullID, parentID, forkID); err != nil {
+		t.Fatalf("store the verified identity of %s#%d: %v", forkRepo, number, err)
+	}
+}
+
+func TestHistoricalInstalledParentMovesWaitForOneBuildAndUseStoredEvidence(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 3)
@@ -386,6 +470,7 @@ func TestHistoricalInstalledParentMovesWaitForOneBuildAndAreCheckedOnce(t *testi
 	for _, number := range []int{moved, refused} {
 		storeForkKeyedRow(t, ctx, pool, number, parentURL(number), "open", issue, now.Add(-10*time.Minute))
 	}
+	storeMatchingParentMoveHead(t, ctx, pool, moved, now)
 	deleteForkMoveDebt(t, ctx, pool, 2)
 	before := rowVersions(t, ctx, pool)
 
@@ -393,13 +478,6 @@ func TestHistoricalInstalledParentMovesWaitForOneBuildAndAreCheckedOnce(t *testi
 	registerLiveProcess(t, ctx, pool, thisBuild)
 	olderLeaves := registerLiveProcess(t, ctx, pool, olderBuild)
 	fake := newFakeGitHub(t)
-	fake.installationRepos = append(fake.installationRepos, parentRepo)
-	serveForkOf(t, fake, forkRepo, parentRepo)
-	reads := &parentReads{}
-	servePulls(t, fake, reads, map[string]map[string]any{
-		parentRepo + "#61": parentPullJSON(moved, "the work", "legion/work", fmt.Sprintf("%040x", moved), "open"),
-		parentRepo + "#62": transferredPull(refused, parentRepo),
-	})
 	client, sent := recordedClient(t, fake)
 	first := NewReconcile(pool, client, events.NewBroker(), NewAttributor()).ServesBuild(thisBuild)
 
@@ -420,11 +498,8 @@ func TestHistoricalInstalledParentMovesWaitForOneBuildAndAreCheckedOnce(t *testi
 	if err := first.ReadParentPullRequests(ctx, now.Add(5*time.Minute)); err != nil {
 		t.Fatalf("the first pass with one build: %v", err)
 	}
-	for _, number := range []int{moved, refused} {
-		key := fmt.Sprintf("%s#%d", parentRepo, number)
-		if got := reads.of(key); len(got) != 1 {
-			t.Fatalf("control: the first uniform pass read %s %d times, want once", key, len(got))
-		}
+	if got := sent(); len(got) != 0 {
+		t.Errorf("the first uniform pass sent %q, want no GitHub requests", got)
 	}
 	if _, held := readParentRow(t, ctx, pool, forkRepo, moved); held {
 		t.Errorf("%s#%d is still keyed under the fork", forkRepo, moved)
@@ -458,16 +533,12 @@ func TestHistoricalInstalledParentMovesWaitForOneBuildAndAreCheckedOnce(t *testi
 	}
 }
 
-// TestHistoricalInstalledParentMovesLeaveWorkOwedAtTheCallLimit counts every target installation
-// lookup and guard request in one pass. The fork's installation lookup and the shared token mint
-// warm the client's cache before the pass, outside the move guard's call meter.
-func TestHistoricalInstalledParentMovesLeaveWorkOwedAtTheCallLimit(t *testing.T) {
+func TestHistoricalInstalledParentMovesLeaveUnverifiedRowsOwedWithoutCalls(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	now := time.Now().UTC()
-	const first, rows, maxCalls = 101, 61, 60
+	const first, rows = 101, 61
 	fake := newFakeGitHub(t)
-	pulls := make(map[string]map[string]any, rows)
 	for number := first; number < first+rows; number++ {
 		repo := parentRepo
 		if number != first {
@@ -476,27 +547,17 @@ func TestHistoricalInstalledParentMovesLeaveWorkOwedAtTheCallLimit(t *testing.T)
 		fake.installationRepos = append(fake.installationRepos, repo)
 		url := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
 		storeForkKeyedRow(t, ctx, pool, number, url, "open", "", now.Add(-10*time.Minute))
-		pull := parentPullJSON(number, "the work", "legion/work", fmt.Sprintf("%040x", number), "open")
-		pull["id"] = testPullRequestID(repo, number)
-		pull["html_url"] = url
-		pull["base"].(map[string]any)["repo"] = repositoryJSON(repo, testRepositoryID(repo))
-		pulls[fmt.Sprintf("%s#%d", repo, number)] = pull
 	}
+	storeMatchingParentMoveHead(t, ctx, pool, first, now)
 	deleteForkMoveDebt(t, ctx, pool, rows)
-	serveForkOf(t, fake, forkRepo, parentRepo)
-	servePulls(t, fake, &parentReads{}, pulls)
 	client, sent := recordedClient(t, fake)
-	if _, err := client.RepositoryToken(ctx, "acme", "widgets"); err != nil {
-		t.Fatalf("warm the shared installation token: %v", err)
-	}
-	before := len(sent())
 
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	if err := reconcile.ReadParentPullRequests(ctx, now); err != nil {
 		t.Fatalf("the pass with %d historical targets: %v", rows, err)
 	}
-	if requests := sent()[before:]; len(requests) > maxCalls {
-		t.Errorf("the historical moves sent %d GitHub requests in one pass, want at most %d", len(requests), maxCalls)
+	if requests := sent(); len(requests) != 0 {
+		t.Errorf("the historical moves sent %q, want no GitHub requests", requests)
 	}
 	if row, held := readParentRow(t, ctx, pool, parentRepo, first); !held || row.readVia != nil {
 		t.Errorf("control: %s#%d = %+v (held %v), want it moved under its installed parent", parentRepo, first, row, held)
@@ -509,8 +570,8 @@ func TestHistoricalInstalledParentMovesLeaveWorkOwedAtTheCallLimit(t *testing.T)
 	) as debts`).Scan(&remaining); err != nil {
 		t.Fatalf("count the moves still owed: %v", err)
 	}
-	if remaining == 0 || remaining >= rows {
-		t.Errorf("after one pass %d of %d historical moves are owed, want some settled and some still owed", remaining, rows)
+	if remaining != rows-1 {
+		t.Errorf("after one pass %d of %d historical moves are owed, want only the verified move settled", remaining, rows)
 	}
 }
 
@@ -540,6 +601,7 @@ func TestReviewAMoveTheOlderBuildSettledAfterTheSeedStillMoves(t *testing.T) {
 			if tag, err := r.pool.Exec(r.ctx, `delete from pull_request_moves_owed where repo = $1 and number = $2`, forkRepo, p.number); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("control: the older build settled %d owed rows (%v), want 1", tag.RowsAffected(), err)
 			}
+			storeMatchingParentMoveHead(t, r.ctx, r.pool, p.number, time.Now())
 			for range 3 {
 				pass()
 			}

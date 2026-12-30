@@ -171,9 +171,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
-	raise := withRuleRaiseBudget(ctx, newCallBudget(RuleRaiseCallsPerPass))
-	headErr := r.reconcilePullRequestHeads(raise, now)
-	parentErr := r.ReadParentPullRequests(raise, now)
+	headErr := r.reconcilePullRequestHeads(ctx, now)
+	parentErr := r.ReadParentPullRequests(ctx, now)
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
@@ -367,10 +366,8 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 // RuleRaiseCallsPerPass is the most GitHub requests one reconcile pass sends reading the rows a
-// raised AttributionRuleVersion offers (ListStalePullRequestHeads' rule half) and checking
-// installed-parent moves and historical debt (moveParentPullRequests). Each attempted page counts
-// before it is sent. Historical moves also count installation lookups and token mints. It bounds
-// a pass, not a clock: each pass runs for one 4.5-minute
+// raised AttributionRuleVersion offers (ListStalePullRequestHeads' rule half). Each attempted
+// page counts before it is sent. It bounds a pass, not a clock: each pass runs for one 4.5-minute
 // due bucket (duty.LeasePeriod of ReconcileInterval), so the passes due in one UTC clock hour, 14
 // buckets, send at most 14 x 60 = 840 requests, and those due in any 60 minutes, 15 buckets, at
 // most 900, across every installation, where each bucket is served once. A pass cut short by
@@ -389,9 +386,9 @@ const headRefreshCalls = 2 + 2*maxCommitPages
 
 // reconcilePullRequestHeads is the head pass: it stamps the rule-raise rows their stored inputs
 // settle (settleSameRepositoryHeads), refreshes every row a write left unread, and then refreshes
-// the rule half one row at a time under the pass's budget of RuleRaiseCallsPerPass requests
-// (ruleRaiseBudget): a row whose reservation or whose next request the budget cannot hold stays
-// unwritten under its old rule for the next pass. One row at a time, the pass's first row has the
+// the rule half one row at a time under the pass's budget of RuleRaiseCallsPerPass requests.
+// A row whose reservation or whose next request the budget cannot hold stays unwritten under
+// its old rule for the next pass. One row at a time, the pass's first row has the
 // whole budget, more than the githubPageAttempts tries of each of its pages; rows read side by side
 // could each hold a share too small to finish, and each be cut off, so that no row is read. It logs
 // the rule half's rows listed, settled from stored inputs, read and deferred, and the requests sent.
@@ -422,7 +419,7 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 	if err := boundedFanOut(ctx, reconcilePartialConcurrency, unread, refresh); err != nil {
 		return fmt.Errorf("rate-limited re-reading pull request heads: %w", err)
 	}
-	budget := ruleRaiseBudget(ctx)
+	budget := newCallBudget(RuleRaiseCallsPerPass)
 	var read, deferred atomic.Int64
 	err = boundedFanOut(ctx, 1, rejudged, func(ctx context.Context, head PullRequestHead) error {
 		meter := budget.meter(headRefreshCalls)
@@ -536,23 +533,6 @@ func (m *callMeter) settle() {
 	m.budget.settle(reserved, sent)
 }
 
-type ruleRaiseBudgetKey struct{}
-
-// withRuleRaiseBudget is ctx carrying the pass's budget of RuleRaiseCallsPerPass requests, which
-// the head pass's rule half and the guards of the parent rows' moves share (runOnce).
-func withRuleRaiseBudget(ctx context.Context, budget *callBudget) context.Context {
-	return context.WithValue(ctx, ruleRaiseBudgetKey{}, budget)
-}
-
-// ruleRaiseBudget is ctx's pass budget, or a budget of RuleRaiseCallsPerPass of its own for a step
-// called alone.
-func ruleRaiseBudget(ctx context.Context) *callBudget {
-	if budget, ok := ctx.Value(ruleRaiseBudgetKey{}).(*callBudget); ok {
-		return budget
-	}
-	return newCallBudget(RuleRaiseCallsPerPass)
-}
-
 func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 	unread, err := ListUnreadAttributionPullRequests(ctx, r.pool, attributionBackfillRows)
 	if err != nil {
@@ -585,44 +565,48 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 	if !budget.reserve(maxAttributionCalls) {
 		return nil
 	}
-	facts, payload, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number)
+	facts, payload, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number, held.pullID)
 	budget.settle(maxAttributionCalls, calls)
-	if err != nil {
-		if limited, ok := githubapp.AsRateLimit(err); ok {
-			slog.Warn("dispatch delivery: stopped reading attribution inputs: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
-			return limited
+	if err == nil {
+		inputs := attributionInputsFrom(facts)
+		inputs.HeadRepo = new(headRepositoryOf(payload, pr.Repo))
+		err = StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs,
+			sessionTrailers(facts.CommitMessages), payloadIdentity(pr.Repo, held, payload))
+		if err == nil {
+			return nil
 		}
-		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			if pr.Attribution != nil {
-				inputs := *pr.Attribution
-				if inputs.HeadRepo == nil {
-					headRepo, err := goneHeadRepository(ctx, r.pool, pr.Repo, pr.Number)
-					if err != nil {
-						slog.Warn("dispatch delivery: read the head row of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
-						return nil
-					}
-					inputs.HeadRepo = &headRepo
+		if !errors.Is(err, ErrPullRequestNotFound) {
+			slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
+			return nil
+		}
+	}
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		slog.Warn("dispatch delivery: stopped reading attribution inputs: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
+		return limited
+	}
+	if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
+		if pr.Attribution != nil {
+			inputs := *pr.Attribution
+			if inputs.HeadRepo == nil {
+				headRepo, err := goneHeadRepository(ctx, r.pool, pr.Repo, pr.Number)
+				if err != nil {
+					slog.Warn("dispatch delivery: read the head row of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
+					return nil
 				}
-				if storeErr := StoreGoneAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
-					slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
-				}
-				return nil
+				inputs.HeadRepo = &headRepo
 			}
-			if markErr := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, err.Error()); markErr != nil {
-				slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", markErr)
+			if storeErr := StoreGoneAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
+				slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
 			}
 			return nil
 		}
-		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
-		githubreads.NoteFailuref(ctx, "read attribution inputs of %s PR #%d: %w", pr.Repo, pr.Number, err)
+		if markErr := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, err.Error()); markErr != nil {
+			slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", markErr)
+		}
 		return nil
 	}
-	inputs := attributionInputsFrom(facts)
-	inputs.HeadRepo = new(headRepositoryOf(payload, pr.Repo))
-	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs,
-		sessionTrailers(facts.CommitMessages), payloadIdentity(pr.Repo, held, payload)); err != nil {
-		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
-	}
+	slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
+	githubreads.NoteFailuref(ctx, "read attribution inputs of %s PR #%d: %w", pr.Repo, pr.Number, err)
 	return nil
 }
 

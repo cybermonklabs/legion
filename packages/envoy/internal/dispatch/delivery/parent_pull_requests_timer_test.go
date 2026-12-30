@@ -839,6 +839,215 @@ func TestAMoveOntoAnUncreditedParentRowRecordsTheLostAttribution(t *testing.T) {
 	}
 }
 
+func TestAParentMoveKeepsTheOriginalPullRequestsForkIdentity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		survivor bool
+	}{
+		{name: "without a parent survivor"},
+		{name: "with a parent survivor", survivor: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 194
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			seedProjectRepositoryID(t, ctx, pool, deliveryProject, forkRepo, 11)
+			now := time.Now()
+			readAt := now.Add(-48 * time.Hour)
+			repos := []string{forkRepo}
+			if tc.survivor {
+				repos = append(repos, parentRepo)
+			}
+			for _, repo := range repos {
+				if _, err := pool.Exec(ctx, `
+					insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+						attribution_source, title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
+						head_repo, head_repo_id, held_repository_id, pull_repository_id, pull_request_id)
+					values ($1, $2, $3, 'legion/HEAD-3', 'main', 'merged', $4, 'branch', 'The original work', $5,
+						$6, $6, $7, $8, $6, $9, 11, 11, 111, 101)
+				`, repo, number, fmt.Sprintf("%040x", number), issue, parentURL(number), readAt,
+					AttributionRuleVersion, fmt.Sprintf("%040x", 0xa000+number), forkRepo); err != nil {
+					t.Fatalf("store the original pull request under %s#%d: %v", repo, number, err)
+				}
+			}
+
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			replacement := parentPullJSON(number, "Different work", "legion/other-work", fmt.Sprintf("%040x", number+1), "open")
+			replacement["id"] = 202
+			replacement["updated_at"] = now.Format(time.RFC3339)
+			replacement["head"].(map[string]any)["repo"] = repositoryJSON(forkRepo, 22)
+			replacement["base"].(map[string]any)["repo"] = repositoryJSON(parentRepo, 222)
+			key := fmt.Sprintf("%s#%d", parentRepo, number)
+			reads := &parentReads{}
+			servePulls(t, fake, reads, map[string]map[string]any{key: replacement})
+
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+			if err := reconcile.ReadParentPullRequests(ctx, now); err != nil {
+				t.Fatalf("move the retained row of %s: %v", key, err)
+			}
+			if got := len(reads.of(key)); got != 1 {
+				t.Fatalf("read %s %d times, want one move guard read", key, got)
+			}
+			if _, held := readParentRow(t, ctx, pool, forkRepo, number); held {
+				t.Fatalf("%s#%d is still stored under the fork after the move", forkRepo, number)
+			}
+
+			var pullID, headRepoID int64
+			var credit string
+			if err := pool.QueryRow(ctx, `
+				select coalesce(pull_request_id, 0), coalesce(head_repo_id, 0), coalesce(issue_key, '')
+				from pull_request_heads where repo = $1 and number = $2
+			`, parentRepo, number).Scan(&pullID, &headRepoID, &credit); err != nil {
+				t.Fatalf("read the parent row of %s after the move: %v", key, err)
+			}
+			if pullID != 101 {
+				t.Errorf("%s pull_request_id = %d, want 101", key, pullID)
+			}
+			if credit != "HEAD-3" {
+				t.Errorf("%s issue_key = %q, want HEAD-3", key, credit)
+			}
+			if headRepoID != 11 {
+				t.Errorf("%s head_repo_id = %d, want 11 (the original pull request's fork)", key, headRepoID)
+			}
+		})
+	}
+}
+
+func TestAMoveKeepsAForkRenameThatLandsDuringItsGuard(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		number      = 195
+		renamedFork = "acme/widgets-renamed"
+	)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	seedProjectRepositoryID(t, ctx, pool, deliveryProject, forkRepo, 4242)
+	renamedAt := time.Now().UTC().Truncate(time.Microsecond)
+	readAt := renamedAt.Add(-time.Hour)
+	sha := fmt.Sprintf("%040x", number)
+	storeForkKeyedRow(t, ctx, pool, number, parentURL(number), "open", issue, readAt)
+	survivor := PullRequestHead{
+		Repo: parentRepo, Number: number, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: parentURL(number), EventAt: &readAt, CheckedAt: &readAt, HeadRepo: forkRepo, HeadRepoID: 4242,
+		HeldRepositoryID: 4242, PullRepositoryID: testRepositoryID(parentRepo), PullRequestID: testPullRequestID(parentRepo, number),
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, survivor); err != nil {
+		t.Fatalf("store the parent survivor: %v", err)
+	}
+
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	pull := parentPullJSON(number, survivor.Title, survivor.HeadRef, sha, "open")
+	pull["updated_at"] = readAt.Format(time.RFC3339Nano)
+	pull["head"].(map[string]any)["repo"] = repositoryJSON(forkRepo, 4242)
+	key := fmt.Sprintf("%s#%d", parentRepo, number)
+	servePulls(t, fake, &parentReads{}, map[string]map[string]any{key: pull})
+	var renameLanded atomic.Bool
+	fake.handle("GET /repos/"+forkRepo, func(w http.ResponseWriter, _ *http.Request) {
+		renamed := survivor
+		renamed.HeadRepo, renamed.EventAt, renamed.CheckedAt = renamedFork, &renamedAt, &renamedAt
+		renamed.FromEvent = true
+		if written, err := upsertPullRequestHead(ctx, pool, nil, renamed); err != nil || !written.applied {
+			t.Errorf("write the rename of %s during its move guard: applied %t, %v", key, written.applied, err)
+		} else {
+			var name string
+			if err := pool.QueryRow(ctx, `select coalesce(head_repo, '') from pull_request_heads where repo = $1 and number = $2`,
+				parentRepo, number).Scan(&name); err != nil || name != renamedFork {
+				t.Errorf("head_repo before the move of %s = %q (%v), want %q", key, name, err, renamedFork)
+			} else {
+				renameLanded.Store(true)
+			}
+		}
+		mustEncode(t, w, map[string]any{
+			"full_name": forkRepo, "id": 4242, "fork": true, "parent": repositoryJSON(parentRepo, testRepositoryID(parentRepo)),
+		})
+	})
+
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	moved, _, err := reconcile.moveParentPullRequests(ctx)
+	if !renameLanded.Load() {
+		t.Fatalf("the rename of %s did not land during its move guard", key)
+	}
+	if err != nil || moved != 1 {
+		t.Fatalf("the parent move answered %d, %v; want 1 and no error", moved, err)
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, number); held {
+		t.Fatalf("%s#%d is still stored under the fork after the move", forkRepo, number)
+	}
+	row, held := readParentRow(t, ctx, pool, parentRepo, number)
+	if !held {
+		t.Fatalf("the move did not leave a parent row for %s", key)
+	}
+	if row.headRepoID == nil || *row.headRepoID != 4242 || creditedTo(row.issueKey) != "HEAD-3" ||
+		row.checkedAt == nil || !row.checkedAt.Equal(renamedAt) {
+		t.Errorf("%s did not keep fork ID 4242, credit HEAD-3 and checked_at %s after the move: %+v", key, renamedAt, row)
+	}
+	if got := row.readViaText(); got != forkRepo {
+		t.Errorf("%s read_via = %q, want %q for the uninstalled parent", key, got, forkRepo)
+	}
+	if got := row.headRepoText(); got != renamedFork {
+		t.Errorf("%s head_repo = %q, want %q", key, got, renamedFork)
+	}
+}
+
+func TestAStoredParentMoveKeepsANewerUncreditedHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		number  = 196
+		headSHA = "2222222222222222222222222222222222222222"
+		headRef = "legion/reworked"
+	)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	seedProjectRepositoryID(t, ctx, pool, deliveryProject, forkRepo, 4242)
+	checkedAt := time.Now().UTC().Truncate(time.Microsecond)
+	olderAt := checkedAt.Add(-time.Hour)
+	url := parentURL(number)
+	storeForkKeyedRow(t, ctx, pool, number, url, "open", issue, olderAt)
+	if _, err := pool.Exec(ctx, `
+		update pull_request_heads set head_ref = 'legion/old-work', attribution_source = 'commit_message',
+			held_repository_id = 4242, pull_repository_id = 111, pull_request_id = 19601
+		where repo = $1 and number = $2
+	`, forkRepo, number); err != nil {
+		t.Fatalf("store the old fork-keyed head's identity: %v", err)
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: parentRepo, Number: number, HeadSHA: headSHA, HeadRef: headRef, BaseRef: "main", State: "open",
+		AttributionSource: string(sourceNone), AttributionComplete: true, Title: "Reworked",
+		URL: url, EventAt: &checkedAt, CheckedAt: &checkedAt, HeadRepo: forkRepo, HeadRepoID: 4242,
+		HeldRepositoryID: 4242, PullRepositoryID: 111, PullRequestID: 19601,
+	}); err != nil {
+		t.Fatalf("store the newer uncredited parent head: %v", err)
+	}
+	deleteForkMoveDebt(t, ctx, pool, 1)
+
+	client, sent := recordedClient(t, newFakeGitHub(t))
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+	if moved, _, err := reconcile.moveParentPullRequests(ctx); err != nil || moved != 1 {
+		t.Fatalf("the stored parent move answered %d, %v; want one move and no error", moved, err)
+	}
+	if got := sent(); len(got) != 0 {
+		t.Errorf("the stored parent move sent GitHub requests %q, want none", got)
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, number); held {
+		t.Fatalf("%s#%d is still stored under the fork after the move", forkRepo, number)
+	}
+	row := readHead(t, ctx, pool, parentRepo, number)
+	if row.HeadSHA != headSHA || row.HeadRef != headRef || row.CheckedAt == nil || !row.CheckedAt.Equal(checkedAt) {
+		t.Errorf("%s#%d head = %s at %q, checked_at = %v; want %s at %q, checked_at = %s",
+			parentRepo, number, row.HeadSHA, row.HeadRef, row.CheckedAt, headSHA, headRef, checkedAt)
+	}
+	if row.IssueKey != nil || row.AttributionSource != "none" {
+		t.Errorf("%s#%d credits %q from %q, want no credit and source none",
+			parentRepo, number, creditedTo(row.IssueKey), row.AttributionSource)
+	}
+}
+
 func TestAMoveThatFailsLeavesTheNextRowToMove(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -31,6 +32,7 @@ type unreadHead struct {
 	readCarried bool
 	wholeAsked  bool
 	wholeAsks   int64
+	wholeRepo   string
 	expired     bool
 	via         string
 	installed   bool
@@ -48,9 +50,12 @@ const (
 	// installed row (no read_via) whose own key's record holds the head without a whole run list
 	// (ownRecordPartial).
 	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo))`
+	wholeReadPending = `(h.ci_read_whole_sha is not distinct from h.head_sha or coalesce(` + delivery.PendingScopedCIRead + `, false))`
+	scopedReadVia    = `(` + delivery.PendingScopedCIRead + ` and h.ci_read_whole_scoped->>'repo' <> lower(h.repo))`
 	headsQuerySelect = `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
-	  h.ci_read_whole_sha is not distinct from h.head_sha, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
+	  ` + wholeReadPending + `, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
+	  case when ` + delivery.PendingScopedCIRead + ` then h.ci_read_whole_scoped->>'repo' else '' end,
 	  case when ` + wholeReadVia + ` then pull_request_head_repository(h.repo, h.head_repo, h.read_via) else '' end,
 	  h.read_via is null
 	from pull_request_heads h
@@ -63,9 +68,9 @@ const (
 	openHeadsQuery   = headsQuerySelect + headsQueryOrder
 
 	headsOpen = `
-	where h.state = 'open' and h.head_sha <> '' and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + `)
+	where h.state = 'open' and h.head_sha <> '' and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + ` or ` + scopedReadVia + `)
 	  and ` + authoritativeRow
-	headsUnread = ` and (not ` + currentCIStamp + ` or h.ci_read_whole_sha = h.head_sha)`
+	headsUnread = ` and (not ` + currentCIStamp + ` or ` + wholeReadPending + `)`
 	headsDue    = `
 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
 	  and not exists (
@@ -101,7 +106,8 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.wholeAsks, &head.expired, &head.via, &head.installed); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt,
+			&head.wholeAsked, &head.wholeAsks, &head.expired, &head.wholeRepo, &head.via, &head.installed); err != nil {
 			return nil, err
 		}
 		heads = append(heads, head)
@@ -468,7 +474,7 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 
 func (r *Reconciler) answerWholeRead(ctx context.Context, head unreadHead) error {
 	return duty.WriteFenced(ctx, r.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if err := delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeAsks); err != nil {
+		if err := finishWholeRead(ctx, tx, head); err != nil {
 			return err
 		}
 		return r.markPullRequest(ctx, tx, head.repo, head.number, head.sha)
@@ -477,10 +483,17 @@ func (r *Reconciler) answerWholeRead(ctx context.Context, head unreadHead) error
 
 func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
 	if err := duty.WriteFenced(ctx, r.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		return delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeAsks)
+		return finishWholeRead(ctx, tx, head)
 	}); err != nil {
 		r.Logger.Warn("ci reconcile did not clear the whole-read request of a head it read whole", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
+}
+
+func finishWholeRead(ctx context.Context, tx pgx.Tx, head unreadHead) error {
+	if head.wholeRepo != "" {
+		return delivery.AnswerScopedCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeRepo, head.wholeAsks)
+	}
+	return delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeAsks)
 }
 
 func (r *Reconciler) Pass(ctx context.Context) {
@@ -590,7 +603,12 @@ func (r *Reconciler) ownRecordPartial(writer Writer, head unreadHead) bool {
 }
 
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
-	if head.via != "" && !r.ownRecordPartial(writer, head) {
+	if head.wholeRepo != "" {
+		if !strings.EqualFold(head.wholeRepo, head.repo) {
+			head.via = head.wholeRepo
+			return r.takeUpWholeReadVia(ctx, writer, head, c)
+		}
+	} else if head.via != "" && !r.ownRecordPartial(writer, head) {
 		return r.takeUpWholeReadVia(ctx, writer, head, c)
 	}
 	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))

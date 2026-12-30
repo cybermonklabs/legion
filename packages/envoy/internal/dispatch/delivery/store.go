@@ -316,6 +316,9 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 	sessions []string, in identityIn,
 ) error {
 	held := in.stored
+	if differentPullRequestIDs(in.pullID, held.pullID) {
+		return ErrPullRequestNotFound
+	}
 	refused := headIdentity(in).refusedID
 	if refused == held.refusedID {
 		_, err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, "")

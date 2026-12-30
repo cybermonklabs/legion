@@ -1427,6 +1427,57 @@ func TestAnAttributionInputReadRecordsADifferentHeadRepositoryID(t *testing.T) {
 	r.storedCredits("after the input refresh saw the verified ID", p, r.issue, r.issue)
 }
 
+func TestTheAttributionRefreshKeepsTheInputsOfTheOriginalPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	replacementIssue := seedHeadIssue(t, r.ctx, r.pool, 4)
+	original := writerPull{repo: parentRepo, number: 1505, pullID: 82011, headRepo: forkRepo,
+		headRef: "legion/" + r.issue, commits: []string{"Original work\n\nDispatch: " + r.issue}}
+	r.storedPassRow(original, new(forkRepo), writerSeed{
+		headRepo: forkRepo, headRepoID: writerForkID, pullRepoID: writerBaseID, issue: r.issue,
+	}, &r.issue)
+	if _, err := r.pool.Exec(r.ctx, `
+		update pull_request_heads set pull_request_id = $3, held_repository_id = $4 where repo = $1 and number = $2;
+	`, original.repo, original.number, original.pullID, writerForkID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ForgetAttributionInputs(r.ctx, r.pool, original.repo, original.number); err != nil {
+		t.Fatal(err)
+	}
+
+	replacement := r.serve(writerPull{repo: parentRepo, number: original.number, pullID: 82022,
+		headRepo: forkRepo, headID: writerOtherID, headRef: "legion/" + replacementIssue,
+		commits: []string{"Replacement work\n\nDispatch: " + replacementIssue}})
+	var reads atomic.Int64
+	r.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", replacement.repo, replacement.number), func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		payload := replacement.json()
+		payload["base"].(map[string]any)["repo"] = repositoryJSON(parentRepo, writerBaseID+1)
+		mustEncode(t, w, payload)
+	})
+	if err := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor()).reconcileAttributionInputs(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("the refresh read the replacement pull request %d times, want 1", got)
+	}
+	r.storedPass()
+	r.storedCredits("after reading the recreated pull request", original, r.issue, r.issue)
+
+	var branchKeys, trailerKeys []string
+	var backedOff bool
+	if err := r.pool.QueryRow(r.ctx, `
+		select attribution_branch_keys, attribution_commit_trailer_keys, coalesce(attribution_retry_after > now(), false)
+		from delivery_pull_requests where repo = $1 and number = $2`,
+		original.repo, original.number).Scan(&branchKeys, &trailerKeys, &backedOff); err != nil {
+		t.Fatal(err)
+	}
+	if len(branchKeys) != 1 || branchKeys[0] != r.issue || len(trailerKeys) != 1 || trailerKeys[0] != r.issue || !backedOff {
+		t.Errorf("the original pull has branch keys %v, commit trailer keys %v, and retry backoff %t, want [%s], [%s], and true",
+			branchKeys, trailerKeys, backedOff, r.issue, r.issue)
+	}
+}
+
 // TestTheStoredPassJudgesAParentPullRequestByItsHeadRepository holds rows S1 to S4: the stored pass
 // judges a parent's merged pull request by its head repository, and keeps the head row's issue where
 // the head row holds the fork's id.
@@ -1804,46 +1855,26 @@ func TestAParentRowIsStoredAtItsHeadRepositorysCommitForNoIssue(t *testing.T) {
 	}
 }
 
-// TestTheMoveTakesAnInstalledParentsRowFromTheForkKey: a row keyed under the fork whose url names an
-// installed parent is guarded with the parent's token (the fork's is refused) and moved under the
-// parent with the fork as head_repo and no read_via.
 func TestTheMoveTakesAnInstalledParentsRowFromTheForkKey(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 3)
 	readAt := time.Now().Add(-time.Hour)
 	storeForkKeyedRow(t, ctx, pool, 35, parentURL(35), "open", issue, readAt)
+	storeMatchingParentMoveHead(t, ctx, pool, 35, readAt)
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/upstream/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{"id": 2, "app_slug": "delivery-test", "permissions": fake.permissions})
 	})
-	serveForkOf(t, fake, forkRepo, parentRepo)
-	var guardReads []int64
-	var mu sync.Mutex
-	pull := parentPullJSON(35, "the work", "legion/work", fmt.Sprintf("%040x", 35), "open")
-	pull["head"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo, "id": writerForkID}
-	fake.handle("GET /repos/upstream/widgets/pulls/35", func(w http.ResponseWriter, r *http.Request) {
-		id := installationIDFromToken(r)
-		mu.Lock()
-		guardReads = append(guardReads, id)
-		mu.Unlock()
-		if id != 2 {
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"message":"Not Found"}`)
-			return
-		}
-		mustEncode(t, w, pull)
-	})
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	client, sent := recordedClient(t, fake)
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	moved, _, err := reconcile.moveParentPullRequests(ctx)
 	if err != nil || moved != 1 {
 		t.Fatalf("the move answered %d, %v; want 1", moved, err)
 	}
-	mu.Lock()
-	reads := fmt.Sprint(guardReads)
-	mu.Unlock()
-	if reads != "[2]" {
-		t.Errorf("the guard read %s#35 with installations %s, want [2]: the parent's token", parentRepo, reads)
+	want := "GET /repos/" + parentRepo + "/installation"
+	if requests := sent(); len(requests) != 1 || requests[0] != want {
+		t.Errorf("the move asked GitHub %q, want only %q", requests, want)
 	}
 	row, held := readParentRow(t, ctx, pool, parentRepo, 35)
 	if !held || row.readVia != nil || creditedTo(row.issueKey) != issue {

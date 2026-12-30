@@ -196,26 +196,31 @@ func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore
 
 const owedMovesQuery = `
 	with debts as (
-		select repo, number, revision, false as historical from pull_request_moves_owed
+		select repo, number, revision, true as live from pull_request_moves_owed
 		union all
-		select repo, number, revision, true as historical from pull_request_moves_retained
+		select repo, number, revision, false as live from pull_request_moves_retained
 	), owed as (
-		select repo, number, max(revision) as revision, bool_or(historical) as historical
+		select repo, number, max(revision) as revision, bool_or(live) as live
 		from debts group by repo, number
 	)
-	select o.repo, o.number, o.revision, o.historical, pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via)
+	select o.repo, o.number, o.revision, o.live, target.repo,
+		coalesce(s.repo, h.repo, ''), coalesce(s.version, h.xmin::text, '')
 	from owed o
 	left join pull_request_heads h on h.repo = o.repo and h.number = o.number
+	cross join lateral (select pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via) as repo) target
+	left join lateral (
+		select repo, xmin::text as version from pull_request_heads
+		where lower(repo) = lower(target.repo) and number = o.number order by repo limit 1
+	) s on true
 	order by o.repo, o.number`
 
 const settleMoveQuery = `select pull_request_move_settle($1, $2, $3)`
 
 type parentRowCandidate struct {
-	repo       string
-	number     int
-	urlRepo    string
-	revision   int64
-	historical bool
+	repo, urlRepo, observedRepo, observedVersion string
+	number                                       int
+	revision                                     int64
+	live                                         bool
 }
 
 func installedForEvents(ctx context.Context, client *githubapp.Client, owner, repo string) (bool, error) {
@@ -226,15 +231,6 @@ func installedForEvents(ctx context.Context, client *githubapp.Client, owner, re
 	return installed, err
 }
 
-// parentGuardCalls is the most pages the guard of one row's move asks for (guardParentRow): the
-// pull request the row's url names and the fork's repository, which names its parent.
-const parentGuardCalls = 2
-
-// moveParentPullRequests moves each row owed a check of its move whose guard shows it a pull
-// request of the fork's parent to the parent's key (ReadParentPullRequests). The guard of a row
-// whose parent the App is installed on, which main settled without a read, spends the pass's
-// budget of RuleRaiseCallsPerPass requests (ruleRaiseBudget): it reserves parentGuardCalls, and a
-// row whose reservation or next request the budget cannot hold stays owed for the next pass.
 func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, error) {
 	uniform, err := processes.EveryLiveServes(ctx, r.pool, r.buildCommit)
 	if err != nil {
@@ -252,7 +248,8 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentRowCandidate, error) {
 		var candidate parentRowCandidate
 		var urlRepo *string
-		err := row.Scan(&candidate.repo, &candidate.number, &candidate.revision, &candidate.historical, &urlRepo)
+		err := row.Scan(&candidate.repo, &candidate.number, &candidate.revision, &candidate.live, &urlRepo,
+			&candidate.observedRepo, &candidate.observedVersion)
 		if urlRepo != nil {
 			candidate.urlRepo = *urlRepo
 		}
@@ -262,77 +259,51 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 		return 0, true, fmt.Errorf("list the rows owed a check of their move: %w", err)
 	}
 	installedNow, failedNow, forkParents := map[string]bool{}, map[string]bool{}, map[string]string{}
-	budget := ruleRaiseBudget(ctx)
-	moved, deferred := 0, 0
+	moved := 0
 	for _, row := range owed {
 		if row.urlRepo == "" {
 			r.settleMove(ctx, row)
 			continue
 		}
-		parentKey := strings.ToLower(row.urlRepo)
-		if failedNow[parentKey] {
-			continue
-		}
-		installed, looked := installedNow[parentKey]
-		if !looked {
-			owner, name, err := refs.SplitGitHubRepo(row.urlRepo)
-			if err != nil {
-				r.refuseParentRow(ctx, row, "", err)
+		fromStored := !row.live
+		if row.live {
+			parentKey := strings.ToLower(row.urlRepo)
+			if failedNow[parentKey] {
 				continue
 			}
-			lookupCtx := ctx
-			var lookup *callMeter
-			if row.historical {
-				lookup = budget.meter(1)
-				if lookup == nil {
-					deferred++
+			installed, looked := installedNow[parentKey]
+			if !looked {
+				owner, name, err := refs.SplitGitHubRepo(row.urlRepo)
+				if err != nil {
+					r.refuseParentRow(ctx, row, "", err)
 					continue
 				}
-				lookupCtx = parentMoveRESTPermit(ctx, lookup)
-			}
-			installed, err = installedForEvents(lookupCtx, r.github, owner, name)
-			lookup.settle()
-			if errors.Is(err, errCallBudgetSpent) {
-				deferred++
-				continue
-			}
-			if err != nil {
-				if _, limited := githubapp.AsRateLimit(err); limited {
-					return moved, true, err
+				installed, err = installedForEvents(ctx, r.github, owner, name)
+				if err != nil {
+					if _, limited := githubapp.AsRateLimit(err); limited {
+						return moved, true, err
+					}
+					failedNow[parentKey] = true
+					r.logger().Warn("dispatch delivery: check whether the App is installed on a parent's repository", "repo", row.urlRepo, "error", err)
+					githubreads.NoteFailuref(ctx, "check whether the App is installed on %s: %w", row.urlRepo, err)
+					continue
 				}
-				failedNow[parentKey] = true
-				r.logger().Warn("dispatch delivery: check whether the App is installed on a parent's repository", "repo", row.urlRepo, "error", err)
-				githubreads.NoteFailuref(ctx, "check whether the App is installed on %s: %w", row.urlRepo, err)
+				installedNow[parentKey] = installed
+			}
+			fromStored = installed
+		}
+		var payload pullRequestPayload
+		if !fromStored {
+			parent, observed, err := r.guardParentRow(ctx, row, forkParents)
+			if err != nil {
+				return moved, true, err
+			}
+			if !parent {
 				continue
 			}
-			installedNow[parentKey] = installed
+			payload = observed
 		}
-		var meter *callMeter
-		guarded := ctx
-		if installed || row.historical {
-			if meter = budget.meter(parentGuardCalls); meter == nil {
-				deferred++
-				continue
-			}
-			if row.historical {
-				guarded = parentMoveRESTPermit(ctx, meter)
-			} else {
-				guarded = withCallMeter(ctx, meter)
-			}
-		}
-		parent, payload, err := r.guardParentRow(guarded, row, forkParents, installed)
-		meter.settle()
-		if errors.Is(err, errCallBudgetSpent) {
-			deferred++
-			continue
-		}
-		if err != nil {
-			return moved, true, err
-		}
-		if !parent {
-			continue
-		}
-		done, err := r.moveParentRow(ctx, row, installed, payload)
+		done, err := r.moveParentRow(ctx, row, fromStored, payload)
 		if err != nil {
 			r.logger().Warn("dispatch delivery: move a parent's pull request to its own repository",
 				"repo", row.repo, "number", row.number, "url_repo", row.urlRepo, "error", err)
@@ -343,20 +314,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 			moved++
 		}
 	}
-	if deferred > 0 {
-		r.logger().Info("dispatch delivery: the parent pull requests move leaves rows owed for the next pass: the pass's call budget is spent",
-			"deferred", deferred)
-	}
 	return moved, true, nil
-}
-
-func parentMoveRESTPermit(ctx context.Context, meter *callMeter) context.Context {
-	return githubapp.WithRESTRequestPermit(ctx, func(context.Context) error {
-		if !meter.charge() {
-			return errCallBudgetSpent
-		}
-		return nil
-	})
 }
 
 func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {
@@ -366,7 +324,7 @@ func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {
 	}
 }
 
-func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, forkParents map[string]string, installed bool) (bool, pullRequestPayload, error) {
+func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, forkParents map[string]string) (bool, pullRequestPayload, error) {
 	owner, name, err := refs.SplitGitHubRepo(row.repo)
 	if err != nil {
 		r.refuseParentRow(ctx, row, "", err)
@@ -378,20 +336,16 @@ func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, 
 		return false, pullRequestPayload{}, nil
 	}
 	forkToken, err := r.github.RepositoryToken(ctx, owner, name)
-	pullToken := forkToken
-	if err == nil && installed {
-		pullToken, err = r.github.RepositoryToken(ctx, urlOwner, urlName)
-	}
 	var payload pullRequestPayload
 	if err == nil {
-		payload, err = fetchPullRequestPayload(ctx, r.clock, r.github, pullToken, urlOwner, urlName, row.number)
+		payload, err = fetchPullRequestPayload(ctx, r.clock, r.github, forkToken, urlOwner, urlName, row.number)
 	}
 	forkParent := ""
 	if err == nil && strings.EqualFold(crossRepositoryBase(payload, row.repo), row.urlRepo) {
 		forkParent, err = forkParentOf(ctx, r.clock, r.github, forkToken, owner, name, forkParents)
 	}
 	if err != nil {
-		if _, limited := githubapp.AsRateLimit(err); limited || errors.Is(err, errCallBudgetSpent) {
+		if _, limited := githubapp.AsRateLimit(err); limited {
 			return false, pullRequestPayload{}, err
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
@@ -419,6 +373,23 @@ func moveIdentity(oldKey, urlRepo string, payload pullRequestPayload, stored sto
 	return observedHeadIdentity(in)
 }
 
+func storedMoveIdentity(fork string, source, parent storedHead) (identityOut, bool) {
+	if source.pullID <= 0 || source.pullID != parent.pullID || source.id <= 0 ||
+		source.refusedID != 0 || parent.refusedID != 0 || parent.id > 0 && parent.id != source.id {
+		return identityOut{}, false
+	}
+	if source.name != "" {
+		fork = source.name
+	}
+	if parent.name != "" {
+		if parent.id <= 0 && !strings.EqualFold(parent.name, fork) {
+			return identityOut{}, false
+		}
+		fork = parent.name
+	}
+	return identityOut{answer: identitySame, fork: true, writeName: fork, writeID: source.id}, true
+}
+
 func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate, headRepo string, cause error) {
 	attributes := []any{"repo", row.repo, "number", row.number, "url_repo", row.urlRepo}
 	if cause != nil {
@@ -430,7 +401,7 @@ func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate,
 	r.settleMove(ctx, row)
 }
 
-func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, installed bool, payload pullRequestPayload) (bool, error) {
+func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, fromStored bool, payload pullRequestPayload) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("open the move of %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
@@ -450,30 +421,26 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 		return false, failed(err)
 	}
 	var urlRepo *string
-	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
-		row.repo, row.number).Scan(&urlRepo)
+	var sourceVersion, sourceSHA, sourceRef, sourceBase string
+	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via), xmin::text, head_sha, head_ref, base_ref
+		from pull_request_heads where repo = $1 and number = $2`,
+		row.repo, row.number).Scan(&urlRepo, &sourceVersion, &sourceSHA, &sourceRef, &sourceBase)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, failed(err)
 	}
 	if urlRepo == nil || !strings.EqualFold(*urlRepo, row.urlRepo) {
 		return false, nil
 	}
-	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
-		return false, failed(err)
-	}
-	var survivor, survivorState string
-	err = tx.QueryRow(ctx, `select repo, state from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
-		row.urlRepo, row.number).Scan(&survivor, &survivorState)
+	var survivor, survivorState, survivorVersion, survivorSHA, survivorRef, survivorBase string
+	err = tx.QueryRow(ctx, `select repo, state, xmin::text, head_sha, head_ref, base_ref
+		from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
+		row.urlRepo, row.number).Scan(&survivor, &survivorState, &survivorVersion, &survivorSHA, &survivorRef, &survivorBase)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, failed(err)
 	}
-	readVia := row.repo
-	if installed {
-		readVia = ""
-	}
-	destination, storedRepo := row.urlRepo, row.repo
+	destination, storedRepo, version := row.urlRepo, row.repo, sourceVersion
 	if survivor != "" {
-		destination, storedRepo = survivor, survivor
+		destination, storedRepo, version = survivor, survivor, survivorVersion
 	}
 	keptIssue, locked, _, err := headIssueBefore(ctx, tx, storedRepo, row.number)
 	if err != nil {
@@ -487,9 +454,37 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 			return false, failed(err)
 		}
 	}
-	out := moveIdentity(row.repo, row.urlRepo, payload, locked)
+	keepStored := !fromStored && (differentPullRequestIDs(payload.ID, locked.pullID) ||
+		row.observedVersion != "" && (row.observedRepo != storedRepo || row.observedVersion != version))
+	out := identityOut{refusedID: locked.refusedID}
+	if fromStored {
+		var verified bool
+		out, verified = storedMoveIdentity(row.repo, droppedHead, locked)
+		if !verified {
+			if !row.live {
+				return false, nil
+			}
+			if _, err := tx.Exec(ctx, `delete from pull_request_moves_owed where repo = $1 and number = $2 and revision <= $3`,
+				row.repo, row.number, row.revision); err != nil {
+				return false, failed(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return false, failed(err)
+			}
+			return false, nil
+		}
+	} else if !keepStored {
+		out = moveIdentity(row.repo, row.urlRepo, payload, locked)
+	}
+	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
+		return false, failed(err)
+	}
+	readVia := row.repo
+	if fromStored {
+		readVia = ""
+	}
 	var moves []model.Event
-	if out.refusedID > 0 || out.refusedID != locked.refusedID {
+	if !keepStored && (out.refusedID > 0 || out.refusedID != locked.refusedID) {
 		moves, err = writeHeadRepositoryRefusal(ctx, tx, r.events, storedRepo,
 			PullRequestKey{Repo: destination, Number: row.number}, payload.HTMLURL, out.refusedID, keptIssue, droppedIssue)
 		if err != nil {
@@ -506,12 +501,15 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 			return false, failed(err)
 		}
 	} else {
-		leftUnread := out.refusedID == 0 && keptIssue == nil && droppedIssue != nil
+		sameHead := sourceSHA == survivorSHA && sourceRef == survivorRef && sourceBase == survivorBase
+		restoreCredit := !keepStored && out.refusedID == 0 && keptIssue == nil && droppedIssue != nil &&
+			(!fromStored || sameHead)
+		leftUnread := !fromStored && restoreCredit
 		broker := r.events
 		var preservedIssue *string
 		if out.refusedID > 0 {
 			broker = nil
-		} else if leftUnread && (survivorState == "open" || survivorState == "merged") && out.answer == identitySame && out.writeID > 0 &&
+		} else if restoreCredit && (survivorState == "open" || survivorState == "merged") && out.answer == identitySame && out.writeID > 0 &&
 			!differentPullRequestIDs(payload.ID, droppedHead.pullID) && !differentPullRequestIDs(payload.ID, locked.pullID) {
 			canRestore, _, err := RepositoryIDHeld(ctx, tx, *droppedIssue, out.writeID)
 			if err != nil {
@@ -543,7 +541,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 			return false, failed(err)
 		}
 	}
-	if out.refusedID > 0 {
+	if !keepStored && out.refusedID > 0 {
 		if _, err := tx.Exec(ctx, followHeadIssue, destination, row.number, nil); err != nil {
 			return false, failed(err)
 		}

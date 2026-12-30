@@ -4,8 +4,10 @@ title: CI backfill
 
 `envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes what it reads for the [CI intake](/legion/dispatch/server/ci-intake/) to apply.
 The full run reads the head and former heads of each open pull request, and the head of each pull request merged in the last 30 days.
-It lists those heads once, when it starts, and skips a head that has become whole by the time it reaches it (`ci-backfill: head whole before read`).
-Both modes skip repositories where GitHub reports that the App has no installation.
+It lists those heads under the repository keys stored for their pull requests.
+It skips a head that becomes whole after the listing (`ci-backfill: head whole before read`).
+Both modes skip a repository where GitHub reports that the App has no installation.
+If that is the first repository the command checks for an owner, it leaves that owner's other repositories unread.
 It writes no table of the record.
 The server never runs it: run it as a Kubernetes Job, as [Starting a run](#starting-a-run) says.
 
@@ -74,6 +76,7 @@ Choose the hours in which the installations' own steady use is lowest, so the re
 ## The readings and the allowance
 
 `--steady-hour <owner>=<core_used>` is required once for each installation whose heads the run reads.
+The command checks that every owner whose heads it needs to read has a reading before it calls GitHub.
 Its value is the largest `core_used` of the installation's last rate reading before each reset, among those whose reset falls between the window's start and 60 minutes after its end, on any of the 7 latest days on which no backfill ran.
 Read those readings in Cloud Logging, over those days, with this query:
 
@@ -126,6 +129,7 @@ a fact with no such time counts as before.
 - `<h>` counts the open pull requests' current heads still held after the run, including heads that arrived after it listed them.
   The count excludes a repository whose installation lookup confirmed the App was absent. Its stored CI record keeps the hold.
   An exit code of 0 does not mean that the record is complete.
+  The full run reports `UNKNOWN` and leaves completion unset if it verifies no eligible head or an owner's first missing installation leaves other repositories unread.
   Run the backfill again while `<h>` is not 0, until a run that was neither refused nor stopped early no longer lowers it, and fails only heads that the run before failed too: a head whose status list is cut stays held on every run.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.

@@ -23,6 +23,16 @@ import (
 // repository (M-ParentPartialRecordReadUnderItsKey).
 func TestACIReconcileCompletesAnInstalledParentsPartialRecordUnderItsKey(t *testing.T) {
 	t.Parallel()
+	testInstalledParentsPartialRecord(t, true)
+}
+
+func TestACIReconcileLegacyWholeReadWithBothRecordsPartialUsesTheParent(t *testing.T) {
+	t.Parallel()
+	testInstalledParentsPartialRecord(t, false)
+}
+
+func testInstalledParentsPartialRecord(t *testing.T, forkWhole bool) {
+	t.Helper()
 	h := newHarness(t, verdictAppID)
 	const parentOwner, parentName, parentID = "acme-upstream", "widgets", 4343
 	const parent = parentOwner + "/" + parentName
@@ -32,7 +42,7 @@ func TestACIReconcileCompletesAnInstalledParentsPartialRecordUnderItsKey(t *test
 	h.seedHead(parent, pull.number, pull.sha, "open", h.databaseTime(time.Hour))
 	h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4 where repo = $1 and number = $2`, parent, pull.number, gitHubRepository, repositoryID)
 	h.putRecordAt(parentOwner, parentName, pull, cistore.State{})
-	h.putRecordAt(gitHubOwner, gitHubName, pull, cistore.State{RunsWhole: true})
+	h.putRecordAt(gitHubOwner, gitHubName, pull, cistore.State{RunsWhole: forkWhole})
 	h.github.setCheckRuns(parent, pull.sha, atHead(parent, pull.sha, checkRun(3, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
 	h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(4, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
 	h.issueInRepository(parent, pull.number)
@@ -47,10 +57,13 @@ func TestACIReconcileCompletesAnInstalledParentsPartialRecordUnderItsKey(t *test
 		t.Errorf("the pass listed the parent's check runs at %s#%d's head %d times, want once", parent, pull.number, len(listed))
 	}
 	if listed := h.github.sincePath(from, "/repos/"+gitHubRepository+"/commits/"+pull.sha+"/check-runs"); len(listed) != 0 {
-		t.Errorf("the pass listed the fork's check runs at %s#%d's head %d times, want none: the fork's record is whole", parent, pull.number, len(listed))
+		t.Errorf("the pass listed the fork's check runs at %s#%d's head %d times, want none for the legacy parent request", parent, pull.number, len(listed))
 	}
 	if record := h.stateAt(parent, pull.number, pull.sha); record == nil || record.Checks["ci"].CheckRunID != 3 {
 		t.Errorf("the parent's record of #%d at %.7s is %+v, want the parent's run 3 of ci", pull.number, pull.sha, record)
+	}
+	if record := h.stateAt(gitHubRepository, pull.number, pull.sha); record == nil || record.RunsWhole != forkWhole || len(record.Checks) != 0 {
+		t.Errorf("the fork's record after a legacy whole read is %+v, want whole=%t and no checks", record, forkWhole)
 	}
 	var sha *string
 	if err := h.pool.QueryRow(h.ctx, `select ci_read_whole_sha from pull_request_heads where repo = $1 and number = $2`, parent, pull.number).Scan(&sha); err != nil {

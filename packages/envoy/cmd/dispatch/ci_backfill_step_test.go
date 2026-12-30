@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func (r *backfillRig) touched(sha, name string) (cievents.Gap, bool) {
@@ -455,27 +454,93 @@ func TestTheBackfillStep(t *testing.T) {
 	}
 }
 
+func TestTheBackfillReadsOnlyTheParentOfAForkPullRequest(t *testing.T) {
+	const forkRepo = "contributor/fork"
+	const ciContext = "ci/build"
+	for _, mode := range []struct {
+		name         string
+		args         []string
+		wantRequests int
+	}{
+		{name: "full", wantRequests: 7},
+		{name: "statuses-only", args: []string{"--statuses-only"}, wantRequests: 4},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			rig := newBackfillRig(t, time.Now().UTC().Truncate(time.Second))
+			rig.forgetActivation()
+			rig.startIntake()
+			rig.activate(1, "parent-key-backfill")
+			activation := rig.moveLaneControl(1, time.Hour)
+			rig.github.installation("acme", 7, 15000)
+			rig.github.installation("contributor", 8, 15000)
+
+			sha := backfillSHA(1)
+			rig.exec(`insert into pull_request_heads (repo, number, head_sha, state, event_at, head_repo)
+				values ($1, 1, $2, 'open', now(), $3)`, backfillRepo, sha, forkRepo)
+			rig.storeStatusAt(sha, ciContext, "pending", 100, activation.Add(-time.Minute))
+			rig.storeRepositoryStatusAt(forkRepo, 2, sha, ciContext, "pending", 200, activation.Add(-time.Minute))
+			for _, repo := range []string{backfillRepo, forkRepo} {
+				head, err := cievents.Read(t.Context(), rig.db.Pool, repo, sha)
+				if err != nil || !head.Known || head.Whole() {
+					t.Fatalf("fixture must hold a known, incomplete CI record for %s@%s: %+v, error %v", repo, sha, head, err)
+				}
+			}
+			rig.github.head(sha, &fakeHead{statuses: []map[string]any{
+				fakeStatusAt(301, ciContext, "success", activation.Add(6*time.Minute), "ci-bot[bot]", 77),
+			}})
+
+			args := append([]string{"--steady-hour", "acme=5400", "--steady-hour", "contributor=5400"}, mode.args...)
+			code, out := rig.run(args...)
+			requests := rig.github.seen()
+			for _, request := range requests {
+				if strings.HasPrefix(request.path, "/repos/"+forkRepo+"/") ||
+					request.path == "/app/installations/8/access_tokens" || request.owner == "contributor" {
+					t.Errorf("backfill sent a GitHub request for the fork: %v", request)
+				}
+			}
+			if charged := countedRequests(requests); len(requests) != mode.wantRequests || len(charged) != mode.wantRequests-1 {
+				t.Errorf("backfill sent %d total requests and %d charged requests, want %d and %d for the parent alone: %v",
+					len(requests), len(charged), mode.wantRequests, mode.wantRequests-1, requests)
+			}
+			if code != 0 {
+				t.Fatalf("backfill exited %d:\n%s", code, out)
+			}
+			if line := lastLine(t, out); line.listed != 1 || line.read != 1 {
+				t.Errorf("backfill listed %d heads and read %d, want one of each:\n%s", line.listed, line.read, out)
+			}
+			head, err := cievents.Read(t.Context(), rig.db.Pool, backfillRepo, sha)
+			if err != nil || len(head.Statuses) != 1 || head.Statuses[0].ID != 301 || head.Statuses[0].State != "success" {
+				t.Fatalf("parent CI status is %+v, error %v, want successful status 301", head.Statuses, err)
+			}
+			if mode.name == "full" && !head.Whole() {
+				t.Errorf("the full backfill left the parent CI record incomplete: %+v", head.Missing)
+			}
+		})
+	}
+}
+
 func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 	const (
 		forkRepo    = "contributor/fork"
 		siblingRepo = "contributor/tools"
+		uninstalled = "contributor/uninstalled"
+		failedRepo  = "broken/widgets"
 		ciContext   = "ci/build"
 	)
 	for _, tc := range []struct {
 		name             string
-		forkLookupStatus int
 		installedSibling bool
 		heldFork         bool
 		statusesOnly     bool
 		lateHeld         bool
 		wantExit         int
 	}{
-		{name: "no fork owner reading", forkLookupStatus: http.StatusNotFound},
-		{name: "installed repository under the same owner", forkLookupStatus: http.StatusNotFound, installedSibling: true},
-		{name: "uninstalled fork still has a held record", forkLookupStatus: http.StatusNotFound, heldFork: true},
-		{name: "statuses only skips a held uninstalled fork", forkLookupStatus: http.StatusNotFound, heldFork: true, statusesOnly: true},
-		{name: "an installed head still held prevents completion", forkLookupStatus: http.StatusNotFound, heldFork: true, lateHeld: true},
-		{name: "installation lookup fails", forkLookupStatus: http.StatusBadGateway, wantExit: 1},
+		{name: "no fork owner reading"},
+		{name: "installed repository under the same owner", installedSibling: true},
+		{name: "uninstalled fork still has a held record", heldFork: true},
+		{name: "statuses only skips a held uninstalled fork", heldFork: true, statusesOnly: true},
+		{name: "an installed head still held prevents completion", heldFork: true, lateHeld: true},
+		{name: "installation lookup fails", wantExit: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newBackfillRig(t, time.Now().UTC().Truncate(time.Second))
@@ -485,29 +550,13 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 			activation := rig.moveLaneControl(1, time.Hour)
 
 			rig.github.installation("acme", 7, 15000)
-			forkPath := "/repos/" + forkRepo + "/"
-			rig.env["DISPATCH_GITHUB_API_BASE"] = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet && r.URL.Path == forkPath+"installation" {
-					rig.github.rateHeaders(w.Header(), nil, backfillRequest{at: rig.clock.Now()})
-					w.WriteHeader(tc.forkLookupStatus)
-					fmt.Fprintf(w, `{"message":%q}`, http.StatusText(tc.forkLookupStatus))
-					return
-				}
-				if strings.HasPrefix(r.URL.Path, forkPath) {
-					githubtest.Unexpected(t, w, r)
-					return
-				}
-				rig.github.serve(w, r)
-			}})
 
-			parentSHA, siblingSHA := backfillSHA(1), backfillSHA(2)
+			parentSHA, siblingSHA, skippedSHA := backfillSHA(1), backfillSHA(2), backfillSHA(5)
 			rig.exec(`insert into pull_request_heads (repo, number, head_sha, state, event_at, head_repo)
 				values ($1, 1, $2, 'open', now(), $3)`, backfillRepo, parentSHA, forkRepo)
 			if tc.heldFork {
-				rig.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id,
-					state, created_at, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-					values ($1, 2, $2, $3, 99, 'success', $4, now(), now(), now(), 1, 1, 'seeded-fork-status')`,
-					forkRepo, parentSHA, ciContext, activation.Add(-time.Minute))
+				rig.storeRepositoryStatusAt(forkRepo, 2, parentSHA, ciContext, "success", 99, activation.Add(-time.Minute))
+				rig.storeRepositoryStatusAt(uninstalled, 3, skippedSHA, ciContext, "success", 399, activation.Add(-time.Minute))
 			}
 			statusAt := activation.Add(6 * time.Minute)
 			rig.github.head(parentSHA, &fakeHead{statuses: []map[string]any{
@@ -515,6 +564,12 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 			}})
 
 			args := []string{"--steady-hour", "acme=5400"}
+			wantSkip := tc.installedSibling || tc.heldFork
+			if wantSkip {
+				rig.openPRIn(uninstalled, 1, skippedSHA)
+				rig.github.failInstallationLookup(uninstalled, http.StatusNotFound)
+				args = append(args, "--steady-hour", "contributor=5400")
+			}
 			if tc.installedSibling {
 				rig.github.installation("contributor", 8, 15000)
 				rig.openPRIn(siblingRepo, 1, siblingSHA)
@@ -522,8 +577,10 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 					fakeStatusAt(201, ciContext, "success", statusAt, "ci-bot[bot]", 77),
 				}})
 			}
-			if tc.installedSibling || tc.wantExit != 0 {
-				args = append(args, "--steady-hour", "contributor=5400")
+			if tc.wantExit != 0 {
+				rig.openPRIn(failedRepo, 1, backfillSHA(4))
+				args = append(args, "--steady-hour", "broken=5400")
+				rig.github.failInstallationLookup(failedRepo, http.StatusBadGateway)
 			}
 			if tc.statusesOnly {
 				args = append(args, "--statuses-only")
@@ -544,6 +601,18 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 			}
 
 			code, out := rig.run(args...)
+			var sawSkip, sawFailure bool
+			for _, request := range rig.github.seen() {
+				if strings.HasPrefix(request.path, "/repos/"+forkRepo+"/") {
+					t.Errorf("backfill sent a GitHub request for the fork: %v", request)
+				}
+				sawSkip = sawSkip || request.path == "/repos/"+uninstalled+"/installation"
+				sawFailure = sawFailure || request.path == "/repos/"+failedRepo+"/installation"
+			}
+			if sawSkip != wantSkip || sawFailure != (tc.wantExit != 0) {
+				t.Errorf("backfill looked up the uninstalled repository: %t and the failing repository: %t, want %t and %t",
+					sawSkip, sawFailure, wantSkip, tc.wantExit != 0)
+			}
 			var completed bool
 			if err := rig.db.Pool.QueryRow(t.Context(), `select backfill_completed_at is not null
 				from ci_lane_controls where generation = 1`).Scan(&completed); err != nil {
@@ -555,8 +624,8 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 					code, completed, tc.wantExit, wantCompleted, out)
 			}
 			if tc.wantExit != 0 {
-				if !strings.Contains(out, forkRepo) || !strings.Contains(out, "status 502") {
-					t.Errorf("full backfill did not report the failed installation lookup for %s:\n%s", forkRepo, out)
+				if !strings.Contains(out, failedRepo) || !strings.Contains(out, "status 502") {
+					t.Errorf("full backfill did not report the failed installation lookup for %s:\n%s", failedRepo, out)
 				}
 			}
 			if tc.wantExit == 0 {
@@ -585,13 +654,18 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 				wantStatus(siblingRepo, siblingSHA, 201)
 			}
 			if tc.heldFork {
-				wantStatus(forkRepo, parentSHA, 99)
-				head, err := cievents.Read(t.Context(), rig.db.Pool, forkRepo, parentSHA)
-				if err != nil || !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
-					return gap.Reason == cievents.GapHeadBeforeActivation
-				}) {
-					t.Errorf("skipped fork %s@%s gaps = %+v, err = %v, want the original activation hold",
-						forkRepo, parentSHA, head.Missing, err)
+				for _, held := range []struct {
+					repo, sha string
+					statusID  int64
+				}{{forkRepo, parentSHA, 99}, {uninstalled, skippedSHA, 399}} {
+					wantStatus(held.repo, held.sha, held.statusID)
+					head, err := cievents.Read(t.Context(), rig.db.Pool, held.repo, held.sha)
+					if err != nil || !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
+						return gap.Reason == cievents.GapHeadBeforeActivation
+					}) {
+						t.Errorf("%s@%s has gaps %+v, error %v, want the original activation hold",
+							held.repo, held.sha, head.Missing, err)
+					}
 				}
 			}
 		})

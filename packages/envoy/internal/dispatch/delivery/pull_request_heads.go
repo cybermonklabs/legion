@@ -1393,23 +1393,24 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 // names none: a request names the head only where it equals HeadSHA. CIReadWholeAsks is how many
 // such requests the row has had, which a clear of the request names (ClearCIWholeRead).
 type AttributedHead struct {
-	Repo            string
-	Number          int
-	HeadSHA         string
-	HeadRef         string
-	BaseRef         string
-	MergeCommitSHA  string
-	InRepo          bool
-	Open            bool
-	CheckedAt       *time.Time
-	EventAt         *time.Time
-	LinkedRepo      string
-	HeadRepo        string
-	MergedAt        *time.Time
-	AttributionRule int
-	MergeRank       int
-	CIReadWholeSHA  string
-	CIReadWholeAsks int64
+	Repo             string
+	Number           int
+	HeadSHA          string
+	HeadRef          string
+	BaseRef          string
+	MergeCommitSHA   string
+	InRepo           bool
+	Open             bool
+	CheckedAt        *time.Time
+	EventAt          *time.Time
+	LinkedRepo       string
+	HeadRepo         string
+	MergedAt         *time.Time
+	AttributionRule  int
+	MergeRank        int
+	CIReadWholeSHA   string
+	CIReadWholeAsks  int64
+	CIReadWholeScope ScopedCIReadState
 }
 
 // ApplicabilityBranch is the branch a check can name in the pull request's repository.
@@ -1482,7 +1483,7 @@ func (h NewestHead) ScopedRepo(scope string) string {
 	return scope
 }
 
-const headCIReadWholeColumns = `ci_read_whole_sha, ci_read_whole_asks`
+const headCIReadWholeColumns = `ci_read_whole_sha, ci_read_whole_asks, ci_read_whole_scoped`
 
 const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `) as not materialized (
 		select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + ` from public.pull_request_heads)`
@@ -1587,7 +1588,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 		select coalesce(stored.repo, answer.repo),
 			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `, stored.pull_request_id,
 			` + strings.Join(started, ", ") + `,
-			` + strings.Join(stored, ", ") + `, stored.ci_read_whole_sha, coalesce(stored.ci_read_whole_asks, 0)
+			` + strings.Join(stored, ", ") + `, stored.ci_read_whole_sha, coalesce(stored.ci_read_whole_asks, 0), stored.ci_read_whole_scoped
 		from answered_heads answer
 		left join lateral (
 			select spelled.* from public.pull_request_heads spelled
@@ -1600,7 +1601,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 		select stored.repo, stored.number, (select places.next_places from answer_places places)[stored.next_place],
 			true, ` + layingCodes + `,
 			` + strings.Join(laying, ",\n\t\t\t") + `,
-			` + strings.Join(carried, ", ") + `, stored.ci_read_whole_sha, stored.ci_read_whole_asks
+			` + strings.Join(carried, ", ") + `, stored.ci_read_whole_sha, stored.ci_read_whole_asks, stored.ci_read_whole_scoped
 		from laid_heads stored
 		cross join lateral (select ` + strings.Join(excluded, ", ") + `) excluded
 		where stored.next_place <> 0
@@ -1609,7 +1610,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 		select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + ` from (
 			select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `, false as laid from public.pull_request_heads
 			union all
-			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, laid.ci_read_whole_sha, laid.ci_read_whole_asks, true from laid_heads laid
+			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, laid.ci_read_whole_sha, laid.ci_read_whole_asks, laid.ci_read_whole_scoped, true from laid_heads laid
 			where laid.next_place = 0
 		) heads
 		where heads.laid or (heads.repo, heads.number) not in (
@@ -1849,24 +1850,26 @@ var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, head_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, repo) as merge_rank,
 		lower(head_repo) = lower(repo) and pull_request_head_in_repo(repo, number) as in_repo,
-		coalesce(ci_read_whole_sha, ''), ci_read_whole_asks from (
+		coalesce(ci_read_whole_sha, ''), ci_read_whole_asks,
+		case when ` + CurrentScopedCIRead + ` then h.ci_read_whole_scoped end from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
-			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, head_repo, merged_at, attribution_rule, ci_read_whole_sha, ci_read_whole_asks
+			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, head_repo, merged_at, attribution_rule,
+			` + headCIReadWholeColumns + `
 		from (
 			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
-				pull_request_head_repository(h.repo, h.head_repo, h.read_via) as head_repo, h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks
+				pull_request_head_repository(h.repo, h.head_repo, h.read_via) as head_repo, h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks, h.ci_read_whole_scoped
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 			union all
 			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
-				pull_request_head_repository(h.repo, h.head_repo, h.read_via), h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks
+				pull_request_head_repository(h.repo, h.head_repo, h.read_via), h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks, h.ci_read_whole_scoped
 			from linked_pulls l
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 		) arms
 		order by lower(repo), number, head_sha, checked_at, event_at, linked_repo desc
-	) heads
+	) h
 	order by greatest(checked_at, event_at) desc nulls last, number desc, repo`
 
 // HeadWinsItsSpellings is true of the row h that wins among the rows of its pull request under
@@ -1962,9 +1965,14 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 	var heads []AttributedHead
 	for rows.Next() {
 		var head AttributedHead
+		var scope *ScopedCIReadState
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.HeadRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.CIReadWholeSHA, &head.CIReadWholeAsks); err != nil {
+			&head.LinkedRepo, &head.HeadRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo,
+			&head.CIReadWholeSHA, &head.CIReadWholeAsks, &scope); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
+		}
+		if scope != nil {
+			head.CIReadWholeScope = *scope
 		}
 		heads = append(heads, head)
 	}

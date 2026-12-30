@@ -41,13 +41,14 @@ type CheckStateHead struct {
 type CheckStatePullRequest = checkStatePullRequest
 
 type checkStatePullRequest struct {
-	Number    int    `json:"-" dispatch:"private"`
-	Branch    string `json:"-" dispatch:"private"`
-	HeadRef   string `json:"-" dispatch:"private"`
-	IsFormer  bool   `json:"-" dispatch:"private"`
-	RowRepo   string `json:"-" dispatch:"private"`
-	WholeRead string `json:"-" dispatch:"private"`
-	WholeAsks int64  `json:"-" dispatch:"private"`
+	Number     int                        `json:"-" dispatch:"private"`
+	Branch     string                     `json:"-" dispatch:"private"`
+	HeadRef    string                     `json:"-" dispatch:"private"`
+	IsFormer   bool                       `json:"-" dispatch:"private"`
+	RowRepo    string                     `json:"-" dispatch:"private"`
+	WholeRead  string                     `json:"-" dispatch:"private"`
+	WholeAsks  int64                      `json:"-" dispatch:"private"`
+	ScopedRead delivery.ScopedCIReadState `json:"-" dispatch:"private"`
 }
 
 type CheckStateCI struct {

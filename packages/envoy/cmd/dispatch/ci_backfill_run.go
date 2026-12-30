@@ -64,18 +64,19 @@ type ciBackfillRun struct {
 	calls        func() int64
 	out, err     io.Writer
 
-	started       time.Time
-	installations map[string]*backfillInstallation
-	listed        int
-	covered       int
-	stillHeld     int
-	wholeBefore   int
-	published     int
-	unreached     int
-	capped        int
-	lastSeq       uint64
-	lastEpoch     int64
-	failed        bool
+	started          time.Time
+	installations    map[string]*backfillInstallation
+	uninstalledRepos map[string]bool
+	listed           int
+	covered          int
+	stillHeld        int
+	wholeBefore      int
+	published        int
+	unreached        int
+	capped           int
+	lastSeq          uint64
+	lastEpoch        int64
+	failed           bool
 }
 
 type backfillRead struct {
@@ -93,17 +94,13 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		return 2
 	}
 	r.started = r.pace.clock.Now().UTC()
-	heads, listed, err := listBackfillHeads(ctx, r.pool, r.statusesOnly, r.started)
-	r.listed = listed
+	selection, err := listBackfillHeads(ctx, r.pool, r.statusesOnly, r.started)
 	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
 		return 1
 	}
-	heads, lookups, err := r.installedHeads(ctx, heads)
-	if err != nil {
-		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
-		return 1
-	}
+	r.listed = selection.listed
+	heads := selection.owed
 	r.installations = map[string]*backfillInstallation{}
 	var missing []string
 	for _, h := range heads {
@@ -126,6 +123,7 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		fmt.Fprintf(r.err, "ci-backfill: no --steady-hour reading for %s, whose heads the run reads; give one for each installation\n", strings.Join(missing, ", "))
 		return 2
 	}
+	r.uninstalledRepos = map[string]bool{}
 	for _, owner := range r.owners() {
 		first := heads[slices.IndexFunc(heads, func(h backfillHead) bool { return h.owner() == owner })]
 		if err := r.allow(ctx, r.installations[owner], first); err != nil {
@@ -135,24 +133,33 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 	}
 	var reads []backfillRead
 	for _, h := range heads {
+		repo := strings.ToLower(h.repo)
+		if r.uninstalledRepos[repo] {
+			continue
+		}
 		inst := r.installations[h.owner()]
 		if inst.refused || inst.stopped() != nil {
 			inst.unread++
 			continue
 		}
-		owed, err := backfillOwed(ctx, r.pool, h, r.statusesOnly)
+		owed, whole, err := backfillOwed(ctx, r.pool, h, r.statusesOnly)
 		if err != nil {
 			fmt.Fprintf(r.err, "ci-backfill: judge %s %s: %v\n", h.repo, h.sha, err)
 			r.failed = true
 			continue
 		}
 		if !owed {
+			if whole {
+				selection.verified[repo] = true
+			}
 			r.wholeBefore++
 			fmt.Fprintf(r.out, "ci-backfill: head whole before read: %s %s\n", h.repo, h.sha)
 			continue
 		}
 		read := r.readHead(ctx, inst, h)
-		reads = append(reads, read)
+		if !r.uninstalledRepos[repo] {
+			reads = append(reads, read)
+		}
 		if cause := inst.stopped(); cause != nil {
 			fmt.Fprintf(r.err, "%v; the run reads none of %s's other heads\n", cause, inst.owner)
 		}
@@ -171,6 +178,9 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			r.failed = true
 			outcome = backfillNotWhole
 		}
+		if !read.failed && outcome != backfillNotWhole {
+			selection.verified[strings.ToLower(read.head.repo)] = true
+		}
 		switch outcome {
 		case backfillNotWhole:
 			notWhole++
@@ -180,22 +190,41 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			noCI++
 		}
 	}
-	held, err := stillHeld(ctx, r.pool, lookups)
+	held, err := stillHeld(ctx, r.pool, r.uninstalledRepos)
 	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: count the open heads still held: %v\n", err)
 		return 1
 	}
 	r.stillHeld = held
-	r.writeLastLine(len(reads), notWhole, running, noCI)
+	var unresolvedOwner bool
 	for _, inst := range r.installations {
-		if inst.refused || inst.stopped() != nil {
+		cause := inst.stopped()
+		if errors.Is(cause, githubapp.ErrNoInstallation) {
+			unresolvedOwner = unresolvedOwner || inst.unread > 0
+		} else if inst.refused || cause != nil {
 			r.failed = true
 		}
 	}
+	var verified bool
+	for repo := range selection.verified {
+		if !r.uninstalledRepos[repo] {
+			verified = true
+			break
+		}
+	}
+	unknown := !r.statusesOnly && (!verified || unresolvedOwner)
+	if !r.failed && unknown {
+		if !verified {
+			fmt.Fprintln(r.out, "ci-backfill: full backfill UNKNOWN because no eligible head was verified")
+		} else {
+			fmt.Fprintln(r.out, "ci-backfill: full backfill UNKNOWN because repositories remain unchecked after an owner's first lookup found no installation")
+		}
+	}
+	r.writeLastLine(len(reads), notWhole, running, noCI)
 	if r.failed {
 		return 1
 	}
-	if !r.statusesOnly && r.listed > 0 && notWhole == 0 && held == 0 && r.unreached == 0 && r.capped == 0 {
+	if !r.statusesOnly && !unknown && notWhole == 0 && held == 0 && r.unreached == 0 && r.capped == 0 {
 		if err := cievents.RecordFullBackfill(ctx, r.pool, generation, r.lane.durable); err != nil {
 			fmt.Fprintf(r.err, "ci-backfill: record full backfill completion: %v\n", err)
 			return 1
@@ -204,35 +233,13 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 	return 0
 }
 
-func (r *ciBackfillRun) installedHeads(ctx context.Context, heads []backfillHead) ([]backfillHead, map[string]error, error) {
-	lookups := make(map[string]error)
-	var readable []backfillHead
-	for _, h := range heads {
-		key := strings.ToLower(h.repo)
-		lookupErr, checked := lookups[key]
-		if !checked {
-			if err := r.pace.open(ctx); err != nil {
-				return nil, nil, err
-			}
-			owner, name, _ := strings.Cut(h.repo, "/")
-			_, lookupErr = r.github.RepositoryInstallation(ctx, owner, name)
-			switch {
-			case errors.Is(lookupErr, githubapp.ErrNoInstallation):
-				fmt.Fprintf(r.out, "ci-backfill: skip %s because the GitHub App has no installation there\n", h.repo)
-			case lookupErr != nil:
-				if err := ctx.Err(); err != nil {
-					return nil, nil, err
-				}
-				fmt.Fprintf(r.err, "ci-backfill: read the GitHub App installation for %s: %v\n", h.repo, lookupErr)
-				r.failed = true
-			}
-			lookups[key] = lookupErr
-		}
-		if lookupErr == nil {
-			readable = append(readable, h)
-		}
+func (r *ciBackfillRun) skipUninstalled(h backfillHead, err error) bool {
+	if !errors.Is(err, githubapp.ErrNoInstallation) {
+		return false
 	}
-	return readable, lookups, nil
+	r.uninstalledRepos[strings.ToLower(h.repo)] = true
+	fmt.Fprintf(r.out, "ci-backfill: skip %s because the GitHub App has no installation there\n", h.repo)
+	return true
 }
 
 func (r *ciBackfillRun) owners() []string {
@@ -251,6 +258,10 @@ func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation, h
 	owner, name, _ := strings.Cut(h.repo, "/")
 	token, err := r.github.RepositoryToken(ctx, owner, name)
 	if err != nil {
+		if r.skipUninstalled(h, err) {
+			inst.halt(err)
+			return ctx.Err()
+		}
 		inst.halt(fmt.Errorf("ci-backfill: %s: mint the installation's token: %w", inst.owner, err))
 		fmt.Fprintf(r.err, "%v\n", inst.stopped())
 		return ctx.Err()
@@ -316,6 +327,9 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	}
 	token, err := r.github.RepositoryToken(ctx, owner, name)
 	if err != nil {
+		if r.skipUninstalled(h, err) {
+			return read
+		}
 		return fail("mint the installation's token", err)
 	}
 	r.wire.register(token, inst)
@@ -429,9 +443,9 @@ func laneAdmits(ctx context.Context, pool *store.Pool) (int64, error) {
 	return generation, nil
 }
 
-const stillHeldHeads = `select lower(repo), head_sha from pull_request_heads where state = 'open' union select lower(pull_request_head_repository(repo, head_repo, read_via)), head_sha from pull_request_heads where state = 'open'`
+const stillHeldHeads = `select distinct lower(repo), head_sha from pull_request_heads where state = 'open'`
 
-func stillHeld(ctx context.Context, pool *store.Pool, lookups map[string]error) (int, error) {
+func stillHeld(ctx context.Context, pool *store.Pool, uninstalledRepos map[string]bool) (int, error) {
 	rows, err := pool.Query(ctx, stillHeldHeads)
 	if err != nil {
 		return 0, err
@@ -445,7 +459,7 @@ func stillHeld(ctx context.Context, pool *store.Pool, lookups map[string]error) 
 	}
 	held := 0
 	for _, h := range heads {
-		if errors.Is(lookups[h.repo], githubapp.ErrNoInstallation) {
+		if uninstalledRepos[h.repo] {
 			continue
 		}
 		head, err := cievents.Read(ctx, pool, h.repo, h.sha)
@@ -582,6 +596,8 @@ func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
 		switch {
 		case inst.refused:
 			fmt.Fprint(r.out, ", refused")
+		case errors.Is(inst.stopped(), githubapp.ErrNoInstallation):
+			fmt.Fprint(r.out, ", no installation for first repository")
 		case inst.stopped() != nil:
 			fmt.Fprint(r.out, ", stopped")
 		}

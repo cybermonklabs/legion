@@ -298,7 +298,7 @@ func (read *rollupRead) fail(err error) {
 func (r *Reconciler) readRollups(ctx context.Context, heads []unreadHead, records []startRecord, c *counts) []rollupClass {
 	var asked []rollupHead
 	for i, head := range heads {
-		if records[i].carried && !records[i].waits {
+		if head.wholeRepo != "" || records[i].carried && !records[i].waits {
 			continue
 		}
 		owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))

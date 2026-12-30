@@ -277,7 +277,7 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 	return payloads, nil
 }
 
-func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, pullRequestPayload, int, error) {
+func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int, pullID int64) (attributionFacts, pullRequestPayload, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
@@ -286,6 +286,9 @@ func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githuba
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
 		return attributionFacts{}, pullRequestPayload{}, 1, err
+	}
+	if differentPullRequestIDs(payload.ID, pullID) {
+		return attributionFacts{}, pullRequestPayload{}, 1, ErrPullRequestNotFound
 	}
 	list, err := fetchCommitList(ctx, waits, client, tokenSource, owner, repo, number)
 	if err != nil {

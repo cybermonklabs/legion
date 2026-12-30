@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
 // A run, full or --statuses-only, starts only more than 10 minutes after the CI lane's latest
@@ -46,6 +49,35 @@ func TestTheBackfillStartsOnlyMoreThanTenMinutesAfterTheActivation(t *testing.T)
 	}
 }
 
+func TestTheFullBackfillLeavesCompletionUnknownWhenAllHeadsAreUninstalled(t *testing.T) {
+	start := time.Now().UTC()
+	rig := newBackfillRig(t, start)
+	rig.exec(`update ci_lane_controls set recorded_at = clock_timestamp() - interval '1 hour' where generation = 1`)
+	sha := backfillSHA(1)
+	rig.openPR(1, sha)
+	rig.storeStatusAt(sha, "ci/build", "success", 101, start.Add(-2*time.Hour))
+	head, err := cievents.Read(t.Context(), rig.db.Pool, backfillRepo, sha)
+	if err != nil || !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
+		return gap.Reason == cievents.GapHeadBeforeActivation
+	}) {
+		t.Fatalf("fixture must have an open head held before activation, got gaps %+v, error %v", head.Missing, err)
+	}
+
+	code, out := rig.run("--steady-hour", "acme=5400")
+	requests := rig.github.seen()
+	if len(requests) != 1 || requests[0].method != "GET" || requests[0].path != "/repos/acme/widgets/installation" {
+		t.Errorf("backfill sent %v, want one installation lookup for the uninstalled repository", requests)
+	}
+	var completed bool
+	if err := rig.db.Pool.QueryRow(t.Context(), `select backfill_completed_at is not null
+		from ci_lane_controls where generation = 1`).Scan(&completed); err != nil {
+		t.Fatalf("read the activation's full backfill marker: %v", err)
+	}
+	if completed || !strings.Contains(out, "UNKNOWN") {
+		t.Errorf("backfill exited %d with completion marker %t, want UNKNOWN and no marker:\n%s", code, completed, out)
+	}
+}
+
 func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -81,6 +113,9 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	serve(3, 2)
 	run(full...)
 	serve(3, 0)
+	if requests := rig.github.seen(); len(requests) != 0 {
+		t.Errorf("the previously verified head should complete without GitHub requests, got %v", requests)
+	}
 
 	rig.suspend(4, "cutover-suspended")
 	rig.activate(5, "cutover-new-generation")

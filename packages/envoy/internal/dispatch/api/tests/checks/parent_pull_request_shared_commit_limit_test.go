@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -164,6 +165,60 @@ func TestAForksCountedFailureDisqualifiesAFallbackAtAFormerParentHead(t *testing
 			if stands.Answer == model.PassStandsYes || slices.Contains(stands.Results, id) {
 				t.Errorf("named results at the parent's former head %.7s answer %+v, want the fork's failed run to disqualify fallback %s",
 					apitest.EachHeadH1, stands, id)
+			}
+		})
+	}
+}
+
+func TestAFormerForkFailureVetoesAnUnscopedFallbackAtACurrentParentHead(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name      string
+		listener  bool
+		fails     bool
+		published stateAt
+		postCode  int
+	}{
+		{"listener/verified_absence", true, false, routeYes, http.StatusCreated},
+		{"listener/counted_failure", true, true, parentCIFail, http.StatusConflict},
+		{"events/verified_absence", false, false, routeYes, http.StatusCreated},
+		{"events/counted_failure", false, true, parentCIFail, http.StatusConflict},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := newSharedCommitAbsenceRig(t, scenario.listener)
+			id := writeSharedCommitFallback(t, r)
+			apitest.WriteHead(t, r.Database, matrixFork, sharedCommitForkPull, apitest.EachHeadH1, "open", r.Issue)
+			pushHead(t, r.Database, matrixFork, sharedCommitForkPull, apitest.EachHeadH1, eachHeadH2, r.Issue, time.Now().Add(time.Hour))
+			switch {
+			case scenario.fails:
+				recordSharedCommitForkJob(r, "completed", "failure")
+			case !scenario.listener:
+				r.Ci.Webhook(matrixFork, apitest.EachHeadH1, "lint", 921, "completed", "success", apitest.CiRunCompletedAt)
+			default:
+				absent := parentAbsenceState(matrixFork)
+				absent.Number = strconv.Itoa(sharedCommitForkPull)
+				absent.SettledHash = absent.Hash()
+				r.records.set(absent)
+			}
+
+			r.settle(t)
+			row, held := apitest.PublishedRow(t, r.Database, r.Issue, matrixFork, apitest.EachHeadH1, "unit")
+			if got := (stateAt{row.State, row.Reason, row.CiCase, row.Roles}); !held || !got.same(scenario.published) {
+				t.Errorf("settled state for the current parent and former fork is %s (row present=%t), want %s", got, held, scenario.published)
+			}
+
+			stands := apitest.CheckOf(t, readResultsAt(t, r.route, r.Issue, apitest.EachHeadH1), "unit").PassStands
+			if wantPass := !scenario.fails; (stands.Answer == model.PassStandsYes) != wantPass || slices.Contains(stands.Results, id) != wantPass {
+				t.Errorf("GET results at %.7s answers %+v, want yes and fallback %s both present=%t", apitest.EachHeadH1, stands, id, wantPass)
+			}
+			response := r.recordFallbackOf(t, "unit")
+			if response.Code != scenario.postCode {
+				t.Errorf("POST result at %.7s: status=%d body=%s, want %d", apitest.EachHeadH1, response.Code, response.Body.String(), scenario.postCode)
+			} else if scenario.fails {
+				if code, _ := testserver.RefusalOf(t, response); code != "CHECK_PROVED_BY_CI" {
+					t.Errorf("POST result at %.7s: refusal=%q, want CHECK_PROVED_BY_CI", apitest.EachHeadH1, code)
+				}
 			}
 		})
 	}

@@ -255,16 +255,20 @@ while :; do
 done
 printf 'OBSERVED: rows of pull request 10 after the old server'"'"'s read-through: %s\n' "$answer"
 pass installed "the old server keyed $parent#10 under $fork by its read-through: $answer"
+db installed "the pull request id the old server verified" \
+  "select pull_request_id from pull_request_heads where repo = '$fork' and number = 10"
+[[ "$answer" =~ ^[1-9][0-9]*$ ]] || fail installed "the old server verified a positive pull request id" "read '$answer'"
+readonly pull_id="$answer"
 at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 fake installed "the fake answers $parent#10 retitled \"Fix the widget again\"" \
   '.[$p].pulls["10"] += {title: "Fix the widget again", updated_at: $at}' --arg p "$parent" --arg at "$at"
 post_github_webhook pull_request "$(python3 -c 'import uuid; print(uuid.uuid4())')" "$(jq -c --arg p "$parent" \
-  --argjson pid "$parent_id" --arg head "$fork" --argjson hid "$fork_id" --arg sha "$h10" --arg ref "$key-widget" \
+  --argjson pid "$parent_id" --argjson pullid "$pull_id" --arg head "$fork" --argjson hid "$fork_id" --arg sha "$h10" --arg ref "$key-widget" \
   --arg at "$at" '
   def named($full): .full_name = $full | .name = ($full | split("/") | .[1]) | .owner.login = ($full | split("/") | .[0]);
   .action = "edited" | .changes = {title: {from: "Fix the widget"}} | .number = 10 | .installation.id = 2
   | .repository |= (named($p) | .id = $pid | .fork = false)
-  | .pull_request |= (.number = 10 | .state = "open" | .merged = false | .merged_at = null | .merge_commit_sha = null
+  | .pull_request |= (.id = $pullid | .number = 10 | .state = "open" | .merged = false | .merged_at = null | .merge_commit_sha = null
       | .closed_at = null | .title = "Fix the widget again" | .body = "" | .updated_at = $at
       | .html_url = "https://github.com/\($p)/pull/10"
       | .head.sha = $sha | .head.ref = $ref | .head.repo |= (named($head) | .id = $hid | .fork = true)

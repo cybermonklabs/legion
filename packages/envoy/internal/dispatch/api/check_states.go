@@ -1039,11 +1039,16 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 
 func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
 	var asks []delivery.CIWholeRead
+	var scoped []delivery.ScopedCIWholeRead
 	pending := make(map[delivery.CIWholeRead]bool)
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.ask {
 			read := delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}
-			asks = append(asks, read)
+			if request, held := subject.reads.scoped[row]; held {
+				scoped = append(scoped, request)
+			} else {
+				asks = append(asks, read)
+			}
 			pending[read] = true
 		}
 		for _, row := range subject.reads.keep {
@@ -1057,12 +1062,22 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 			return err
 		}
 	}
+	if len(scoped) > 0 {
+		if err := duty.WriteFenced(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			return delivery.RequestScopedCIWholeReads(ctx, tx, scoped)
+		}); err != nil {
+			return err
+		}
+	}
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.clear {
 			if pending[delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}] {
 				continue
 			}
 			if err := duty.WriteFenced(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+				if row.recordRepo != "" {
+					return delivery.AnswerScopedCIWholeRead(ctx, tx, row.repo, row.number, subject.head, row.recordRepo, row.asks)
+				}
 				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head, row.asks)
 			}); err != nil {
 				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)

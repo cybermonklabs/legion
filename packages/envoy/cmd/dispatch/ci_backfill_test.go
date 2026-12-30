@@ -548,6 +548,41 @@ func TestTheBackfillKeepsItsOwnCallsInAnySixtyMinutesWithinItsAllowance(t *testi
 	}
 }
 
+func TestTheBackfillRequiresAllSteadyHourAllowancesBeforeGitHubRequests(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		args []string
+	}{
+		{name: "full"},
+		{name: "statuses-only", args: []string{"--statuses-only"}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			start := time.Now().UTC()
+			rig := newBackfillRig(t, start)
+			rig.exec(`update ci_lane_controls set recorded_at = clock_timestamp() - interval '1 hour' where generation = 1`)
+			rig.github.installation("acme", 7, 15000)
+			rig.github.installation("beta", 8, 15000)
+			const betaRepo = "beta/gadgets"
+			acmeSHA, betaSHA := backfillSHA(1), backfillSHA(2)
+			rig.openPR(1, acmeSHA)
+			rig.openPRIn(betaRepo, 1, betaSHA)
+			rig.storeStatusAt(acmeSHA, "ci/build", "pending", 101, start.Add(-2*time.Hour))
+			rig.storeRepositoryStatusAt(betaRepo, 2, betaSHA, "ci/build", "pending", 201, start.Add(-2*time.Hour))
+
+			args := append([]string{"--steady-hour", "acme=5400"}, mode.args...)
+			code, out := rig.run(args...)
+			if code != 2 || !strings.Contains(out, "no --steady-hour reading for beta") {
+				t.Errorf("backfill exited %d, want exit 2 naming beta's missing --steady-hour:\n%s", code, out)
+			}
+			requests := rig.github.seen()
+			if charged := countedRequests(requests); len(requests) != 0 || len(charged) != 0 {
+				t.Errorf("backfill sent %d total requests and %d charged requests, want zero of each: %v",
+					len(requests), len(charged), requests)
+			}
+		})
+	}
+}
+
 // With both limits 100, acme's reading of 40 leaves it no allowance: the backfill asks nothing for
 // acme beyond its token and GET /rate_limit, says so naming the reading and the limit, reads beta's
 // heads, and its last line names the window and both installations' readings and allowances.
@@ -557,7 +592,7 @@ func TestTheBackfillRefusesAnInstallationWithNoAllowance(t *testing.T) {
 	rig.github.installation("beta", 8, 100)
 	a1, a2, b1, b2 := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4)
 	rig.openPR(1, a1)
-	rig.openPR(2, a2)
+	rig.openPRIn("acme/worker", 2, a2)
 	rig.openPRIn("beta/gadgets", 1, b1)
 	rig.openPRIn("beta/gadgets", 2, b2)
 
@@ -566,6 +601,11 @@ func TestTheBackfillRefusesAnInstallationWithNoAllowance(t *testing.T) {
 		t.Errorf("the backfill exited %d, want 1 for a refused installation:\n%s", code, out)
 	}
 	requests := rig.github.seen()
+	for _, request := range requests {
+		if strings.HasPrefix(request.path, "/repos/acme/worker/") {
+			t.Errorf("backfill sent %v to a second repository after acme had no allowance", request)
+		}
+	}
 	if calls := tokenCalls(requests, "acme"); len(calls) != 0 {
 		t.Errorf("acme's token made %v beyond GET /rate_limit", calls)
 	}

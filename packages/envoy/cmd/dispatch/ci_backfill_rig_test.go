@@ -61,15 +61,19 @@ type backfillGitHub struct {
 	clock *clocktest.Fake
 	url   string
 
-	mu            sync.Mutex
-	installations map[string]*fakeInstallation
-	heads         map[string]*fakeHead
-	requests      []backfillRequest
-	onRequest     func(backfillRequest)
+	mu             sync.Mutex
+	installations  map[string]*fakeInstallation
+	lookupFailures map[string]int
+	heads          map[string]*fakeHead
+	requests       []backfillRequest
+	onRequest      func(backfillRequest)
 }
 
 func newBackfillGitHub(t *testing.T, clk *clocktest.Fake) *backfillGitHub {
-	g := &backfillGitHub{t: t, clock: clk, installations: map[string]*fakeInstallation{}, heads: map[string]*fakeHead{}}
+	g := &backfillGitHub{
+		t: t, clock: clk, installations: map[string]*fakeInstallation{},
+		lookupFailures: map[string]int{}, heads: map[string]*fakeHead{},
+	}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	return g
 }
@@ -80,6 +84,12 @@ func (g *backfillGitHub) installation(owner string, id int64, limit int) *fakeIn
 	inst := &fakeInstallation{id: id, limit: limit, omit: map[int]string{}, low: map[int]time.Duration{}}
 	g.installations[owner] = inst
 	return inst
+}
+
+func (g *backfillGitHub) failInstallationLookup(repo string, status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lookupFailures[repo] = status
 }
 
 func (g *backfillGitHub) head(sha string, head *fakeHead) {
@@ -119,6 +129,11 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	switch {
 	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
+		if status := g.lookupFailures[parts[1]+"/"+parts[2]]; status != 0 {
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+			return
+		}
 		owned := g.installations[parts[1]]
 		if owned == nil {
 			w.WriteHeader(http.StatusNotFound)
@@ -618,10 +633,15 @@ func (r *backfillRig) storeRunAt(sha string, id, suite int64, name string, creat
 
 func (r *backfillRig) storeStatusAt(sha, name, state string, id int64, created time.Time) {
 	r.t.Helper()
+	r.storeRepositoryStatusAt(backfillRepo, 1, sha, name, state, id, created)
+}
+
+func (r *backfillRig) storeRepositoryStatusAt(repo string, repositoryID int64, sha, name, state string, id int64, created time.Time) {
+	r.t.Helper()
 	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at,
 			first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, $3, $4, $5, $6, $7, $7, $7, 1, 1, $8)`,
-		backfillRepo, sha, name, id, state, created, time.Now().UTC(), "seeded-"+name)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $8, 1, 1, $9)`,
+		repo, repositoryID, sha, name, id, state, created, time.Now().UTC(), "seeded-"+name)
 }
 
 func fakeRunURL(id int64) string {
