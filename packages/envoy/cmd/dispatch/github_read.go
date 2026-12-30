@@ -94,14 +94,13 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	}
 
 	identity := cipherclient.ProjectedToken{Path: boot.AgentSecretsTokenFile, Setting: cipher.TokenFileSetting}
-	const reason = "Dispatch reads a GitHub repository to determine where its check results stand"
-	source, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, service, profile, target, reason)
+	source, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, service, profile, target)
 	if err != nil {
 		problems.invalid(cipher.TokenFileSetting, fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err))
 		return
 	}
 	if contentsProfile != "" {
-		contents, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, service, contentsProfile, target, reason)
+		contents, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, service, contentsProfile, target)
 		if err != nil {
 			problems.invalid(cipher.TokenFileSetting, fmt.Errorf("configure the conflict worker's broker credentials: %w", err))
 			return

@@ -52,6 +52,7 @@ type codegraphBackend struct {
 	workloads            dynamic.ResourceInterface
 	store                codegraphbases.Store
 	github               *githubapp.Client
+	airlock              *codegraphAirlock
 	githubURL            string
 	metrics              *codegraphMetrics
 	queueCandidates      map[string]string
@@ -152,7 +153,12 @@ func publicCodegraphGitHubClient(githubURL string) (*githubapp.Client, error) {
 	})
 }
 
-func openCodegraphBackend(ctx context.Context, config codegraphConfig, github *githubapp.Client, githubURL string, metrics *codegraphMetrics) (*codegraphBackend, error) {
+func openCodegraphBackend(ctx context.Context, config codegraphConfig, reads *codegraphGitHub, githubURL string, metrics *codegraphMetrics) (*codegraphBackend, error) {
+	var github *githubapp.Client
+	var airlock *codegraphAirlock
+	if reads != nil {
+		github, airlock = reads.app, reads.airlock
+	}
 	if github == nil {
 		public, err := publicCodegraphGitHubClient(githubURL)
 		if err != nil {
@@ -182,7 +188,7 @@ func openCodegraphBackend(ctx context.Context, config codegraphConfig, github *g
 	}
 	return &codegraphBackend{config: config, jobs: client.Jobs(config.namespace),
 		workloads: workloads.Resource(codegraphWorkloadResource).Namespace(config.namespace),
-		store:     codegraphbases.Store{Client: objects}, github: github, githubURL: githubURL, metrics: metrics}, nil
+		store:     codegraphbases.Store{Client: objects}, github: github, airlock: airlock, githubURL: githubURL, metrics: metrics}, nil
 }
 
 func (b *codegraphBackend) buckets(test bool) (codegraphbases.BucketPair, error) {

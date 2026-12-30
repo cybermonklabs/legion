@@ -200,53 +200,187 @@ func TestDispatchOmitsGitHubCredentialsFromReadOnlySchedulerModes(t *testing.T) 
 	}
 }
 
-func TestDispatchSchedulerProjectsItsOwnBrokerIdentityWithoutAnAppKey(t *testing.T) {
-	t.Parallel()
-	const profile = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE"
-	const service = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE"
+const (
+	schedulerReadProfileEnv = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE"
+	schedulerReadServiceEnv = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE"
+)
+
+// schedulerAirlockArgs is a production-shaped deployment: serving holds the primary App's key, the
+// broker's pod-identity and airlock inputs are set, and the scheduler entry names its own read
+// profile and broker service. Without withProfile the scheduler entry is the same but reads with
+// the App, as before the read profile existed.
+func schedulerAirlockArgs(withProfile bool) *gcp.DispatchArgs {
 	args := dispatchRoleArgs()
+	setApp(args)
 	args.MigrateStep = true
 	args.AgentSecretsUrl = dispatchBrokerURL
 	args.AgentSecretsAudience = "example-broker-audience"
-	args.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ"
-	args.GitHubReadRepository = "example/widgets"
-	args.GitHubReadBrokerService = "example-results-reader"
+	args.BrokerUrl, args.BrokerProxyUrl, args.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
 	withDispatchScheduler(args)
 	args.Roles[2].Env = map[string]string{
-		profile: "EXAMPLE_SCHEDULER_GITHUB_READ", service: "codegraph-bases",
 		"DISPATCH_CODEGRAPH_BROKER_PROFILE":  "EXAMPLE_BUILDER_GITHUB_READ",
 		"DISPATCH_CODEGRAPH_PRIVATE_SOURCES": "github.com/example/private",
 	}
+	if withProfile {
+		args.Roles[2].Env[schedulerReadProfileEnv] = "EXAMPLE_SCHEDULER_GITHUB_READ"
+		args.Roles[2].Env[schedulerReadServiceEnv] = "example-scheduler"
+	}
+	return args
+}
 
+func TestDispatchSchedulerReadsThroughTheAirlockWithItsOwnPodIdentity(t *testing.T) {
+	t.Parallel()
+	args := schedulerAirlockArgs(true)
 	m := renderDispatchRoles(t, args)
 	pod := deploymentPodTemplate(t, m, dispatchSchedulerName)
 	spec := pod["spec"].(map[string]any)
-	require.Equal(t, dispatchSchedulerAccount, spec["serviceAccountName"])
-	volumes, ok := spec["volumes"].([]any)
-	require.True(t, ok, "the scheduler pod needs a projected broker volume")
-	require.Len(t, volumes, 1)
-	volume := volumes[0].(map[string]any)
-	require.Equal(t, "agent-secrets-account-token", volume["name"])
-	projected := volume["projected"].(map[string]any)["sources"].([]any)
-	require.Len(t, projected, 1)
-	token := projected[0].(map[string]any)["serviceAccountToken"].(map[string]any)
-	require.Equal(t, "example-broker-audience", token["audience"])
-	require.Equal(t, "agent-secrets-account-token", token["path"])
-	serving := deploymentPodTemplate(t, m, roleDispatchName)
-	require.NotEqual(t, spec["serviceAccountName"], serving["spec"].(map[string]any)["serviceAccountName"])
-	env := containerEnv(t, podContainer(t, pod, "envoy-dispatch"))
-	require.Subset(t, env, map[string]any{
-		profile: "EXAMPLE_SCHEDULER_GITHUB_READ", service: "codegraph-bases",
-		"DISPATCH_AGENT_SECRETS_URL":                dispatchBrokerURL,
-		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/dispatch/agent-secrets-account-token",
-	})
-	require.NotContains(t, env, "DISPATCH_GITHUB_READ_BROKER_PROFILE")
-	require.NotContains(t, env, "DISPATCH_APP_PEM_B64")
-	require.NotContains(t, dispatchRoleEnv(t, m, roleDispatchName), profile)
+	require.Equal(t, args.Roles[2].ServiceAccount.Name, spec["serviceAccountName"])
+	container := podContainer(t, pod, "envoy-dispatch")
+	env := containerEnv(t, container)
 
-	delete(args.Roles[2].Env, profile)
-	_, err := runDispatchNamed(t, args.Hostname, args, true)
-	require.ErrorContains(t, err, profile)
+	mounts := map[string]string{}
+	for _, item := range container["volumeMounts"].([]any) {
+		mount := item.(map[string]any)
+		mounts[mount["name"].(string)] = mount["mountPath"].(string)
+	}
+	volumes := spec["volumes"].([]any)
+	require.Len(t, volumes, len(mounts), "each scheduler volume is mounted and each mount has its volume")
+	var tokenFile, caFile string
+	for _, item := range volumes {
+		volume := item.(map[string]any)
+		mountPath, mounted := mounts[volume["name"].(string)]
+		require.True(t, mounted, "volume %s is not mounted in the scheduler container", volume["name"])
+		switch {
+		case volume["projected"] != nil:
+			sources := volume["projected"].(map[string]any)["sources"].([]any)
+			require.Len(t, sources, 1)
+			token := sources[0].(map[string]any)["serviceAccountToken"].(map[string]any)
+			require.Equal(t, args.AgentSecretsAudience, token["audience"])
+			tokenFile = mountPath + "/" + token["path"].(string)
+		case volume["configMap"] != nil:
+			configMap := volume["configMap"].(map[string]any)
+			require.Equal(t, args.BrokerCaConfigMap, configMap["name"])
+			items := configMap["items"].([]any)
+			require.Len(t, items, 1)
+			caFile = mountPath + "/" + items[0].(map[string]any)["path"].(string)
+		default:
+			t.Fatalf("the scheduler pod has an unexpected volume %v", volume)
+		}
+	}
+	require.NotEmpty(t, tokenFile, "the scheduler pod needs its projected ServiceAccount token")
+	require.NotEmpty(t, caFile, "the scheduler pod needs the airlock's authority")
+	require.Subset(t, env, map[string]any{
+		schedulerReadProfileEnv:                     args.Roles[2].Env[schedulerReadProfileEnv],
+		schedulerReadServiceEnv:                     args.Roles[2].Env[schedulerReadServiceEnv],
+		"DISPATCH_CODEGRAPH_PRIVATE_SOURCES":        args.Roles[2].Env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"],
+		"DISPATCH_AGENT_SECRETS_URL":                args.AgentSecretsUrl,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": tokenFile,
+		"DISPATCH_BROKER_URL":                       args.BrokerUrl,
+		"DISPATCH_BROKER_PROXY_URL":                 args.BrokerProxyUrl,
+		"DISPATCH_BROKER_CA_FILE":                   caFile,
+	})
+
+	serving := dispatchRoleEnv(t, m, roleDispatchName)
+	var appSettings []string
+	for name := range serving {
+		if strings.HasPrefix(name, "DISPATCH_APP_") {
+			appSettings = append(appSettings, name)
+			require.NotContains(t, env, name, "the scheduler with a read profile must hold none of the primary App's settings")
+		}
+	}
+	require.NotEmpty(t, appSettings, "serving holds the primary App's settings in this deployment")
+	require.NotContains(t, serving, schedulerReadProfileEnv)
+
+	without := renderDispatchRoles(t, schedulerAirlockArgs(false))
+	for _, name := range []string{roleDispatchName, roleDispatchWorker} {
+		require.Equal(t, deploymentPodTemplate(t, without, name), deploymentPodTemplate(t, m, name), "the read profile changed the %s pods", name)
+	}
+	require.Equal(t, renderedPodTemplate(without.One(t, dispatchMigrateJobType)), renderedPodTemplate(m.One(t, dispatchMigrateJobType)))
+	legacy := dispatchRoleEnv(t, without, dispatchSchedulerName)
+	require.True(t, slices.ContainsFunc(appSettings, func(name string) bool { _, held := legacy[name]; return held }),
+		"a scheduler with no read profile still reads with the App")
+}
+
+func TestDispatchRefusesAnIncompleteSchedulerAirlockRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, input, naming string
+		edit                func(*gcp.DispatchArgs)
+	}{
+		{"no airlock proxy", "brokerProxyUrl", schedulerReadProfileEnv, func(a *gcp.DispatchArgs) {
+			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = "", "", ""
+		}},
+		{"no pod identity", "agentSecretsUrl", schedulerReadProfileEnv, func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl, a.AgentSecretsAudience = "", ""
+		}},
+		{"an untrusted pod identity broker", "agentSecretsUrl", "https URL", func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl = "http://secrets.example.test"
+		}},
+		{"no private sources", "roles", "DISPATCH_CODEGRAPH_PRIVATE_SOURCES", func(a *gcp.DispatchArgs) {
+			delete(a.Roles[2].Env, "DISPATCH_CODEGRAPH_PRIVATE_SOURCES")
+		}},
+		{"only the service", "roles", schedulerReadProfileEnv + " is required", func(a *gcp.DispatchArgs) {
+			delete(a.Roles[2].Env, schedulerReadProfileEnv)
+		}},
+		{"only the profile", "roles", schedulerReadServiceEnv + " is required", func(a *gcp.DispatchArgs) {
+			delete(a.Roles[2].Env, schedulerReadServiceEnv)
+		}},
+		{"no broker name", "roles", schedulerReadProfileEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadProfileEnv] = "not a profile" }},
+		{"a GitHub access word", "roles", schedulerReadProfileEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadProfileEnv] = "github.example.read" }},
+		{"the results token's reserved name", "roles", schedulerReadProfileEnv + " must name", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfileEnv] = "DISPATCH_RESULTS_TOKEN"
+		}},
+		{"the builder's profile", "roles", schedulerReadProfileEnv + " must name", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfileEnv] = a.Roles[2].Env["DISPATCH_CODEGRAPH_BROKER_PROFILE"]
+		}},
+		{"an invalid service", "roles", schedulerReadServiceEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadServiceEnv] = "Not_A_Service" }},
+		{"the person service", "roles", schedulerReadServiceEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadServiceEnv] = "person" }},
+		{"the shared service", "roles", schedulerReadServiceEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadServiceEnv] = "shared" }},
+		{"a read-only scheduler mode", "roles", "read-only scheduler modes", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env["DISPATCH_CODEGRAPH_TEST_ONLY"] = "1"
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := schedulerAirlockArgs(true)
+			row.edit(args)
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, row.input)
+			require.ErrorContains(t, err, row.naming)
+		})
+	}
+}
+
+func TestDispatchSchedulerReadProfileBesideBrokerBackedServing(t *testing.T) {
+	t.Parallel()
+	serving := func() *gcp.DispatchArgs {
+		args := schedulerAirlockArgs(true)
+		args.AppClientId, args.AppId, args.AppPrivateKeySecretName, args.AppPrivateKeySecretKey = "", "", "", ""
+		args.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ"
+		args.GitHubReadRepository = "example/widgets"
+		args.GitHubReadBrokerService = "example-results-reader"
+		return args
+	}
+	_, err := gcp.ResolveDispatch(serving())
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name, naming string
+		edit         func(*gcp.DispatchArgs)
+	}{
+		{"private sources with no read profile", schedulerReadProfileEnv + " is required for private sources", func(a *gcp.DispatchArgs) {
+			delete(a.Roles[2].Env, schedulerReadProfileEnv)
+			delete(a.Roles[2].Env, schedulerReadServiceEnv)
+		}},
+		{"the serving profile", schedulerReadProfileEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadProfileEnv] = a.GitHubReadBrokerProfile }},
+		{"the serving service", schedulerReadServiceEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadServiceEnv] = a.GitHubReadBrokerService }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := serving()
+			row.edit(args)
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, "roles")
+			require.ErrorContains(t, err, row.naming)
+		})
+	}
 }
 
 func TestDispatchRendersTheCodegraphOwnerProjectOnlyOnAPIWorkloads(t *testing.T) {

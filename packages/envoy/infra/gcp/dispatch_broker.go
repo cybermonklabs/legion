@@ -213,6 +213,36 @@ func refuseDispatchGitHubProfile(input, profile string) error {
 	return nil
 }
 
+// refuseDispatchSchedulerGitHubRead holds a scheduler entry's read profile to what the scheduler
+// refuses at startup: its own broker service, a private source list, a login with its own
+// projected ServiceAccount token, and the airlock proxy it reads every listed repository through.
+func refuseDispatchSchedulerGitHubRead(s dispatchSettings, env map[string]string, refuse func(string, ...any) error) error {
+	const profileEnv, serviceEnv = dispatchCodegraphGitHubReadProfileEnv, dispatchCodegraphGitHubReadServiceEnv
+	profile, service := strings.TrimSpace(env[profileEnv]), strings.TrimSpace(env[serviceEnv])
+	switch {
+	case profile == "":
+		return refuse("%s is required with %s", profileEnv, serviceEnv)
+	case service == "":
+		return refuse("%s is required with %s", serviceEnv, profileEnv)
+	case strings.TrimSpace(env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"]) == "":
+		return refuse("%s requires DISPATCH_CODEGRAPH_PRIVATE_SOURCES: the profile reads only the repositories it lists", profileEnv)
+	case refuseDispatchGitHubProfile(profileEnv, profile) != nil || profile == s.githubRead.profile || profile == s.githubRead.contentsProfile ||
+		profile == strings.TrimSpace(env["DISPATCH_CODEGRAPH_BROKER_PROFILE"]):
+		return refuse("%s must name an unreserved broker profile distinct from the serving and builder profiles", profileEnv)
+	case !record.ValidService(service) || service == policy.OwnerShared || service == "person" || service == s.githubRead.service:
+		return refuse("%s must name the scheduler's own broker service", serviceEnv)
+	case s.agentSecretsURL == "":
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl and agentSecretsAudience are required for %s: the scheduler logs in to the broker with its own projected ServiceAccount token", profileEnv)
+	case s.broker.url == "":
+		return core.InputErrorf("brokerProxyUrl", "brokerUrl, brokerProxyUrl and brokerCaConfigMap are required for %s: the scheduler reads its private sources only through the airlock proxy", profileEnv)
+	}
+	parsed, err := url.Parse(s.agentSecretsURL)
+	if err != nil {
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an absolute URL (not echoed)")
+	}
+	return refuseDispatchGitHubReadBrokerURL(s.agentSecretsURL, parsed)
+}
+
 func (r dispatchGitHubRead) env() corev1.EnvVarArray {
 	if r.profile == "" {
 		return nil

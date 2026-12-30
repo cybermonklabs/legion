@@ -1740,7 +1740,9 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
 	request.Header.Set("Accept", mediaTypeJSON)
 	request.Header.Set("Content-Type", "application/json")
 	if err := bounded.Err(); err != nil {
@@ -1836,19 +1838,29 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 
 // Branch proves branch is the name of a branch owner/repo has and answers its head commit SHA,
 // with one exact read under an installation token (`GET /repos/{owner}/{repo}/git/ref/heads/{branch}`,
-// the name path-escaped so a `/` in it travels as %2F). A source's save checks its branch with
-// Branch rather than Ref: Ref's `commits/{ref}` resolves any commit-ish, so a SHA, `main~1`,
-// `HEAD` or `refs/heads/main` would pass it and be stored as the branch, while the exact read
-// answers 404 for every one of them and for a prefix of a branch's name. 404 (no such branch,
-// or a repository GitHub cannot find or the installation cannot see), 409 (an empty repository)
-// and 422 are ErrNoBranch. A 200 naming another ref, or carrying no whole commit id, is ErrNoBranch
-// too: GitHub's exact read never answers one, but the check does not trust that it cannot.
+// each `/`-separated segment of the name path-escaped and the segments joined by a literal `/`,
+// since the broker's airlock refuses an encoded slash on a profile with an allow list). A
+// source's save checks its branch with Branch rather than Ref: Ref's `commits/{ref}` resolves
+// any commit-ish, so a SHA, `main~1`, `HEAD` or `refs/heads/main` would pass it and be stored as
+// the branch, while the exact read answers 404 for every one of them and for a prefix of a
+// branch's name. 404 (no such branch, or a repository GitHub cannot find or the installation
+// cannot see), 409 (an empty repository) and 422 are ErrNoBranch. A 200 naming another ref, or
+// carrying no whole commit id, is ErrNoBranch too: GitHub's exact read never answers one, but
+// the check does not trust that it cannot. A name git forbids for a branch because a segment of
+// it is empty or starts with `.` is ErrNoBranch with no read, so no dot segment reaches the path.
 func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) (string, error) {
 	if c == nil {
 		return "", ErrNoAppKey
 	}
+	segments := strings.Split(branch, "/")
+	for i, segment := range segments {
+		if segment == "" || strings.HasPrefix(segment, ".") {
+			return "", fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
+		}
+		segments[i] = url.PathEscape(segment)
+	}
 	target := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) +
-		"/git/ref/heads/" + url.PathEscape(branch)
+		"/git/ref/heads/" + strings.Join(segments, "/")
 	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token)})
 	if err != nil {
 		return "", err

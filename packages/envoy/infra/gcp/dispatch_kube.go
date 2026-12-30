@@ -1003,9 +1003,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			switch {
 			case codegraphReadOnly(entry.env):
 			case strings.TrimSpace(entry.env[dispatchCodegraphGitHubReadProfileEnv]) != "":
-				base = append(base, agentSecretsEnv...)
-				mounts = corev1.VolumeMountArray{agentSecretsMount}
-				schedulerVolumes = corev1.VolumeArray{agentSecretsVolume}
+				base = append(append(base, agentSecretsEnv...), brokerEnv...)
+				mounts = append(corev1.VolumeMountArray{agentSecretsMount}, brokerMounts...)
+				schedulerVolumes = append(corev1.VolumeArray{agentSecretsVolume}, brokerVolumes...)
 			default:
 				base = append(base, githubAppEnv...)
 			}

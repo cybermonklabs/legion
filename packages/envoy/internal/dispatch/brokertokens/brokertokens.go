@@ -5,7 +5,9 @@
 // mint that token at IAM Credentials and nothing else, so the token is the whole of what makes a
 // session Dispatch's. Each profile is held behind the broker's airlock proxy: a release hands over
 // a placeholder, never the token, and a GitHub call or a git push reaches GitHub only through the
-// proxy, which swaps the placeholder for the token it holds.
+// proxy, which swaps the placeholder for the token it holds. NewPod opens the same client on the
+// session of a pod's own projected ServiceAccount token, for a service the broker binds to that
+// ServiceAccount rather than to dispatch-writer.
 package brokertokens
 
 import (
@@ -109,38 +111,73 @@ type Client struct {
 // New is the client cfg describes. It refuses a configuration that could never release a grant,
 // and reads CAFile now, so a deployment that names no certificate is refused at boot.
 func New(cfg Config) (*Client, error) {
+	return open(cfg.BrokerURL, cfg.ProxyURL, cfg.CAFile, cfg.Log, func(broker cipheraddr.Address) cipherclient.AccountSessionConfig {
+		return cipherclient.AccountSessionConfig{
+			Broker: broker, Account: Account, Session: SessionName, Reason: requestReason,
+			IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: cfg.HTTP, Log: cfg.Log,
+		}
+	})
+}
+
+// PodConfig is one Client on a pod's own session.
+type PodConfig struct {
+	// BrokerURL is the broker's base URL.
+	BrokerURL string
+	// Token is the pod's projected ServiceAccount token, which logs the pod in.
+	Token cipherclient.ProjectedToken
+	// Service is the broker service the pod logs in as.
+	Service string
+	// Reason is the reason each request signs.
+	Reason string
+	// ProxyURL is the airlock proxy every call with a grant goes through.
+	ProxyURL string
+	// CAFile is the airlock authority's certificate.
+	CAFile string
+	// HTTP is the client the broker calls go out on; nil is http.DefaultClient.
+	HTTP *http.Client
+	// Log reports registration, failed renewal, and stale-policy retries. Nil is slog.Default().
+	Log *slog.Logger
+}
+
+// NewPod is the client cfg describes, with New's refusals and the pod session's own.
+func NewPod(cfg PodConfig) (*Client, error) {
+	return open(cfg.BrokerURL, cfg.ProxyURL, cfg.CAFile, cfg.Log, func(broker cipheraddr.Address) cipherclient.AccountSessionConfig {
+		return cipherclient.AccountSessionConfig{
+			Broker: broker, PodToken: cfg.Token, PodService: cfg.Service, Reason: cfg.Reason, HTTP: cfg.HTTP, Log: cfg.Log,
+		}
+	})
+}
+
+func open(brokerURL, proxyURL, caFile string, log *slog.Logger, session func(cipheraddr.Address) cipherclient.AccountSessionConfig) (*Client, error) {
 	switch {
-	case strings.TrimSpace(cfg.BrokerURL) == "":
+	case strings.TrimSpace(brokerURL) == "":
 		return nil, errors.New("brokertokens: no broker URL")
-	case strings.TrimSpace(cfg.ProxyURL) == "":
+	case strings.TrimSpace(proxyURL) == "":
 		return nil, errors.New("brokertokens: no airlock proxy URL")
-	case strings.TrimSpace(cfg.CAFile) == "":
+	case strings.TrimSpace(caFile) == "":
 		return nil, errors.New("brokertokens: no airlock certificate file")
 	}
-	proxy, err := url.Parse(strings.TrimSpace(cfg.ProxyURL))
+	proxy, err := url.Parse(strings.TrimSpace(proxyURL))
 	if err != nil || (proxy.Scheme != "http" && proxy.Scheme != "https") || proxy.Host == "" || proxy.User != nil {
 		return nil, errors.New("brokertokens: the airlock proxy URL is no absolute http(s) URL with a host and no user")
 	}
-	caPEM, roots, err := ReadCertificates(cfg.CAFile)
+	caPEM, roots, err := ReadCertificates(caFile)
 	if err != nil {
 		return nil, err
 	}
-	broker := cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL)))
-	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
-		Broker: broker, Account: Account, Session: SessionName, Reason: requestReason,
-		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: cfg.HTTP, Log: cfg.Log,
-	})
+	broker := cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(brokerURL)))
+	opened, err := cipherclient.NewAccountSession(session(broker))
 	if err != nil {
 		return nil, err
 	}
 	return &Client{
 		broker:  broker,
-		session: session,
+		session: opened,
 		proxy:   proxy,
 		caPEM:   caPEM,
 		roots:   roots,
 		now:     time.Now,
-		log:     cfg.Log,
+		log:     log,
 		held:    make(chan struct{}, 1),
 		grants:  map[string]Grant{},
 	}, nil
@@ -199,6 +236,7 @@ func (c *Client) grantOf(profile string, release cipherclient.AirlockRelease) Gr
 	proxy := *c.proxy
 	proxy.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)
 	grant := Grant{
+		ID:          release.GrantID,
 		Profile:     profile,
 		Placeholder: release.Placeholder,
 		ExpiresAt:   release.ExpiresAt,

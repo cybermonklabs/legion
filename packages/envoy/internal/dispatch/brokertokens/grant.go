@@ -21,6 +21,7 @@ import (
 )
 
 type Grant struct {
+	ID          string
 	Profile     string
 	Placeholder string
 	ExpiresAt   time.Time

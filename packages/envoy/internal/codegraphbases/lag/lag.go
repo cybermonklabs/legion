@@ -32,8 +32,15 @@ func NewClient(token string) *Client {
 
 // NewClientForURL opens a branch-activity client at the supplied GitHub API URL.
 func NewClientForURL(token, baseURL string) *Client {
+	return NewClientWithTransport(token, baseURL, nil)
+}
+
+// NewClientWithTransport opens a branch-activity client at the supplied GitHub API URL whose
+// requests go through transport, or through http.DefaultTransport when transport is nil.
+func NewClientWithTransport(token, baseURL string, transport http.RoundTripper) *Client {
 	httpClient := &http.Client{
-		Timeout: 30 * time.Second,
+		Transport: transport,
+		Timeout:   30 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			original := via[0].URL
 			if len(via) >= 10 || req.URL.Host != original.Host || req.URL.Scheme != original.Scheme {

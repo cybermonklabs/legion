@@ -61,6 +61,7 @@ type accountSession struct {
 }
 
 type AirlockRelease struct {
+	GrantID       string
 	Placeholder   string
 	ProxyPassword string
 	ExpiresAt     time.Time
@@ -172,7 +173,7 @@ func (s *AccountSession) airlockGrant(ctx context.Context, name string) (Airlock
 	if answer.Airlock == nil || answer.Airlock.ProxyPassword == "" || answer.Airlock.Names[name].Value == "" {
 		return AirlockRelease{}, errors.New("the broker released no placeholder behind the airlock proxy")
 	}
-	release := AirlockRelease{Placeholder: answer.Airlock.Names[name].Value, ProxyPassword: answer.Airlock.ProxyPassword}
+	release := AirlockRelease{GrantID: answer.grantID, Placeholder: answer.Airlock.Names[name].Value, ProxyPassword: answer.Airlock.ProxyPassword}
 	if answer.ExpiresAt != nil {
 		release.ExpiresAt = *answer.ExpiresAt
 	}

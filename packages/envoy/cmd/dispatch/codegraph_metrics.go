@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases/lag"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -155,18 +156,27 @@ func (b *codegraphBackend) ObserveLag(ctx context.Context, chain codegraphsched.
 }
 
 func (b *codegraphBackend) readLag(ctx context.Context, source codegraphsched.Source, commit string, now time.Time) (time.Duration, error) {
-	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
-	defer cancel()
 	owner, name, err := codegraphRepository(source.Repo)
 	if err != nil {
 		return 0, err
+	}
+	grant, err := b.airlockGrant(ctx, source.Repo)
+	if err != nil {
+		return 0, err
+	}
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	base := "https://api.github.com/"
+	if b.githubURL != "" {
+		base = strings.TrimRight(b.githubURL, "/") + "/"
+	}
+	if grant != nil {
+		return lag.NewClientWithTransport(grant.Placeholder, base, b.airlock.transport).
+			Behind(brokertokens.WithGrant(read, *grant), source.Repo, source.DefaultBranch, commit, now)
 	}
 	token, err := b.repositoryToken(read, owner, name)
 	if err != nil {
 		return 0, err
 	}
-	if b.githubURL == "" {
-		return lag.NewClient(token).Behind(read, source.Repo, source.DefaultBranch, commit, now)
-	}
-	return lag.NewClientForURL(token, strings.TrimRight(b.githubURL, "/")+"/").Behind(read, source.Repo, source.DefaultBranch, commit, now)
+	return lag.NewClientForURL(token, base).Behind(read, source.Repo, source.DefaultBranch, commit, now)
 }

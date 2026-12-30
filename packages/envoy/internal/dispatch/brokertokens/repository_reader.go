@@ -16,16 +16,17 @@ import (
 // Foreground comparisons cannot wait through the broker's policy retry budget.
 const repositoryTokenAcquisitionTimeout = 20 * time.Second
 
-// NewRepositoryReader holds one direct installation token for repository. Constructing it makes no broker call.
-func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken, service, profile string, target cipherclient.GitHubRepositoryTarget, reason string) (githubapp.RepositoryTokenSource, error) {
+// NewRepositoryReader holds one direct installation token for repository. Building the source
+// makes no broker call: result reads must be able to fail without holding up Dispatch's boot.
+func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken, service, profile string, target cipherclient.GitHubRepositoryTarget) (githubapp.RepositoryTokenSource, error) {
 	if profile == "" {
-		return nil, errors.New("a GitHub repository reader needs a broker profile")
+		return nil, errors.New("a GitHub comparison reader needs a broker profile")
 	}
 	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
 		Broker:     cipheraddr.New(brokerURL),
 		PodToken:   identity,
 		PodService: service,
-		Reason:     reason,
+		Reason:     "Dispatch reads a GitHub repository to determine where its check results stand",
 	})
 	if err != nil {
 		return nil, err
@@ -37,7 +38,7 @@ func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken,
 	held := make(chan struct{}, 1)
 	return func(ctx context.Context, owner, name string) (string, int64, time.Time, error) {
 		if !target.Matches(owner, name) {
-			return "", 0, time.Time{}, fmt.Errorf("%w: outside the configured repository", githubapp.ErrRepositoryUnreadable)
+			return "", 0, time.Time{}, fmt.Errorf("%w: outside the configured comparison repository", githubapp.ErrRepositoryUnreadable)
 		}
 		ctx, cancel := context.WithTimeout(ctx, repositoryTokenAcquisitionTimeout)
 		defer cancel()
@@ -50,7 +51,7 @@ func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken,
 		if time.Until(current.ExpiresAt) <= 30*time.Second {
 			granted, err := session.GitHubRepositoryGrant(ctx, profile, target)
 			if err != nil {
-				return "", 0, time.Time{}, fmt.Errorf("read a GitHub repository token from the secrets broker: %w", err)
+				return "", 0, time.Time{}, fmt.Errorf("read a GitHub comparison token from the secrets broker: %w", err)
 			}
 			current = granted
 		}

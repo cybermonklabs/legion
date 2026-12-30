@@ -510,7 +510,7 @@ func (c *Client) newRESTRequest(ctx context.Context, method, target, token strin
 		req.Body, _ = req.GetBody()
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.isAPIOrigin(req.URL) {
+	if token != "" && c.isAPIOrigin(req.URL) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if options.accept == "" {

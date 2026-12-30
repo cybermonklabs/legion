@@ -34,7 +34,9 @@ func (r *DispatchRoleArgs) Annotate(a infer.Annotator) {
 	a.Describe(&r.Autoscaler, "A HorizontalPodAutoscaler in place of replicas. "+
 		"An update that takes a running entry from replicas to an autoscaler drops it to 1 replica.")
 	a.Describe(&r.ServiceAccount, "A dedicated Kubernetes ServiceAccount for a non-API role. Required for codegraph-bases.")
-	a.Describe(&r.Env, "Non-secret DISPATCH_CODEGRAPH_* settings for the codegraph-bases role.")
+	a.Describe(&r.Env, "Non-secret DISPATCH_CODEGRAPH_* settings for the codegraph-bases role. "+
+		"DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE needs DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE, DISPATCH_CODEGRAPH_PRIVATE_SOURCES, "+
+		"agentSecretsUrl, agentSecretsAudience, brokerUrl, brokerProxyUrl and brokerCaConfigMap.")
 }
 
 type DispatchRoleServiceAccountArgs struct {
@@ -206,15 +208,8 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 			case s.githubRead.profile != "" && privateSources != "" && profile == "":
 				return nil, refuse("%s is required for private sources when serving uses broker-backed GitHub reads", dispatchCodegraphGitHubReadProfileEnv)
 			case profile != "" || service != "":
-				if s.githubRead.profile == "" || privateSources == "" {
-					return nil, refuse("%s requires broker-backed serving and a private source list", dispatchCodegraphGitHubReadProfileEnv)
-				}
-				if !dispatchGitHubReadBrokerLabel.MatchString(profile) || profile == s.githubRead.profile || profile == s.githubRead.contentsProfile ||
-					profile == strings.TrimSpace(entry.Env["DISPATCH_CODEGRAPH_BROKER_PROFILE"]) {
-					return nil, refuse("%s must name a scheduler profile distinct from the serving and builder profiles", dispatchCodegraphGitHubReadProfileEnv)
-				}
-				if !dnsLabel(service) || service == "person" || service == "shared" || service == s.githubRead.service {
-					return nil, refuse("%s must name a separate scheduler broker service", dispatchCodegraphGitHubReadServiceEnv)
+				if err := refuseDispatchSchedulerGitHubRead(s, entry.Env, refuse); err != nil {
+					return nil, err
 				}
 			}
 		}

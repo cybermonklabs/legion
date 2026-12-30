@@ -53,6 +53,7 @@ go_library(
 go_test(
     name = "githubapp_test",
     srcs = [
+        "anonymous_read_test.go",
         "artifact_test.go",
         "branch_test.go",
         "cancel_client_test.go",

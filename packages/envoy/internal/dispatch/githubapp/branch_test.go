@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -36,9 +37,59 @@ func TestBranchReadsTheExactRefOfTheBranch(t *testing.T) {
 	if err != nil || sha != mainCommit {
 		t.Fatalf("Branch = %q, %v; want %q", sha, err, mainCommit)
 	}
-	want := []string{"GET /repos/legion/arch/git/ref/heads/infra-391%2Farchitecture Bearer ghs_installation application/vnd.github+json"}
+	want := []string{"GET /repos/legion/arch/git/ref/heads/infra-391/architecture Bearer ghs_installation application/vnd.github+json"}
 	if !reflect.DeepEqual(seen, want) {
 		t.Fatalf("GitHub saw %q, want %q", seen, want)
+	}
+}
+
+func TestBranchEscapesEachSegmentAndKeepsTheSlashes(t *testing.T) {
+	var seen []string
+	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.EscapedPath())
+		branch := strings.TrimPrefix(r.URL.Path, "/repos/legion/arch/git/ref/heads/")
+		fmt.Fprintf(w, `{"ref":"refs/heads/%s","object":{"sha":%q,"type":"commit"}}`, branch, mainCommit)
+	})
+	const branch = "team/c#d/ü"
+	if sha, err := client.Branch(context.Background(), "ghs_installation", "legion", "arch", branch); err != nil || sha != mainCommit {
+		t.Fatalf("Branch(%q) = %q, %v; want %q", branch, sha, err, mainCommit)
+	}
+	if len(seen) != 1 {
+		t.Fatalf("GitHub saw %q, want one read", seen)
+	}
+	segments := strings.Split(strings.TrimPrefix(seen[0], "/repos/legion/arch/git/ref/heads/"), "/")
+	var decoded []string
+	for _, segment := range segments {
+		if strings.Contains(strings.ToLower(segment), "%2f") {
+			t.Fatalf("GitHub saw %q: a segment carries an encoded slash, which the broker's airlock refuses", seen[0])
+		}
+		plain, err := url.PathUnescape(segment)
+		if err != nil {
+			t.Fatalf("GitHub saw %q: segment %q does not unescape: %v", seen[0], segment, err)
+		}
+		decoded = append(decoded, plain)
+	}
+	if got := strings.Join(decoded, "/"); got != branch {
+		t.Fatalf("GitHub saw %q, which names branch %q, want %q", seen[0], got, branch)
+	}
+}
+
+func TestBranchRefusesANameGitForbidsWithoutARead(t *testing.T) {
+	for _, branch := range []string{"", "/main", "main/", "a//b", "../pulls", "a/../b", "a/./b", ".hidden", "a/.hidden"} {
+		t.Run(branch, func(t *testing.T) {
+			var seen []string
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				seen = append(seen, r.URL.EscapedPath())
+				http.NotFound(w, r)
+			})
+			sha, err := client.Branch(context.Background(), "ghs_installation", "legion", "arch", branch)
+			if !errors.Is(err, ErrNoBranch) || sha != "" {
+				t.Fatalf("Branch(%q) = %q, %v; want ErrNoBranch", branch, sha, err)
+			}
+			if len(seen) != 0 {
+				t.Fatalf("Branch(%q) sent %q, want no request", branch, seen)
+			}
+		})
 	}
 }
 

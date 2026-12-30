@@ -3,12 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
@@ -50,10 +51,10 @@ func (state *startupState) runCodegraphRole() {
 		logCodegraphStartupCatalog(ctx, database.Pool)
 	}
 
-	var github *githubapp.Client
+	var github *codegraphGitHub
 	if !boot.Codegraph.discoveryOnly {
 		var err error
-		github, err = newCodegraphGitHubClient(boot, state.appCfg, githubapp.WithLimits(ratelimit.New(database.Pool)))
+		github, err = newCodegraphGitHub(boot, state.appCfg, githubapp.WithLimits(ratelimit.New(database.Pool)))
 		if err != nil {
 			slog.ErrorContext(ctx, "dispatch codegraph bases: configure GitHub client", "error", err)
 			os.Exit(1)
@@ -85,52 +86,64 @@ func (state *startupState) runCodegraphRole() {
 	}
 }
 
-func newCodegraphGitHubClient(boot bootConfig, app *auth.AppConfig, options ...githubapp.Option) (*githubapp.Client, error) {
-	if boot.Codegraph.gitHubReadProfile != "" {
-		if app != nil {
-			return nil, fmt.Errorf("broker-backed CodeGraph reads require the primary GitHub App key to be unset")
-		}
-		tokens, err := codegraphBrokerRepositoryTokens(boot)
-		if err != nil {
-			return nil, err
-		}
-		return githubapp.NewRepositoryReader(boot.GitHubAPIBase, tokens, options...)
-	}
-	client, err := githubapp.New(app, boot.GitHubAPIBase, options...)
-	if err != nil || client != nil {
-		return client, err
-	}
-	return publicCodegraphGitHubClient(boot.GitHubAPIBase)
+type codegraphGitHub struct {
+	app     *githubapp.Client
+	airlock *codegraphAirlock
 }
 
-func codegraphBrokerRepositoryTokens(boot bootConfig) (githubapp.RepositoryTokenSource, error) {
-	if boot.GitHubAPIBase != "" && !cipherclient.TrustedBrokerURL(boot.GitHubAPIBase) {
-		return nil, fmt.Errorf("broker-backed CodeGraph reads require a trusted GitHub API URL")
-	}
-	identity := cipherclient.ProjectedToken{Path: boot.AgentSecretsTokenFile, Setting: cipher.TokenFileSetting}
-	sources := make(map[string]githubapp.RepositoryTokenSource, len(boot.Codegraph.privateSources))
-	for _, repo := range boot.Codegraph.privateSources {
-		if !validCodegraphBundleRepo(repo) {
-			return nil, fmt.Errorf("DISPATCH_CODEGRAPH_PRIVATE_SOURCES must name normalized GitHub repositories")
-		}
-		target, err := cipherclient.NewGitHubRepositoryTarget(strings.TrimPrefix(repo, "github.com/"))
+// codegraphGrantTimeout bounds one grant exchange at the broker, the same foreground budget as the
+// comparison reader's (repositoryTokenAcquisitionTimeout in brokertokens). Head and readLag run in
+// the scheduler's pass, so a grant whose policy stays stale past it fails that pass's read with its
+// cause, and the next pass asks again.
+const codegraphGrantTimeout = 20 * time.Second
+
+const codegraphGrantReason = "Dispatch's CodeGraph scheduler reads its listed private source repositories"
+
+type codegraphAirlock struct {
+	broker    *brokertokens.Client
+	profile   string
+	github    *githubapp.Client
+	transport http.RoundTripper
+}
+
+func newCodegraphGitHub(boot bootConfig, app *auth.AppConfig, options ...githubapp.Option) (*codegraphGitHub, error) {
+	if boot.Codegraph.gitHubReadProfile == "" {
+		client, err := githubapp.New(app, boot.GitHubAPIBase, options...)
 		if err != nil {
 			return nil, err
 		}
-		source, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, boot.Codegraph.gitHubReadService,
-			boot.Codegraph.gitHubReadProfile, target, "Dispatch CodeGraph scheduler reads the listed repository")
-		if err != nil {
-			return nil, err
-		}
-		sources[repo] = source
+		return &codegraphGitHub{app: client}, nil
 	}
-	return func(ctx context.Context, owner, repo string) (string, int64, time.Time, error) {
-		source := sources["github.com/"+strings.ToLower(owner+"/"+repo)]
-		if source == nil {
-			return "", 0, time.Time{}, githubapp.ErrNoInstallation
-		}
-		return source(ctx, owner, repo)
-	}, nil
+	if app != nil {
+		return nil, errors.New("the scheduler reads its private sources through the airlock proxy alone, so the primary GitHub App key must be unset on its pod")
+	}
+	airlock, err := newCodegraphAirlock(boot, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &codegraphGitHub{airlock: airlock}, nil
+}
+
+func newCodegraphAirlock(boot bootConfig, options ...githubapp.Option) (*codegraphAirlock, error) {
+	broker, err := brokertokens.NewPod(brokertokens.PodConfig{
+		BrokerURL: boot.AgentSecretsURL,
+		Token:     cipherclient.ProjectedToken{Path: boot.AgentSecretsTokenFile, Setting: cipher.TokenFileSetting},
+		Service:   boot.Codegraph.gitHubReadService,
+		Reason:    codegraphGrantReason,
+		ProxyURL:  boot.MergeBotBroker.ProxyURL,
+		CAFile:    boot.MergeBotBroker.CAFile,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open the scheduler's broker session: %w", err)
+	}
+	httpClient := broker.HTTPClient()
+	github, err := githubapp.NewRepositoryReader(boot.GitHubAPIBase, func(context.Context, string, string) (string, int64, time.Time, error) {
+		return "", 0, time.Time{}, githubapp.ErrNoInstallation
+	}, append(slices.Clip(options), githubapp.WithHTTPClient(httpClient))...)
+	if err != nil {
+		return nil, err
+	}
+	return &codegraphAirlock{broker: broker, profile: boot.Codegraph.gitHubReadProfile, github: github, transport: httpClient.Transport}, nil
 }
 
 func logCodegraphStartupCatalog(ctx context.Context, database *store.Pool) {
@@ -178,7 +191,7 @@ func codegraphHTTP(database *store.Pool, registry *metrics.Registry, stats *code
 	return refuseContentSniffing(mux)
 }
 
-func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases duty.Leases, config codegraphConfig, github *githubapp.Client, githubURL string, stats *codegraphMetrics) {
+func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases duty.Leases, config codegraphConfig, github *codegraphGitHub, githubURL string, stats *codegraphMetrics) {
 	var backend *codegraphBackend
 	var scheduler *codegraphsched.Scheduler
 	defer func() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"google.golang.org/api/iterator"
@@ -22,24 +24,57 @@ func (b *codegraphBackend) Head(ctx context.Context, source codegraphsched.Sourc
 	if _, err := b.buckets(source.Test); err != nil {
 		return "", err
 	}
-	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
-	defer cancel()
 	owner, name, err := codegraphRepository(source.Repo)
 	if err != nil {
 		return "", err
 	}
-	token, err := b.repositoryToken(read, owner, name)
+	grant, err := b.airlockGrant(ctx, source.Repo)
 	if err != nil {
 		return "", err
 	}
-	repository, err := b.github.Repository(read, token, owner, name)
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	read, github, token, err := b.gitHubRead(read, grant, owner, name)
+	if err != nil {
+		return "", err
+	}
+	repository, err := github.Repository(read, token, owner, name)
 	if err != nil {
 		return "", err
 	}
 	if source.RepositoryID <= 0 || repository.ID != source.RepositoryID || !strings.EqualFold(repository.FullName, owner+"/"+name) {
 		return "", fmt.Errorf("GitHub repository %s (ID %d) does not match source %s (ID %d)", repository.FullName, repository.ID, source.Repo, source.RepositoryID)
 	}
-	return b.github.Branch(read, token, owner, name, source.DefaultBranch)
+	return github.Branch(read, token, owner, name, source.DefaultBranch)
+}
+
+// airlockGrant is the grant a read of repo goes out with, or nil for a read that goes to GitHub
+// directly: every read when the scheduler has no read profile, and a read of a repository its
+// private sources do not list. A listed repository is read through the airlock proxy alone, so a
+// refused grant is the read's error and no read goes out.
+func (b *codegraphBackend) airlockGrant(ctx context.Context, repo string) (*brokertokens.Grant, error) {
+	if b.airlock == nil || !slices.Contains(b.config.privateSources, repo) {
+		return nil, nil
+	}
+	ask, cancel := context.WithTimeout(ctx, codegraphGrantTimeout)
+	defer cancel()
+	grant, err := b.airlock.broker.Grant(ask, b.airlock.profile)
+	if err != nil {
+		return nil, fmt.Errorf("read %s through the airlock proxy: %w", repo, err)
+	}
+	slog.InfoContext(ctx, "dispatch codegraph bases: airlock GitHub grant used", "profile", grant.Profile, "repository", repo, "grant", grant.ID)
+	return &grant, nil
+}
+
+// gitHubRead is the context, client and token a read of owner/name takes: the grant on the
+// context, the airlock client and the grant's placeholder for a granted read, and the direct
+// client and its repository token for any other.
+func (b *codegraphBackend) gitHubRead(read context.Context, grant *brokertokens.Grant, owner, name string) (context.Context, *githubapp.Client, string, error) {
+	if grant != nil {
+		return brokertokens.WithGrant(read, *grant), b.airlock.github, grant.Placeholder, nil
+	}
+	token, err := b.repositoryToken(read, owner, name)
+	return read, b.github, token, err
 }
 
 func (b *codegraphBackend) repositoryToken(ctx context.Context, owner, name string) (string, error) {

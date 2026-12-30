@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -254,5 +255,65 @@ func TestBehindRefusesForeignActivityLinks(t *testing.T) {
 				t.Fatalf("Behind = %v, want error", got)
 			}
 		})
+	}
+}
+
+type recordingTransport struct {
+	handler http.Handler
+	hosts   []string
+	paths   []string
+}
+
+func (rt *recordingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rt.hosts = append(rt.hosts, r.URL.Host)
+	rt.paths = append(rt.paths, r.URL.Path)
+	recorder := httptest.NewRecorder()
+	rt.handler.ServeHTTP(recorder, r)
+	return recorder.Result(), nil
+}
+
+func TestNewClientWithTransportSendsEveryReadThroughIt(t *testing.T) {
+	const token = "fixture-token"
+	const apiHost = "api.github.test"
+	transport := &recordingTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkLagRequest(t, r, token)
+		if r.URL.Path == lagPath+"activity" {
+			writeLagJSON(t, w, []activityRow{update("push", base, head, 15*time.Minute)})
+			return
+		}
+		if r.URL.Path == lagPath+"compare/"+head+"..."+base {
+			writeLagJSON(t, w, map[string]string{"status": "behind"})
+			return
+		}
+		t.Errorf("unexpected GitHub request %s", r.URL)
+		http.NotFound(w, r)
+	})}
+	client := NewClientWithTransport(token, "https://"+apiHost+"/", transport)
+	if got, err := client.Behind(t.Context(), lagRepo, lagBranch, base, lagAt); err != nil || got != 15*time.Minute {
+		t.Fatalf("Behind = %v, %v, want %v", got, err, 15*time.Minute)
+	}
+	if !slices.Contains(transport.paths, lagPath+"activity") || !slices.Contains(transport.paths, lagPath+"compare/"+head+"..."+base) {
+		t.Fatalf("the transport carried %q, want the activity and compare reads", transport.paths)
+	}
+	for _, host := range transport.hosts {
+		if host != apiHost {
+			t.Fatalf("the transport carried a request to %q, want only %q", host, apiHost)
+		}
+	}
+}
+
+func TestNewClientWithTransportKeepsTheSameOriginRedirectRule(t *testing.T) {
+	transport := &recordingTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "api.github.test" {
+			t.Errorf("followed a redirect to %s", r.URL.Host)
+		}
+		http.Redirect(w, r, "https://elsewhere.test"+r.URL.RequestURI(), http.StatusFound)
+	})}
+	client := NewClientWithTransport("fixture-token", "https://api.github.test/", transport)
+	if got, err := client.Behind(t.Context(), lagRepo, lagBranch, base, lagAt); err == nil {
+		t.Fatalf("Behind = %v, want error", got)
+	}
+	if len(transport.hosts) == 0 {
+		t.Fatal("the transport carried no request")
 	}
 }

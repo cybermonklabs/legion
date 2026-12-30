@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"google.golang.org/api/googleapi"
@@ -112,12 +113,37 @@ func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphs
 	if err != nil {
 		return nil, err
 	}
+	grant, err := b.airlockGrant(ctx, request.Source.Repo)
+	if err != nil {
+		return nil, err
+	}
+	if grant != nil {
+		read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+		defer cancel()
+		repository, err := b.airlock.github.Repository(brokertokens.WithGrant(read, *grant), grant.Placeholder, owner, repo)
+		if err != nil {
+			return nil, fmt.Errorf("read the repository ID of %s through the airlock proxy: %w", request.Source.Repo, err)
+		}
+		if repository.ID != request.Source.RepositoryID {
+			return nil, fmt.Errorf("%w: GitHub names repository ID %d, expected %d", codegraphsched.ErrJobRefused, repository.ID, request.Source.RepositoryID)
+		}
+		return func(ctx context.Context) error {
+			grant, err := b.airlockGrant(ctx, request.Source.Repo)
+			if err != nil {
+				return err
+			}
+			return b.stageBundle(ctx, request, "", grant)
+		}, nil
+	}
 	mint, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
-	token, repositoryID, err := b.sourceBundleContentsAccess(mint, owner, repo)
+	token, repositoryID, err := b.github.RepositoryContentsAccess(mint, owner, repo)
 	if err != nil || token == "" {
 		if mint.Err() != nil {
 			return nil, mint.Err()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("could not mint a scoped GitHub App contents token for the source: %w", err)
 		}
 		return nil, errors.New("could not mint a scoped GitHub App contents token for the source")
 	}
@@ -125,23 +151,11 @@ func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphs
 		return nil, fmt.Errorf("%w: GitHub App access names repository ID %d, expected %d", codegraphsched.ErrJobRefused, repositoryID, request.Source.RepositoryID)
 	}
 	return func(ctx context.Context) error {
-		return b.stageBundle(ctx, request, token)
+		return b.stageBundle(ctx, request, token, nil)
 	}, nil
 }
 
-func (b *codegraphBackend) sourceBundleContentsAccess(ctx context.Context, owner, repo string) (string, int64, error) {
-	if b.config.gitHubReadProfile == "" {
-		return b.github.RepositoryContentsAccess(ctx, owner, repo)
-	}
-	token, err := b.github.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return "", 0, err
-	}
-	repository, err := b.github.Repository(ctx, token, owner, repo)
-	return token, repository.ID, err
-}
-
-func (b *codegraphBackend) stageBundle(ctx context.Context, request codegraphsched.JobRequest, token string) error {
+func (b *codegraphBackend) stageBundle(ctx context.Context, request codegraphsched.JobRequest, token string, airlock *brokertokens.Grant) error {
 	stage, cancel := context.WithTimeout(ctx, codegraphBundleTimeout)
 	defer cancel()
 	var work string
@@ -156,11 +170,22 @@ func (b *codegraphBackend) stageBundle(ctx context.Context, request codegraphsch
 		if err != nil {
 			return "", fmt.Errorf("create source workspace: %w", err)
 		}
-		return writeCodegraphSourceBundle(ctx, work, request.Source.Repo, request.Target, token)
+		return writeCodegraphBundle(ctx, work, request.Source.Repo, request.Target, token, airlock)
 	})
 }
 
 func writeCodegraphSourceBundle(ctx context.Context, work, repo, commit, token string) (string, error) {
+	return writeCodegraphBundle(ctx, work, repo, commit, token, nil)
+}
+
+// writeCodegraphBundle fetches commit of repo at depth one into work and bundles it: with token,
+// or, given a grant, through the airlock proxy with the grant's placeholder in token's place. The
+// proxy's authority goes into a file in work, and the fetch names the repository with its .git
+// suffix, the path the proxy's allow list holds.
+func writeCodegraphBundle(ctx context.Context, work, repo, commit, token string, airlock *brokertokens.Grant) (string, error) {
+	if airlock != nil {
+		token = airlock.Placeholder
+	}
 	if !filepath.IsAbs(work) || !validCodegraphBundleRepo(repo) || !codegraphSourceCommit.MatchString(commit) || token == "" {
 		return "", errors.New("source bundle requires an absolute workspace, normalized GitHub repository, full commit and scoped token")
 	}
@@ -190,7 +215,16 @@ func writeCodegraphSourceBundle(ctx context.Context, work, repo, commit, token s
 	}
 	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	fetchEnv := append(slices.Clone(env), "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_1=http.https://github.com/.extraHeader", "GIT_CONFIG_VALUE_1=Authorization: Basic "+auth)
-	if _, err := command(repository, fetchEnv, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--depth=1", "--", "https://"+repo, commit+":"+codegraphBundleRef); err != nil {
+	remote := "https://" + repo
+	if airlock != nil {
+		authority := filepath.Join(work, "airlock-ca.pem")
+		if err := os.WriteFile(authority, airlock.CAPEM(), 0o600); err != nil {
+			return "", errors.New("source bundle could not write the airlock proxy's authority into its workspace")
+		}
+		fetchEnv = append(fetchEnv, "HTTPS_PROXY="+airlock.ProxyURL(), "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
+		remote += ".git"
+	}
+	if _, err := command(repository, fetchEnv, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--depth=1", "--", remote, commit+":"+codegraphBundleRef); err != nil {
 		return "", err
 	}
 	commits, err := command(repository, env, "rev-list", "--max-count=2", codegraphBundleRef)

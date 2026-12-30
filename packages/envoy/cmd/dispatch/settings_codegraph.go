@@ -2,15 +2,19 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	strictjson "sigs.k8s.io/json"
@@ -44,8 +48,8 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: codegraphSetting + "DISCOVERY_ONLY", Required: "no", Description: "Set to 1 to read the named build manager's cluster metadata under the scheduler lease. Requires a manager project, location and cluster. Refuses kubeconfig and builder settings and leaves readiness unavailable."},
 		{Name: codegraphSetting + "BROKER_URL", Required: "when scheduling builder Jobs", Description: "URL from which the builder obtains a repository-scoped token."},
 		{Name: codegraphSetting + "BROKER_PROFILE", Required: "when scheduling builder Jobs", Description: "Broker profile for private-source builds and probes."},
-		{Name: codegraphSetting + "GITHUB_READ_BROKER_PROFILE", Required: "when the scheduler uses broker-backed GitHub reads", Description: "Scheduler-only direct GitHub installation profile for the listed private source repositories."},
-		{Name: codegraphSetting + "GITHUB_READ_BROKER_SERVICE", Required: "when the scheduler uses broker-backed GitHub reads", Description: "Broker service bound to the scheduler's projected pod identity."},
+		{Name: codegraphSetting + "GITHUB_READ_BROKER_PROFILE", Required: "when the scheduler reads private sources through the broker", Description: "Broker profile, held behind the airlock proxy, with which the scheduler reads each repository in DISPATCH_CODEGRAPH_PRIVATE_SOURCES: its repository, branch, activity and compare reads and its source bundle fetch go through DISPATCH_BROKER_PROXY_URL with the grant's placeholder, which the proxy swaps for the token it holds, and a refused grant fails the read with no other credential. The scheduler reads other repositories anonymously. Requires DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE, DISPATCH_CODEGRAPH_PRIVATE_SOURCES, DISPATCH_AGENT_SECRETS_URL, DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE, and no GitHub App key. Refused in test-only and discovery-only mode, as a reserved broker name, and when it equals DISPATCH_CODEGRAPH_BROKER_PROFILE."},
+		{Name: codegraphSetting + "GITHUB_READ_BROKER_SERVICE", Required: "when the read profile is set", Description: "Broker service the scheduler logs in as with its own projected Kubernetes ServiceAccount token (DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE) to ask for the read profile's grant. Bind it to the scheduler pod's ServiceAccount alone. `person` and `shared` are refused."},
 		{Name: codegraphSetting + "BROKER_EGRESS_LABEL", Required: "no", Description: "Pod label key that grants builder Jobs access to the private-source broker."},
 		{Name: codegraphSetting + "PROBE_WORKERS", Required: "when scheduling builder Jobs", Description: "Nonempty JSON array of worker names, cluster names and pinned spot compute classes used for source fetch probes."},
 		{Name: codegraphSetting + "SOURCE_BUNDLE_BUCKET", Required: "when staging source bundles", Description: "Exact name of the dedicated source bucket. Never use a build output bucket."},
@@ -157,18 +161,7 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 	config.gitHubReadProfile = get("GITHUB_READ_BROKER_PROFILE")
 	config.gitHubReadService = get("GITHUB_READ_BROKER_SERVICE")
 	if config.gitHubReadProfile != "" || config.gitHubReadService != "" {
-		const profile = codegraphSetting + "GITHUB_READ_BROKER_PROFILE"
-		const service = codegraphSetting + "GITHUB_READ_BROKER_SERVICE"
-		switch {
-		case config.testOnly:
-			problems.invalid(profile, fmt.Errorf("%s cannot be set in test-only mode", profile))
-		case config.gitHubReadProfile == "" || config.gitHubReadProfile == config.brokerProfile:
-			problems.invalid(profile, fmt.Errorf("%s must name a profile distinct from the builder's BROKER_PROFILE", profile))
-		case !cipherclient.ValidService(config.gitHubReadService) || config.gitHubReadService == "person" || config.gitHubReadService == "shared":
-			problems.invalid(service, fmt.Errorf("%s must name the scheduler's broker service", service))
-		case len(config.privateSources) == 0:
-			problems.invalid(profile, fmt.Errorf("%s requires PRIVATE_SOURCES", profile))
-		}
+		refuseCodegraphGitHubRead(env, config, problems)
 	}
 	config.sourceBundleBucket = get("SOURCE_BUNDLE_BUCKET")
 	config.sourceBundleFallback = splitCodegraphSetting(get("SOURCE_BUNDLE_FALLBACK"))
@@ -182,6 +175,61 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 		}
 	}
 	return config
+}
+
+func refuseCodegraphGitHubRead(env settingValues, config codegraphConfig, problems *settingProblems) {
+	const profile = codegraphSetting + "GITHUB_READ_BROKER_PROFILE"
+	const service = codegraphSetting + "GITHUB_READ_BROKER_SERVICE"
+	const sources = codegraphSetting + "PRIVATE_SOURCES"
+	switch {
+	case config.testOnly:
+		problems.invalid(profile, fmt.Errorf("%s and %s cannot be set in test-only mode", profile, service))
+		return
+	case config.gitHubReadProfile == "":
+		problems.add(profile, "required", fmt.Errorf("%s is required with %s: the service asks the broker for the profile it names", profile, service))
+		return
+	}
+	if err := codegraphGitHubReadProfileRefusal(config.gitHubReadProfile); err != nil {
+		problems.invalid(profile, fmt.Errorf("%s %w", profile, err))
+	} else if config.gitHubReadProfile == config.brokerProfile {
+		problems.invalid(profile, fmt.Errorf("%s must name a profile distinct from the builder's %sBROKER_PROFILE", profile, codegraphSetting))
+	}
+	switch {
+	case config.gitHubReadService == "":
+		problems.add(service, "required", fmt.Errorf("%s is required with %s", service, profile))
+	case !cipherclient.ValidService(config.gitHubReadService) || config.gitHubReadService == "person" || config.gitHubReadService == "shared":
+		problems.invalid(service, fmt.Errorf("%s must name the scheduler's own broker service", service))
+	}
+	if len(config.privateSources) == 0 {
+		problems.add(sources, "required", fmt.Errorf("%s is required with %s: the profile reads only the repositories it lists", sources, profile))
+	}
+	for _, repo := range config.privateSources {
+		if !validCodegraphBundleRepo(repo) {
+			problems.invalid(sources, fmt.Errorf("%s must name normalized GitHub repositories (github.com/owner/name) with %s", sources, profile))
+			break
+		}
+	}
+	for _, name := range []string{"DISPATCH_AGENT_SECRETS_URL", cipher.TokenFileSetting, "DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE"} {
+		if strings.TrimSpace(env.get(name)) == "" {
+			problems.add(name, "required", fmt.Errorf("%s is required with %s: the scheduler logs in with its own pod identity and reads through the airlock proxy", name, profile))
+		}
+	}
+	if base := strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")); base != "" && !cipherclient.TrustedBrokerURL(base) {
+		problems.invalid("DISPATCH_GITHUB_API_BASE", fmt.Errorf("DISPATCH_GITHUB_API_BASE must name an https URL, or http on a loopback host, with %s", profile))
+	}
+}
+
+// codegraphGitHubReadProfileRefusal holds the read profile to the rule the deployment component
+// holds Dispatch's GitHub read profiles to (refuseDispatchGitHubProfile in infra/gcp): a broker
+// name, and neither a GitHub access word nor the results token's reserved name.
+func codegraphGitHubReadProfileRefusal(name string) error {
+	if _, err := policy.NameToSlug(name); err != nil {
+		return fmt.Errorf("must be a broker profile name: %w", err)
+	}
+	if _, _, word := policy.WordName(name); word || name == oauthwire.AirlockResultsName {
+		return errors.New("must name an unreserved broker profile")
+	}
+	return nil
 }
 
 type codegraphAPIConfig struct {
