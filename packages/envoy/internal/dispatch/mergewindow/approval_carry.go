@@ -92,14 +92,13 @@ func (e *Evaluator) readApprovalCarry(ctx context.Context, repo, token string, w
 		e.log().Warn("dispatch: merge window: read approval carry", "repository", repo, "error", err)
 	}
 	for i, answer := range res.Answers {
-		switch {
-		case i >= len(needed) || answer.Pair != needed[i] || answer.Error != "":
+		if i >= len(needed) || answer.Pair != needed[i] {
 			continue
-		case answer.BaseMergesOnly || !answer.DecidesBaseMergesOnly() && answer.ForwardMergeOnly:
+		}
+		switch carries, decided := answer.CarriesApproval(); {
+		case carries:
 			answers[answer.Pair] = rankEligible
-		case !answer.DecidesBaseMergesOnly():
-			continue
-		default:
+		case decided:
 			answers[answer.Pair] = rankExcluded
 		}
 	}

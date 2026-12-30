@@ -153,6 +153,25 @@ func (a ForwardMergeAnswer) DecidesBaseMergesOnly() bool {
 	return !a.baseMergesOnlyMissing
 }
 
+// CarriesApproval answers whether an approval of the pair's From commit stands at its To commit:
+// To adds only merges of the base to From, a merge that resolved a conflict included (the rulings
+// recorded at dispatch://INFRA-4843 on 2026-12-10 and dispatch://INFRA-3570 on 2026-12-19). A
+// worker that predates base_merges_only decides by forward_merge_only alone, and only its yes.
+// decided is false for an answer that holds an error, or a no from such a worker: the caller then
+// knows nothing either way.
+func (a ForwardMergeAnswer) CarriesApproval() (carries, decided bool) {
+	switch {
+	case a.Error != "":
+		return false, false
+	case a.BaseMergesOnly:
+		return true, true
+	case !a.DecidesBaseMergesOnly():
+		return a.ForwardMergeOnly, a.ForwardMergeOnly
+	default:
+		return false, true
+	}
+}
+
 func (a *ForwardMergeAnswer) UnmarshalJSON(data []byte) error {
 	type wire ForwardMergeAnswer
 	var raw struct {

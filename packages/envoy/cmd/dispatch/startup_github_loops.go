@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"slices"
@@ -136,6 +137,12 @@ func (startup *startupState) startGitHubLoops() func() {
 		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
+		if worker, tokens := appCtx.ConflictWorker(), approvalCarryTokens(appCtx.GitHub(), boot.MergeWindowContentsTokens); worker != nil && tokens != nil {
+			window = window.WithApprovalCarry(worker, tokens)
+		} else {
+			slog.Info("dispatch: readiness approval carry off: it needs the conflict worker and a contents token source",
+				"worker", worker != nil, "contents_tokens", tokens != nil)
+		}
 		runner.startJob(jobMergeWindowReconcile, func() {
 			windowLeases := leases.jobs[jobMergeWindowReconcile]
 			window.Run(ctx, windowLeases, windowLeases, windowLeases, windowRefreshWake, boot.LeaseInterval)
@@ -259,4 +266,26 @@ func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted 
 
 func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
 	return slices.DeleteFunc(slices.Clone(window), func(repo string) bool { return modes.Of(repo) == mergebot.ModeOff })
+}
+
+// approvalCarryTokens is the contents token source the readiness approval carry gives the conflict
+// worker: the App's own where Dispatch holds the App key, else the broker's, which the read-only
+// merge window also uses. Nil where Dispatch has neither.
+func approvalCarryTokens(app *githubapp.Client, broker githubapp.RepositoryTokenSource) delivery.ContentsTokenSource {
+	switch {
+	case app != nil:
+		return app.RepositoryContentsToken
+	case broker != nil:
+		return func(ctx context.Context, owner, repo string) (string, time.Time, error) {
+			token, installation, expires, err := broker(ctx, owner, repo)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if token == "" || installation <= 0 || !expires.After(time.Now()) {
+				return "", time.Time{}, errors.New("the broker Contents token source returned no live installation token")
+			}
+			return token, expires, nil
+		}
+	}
+	return nil
 }

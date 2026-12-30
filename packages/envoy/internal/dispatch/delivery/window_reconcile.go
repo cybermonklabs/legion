@@ -69,6 +69,7 @@ type WindowReconcile struct {
 	verdictAppID        string
 	refreshBranches     bool
 	branchRefreshScope  string
+	carry               *approvalCarry
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's
@@ -179,6 +180,8 @@ type windowPassCost struct {
 	readinessSubjects, readinessCandidates int
 	readinessRuleReads                     int
 	readinessRuleTime                      time.Duration
+	// approvalCarryUnread is why the pass asks the conflict worker no more carry questions.
+	approvalCarryUnread string
 }
 
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {

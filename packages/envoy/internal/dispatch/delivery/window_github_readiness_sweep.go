@@ -412,7 +412,8 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
 				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
 				if !p.ReviewsUnread {
-					observation.HeadApprovals, observation.AllApprovalsCurrent = currentHeadApprovals(p)
+					carried := r.carriedApprovals(ctx, repo.windowRepo, p, observation, cost)
+					observation.HeadApprovals, observation.AllApprovalsCurrent = currentHeadApprovals(p, carried)
 					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 				}
 			}
@@ -435,7 +436,10 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	return incomplete, nil
 }
 
-func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
+// currentHeadApprovals counts the reviewers whose latest opinion approves p's head: an APPROVED
+// review at the head, or at an earlier commit that carried answers yes for (carriedApprovals).
+// allCurrent is false where any approval is at a commit that does not count, or none counts.
+func currentHeadApprovals(p windowGitHubPull, carried func(commit string) bool) (count int, allCurrent bool) {
 	approvals := make(map[string]bool)
 	allCurrent = true
 	for _, review := range p.Reviews.Nodes {
@@ -445,7 +449,7 @@ func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
 		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
 			return 0, false
 		}
-		if review.Commit.OID != p.Head {
+		if review.Commit.OID != p.Head && (carried == nil || !carried(review.Commit.OID)) {
 			allCurrent = false
 			continue
 		}

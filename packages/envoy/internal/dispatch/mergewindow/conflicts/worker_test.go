@@ -1733,3 +1733,29 @@ func requireLateAnswer(t *testing.T, a conflicts.ForwardMergeAnswer, pair confli
 		t.Fatalf("the answer of a pair not finished by the deadline: %+v, want pair %+v with an error naming the deadline %s, not forward-merge-only, with no conflict merges", a, pair, deadline.Format(time.RFC3339Nano))
 	}
 }
+
+func TestAnApprovalCarriesAcrossMergesOfTheBaseAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, fields     string
+		carries, decided bool
+	}{
+		{"a clean merge of the base", `"forward_merge_only":true,"base_merges_only":true,"conflict_merges":[]`, true, true},
+		{"a merge of the base that resolved a conflict", `"forward_merge_only":false,"base_merges_only":true,"conflict_merges":["resolution"]`, true, true},
+		{"a commit of the pull request's own", `"forward_merge_only":false,"base_merges_only":false,"conflict_merges":[]`, false, true},
+		{"an older worker's clean merge", `"forward_merge_only":true,"conflict_merges":[]`, true, true},
+		{"an older worker's no", `"forward_merge_only":false,"conflict_merges":["resolution"]`, false, false},
+		{"an answer that holds an error", `"forward_merge_only":false,"base_merges_only":true,"error":"the fetch of the pair's commits failed"`, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var answer conflicts.ForwardMergeAnswer
+			if err := json.Unmarshal([]byte(`{"pair":{"from":"approved","to":"head"},`+row.fields+`}`), &answer); err != nil {
+				t.Fatal(err)
+			}
+			if carries, decided := answer.CarriesApproval(); carries != row.carries || decided != row.decided {
+				t.Fatalf("CarriesApproval() = %t, %t; want %t, %t", carries, decided, row.carries, row.decided)
+			}
+		})
+	}
+}

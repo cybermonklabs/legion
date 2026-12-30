@@ -362,8 +362,16 @@ type taskReadinessPushPull struct {
 
 func seedTaskReadinessPushPulls(t *testing.T, pulls []taskReadinessPushPull) *WindowReconcile {
 	t.Helper()
+	r, _ := seedTaskReadinessPulls(t, pulls)
+	return r
+}
+
+// seedTaskReadinessPulls seeds pulls as seedTaskReadinessPushPulls does, and also returns the
+// reconcile's GitHub, which its sweeps read.
+func seedTaskReadinessPulls(t *testing.T, pulls []taskReadinessPushPull) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
 	ctx := t.Context()
-	r, _ := newReadinessTestReconcile(t)
+	r, fake := newReadinessTestReconcile(t)
 	seedWindowRepository(t, ctx, r.pool)
 	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{taskReadinessPushRepo}); err != nil {
 		t.Fatal(err)
@@ -429,7 +437,7 @@ func seedTaskReadinessPushPulls(t *testing.T, pulls []taskReadinessPushPull) *Wi
 			t.Fatalf("pull #%d = %+v, want the verified head %s against %s", entry.number, pull, wantHead, entry.baseRef)
 		}
 	}
-	return r
+	return r, fake
 }
 
 func readTaskReadinessPushPull(t *testing.T, r *WindowReconcile, number int) *workflowstore.TaskPull {
@@ -597,22 +605,28 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 func TestCurrentHeadApprovalsIgnoreEarlierHeads(t *testing.T) {
 	const earlier = `{"databaseId":51,"state":"APPROVED","submittedAt":"2026-12-10T12:00:00Z","author":{"login":"alice"},"commit":{"oid":"h1"}}`
 	const current = `{"databaseId":52,"state":"APPROVED","submittedAt":"2026-12-10T12:01:00Z","author":{"login":"bob"},"commit":{"oid":"h2"}}`
+	carriesH1 := func(commit string) bool { return commit == "h1" }
+	carriesNone := func(string) bool { return false }
 	for _, tc := range []struct {
 		name, opinions string
+		carried        func(string) bool
 		want           int
 		allCurrent     bool
 	}{
-		{"earlier opinion only", earlier, 0, false},
-		{"earlier and current", earlier + "," + current, 1, false},
-		{"current and earlier", current + "," + earlier, 1, false},
-		{"current opinion only", current, 1, true},
+		{"earlier opinion only", earlier, nil, 0, false},
+		{"earlier and current", earlier + "," + current, nil, 1, false},
+		{"current and earlier", current + "," + earlier, nil, 1, false},
+		{"current opinion only", current, nil, 1, true},
+		{"earlier opinion carried", earlier, carriesH1, 1, true},
+		{"earlier carried and current", earlier + "," + current, carriesH1, 2, true},
+		{"earlier not carried and current", earlier + "," + current, carriesNone, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var pull windowGitHubPull
 			if err := json.Unmarshal([]byte(`{"headRefOid":"h2","latestOpinionatedReviews":{"nodes":[`+tc.opinions+`]}}`), &pull); err != nil {
 				t.Fatal(err)
 			}
-			if got, allCurrent := currentHeadApprovals(pull); got != tc.want || allCurrent != tc.allCurrent {
+			if got, allCurrent := currentHeadApprovals(pull, tc.carried); got != tc.want || allCurrent != tc.allCurrent {
 				t.Fatalf("approvals of h2 = %d, all at h2 = %t, want %d and %t", got, allCurrent, tc.want, tc.allCurrent)
 			}
 		})
