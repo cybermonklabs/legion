@@ -98,8 +98,7 @@ export function positionMenuControl(
   const gap = 4 + reach;
   const controlLeft =
     left - clipLeft >= width + gap ? left - width - gap : fallbackLeft(width + reach);
-  const right = controlLeft + width;
-  button.style.left = `${right - bounds.left - box.clientLeft + box.scrollLeft}px`;
+  button.style.left = `${controlLeft - bounds.left - box.clientLeft + box.scrollLeft}px`;
   button.style.top = `${lineMiddle - bounds.top - box.clientTop + box.scrollTop}px`;
 }
 

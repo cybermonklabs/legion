@@ -30,10 +30,10 @@ type Publisher struct {
 	client *bus.Client
 }
 
-// PublishReportingDuplicateWithin publishes item and returns once the stream has acknowledged it,
-// reporting whether the stream already held it.
-func (p *Publisher) PublishReportingDuplicateWithin(ctx context.Context, item listenerwire.Envelope) (bool, error) {
-	return p.client.PublishReportingDuplicateWithin(ctx, item)
+// PublishSessionCopy publishes item on subject under the message id msgID and returns once the stream
+// has acknowledged it, reporting whether the stream already held it.
+func (p *Publisher) PublishSessionCopy(ctx context.Context, subject string, item listenerwire.Envelope, msgID string) (bool, error) {
+	return p.client.PublishSessionCopy(ctx, subject, item, msgID)
 }
 
 // DirectSendReceivedAt is when session first handled attempt of the direct Send of message, as the

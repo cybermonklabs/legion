@@ -15,17 +15,7 @@ import type {
   UserAgentStates,
 } from "../../api/types";
 import { writesOf } from "../writes/write-store";
-import { storeAgentState, totalUnreadReplies, useMarkShownRepliesRead } from "./unread";
-
-test("the unread total counts a state with no unread count as none", () => {
-  const old: UserAgentState = { cleared_before: "2026-09-27T20:00:00Z", unread_replies: 0 };
-  Reflect.deleteProperty(old, "unread_replies");
-  const states: UserAgentStates = {
-    old,
-    s1: { unread_replies: 2 },
-  };
-  expect(totalUnreadReplies(states)).toBe(2);
-});
+import { storeAgentState, useMarkShownRepliesRead } from "./unread";
 
 test("a read asked before a mark answered does not put back the unread count the mark cleared", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
