@@ -106,12 +106,12 @@ func (part meaningVectorPartition) uncheckedSQL() string {
 	return pgx.Identifier{"public", part.table + meaningVectorUncheckedSuffix}.Sanitize()
 }
 
-func endMeaningVectorVacuum(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
+func endMeaningVectorVacuum(ctx context.Context, tx pgx.Tx, part meaningVectorPartition, wait string) error {
 	tables := `public.meaning_vectors_default`
 	if part.stands {
 		tables = part.sql() + `, ` + tables
 	}
-	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
+	if _, err := tx.Exec(ctx, wait); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `lock table `+tables+` in share update exclusive mode`)
@@ -126,18 +126,15 @@ func heldMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string, excl
 		return part, err
 	}
 	if exclusive(part) {
-		if err := endMeaningVectorVacuum(ctx, tx, part); err != nil {
+		if err := endMeaningVectorVacuum(ctx, tx, part, meaningVectorVacuumWait); err != nil {
 			return part, err
 		}
 	}
 	return lockMeaningVectorPartition(ctx, tx, key)
 }
 
-func lockMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string, owners ...Owner) (part meaningVectorPartition, err error) {
+func lockMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string) (part meaningVectorPartition, err error) {
 	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
-		return part, err
-	}
-	if err := LockOwners(ctx, tx, owners...); err != nil {
 		return part, err
 	}
 	var held bool
