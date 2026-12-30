@@ -77,6 +77,14 @@ func (c backgroundCopy) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
+// embedOwed gives each named row of the embedding queue its vector, as the server's queue stores it.
+func (c backgroundCopy) embedOwed(t *testing.T, ids ...string) {
+	t.Helper()
+	c.exec(t, `with stored as (delete from embedding_queue where id = any($1) returning *)
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
+		select kind, id, text_snapshot, content_hash, content_hash, array_fill(0.1::real, array[1536])::vector from stored`, ids)
+}
+
 func (c backgroundCopy) run(t *testing.T, phase, multiple string, args ...string) (backgroundFile, map[string]backgroundLoop) {
 	t.Helper()
 	out := filepath.Join(c.dir, "background-"+phase+"-"+multiple+".json")
@@ -198,7 +206,7 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
 		select 'comment_block', 'done-' || g, 'text ' || g, 'h' || g, 'h' || g, array_fill(0.1::real, array[1536])::vector
 		from generate_series(1, 30) g`)
-	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash)
+	c.exec(t, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
 		select 'comment_block', 'owed-' || g, 'owed text ' || g, 'o' || g from generate_series(1, 3) g`)
 	c.exec(t, `insert into task_progress_owed (issue_key) values ('BGW-1')`)
 
@@ -259,7 +267,7 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	}
 
 	c.run(t, backgroundPhaseBefore, "3", "-copy", copyFile(t, 10))
-	c.exec(t, `update embeddings set embedded_hash = content_hash where id = 'owed-1'`)
+	c.embedOwed(t, "owed-1")
 	held := map[string]int64{}
 	for loop, owed := range before {
 		held[loop] = owed
@@ -396,7 +404,7 @@ func TestBackgroundStopsARaiseTheCopyHoldsTooLittleDoneWorkFor(t *testing.T) {
 	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
 		select 'comment_block', 'done-' || g, 'text ' || g, 'h' || g, 'h' || g, array_fill(0.1::real, array[1536])::vector
 		from generate_series(1, 2) g`)
-	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'owed-1', 'owed text', 'o1')`)
+	c.exec(t, `insert into embedding_queue (kind, id, text_snapshot, content_hash) values ('comment_block', 'owed-1', 'owed text', 'o1')`)
 	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
 	c.run(t, backgroundPhaseBefore, "5", "-copy", copyFile(t, 10))
 	c.run(t, backgroundPhaseHeld, "5")
@@ -406,7 +414,8 @@ func TestBackgroundStopsARaiseTheCopyHoldsTooLittleDoneWorkFor(t *testing.T) {
 		t.Fatalf("loadgen background -multiple 5 on 2 embedded rows: %v, want a refusal naming the embedding queue", err)
 	}
 	var owed int64
-	if err := c.database.Pool.QueryRow(context.Background(), `select count(*) from embeddings where embedded_hash is distinct from content_hash`).Scan(&owed); err != nil {
+	if err := c.database.Pool.QueryRow(context.Background(), `select (select count(*) from embedding_queue)
+		+ (select count(*) from embeddings where embedded_hash is distinct from content_hash)`).Scan(&owed); err != nil {
 		t.Fatal(err)
 	}
 	if owed != 1 {
