@@ -183,7 +183,7 @@ import {
   watchRecord,
 } from "./codex-session-record"
 import { codexSessionsBefore } from "./codex-sessions-before"
-import { codexSourceReads, SOURCE_MAX_MS } from "./codex-source-reads"
+import { SOURCE_MAX_MS, sourceReadsBySession } from "./codex-source-reads"
 import {
   codexStandbyInstallRoot,
   codexStandbyLogFile,
@@ -1511,7 +1511,10 @@ function startCodexThreadRuntime(
   let follower: TranscriptFollower | undefined
   let delivery: ReturnType<typeof createCodexDelivery> | undefined
   const recordStores = new Map<string, CodexHostRecords>()
-  const sourceReads = codexSourceReads(podSession === undefined ? SOURCE_MAX_MS : Infinity, warn)
+  const sourceReadsOf = sourceReadsBySession(
+    podSession === undefined ? SOURCE_MAX_MS : Infinity,
+    warn,
+  )
   const stopping = new AbortController()
   const stopped = Promise.withResolvers<void>()
   let retainRegistration: (() => Promise<boolean>) | undefined
@@ -1644,13 +1647,14 @@ function startCodexThreadRuntime(
           stateDirectory,
           transcriptPath: () => named()?.transcript_path ?? null,
           steps,
-          sourceReads,
+          sourceReads: sourceReadsOf(binding.sessionId),
         })
       recordStores.set(binding.sessionId, store)
       const opened = await takeOverCodexRecords({
         binding,
         records: store,
         stateDirectory,
+        sourceReads: sourceReadsOf(binding.sessionId),
         listenerTopics,
       })
       if (opened.kind !== "found") return opened
@@ -1674,7 +1678,7 @@ function startCodexThreadRuntime(
           codexHome: record.codex_home,
           stateDirectory,
           steps: storeSteps,
-          sourceReads,
+          sourceReads: sourceReadsOf(sessionId),
         })
       recordStores.set(sessionId, left)
       stores.set(sessionId, left)

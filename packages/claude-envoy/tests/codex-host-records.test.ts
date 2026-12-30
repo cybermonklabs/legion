@@ -611,23 +611,25 @@ test.each(["the source is deleted", "the first row of the source is damaged"] as
     source.append(...typedRows("later words"))
     writeRollout(home, { thread: FORK, made: 3, base: source.here(), forkedFrom: THREAD })
     const binding = { sessionId: FORK, journalId: FORK }
-    const opens = async (records: CodexHostRecords) =>
+    const opens = async (records: CodexHostRecords, sourceReads: CodexSourceReads) =>
       await takeOverCodexRecords({
         binding,
         records,
         stateDirectory: state,
+        sourceReads,
         listenerTopics: async () => [],
       })
     const before = open(FORK)
-    expect(found(await opens(before)).completions).toHaveLength(1)
+    expect(found(await opens(before, codexSourceReads(Infinity))).completions).toHaveLength(1)
     await before.close()
 
     if (isDeleted) rmSync(source.path)
     else writeFileSync(source.path, readFileSync(source.path, "utf8").replace("{", "x"))
     const next = { ...mail(FORK, "a new one"), eventId: "evt-new" }
     const looks = async (limitMs: number) => {
-      const records = open(FORK, undefined, codexSourceReads(limitMs))
-      const opened = (await opens(records)).kind
+      const reads = codexSourceReads(limitMs)
+      const records = open(FORK, undefined, reads)
+      const opened = (await opens(records, reads)).kind
       const row = (await records.findRow(binding, next)).kind
       await records.close()
       return [opened, row]
@@ -811,6 +813,7 @@ test("a takeover looks for the thread's rollouts and syncs them no more often fo
           binding: PERSON,
           records,
           stateDirectory: state,
+          sourceReads: codexSourceReads(Infinity),
           listenerTopics: async () => [],
         }),
       )
@@ -881,6 +884,7 @@ test.each(Object.keys(BAD_ROWS))(
       binding: PERSON,
       records,
       stateDirectory: state,
+      sourceReads: codexSourceReads(Infinity),
       listenerTopics: async () => [],
     })
     expect(taken).toEqual({ kind: "unavailable", reason: expect.stringMatching(bad.reason) })
@@ -1092,7 +1096,8 @@ function podRecords({ home, state }: Site, thread: string): CodexHostRecords {
 
 async function openPod(site: Site, thread: string): Promise<CodexHostRecords> {
   const records = podRecords(site, thread)
-  const options = { binding: POD, records, stateDirectory: site.state }
+  const sourceReads = codexSourceReads(Infinity)
+  const options = { binding: POD, records, sourceReads, stateDirectory: site.state }
   found(await takeOverCodexRecords({ ...options, listenerTopics: async () => undefined }))
   return records
 }

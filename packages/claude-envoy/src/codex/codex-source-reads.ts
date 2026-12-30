@@ -14,6 +14,7 @@ export function codexSourceReads(
 ): CodexSourceReads {
   const since = new Map<string, number>()
   const wasRead = new Set<string>()
+  const counted = new WeakSet<object>()
   const told = new Set<string>()
   const tellOnce = (name: string, text: string): void => {
     if (told.has(name)) return
@@ -25,11 +26,19 @@ export function codexSourceReads(
     wasRead.add(name)
   }
   const refused = (name: string, error: unknown): undefined => {
+    const isObject = typeof error === "object" && error !== null
+    if (isObject && counted.has(error)) {
+      answered(name)
+      throw error
+    }
     const now = performance.now()
     const isNew = !since.has(name) && !wasRead.has(name)
     const first = isNew ? Math.min(now, ...since.values()) : (since.get(name) ?? now)
     since.set(name, first)
-    if (now - first < maxMs) throw error
+    if (now - first < maxMs) {
+      if (isObject) counted.add(error)
+      throw error
+    }
     tellOnce(
       name,
       `this Codex fork goes on without ${name}, which could not be read for ${maxMs / 1_000} seconds, so a message in it can show a second time — ${messageFor(error)}`,
@@ -60,5 +69,17 @@ export function codexSourceReads(
         rollout,
         `the start of the Codex rollout ${rollout} is damaged, so this Codex fork goes on without what lies behind it`,
       ),
+  }
+}
+
+export function sourceReadsBySession(
+  maxMs: number,
+  warn: (text: string) => void,
+): (sessionId: string) => CodexSourceReads {
+  const bySession = new Map<string, CodexSourceReads>()
+  return (sessionId) => {
+    const reads = bySession.get(sessionId) ?? codexSourceReads(maxMs, warn)
+    bySession.set(sessionId, reads)
+    return reads
   }
 }

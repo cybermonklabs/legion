@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In Codex, the notice that no messages come, and the one that they come again, show at the next prompt
+  too, and no longer only at the next tool call. The notice about a damaged record file says to repair
+  or remove it, and what a removal loses. With a shared app server, a message that a finished hook took
+  no longer waits until that server ends. A fork waits the whole minute for a source that it cannot
+  read, and none for one whose first row names a history that nothing can go on from.
+time: 2026-12-30T22:00:00Z
+custom:
+  Issue: INFRA-8612

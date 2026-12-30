@@ -58,7 +58,7 @@ import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-clie
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
-import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
+import type { Binding, HostRead, RecordView, Unavailable } from "@legion/envoy-client/host/records"
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
 import {
   inboundRestoredNoticeText,
@@ -3721,10 +3721,13 @@ function installRecordRestore(
       "open" in config
         ? config.open
         : openClaudeRecords(config, options.stateDirectory, (reason) => later.replaced(reason))
+    let refused: Unavailable | undefined
     const store = createStoreHold({
       awaitRetry: (reason) => Promise.reject(new Error(reason)),
-      refused: ({ reason }, askedAt) =>
-        outage.openRefused({ kind: "unavailable", reason }, file, askedAt),
+      refused: (answer, askedAt) => {
+        refused = answer
+        outage.openRefused(answer, file, askedAt)
+      },
     })
     const open = async () => {
       const found = await store.ask(
@@ -3749,7 +3752,8 @@ function installRecordRestore(
         sessionStderr(`envoy-channel: durable delivery is disconnected — ${reason}\n`)
       }
       recordsFailure = reason
-      outage.openRefused({ kind: "unavailable", reason }, file)
+      const known = refused?.reason === reason ? refused : undefined
+      outage.openRefused(known ?? { kind: "unavailable", reason }, file)
       throw new RecordsClosedError(reason)
     }
     recordsFailure = undefined

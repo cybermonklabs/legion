@@ -23,11 +23,14 @@ const RESTORED = envoyNoticeText({
     "Envoy can use this session's message records again, and each message that waited arrives now.",
 });
 
-function outageText({ reason, lost }: Unavailable, place: string): string {
-  const end =
-    lost === true
-      ? " The record is gone while the session runs. A restart of the session makes it again from the conversation."
-      : "";
+const LOST =
+  " The record is gone while the session runs. A restart of the session makes it again from the conversation.";
+
+const DAMAGED =
+  " The file is damaged. Repair it, or remove it and restart the session, which makes it again from the conversation. A removal loses what the conversation does not hold: each answer that Dispatch did not get yet, and the note of each handled message that left no line there, so a copy of it shows again.";
+
+function outageText({ reason, lost, damaged }: Unavailable, place: string): string {
+  const end = lost === true ? LOST : damaged === true ? DAMAGED : "";
   return envoyNoticeText({
     notice: "Envoy inbound unavailable",
     error: reason,

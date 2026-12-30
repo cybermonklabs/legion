@@ -820,7 +820,7 @@ test.each([
     records: "are in a damaged file",
     reason: "Invalid complete host record JSON",
     outage: damageRecords,
-    isRestartNamed: false,
+    isRestartNamed: true,
   },
   {
     records: "are gone while the session runs",
