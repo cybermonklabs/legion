@@ -39,6 +39,7 @@ import (
 
 const (
 	SearchDefaultLimit = 20
+	SearchMaxLimit     = 50
 
 	searchFusionK       = 60
 	searchKeywordWeight = 1.0
@@ -670,6 +671,7 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 
 var searchMeaningScan = []string{
 	searchClientConnectionCheck,
+	searchIndexCacheOff,
 	`set local hnsw.ef_search = 400`,
 	`set local hnsw.iterative_scan = relaxed_order`,
 	searchCustomPlans,
@@ -679,7 +681,10 @@ const searchCustomPlans = `set local plan_cache_mode = force_custom_plan`
 
 var searchKeywordScan = []string{
 	searchClientConnectionCheck,
+	searchIndexCacheOff,
 }
+
+const searchIndexCacheOff = `set local pg_textsearch.memtable_cache_enabled = off`
 
 const SearchStatementBound = 15 * time.Second
 
@@ -1018,6 +1023,9 @@ func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.
 			return nil, err
 		}
 		for _, setting := range settings {
+			if setting == searchIndexCacheOff {
+				continue
+			}
 			if _, err := tx.Exec(ctx, setting); err != nil {
 				_ = tx.Rollback(context.WithoutCancel(ctx))
 				return nil, err
@@ -1617,6 +1625,9 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 	keywordRead, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
+	}
+	if s.KeepLosingKeywordRead {
+		keywordRead = context.WithoutCancel(keywordRead)
 	}
 	clock := s.Clock()
 	started := clock.Now()

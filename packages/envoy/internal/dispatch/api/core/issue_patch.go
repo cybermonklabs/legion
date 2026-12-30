@@ -41,7 +41,7 @@ const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type UpdateIssueInput struct {
 	Title          *string               `json:"title"`
-	Status         *string               `json:"status"`
+	Status         *string               `json:"status" closedset:"issue_status"`
 	FoldedInto     *string               `json:"folded_into,omitempty"`
 	FoldReason     *string               `json:"fold_reason,omitempty"`
 	Rank           *RankInput            `json:"rank"`
@@ -1267,9 +1267,9 @@ func (s *Server) PrepareIssueWrite(
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
-		eventType := "issue.updated"
+		kind := model.IssueUpdated
 		if statusChanged && after.Status == "done" {
-			eventType = "issue.closed"
+			kind = model.IssueClosed
 		}
 		changedFields := IssueChangedFields(before, after)
 		payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changedFields)
@@ -1290,7 +1290,7 @@ func (s *Server) PrepareIssueWrite(
 		payload.WriteID = call.WriteID
 		payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
 		payload.ClosedByPerson = closing && call.Writer.Credential.IsPerson()
-		if eventType == "issue.closed" {
+		if kind == model.IssueClosed {
 			if fold != nil {
 				if err := workflowstore.RevokeFoldedTaskAttempts(ctx, tx, key); err != nil {
 					return IssueWriteResult{}, err
@@ -1355,7 +1355,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		event, err := s.queueIssueChangeEvent(ledger, eventType, actor, payload, logins)
+		event, err := s.queueIssueChangeEvent(ledger, kind, actor, payload, logins)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -1371,13 +1371,13 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, event)
-		if joined != nil && eventType == "issue.closed" && joined.Reason != nil {
+		if joined != nil && kind == model.IssueClosed && joined.Reason != nil {
 			supplement := payload
 			supplement.Changed = []string{}
 			supplement.WriteID = ""
 			supplement.Close = nil
 			supplement.FinalClosedAt = true
-			updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", actor, supplement, nil)
+			updated, err := s.queueIssueChangeEvent(ledger, model.IssueUpdated, actor, supplement, nil)
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
@@ -1434,7 +1434,7 @@ func (s *Server) PrepareIssueWrite(
 			appended = append(appended, stopEvents...)
 		}
 		if previousClaim != nil {
-			released, err := s.QueueEvent(ledger, ClaimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
+			released, err := s.QueueEvent(ledger, ClaimEvent(model.IssueReleased, key, actor, after, previousClaim, "closed", payload.Ancestors))
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
@@ -1464,8 +1464,8 @@ func (s *Server) PrepareIssueWrite(
 		}
 		if parentChanged {
 			if before.Parent != nil {
-				removedEvent, err := s.QueueEvent(ledger, IssueOwner(*before.Parent).Event(
-					contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
+				removedEvent, err := s.QueueEvent(ledger, model.ChildRemoved.New(
+					IssueOwner(*before.Parent).Event("", actor, nil), actor, model.ChildEventPayload{ChildKey: after.Key},
 				))
 				if err != nil {
 					return IssueWriteResult{}, err
@@ -1473,8 +1473,8 @@ func (s *Server) PrepareIssueWrite(
 				appended = append(appended, removedEvent)
 			}
 			if after.Parent != nil {
-				addedEvent, err := s.QueueEvent(ledger, IssueOwner(*after.Parent).Event(
-					contracts.DispatchChildAdded, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
+				addedEvent, err := s.QueueEvent(ledger, model.ChildAdded.New(
+					IssueOwner(*after.Parent).Event("", actor, nil), actor, model.ChildEventPayload{ChildKey: after.Key},
 				))
 				if err != nil {
 					return IssueWriteResult{}, err
@@ -1771,7 +1771,7 @@ func (s *Server) queueInheritedPriorityEvents(
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, IssueOwner(key).Event("issue.updated", actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
 		if err != nil {
 			return nil, err
 		}
