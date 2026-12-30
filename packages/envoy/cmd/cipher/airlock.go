@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,10 +25,12 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -36,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/fileowner"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
 const (
@@ -604,6 +608,97 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 
 func airlockProxyURL(release *AirlockRelease) (string, error) {
 	return (releasedEnv{}).proxyURL(release)
+}
+
+const managedAirlockRelayCommand = "internal-managed-airlock-relay"
+
+type managedRelayConfig struct {
+	TLSProxy, ProxyUser, ProxyPassword, CACertificate string
+}
+
+type managedRelayReply struct {
+	Proxy, Error string
+}
+
+func hasControllingTerminal() bool {
+	tty, err := os.Open("/dev/tty")
+	if err != nil {
+		return false
+	}
+	_ = tty.Close()
+	return true
+}
+
+func startManagedAirlockRelay(ctx context.Context, released releasedEnv, release *AirlockRelease) (string, func(), error) {
+	cannotStart := errors.New("the local managed pod airlock could not start")
+	executable, err := os.Executable()
+	if err != nil {
+		return "", nil, cannotStart
+	}
+	config, err := json.Marshal(managedRelayConfig{released.tlsProxy, released.proxyUser, release.ProxyPassword, release.CACertificate})
+	if err != nil {
+		return "", nil, cannotStart
+	}
+	cmd := exec.CommandContext(ctx, executable, managedAirlockRelayCommand, strconv.Itoa(os.Getpid()))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	procgroup.EndWithParent(cmd)
+	cmd.Stdin = bytes.NewReader(config)
+	replyPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", nil, cannotStart
+	}
+	defer replyPipe.Close()
+	if err := cmd.Start(); err != nil {
+		return "", nil, cannotStart
+	}
+	stop := func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+	var reply managedRelayReply
+	if err := json.NewDecoder(replyPipe).Decode(&reply); err != nil {
+		stop()
+		return "", nil, cannotStart
+	}
+	if reply.Error != "" {
+		stop()
+		return "", nil, errors.New(reply.Error)
+	}
+	if reply.Proxy == "" {
+		stop()
+		return "", nil, cannotStart
+	}
+	return reply.Proxy, stop, nil
+}
+
+func runManagedAirlockRelay(parent string) int {
+	pid, err := strconv.Atoi(parent)
+	if err != nil || os.Getppid() != pid {
+		return 1
+	}
+	var config managedRelayConfig
+	if err := json.NewDecoder(os.Stdin).Decode(&config); err != nil {
+		return 1
+	}
+	_ = os.Stdin.Close()
+	proxy, stop, err := managedAirlockRelay(context.Background(), releasedEnv{
+		tlsProxy: config.TLSProxy, proxyUser: config.ProxyUser,
+	}, &AirlockRelease{ProxyPassword: config.ProxyPassword, CACertificate: config.CACertificate})
+	if err != nil {
+		_ = json.NewEncoder(os.Stdout).Encode(managedRelayReply{Error: err.Error()})
+		return 1
+	}
+	defer stop()
+	if err := json.NewEncoder(os.Stdout).Encode(managedRelayReply{Proxy: proxy}); err != nil {
+		return 1
+	}
+	_ = os.Stdout.Close()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for os.Getppid() == pid {
+		<-tick.C
+	}
+	return 0
 }
 
 func managedAirlockRelay(ctx context.Context, released releasedEnv, release *AirlockRelease) (string, func(), error) {

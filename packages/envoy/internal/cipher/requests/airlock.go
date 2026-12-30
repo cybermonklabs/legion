@@ -255,9 +255,9 @@ type AirlockRelease struct {
 	// CACertificate is every root the session trusts the proxy by, PEM blocks one after the
 	// other: a client writes the whole string into its trust bundle, so a release that carries
 	// two roots during a rollout is trusted under either by a client of any release.
-	CACertificate string
-	ProxyPassword string
-	Names         map[string]AirlockName
+	CACertificate   string
+	ProxyPassword   string
+	Names           map[string]AirlockName
 	RequirePodProof bool
 }
 
@@ -616,7 +616,9 @@ type AirlockConnection struct {
 	// proxy asks about (proxy's holdRefusal), and "" for an enrollment that names none: a
 	// pod's own, or a machine's own session. It costs nothing either: the read below joins the
 	// enrollment row already.
-	Operator string
+	Operator         string
+	RequirePodProof  bool
+	LegacyOwnerUntil time.Time
 }
 
 // AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, and
@@ -822,7 +824,8 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID, Reason: endedGrantOf(conn, ends)}
 	}
 	enr.ID = conn.EnrollmentID
-	if _, err := m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx)); err != nil {
+	conn.RequirePodProof, conn.LegacyOwnerUntil, err = m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx))
+	if err != nil {
 		return AirlockConnection{}, err
 	}
 	enr.roster = m.rosterRead(enr)
@@ -854,6 +857,15 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if len(conn.Names) == 0 {
 		return AirlockConnection{}, ErrAirlockNoNames
 	}
+	if conn.RequirePodProof || !conn.LegacyOwnerUntil.IsZero() {
+		conn.RequirePodProof, conn.LegacyOwnerUntil, err = m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx))
+		if err != nil {
+			return AirlockConnection{}, err
+		}
+	}
+	if until := conn.LegacyOwnerUntil; !until.IsZero() && (conn.Expires == nil || until.Before(*conn.Expires)) {
+		conn.Expires = &conn.LegacyOwnerUntil
+	}
 	return conn, nil
 }
 
@@ -879,6 +891,9 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 		if len(slots) == 0 {
 			continue
 		}
+		if enr.engineeringRole() && !engineeringCheckoutAllowed(set, name) {
+			return nil, policy.ErrProfileRefused
+		}
 		if decidedBy == "" && set.Withholds(requester, name) {
 			continue
 		}
@@ -896,7 +911,7 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 // rows tie, and the statement answers its rows in one order on every plan.
 var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, e.managed_recipient is not null
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
@@ -962,7 +977,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		var name, slot, placeholder string
 		if err := rows.Scan(&row.conn.GrantID, &row.conn.RequestID, &row.conn.Expires, &row.reason, &row.decidedBy,
 			&name, &slot, &placeholder,
-			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service); err != nil {
+			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service, &enr.managedRecipient); err != nil {
 			return nil, err
 		}
 		if len(grants) == 0 || grants[len(grants)-1].conn.GrantID != row.conn.GrantID {
@@ -1220,7 +1235,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 	if err != nil {
 		return nil, "", err
 	}
-	managed, err := m.verifyReleaseRecipient(ctx, checked.enr, AirlockPodToken(ctx))
+	managed, legacyUntil, err := m.verifyReleaseRecipient(ctx, checked.enr, AirlockPodToken(ctx))
 	if err != nil {
 		return nil, "", err
 	}
@@ -1256,8 +1271,8 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		}
 		values[released.name] = value
 	}
-	if managed {
-		if _, err := m.verifyReleaseRecipient(ctx, checked.enr, AirlockPodToken(ctx)); err != nil {
+	if managed || !legacyUntil.IsZero() {
+		if _, _, err := m.verifyReleaseRecipient(ctx, checked.enr, AirlockPodToken(ctx)); err != nil {
 			m.giveBack(ctx, read)
 			return nil, "", err
 		}
@@ -1265,6 +1280,10 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
+	}
+	if m.legacyOwnerEnded(legacyUntil) {
+		m.giveBack(ctx, read)
+		return nil, "", ErrGrantNotLive
 	}
 	return values, checked.set.Version, nil
 }

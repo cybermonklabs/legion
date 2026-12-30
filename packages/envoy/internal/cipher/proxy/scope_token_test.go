@@ -5,17 +5,20 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const scopeAllow = `[{"method": "GET", "pathPrefix": "/repos/"}]`
@@ -291,6 +294,115 @@ func TestAScopeWhoseAppIsInstalledAgainIsMintedAnewAfterOneConfirm(t *testing.T)
 	}
 	if carried := pr.upstream(from); len(carried) != 1 || carriedToken(t, carried[0]) == ended {
 		t.Errorf("the read after the drop reached the service as %+v; want it under a new token", carried)
+	}
+}
+
+type scopeHandoffGrants struct {
+	*rolledGrants
+	managed  bool
+	replaced atomic.Bool
+	until    time.Time
+	done     chan []string
+}
+
+func (g *scopeHandoffGrants) AirlockConnection(ctx context.Context, password string) (requests.AirlockConnection, error) {
+	grant, err := g.rolledGrants.AirlockConnection(ctx, password)
+	if err != nil {
+		return grant, err
+	}
+	if g.managed {
+		if requests.AirlockPodToken(ctx) != fixturePodProof {
+			return requests.AirlockConnection{}, podperson.ErrManagedPodProofRequired
+		}
+		if g.replaced.Load() {
+			return requests.AirlockConnection{}, podperson.ErrManagedPodUnverified
+		}
+		grant.RequirePodProof = true
+	}
+	grant.LegacyOwnerUntil = g.until
+	if !g.until.IsZero() {
+		grant.Expires = &g.until
+	}
+	return grant, nil
+}
+
+func (g *scopeHandoffGrants) ScopeTokenRefused(ctx context.Context, token string) []string {
+	dropped := g.rolledGrants.ScopeTokenRefused(ctx, token)
+	g.done <- dropped
+	return dropped
+}
+
+func TestScopeTokenConfirmChecksTheRecipientAfterGitHubs401(t *testing.T) {
+	for _, row := range []struct {
+		name            string
+		managed, legacy bool
+		wantConfirms    int
+	}{
+		{"ordinary grant still confirms", false, false, 1},
+		{"replaced managed Pod does not confirm", true, false, 0},
+		{"expired legacy deadline does not confirm", false, true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			start := time.Now()
+			proxyClock, scopeClock := clocktest.New(start), clocktest.New(start)
+			grants := &scopeHandoffGrants{managed: row.managed, done: make(chan []string, 1)}
+			if row.legacy {
+				grants.until = start.Add(time.Second)
+			}
+			pr := newProfileRigWithGrants(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(),
+				Options{Clock: proxyClock, GitHubAPIHost: boundHost}, func(source *rolledGrants) GrantSource {
+					grants.rolledGrants = source
+					return grants
+				})
+			machine := pr.grants.machine.Load()
+			machine.Clock = scopeClock
+			machine.ScopeTokenCheck = secrets.GitHubApp{Base: pr.minting.URL()}.TokenLive
+			_, grant := pr.grant(t, profileName, profileTarget)
+			client := pr.client(grant.ProxyPassword)
+			if row.managed {
+				client = clientWithProxyProof(t, pr.rig, listenForProxyProof(t, pr.rig), grant.ProxyPassword, fixturePodProof)
+			}
+			t.Cleanup(client.CloseIdleConnections)
+			target := "https://" + boundHost + profileRepository
+			auth := "Bearer " + placeholderOf(t, grant, profileName, "value")
+			warm, _ := pr.get(client, target, "Authorization", auth)
+			if warm.StatusCode != http.StatusOK || len(pr.requests()) != 1 {
+				t.Fatalf("the live warm-up answered %d with %d upstream requests, want a forwarded 200", warm.StatusCode, len(pr.requests()))
+			}
+			original := carriedToken(t, pr.requests()[0])
+			before := len(pr.minting.Requests())
+			scopeClock.Set(start.Add(requests.MintedGrace))
+			pr.stand.EndTokens()
+			pr.answerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+				if row.managed {
+					grants.replaced.Store(true)
+				}
+				if row.legacy {
+					proxyClock.Set(grants.until)
+				}
+				return pr.stand.Answer(w, r, seen)
+			})
+			answer, _ := pr.get(client, target, "Authorization", auth)
+			if answer.StatusCode != http.StatusUnauthorized || answer.Header.Get(forwardedHeader) != "true" || len(pr.requests()) != 2 {
+				t.Fatalf("the second request answered %d with %d origin requests, want the forwarded GitHub 401", answer.StatusCode, len(pr.requests()))
+			}
+			dropped := testwait.Receive(t, "the proxy's background 401 handler to finish", grants.done)
+			if got := len(pr.logs.refusals()); got != 0 {
+				t.Fatalf("the proxy logged %d client refusals after forwarding GitHub's 401, want none", got)
+			}
+			confirms := 0
+			for _, seen := range pr.minting.Requests()[before:] {
+				if seen.Method == http.MethodGet && seen.Path == "/installation/repositories" {
+					confirms++
+					if seen.Header.Get("Authorization") != "Bearer "+original {
+						t.Fatal("the ordinary confirm did not use the token GitHub rejected")
+					}
+				}
+			}
+			if confirms != row.wantConfirms || (len(dropped) != 0) != (row.wantConfirms != 0) {
+				t.Fatalf("recovery made %d upstream confirms and dropped %d names, want %d confirm(s)", confirms, len(dropped), row.wantConfirms)
+			}
+		})
 	}
 }
 

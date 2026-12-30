@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -33,27 +34,29 @@ type ProtectionPin struct {
 
 // ManagedSettings scopes personal credential delivery to namespaces of one worker issuer.
 type ManagedSettings struct {
-	Namespaces                  []string        `json:"namespaces"`
-	API                         string          `json:"api"`
-	Audience                    string          `json:"audience"`
-	NamePrefix                  string          `json:"name_prefix"`
-	ClassAnnotation             string          `json:"class_annotation"`
-	ClassValue                  string          `json:"class_value"`
-	OwnerAnnotation             string          `json:"owner_annotation"`
-	OwnerIssuer                 string          `json:"owner_issuer"`
-	LauncherAnnotation          string          `json:"launcher_annotation"`
-	SessionLabel                string          `json:"session_label"`
-	Protection                  []ProtectionPin `json:"protection"`
-	PlacementAnnotation         string          `json:"placement_annotation"`
-	ManagerAPI                  string          `json:"manager_api"`
-	ManagerNamespaces           []string        `json:"manager_namespaces"`
-	WorkloadVersion             string          `json:"workload_api_version"`
-	PlacementQueue              string          `json:"placement_queue"`
-	PlacementOriginLabel        string          `json:"placement_origin_label"`
-	PlacementOrigin             string          `json:"placement_origin"`
-	PlacementWorkloadAnnotation string          `json:"placement_workload_annotation"`
-	ManagerManagedBy            string          `json:"manager_managed_by"`
-	PlacementWorker             string          `json:"placement_worker"`
+	Namespaces                  []string             `json:"namespaces"`
+	API                         string               `json:"api"`
+	Audience                    string               `json:"audience"`
+	NamePrefix                  string               `json:"name_prefix"`
+	ClassAnnotation             string               `json:"class_annotation"`
+	ClassValue                  string               `json:"class_value"`
+	OwnerAnnotation             string               `json:"owner_annotation"`
+	OwnerIssuer                 string               `json:"owner_issuer"`
+	LauncherAnnotation          string               `json:"launcher_annotation"`
+	SessionLabel                string               `json:"session_label"`
+	Protection                  []ProtectionPin      `json:"protection"`
+	PlacementAnnotation         string               `json:"placement_annotation"`
+	ManagerAPI                  string               `json:"manager_api"`
+	ManagerNamespaces           []string             `json:"manager_namespaces"`
+	WorkloadVersion             string               `json:"workload_api_version"`
+	PlacementQueue              string               `json:"placement_queue"`
+	PlacementOriginLabel        string               `json:"placement_origin_label"`
+	PlacementOrigin             string               `json:"placement_origin"`
+	PlacementWorkloadAnnotation string               `json:"placement_workload_annotation"`
+	ManagerManagedBy            string               `json:"manager_managed_by"`
+	PlacementWorker             string               `json:"placement_worker"`
+	Engineering                 *EngineeringSettings `json:"engineering_role,omitempty"`
+	LegacyOwnerLabelCutover     *time.Time           `json:"legacy_owner_label_cutover,omitempty"`
 }
 
 // Placement binds the manager and workload incarnations that currently place a worker launch.
@@ -66,19 +69,25 @@ type Placement struct {
 
 // Recipient fixes one verified Pod, selected Workspace member, and parent incarnation.
 type Recipient struct {
-	Owner        string         `json:"owner"`
-	WorkspaceID  string         `json:"workspace_id"`
-	OwnerIssuer  string         `json:"owner_issuer"`
-	OwnerSubject string         `json:"owner_subject"`
-	Launcher     string         `json:"launcher"`
-	Session      string         `json:"session"`
-	Issuer       string         `json:"issuer"`
-	Namespace    string         `json:"namespace"`
-	Pod          string         `json:"pod"`
-	PodUID       string         `json:"pod_uid"`
-	Parent       OwnerReference `json:"parent"`
-	WorkerAPI    string         `json:"worker_api"`
-	Placement    Placement      `json:"placement"`
+	Owner        string               `json:"owner"`
+	WorkspaceID  string               `json:"workspace_id"`
+	OwnerIssuer  string               `json:"owner_issuer"`
+	OwnerSubject string               `json:"owner_subject"`
+	Launcher     string               `json:"launcher"`
+	Session      string               `json:"session"`
+	Issuer       string               `json:"issuer"`
+	Namespace    string               `json:"namespace"`
+	Pod          string               `json:"pod"`
+	PodUID       string               `json:"pod_uid"`
+	Parent       OwnerReference       `json:"parent"`
+	WorkerAPI    string               `json:"worker_api"`
+	Placement    Placement            `json:"placement"`
+	Engineering  EngineeringRecipient `json:"engineering,omitempty,omitzero"`
+}
+
+// IsEngineering reports whether the recipient binds an ordinary Engineering launch request.
+func (r *Recipient) IsEngineering() bool {
+	return r != nil && r.Engineering.Subject != ""
 }
 
 // ManagedWorker reads the live resources using the broker's existing read identity.
@@ -88,24 +97,140 @@ type ManagedWorker struct {
 	Manager  *APIServer
 }
 
-// Managed reports whether a verified identity falls in the managed personal delivery scope.
-func (p *Persons) Managed(issuer, subject string) bool {
-	return p != nil && slices.Contains(p.Workers[issuer].Settings.Namespaces, Namespace(subject))
+func (p *Persons) workerFor(issuer, subject string) (ManagedWorker, bool) {
+	if p == nil {
+		return ManagedWorker{}, false
+	}
+	worker := p.Workers[issuer]
+	return worker, slices.Contains(worker.Settings.Namespaces, Namespace(subject))
+}
+
+// LegacyOwnerLabelWindow returns the live grace window for a configured worker.
+// An absent or closed window returns zero times. Scoped reports whether the worker is configured.
+func (p *Persons) LegacyOwnerLabelWindow(issuer, subject string) (cutover, until time.Time, scoped bool) {
+	worker, scoped := p.workerFor(issuer, subject)
+	if !scoped || issuer != p.Issuer || worker.Settings.LegacyOwnerLabelCutover == nil {
+		return time.Time{}, time.Time{}, scoped
+	}
+	cutover = *worker.Settings.LegacyOwnerLabelCutover
+	until = cutover.Add(7 * 24 * time.Hour)
+	now := time.Now
+	if p.Now != nil {
+		now = p.Now
+	}
+	if !now().Before(until) {
+		return time.Time{}, time.Time{}, true
+	}
+	return cutover, until, true
+}
+
+// LegacyOwnerLabelRetired reports whether a configured worker's legacy window is closed.
+func (p *Persons) LegacyOwnerLabelRetired(issuer, subject string) bool {
+	_, until, scoped := p.LegacyOwnerLabelWindow(issuer, subject)
+	return scoped && until.IsZero()
+}
+
+func (s ManagedSettings) protected(pod Pod, name string) bool {
+	if s.NamePrefix != "" && strings.HasPrefix(name, s.NamePrefix) {
+		return true
+	}
+	if parent := pod.controllerSandbox(); s.NamePrefix != "" && parent != nil && strings.HasPrefix(parent.Name, s.NamePrefix) {
+		return true
+	}
+	for _, key := range []string{s.ClassAnnotation, s.OwnerAnnotation, s.LauncherAnnotation} {
+		if _, present := pod.Annotations[key]; key != "" && present {
+			return true
+		}
+	}
+	return false
+}
+
+func (m ManagedWorker) reviewedPod(ctx context.Context, audiences []string, token string, claims identity.PodClaims) (Pod, string, error) {
+	if m.Worker == nil || m.Settings.Audience == "" || (!m.complete() && m.Settings.Engineering == nil) {
+		return Pod{}, "", ErrManagedPodUnverified
+	}
+	return reviewPod(ctx, m.Worker, audiences, token, claims, true)
+}
+
+func (p *Persons) markedPod(ctx context.Context, token string, claims identity.PodClaims) (ManagedWorker, Pod, string, error) {
+	worker, configured := p.workerFor(claims.Issuer, claims.Subject)
+	if !configured || claims.PodUID == "" {
+		return ManagedWorker{}, Pod{}, "", nil
+	}
+	pod, name, err := worker.reviewedPod(ctx, p.Audiences, token, claims)
+	if err != nil || (!worker.Settings.protected(pod, name) && !engineeringMarked(pod.Annotations)) {
+		return ManagedWorker{}, Pod{}, "", err
+	}
+	return worker, pod, name, nil
+}
+
+// RequireOrdinaryPod refuses a protected Pod under a credential with no verified recipient.
+func (p *Persons) RequireOrdinaryPod(ctx context.Context, token string, claims identity.PodClaims) error {
+	_, _, name, err := p.markedPod(ctx, token, claims)
+	if name != "" {
+		return ErrManagedPodUnverified
+	}
+	return err
+}
+
+// ManagedRecipientForLogin checks a token-bound named login for a protected Pod.
+func (p *Persons) ManagedRecipientForLogin(ctx context.Context, token string, claims identity.PodClaims) (*Recipient, error) {
+	worker, pod, name, err := p.markedPod(ctx, token, claims)
+	if err != nil || name == "" {
+		return nil, err
+	}
+	if !slices.Contains(pod.review.Audiences, worker.Settings.Audience) {
+		return nil, ErrManagedPodUnverified
+	}
+	if engineeringMarked(pod.Annotations) {
+		return worker.verifyEngineering(ctx, claims, pod)
+	}
+	return p.managedRecipient(ctx, worker, claims, name, pod)
+}
+
+func (p *Persons) managedRecipient(ctx context.Context, worker ManagedWorker, claims identity.PodClaims, name string, pod Pod) (*Recipient, error) {
+	if reason := p.notRostered(claims.Issuer, claims.Subject, true); !worker.complete() || reason != "" {
+		return nil, ErrManagedPodUnverified
+	}
+	person, err := p.managedOwner(worker.Settings, pod, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.SnapshotForRecipient(claims.Issuer, claims.Subject, person, true).Err(); err != nil {
+		return nil, err
+	}
+	return p.verifyManaged(ctx, worker, claims, name, pod, person)
 }
 
 // PersonOfPodForLogin keeps a managed launch binding with a personal launcher credential.
 func (p *Persons) PersonOfPodForLogin(ctx context.Context, token string, claims identity.PodClaims) (string, *Recipient, error) {
-	var recipient *Recipient
-	person, err := p.personOfPod(ctx, token, claims, nil, nil, false, &recipient)
-	return person, recipient, err
+	if _, scoped := p.workerFor(claims.Issuer, claims.Subject); !scoped {
+		person, err := p.personOfPod(ctx, token, claims, nil, nil, nil)
+		return person, nil, err
+	}
+	if claims.PodUID == "" {
+		return "", nil, ErrNotBoundToPod
+	}
+	recipient, err := p.ManagedRecipientForLogin(ctx, token, claims)
+	if err != nil {
+		return "", nil, err
+	}
+	if recipient == nil {
+		person, err := p.personOfPod(ctx, token, claims, nil, nil, nil)
+		return person, nil, err
+	}
+	return recipient.Owner, recipient, nil
 }
 
 // ManagedRecipient verifies the projected token again and returns the current launch binding.
 func (p *Persons) ManagedRecipient(ctx context.Context, token string, claims identity.PodClaims) (*Recipient, error) {
-	if !p.Managed(claims.Issuer, claims.Subject) || token == "" {
+	if token == "" {
 		return nil, ErrManagedPodUnverified
 	}
-	_, recipient, err := p.PersonOfPodForLogin(ctx, token, claims)
+	recipient, err := p.ManagedRecipientForLogin(ctx, token, claims)
+	if err == nil && recipient == nil {
+		return nil, ErrManagedPodUnverified
+	}
 	return recipient, err
 }
 
@@ -237,11 +362,11 @@ func (m ManagedWorker) verifyPlacement(ctx context.Context, recipient Recipient,
 		APIVersion string `json:"apiVersion"`
 		Kind       string `json:"kind"`
 		Metadata   struct {
-			Name            string            `json:"name"`
-			Namespace       string            `json:"namespace"`
-			UID             string            `json:"uid"`
-			Deleting        *string           `json:"deletionTimestamp"`
-			OwnerReferences []OwnerReference  `json:"ownerReferences"`
+			Name            string           `json:"name"`
+			Namespace       string           `json:"namespace"`
+			UID             string           `json:"uid"`
+			Deleting        *string          `json:"deletionTimestamp"`
+			OwnerReferences []OwnerReference `json:"ownerReferences"`
 		} `json:"metadata"`
 		Spec struct {
 			QueueName string `json:"queueName"`

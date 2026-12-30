@@ -377,8 +377,8 @@ func TestAVariableTheTLSPortsRunWritesIsRefused(t *testing.T) {
 }
 
 type tlsAirlockStandIn struct {
-	tunnels *tunnelStandIn
-	origin  tls.Certificate
+	tunnels          *tunnelStandIn
+	origin           tls.Certificate
 	requiredPodProof string
 
 	mu   sync.Mutex
@@ -792,6 +792,22 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 	})
 }
 
+func (s *cipherStandIn) requirePodProof(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var response, airlock map[string]json.RawMessage
+	if err := json.Unmarshal(s.release, &response); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(response["airlock"], &airlock); err != nil {
+		t.Fatal(err)
+	}
+	airlock["require_pod_proof"] = json.RawMessage("true")
+	response["airlock"] = mustJSON(t, airlock)
+	s.release = mustJSON(t, response)
+}
+
 func TestManagedAndOrdinaryCommandsUseAirlockTLS(t *testing.T) {
 	t.Parallel()
 	const origin = "origin.example.com"
@@ -823,22 +839,7 @@ func TestManagedAndOrdinaryCommandsUseAirlockTLS(t *testing.T) {
 				"DEMO": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{origin}},
 			}, proxy.url(), string(authority.CertificatePEM()))
 			if scenario.expectedProof != "" {
-				broker.mu.Lock()
-				var response map[string]json.RawMessage
-				var airlock map[string]json.RawMessage
-				err := json.Unmarshal(broker.release, &response)
-				if err == nil {
-					err = json.Unmarshal(response["airlock"], &airlock)
-				}
-				if err == nil {
-					airlock["require_pod_proof"] = json.RawMessage("true")
-					response["airlock"] = mustJSON(t, airlock)
-					broker.release = mustJSON(t, response)
-				}
-				broker.mu.Unlock()
-				if err != nil {
-					t.Fatal(err)
-				}
+				broker.requirePodProof(t)
 			}
 			tokenFile := filepath.Join(t.TempDir(), "projected-token")
 			if err := os.WriteFile(tokenFile, []byte(scenario.projectedProof), 0600); err != nil {

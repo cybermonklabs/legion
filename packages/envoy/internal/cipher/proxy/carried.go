@@ -156,10 +156,14 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, info connInf
 	defer w.mu.Unlock()
 	w.seq++
 	call.joined = w.seq
-	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, call)
+	podToken := ""
+	if presented.RequirePodProof {
+		podToken = info.podToken
+	}
+	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, podToken, call)
 	call.handled = call.presented
 	if info.handledBy != "" {
-		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
+		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, podToken, call)
 	}
 	call.handled.carrying++
 	w.open++
@@ -190,16 +194,16 @@ func (s *Server) settleCarried(call *carriedCall, route, slot string) *cutCall {
 
 // joinLocked makes call a member of grantID's entry, and makes the entry, its timer and the
 // goroutine of its reads when the grant has none.
-func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string, call *carriedCall) *grantWatch {
+func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator, podToken string, call *carriedCall) *grantWatch {
 	w := s.carried
 	key := grantID
-	if token := call.info.podToken; token != "" {
-		sum := sha256.Sum256([]byte(token))
+	if podToken != "" {
+		sum := sha256.Sum256([]byte(podToken))
 		key += "/" + hex.EncodeToString(sum[:])
 	}
 	g, ok := w.watches[key]
 	if !ok {
-		ctx, stop := context.WithCancel(requests.WithAirlockPodToken(context.Background(), call.info.podToken))
+		ctx, stop := context.WithCancel(requests.WithAirlockPodToken(context.Background(), podToken))
 		g = &grantWatch{
 			key:         key,
 			placeholder: placeholder,

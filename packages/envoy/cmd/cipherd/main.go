@@ -297,6 +297,13 @@ func main() {
 	if persons != nil {
 		persons.LiveVerifiedSubject = st.LiveVerifiedSubject
 		persons.SubjectReplaced = st.PersonSubjectReplaced
+		if cfg.ProxyTestClockOffsetFile != "" {
+			testClock, err := proxy.NewOffsetFileClock(cfg.ProxyTestClockOffsetFile)
+			if err != nil {
+				fatal(fmt.Errorf("BROKER_PROXY_TEST_CLOCK_OFFSET_FILE: %w", err))
+			}
+			persons.Now = testClock.Now
+		}
 	}
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()

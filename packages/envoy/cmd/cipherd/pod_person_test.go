@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -64,12 +63,12 @@ func servePodPersonDirectory(t *testing.T, ownerID func() string) string {
 			members = append(members, map[string]string{"email": podPersonTeam, "type": "GROUP"})
 			if r.URL.Query().Get("includeDerivedMembership") == "true" {
 				members = append(members,
-					map[string]string{"email": personPodPerson, "type": "USER", "id": id},
-					map[string]string{"email": "bob@example.com", "type": "USER", "id": "67890"},
+					map[string]string{"email": personPodPerson, "type": "USER", "id": id, "status": "ACTIVE"},
+					map[string]string{"email": "bob@example.com", "type": "USER", "id": "67890", "status": "ACTIVE"},
 				)
 			}
 		case "/admin/directory/v1/groups/" + podPersonEngineering + "/members/" + id:
-			_ = json.NewEncoder(w).Encode(map[string]string{"email": personPodPerson, "type": "USER", "id": id, "status": "ACTIVE"})
+			http.Error(w, `{"error":{"code":404,"errors":[{"reason":"notFound"}]}}`, http.StatusNotFound)
 			return
 		case "/admin/directory/v1/groups/" + podPersonEngineering + "/members/67890":
 			_ = json.NewEncoder(w).Encode(map[string]string{"email": "bob@example.com", "type": "USER", "id": "67890", "status": "ACTIVE"})
@@ -87,11 +86,38 @@ func servePodPersonDirectory(t *testing.T, ownerID func() string) string {
 
 func TestManagedPersonPodNeedsWorkerProtection(t *testing.T) {
 	t.Parallel()
+	t.Run("live binding changed", func(t *testing.T) {
+		b := startManagedPersonPodBroker(t, nil)
+		_ = b.enrol(b.oldToken, b.live.podUID)
+		held, status, _ := b.managedLogin(b.oldToken)
+		if status != http.StatusOK || held.credentialID == "" {
+			t.Fatalf("login against the enforcing binding returned %d; want a held launcher credential", status)
+		}
+		changed := b.live
+		changed.action = "Warn"
+		b.state.Store(&changed)
+		if by, status, answer := b.managedLogin(b.oldToken); status != http.StatusForbidden ||
+			by.credentialID != "" || !strings.Contains(string(answer), "MANAGED_POD_UNVERIFIED") {
+			t.Fatalf("login against the Warn binding returned %d; want MANAGED_POD_UNVERIFIED", status)
+		}
+		if _, status, answer := b.enrolUsing(held, b.oldToken, changed.podUID); status != http.StatusForbidden ||
+			!strings.Contains(string(answer), "MANAGED_POD_UNVERIFIED") {
+			t.Fatalf("held launcher credential against the Warn binding returned %d; want MANAGED_POD_UNVERIFIED", status)
+		}
+	})
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "worker-key")
 	google := startFakeGoogle(t)
 	cluster := podpersontest.New()
 	workerAPI := cluster.Serve(t, requesterMintedToken)
+	settings, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: {
+		API: workerAPI, Audience: personPodAudience, Namespaces: []string{"engineering"},
+		NamePrefix: "test-", ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
+		LauncherAnnotation: "example.com/launcher", OwnerIssuer: managedFixtureIssuer, SessionLabel: "example.com/session",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	binary, giveUp := brokerGivingUp(t)
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: append([]string{
 		giveUp,
@@ -109,14 +135,16 @@ func TestManagedPersonPodNeedsWorkerProtection(t *testing.T) {
 		"BROKER_PERSON_DOMAIN=example.com",
 		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
 		"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
-		`BROKER_MANAGED_PERSON_PODS={"central":{"namespaces":["engineering"]}}`,
+		"BROKER_MANAGED_PERSON_PODS=" + string(settings),
 	}, google.env()...)})
 
-	const name, uid = "ada-agent-0", "ada-agent-uid"
+	const name, uid = managedFixturePod, "ada-agent-uid"
 	claims := issuer.Claims(podPersonAccount, personPodAudience)
 	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"name": name, "uid": uid}}
 	token := issuer.Mint(t, key, claims)
-	cluster.AddPod(token, podPersonAccount, "engineering", name, uid, podpersontest.Owned("ada"), personPodAudience)
+	labels := podpersontest.Owned("ada")
+	labels["example.com/session"] = "16f8b7b4-20a0-40e1-a729-41cda63bfd44"
+	cluster.AddPod(token, podPersonAccount, "engineering", name, uid, labels, personPodAudience)
 	tokenFile := filepath.Join(t.TempDir(), "projected-token")
 	writeWhole(t, tokenFile, token)
 	session := requesterSession{runtimeID: uid, keyDir: filepath.Join(t.TempDir(), "session-keys")}
@@ -129,26 +157,62 @@ func TestManagedPersonPodNeedsWorkerProtection(t *testing.T) {
 
 func TestManagedPersonPodOrdinaryNamespaceEnrollment(t *testing.T) {
 	t.Parallel()
-	t.Run("person", func(t *testing.T) { ordinaryNamespaceEnrollment(t, "") })
-	t.Run("named service", func(t *testing.T) { ordinaryNamespaceEnrollment(t, "fixture-launcher") })
+	t.Run("person", func(t *testing.T) { ordinaryNamespaceEnrollment(t, "", false) })
+	t.Run("named service", func(t *testing.T) { ordinaryNamespaceEnrollment(t, "fixture-launcher", false) })
+	t.Run("legacy window", func(t *testing.T) { ordinaryNamespaceEnrollment(t, "", true) })
 }
 
-func ordinaryNamespaceEnrollment(t *testing.T, service string) {
+func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 	t.Helper()
-	const name, uid = "ordinary-agent-0", "ordinary-agent-uid"
-	issuer := oidctest.New(t)
-	key := issuer.PublishKey(t, "worker-key")
-	claims := issuer.Claims(podPersonAccount, personPodAudience)
-	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"name": name, "uid": uid}}
-	token := issuer.Mint(t, key, claims)
+	const ordinaryAudience = "fixture-ordinary-pod"
+	central, secondary := oidctest.New(t), oidctest.New(t)
+	issuers := podPersonCluster + "=" + central.URL() + "," + podPersonElsewhere + "=" + secondary.URL()
 	worker := podpersontest.New()
-	labels := podpersontest.Owned("ada")
-	labels["example.com/session"] = "16f8b7b4-20a0-40e1-a729-41cda63bfd44"
-	worker.AddPod(token, podPersonAccount, "engineering", name, uid, labels, personPodAudience)
+	type caller struct{ issuer, name, uid, token, legacy, exchange string }
+	var callers []caller
+	cutover := time.Now().UTC().Truncate(time.Second).Add(-7*24*time.Hour + 10*time.Minute)
+	audience := personPodAudience
+	if service != "" {
+		audience = ordinaryAudience
+	}
+	for _, cluster := range []struct {
+		issuer, suffix string
+		oidc           *oidctest.Issuer
+		born           time.Time
+	}{
+		{podPersonCluster, "central-old", central, cutover.Add(-time.Hour)},
+		{podPersonCluster, "central-existing", central, cutover.Add(-time.Hour)},
+		{podPersonCluster, "central-new", central, cutover},
+		{podPersonCluster, "central-after", central, cutover.Add(time.Second)},
+		{podPersonElsewhere, "elsewhere-old", secondary, cutover.Add(-time.Hour)},
+	} {
+		if !timed && (cluster.suffix == "central-existing" || cluster.suffix == "central-new" || cluster.suffix == "central-after") {
+			continue
+		}
+		key := cluster.oidc.PublishKey(t, cluster.suffix)
+		name := "ordinary-agent-" + cluster.suffix
+		uid := name + "-uid"
+		legacy := mintNamedPodToken(t, cluster.oidc, key, podPersonAccount, personPodAudience, uid, name)
+		token := legacy
+		if audience != personPodAudience {
+			token = mintNamedPodToken(t, cluster.oidc, key, podPersonAccount, audience, uid, name)
+		}
+		recorded := mintNamedPodToken(t, cluster.oidc, key, podPersonAccount, exchangeAudience, uid, name)
+		labels := podpersontest.Owned("ada")
+		labels["example.com/session"] = "16f8b7b4-20a0-40e1-a729-41cda63bfd44"
+		worker.AddPod(legacy, podPersonAccount, "engineering", name, uid, labels, personPodAudience)
+		worker.AddPod(token, podPersonAccount, "engineering", name, uid, labels, audience)
+		worker.AddPod(recorded, podPersonAccount, "engineering", name, uid, labels, exchangeAudience)
+		worker.ControlledBy("engineering", name, name, "sandbox-"+uid, cluster.born)
+		callers = append(callers, caller{cluster.issuer, name, uid, token, legacy, recorded})
+	}
 	settings := podperson.ManagedSettings{
 		API: worker.Serve(t, requesterMintedToken), Audience: personPodAudience, Namespaces: []string{"engineering"},
 		NamePrefix: "test-", ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
 		LauncherAnnotation: "example.com/launcher", OwnerIssuer: managedFixtureIssuer, SessionLabel: "example.com/session",
+	}
+	if timed {
+		settings.LegacyOwnerLabelCutover = &cutover
 	}
 	for _, name := range []string{"launch", "session", "streams"} {
 		settings.Protection = append(settings.Protection, podperson.ProtectionPin{
@@ -156,7 +220,7 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string) {
 			Binding: podperson.ResourcePin{Name: name + "-binding", UID: name + "-binding-uid", Generation: 2},
 		})
 	}
-	managed, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: settings})
+	managed, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: settings, podPersonElsewhere: settings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,8 +238,10 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string) {
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_MEMORY_SECRETS_FILE=" + secrets.path,
-		"BROKER_K8S_OIDC_ISSUER=" + podPersonCluster + "=" + issuer.URL(),
-		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
+		"BROKER_K8S_OIDC_ISSUER=" + issuers,
+		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience + " " + ordinaryAudience,
+		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
+		"BROKER_EXCHANGE_K8S_ISSUER=" + podPersonCluster + "," + podPersonElsewhere,
 		"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering,
 		"BROKER_PERSON_POD_ISSUER=" + podPersonCluster,
 		"BROKER_PERSON_POD_API=" + podpersontest.New().Serve(t, requesterMintedToken),
@@ -186,51 +252,184 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string) {
 		"BROKER_MANAGED_PERSON_PODS=" + string(managed),
 	}
 	if service != "" {
-		env = append(env, "BROKER_SERVICE_LOGINS="+service+"="+podPersonAccount+"="+podPersonCluster)
+		env = append(env, "BROKER_SERVICE_LOGINS="+service+"="+podPersonAccount+"="+podPersonCluster+","+podPersonElsewhere)
+	}
+	clockFile := filepath.Join(t.TempDir(), "proxy-clock-offset")
+	if timed {
+		writeWhole(t, clockFile, "0s\n")
+		env = append(env, "BROKER_PROXY_TEST_CLOCK_OFFSET_FILE="+clockFile)
+		env = append(env, "BROKER_API_ACCOUNTS=dispatch="+podPersonAPIAccount+"="+podPersonCluster)
 	}
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, google.env()...)})
 	broker.AwaitRecord(t, "group members read", map[string]any{"group": podPersonEngineering, "result": "ok"})
 
-	tokenFile := filepath.Join(t.TempDir(), "projected-token")
-	writeWhole(t, tokenFile, token)
-	session := requesterSession{name: name, runtimeID: uid, person: personPodPerson, keyDir: filepath.Join(t.TempDir(), "session-keys")}
 	base, cli := "http://"+broker.Addr, buildAgentSecrets(t)
-	args := []string{"enroll", "--pod", "--pod-token-file", tokenFile, "--out", session.keyDir}
-	if service != "" {
-		args = append(args, "--service", service)
+	keyRoot := t.TempDir()
+	type heldFixture struct {
+		session requesterSession
+		token   string
 	}
-	code, stdout, stderr := session.run(t, cli, base, args...)
-	session.enrollmentID = strings.TrimSpace(stdout)
-	if code != 0 || session.enrollmentID == "" {
-		t.Fatalf("ordinary Pod enrollment exited %d with stdout %q and stderr %q; want an enrollment ID", code, stdout, stderr)
-	}
-	db := connectToBroker(t, databaseURL)
-	if service != "" {
-		var ordinary bool
-		if err := db.QueryRow(t.Context(), `select e.managed_recipient is null and e.operator is null and c.service=$2
-			from enrollments e join launcher_credentials c on c.id=e.launcher_credential_id where e.id=$1`,
-			session.enrollmentID, service).Scan(&ordinary); err != nil || !ordinary {
-			t.Fatalf("read named Pod's enrollment: ordinary service = %t, error %v", ordinary, err)
+	var heldSessions []heldFixture
+	renewLegacy := func(t *testing.T, held heldFixture) (int, []byte) {
+		t.Helper()
+		path := "/v1/enrollments/" + held.session.enrollmentID + "/renew"
+		code, proof, stderr := held.session.run(t, cli, base, "sign", "--method", http.MethodPost, "--url", base+path)
+		if code != 0 {
+			t.Fatalf("signing a held renewal exited %d with stderr %q", code, stderr)
 		}
-		return
+		b := podBroker{t: t, base: base}
+		return b.post(path, map[string]string{"Proof": strings.TrimSpace(proof)}, map[string]string{"pod_token": held.token})
 	}
-	code, stdout, stderr = session.run(t, cli, base, "self")
-	if code != 0 || cliField(t, stdout, "operator") != personPodPerson {
-		t.Fatalf("ordinary Pod self exited %d with stdout %q and stderr %q; want operator %s", code, stdout, stderr, personPodPerson)
+	var apiToken string
+	if timed {
+		key := central.PublishKey(t, "expiry-inspection")
+		apiToken = mintPodToken(t, central, key, podPersonAPIAccount, personPodAudience, "")
 	}
-	var ordinary bool
-	if err := db.QueryRow(t.Context(), `select managed_recipient is null and session_id=$2 from enrollments where id=$1`,
-		session.enrollmentID, podperson.SessionName(uid)).Scan(&ordinary); err != nil || !ordinary {
-		t.Fatalf("read ordinary Pod's enrollment: ordinary session = %t, error %v", ordinary, err)
+	for _, caller := range callers {
+		t.Run(caller.name, func(t *testing.T) {
+			tokenFile := filepath.Join(t.TempDir(), "projected-token")
+			writeWhole(t, tokenFile, caller.token)
+			session := requesterSession{name: caller.name, runtimeID: caller.uid, keyDir: filepath.Join(keyRoot, caller.name)}
+			args := []string{"enroll", "--pod", "--pod-token-file", tokenFile, "--out", session.keyDir}
+			if service != "" {
+				args = append(args, "--service", service)
+			}
+			code, stdout, stderr := session.run(t, cli, base, args...)
+			db := connectToBroker(t, databaseURL)
+			if timed && (caller.name == "ordinary-agent-central-old" || caller.name == "ordinary-agent-central-existing") {
+				session.enrollmentID = strings.TrimSpace(stdout)
+				if code != 0 || session.enrollmentID == "" {
+					t.Fatalf("a Pod born before cutover exited %d with stderr %q; want an enrollment", code, stderr)
+				}
+				var born time.Time
+				if err := db.QueryRow(t.Context(), `select legacy_pod_created_at from enrollments where id=$1`,
+					session.enrollmentID).Scan(&born); err != nil || !born.Equal(cutover.Add(-time.Hour)) {
+					t.Fatalf("read the broker-verified creation time: %v, %v", born, err)
+				}
+				if caller.name == "ordinary-agent-central-existing" {
+					if _, err := db.Exec(t.Context(), `update enrollments set legacy_pod_created_at=null, created_at=$2
+						where id=$1`, session.enrollmentID, cutover.Add(-time.Minute)); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					client := newLiveBroker(broker.Addr, proofKey(t))
+					status, outcome := client.exchange(t, exchangeForm(caller.exchange, "legacy-owner-session"))
+					token, _ := outcome["access_token"].(string)
+					if status != http.StatusOK || token == "" {
+						t.Fatalf("a pre-cutover Pod's recorded exchange returned %d; want an access token", status)
+					}
+					claims := client.introspected(t, token, apiToken)
+					if end := cutover.Add(7 * 24 * time.Hour).Unix(); claims.ExpiresAt != end {
+						t.Fatalf("legacy access token expires at %d; want hard end %d before the standard lifetime", claims.ExpiresAt, end)
+					}
+				}
+				if code, stdout, stderr := session.run(t, cli, base, "self"); code != 0 || cliField(t, stdout, "operator") != personPodPerson {
+					t.Fatalf("older Pod self exited %d with stderr %q; want the verified operator", code, stderr)
+				}
+				held := heldFixture{session, caller.token}
+				if status, _ := renewLegacy(t, held); status != http.StatusOK {
+					t.Fatalf("legacy renewal during the grace period returned %d; want 200", status)
+				}
+				heldSessions = append(heldSessions, held)
+				return
+			}
+			if service == "" {
+				if code == 0 || strings.TrimSpace(stdout) != "" || !strings.Contains(stderr, "ACCOUNT_NOT_LISTED") {
+					t.Fatalf("the retired owner-label enrollment exited %d with stdout %q and stderr %q; want ACCOUNT_NOT_LISTED", code, stdout, stderr)
+				}
+				var issued bool
+				if err := db.QueryRow(t.Context(), `select exists(select 1 from enrollments where runtime_id=$1) or
+					exists(select 1 from launcher_credentials where pod_uid=$1)`, caller.uid).Scan(&issued); err != nil || issued {
+					t.Fatalf("the refused owner-label Pod left a credential or enrollment: issued=%t, read error %v", issued, err)
+				}
+				client := newLiveBroker(broker.Addr, proofKey(t))
+				status, response := client.exchange(t, exchangeForm(caller.exchange, "legacy-owner-session"))
+				if status != http.StatusBadRequest || response["access_token"] != nil {
+					t.Fatalf("owner-label token exchange returned %d; want 400 with no access token", status)
+				}
+				return
+			}
+			session.enrollmentID = strings.TrimSpace(stdout)
+			if code != 0 || session.enrollmentID == "" {
+				t.Fatalf("named ordinary Pod enrollment exited %d with stderr %q; want an enrollment ID", code, stderr)
+			}
+			var ordinary bool
+			if err := db.QueryRow(t.Context(), `select e.managed_recipient is null and e.operator is null and c.service=$2
+				from enrollments e join launcher_credentials c on c.id=e.launcher_credential_id where e.id=$1`,
+				session.enrollmentID, service).Scan(&ordinary); err != nil || !ordinary {
+				t.Fatalf("read named Pod's enrollment: ordinary service = %t, error %v", ordinary, err)
+			}
+			b := podBroker{t: t, base: base}
+			call := func(path string, body any) (int, []byte) {
+				t.Helper()
+				code, proof, stderr := session.run(t, cli, base, "sign", "--method", http.MethodPost, "--url", base+path)
+				if code != 0 {
+					t.Fatalf("signing %s exited %d with stderr %q", path, code, stderr)
+				}
+				return b.post(path, map[string]string{"Proof": strings.TrimSpace(proof)}, body)
+			}
+			renew := "/v1/enrollments/" + session.enrollmentID + "/renew"
+			body := map[string]string{"pod_token": caller.token}
+			if status, _ := call(renew, body); status != http.StatusOK {
+				t.Fatalf("named ordinary renewal returned %d; want 200", status)
+			}
+			var lease time.Time
+			if err := db.QueryRow(t.Context(), `select lease_expires_at from enrollments where id=$1`,
+				session.enrollmentID).Scan(&lease); err != nil {
+				t.Fatal(err)
+			}
+			managed := managedPersonPodBroker{podBroker: b}
+			held, status, _ := managed.podLogin(caller.legacy, service)
+			if status != http.StatusOK || held.credentialID == "" {
+				t.Fatalf("fresh named service login returned %d; want a launcher credential", status)
+			}
+			if _, err := db.Exec(t.Context(), `update launcher_credentials set service='person', operator=$2
+				where id=(select launcher_credential_id from enrollments where id=$1) or id=$3`,
+				session.enrollmentID, personPodPerson, held.credentialID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(t.Context(), `update enrollments set operator=$2, session_id=$3
+				where id=$1`, session.enrollmentID, personPodPerson, "pod/"+caller.uid); err != nil {
+				t.Fatal(err)
+			}
+			if _, status, response := managed.enrolUsing(held, caller.legacy, caller.uid); status != http.StatusForbidden ||
+				!strings.Contains(string(response), "MANAGED_POD_UNVERIFIED") {
+				t.Fatalf("held legacy launcher enrollment returned %d; want MANAGED_POD_UNVERIFIED", status)
+			}
+			body["pod_token"] = caller.legacy
+			if status, response := call(renew, body); status != http.StatusUnauthorized ||
+				!strings.Contains(string(response), "ENROLLMENT_NOT_LIVE") {
+				t.Fatalf("retired owner-label renewal returned %d; want ENROLLMENT_NOT_LIVE", status)
+			}
+			var current time.Time
+			if err := db.QueryRow(t.Context(), `select lease_expires_at from enrollments where id=$1`,
+				session.enrollmentID).Scan(&current); err != nil || !current.Equal(lease) {
+				t.Fatalf("the retired lease advanced: before %v, after %v, read error %v", lease, current, err)
+			}
+		})
 	}
-	code, stdout, stderr = session.run(t, cli, base, args...)
-	if code != 0 || strings.TrimSpace(stdout) != session.enrollmentID {
-		t.Fatalf("ordinary Pod re-enrollment and renewal exited %d with stdout %q and stderr %q; want existing enrollment %s", code, stdout, stderr, session.enrollmentID)
-	}
-	code, _, stderr = session.run(t, cli, base, personPodSecret+"=FIXTURE_SECRET", "--reason", "ordinary Pod fixture",
-		"--", "sh", "-c", `test "$FIXTURE_SECRET" = "$1"`, "sh", personPodSecretValue)
-	if code != 0 {
-		t.Fatalf("ordinary Pod secret release exited %d with stderr %q; want the unproxied fixture value using enrollment proof", code, stderr)
+	if timed {
+		writeWhole(t, clockFile, "10m\n")
+		for _, held := range heldSessions {
+			if code, _, stderr := held.session.run(t, cli, base, "self"); code == 0 || !strings.Contains(stderr, "PROOF_INVALID") {
+				t.Fatalf("held enrollment self at the hard end exited %d with stderr %q; want PROOF_INVALID", code, stderr)
+			}
+			if status, answer := renewLegacy(t, held); status != http.StatusUnauthorized ||
+				!strings.Contains(string(answer), "ENROLLMENT_NOT_LIVE") {
+				t.Fatalf("held legacy renewal at the hard end returned %d; want ENROLLMENT_NOT_LIVE", status)
+			}
+		}
+		for _, caller := range callers {
+			t.Run("hard end "+caller.name, func(t *testing.T) {
+				tokenFile := filepath.Join(t.TempDir(), "projected-token")
+				writeWhole(t, tokenFile, caller.token)
+				session := requesterSession{name: caller.name, runtimeID: caller.uid, keyDir: filepath.Join(t.TempDir(), "session-keys")}
+				code, stdout, stderr := session.run(t, cli, base, "enroll", "--pod", "--pod-token-file", tokenFile, "--out", session.keyDir)
+				if code == 0 || strings.TrimSpace(stdout) != "" || !strings.Contains(stderr, "ACCOUNT_NOT_LISTED") {
+					t.Fatalf("legacy enroll at the hard end exited %d with stderr %q; want ACCOUNT_NOT_LISTED", code, stderr)
+				}
+			})
+		}
 	}
 }
 
@@ -284,7 +483,7 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 					Audiences []string `json:"audiences"`
 				} `json:"spec"`
 			}
-			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&request) != nil || !slices.Equal(request.Spec.Audiences, []string{personPodAudience}) {
+			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&request) != nil || !slices.Contains(request.Spec.Audiences, personPodAudience) {
 				t.Error("worker received a TokenReview without the configured audience")
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -418,6 +617,10 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 		WorkloadVersion: managedFixtureWorkloadAPI, ManagerManagedBy: "example.com/placement",
 		PlacementAnnotation: "example.com/manager-uid", PlacementQueue: live.queue, PlacementWorker: live.selectedWorker,
 		PlacementOriginLabel: "example.com/origin", PlacementOrigin: "manager", PlacementWorkloadAnnotation: "example.com/workload",
+		Engineering: &podperson.EngineeringSettings{
+			LaunchAPI: "launch.example.com/v1", ReleaseConfig: "engineering-session-launch", ExchangeAudience: exchangeAudience,
+			ServiceAccountUID: "fixture-engineering-account-uid",
+		},
 		Protection: []podperson.ProtectionPin{
 			{Policy: podperson.ResourcePin{Name: "launch", UID: "launch-uid", Generation: 2}, Binding: podperson.ResourcePin{Name: "launch-binding", UID: "launch-binding-uid", Generation: 2}},
 			{Policy: podperson.ResourcePin{Name: "session", UID: "session-uid", Generation: 2}, Binding: podperson.ResourcePin{Name: "session-binding", UID: "session-binding-uid", Generation: 2}},
@@ -438,6 +641,8 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 		"BROKER_MEMORY_SECRETS_FILE=" + secrets.path,
 		"BROKER_K8S_OIDC_ISSUER=" + podPersonCluster + "=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
+		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
+		"BROKER_EXCHANGE_K8S_ISSUER=" + podPersonCluster,
 		"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering,
 		"BROKER_PERSON_POD_ISSUER=" + podPersonCluster,
 		"BROKER_PERSON_POD_API=" + worker.URL,
@@ -456,7 +661,7 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 	recordManagedFixtureOwnerSignIn(t, databaseURL, live.workspace)
 	return managedPersonPodBroker{
 		podBroker: podBroker{t: t, base: "http://" + broker.Addr, issuer: issuer, key: clusterKey, audience: personPodAudience},
-		process: broker, secrets: secrets, databaseURL: databaseURL, state: state, live: live,
+		process:   broker, secrets: secrets, databaseURL: databaseURL, state: state, live: live,
 		oldToken: oldToken, replacementToken: replacementToken,
 	}
 }
@@ -501,7 +706,9 @@ func (b managedPersonPodBroker) podLogin(token, service string) (launcher, int, 
 		t.Fatal(err)
 	}
 	status, response := b.post("/v1/launcher-credentials/token", nil, map[string]string{"token": token, "request": loginRequest})
-	var login struct{ CredentialID string `json:"credential_id"` }
+	var login struct {
+		CredentialID string `json:"credential_id"`
+	}
 	b.decode(response, &login)
 	return launcher{key: key, credentialID: login.CredentialID}, status, response
 }
@@ -513,6 +720,16 @@ func (b managedPersonPodBroker) enrol(token, uid string) pod {
 	if status != http.StatusOK || by.credentialID == "" {
 		t.Fatalf("managed login got %d %s; want 200 with a credential ID", status, response)
 	}
+	enrolled, status, response := b.enrolUsing(by, token, uid)
+	if status != http.StatusCreated || enrolled.enrollmentID == "" {
+		t.Fatalf("enroll got %d %s; want 201 with an enrollment ID", status, response)
+	}
+	return enrolled
+}
+
+func (b managedPersonPodBroker) enrolUsing(by launcher, token, uid string) (pod, int, []byte) {
+	t := b.t
+	t.Helper()
 	sessionKey := proofKey(t)
 	thumbprint, err := proof.Thumbprint(&sessionKey.PublicKey)
 	if err != nil {
@@ -522,14 +739,16 @@ func (b managedPersonPodBroker) enrol(token, uid string) pod {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, response = b.post("/v1/enrollments", map[string]string{"Proof": presented},
+	status, response := b.post("/v1/enrollments", map[string]string{"Proof": presented},
 		map[string]string{"kind": "pod", "runtime_id": uid, "thumbprint": thumbprint, "pod_token": token})
-	var enrolled struct{ EnrollmentID string `json:"enrollment_id"` }
+	var enrolled struct {
+		EnrollmentID string `json:"enrollment_id"`
+	}
 	if status != http.StatusCreated {
-		t.Fatalf("enroll got %d %s; want 201", status, response)
+		return pod{}, status, response
 	}
 	b.decode(response, &enrolled)
-	return pod{runtimeID: uid, key: sessionKey, enrollmentID: enrolled.EnrollmentID}
+	return pod{runtimeID: uid, key: sessionKey, enrollmentID: enrolled.EnrollmentID}, status, response
 }
 
 func (b managedPersonPodBroker) release(key *ecdsa.PrivateKey, enrollment, id, token string) (int, []byte) {
@@ -574,7 +793,7 @@ func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
 	if err := db.QueryRow(t.Context(), `select managed_recipient from enrollments where id=$1`, pod.enrollmentID).Scan(&recipient); err != nil {
 		t.Fatalf("read the enrollment's verified recipient: %v", err)
 	}
-	if recipient.Owner != personPodPerson || recipient.OwnerIssuer != managedFixtureIssuer ||
+	if recipient.IsEngineering() || recipient.Owner != personPodPerson || recipient.OwnerIssuer != managedFixtureIssuer ||
 		recipient.OwnerSubject != "12345" || recipient.WorkspaceID != "12345" || recipient.PodUID != live.podUID ||
 		recipient.Parent.UID != live.parentUID || recipient.Launcher != managedFixtureLauncher {
 		t.Fatal("the enrollment did not retain the verified owner, launch, Pod and parent")
@@ -624,7 +843,7 @@ func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
 		t.Fatalf("approved request got %d %s; want a granted request", status, response)
 	}
 	for _, changed := range []struct {
-		name string
+		name   string
 		change func(*managedFixture)
 	}{
 		{"parent replacement", func(next *managedFixture) { next.parentUID = "new-parent-uid" }},
@@ -720,10 +939,10 @@ func (b managedPersonPodBroker) airlockGrant(recipient pod, name, podProof strin
 	}
 	b.decode(body, &release)
 	if release.Airlock == nil || release.Airlock.ProxyPassword == "" ||
-		release.Airlock.Names[name].Slots[requests.SlotValue] == "" || release.Airlock.RequirePodProof != (podProof != "") {
+		release.Airlock.Names[name].Slots["value"] == "" || release.Airlock.RequirePodProof != (podProof != "") {
 		b.t.Fatalf("grant release for %s did not issue the expected Airlock credential", name)
 	}
-	return managedAirlockGrant{*granted.GrantID, release.Airlock.ProxyPassword, release.Airlock.Names[name].Slots[requests.SlotValue]}
+	return managedAirlockGrant{*granted.GrantID, release.Airlock.ProxyPassword, release.Airlock.Names[name].Slots["value"]}
 }
 
 func managedProxyTransport(addr string, roots *x509.CertPool, grant managedAirlockGrant, podProof string) *http.Transport {
@@ -756,10 +975,37 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	provider := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true,
 	})
-	github.AnswerWith(provider.Answer)
 	isMint := func(seen proxyrulestest.Request) bool {
 		return seen.Method == http.MethodPost && strings.HasSuffix(seen.Path, "/access_tokens")
 	}
+	var lastMinted atomic.Pointer[string]
+	answerProvider := func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+		if !isMint(seen) {
+			return provider.Answer(w, r, seen)
+		}
+		minted := httptest.NewRecorder()
+		if !provider.Answer(minted, r, seen) {
+			return false
+		}
+		if minted.Code >= http.StatusOK && minted.Code < http.StatusMultipleChoices {
+			var body struct {
+				Token string `json:"token"`
+			}
+			if err := json.Unmarshal(minted.Body.Bytes(), &body); err != nil || body.Token == "" {
+				t.Error("the provider stand returned no installation token")
+				lastMinted.Store(nil)
+			} else {
+				lastMinted.Store(&body.Token)
+			}
+		}
+		for key, values := range minted.Header() {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(minted.Code)
+		_, _ = w.Write(minted.Body.Bytes())
+		return true
+	}
+	github.AnswerWith(answerProvider)
 	mints := func() int {
 		count := 0
 		for _, seen := range github.Requests() {
@@ -821,14 +1067,14 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 		if isMint(seen) && replaceOnMint.Swap(false) {
 			b.state.Store(&replacement)
 		}
-		return provider.Answer(w, r, seen)
+		return answerProvider(w, r, seen)
 	})
 	proxyClient := func(grant managedAirlockGrant, podProof string) proxied {
 		transport := managedProxyTransport(addr, roots, grant, podProof)
 		t.Cleanup(transport.CloseIdleConnections)
 		return proxied{grantID: grant.id, placeholder: grant.placeholder, client: &http.Client{Transport: transport, Timeout: 30 * time.Second}}
 	}
-	refusedCONNECT := func(grant managedAirlockGrant, podProof, wantCode string) {
+	refusedCONNECT := func(grant managedAirlockGrant, podProof string, wantStatus int, wantCode string) {
 		t.Helper()
 		transport := managedProxyTransport(addr, roots, grant, podProof)
 		defer transport.CloseIdleConnections()
@@ -843,8 +1089,8 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 		if response != nil {
 			response.Body.Close()
 		}
-		if err == nil || status != http.StatusForbidden || code != wantCode || forwarded != "false" {
-			t.Fatalf("CONNECT answered %d %s, forwarded %q, client error %v; want proxy 403 %s", status, code, forwarded, err, wantCode)
+		if err == nil || status != wantStatus || code != wantCode || forwarded != "false" {
+			t.Fatalf("CONNECT answered %d %s, forwarded %q, client error %v; want proxy %d %s", status, code, forwarded, err, wantStatus, wantCode)
 		}
 	}
 	requireOrigin := func(client proxied, path string, reused bool) {
@@ -855,7 +1101,8 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 			t.Fatalf("GET %s answered %d (%s), reused=%t; want a forwarded 200, reused=%t", path, response.StatusCode, body, joined, reused)
 		}
 		seen := upstream.Requests()[seenBefore:]
-		if len(seen) != 1 || seen[0].Path != path || !strings.HasPrefix(authorizationOf(seen), "Bearer ") ||
+		minted := lastMinted.Load()
+		if minted == nil || len(seen) != 1 || seen[0].Path != path || authorizationOf(seen) != "Bearer "+*minted ||
 			strings.Contains(authorizationOf(seen), client.placeholder) || len(seen[0].Header.Values(oauthwire.ManagedPodProofHeader)) != 0 {
 			t.Fatalf("GET %s did not reach the origin with only the minted credential", path)
 		}
@@ -870,23 +1117,20 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 		}
 	}
 
-	ordinary := b.enroll(b.logIn(rereadService, rereadLoginAccount), "ordinary-pod", rereadPodAccount, "")
-	ordinaryGrant := b.airlockGrant(ordinary, readProfile, "")
-	requireOrigin(proxyClient(ordinaryGrant, ""), "/v1/ordinary", false)
-
 	managed := b.enrol(b.oldToken, b.live.podUID)
+	beforeMints := mints()
 	grant := b.airlockGrant(managed, readProfile, b.oldToken)
-	beforeMints, beforeOrigin := mints(), len(upstream.Requests())
-	refusedCONNECT(grant, "", "MANAGED_POD_PROOF_REQUIRED")
-	refusedCONNECT(grant, b.replacementToken, unverified)
-	if mints() != beforeMints || len(upstream.Requests()) != beforeOrigin {
+	beforeRefused, beforeOrigin := mints(), len(upstream.Requests())
+	refusedCONNECT(grant, "", http.StatusForbidden, "MANAGED_POD_PROOF_REQUIRED")
+	refusedCONNECT(grant, b.replacementToken, http.StatusForbidden, unverified)
+	if mints() != beforeRefused || len(upstream.Requests()) != beforeOrigin {
 		t.Fatal("a refused CONNECT minted or reached the origin")
 	}
 	hot := proxyClient(grant, b.oldToken)
 	requireOrigin(hot, "/v1/managed-first", false)
 	requireOrigin(hot, "/v1/managed-cached", true)
 	if got := mints() - beforeMints; got != 1 {
-		t.Fatalf("first and cached calls minted %d provider tokens; want one", got)
+		t.Fatalf("releasing the managed grant and using it twice minted %d provider tokens; want one", got)
 	}
 	reread.requireReads(hot, 1, "after the first and cached calls")
 	b.state.Store(&replacement)
@@ -930,8 +1174,8 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	}
 	reread.requireReads(hot, 1, "after refusing the freshly minted value")
 	beforeOrigin = len(upstream.Requests())
-	refusedCONNECT(grant, b.oldToken, unverified)
-	refusedCONNECT(grant, b.replacementToken, unverified)
+	refusedCONNECT(grant, b.oldToken, http.StatusForbidden, unverified)
+	refusedCONNECT(grant, b.replacementToken, http.StatusForbidden, unverified)
 	if mints() != beforeMints+1 || len(upstream.Requests()) != beforeOrigin {
 		t.Fatal("a placeholder from before replacement minted again or reached the origin")
 	}
@@ -939,6 +1183,24 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	current := b.enrol(b.replacementToken, replacement.podUID)
 	fresh := b.airlockGrant(current, readProfile, b.replacementToken)
 	requireOrigin(proxyClient(fresh, b.replacementToken), "/v1/new-recipient", false)
+
+	ordinary := b.enroll(b.logIn(rereadService, rereadLoginAccount), "ordinary-pod", rereadPodAccount, "")
+	ordinaryGrant := b.airlockGrant(ordinary, readProfile, "")
+	requireOrigin(proxyClient(ordinaryGrant, ""), "/v1/ordinary", false)
+
+	if _, err := reread.db.Exec(t.Context(), `update launcher_credentials set service='person', operator=$2
+		where id=(select launcher_credential_id from enrollments where id=$1)`, ordinary.enrollmentID, personPodPerson); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reread.db.Exec(t.Context(), `update enrollments set operator=$2, subject=$3, issuer=$4
+		where id=$1`, ordinary.enrollmentID, personPodPerson, podPersonAccount, b.issuer.URL()); err != nil {
+		t.Fatal(err)
+	}
+	beforeMints, beforeOrigin = mints(), len(upstream.Requests())
+	refusedCONNECT(ordinaryGrant, "", http.StatusProxyAuthRequired, "GRANT_NOT_LIVE")
+	if mints() != beforeMints || len(upstream.Requests()) != beforeOrigin {
+		t.Fatal("the retired owner-label grant minted or reached the origin")
+	}
 }
 
 func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
@@ -1086,5 +1348,268 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 			t.Fatalf("agent-secrets enroll --pod as %s exited %d with enrollment %q, want a refusal %s\nstderr: %s",
 				refused.name, code, pod.enrollmentID, refused.code, stderr)
 		}
+	}
+}
+
+func TestEngineeringRolePodEnrollment(t *testing.T) {
+	t.Parallel()
+	const (
+		api        = "launch.example.com/v1"
+		requestID  = "ee40e4be-358f-45ce-8bcc-ba8d84d4d73f"
+		requestUID = "920c0267-ee57-4a65-a8d3-052d4dde3bd8"
+		workloadID = "e5353360-f1b6-4ea4-aa06-2976abeac67d"
+		name       = "agent-session-" + workloadID
+		sessionID  = "03853bd7-f61f-48c0-a2f0-89ce959ee458"
+		podUID     = "engineering-pod-uid"
+		sandboxUID = "engineering-sandbox-uid"
+		accountUID = "fixture-engineering-account-uid"
+		generation = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	)
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "worker-key")
+	checkoutToken := mintNamedPodToken(t, issuer, key, podPersonAccount, personPodAudience, podUID, name)
+	recordedToken := mintNamedPodToken(t, issuer, key, podPersonAccount, exchangeAudience, podUID, name)
+	type launchState struct {
+		mode, generation, liveGeneration, podUID, sandboxUID, requestUID, recorded, accountUID string
+		missingRequest                                                                         bool
+	}
+	live := launchState{mode: "engineering-role", generation: generation, liveGeneration: generation,
+		podUID: podUID, sandboxUID: sandboxUID, requestUID: requestUID, recorded: sessionID, accountUID: accountUID}
+	var state atomic.Pointer[launchState]
+	state.Store(&live)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+requesterMintedToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		x := state.Load()
+		marks := map[string]string{"agent-session/launch-mode": x.mode, "agent-session/launch-request": requestID,
+			"agent-session/launch-request-uid": requestUID, "agent-session/launch-generation": x.generation}
+		metadata := func(name, uid string) map[string]any {
+			return map[string]any{"name": name, "namespace": "engineering", "uid": uid}
+		}
+		encode := func(version, kind string, meta map[string]any, extra map[string]any) {
+			extra["apiVersion"], extra["kind"], extra["metadata"] = version, kind, meta
+			_ = json.NewEncoder(w).Encode(extra)
+		}
+		switch r.URL.Path {
+		case "/apis/authentication.k8s.io/v1/tokenreviews":
+			var review struct {
+				Spec struct {
+					Token     string   `json:"token"`
+					Audiences []string `json:"audiences"`
+				} `json:"spec"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&review); r.Method != http.MethodPost || err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			audience := map[string]string{checkoutToken: personPodAudience, recordedToken: exchangeAudience}[review.Spec.Token]
+			encode("authentication.k8s.io/v1", "TokenReview", nil, map[string]any{"status": map[string]any{
+				"authenticated": audience != "" && slices.Contains(review.Spec.Audiences, audience),
+				"audiences":     []string{audience},
+				"user": map[string]any{"username": podPersonAccount, "uid": x.accountUID, "extra": map[string][]string{
+					"authentication.kubernetes.io/pod-name": {name}, "authentication.kubernetes.io/pod-uid": {podUID},
+				}},
+			}})
+		case "/api/v1/namespaces/engineering/pods/" + name:
+			meta := metadata(name, x.podUID)
+			marks["agent-session/omp-session"] = x.recorded
+			meta["annotations"] = marks
+			meta["ownerReferences"] = []podperson.OwnerReference{{APIVersion: podperson.SandboxAPIVersion, Kind: podperson.SandboxKind,
+				Name: name, UID: sandboxUID, Controller: true}}
+			encode("v1", "Pod", meta, map[string]any{"status": map[string]string{"phase": "Pending"}})
+		case "/apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + name:
+			meta := metadata(name, x.sandboxUID)
+			marks["agent-session/recorded-session"] = sessionID
+			meta["annotations"] = marks
+			meta["ownerReferences"] = []podperson.OwnerReference{{APIVersion: api, Kind: "EngineeringLaunch",
+				Name: requestID, UID: requestUID, Controller: true}}
+			encode(podperson.SandboxAPIVersion, podperson.SandboxKind, meta, map[string]any{"spec": map[string]any{
+				"podTemplate": map[string]any{"metadata": map[string]any{"annotations": marks}},
+			}})
+		case "/apis/" + api + "/namespaces/engineering/engineeringlaunches/" + requestID:
+			if x.missingRequest {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"kind":"Status","reason":"NotFound"}`))
+				return
+			}
+			encode(api, "EngineeringLaunch", metadata(requestID, x.requestUID), map[string]any{
+				"spec":   map[string]string{"generation": generation},
+				"status": map[string]string{"state": "Pending", "workloadId": workloadID, "podUid": podUID, "sandboxUid": sandboxUID},
+			})
+		case "/api/v1/namespaces/engineering/configmaps/engineering-session-launch":
+			encode("v1", "ConfigMap", metadata("engineering-session-launch", "release-marker-uid"), map[string]any{
+				"data": map[string]string{"generation": x.liveGeneration},
+			})
+		default:
+			t.Errorf("unexpected Engineering worker request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(worker.Close)
+	settings, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: {
+		API: worker.URL, Audience: personPodAudience, Namespaces: []string{"engineering"},
+		NamePrefix: "test-", ClassAnnotation: "example.com/class", OwnerAnnotation: "example.com/owner", LauncherAnnotation: "example.com/launcher",
+		Engineering: &podperson.EngineeringSettings{
+			LaunchAPI: api, ReleaseConfig: "engineering-session-launch", ExchangeAudience: exchangeAudience,
+			ServiceAccountUID: accountUID,
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	github, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(github.Close)
+	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+		Installations: map[string]int64{"acme-org": 7}, Repositories: map[string][]string{"acme-org": {"checkout"}},
+	}).Answer)
+	secrets := &requesterStore{path: filepath.Join(t.TempDir(), "memory-secrets.json"), rows: []memory.Secret{
+		requesterRow("CHECKOUT_APP", policy.OwnerShared, policy.TierAgent, policytest.TypeValue(policy.TypeGitHubApp), map[string]string{
+			policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: "acme-org",
+		}),
+	}}
+	secrets.write(t)
+	profiles := profilesFile(t, `{"profiles":[
+		{"name":"GITHUB_READ","source":"CHECKOUT_APP","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}},
+		{"name":"GITHUB_ADMIN_READ","source":"CHECKOUT_APP","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}}
+	]}`)
+	binary, giveUp := brokerGivingUp(t)
+	databaseURL := storetest.URL(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append([]string{
+		giveUp, "BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_LISTEN_ADDR=127.0.0.1:0", "BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory", "BROKER_MEMORY_SECRETS_FILE=" + secrets.path,
+		"BROKER_K8S_OIDC_ISSUER=" + podPersonCluster + "=" + issuer.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
+		"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering,
+		"BROKER_PERSON_POD_ISSUER=" + podPersonCluster, "BROKER_PERSON_POD_API=" + worker.URL,
+		"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader, "BROKER_PERSON_DOMAIN=example.com",
+		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader, "BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
+		"BROKER_MANAGED_PERSON_PODS=" + string(settings),
+		"BROKER_PROFILES_FILE=" + profiles, "BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + github.URL(),
+		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience, "BROKER_EXCHANGE_K8S_ISSUER=" + podPersonCluster,
+	}, startFakeGoogle(t).env()...)})
+	base, cli := "http://"+broker.Addr, buildAgentSecrets(t)
+	tokenFile, keyDir := filepath.Join(t.TempDir(), "checkout-token"), filepath.Join(t.TempDir(), "keys")
+	writeWhole(t, tokenFile, checkoutToken)
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		result := runAtStart(t, "agent-secrets "+strings.Join(args, " "), cli,
+			append(agentSecretsEnv(base, keyDir), "AGENT_SECRETS_POD_PROOF_TOKEN_FILE="+tokenFile), args...)
+		return result.exit, result.stdout, result.stderr
+	}
+	args := []string{"enroll", "--pod", "--pod-token-file", tokenFile, "--out", keyDir}
+	if code, stdout, stderr := run(append(slices.Clone(args), "--service", "fixture-launcher")...); code == 0 ||
+		strings.TrimSpace(stdout) != "" || !strings.Contains(stderr, "ACCOUNT_NOT_LISTED") {
+		t.Fatalf("the role Pod asked for a different service: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr := run(args...)
+	id := strings.TrimSpace(stdout)
+	if code != 0 || id == "" {
+		t.Fatalf("Engineering role enrollment exited %d with stdout %q and stderr %q", code, stdout, stderr)
+	}
+	db := connectToBroker(t, databaseURL)
+	var matches bool
+	if err := db.QueryRow(t.Context(), `select operator is null and session_id=$2 and
+		managed_recipient->'engineering'->>'generation'=$3 and managed_recipient->'engineering'->>'service_account_uid'=$4
+		from enrollments where id=$1`, id, sessionID, generation, accountUID).Scan(&matches); err != nil || !matches {
+		t.Fatalf("Engineering role enrollment bound without a person = %t, error %v", matches, err)
+	}
+	if code, stdout, stderr := run(args...); code != 0 || strings.TrimSpace(stdout) != id {
+		t.Fatalf("Engineering role renewal exited %d with stdout %q and stderr %q", code, stdout, stderr)
+	}
+	if code, _, stderr := run("GITHUB_ADMIN_READ", "--target", "acme-org/checkout", "--", "true"); code == 0 || !strings.Contains(stderr, "PROFILE_REFUSED") {
+		t.Fatalf("Engineering role adjacent profile exited %d with stderr %q; want PROFILE_REFUSED", code, stderr)
+	}
+	code, stdout, stderr = run("request", "GITHUB_READ", "--json", "--reason", "fixture checkout")
+	b := podBroker{t: t, base: base}
+	var grant requestReply
+	if code != 0 {
+		t.Fatalf("Engineering role checkout grant exited %d with stdout %q and stderr %q", code, stdout, stderr)
+	}
+	b.decode([]byte(stdout), &grant)
+	if grant.State != "granted" || grant.GrantID == nil {
+		t.Fatalf("Engineering role checkout request = %s; want a grant", stdout)
+	}
+	if code, _, stderr := run("GITHUB_READ=FIXTURE_TOKEN", "--target", "acme-org/checkout", "--", "sh", "-c", `test -n "$FIXTURE_TOKEN"`); code != 0 {
+		t.Fatalf("Engineering role checkout exited %d with stderr %q", code, stderr)
+	}
+	if !slices.ContainsFunc(github.Requests(), func(r proxyrulestest.Request) bool {
+		return r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/access_tokens")
+	}) {
+		t.Fatal("Engineering role checkout did not mint an installation token")
+	}
+	url := "/v1/grants/" + *grant.GrantID + "/values"
+	code, stdout, stderr = run("sign", "--method", http.MethodPost, "--url", base+url)
+	if code != 0 {
+		t.Fatalf("signing the role release exited %d with stderr %q", code, stderr)
+	}
+	if status, body := b.post(url, map[string]string{"Proof": strings.TrimSpace(stdout)}, nil); status != http.StatusForbidden ||
+		!strings.Contains(string(body), "MANAGED_POD_PROOF_REQUIRED") {
+		t.Fatalf("Engineering role release without current proof returned %d %s", status, body)
+	}
+	brokerClient := newLiveBroker(broker.Addr, proofKey(t))
+	if status, body := brokerClient.exchange(t, exchangeForm(recordedToken, sessionID)); status != http.StatusOK || body["access_token"] == nil {
+		t.Fatalf("Engineering role recorded exchange returned %d; want an access token", status)
+	}
+	if status, _ := brokerClient.exchange(t, exchangeForm(recordedToken, workloadID)); status == http.StatusOK {
+		t.Fatal("the recorded exchange accepted a session other than the Watch assignment")
+	}
+	if status, _ := brokerClient.exchange(t, exchangeForm(checkoutToken, sessionID)); status == http.StatusOK {
+		t.Fatal("the checkout audience could exchange for a recorded agent credential")
+	}
+	for _, mutation := range []struct {
+		name   string
+		change func(*launchState)
+	}{
+		{"mode", func(s *launchState) { s.mode = "personal" }},
+		{"same-name Pod replacement", func(s *launchState) { s.podUID = "replacement-pod" }},
+		{"same-name Sandbox replacement", func(s *launchState) { s.sandboxUID = "replacement-sandbox" }},
+		{"request UID", func(s *launchState) { s.requestUID = "549e2b4b-bb02-4181-8410-4cdbbb7b70b0" }},
+		{"release generation", func(s *launchState) { s.liveGeneration = "release-2" }},
+		{"recorded assignment", func(s *launchState) { s.recorded = "fff74f78-cb37-4c7f-867a-e70877b13bec" }},
+		{"missing recorded assignment", func(s *launchState) { s.recorded = "" }},
+		{"same-name ServiceAccount replacement", func(s *launchState) { s.accountUID = "replacement-account-uid" }},
+		{"missing ServiceAccount UID", func(s *launchState) { s.accountUID = "" }},
+		{"removed request", func(s *launchState) { s.missingRequest = true }},
+	} {
+		t.Run(mutation.name, func(t *testing.T) {
+			changed := live
+			mutation.change(&changed)
+			state.Store(&changed)
+			defer state.Store(&live)
+			if changed.accountUID != live.accountUID {
+				login := managedPersonPodBroker{podBroker: b}
+				if by, status, answer := login.managedLogin(checkoutToken); status != http.StatusForbidden ||
+					by.credentialID != "" || !strings.Contains(string(answer), "MANAGED_POD_UNVERIFIED") {
+					t.Fatalf("role login after ServiceAccount replacement returned %d; want MANAGED_POD_UNVERIFIED", status)
+				}
+			}
+			if changed.accountUID != live.accountUID || changed.recorded != live.recorded {
+				if status, answer := brokerClient.exchange(t, exchangeForm(recordedToken, sessionID)); status != http.StatusBadRequest || answer["access_token"] != nil {
+					t.Fatalf("role exchange after %s returned %d; want 400 with no token", mutation.name, status)
+				}
+			}
+			for _, path := range []string{url, "/v1/enrollments/" + id + "/renew"} {
+				code, proof, stderr := run("sign", "--method", http.MethodPost, "--url", base+path)
+				if code != 0 {
+					t.Fatalf("signing %s exited %d with stderr %q", path, code, stderr)
+				}
+				header := map[string]string{"Proof": strings.TrimSpace(proof), oauthwire.ManagedPodProofHeader: checkoutToken}
+				var body any
+				if strings.HasSuffix(path, "/renew") {
+					body = map[string]string{"pod_token": checkoutToken}
+				}
+				status, answer := b.post(path, header, body)
+				if status != http.StatusForbidden ||
+					(changed.accountUID != live.accountUID && !strings.Contains(string(answer), "MANAGED_POD_UNVERIFIED")) {
+					t.Fatalf("%s after %s returned %d; want a refusal", path, mutation.name, status)
+				}
+			}
+		})
 	}
 }

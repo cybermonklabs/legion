@@ -47,6 +47,7 @@ func (a *APIServer) ReviewToken(ctx context.Context, token string, audiences []s
 			Audiences     []string `json:"audiences"`
 			User          struct {
 				Username string              `json:"username"`
+				UID      string              `json:"uid"`
 				Extra    map[string][]string `json:"extra"`
 			} `json:"user"`
 		} `json:"status"`
@@ -63,10 +64,12 @@ func (a *APIServer) ReviewToken(ctx context.Context, token string, audiences []s
 		}
 		return ""
 	}
-	forAudiences := slices.ContainsFunc(answer.Status.Audiences, func(audience string) bool { return slices.Contains(audiences, audience) })
+	reviewed := slices.DeleteFunc(answer.Status.Audiences, func(audience string) bool {
+		return !slices.Contains(audiences, audience)
+	})
 	return Review{
-		Authenticated: answer.Status.Authenticated && forAudiences, Username: answer.Status.User.Username,
-		PodName: first(extraPodName), PodUID: first(extraPodUID),
+		Authenticated: answer.Status.Authenticated && len(reviewed) != 0, Username: answer.Status.User.Username,
+		UserUID: answer.Status.User.UID, Audiences: reviewed, PodName: first(extraPodName), PodUID: first(extraPodUID),
 	}, nil
 }
 
@@ -98,7 +101,7 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 		Name: answer.Metadata.Name, Namespace: answer.Metadata.Namespace,
 		Deleting: answer.Metadata.DeletionTimestamp != nil, Phase: answer.Status.Phase,
 		UID: answer.Metadata.UID, Labels: answer.Metadata.Labels,
-		Annotations: answer.Metadata.Annotations,
+		Annotations:       answer.Metadata.Annotations,
 		CreationTimestamp: answer.Metadata.CreationTimestamp, OwnerReferences: answer.Metadata.OwnerReferences,
 	}, nil
 }
@@ -117,6 +120,7 @@ func (a *APIServer) Sandbox(ctx context.Context, namespace, name string) (Sandbo
 			DeletionTimestamp *string           `json:"deletionTimestamp"`
 			Annotations       map[string]string `json:"annotations"`
 			Labels            map[string]string `json:"labels"`
+			OwnerReferences   []OwnerReference  `json:"ownerReferences"`
 		} `json:"metadata"`
 		Spec struct {
 			ManagedBy   string `json:"managedBy"`
@@ -137,7 +141,8 @@ func (a *APIServer) Sandbox(ctx context.Context, namespace, name string) (Sandbo
 		Name: answer.Metadata.Name, Namespace: answer.Metadata.Namespace, UID: answer.Metadata.UID,
 		Deleting: answer.Metadata.DeletionTimestamp != nil, Annotations: answer.Metadata.Annotations,
 		Labels: answer.Metadata.Labels, ManagedBy: answer.Spec.ManagedBy,
-		TemplateLabels: answer.Spec.PodTemplate.Metadata.Labels, TemplateAnnotations: answer.Spec.PodTemplate.Metadata.Annotations,
+		OwnerReferences: answer.Metadata.OwnerReferences,
+		TemplateLabels:  answer.Spec.PodTemplate.Metadata.Labels, TemplateAnnotations: answer.Spec.PodTemplate.Metadata.Annotations,
 	}, nil
 }
 

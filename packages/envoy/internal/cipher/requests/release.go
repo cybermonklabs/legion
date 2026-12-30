@@ -169,8 +169,8 @@ const ReleasedMessage = "broker: released a grant"
 // names it holds a live grant of gets that grant back (reuseLiveGrant) and its new reason goes
 // into no request row. A client from before either field sends neither.
 type ReleaseCall struct {
-	Command []string
-	Reason  string
+	Command  []string
+	Reason   string
 	PodToken string
 }
 

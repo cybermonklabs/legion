@@ -480,6 +480,15 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
 		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
 	}
+	if until := session.LegacyOwnerUntil; !until.IsZero() {
+		if !p.exchange.lifetimeClock().Now().Before(until) {
+			p.writeError(ctx, w, request, oauth2.ErrInvalidGrant.WithHint("The Pod owner-label grace period ended."))
+			return
+		}
+		if session.AdmittedUntil.IsZero() || until.Before(session.AdmittedUntil) {
+			session.AdmittedUntil = until
+		}
+	}
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {
@@ -507,6 +516,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
+		return
+	}
+	if until := session.LegacyOwnerUntil; !until.IsZero() && !p.exchange.lifetimeClock().Now().Before(until) {
+		p.writeError(ctx, w, request, oauth2.ErrInvalidGrant.WithHint("The Pod owner-label grace period ended."))
 		return
 	}
 	if err := p.store.Commit(txCtx); err != nil {
@@ -744,13 +757,11 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	session.Subject, session.Username = claims.Principal, claims.Principal
 	session.Principal, session.Instance, session.Fleet = claims.Principal, claims.Instance, claims.Fleet
 	session.AccessLifetime = claims.Lifetime
+	session.LegacyOwnerUntil = claims.LegacyOwnerUntil
 	written := subjectClaims
 	written.Session, written.Person, written.Service, written.Machine = claims.Session, claims.Person, claims.Service, claims.Actor
 	written.PersonPod = claims.PersonPod
-	written.SandboxUID = ""
-	if claims.PersonPod {
-		written.SandboxUID = claims.SandboxUID
-	}
+	written.SandboxUID = claims.SandboxUID
 	written.Introspectors = p.exchange.introspectorsOf(claims.Principal)
 	written.AccountIssuer, written.AccountSubject, written.CredentialCreatedAt = "", "", 0
 	written.Path, written.PathProblem, written.Programs = "", "", nil

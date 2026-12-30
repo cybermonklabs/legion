@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -49,13 +50,15 @@ func TestReviewTokenCreatesATokenReview(t *testing.T) {
 		_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":{"authenticated":true,
 			"user":{"username":"` + session + `","uid":"sa-uid","groups":["system:serviceaccounts"],
 			"extra":{"authentication.kubernetes.io/pod-name":["` + adaPodName + `"],"authentication.kubernetes.io/pod-uid":["` + adaPodUID + `"]}},
-			"audiences":["agent-secrets"]}}`))
+			"audiences":["agent-secrets","unrequested"]}}`))
 	})
 	review, err := server.ReviewToken(t.Context(), adaToken, []string{"agent-secrets", "broker-exchange"})
 	if err != nil {
 		t.Fatalf("ReviewToken: %v", err)
 	}
-	if want := (podperson.Review{Authenticated: true, Username: session, PodName: adaPodName, PodUID: adaPodUID}); review != want {
+	want := podperson.Review{Authenticated: true, Username: session, UserUID: "sa-uid",
+		PodName: adaPodName, PodUID: adaPodUID, Audiences: []string{"agent-secrets"}}
+	if !reflect.DeepEqual(review, want) {
 		t.Errorf("ReviewToken = %+v, want %+v", review, want)
 	}
 	if sent.APIVersion != "authentication.k8s.io/v1" || sent.Kind != "TokenReview" || sent.Spec.Token != adaToken ||
