@@ -373,7 +373,7 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select t.tablename, case when t.tablename = 'events' then (
 			select string_agg('e.' || quote_ident(a.attname), ', ' order by a.attnum) from pg_attribute a
-			where a.attrelid = 'public.events'::regclass and a.attnum > 0 and not a.attisdropped
+			where a.attrelid = pg_catalog.to_regclass('public.events') and a.attnum > 0 and not a.attisdropped
 			  and a.attname <> all($1::text[])) end
 		from pg_tables t
 		where t.schemaname = 'public'
