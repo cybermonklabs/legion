@@ -966,6 +966,7 @@ var RowSecurityClasses = RowSecurityList{
 	"github_repository_visibility":         {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_snippet_files":                 {Class: RowSecurityServer, Holds: "a repository, a path and the file's text", Requests: true},
 	"github_snippet_refs":                  {Class: RowSecurityServer, Holds: "a repository and a path", Requests: true},
+	"outbox_role_given_up_notes":           {Class: RowSecurityServer, Holds: "a role, a stretch of its kept lane that Envoy gave up and the session the outbox tells of it"},
 	"outbox_role_undelivered_notes":        {Class: RowSecurityServer, Holds: "an event, its issue and its role, until a notice names it"},
 	"going_run_grants":                     {Class: RowSecurityServer, Holds: "a run, and the person and the token it acts for", Requests: true},
 	"issue_facts_computed":                 {Class: RowSecurityServer, Holds: "a project", Requests: true},
