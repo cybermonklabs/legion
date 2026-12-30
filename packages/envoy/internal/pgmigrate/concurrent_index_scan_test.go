@@ -176,3 +176,33 @@ func TestTheScannerRefusesEachShapeConcurrentIndexRefuses(t *testing.T) {
 		})
 	}
 }
+
+func TestANameIsFoldedAndTruncatedAsPostgreSQLDoes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		text string
+		want string
+	}{
+		{"unquoted case", "MiXeD_É", "mixed_É"},
+		{"quoted case", `"MiXeD_É"`, "MiXeD_É"},
+		{"doubled quote", `"r""oute"`, `r"oute`},
+		{"63 ASCII bytes", strings.Repeat("A", 63), strings.Repeat("a", 63)},
+		{"64 ASCII bytes", strings.Repeat("A", 64), strings.Repeat("a", 63)},
+		{"quoted ASCII bytes", `"` + strings.Repeat("A", 64) + `"`, strings.Repeat("A", 63)},
+		{"UTF8 fits", strings.Repeat("A", 61) + "é", strings.Repeat("a", 61) + "é"},
+		{"UTF8 retained before truncation", strings.Repeat("A", 61) + "éZ", strings.Repeat("a", 61) + "é"},
+		{"UTF8 crosses boundary", strings.Repeat("A", 62) + "é", strings.Repeat("a", 62)},
+		{"quoted UTF8 crosses boundary", `"` + strings.Repeat("A", 62) + "é" + `"`, strings.Repeat("A", 62)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := headReader{sql: tc.text}
+			if failure := lexSQL(tc.text, true, func(token sqlToken) { r.tokens = append(r.tokens, token) }, nil); failure != -1 {
+				t.Fatalf("lexSQL(%q) failed at byte %d", tc.text, failure)
+			}
+			if name, err := r.name("a name"); err != nil || name != tc.want || r.at != len(r.tokens) {
+				t.Errorf("name(%q) = (%q, %v) with %d of %d tokens read, want %q with all read", tc.text, name, err, r.at, len(r.tokens), tc.want)
+			}
+		})
+	}
+}

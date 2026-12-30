@@ -19,6 +19,9 @@ The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
+By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
+With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
+`processwrapper-sandbox` does not isolate the network.
 
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 A target's `gotags` reach a third-party package only if the tag selects files of the standard library, as `netgo` does, or if `_THIRD_PARTY_TAGS` in [`rules_go-control-patch-config.patch`](../../bazel/patches/rules_go-control-patch-config.patch) lists it, as it lists `pgquery_cgo`.
@@ -26,6 +29,11 @@ For every other tag in `gotags`, all targets share one build of each third-party
 `race` always reaches third-party packages.
 A package is third-party if its import path starts with none of that patch's `_MAIN_IMPORTPATHS`.
 Gazelle also leaves out a module's files that need a tag such as `pgquery_cgo`, unless a `go_deps.gazelle_override` in `MODULE.bazel` gives that module the directive `gazelle:build_tags <tag>`; no module has one today.
+
+The cipher and broker time-unit test binaries set a link-time string with `x_defs` instead of propagating a Go tag to their dependencies.
+Host Go builds select the same hook with `cipher_test_time_unit`, and the Bazel vet matrix keeps checking those tagged sources.
+The backoff test binary still uses `cipher_test_backoff` because it selects hooks in its Go dependencies.
+
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Final Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
 This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
@@ -34,17 +42,16 @@ The WebAssembly parser uses the PostgreSQL protocol buffer types without linking
 The daemon's SQL checker imports the native parser directly.
 
 A test runs under its own `HOME`.
-A cacheable test under `--config=ci` starts with a fixed `PATH` and declares the managed programs it runs in `tools`.
-The launcher reserves managed program names so that a missing declaration fails even when the runner has that program installed.
+With `--config=ci`, a test starts with a fixed `PATH` by default and declares the managed programs it runs in `tools`.
+The launcher shadows the names listed in `bazel/sh/test-path.sh` when it finds them on the system path.
 The test wrapper then puts the declared runfiles first on `PATH`.
 `LEGION_PLATFORM` keys the system programs permitted outside the declared tools.
-An external test can inherit the caller's `PATH`, since Bazel does not reuse its result.
 In a developer run, the launcher removes directories of mise shims because the shims would read the caller's configuration from the sandbox and refuse it.
 
 Go package builds run the standard vet analyzers through rules_go's `nogo` validation.
 `//packages/daemon/internal/platform/pg/gatewalk:gatewalk_test` reads the daemon's non-test source by syntax and fails on each use that opens the database, or writes past the leader gate, and that its list does not hold.
-The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
-`//packages/envoy:code_rules_vet_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
+The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:go_vet_darwin`, fail on findings from the package builds for their platform and build tags.
+`//packages/envoy:go_vet_linux_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
@@ -68,10 +75,9 @@ A tagged test still gets the local Go test sources that its tag selector scans.
 Declare any other file the test opens, such as an adjacent extract or the package's `BUILD.bazel`, in that target's `data`.
 An edit to an undeclared file does not invalidate the test; an edit to the test's own attributes, such as its arguments, dependencies or data, still does.
 A test that lists its working directory should look for the files it actually reads, such as `filepath.Glob("*.go")` when it examines Go sources, and declare that same set in `data`.
-For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
+For a Bun or shell test that invokes the declared Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
-A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
 A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from the build graph, not by running `go` itself.
 Where the change leaves what importers of the package compile against as it was (another content of an embedded file, a statement added on an existing line of a function the compiler does not inline), link the program again with that one package changed: `link_variant` (`bazel/go/variant.bzl`), as `dispatch_next_release_build` (`packages/envoy/cmd/dispatch/server_variants.bzl`) makes release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
 A `go build` in an action of its own compiles the whole module from nothing at each change of any of it, minutes of a 4-CPU runner.
@@ -152,6 +158,7 @@ Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispa
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
 Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+`bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists every test target of `cmd/dispatch`: the shards and the other targets, such as `dispatch_memory_test`.
 
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.

@@ -3,25 +3,28 @@ set -euo pipefail
 
 case ${1-} in
   --list)
-    printf '%s\n' judge copy measure quality
+    printf '%s\n' judge copy copy-job measure quality
     exit 0
     ;;
   judge)
     modules=(quality_judge_test)
     ;;
   copy)
-    modules=(copy_frames_test copy_run_test copy_run_job_test copy_rates_test
+    modules=(copy_frames_test copy_run_test copy_rates_test
              copy_token_test copy_cache_test copy_coverage_test)
     ;;
+  copy-job)
+    modules=(copy_run_job_test)
+    ;;
   measure)
-    modules=(pg_test stream_test measure_test dispatch_read_test)
+    modules=(pg_test stream_test measure_test dispatch_read_test run_search_text_test)
     ;;
   quality)
     modules=(quality_run_test quality_score_test quality_rerank_test quality_outcome_test
              quality_gate_test quality_leave_out_test quality_output_test quality_candidates_test)
     ;;
   *)
-    echo 'usage: unittest.test.sh --list | judge | copy | measure | quality' >&2
+    echo 'usage: unittest.test.sh --list | judge | copy | copy-job | measure | quality' >&2
     exit 2
     ;;
 esac

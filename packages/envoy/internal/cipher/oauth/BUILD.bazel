@@ -35,6 +35,7 @@ go_library(
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/fold",
@@ -107,6 +108,7 @@ go_test(
         "rotation_test.go",
         "second_signin_test.go",
         "session_admit_test.go",
+        "session_list_test.go",
         "session_path_carry_test.go",
         "session_path_test.go",
         "testmain_test.go",
@@ -155,6 +157,7 @@ go_test(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
@@ -196,5 +199,6 @@ exports_files(
     ],
     visibility = [
         "//packages/cipher-client:__pkg__",
+        "//packages/envoy/internal/redact:__pkg__",
     ],
 )

@@ -7,10 +7,11 @@ data=$dir/data
 sockets=$dir/sockets
 aside=$dir/data.reset
 init=$dir/data.init
+broken=$dir/data.broken
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
-max_connections=1143
+max_connections=1183
 
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
@@ -207,49 +208,74 @@ start_command() {
 	fi
 }
 
+start_cluster() {
+	mkdir -p "$data" "$sockets" || die "making $data and $sockets failed"
+	chmod 700 "$data" || die "making $data mode 700 failed"
+	if [ ! -f "$data/PG_VERSION" ]; then
+		has_collation || no_collation
+		rm -rf -- "$init" || die "removing $init, which an earlier start left, failed"
+		"$bin/initdb" --pgdata "$init" --username "$superuser" --auth-local=trust \
+			--auth-host=trust --encoding=UTF8 --locale-provider=libc --locale="$collation" \
+			--no-sync > "$log" 2>&1 ||
+			die "initdb failed; $log holds its output"
+		rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"
+		mv -- "$init" "$data" || die "moving the new cluster in $init to $data failed"
+	fi
+	# A start interrupted after initdb may leave its trust-all pg_hba.conf behind, so replace
+	# it before every launch. The superuser must remain socket-only. A socket-only cluster
+	# also needs its DSN's user admitted locally.
+	{
+		printf '%s\n' "local all  $superuser  trust"
+		[ -z "$socket_only" ] || printf '%s\n' "local all  $user  trust"
+		printf '%s\n' \
+			"host  all  $superuser  all  reject" \
+			"host  all  all  127.0.0.1/32 trust" \
+			"host  all  all  0.0.0.0/0 reject"
+	} > "$data/pg_hba.conf" ||
+		die "writing $data/pg_hba.conf failed"
+	if [ -f "$data/postmaster.pid" ] || [ -e "$sockets/.s.PGSQL.$port.lock" ]; then
+		if ! answering; then
+			! holders "$data" ||
+				die "a process still runs in $data, so the server that left $data/postmaster.pid is not gone: refusing to clear it"
+			rm -f "$data/postmaster.pid" "$sockets/.s.PGSQL.$port.lock" ||
+				die "removing $data/postmaster.pid and $sockets/.s.PGSQL.$port.lock, which a server that is gone left, failed"
+		fi
+	fi
+	# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
+	start_command "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
+		--options "-p $port -k $sockets -c listen_addresses=$listen -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
+		start >> "$log" 2>&1
+}
+
+recovery_failed() {
+	tail -c "+$(($1 + 1))" "$log" | grep -q 'startup process failure'
+}
+
 start() {
 	if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
 		process_began=$(date +%s%N)
 	fi
 	own_log
 	bin=$(bindir)
-	mkdir -p "$data" "$sockets"
-	chmod 700 "$data"
+	reason=
 	if ! listening; then
-		if [ ! -f "$data/PG_VERSION" ]; then
-			has_collation || no_collation
-			rm -rf -- "$init" || die "removing $init, which an earlier start left, failed"
-			"$bin/initdb" --pgdata "$init" --username "$superuser" --auth-local=trust \
-				--auth-host=trust --encoding=UTF8 --locale-provider=libc --locale="$collation" \
-				--no-sync > "$log" 2>&1 ||
-				die "initdb failed; $log holds its output"
-			rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"
-			mv -- "$init" "$data" || die "moving the new cluster in $init to $data failed"
+		logged=$(wc -c < "$log")
+		if ! start_cluster; then
+			recovery_failed "$logged" || die "pg_ctl start failed; $log holds its output"
+			reason=$(tail -c "+$((logged + 1))" "$log" | grep -E 'FATAL|PANIC' | grep -v 'the database system is' | tail -n 1)
+			rm -rf -- "$broken" || die "removing $broken, which an earlier start left, failed"
+			mv -- "$data" "$broken" || die "moving $data, whose crash recovery failed, aside to $broken failed"
+			start_cluster || die "pg_ctl start of the new cluster failed; $log holds its output"
 		fi
-		# A start interrupted after initdb may leave its trust-all pg_hba.conf behind, so replace
-		# it before every launch. The superuser must remain socket-only. A socket-only cluster
-		# also needs its DSN's user admitted locally.
-		{
-			printf '%s\n' "local all  $superuser  trust"
-			[ -z "$socket_only" ] || printf '%s\n' "local all  $user  trust"
-			printf '%s\n' \
-				"host  all  $superuser  all  reject" \
-				"host  all  all  127.0.0.1/32 trust" \
-				"host  all  all  0.0.0.0/0 reject"
-		} > "$data/pg_hba.conf" ||
-			die "writing $data/pg_hba.conf failed"
-		if [ -f "$data/postmaster.pid" ] || [ -e "$sockets/.s.PGSQL.$port.lock" ]; then
-			if ! answering; then
-				! holders "$data" ||
-					die "a process still runs in $data, so the server that left $data/postmaster.pid is not gone: refusing to clear it"
-				rm -f "$data/postmaster.pid" "$sockets/.s.PGSQL.$port.lock"
-			fi
-		fi
-		# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
-		start_command "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
-			--options "-p $port -k $sockets -c listen_addresses=$listen -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
-			start >> "$log" 2>&1 ||
-			die "pg_ctl start failed; $log holds its output"
+	fi
+	# $broken stays until the log says what was lost: a start that is cut before that leaves the
+	# line to the next one.
+	if [ -e "$broken" ]; then
+		replaced="$name: the crash recovery of the cluster in $data failed, so a new cluster replaced it and the databases it held are lost${reason:+: $reason}"
+		printf '%s\n' "$replaced" >> "$log" || die "appending the replacement's line to $log failed"
+		rm -rf -- "$broken" ||
+			echo "$name: deleting $broken, the cluster it replaced, failed; a later start deletes it" >&2
+		printf '%s\n' "$replaced"
 	fi
 	super -d template1 -c 'create extension if not exists vector' >> "$log" 2>&1 ||
 		die "create extension vector in template1 failed; $log holds its output"
@@ -351,7 +377,7 @@ reset_locked() {
 	done
 	line="$name: reset of the cluster in $data: $(human "${LEGION_TESTPG_FREE_BYTES:-}") free of $(human "${LEGION_TESTPG_SIZE_BYTES:-}") on its disk, under the floor of $(human "${LEGION_TESTPG_FLOOR_BYTES:-}"); $held"
 	printf '%s\n' "$line"
-	rm -rf -- "$aside" || die "reset: removing $aside, which an earlier reset left, failed"
+	rm -rf -- "$aside" "$broken" || die "reset: removing $aside and $broken, which an earlier reset or start left, failed"
 	if [ -e "$data" ]; then
 		mv -- "$data" "$aside" || die "reset: moving $data aside to $aside failed"
 	fi

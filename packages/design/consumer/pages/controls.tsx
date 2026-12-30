@@ -3,12 +3,14 @@ import {
   Button,
   Checkbox,
   CONTROL_ROW,
+  CONTROL_WRAP,
   Collapsible,
   Count,
   Description,
   Field,
   ICON_NAMES,
   IconButton,
+  type IconName,
   Input,
   Kbd,
   Radio,
@@ -23,10 +25,18 @@ import { type ReactNode, useId, useState } from "react";
 
 export const title = "Controls";
 
-const ICON_ROWS = [
-  ["icons", ICON_NAMES.slice(0, 4)],
-  ["icons-more", ICON_NAMES.slice(4)],
-] as const;
+const NAMED_ICON_ROWS = [
+  ["icons", ["clock", "chevron-down", "more", "order"]],
+  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
+  ["icons-solid", ["dots", "funnel", "info", "sliders"]],
+] as const satisfies readonly (readonly [string, readonly IconName[]])[];
+
+const IN_A_NAMED_ROW = new Set<IconName>(NAMED_ICON_ROWS.flatMap(([, names]) => [...names]));
+
+const ICON_ROWS: readonly (readonly [string, readonly IconName[]])[] = [
+  ...NAMED_ICON_ROWS,
+  ["icons-bar", ICON_NAMES.filter((name) => !IN_A_NAMED_ROW.has(name))],
+];
 
 const LONG_CHOICE =
   "release:read_every_build_of_the_shared_pipeline_and_each_of_its_records:with_the_artifacts_and_the_reports_each_of_them_kept";
@@ -60,16 +70,58 @@ export function Page() {
             Reject
           </Button>
           <IconButton icon="more" label="More" onClick={press} />
+          <IconButton
+            count={{ unit: "active filters", value: 3 }}
+            icon="sliders"
+            label="Options"
+            onClick={press}
+          />
         </div>
         <p role="status">Presses: {presses}</p>
       </Section>
-      <Section heading="Held">
-        <div className={CONTROL_ROW} data-row="held">
-          <Button onClick={press} refused="Checks have not passed">
-            Merge
+      <Section heading="Decision">
+        <div className={CONTROL_ROW} data-row="decision">
+          <Button onClick={press} variant="success-outline">
+            Approve
           </Button>
-          <Button onClick={press} pending variant="primary">
-            Save
+          <Button onClick={press} variant="danger-outline">
+            Decline
+          </Button>
+        </div>
+      </Section>
+      <Section heading="Held">
+        <div className="flex flex-col gap-4">
+          <div className={CONTROL_ROW} data-row="held">
+            <Button onClick={press} refused="Checks have not passed">
+              Merge
+            </Button>
+            <Button onClick={press} pending variant="primary">
+              Save
+            </Button>
+          </div>
+          <div className={CONTROL_ROW} data-row="held-looks">
+            <Button onClick={press} refused="Checks have not passed" variant="ghost">
+              Discard
+            </Button>
+            <Button onClick={press} refused="Checks have not passed" variant="success-outline">
+              Publish
+            </Button>
+            <Button onClick={press} refused="Checks have not passed" variant="danger-outline">
+              Revert
+            </Button>
+            <Button onClick={press} pending>
+              Rebuild
+            </Button>
+          </div>
+        </div>
+      </Section>
+      <Section heading="Wrapped">
+        <div className={`w-40 ${CONTROL_WRAP}`} data-case="wrapped-words">
+          <Button onClick={press} wrap>
+            Save every change of this page
+          </Button>
+          <Button onClick={press} variant="ghost" wrap>
+            Leave it
           </Button>
         </div>
       </Section>
@@ -124,11 +176,37 @@ export function Page() {
           <Switch label="Live" />
         </div>
       </Section>
+      <Section heading="Row check boxes">
+        <table className="text-sm">
+          <tbody>
+            {["INFRA-1", "INFRA-2"].map((name) => (
+              <tr data-table-row={name} key={name}>
+                <td className="px-2 py-2">
+                  <Checkbox label={`Select ${name}`} labelHidden />
+                </td>
+                <td className="px-2 py-2">
+                  {name}
+                  <br />
+                  Open
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Section>
       <Section heading="Radios">
         <RadioGroup data-row="radios" defaultValue="low" label="Urgency">
           <Radio label="Low" value="low" />
           <Radio label="High" value="high" />
         </RadioGroup>
+      </Section>
+      <Section heading="Radio list">
+        <div className="w-64" data-testid="radio-list">
+          <RadioGroup defaultValue="urgency" label="Sort by" layout="list">
+            <Radio label="Newest first" value="newest" />
+            <Radio detail="3 open" label="Urgency first" value="urgency" />
+          </RadioGroup>
+        </div>
       </Section>
       <Section heading="Long choices">
         <div className="flex flex-col items-start gap-2">

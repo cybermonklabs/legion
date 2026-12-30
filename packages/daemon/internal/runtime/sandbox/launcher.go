@@ -69,6 +69,7 @@ type launcherSession struct {
 	conn               net.Conn
 	write              *shimwire.Writer
 	state              shimwire.LauncherState
+	reported           shimwire.LauncherState
 	ready              chan struct{}
 	waiters            map[string]chan shimwire.Frame
 	closed             bool
@@ -120,6 +121,7 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		case shimwire.LauncherState:
 			s.mu.Lock()
 			s.state = value
+			s.reported = value
 			select {
 			case <-s.ready:
 			default:
@@ -195,11 +197,18 @@ func (d *launchers) remove(token claim.Token, session *launcherSession) {
 	}
 }
 
-func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
+func (d *launchers) forPod(token claim.Token, podUID string) *launcherSession {
 	d.mu.Lock()
-	session := d.sessions[token]
-	d.mu.Unlock()
-	if session == nil || session.podUID != podUID {
+	defer d.mu.Unlock()
+	if session := d.sessions[token]; session != nil && session.podUID == podUID {
+		return session
+	}
+	return nil
+}
+
+func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
+	session := d.forPod(token, podUID)
+	if session == nil {
 		return shimwire.LauncherState{}, false
 	}
 	session.mu.Lock()
@@ -213,6 +222,34 @@ func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherSt
 		return shimwire.LauncherState{}, false
 	}
 	return session.state, true
+}
+
+func (d *launchers) nativeScopeEnded(token claim.Token, podUID string, generation uint64, restarted bool) bool {
+	session := d.forPod(token, podUID)
+	if session == nil {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	// A launcher can report an exit while it still owns a child awaiting
+	// namespace cleanup. Ordinary stop replies also update the process cache.
+	// Only the launcher's own drained state proves the native generation ended.
+	state := session.reported
+	if session.closed || session.state.Child != nil || state.Child != nil {
+		return false
+	}
+	if state.LastExit != nil {
+		return state.LastExit.Generation == generation
+	}
+	if !restarted || session.state.LastExit != nil {
+		return false
+	}
+	select {
+	case <-session.ready:
+		return true
+	default:
+		return false
+	}
 }
 
 func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
@@ -809,6 +846,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	if l.runsOMP() {
 		command.AgentExecutable = agent[0]
+		if command.ResumeFile != "" {
+			command.ResumeSessionID = l.spec.ResumeSessionID
+		}
 	}
 	return command
 }

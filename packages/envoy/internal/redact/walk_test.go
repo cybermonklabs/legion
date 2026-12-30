@@ -80,6 +80,14 @@ func TestNoAccessorCopiesACallsURLIntoAnotherLine(t *testing.T) {
 			class: "the broker answered HTTP 400",
 		},
 		{
+			name: "Error's code, an OAuth answer whose description holds a credential in a URL",
+			err: addr.Error(&oauth2.RetrieveError{
+				Response:  &http.Response{StatusCode: http.StatusBadRequest},
+				ErrorCode: "invalid_request", ErrorDescription: "no answer from " + issuer,
+			}),
+			class: `oauth2: "invalid_request" (description not printed: it may hold a credential)`,
+		},
+		{
 			name:  "Cause",
 			err:   addr.Cause(&url.Error{Op: "Delete", URL: query, Err: brokenHTTP}),
 			class: "the request failed",

@@ -33,7 +33,7 @@ func TestADevSignInServerRestartedAfterAKillStarts(t *testing.T) {
 	}
 
 	second := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
-	second.waitForLog(t, 30*time.Second, registryRefusalLine)
+	second.waitForLoggedLine(t, 30*time.Second, registryRefusalLine)
 	if _, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = clock_timestamp() - make_interval(secs => $1)`,
 		restartProcessHeartbeat.Seconds()); err != nil {
 		t.Fatalf("give the killed server's row the heartbeat of a process last seen a beat ago: %v", err)

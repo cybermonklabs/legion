@@ -9,54 +9,28 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// (documentSocketStillResolves) and the login check of a page's write (refuseChangedLogin) each
-// a document holds it to the projects that credential reads (withinSeenDocument).
-type pageCaller struct {
-	caller model.Actor
-	human  bool
-}
-
-var errNoPagePerson = errorf(apicode.Unauthorized,
-	"this request's credential does not hold the "+model.ScopePerson+" scope, so it signs no person in to the page")
-
-func (s *server) pageCallerOf(r *http.Request) (pageCaller, error) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		return pageCaller{}, err
-	}
-	page := pageCaller{caller: caller, human: human}
-	if !caller.Credential.Holds(model.ScopePerson) {
-		return page, errNoPagePerson
-	}
-	return page, nil
-}
-
-func (page pageCaller) person() model.Actor {
-	return personActor(page.caller, page.caller.Credential.Session)
-}
-
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
-	r = s.resolvePersonalToken(r)
-	w = nameTokenExpiry(w, r)
-	page, err := s.pageCallerOf(r)
+	r = s.ResolvePersonalToken(r)
+	w = core.NameTokenExpiry(w, r)
+	page, err := s.PageCallerOf(r)
 	switch {
 	case err != nil && presentsAuthorization(r):
-		s.writeAuthenticationError(w, r, err)
+		s.WriteAuthenticationError(w, r, err)
 	case len(formerHostOrigins) != 0 && errors.Is(err, identity.ErrNoIdentity):
 		identity.WriteErrorWithFields(w, err, map[string]any{"former": true, "origins": formerHostOrigins})
 	case err != nil:
 		identity.WriteError(w, err)
-	case page.caller.Credential.ApproveOnly:
-		writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
-	case !page.caller.Credential.Cut.IsZero():
-		writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(page.caller.Credential.Cut)+"; "+authWhoamiRoute+" holds no past answer")
+	case page.Caller.Credential.ApproveOnly:
+		core.WriteError(w, r, apicode.ApproveOnlyToken, s.ApproveRefusal)
+	case !page.Caller.Credential.Cut.IsZero():
+		core.WriteError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+core.CutText(page.Caller.Credential.Cut)+"; "+authWhoamiRoute+" holds no past answer")
 	default:
-		return page.person().ID, page.human, true
+		return page.Person().ID, page.Human, true
 	}
 	return "", false, false
 }
@@ -66,7 +40,7 @@ const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 func (s *server) documentSocketStillResolves(r *http.Request) error {
 	reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
 	if _, presented := ciphertoken.Presented(r); presented {
-		if err := s.brokerTokenCheck(r); err != nil {
+		if err := s.BrokerTokenCheck(r); err != nil {
 			return err
 		}
 		if !decided {
@@ -74,11 +48,11 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 		}
 		return nil
 	} else if !presentsAuthorization(r) {
-		_, err := s.signInLogin(r)
+		_, err := s.SignInLogin(r)
 		return err
 	} else {
-		check := r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, nil))
-		resolved, err := s.pageCallerOf(check)
+		check := r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, nil))
+		resolved, err := s.PageCallerOf(check)
 		if err != nil {
 			return err
 		}
@@ -101,10 +75,10 @@ type admittedCredential struct {
 	readOnly bool
 }
 
-func admissionOf(page pageCaller) admittedCredential {
-	scopes := slices.Clone(page.caller.Credential.Scopes)
+func admissionOf(page core.PageCaller) admittedCredential {
+	scopes := slices.Clone(page.Caller.Credential.Scopes)
 	slices.Sort(scopes)
-	return admittedCredential{scopes: strings.Join(scopes, " "), readOnly: page.caller.Credential.ReadOnly}
+	return admittedCredential{scopes: strings.Join(scopes, " "), readOnly: page.Caller.Credential.ReadOnly}
 }
 
 func presentsAuthorization(r *http.Request) bool {

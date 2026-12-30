@@ -63,6 +63,51 @@
 -- until none stands in it; keep the list its returning prints, since the earlier release queues no
 -- start for any of those issues, and an operator starts each by hand.
 --
+-- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. Before the runbook's step 2
+-- stops the daemons, with this release still running: the simplest rollback waits until no issue
+-- stands in awaiting_children. The wait ends by itself as the parents' open children finish. Read
+-- it with select count(*) from public.issues where phase = 'awaiting_children'. Once it reads 0,
+-- block D of this release's way back is not needed, while blocks A and B still are, and block C on
+-- a rollback below 20261111225552_phase_entry. The wait needs this release's daemon running, which
+-- is why it comes before the runbook's step 2.
+--
+-- Where the rollback cannot wait, block D moves each issue out of awaiting_children, and what an
+-- operator then starts by hand comes once the runbook's step 7 has started the daemons of the
+-- release before, not in its step 6: the retries need those daemons running, and the comments that
+-- go before them go with them. This migration asks for nothing in the runbook's step 6. The earlier
+-- release's boot writes each moved issue's Dispatch status to its phase's (correctStatuses in that
+-- release's workflow/resume.go). Nothing of it starts the phase's worker: the move into the wait
+-- finished every start the issue owed, and the statement writes none. So, once the earlier daemon
+-- is up, start each one by hand, for the role of the phase the statement returned (planning the
+-- planner, implementing the implementer, testing the tester, reviewing the reviewer). The earlier
+-- release's retry below starts the phase with a task of its own, whose reason is the operator's
+-- retry (restartPhase and retryPhase in that release's workflow/engine.go), so it carries neither
+-- the held task nor the held reason. Give each worker that work in a comment on the issue before
+-- the retry. Where the held start is planning or implementing, or merged is true, give the held
+-- task, since that task carries the reason (a tester's failures, a review's words). Otherwise the
+-- issue went from a held testing, reviewing or accepting to the phase the statement returned, by
+-- the rule above, which is testing on today's line: give the held start and the held reason, as
+-- this release's return names them in that step's task. In either case, name each child in
+-- held_merged with its pull request, as this release's return does; where it is null, no held child
+-- merged. For a tester, add the sentence every testing task of a parent ends with in this release
+-- (workflow's baseMergeRun), which the earlier release's task lacks, word for word, unless the held
+-- task you give ends with it already:
+--   Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference.
+-- Read the claim's token on the issue's row for that role in
+-- legion claims list --operator-token-file <file>. The earlier release's legion claims retry starts
+-- a phase again only for a claim that failed or that an operator stopped (retryStart and
+-- restartWorkedPhase in its api/operator.go), so stop a claim in any other state first, which
+-- retires it, and then retry it:
+--   legion claims stop --operator-token-file <file> --claim <token>
+--   legion claims retry --operator-token-file <file> --claim <token>
+-- The retry starts the phase again on the claim's own session. An issue back in accepting has no
+-- worker to start: its architect signs it off as any issue in accepting. Nothing tells that
+-- architect: this release's return would have sent it an awaiting-children notice that the issue
+-- waits on its sign-off, and block A of the way back below deletes such notices. So tell it on its
+-- role topic, or in a comment on the issue, that the issue is back in accepting. Where the list
+-- shows no claim of that role, the role has never run on the issue, and its architect decides how
+-- its work goes on.
+--
 -- -- Block A: once.
 -- -- The four notice kinds this release adds, with the Ref and Actor they carry.
 -- delete from public.outbox

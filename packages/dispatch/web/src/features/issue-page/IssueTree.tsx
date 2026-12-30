@@ -4,6 +4,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -19,7 +20,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { focusIsLoose, focusOnDocument } from "../shell/roving";
+import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
@@ -126,7 +127,11 @@ export function IssueTree({
   const [zoom, setZoom] = useState<string | undefined>(branchAtMount.current);
   const [cycle, setCycle] = useState(0);
   const [foldedInEverything, setFoldedInEverything] = useState<ReadonlySet<string>>(NO_FOLDS);
-  const [wanted, setWanted] = useState<{ id: string; mayFocus?: () => boolean }>();
+  const [wanted, setWanted] = useState<{
+    following?: AbortSignal;
+    id: string;
+    mayFocus?: () => boolean;
+  }>();
   const [zoomMade, setZoomMade] = useState<{ readonly lined: boolean }>();
   const [report, setReport] = useState<{ readonly line: string; readonly row?: string }>();
   const zoomed = useMediaQuery(ZOOMED_TREE_QUERY) && rootRow;
@@ -172,8 +177,10 @@ export function IssueTree({
     onReport: reportHere,
   });
 
+  const [arrival, setArrival] = useState(0);
   const target = reveal?.at(-1);
-  const landingKey = target === undefined ? undefined : `${addressKey ?? ""}:${target.id}`;
+  const landingKey =
+    target === undefined ? undefined : `${addressKey ?? ""}:${target.id}:${arrival}`;
   const [zoomLeftFor, setZoomLeftFor] = useState<string | undefined>(undefined);
   if (focusReveal && landingKey !== zoomLeftFor) {
     setZoomLeftFor(landingKey);
@@ -345,17 +352,17 @@ export function IssueTree({
     );
   }, []);
   const unfoldTo = useCallback(
-    (id: string, mayFocus?: () => boolean): readonly string[] => {
+    (id: string, mayFocus?: () => boolean, following?: AbortSignal): readonly string[] => {
       const above = (pathTo(root, id) ?? []).slice(0, -1).map((node) => node.id);
       unfoldPath(above);
-      setWanted({ id, mayFocus });
+      setWanted({ following, id, mayFocus });
       return above;
     },
     [root, unfoldPath]
   );
   const goToNode = useCallback(
-    (id: string, mayFocus?: () => boolean) => {
-      const above = unfoldTo(id, mayFocus);
+    (id: string, mayFocus?: () => boolean, following?: AbortSignal) => {
+      const above = unfoldTo(id, mayFocus, following);
       setZoom((held) =>
         zoomed
           ? held === id
@@ -382,7 +389,8 @@ export function IssueTree({
     if (wanted === undefined) return;
     setWanted(undefined);
     if (wanted.mayFocus?.() === false) return;
-    body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id))?.focus();
+    const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
+    if (row !== null && row !== undefined) focusForFollowing(wanted.following, row);
   }, [wanted]);
 
   const zoomHold = useRef<AbortController | undefined>(undefined);
@@ -472,6 +480,17 @@ export function IssueTree({
         ? undefined
         : rowKeyOf(first);
 
+  const opening = useRef<{
+    done: boolean;
+    failed?: boolean;
+    from?: HTMLElement;
+    landing?: { readonly from: Element | null; readonly signal: AbortSignal };
+    lost?: boolean;
+    next?: { readonly frame: number; readonly row: HTMLElement };
+    placed?: string;
+    question?: string;
+    row?: HTMLElement;
+  }>({ done: false });
   const taken = useRef<{ readonly acts: AbortController; readonly key: string } | undefined>(
     undefined
   );
@@ -480,7 +499,14 @@ export function IssueTree({
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
   >(undefined);
   const targetId = target?.id;
+  const following = useFollowing();
+  const takenFor = useRef(following);
   useEffect(() => {
+    if (takenFor.current !== following) {
+      takenFor.current = following;
+      taken.current?.acts.abort();
+      taken.current = undefined;
+    }
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
     const loose = focusIsLoose(body.current);
@@ -514,6 +540,7 @@ export function IssueTree({
   }, [
     addressActs,
     focusReveal,
+    following,
     landingKey,
     landingReport,
     reportHere,
@@ -523,16 +550,66 @@ export function IssueTree({
     targetId,
   ]);
 
-  const opening = useRef<{
-    done: boolean;
-    failed?: boolean;
-    landing?: { readonly from: Element | null; readonly signal: AbortSignal };
-    lost?: boolean;
-    next?: { readonly frame: number; readonly row: HTMLElement };
-    placed?: string;
-    question?: string;
-    row?: HTMLElement;
-  }>({ done: false });
+  const arrivedFor = useRef(following);
+  const pageShown = useRef(false);
+  const drawnAgain = useRef<AbortController | undefined>(undefined);
+  const drawnBefore = useRef(false);
+  const arrive = useCallback((from: HTMLElement | undefined) => {
+    const held = opening.current;
+    if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+    if (held.landing?.signal.aborted === false) onScreenHold.current?.abort();
+    opening.current = from === undefined ? { done: false } : { done: false, from };
+    taken.current?.acts.abort();
+    taken.current = undefined;
+    setArrival((count) => count + 1);
+  }, []);
+  useLayoutEffect(() => {
+    pageShown.current = true;
+    if (drawnBefore.current) drawnAgain.current = abortOnReaderAct();
+    drawnBefore.current = true;
+    return () => {
+      pageShown.current = false;
+      drawnAgain.current?.abort();
+      drawnAgain.current = undefined;
+    };
+  }, []);
+  useEffect(() => {
+    if (arrivedFor.current === following) return;
+    arrivedFor.current = following;
+    if (!pageShown.current || focusOnDocument() || !focusIsLoose(body.current)) return;
+    arrive(undefined);
+  }, [arrive, following]);
+  useEffect(() => {
+    const listening = new AbortController();
+    watchPageMainLandings((main) => {
+      if (!pageShown.current || !main.contains(body.current)) return;
+      const again = drawnAgain.current;
+      drawnAgain.current = undefined;
+      if (again === undefined || again.signal.aborted) return;
+      again.abort();
+      if (!focusIsLoose(body.current)) {
+        addressActs?.current?.abort();
+        return;
+      }
+      arrive(main);
+    }, listening.signal);
+    document.addEventListener(
+      "focusout",
+      (event) => {
+        const held = opening.current;
+        if (held.from === undefined || event.target !== held.from) return;
+        if (event.relatedTarget !== null || document.activeElement === held.from) return;
+        held.from = undefined;
+        held.done = true;
+        if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+        held.next = undefined;
+        addressActs?.current?.abort();
+      },
+      { capture: true, signal: listening.signal }
+    );
+    return () => listening.abort();
+  }, [addressActs, arrive]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts a watch of the reader's acts of its own, and the watch reads nothing of it
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
@@ -540,7 +617,8 @@ export function IssueTree({
       setUnplaced(undefined);
     });
     return () => settle.abort();
-  }, []);
+  }, [arrival]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts the opening again from the state it put in `opening`, which the effect reads from its ref
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
@@ -580,9 +658,14 @@ export function IssueTree({
       held.row = retry;
       held.landing = {
         from: document.activeElement,
-        signal: landOnRow(retry, onScreenHold, () => {
-          held.done = true;
-        }).signal,
+        signal: landOnRow(
+          retry,
+          onScreenHold,
+          () => {
+            held.done = true;
+          },
+          addressActs?.current?.signal
+        ).signal,
       };
       return;
     }
@@ -609,21 +692,34 @@ export function IssueTree({
       const openedOn = held.question !== undefined;
       held.question = question;
       if (questionRow === null || questionRow === undefined) {
+        const following = addressActs?.current?.signal;
+        const stillOpening = (): boolean => {
+          if (held.done) return false;
+          if (following?.aborted === true || !openingMayFocus(body.current, held.row)) {
+            held.done = true;
+            return false;
+          }
+          return true;
+        };
         if (!openedOn) {
           holdOnFocus.current = question;
-          goToNode(question);
+          goToNode(question, stillOpening, following);
           return;
         }
         if (held.row?.isConnected !== false) return;
         held.row = undefined;
         holdOnFocus.current = question;
-        unfoldTo(question);
+        unfoldTo(question, stillOpening, following);
         return;
       }
       if (questionRow.contains(active)) return;
       if (landingWaits && questionRow === held.row) return;
       held.row = questionRow;
-      held.landing = { from: active, signal: landOnRow(questionRow, onScreenHold).signal };
+      held.landing = {
+        from: active,
+        signal: landOnRow(questionRow, onScreenHold, undefined, addressActs?.current?.signal)
+          .signal,
+      };
       return;
     }
     const first = rows.find(
@@ -643,9 +739,14 @@ export function IssueTree({
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
     held.next = undefined;
     if (row === held.row) return;
+    const following = addressActs?.current?.signal;
     const frame = requestAnimationFrame(() => {
       held.next = undefined;
       if (held.done || !row.isConnected) return;
+      if (following?.aborted === true) {
+        held.done = true;
+        return;
+      }
       if (!openingMayFocus(body.current, held.row)) {
         held.done = true;
         return;
@@ -657,7 +758,18 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [addressActs, goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
+  }, [
+    addressActs,
+    arrival,
+    goToNode,
+    readsSettled,
+    retryLine,
+    root,
+    rootRow,
+    rows,
+    targetId,
+    unfoldTo,
+  ]);
 
   const presses = useRef(0);
   useEffect(() => {
@@ -670,7 +782,6 @@ export function IssueTree({
     }
     return () => listening.abort();
   }, []);
-  const following = useFollowing();
   const landedOn = useRef<{ readonly node: string; readonly presses: number } | undefined>(
     undefined
   );
@@ -923,7 +1034,8 @@ export function landOnRow(
     const now = document.activeElement;
     if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
     focusForFollowing(acts, row, { preventScroll: true });
-    if (row.contains(document.activeElement)) landed?.();
+    if (acts?.aborted === true || !row.contains(document.activeElement)) return;
+    landed?.();
     bringOnScreen(row);
     holdInPlaceOf(row, held);
   });

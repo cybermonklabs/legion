@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -26,9 +25,8 @@ import (
 // release before wrote onto the store. Its phases run in
 // order:
 //
-//  1. The backfill (graphcensus.BackfillAsks): the object nodes of every row written before its
-//     kind's writer wrote one, then every asks and ask_followers row that names no node, stated on
-//     the ask's node and marked, in committed batches.
+//  1. The backfill (graphcensus.BackfillObjects): the object nodes of every row written before
+//     its kind's writer wrote one, in committed batches.
 //  2. The catch-up of the events a process of another build appended on a row this build marked
 //     (catchUp): its ask.answered, ask.resolved, ask.opened, ask.follower_added and
 //     ask.follower_removed, each stated on the ask's node under its own event, from its payload,
@@ -45,18 +43,15 @@ import (
 //     documents.
 //
 // It runs at boot, before the server serves, where only phase 1 runs and a failure stops the boot
-// (Boot): the readers of this release that take an ask's answer from
-// its node alone - a reading's check of its ask (askAnswers), this step's own count, and the
-// approval carry's agreement of each ask block with its ask's node (asksAgreeWithTheirNodes,
-// onItsNode) - read an ask phase 1 has not stated yet as holding no answer, and the release before
-// keeps serving through a roll until this process serves. The boot reads only what phase 1 needs -
+// (Boot), and the release before keeps serving through a roll until this process serves. The boot
+// reads only what phase 1 needs -
 // whether a row stands unmarked
-// (graphcensus.AsksOwed), and the rows the backfill states - and nothing else: a table no phase 1
+// (graphcensus.ObjectsOwed), and the rows the backfill states - and nothing else: a table no phase 1
 // statement reads, held by another transaction, must not keep the process from serving. It then
 // runs on a tick of its own (Run) every BlockIndexReconcileInterval for as long as the process
 // runs: a process of another build can go live after a tick found nothing to do - a rollback, or a
 // process of the release before that starts late - so the tick never stops for want of work.
-// Phase 1 has work while an unmarked row stands (graphcensus.AsksOwed). Phase 2 has work on each
+// Phase 1 has work while a row stands with no node (graphcensus.ObjectsOwed). Phase 2 has work on each
 // tick while processes.Live lists a process of another build, once more on the first tick that
 // finds the fleet one build, which is also a process's first tick - the window it reads opens
 // before this process started, so a restart of a process on a fleet that stood whole never misses
@@ -70,7 +65,7 @@ import (
 // where events were appended since its last read, a mark of the event log and whether one of them
 // is of a write that can move the count of what the restore and the conversion owe (recountOwed),
 // which reads those events through their primary key, and the document each version among them
-// names by its key. graphcensus.AsksOwed reads its kinds' tables to the end when nothing is owed,
+// names by its key. graphcensus.ObjectsOwed reads its kinds' tables to the end when nothing is owed,
 // so it runs at boot, on a tick that owes a catch-up, and after a tick that saw another build
 // live, until it finds nothing: this build's own create sites write their nodes and markers, so
 // only another build writes a row it finds. The count reads whole tables too, so where it read
@@ -222,16 +217,13 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		batch := &pgx.Batch{}
-		batch.Queue(store.LiftDefaultStatementTimeout)
-		batch.Queue(`select pg_advisory_lock($1)`, key)
-		if err := c.conn.SendBatch(ctx, batch).Close(); err != nil {
+		if err := store.ExecSessionLockWait(ctx, c.conn, `select pg_advisory_lock($1)`, key); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	var locked bool
-	if err := c.conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, key).Scan(&locked); err != nil {
+	locked, err := store.TrySessionLock(ctx, c.conn, `select pg_try_advisory_lock($1)`, key)
+	if err != nil {
 		return false, err
 	}
 	if !locked {
@@ -259,12 +251,12 @@ func (c *stepConn) release(logger *slog.Logger) {
 }
 
 // Boot is the step's pass at boot: it runs phase 1 where a row stands unmarked, and waits for the
-// step's lock only then. It first reads whether phase 1 owes a row (graphcensus.AsksOwed) on the
+// step's lock only then. It first reads whether phase 1 owes a row (graphcensus.ObjectsOwed) on the
 // shared pool, holding no lock. Where nothing is owed it answers at once, having held no
 // connection of the step's (acquireStepConn) and taken no lock, so a tick that holds the lock for
 // phase 2, or a process stalled while it holds it, keeps no boot waiting. A row the release before writes after that
 // read is a tick's work, as a row written after a read under the lock would be. Where a row is
-// owed, it waits for the step's lock and reads AsksOwed again, since the holder may have stated
+// owed, it waits for the step's lock and reads ObjectsOwed again, since the holder may have stated
 // the row meanwhile, and runs phase 1 where one still stands. It answers a failure of any of
 // these, which stops the boot; a row phase 1 leaves because the store holds its node in another
 // project is no failure (backfill). It reads nothing else - not whether another build is live, which
@@ -275,7 +267,7 @@ func (c *stepConn) release(logger *slog.Logger) {
 // kept for one release: decisions-step
 func (s *DecisionStep) Boot(ctx context.Context) error {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	owed, err := graphcensus.AsksOwed(ctx, s.database)
+	owed, err := graphcensus.ObjectsOwed(ctx, s.database)
 	if err != nil || !owed {
 		return err
 	}
@@ -287,7 +279,7 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 	if _, err := conn.lock(ctx, decisionStepLock, true); err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}
-	if owed, err = graphcensus.AsksOwed(ctx, s.database); err != nil || !owed {
+	if owed, err = graphcensus.ObjectsOwed(ctx, s.database); err != nil || !owed {
 		return err
 	}
 	return s.backfill(ctx)
@@ -447,7 +439,7 @@ func (s *DecisionStep) probe(ctx context.Context) (decisionStepWork, error) {
 	}
 	// kept for one release: catch-up
 	if s.backfillUnknown || s.catchUpOwed {
-		if work.backfill, err = graphcensus.AsksOwed(ctx, s.database); err != nil {
+		if work.backfill, err = graphcensus.ObjectsOwed(ctx, s.database); err != nil {
 			return decisionStepWork{}, err
 		}
 		s.backfillUnknown = work.backfill || work.other
@@ -537,7 +529,7 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 // kept for one release: decisions-step
 func (s *DecisionStep) backfill(ctx context.Context) error {
 	// kept for one release: decisions-step
-	done, err := graphcensus.BackfillAsks(graphcensus.WithAskBackfillLogger(ctx, s.logger, s.tickStarted), s.database)
+	done, err := graphcensus.BackfillObjects(graphcensus.WithAskBackfillLogger(ctx, s.logger, s.tickStarted), s.database)
 	for _, kind := range done.Kinds {
 		if kind.Rows == 0 {
 			continue

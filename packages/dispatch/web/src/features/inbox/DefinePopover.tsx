@@ -6,9 +6,11 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
+import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
+import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -228,6 +230,7 @@ export function DefinePopover({
   const answer = answered?.press === rect ? answered : undefined;
   const draft = useRunningDefineDraft(pending?.press === rect ? pending.run : undefined);
   const shownDraft = draft?.filter(({ meaning }) => meaning.trim() !== "");
+  const draftKeys = occurrenceKeys(shownDraft ?? [], ({ words }) => words);
   const first = answer?.definition;
   const later = useQuery({
     enabled: first !== undefined && agentAnswerDue(first, pressedAt),
@@ -324,7 +327,8 @@ export function DefinePopover({
   return createPortal(
     <div
       aria-label={`What “${words}” means`}
-      className={`fixed z-50 rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      // biome-ignore lint/plugin: the panel keeps its 12 px corner; the scale has no such step
+      className={`fixed ${floatLayer("define", range.commonAncestorContainer)} rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       data-define-popover=""
       ref={panelRef}
       role="dialog"
@@ -341,8 +345,8 @@ export function DefinePopover({
           </p>
         ) : shownDraft?.length ? (
           <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
-            {shownDraft.map(({ meaning: text, words: selection }, index) => (
-              <p className={prose} data-definition-meaning="" key={`${index}:${selection}`}>
+            {shownDraft.map(({ meaning: text }, index) => (
+              <p className={prose} data-definition-meaning="" key={draftKeys[index]}>
                 {text}
               </p>
             ))}

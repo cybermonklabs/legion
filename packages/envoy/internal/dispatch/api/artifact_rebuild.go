@@ -1,11 +1,11 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,113 +17,84 @@ type rebuildArtifactInput struct {
 }
 
 func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	var input rebuildArtifactInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.rebuildDocument(w, r, actor, input)
 }
 
 func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) {
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
+		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	s.pauseContentWrite(r.Context(), artifact.ID)
+	s.PauseContentWrite(r.Context(), artifact.ID)
 	if input.Markdown != nil {
 		var ok bool
-		if r, ok = s.withDocumentWriter(w, r); !ok {
+		if r, ok = s.WithDocumentWriter(w, r); !ok {
 			return
 		}
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
 	if input.Markdown != nil && artifact.IssueKey != nil {
 		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(*artifact.IssueKey)); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
-			s.writeHandlerError(w, r, err)
+		if err := s.RequirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, documentPrecondition(nil, input.DeleteCount))
+	report, written, err := s.Deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, core.DocumentPrecondition(nil, input.DeleteCount))
 	if errors.Is(err, docs.ErrDocumentLive) {
-		writeError(w, r, apicode.DocumentLive, err.Error())
+		core.WriteError(w, r, apicode.DocumentLive, err.Error())
 		return
 	}
 	if errors.Is(err, docs.ErrDocumentLoads) {
-		writeError(w, r, apicode.DocumentLoads, err.Error())
+		core.WriteError(w, r, apicode.DocumentLoads, err.Error())
 		return
 	}
 	if errors.Is(err, docs.ErrDocumentDeleted) {
-		if refusal := refuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); refusal != nil {
+		if refusal := core.RefuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); refusal != nil {
 			err = refusal
 		}
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var published []*model.Event
 	if written.Wrote {
-		event, err := s.commitArtifactVersionEvent(ledger, ownerForArtifact(artifact), actor, artifact.ID, artifact.Name, written, nil)
+		event, err := s.CommitArtifactVersionEvent(ledger, core.OwnerForArtifact(artifact), actor, artifact.ID, artifact.Name, written, nil)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		published = append(published, event)
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appendedEvents(published...)...)
-	WriteJSON(w, http.StatusOK, report)
-}
-
-func (s *server) injectArtifactSchemaFailure(w http.ResponseWriter, r *http.Request) {
-	s.injectArtifactForTest(w, r, s.deps.Docs.InjectSchemaInvalidForTest)
-}
-
-func (s *server) injectArtifactNewerContent(w http.ResponseWriter, r *http.Request) {
-	s.injectArtifactForTest(w, r, s.deps.Docs.InjectUnknownElementForTest)
-}
-
-func (s *server) injectArtifactEmptiedTask(w http.ResponseWriter, r *http.Request) {
-	s.injectArtifactForTest(w, r, s.deps.Docs.InjectEmptiedTaskForTest)
-}
-
-func (s *server) injectArtifactForTest(w http.ResponseWriter, r *http.Request, inject func(ctx context.Context, artifactID string) error) {
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	if err := inject(r.Context(), artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	s.Publish(r.Context(), core.AppendedEvents(published...)...)
+	core.WriteJSON(w, http.StatusOK, report)
 }

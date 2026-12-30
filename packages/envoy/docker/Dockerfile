@@ -16,10 +16,14 @@ COPY patches patches
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/cipher-client/package.json packages/cipher-client/package.json
 COPY packages/envoy-client/package.json packages/envoy-client/package.json
+COPY packages/dispatch-client/package.json packages/dispatch-client/package.json
 COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY plugins/claude-code-cipher/package.json plugins/claude-code-cipher/package.json
+COPY plugins/codex-cipher/package.json plugins/codex-cipher/package.json
+COPY plugins/pi-cipher/package.json plugins/pi-cipher/package.json
 COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
 COPY packages/design/package.json packages/design/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
@@ -44,7 +48,7 @@ COPY packages/design/src packages/design/src
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
-RUN bun run gen:go
+RUN bun run gen:go:envoy-web
 WORKDIR /repo/packages/dispatch
 ARG DISPATCH_TEST_HOOKS=
 RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
@@ -114,6 +118,7 @@ ENTRYPOINT ["/out/dispatchd-test"]
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
+LABEL org.cybermonklabs.envoy.login-levels='{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}}]}'
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/* \
     && groupadd -r envoy && useradd -r -g envoy envoy \

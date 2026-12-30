@@ -64,6 +64,13 @@ class FakeElement {
     return child;
   }
 
+  append(...nodes: (FakeElement | string)[]): void {
+    for (const node of nodes) {
+      if (typeof node === "string") this.textContent += node;
+      else this.appendChild(node);
+    }
+  }
+
   contains(node: unknown): boolean {
     return node === this || this.children.some((child) => child.contains(node));
   }
