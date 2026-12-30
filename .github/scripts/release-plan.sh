@@ -137,6 +137,10 @@ for candidate in $versions; do
   fi
 done
 if $shipped; then skip_release true; fi
+# The tag lookup above is the only consumer of the GitHub token in this
+# script.  Clear it so operator-selected package code (prebuild hooks,
+# prepack scripts) cannot read it.
+unset GH_TOKEN GITHUB_TOKEN
 
 unreleased="$package/.changes/unreleased"
 mkdir -p "$work/.changes/unreleased"

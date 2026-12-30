@@ -33,26 +33,93 @@ FAMILIES = [
     ("codex_cipher", "plugins/codex-cipher", "@sjawhar/codex-cipher", None),
 ]
 
-# Reference prebuild scripts for identity test baselines.
-# Each is a frozen copy of the production prebuild, kept independent so a
-# production change that adds a packaged file makes the identity comparison
-# return "changed" (the baseline lacks the new file).
-# Update a reference only after reviewing the production change.
-_REFERENCE_PREBUILDS = {
-    "pi_envoy": ".github/scripts/testdata/reference-prebuild-pi-envoy.sh",
-    "pi_legion": ".github/scripts/testdata/reference-prebuild-pi-legion.sh",
-    "pi_dispatch": ".github/scripts/testdata/reference-prebuild-pi-dispatch.sh",
-    "claude_envoy": ".github/scripts/testdata/reference-prebuild-claude-envoy.sh",
-    "codex_envoy": ".github/scripts/testdata/reference-prebuild-codex-envoy.sh",
-}
-
-# Paths that the reference prebuild is expected to ship inside the tarball
-# (under the ``package/`` prefix bun pm pack creates).  The identity test
-# verifies these exist in the baseline, confirming the reference recipe ran.
-_SHIPPED_PATHS = {
-    "pi_envoy": frozenset({"package/dist/envoy.js"}),
-    "pi_legion": frozenset({"package/dist/legion.js"}),
-    "pi_dispatch": frozenset({"package/dist/extension.js"}),
+# Member contracts for identity tests.  Each family maps to a frozenset of
+# allowed tarball member patterns.  An entry ending in ``/`` is a directory
+# prefix: any member whose path starts with it passes.  Every other entry
+# is an exact path.  The identity test verifies every tarball member
+# matches at least one entry.  This contract is a literal independent of
+# the production prebuild and prepack hooks, so a hook change that adds
+# an unexpected file fails the test even when both sides run the same hook.
+#
+# Update a contract only after reviewing the production change that adds
+# or removes a shipped path.
+#
+# Common structure under ``package/`` (bun pm pack prefix):
+#   package.json              — always present
+#   README.md                 — from files list or npm default
+#   dist/skills/<name>/       — skills staged by pi-plugin-prepack.sh
+#   dist/<entry>.js           — extension entry built by prebuild/prepack
+#   dist/dispatch.js          — dispatch CLI (pi-envoy, pi-dispatch)
+#   dist/THIRD_PARTY_NOTICES  — generated notice file
+#   bin/                      — CLI wrappers
+_MEMBER_CONTRACTS = {
+    "pi_envoy": frozenset({
+        "package/package.json",
+        "package/README.md",
+        "package/dist/envoy.js",
+        "package/dist/dispatch.js",
+        "package/dist/THIRD_PARTY_NOTICES",
+        "package/dist/skills/",         # prefix
+        "package/bin/",                 # prefix
+    }),
+    "pi_legion": frozenset({
+        "package/package.json",
+        "package/dist/legion.js",
+        "package/dist/THIRD_PARTY_NOTICES",
+        "package/dist/skills/",         # prefix
+        "package/agents/",              # prefix
+        "package/preload/",             # prefix
+    }),
+    "pi_dispatch": frozenset({
+        "package/package.json",
+        "package/dist/extension.js",
+        "package/dist/dispatch.js",
+        "package/dist/THIRD_PARTY_NOTICES",
+        "package/dist/skills/",         # prefix
+        "package/bin/",                 # prefix
+    }),
+    "pi_cipher": frozenset({
+        "package/package.json",
+        "package/README.md",
+        "package/dist/skills/",         # prefix
+    }),
+    "claude_code_cipher": frozenset({
+        "package/package.json",
+        "package/README.md",
+        "package/.claude-plugin/",      # prefix
+        "package/skills/",              # prefix
+    }),
+    "codex_cipher": frozenset({
+        "package/package.json",
+        "package/README.md",
+        "package/.codex-plugin/",       # prefix
+        "package/skills/",              # prefix
+    }),
+    "claude_envoy": frozenset({
+        "package/package.json",
+        "package/README.md",
+        "package/AGENTS.md",
+        "package/ARCHITECTURE.md",
+        "package/.mcp.json",
+        "package/.claude-plugin/",      # prefix
+        "package/.omp-plugin/",         # prefix
+        "package/bin/",                 # prefix
+        "package/dist/",               # prefix
+        "package/hooks/",              # prefix
+        "package/legion/",             # prefix
+        "package/scripts/",            # prefix
+        "package/skills/",             # prefix
+        "package/src/",                # prefix
+    }),
+    "codex_envoy": frozenset({
+        "package/package.json",
+        "package/README.md",
+        "package/.codex-plugin/",       # prefix
+        "package/bin/",                 # prefix
+        "package/dist/",               # prefix
+        "package/hooks/",              # prefix
+        "package/skills/",             # prefix
+    }),
 }
 
 # Five mutations and the families whose pack changes for each.
@@ -277,7 +344,7 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
         raise RuntimeError(f"bun pm pack failed in {pack_from}: {result.stderr}")
 
 
-def _ensure_stage(stage_families=None, reference_prebuilds=None):
+def _ensure_stage(stage_families=None):
     """Build target-private staging inside TEST_TMPDIR.
 
     On the first call, creates the working copy and builds baselines for
@@ -289,13 +356,6 @@ def _ensure_stage(stage_families=None, reference_prebuilds=None):
         stage_families: set of family names to build baselines for.
             None means all families.  An empty set builds the working
             copy only (no baselines).
-        reference_prebuilds: dict of family name to reference prebuild
-            script path (relative to repo root).  When a family is in
-            this dict, its baseline is packed with the reference script
-            instead of the production prebuild.  Identity tests use
-            this so the baseline is a fixed prior archive: a production
-            prebuild that adds a file causes the identity comparison
-            to return "changed."
     """
     if _stage["tmpdir"] is None:
         _stage["tmpdir"] = tempfile.TemporaryDirectory()
@@ -315,8 +375,6 @@ def _ensure_stage(stage_families=None, reference_prebuilds=None):
     for family, pkg_dir, npm_name, pre_build in needed:
         if family in baselines:
             continue
-        if reference_prebuilds and family in reference_prebuilds:
-            pre_build = reference_prebuilds[family]
         dest = base / family
         dest.mkdir(exist_ok=True)
         full_pkg = work / pkg_dir
@@ -353,6 +411,42 @@ def _tarball_members(tgz_path):
     return frozenset(line for line in result.stdout.strip().split("\n") if line)
 
 
+
+def _check_member_contract(test_case, family, tgz_path, contract):
+    """Verify every tarball member matches the contract.
+
+    ``contract`` is a frozenset of patterns.  An entry ending in ``/``
+    is a directory prefix: a member passes if it starts with the prefix.
+    Every other entry is an exact match.  Members that are bare directory
+    entries (ending in ``/``) whose path equals a prefix entry also pass.
+
+    Raises AssertionError for any member outside the contract (unexpected
+    file added by a prepack change) or any non-prefix contract entry that
+    has zero matches (expected file missing from the tarball).
+    """
+    members = _tarball_members(tgz_path)
+    prefixes = frozenset(p for p in contract if p.endswith("/"))
+    exact = contract - prefixes
+
+    unexpected = set()
+    for m in members:
+        if m in exact:
+            continue
+        if any(m.startswith(p) or m == p for p in prefixes):
+            continue
+        unexpected.add(m)
+    test_case.assertEqual(
+        unexpected, set(),
+        f"{family}: tarball contains members outside the contract: "
+        f"{sorted(unexpected)}")
+
+    # Verify every exact entry is present (catches missing expected files).
+    missing_exact = exact - members
+    test_case.assertEqual(
+        missing_exact, set(),
+        f"{family}: contract expects these exact members but they are "
+        f"absent from the tarball: {sorted(missing_exact)}")
+
 # ---- Test classes ----
 # Each Bazel target runs one class in its own process.  Mutation and
 # identity tests are split into A/B/C/D groups of two families so that
@@ -381,23 +475,19 @@ def _preflight_baselines(test_case, stage_families):
 class _IdentityTestBase:
     """Base for identity tests.  Subclass sets STAGE_FAMILIES.
 
-    Baselines are packed with a REFERENCE prebuild (a frozen copy of the
-    production script, kept in testdata/).  The candidate is packed with
-    the PRODUCTION prebuild.  When the production prebuild is pristine,
-    both sides produce the same archive and the comparison returns
-    "unchanged."  A production change that adds a packaged file makes
-    the candidate diverge from the reference baseline, so the comparison
-    returns "changed" and the test fails.
-
-    Families without a prebuild (pi_cipher, etc.) have no reference
-    script; both sides pack raw source and compare identically.
+    Baselines and candidates are both packed with the PRODUCTION prebuild
+    and prepack hooks.  The comparison must return "unchanged" (determinism).
+    Independently, every tarball member is verified against the member
+    contract (_MEMBER_CONTRACTS): a frozen set of allowed path patterns
+    recorded as a literal in this file, NOT derived from the production
+    hooks.  A prepack change that adds an unexpected file fails the
+    contract check even though both packs include it identically.
     """
     STAGE_FAMILIES = None
 
     @classmethod
     def setUpClass(cls):
-        _ensure_stage(stage_families=cls.STAGE_FAMILIES,
-                      reference_prebuilds=_REFERENCE_PREBUILDS)
+        _ensure_stage(stage_families=cls.STAGE_FAMILIES)
 
     def test_identity_unchanged(self):
         """Packing the same content twice gives 'unchanged' for staged families."""
@@ -411,16 +501,25 @@ class _IdentityTestBase:
                     pkg_dir, npm_name, pre_build)
                 self.assertEqual(decision, "unchanged",
                                  f"{family} should be unchanged when content is identical")
-                # Verify pinned shipped paths exist in the baseline,
-                # confirming the reference recipe produced the expected
-                # prebuild output.
-                if family in _SHIPPED_PATHS:
-                    members = _tarball_members(baselines[family])
-                    for path in _SHIPPED_PATHS[family]:
-                        self.assertIn(
-                            path, members,
-                            f"{family}: expected shipped path {path} "
-                            f"not in baseline tarball")
+
+    def test_identity_member_contract(self):
+        """Tarball members match the recorded contract for staged families.
+
+        The contract is a literal in this file, independent of the
+        production prebuild and prepack hooks.  A hook change that adds
+        an unexpected file (e.g. a planted dist member in
+        pi-plugin-prepack.sh) fails this test because the new member
+        is not in the contract.
+        """
+        staged = _preflight_baselines(self, self.STAGE_FAMILIES)
+        baselines = _stage["baselines"]
+        for family, pkg_dir, npm_name, pre_build in staged:
+            with self.subTest(family=family):
+                self.assertIn(family, _MEMBER_CONTRACTS,
+                              f"no member contract for {family}")
+                _check_member_contract(
+                    self, family, baselines[family],
+                    _MEMBER_CONTRACTS[family])
 
 
 class _MutationTestBase:
