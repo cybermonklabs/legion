@@ -15,8 +15,8 @@ const (
 	// Aborted is a plain abort, by http.ErrAbortHandler or a failed write: the row keeps the
 	// status sent and reads aborted=true.
 	Aborted
-	// ClientClosed is a request its client closed (MarkClosedByClient): the row reads
-	// StatusClientClosed and no aborted.
+	// ClientClosed is a request its client closed (MarkClosedByClient, MarkClientEnded): the row
+	// reads StatusClientClosed and no aborted.
 	ClientClosed
 	// PanicAborted is an unexpected panic after commitment, whose connection the boundary
 	// aborts: the row keeps the status sent and reads aborted=true.

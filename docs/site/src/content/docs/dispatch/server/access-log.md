@@ -122,7 +122,7 @@ The line reads one outcome of the answer: of the ones that happened, the highest
 
 3. a panic after header commitment or a socket upgrade: the sent status and `"aborted":true`;
 
-4. a client close the handler marked: `499`, with no `aborted`;
+4. a client close that the handler marked, or that ended one of the request's database statements: `499`, with no `aborted`;
 
 5. an abort with `http.ErrAbortHandler` or a failed write: the sent status and `"aborted":true`.
 
