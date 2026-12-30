@@ -256,9 +256,11 @@ type windowQueueEntry struct {
 	AgainstHeld bool   `json:"against_held,omitempty"`
 }
 
+const newestWindowQueue = `select read_at, entries from merge_bot_queue_reads where repo = $1 and entries is not null order by read_at desc limit 1`
+
 func carryAgainstHeld(ctx context.Context, tx pgx.Tx, repo string, entries []windowQueueEntry) error {
 	var last []windowQueueEntry
-	if err := tx.QueryRow(ctx, `select entries from merge_bot_queue_reads where repo = $1 and entries is not null order by read_at desc limit 1`, repo).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := tx.QueryRow(ctx, newestWindowQueue, repo).Scan(nil, &last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	var found []int

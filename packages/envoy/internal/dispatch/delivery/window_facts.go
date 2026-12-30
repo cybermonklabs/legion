@@ -697,7 +697,7 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	}
 	var queueReadAt time.Time
 	var entries []windowQueueEntry
-	switch err := q.QueryRow(ctx, `select read_at, entries from merge_bot_queue_reads where repo = $1 and entries is not null order by read_at desc limit 1`, repo).Scan(&queueReadAt, &entries); {
+	switch err := q.QueryRow(ctx, newestWindowQueue, repo).Scan(&queueReadAt, &entries); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return read, nil
 	case err != nil:

@@ -19,7 +19,7 @@ type checksTestOptions struct {
 	CiRecords                    delivery.CIRecords
 	checkStatesCurrentHeadExpiry bool
 	CiRecord                     *apitest.CiRecordRig
-	CiEvidence                   cievents.HeadsReader
+	CiEvidence                   cievents.Reader
 	DispatchChecks               cievents.DispatchChecks
 	StagedCI                     bool
 }

@@ -260,10 +260,11 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, waits)
 }
 
-// IndexMayBeValidError is an error of a concurrent index build whose statement PostgreSQL ran
-// without an error, where nothing showed the index not to be valid: the read of its state failed, or
-// the session's settings could not be given back. The next attempt skips an index that it finds
-// valid, so a caller that owes work for each index built owes it on this error too.
+// IndexMayBeValidError is an error of a concurrent index build that can have left a valid index:
+// the statement was sent and its answer was lost, or PostgreSQL ran it without an error and nothing
+// showed the index not to be valid, since the read of its state failed or the session's settings
+// could not be given back. The next attempt skips an index that it finds valid, so a caller that
+// owes work for each index built owes it on this error too.
 type IndexMayBeValidError struct{ Err error }
 
 func (e *IndexMayBeValidError) Error() string { return e.Err.Error() }
@@ -359,6 +360,8 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		execErr = uniqueBuildError(execErr, statement.Build)
 	}
 	if execErr != nil || statement.Drop {
+		var answer *pgconn.PgError
+		mayBeValid = !statement.Drop && !errors.As(execErr, &answer) && !pgconn.SafeToRetry(execErr)
 		return execErr
 	}
 	check := ctx
@@ -403,9 +406,6 @@ func (e indexReadError) Error() string { return e.err.Error() }
 
 func (e indexReadError) Unwrap() error { return e.err }
 
-// findOwnIndex reads the index that a build's statement names: its qualified name, empty where
-// nothing has that name, and whether it is valid. A relation of that name that the build cannot have
-// made is an error.
 func findOwnIndex(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement) (qualified string, valid bool, err error) {
 	target := index.target()
 	var schema, relkind string

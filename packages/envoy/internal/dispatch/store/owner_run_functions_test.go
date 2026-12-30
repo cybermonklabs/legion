@@ -24,6 +24,17 @@ var ownerRunFunctions = []string{
 	"check_states_owe_project_approval_requirement",
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
+	"delivery_mirror_attribution",
+	"delivery_mirror_deploy",
+	"delivery_pull_requests_changed",
+	"delivery_run_jobs_changed",
+	"delivery_runs_changed",
+	"delivery_session_groups_changed",
+	"delivery_settings_changed",
+	"merge_bot_mirror_mark",
+	"merge_bot_mirror_marker",
+	"merge_bot_mirror_queue_read",
+	"merge_window_mirror_queue",
 	"priority_members_recompute",
 }
 

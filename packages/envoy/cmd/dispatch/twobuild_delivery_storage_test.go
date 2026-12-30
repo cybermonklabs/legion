@@ -15,8 +15,8 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -262,10 +262,10 @@ func storageCutoverLiveTimeline(t *testing.T, builds *twoBuilds, p *dispatchProc
 	to := time.Now().UTC()
 	fromText, toText := to.Add(-7*24*time.Hour).Format(time.RFC3339Nano), to.Format(time.RFC3339Nano)
 	const sub = "storage-cutover-timeline"
-	if err := conn.WriteJSON(api.LiveSubscribe{
+	if err := conn.WriteJSON(live.LiveSubscribe{
 		Type: "subscribe", Sub: sub,
-		View: api.LiveView{DeliveryLiveView: api.DeliveryLiveView{
-			Kind: "timeline", Window: &api.DeliveryLiveWindow{From: &fromText, To: &toText},
+		View: live.LiveView{DeliveryLiveView: live.DeliveryLiveView{
+			Kind: "timeline", Window: &live.DeliveryLiveWindow{From: &fromText, To: &toText},
 		}},
 	}); err != nil {
 		t.Fatalf("%s subscribe to the /ws/live timeline: %v", builds.buildName(p), err)
@@ -275,7 +275,7 @@ func storageCutoverLiveTimeline(t *testing.T, builds *twoBuilds, p *dispatchProc
 		if err != nil {
 			t.Fatalf("%s read the /ws/live timeline snapshot: %v\n%s", builds.buildName(p), err, p.Output.String())
 		}
-		var frame api.DeliveryLiveSnapshot
+		var frame live.DeliveryLiveSnapshot
 		if kind != gws.TextMessage || json.Unmarshal(data, &frame) != nil {
 			t.Fatalf("%s /ws/live timeline answered a frame other than JSON text: kind=%d data=%s", builds.buildName(p), kind, data)
 		}

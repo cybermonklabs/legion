@@ -634,6 +634,14 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	return nil
 }
 
+type unsentError struct{ err error }
+
+func (e unsentError) Error() string { return e.err.Error() }
+
+func (e unsentError) Unwrap() error { return e.err }
+
+func (unsentError) SafeToRetry() bool { return true }
+
 func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), opts ...watchOption) error {
 	timeout := l.timeout()
 	if migration.NonTransactional {
@@ -646,7 +654,7 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 			statementCtx := ctx
 			if sent != nil {
 				if err := ctx.Err(); err != nil {
-					return err
+					return unsentError{err}
 				}
 				statementCtx = context.WithoutCancel(ctx)
 				sent()

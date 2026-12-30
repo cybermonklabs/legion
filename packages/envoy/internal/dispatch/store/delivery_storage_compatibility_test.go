@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/jackc/pgerrcode"
 )
 
 func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
@@ -209,5 +211,21 @@ func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 	var retainedKey string
 	if err := database.Pool.QueryRow(ctx, `select prefix_key from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, unbuiltID).Scan(&retainedKey); err != nil || retainedKey != `[[10, "inserted"]]` {
 		t.Fatalf("new build prefix = %q, %v; want one of its one member", retainedKey, err)
+	}
+}
+
+func TestTheDeliveryRecordsWaitForPublicToLoseTheirTriggerFunctions(t *testing.T) {
+	t.Parallel()
+	const version = 20261229080701
+	ctx := t.Context()
+	database := openMigratedTestStore(t, migrationBefore(t, version))
+	execFixture(t, ctx, database, "give PUBLIC a function back", `grant execute on function public.delivery_runs_changed() to public`)
+	err := database.MigrateThrough(ctx, version)
+	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "PUBLIC may execute delivery_runs_changed(),") {
+		t.Fatalf("the migration answers %v, want it refused for delivery_runs_changed alone", err)
+	}
+	execFixture(t, ctx, database, "take the function from PUBLIC", `revoke execute on function public.delivery_runs_changed() from public`)
+	if err := database.MigrateThrough(ctx, version); err != nil {
+		t.Errorf("the migration once PUBLIC has none of the functions: %v", err)
 	}
 }

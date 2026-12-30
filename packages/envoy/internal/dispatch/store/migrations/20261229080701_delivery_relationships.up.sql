@@ -33,8 +33,34 @@
 -- a view computes from. Its triggers run as the tables' owner, because a request that may write a
 -- delivery row need not be able to write the log's row, which can belong to no project.
 --
+-- The five functions of the change log keep the triggers that stand on them, also one that another role has made on a table
+-- of its own, and that trigger would then run as the owner. 20261229060000_check_scope_trigger_owners takes EXECUTE from
+-- PUBLIC and refuses such a trigger, so this migration refuses to run while PUBLIC may execute one of the five. Do not run
+-- the down file of 20261229060000 while this migration stands: it gives PUBLIC the five back.
+--
 -- The release before this one names its columns in every write and reads only the old tables, so it
 -- serves beside this one. The old tables stay; rolling back is an image rollback alone.
+do $guard$
+declare
+  open_functions text;
+begin
+  select string_agg(p.oid::regprocedure::text, ', ' order by p.proname)
+    into open_functions
+    from pg_catalog.pg_proc p
+   where p.pronamespace = 'public'::regnamespace
+     and p.proname in ('delivery_pull_requests_changed', 'delivery_runs_changed', 'delivery_run_jobs_changed',
+       'delivery_session_groups_changed', 'delivery_settings_changed')
+     and exists (
+       select from pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) held
+        where held.grantee = 0 and held.privilege_type = 'EXECUTE');
+  if open_functions is not null then
+    raise exception using errcode = 'object_not_in_prerequisite_state',
+      message = format('PUBLIC may execute %s, which this migration turns over to the owner: run 20261229060000_check_scope_trigger_owners.up.sql, then migrate again',
+        open_functions);
+  end if;
+end
+$guard$;
+
 lock table delivery_pull_requests, deploys, pull_request_deploys, merge_bot_judgements,
     merge_bot_outcome_claims, merge_bot_staging_claims, merge_window_queues, merge_bot_queue_reads
 in share row exclusive mode nowait;

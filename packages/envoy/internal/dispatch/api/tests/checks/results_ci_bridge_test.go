@@ -661,7 +661,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 }
 
 type savedHeadReader struct {
-	inner     cievents.HeadsReader
+	inner     cievents.Reader
 	repo, sha string
 	saved     *cievents.Head
 }
@@ -671,16 +671,4 @@ func (r *savedHeadReader) Read(ctx context.Context, repo, sha string) (cievents.
 		return *r.saved, nil
 	}
 	return r.inner.Read(ctx, repo, sha)
-}
-
-func (r *savedHeadReader) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
-	heads := make([]cievents.Head, len(refs))
-	for i, ref := range refs {
-		head, err := r.Read(ctx, ref.Repo, ref.SHA)
-		if err != nil {
-			return nil, err
-		}
-		heads[i] = head
-	}
-	return heads, nil
 }

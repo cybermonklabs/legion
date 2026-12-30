@@ -1,4 +1,0 @@
-kind: Fixed
-body: Reference and workflow block-owner indexes remain available for owner searches without attracting exact endpoint reads that do not compare the owner expression when table statistics are stale.
-time: 2026-12-29T08:23:18Z
-custom: {}
