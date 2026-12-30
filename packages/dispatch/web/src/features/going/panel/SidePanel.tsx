@@ -25,9 +25,9 @@ import {
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { askOpenRun } from "../open-ask";
-import { RunView } from "../plan-card/PlanCard";
 import { startChangeRun } from "../plan-card/run-api";
 import { type KeptRun, keepRun } from "../plan-card/run-store";
+import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
 import { errorWords } from "../plan-card/useRun";
 import {
@@ -95,6 +95,10 @@ function PanelBody({
   const [failed, setFailed] = useState<string | undefined>(undefined);
   const [retry, setRetry] = useState<(() => void) | undefined>(undefined);
   const follow = useFollowInPlace();
+  const runView = useRunView();
+  useEffect(() => {
+    void loadRunView().catch(() => undefined);
+  }, []);
   const changeBar = usePlanBar({
     asks: true,
     canChange: true,
@@ -201,12 +205,12 @@ function PanelBody({
         <IconButton icon="close" label="Close the panel" onClick={() => closePanel()} />
       </div>
       <div className={`flex min-h-0 w-full flex-1 flex-col ${wide ? "mx-auto max-w-5xl" : ""}`}>
-        {changeBar.view === undefined ? (
+        {changeBar.view === undefined || runView === undefined ? (
           <p className={`flex-1 p-3 text-sm ${textMutedOnSurface}`} role="status">
             {failed === undefined ? "Asking…" : failed}
           </p>
         ) : (
-          <RunView {...changeBar.view} />
+          <runView.RunView {...changeBar.view} />
         )}
         {failed === undefined || retry === undefined ? null : (
           <div className="flex items-center gap-2 px-3">

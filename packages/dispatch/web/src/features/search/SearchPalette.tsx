@@ -53,7 +53,7 @@ import { NO_MODEL_WORDS } from "../going/answer-status";
 import { HISTORY_PATH } from "../going/history/history-route";
 import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
-import { KeptRunLine, RunHead, RunView } from "../going/plan-card/PlanCard";
+import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
@@ -675,6 +675,10 @@ function PaletteDialog({
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   const [actions] = useState(() => appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
+  const runView = useRunView();
+  useEffect(() => {
+    void loadRunView().catch(() => undefined);
+  }, []);
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const [allHits, setAllHits] = useState(false);
   const compact = phone && !allHits;
@@ -1187,7 +1191,7 @@ function PaletteDialog({
           ref={dialog.containerRef}
           role="dialog"
         >
-          {changeBar.head === undefined ? (
+          {changeBar.head === undefined || runView === undefined ? (
             <div
               className={`hidden shrink-0 items-center justify-end border-b px-3 py-2 touch-floor:flex ${borderDefault}`}
               data-bar-close=""
@@ -1197,7 +1201,7 @@ function PaletteDialog({
               </Button>
             </div>
           ) : (
-            <RunHead
+            <runView.RunHead
               issue={changeBar.head.issue}
               onClose={onClose}
               onHistory={() => {
@@ -1209,9 +1213,13 @@ function PaletteDialog({
             />
           )}
           {runOpen ? null : boxBlock}
-          {changeBar.view === undefined ? null : <RunView {...changeBar.view} />}
+          {changeBar.view === undefined || runView === undefined ? null : (
+            <runView.RunView {...changeBar.view} />
+          )}
           {runOpen ? boxBlock : null}
-          {changeBar.kept === undefined ? null : <KeptRunLine {...changeBar.kept} />}
+          {changeBar.kept === undefined || runView === undefined ? null : (
+            <runView.KeptRunLine {...changeBar.kept} />
+          )}
           {showOperators ? (
             <div className="shrink-0">
               <SearchOperators inUse={operators} />

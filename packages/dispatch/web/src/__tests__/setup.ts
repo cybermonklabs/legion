@@ -14,6 +14,7 @@ import { loadPanelParts } from "../components/panel-parts-store";
 import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
+import { loadRunView } from "../features/going/plan-card/run-view-store";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
@@ -39,6 +40,7 @@ import { resetRouteAnswers } from "./send-answers";
 expect.extend(reportableJestDomMatchers());
 
 await loadPanelParts();
+await loadRunView();
 
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 

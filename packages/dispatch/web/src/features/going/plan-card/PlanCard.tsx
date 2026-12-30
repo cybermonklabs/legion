@@ -53,7 +53,14 @@ import {
   QUIET_CHIP,
   Spinner,
 } from "./plan-parts";
-import { approveHeld, approveWords, inReview, isTicked, type Ticks } from "./plan-review";
+import {
+  approveHeld,
+  approveWords,
+  inReview,
+  isTicked,
+  PLAN_TICK_ATTRIBUTE,
+  type Ticks,
+} from "./plan-review";
 import {
   type DiffLine,
   fieldLabel,
@@ -66,6 +73,15 @@ import {
   rowView,
   type ValueChange,
 } from "./plan-rows";
+import {
+  madeCounts,
+  type Reversal,
+  resultWords,
+  reversalOf,
+  type UndoState,
+  undoneWords,
+  undoStateOf,
+} from "./result-words";
 import type { ChangePlan, ChangeRun, PlanRow, RowSource, UndoAnswer } from "./run-api";
 import { forgetRun } from "./run-store";
 import { phaseOf, useRunRead } from "./useRun";
@@ -125,8 +141,6 @@ export interface RunModel {
   readonly toggle: (row: number, tick: boolean) => void;
   readonly undoRun: () => void;
 }
-
-export const PLAN_TICK_ATTRIBUTE = "data-plan-tick";
 
 const LEFT_OUT = /^Left out:/u;
 
@@ -405,28 +419,6 @@ function GlyphView({ glyph }: { readonly glyph: Glyph }): ReactNode {
   return <MarkIcon kind={glyph} />;
 }
 
-type Reversal = "kept" | "undone" | "unknown" | undefined;
-
-function reversalOf(row: PlanRow, plan: ChangePlan, undo: UndoAnswer | undefined): Reversal {
-  if (undo === undefined || row.state !== "done") return undefined;
-  if (row.class === "send") return "kept";
-  const line = (undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row);
-  const fields = line?.fields ?? [];
-  if (fields.length === 0) return "unknown";
-  return fields.every((field) => field.ok) ? "undone" : "kept";
-}
-
-type UndoState = "all" | "part" | "none" | "unread";
-
-function undoStateOf(rows: readonly PlanRow[], plan: ChangePlan, undo: UndoAnswer): UndoState {
-  const reversals = rows
-    .filter((row) => row.state === "done")
-    .map((row) => reversalOf(row, plan, undo));
-  const undone = reversals.filter((reversal) => reversal === "undone").length;
-  if (undone > 0) return undone === reversals.length ? "all" : "part";
-  return reversals.some((reversal) => reversal === "kept") ? "none" : "unread";
-}
-
 const UNDO_HEADERS: Readonly<Record<UndoState, string>> = {
   all: "Plan · undone",
   none: "Plan · not undone",
@@ -621,41 +613,6 @@ function PlanRowItem({
       </div>
     </li>
   );
-}
-
-function madeCounts(rows: readonly PlanRow[]): { readonly asked: number; readonly made: number } {
-  return {
-    asked: rows.filter(
-      (row) => row.state !== "waiting" && (row.state !== "skipped" || row.reason !== undefined)
-    ).length,
-    made: rows.filter((row) => row.state === "done").length,
-  };
-}
-
-function madeWords(rows: readonly PlanRow[]): string {
-  const { asked, made } = madeCounts(rows);
-  const noun = asked === 1 ? "change" : "changes";
-  return made === asked ? `Made ${made} ${noun}` : `Made ${made} of ${asked} ${noun}`;
-}
-
-export function resultWords(plan: ChangePlan): string {
-  return madeWords(plan.rows ?? []);
-}
-
-export function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: UndoAnswer): string {
-  switch (undoStateOf(rows, plan, undo)) {
-    case "all":
-      return "Undone";
-    case "none":
-      return "Nothing undone";
-    case "unread":
-      return "Undo sent. Dispatch did not say what it reversed.";
-    case "part": {
-      const done = rows.filter((row) => row.state === "done");
-      const undone = done.filter((row) => reversalOf(row, plan, undo) === "undone").length;
-      return `Undone ${undone} of ${done.length} ${done.length === 1 ? "change" : "changes"}`;
-    }
-  }
 }
 
 function notMadeSentence(rows: readonly PlanRow[], plan: ChangePlan): string | undefined {
