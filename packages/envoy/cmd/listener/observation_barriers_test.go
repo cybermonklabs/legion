@@ -247,8 +247,8 @@ func observedListenerBarriers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stream's last sequence: %v", err)
 	}
-	if after.RunID != second.RunID || after.Boundary == nil || after.Boundary.StreamID == "" || after.Boundary.Kept || after.Boundary.LastSeq == 0 || after.Boundary.LastSeq != stream.State.LastSeq-1 {
-		t.Fatalf("relay-after-restart-before-pull held %+v with boundary %+v, want run %s with the start's boundary, recreated, its last sequence %d, the one before the resume record that the restart put back", after.Point, after.Boundary, second.RunID, stream.State.LastSeq-1)
+	if after.RunID != second.RunID || after.Boundary == nil || after.Boundary.StreamID == "" || after.Boundary.Kept || after.Boundary.LastSeq == 0 || after.Boundary.LastSeq != stream.State.LastSeq {
+		t.Fatalf("relay-after-restart-before-pull held %+v with boundary %+v, want run %s with the start's boundary, recreated, its last sequence the stream's %d", after.Point, after.Boundary, second.RunID, stream.State.LastSeq)
 	}
 	control.Release(t, afterHold.ID)
 	firstPull := control.AwaitReached(t, seq, pullHold)
