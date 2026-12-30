@@ -8,6 +8,7 @@ func init() {
 		(*server).writeV2DecodeError,
 		(*server).writeStatusChangeRefusal,
 		(*server).refuseStatusChangeKey,
+		refuseStatusChangeKeyOf,
 		(*server).refusePriorityWrite,
 	)
 }

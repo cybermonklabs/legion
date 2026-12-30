@@ -1580,7 +1580,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 // writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
-func WriteErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
+func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
 	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
 }
 

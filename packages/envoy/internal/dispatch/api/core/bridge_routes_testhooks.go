@@ -299,7 +299,7 @@ const VersionCacheControlForTest = VersionCacheControl
 
 var WholeDurationUnitsForTest = WholeDurationUnits
 
-var WriteErrorAtForTest = WriteErrorAt
+var WriteErrorAtForTest = writeErrorAt
 
 var WriteErrorForTest = WriteError
 

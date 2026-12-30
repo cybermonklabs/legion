@@ -214,7 +214,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	err = s.uploadRefusal(err)
 	if value := refusedLongValue(r, err); value != nil {
 		WriteError(w, r, value.Code, value.Name+" is too long to store")
-		s.LogHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
 		return
 	}
 	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
@@ -235,12 +235,12 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.Scope))
 		}
 		if apiErr.StatusOverride != 0 {
-			WriteErrorAt(w, r, apiErr.Code, apiErr.StatusOverride, apiErr.Message)
+			writeErrorAt(w, r, apiErr.Code, apiErr.StatusOverride, apiErr.Message)
 			return
 		}
 		WriteError(w, r, apiErr.Code, apiErr.Message)
 		if name, status, _ := apirefusal.VersionPair(RequestRefusalForm(r), apiErr.Code); status == http.StatusInternalServerError && !unlogged {
-			s.LogHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
+			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
 	}
@@ -291,7 +291,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		WriteError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
-		s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
 		var newer *docs.NewerContentError
@@ -446,18 +446,18 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if docs.IsTooLarge(err) {
 		WriteError(w, r, apicode.CapExceededTooLarge, err.Error())
-		s.LogHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
 		return
 	}
 	if documentError && documentCode == apicode.DocSchema {
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
 			WriteError(w, r, apicode.DocSchema, outside.Error())
-			s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
+			s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
 			return
 		}
 		WriteError(w, r, apicode.DocSchemaInternal, err.Error())
-		s.LogHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
+		s.logHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
 		return
 	}
 	if errors.Is(err, docs.ErrIssueClosed) {
@@ -488,11 +488,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	WriteError(w, r, apicode.InternalError, "internal server error")
 	if !unlogged {
-		s.LogHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
+		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
 }
 
-func (s *Server) LogHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
+func (s *Server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
 	args = append(args, "error", docs.LoggedFault(err))
 	if frame, ok := apirefusal.CallerFrame(); ok {
 		args = append(args, "site", handlerSite(frame))
@@ -508,7 +508,7 @@ func (s *Server) LogHandlerError(r *http.Request, level slog.Level, message stri
 func init() {
 	apirefusal.Forwards(
 		(*Server).WriteHandlerError,
-		(*Server).LogHandlerError,
+		(*Server).logHandlerError,
 		(*Server).WriteAuthenticationError,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
@@ -519,7 +519,7 @@ func init() {
 		(*Server).RefuseKeyed,
 		AskKit.Refuse,
 		WriteError,
-		WriteErrorAt,
+		writeErrorAt,
 		WriteBody,
 	)
 }

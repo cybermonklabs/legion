@@ -399,7 +399,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 
 func (s *Server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, message string) {
 	if route.Refuse == nil {
-		WriteErrorAt(w, r, apicode.AnswerNotKept, *held.Status, message)
+		writeErrorAt(w, r, apicode.AnswerNotKept, *held.Status, message)
 		return
 	}
 	err := Errorf(apicode.AnswerNotKept, "%s", message)

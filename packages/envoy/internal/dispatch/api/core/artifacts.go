@@ -1041,7 +1041,7 @@ func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, 
 	WriteBody(w, r, apicode.DocSchema, 0, func(name string) any {
 		return OutsideSchemaText{Code: name, DeleteCount: deletes, Error: outside.Error()}
 	})
-	s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside)
+	s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside)
 }
 
 func shapeTextAsks(reader *texttrees.Reader, asks []displaymodel.TextAskWithTrees) {
