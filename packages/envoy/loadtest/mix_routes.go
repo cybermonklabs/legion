@@ -83,6 +83,7 @@ var mixUUIDTables = map[string]mixIDTable{
 	"signins":             {Why: "a sign-in, which the secrets broker holds outside Dispatch's database"},
 	"steps":               workflowNode(workflowstore.KindStep),
 	"threads":             {Table: "user_threads", Column: "thread_id"},
+	"waits":               {Table: "workflow_people_waits", Column: "id"},
 	"{kind}":              {Why: "an item of whatever kind the path's {kind} names"},
 }
 
@@ -412,6 +413,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/issues/{key}/events":                                    {},
 	"GET /api/v2/issues/{key}/handoffs":                                  {},
 	"GET /api/v2/issues/{key}/references":                                {},
+	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}":              {Subject: []string{"task"}},
 	"GET /api/v2/issues/{key}/tree":                                      {},
 	"GET /api/v2/known-sessions":                                         {Subject: []string{"id"}},
 	"GET /api/v2/lenses":                                                 {Subject: []string{"on", "chain"}},
