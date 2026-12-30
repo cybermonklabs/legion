@@ -736,3 +736,22 @@ func task3WriteDependency(t *testing.T, root string, files map[string]string) {
 		}
 	}
 }
+
+func TestMergeProofsRefusesAPairThatIsNoWholeObjectID(t *testing.T) {
+	t.Parallel()
+	for _, whole := range []string{strings.Repeat("a", 40), strings.Repeat("a", 64)} {
+		for name, id := range map[string]string{
+			"a capital letter": "A" + whole[1:],
+			"one digit short":  whole[1:],
+			"one digit long":   whole + "a",
+			"no hex digit":     "g" + whole[1:],
+		} {
+			for _, pair := range []string{id + " " + whole, whole + " " + id} {
+				err := runMergeProofsWithEnv(t.Context(), t.TempDir(), strings.NewReader(pair+"\n"), io.Discard, &leanEnv{})
+				if err == nil || !strings.HasPrefix(err.Error(), "line 1: ") {
+					t.Errorf("a pair with %s in a %d-digit id: %v, want its line refused", name, len(whole), err)
+				}
+			}
+		}
+	}
+}

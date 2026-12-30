@@ -47,18 +47,15 @@ func (s proofSourceSelection) anchorFor(id proofSourceID, bindings int) string {
 }
 
 func (s proofSourceSelection) validAnchors() bool {
-	valid := func(anchor string) bool {
-		return proofObjectID(anchor) && strings.ToLower(anchor) == anchor
-	}
 	if s.WalkFromExclusive != "" {
-		return s.WalkFromExclusiveByRepositoryID == nil && valid(s.WalkFromExclusive)
+		return s.WalkFromExclusiveByRepositoryID == nil && proofObjectID(s.WalkFromExclusive)
 	}
 	if len(s.WalkFromExclusiveByRepositoryID) == 0 {
 		return false
 	}
 	for raw, anchor := range s.WalkFromExclusiveByRepositoryID {
 		id, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil || id == 0 || strconv.FormatUint(id, 10) != raw || !valid(anchor) {
+		if err != nil || id == 0 || strconv.FormatUint(id, 10) != raw || !proofObjectID(anchor) {
 			return false
 		}
 	}
