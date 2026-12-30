@@ -1,4 +1,5 @@
 import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
+import { PATH_ANOTHER_LIST } from "@legion/cipher-client/wire";
 import type { DeliveryCapability } from "@legion/contracts";
 import { inboundTimestamp } from "../delivery";
 import { brokerRedialWaitMs } from "../nats-connection";
@@ -151,6 +152,16 @@ function unusable(missing: string, pathProblem: string): Choice {
   return { kind: "unknown", reason: `Envoy's sign-in does not say ${missing}${said}` };
 }
 
+function hasAnotherListOfSameHolder({ token }: NatsToken): boolean {
+  const { path, pathProblem, listDiffers } = token;
+  return (
+    path === "native" &&
+    pathProblem === PATH_ANOTHER_LIST &&
+    listDiffers !== "" &&
+    !listDiffers.split(" ").includes("identity")
+  );
+}
+
 function scheduleTimer(delayMs: number, run: () => void): () => void {
   const timer = setTimeout(run, delayMs);
   timer.unref?.();
@@ -294,6 +305,13 @@ export function createTransportPath<Context>(
 
   function functionsFor(current: ActiveConnection, broker: TransportBroker): NatsTokenFunctions {
     const { signal: ended } = current.life;
+    let lastAdmitted: NatsToken | undefined;
+    const toPresent = (answer: NatsToken): NatsToken => {
+      if (lastAdmitted === undefined || isUp(active) || !hasAnotherListOfSameHolder(answer)) {
+        return answer;
+      }
+      return lastAdmitted.token.expiresAt.getTime() > Date.now() ? lastAdmitted : answer;
+    };
     return {
       tradeBeforeRedial: true,
       trade: async (signal, waitForReady) => {
@@ -308,14 +326,14 @@ export function createTransportPath<Context>(
           throw error;
         }
         return take(answer, current.path)
-          ? answer
+          ? toPresent(answer)
           : untilReplaced(until, "this connection cannot use the session's token answer");
       },
       held: (session) => {
         if (ended.aborted) return undefined;
         const answer = broker.held(session);
         if (answer === undefined || !take(answer, current.path)) return undefined;
-        return stood.has(answer.token.accessToken) && !isUp(active) ? undefined : answer;
+        return stood.has(answer.token.accessToken) && !isUp(active) ? undefined : toPresent(answer);
       },
       drop: (token) => {
         if (ended.aborted) return;
@@ -327,6 +345,10 @@ export function createTransportPath<Context>(
           if (previous.token.expiresAt.getTime() <= Date.now()) stood.delete(accessToken);
         }
         stood.set(token.token.accessToken, token);
+        lastAdmitted = token;
+      },
+      refused: (token) => {
+        if (lastAdmitted?.token.accessToken === token.token.accessToken) lastAdmitted = undefined;
       },
     };
   }
