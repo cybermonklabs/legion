@@ -117,7 +117,7 @@ func storedCopy(ctx context.Context, reader copyReader, subject string, item con
 	}
 	var held contracts.Envelope
 	if err := roleframe.DecodeEnvelope(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, contracts.DecodeFault(err))
 	}
 	if held.DedupeKey != item.DedupeKey {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
