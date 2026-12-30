@@ -829,6 +829,8 @@ func MeaningQueueCancelsForTest(v *meaningQueue) *[]context.CancelFunc { return 
 
 func MeaningQueueChangedForTest(v *meaningQueue) **sync.Cond { return &v.changed }
 
+func MeaningQueueColdFromForTest(v *meaningQueue) *time.Time { return &v.coldFrom }
+
 var MeaningQueueDegradedForTest = (*meaningQueue).degraded
 
 func MeaningQueueHelpersHeldForTest(v *meaningQueue) *atomic.Int64 { return &v.helpersHeld }
@@ -860,8 +862,6 @@ var MeaningQueueSetVectorForTest = (*meaningQueue).setVector
 var MeaningQueueSettleForTest = (*meaningQueue).settle
 
 func MeaningQueueSharedForTest(v *meaningQueue) []*meaningItem { return v.shared }
-
-func MeaningQueueStartedForTest(v *meaningQueue) *time.Time { return &v.started }
 
 var MeaningQueueStatementForTest = (*meaningQueue).statement
 

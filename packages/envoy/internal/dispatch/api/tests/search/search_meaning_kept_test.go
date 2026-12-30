@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -883,6 +884,38 @@ func TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven(t *testing.T) {
 				got.what, len(ids)+added, len(ids), got.items, got.passes, got.degraded)
 		}
 	})
+}
+
+// The time that a list of a filter's items takes is none of the time that a walk of a graph not
+// recorded warm has: a search whose list takes longer than that and passes its bound still answers
+// what its walk finds, unmarked. The control is a search whose cold walks have no time at all: it
+// answers nothing and is marked.
+func TestAListThatPassesItsBoundLeavesAColdGraphItsWalk(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	w.hold = func(seen core.MeaningItemSeenForTest) []string {
+		if core.MeaningItemSeenKindForTest(&seen) == core.MeaningKeptItemForTest {
+			w.clock.Advance(core.MeaningColdBudgetForTest + 100*time.Millisecond)
+			return nil
+		}
+		return []string{"set local hnsw.ef_search = 1000"}
+	}
+	for _, kind := range keptKinds {
+		t.Run(kind, func(t *testing.T) {
+			filter := w.sinceTheNewest(t, kind, w.mostVectors(t, kind, keptHome)+1)
+			ids := w.readWhole(t, kind, keptHome, filter)[:keptDepth]
+			graph, _ := store.MeaningGraphKindOf(kind)
+			apitest.SeedExec(t, w.database, "forget that the graph was read", `delete from public.meaning_vectors_residency where graph_oid = to_regclass('public.' || $1)`,
+				store.MeaningGraphName("meaning_vectors_p_"+strings.ToLower(keptHome), graph.Key))
+			pass := kind + " " + core.MeaningFilteredRowBoundForTest.String()
+			w.search(t, w.served, keptReader, kind, keptHome, filter).require(t, ids, pass, []string{keptHome}, "kept", "walk")
+			w.served.MeaningColdBudget = time.Nanosecond
+			defer func() { w.served.MeaningColdBudget = 0 }()
+			if got := w.search(t, w.served, keptReader, kind, keptHome, filter); len(got.ids) != 0 || got.degraded != contracts.SearchDegradedMeaningPartial {
+				t.Errorf("control: %s, with no time for a cold walk, answered %v marked %q, want nothing, %s", got.what, got.ids, got.degraded, contracts.SearchDegradedMeaningPartial)
+			}
+		})
+	}
 }
 
 // The items a filter keeps in a project its reader may not read change neither the rows, the path nor
