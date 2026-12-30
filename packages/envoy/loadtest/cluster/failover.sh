@@ -9,7 +9,7 @@ FAILOVER_WEBS=3 FAILOVER_WORKERS=2
 FAILOVER_FILES=(failover.json failover.md failover.log operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz failover-run.log.gz)
 
 cmd_failover() {
-  local inst part delete_after reuse f total
+  local inst part delete_after reuse f total mean
   dispatch_env_split "$@"
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
@@ -42,9 +42,15 @@ cmd_failover() {
   [ "${OPT[layout]:-} ${OPT[api-replicas]:-} ${OPT[worker-replicas]:-}" = "split $FAILOVER_WEBS $FAILOVER_WORKERS" ] ||
     die "failover: --layout split --api-replicas $FAILOVER_WEBS --worker-replicas $FAILOVER_WORKERS is required: the run measures the return of each of $FAILOVER_WEBS web servers, beside $FAILOVER_WORKERS workers"
   replay_mix_check_opts failover
-  for f in kill-at rollout-at drain-at fleet rollback-after-ddl schedule; do
+  for f in kill-at rollout-at drain-at fleet rollback-after-ddl; do
     [ -z "${OPT[$f]:-}" ] || die "failover: takes no --$f: the failover is the run's one disturbance"
   done
+  if [ -n "${OPT[schedule]:-}" ]; then
+    mean=$(jq '.factors | add / length' "${OPT[schedule]}") && jq -en --argjson mean "$mean" '$mean - 1 | fabs < 1e-9' >/dev/null ||
+      die "failover: the factors of --schedule '${OPT[schedule]}' have the mean ${mean:-unknown} and not 1, so its hour would not hold --rate-multiple's load"
+    [ "$(duration_seconds "${OPT[duration]}")" = 3600 ] ||
+      die "failover: --schedule takes a --duration of 60m, the whole hour of its factors, and not ${OPT[duration]}"
+  fi
   [ -z "${OPT[probe]:-}" ] || die "failover: takes no --probe: the access probe's writes are not in the journal"
   : "${OPT[failover-lead]:=$FAILOVER_LEAD_DEFAULT}" "${OPT[failover-tail]:=$FAILOVER_TAIL_DEFAULT}" "${OPT[failover-wait]:=$FAILOVER_WAIT_DEFAULT}"
   total=0
