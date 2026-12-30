@@ -97,7 +97,12 @@ function readersBlock(scroller: HTMLElement): Element | undefined {
   );
 }
 
+const SETTLING_FRAMES = 8;
+const READER_MOVES = ["keydown", "pointerdown", "touchstart", "wheel"] as const;
+const HOLDS = new WeakMap<HTMLElement, () => void>();
+
 export function keepThePlaceAcross(scroller: HTMLElement | null, change: () => void): void {
+  if (scroller !== null) HOLDS.get(scroller)?.();
   if (scroller === null || scroller.scrollTop < 1) {
     change();
     return;
@@ -106,8 +111,32 @@ export function keepThePlaceAcross(scroller: HTMLElement | null, change: () => v
   const before = block?.getBoundingClientRect().top ?? 0;
   change();
   if (block === undefined || !block.isConnected) return;
-  scroller.scrollTop += block.getBoundingClientRect().top - before;
-  KEPT_PLACES.set(scroller, { block, scrollTop: scroller.scrollTop });
+  const place = () => {
+    scroller.scrollTop += block.getBoundingClientRect().top - before;
+    KEPT_PLACES.set(scroller, { block, scrollTop: scroller.scrollTop });
+  };
+  place();
+  let frames = SETTLING_FRAMES;
+  let frame = 0;
+  const letGo = () => {
+    frames = 0;
+    cancelAnimationFrame(frame);
+    for (const move of READER_MOVES) window.removeEventListener(move, letGo, true);
+    if (HOLDS.get(scroller) === letGo) HOLDS.delete(scroller);
+  };
+  const hold = () => {
+    if (!block.isConnected || frames-- <= 0) {
+      letGo();
+      return;
+    }
+    place();
+    frame = requestAnimationFrame(hold);
+  };
+  for (const move of READER_MOVES) {
+    window.addEventListener(move, letGo, { capture: true, passive: true });
+  }
+  HOLDS.set(scroller, letGo);
+  frame = requestAnimationFrame(hold);
 }
 
 function ListShape({ hidden }: { hidden: boolean }): ReactNode {

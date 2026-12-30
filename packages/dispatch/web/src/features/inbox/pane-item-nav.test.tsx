@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -272,6 +272,48 @@ test("after the reader scrolls, the next change keeps the block now under the pa
     });
     expect(blocks.two.getBoundingClientRect().top).toBe(60);
   } finally {
+    host.remove();
+  }
+});
+
+function heldFrames() {
+  const waiting: FrameRequestCallback[] = [];
+  const asked = spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
+    waiting.push(callback);
+    return waiting.length;
+  });
+  const cancelled = spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {});
+  return {
+    next: () => waiting.shift()?.(performance.now()),
+    restore: () => {
+      asked.mockRestore();
+      cancelled.mockRestore();
+    },
+  };
+}
+
+test("a layout that settles frames after the change still keeps the reader's line, until the reader moves", () => {
+  const layout: Layout = { shift: 0, wide: false };
+  const { blocks, host, scroller } = laidOutScroller(layout, 210);
+  const frames = heldFrames();
+  try {
+    keepThePlaceAcross(scroller, () => {
+      layout.wide = true;
+    });
+    expect(blocks.three.getBoundingClientRect().top).toBe(190);
+    layout.shift = 20;
+    expect(blocks.three.getBoundingClientRect().top, "the late layout moves the line").toBe(210);
+    frames.next();
+    expect(blocks.three.getBoundingClientRect().top).toBe(190);
+
+    window.dispatchEvent(new Event("wheel"));
+    layout.shift = 60;
+    frames.next();
+    expect(blocks.three.getBoundingClientRect().top, "the reader's own move is left alone").toBe(
+      230
+    );
+  } finally {
+    frames.restore();
     host.remove();
   }
 });
