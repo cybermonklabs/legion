@@ -1062,7 +1062,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   ): Promise<void> => {
     const topics = input.exactTopics
       ? input.topics
-      : formsNoLongerFollowed(input.topics, input.followed);
+      : expandSubscriptionTopics(input.topics);
     let shortKeys = input.exactShortKeys === undefined ? undefined : new Set(input.exactShortKeys);
     const isNamed = input.topics.length > 0 || shortKeys !== undefined;
     if (isNamed && topics.length === 0 && (shortKeys?.size ?? 0) === 0) return;
