@@ -165,16 +165,16 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"For a branch basis, the commit must be on the branch and meet its merge requirement. A commit holds " +
 		"a merge if that merge is an ancestor or the same commit. Equality needs no GitHub read. Branch " +
 		"membership alone does not place a result if a required merge is unknown or absent.\n\n" +
-		"Stored yes answers in branch_commits and commit_holds do not expire and remain usable without App " +
-		"access. Dispatch does not store a failed read as no. If a needed read fails, the commit is unknown. " +
+		"Stored yes answers in branch_commits and commit_holds do not expire. To reuse stored branch membership " +
+		"for a descendant on a recorded non-default base, Dispatch also checks that the branch still exists. " +
+		"Dispatch does not store a failed read as no. If a needed read fails, the commit is unknown. " +
 		"An after_merge check without any merged pull request needs no commit lookup. " +
 		"Failed branch reads leave the answer unknown. GitHub's 422 not_available to a compare read " +
 		"(a diff too long to generate) means the branch does not carry the commit, as ahead does. " +
 		"The result reads other_commit, not unknown.\n\n" +
-		"The same 422 not_available answer applies when Branches.CommitHolds, called by comparisonReader.holds, " +
-		"reads whether a commit holds a merge. landingOf and the basis loop treat that commit as not holding " +
-		"the merge (mergeAbsent, BranchDoesNotCarry), not as unknown. A writer's read stores that answer in " +
-		"commit_holds permanently.\n\n" +
+		"The same 422 not_available answer means a commit does not hold the required merge. " +
+		"The landing walk and basis comparison treat this as a known absence. A writer's read stores that " +
+		"answer in commit_holds permanently.\n\n" +
 		"If the issue resolves to no repository, an unmatched result reads other_commit unless it is a " +
 		"before_merge result with a stored linked repository. A before_merge result assigned to a linked " +
 		"repository is unknown if the App cannot read that repository. If it is readable and no head matches, " +

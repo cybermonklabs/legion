@@ -164,7 +164,9 @@ func (s *Server) discoverIssueChecks(
 			defer release()
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
-		reader.resultBases = view.resultBases
+		reader.resultBases = view.resultBases && slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
+			return check.When == CheckWhenAfterMerge && len(check.Results) != 0
+		})
 		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
 			return IssueCheckResults{}, reader, err
 		}

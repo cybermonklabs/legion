@@ -309,6 +309,8 @@ var PlainWordForTest = plainWord
 
 type RepositoryAnswerForTest = RepositoryAnswer
 
+const ResultsComputationConcurrencyForTest = resultsComputationConcurrency
+
 const ResultsReadConcurrencyForTest = resultsReadConcurrency
 
 var SpecFormApprovedSpecTextsForTest = SpecForm.approvedSpecTexts

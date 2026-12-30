@@ -274,7 +274,9 @@ func (c *Branches) readCommitOnBranch(
 	if err != nil {
 		if errors.Is(err, githubapp.ErrCompareNotFound) && errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 			if held, fresh := c.get(carry, repoFull, now); fresh && held.read == RepositoryReadable && held.branch != "" && held.branch != branch {
-				return branchRead{answer: BranchDoesNotCarry}
+				if _, readErr := readRepository(ctx, client, repoFull); readErr == nil {
+					return branchRead{answer: BranchDoesNotCarry}
+				}
 			}
 		}
 		if !cannotSeeRepository(err) {
@@ -455,7 +457,8 @@ func RepositoryHasBranch(ctx context.Context, client *githubapp.Client, repoFull
 	}
 	_, err = client.Branch(ctx, token, owner, repo, branch)
 	if errors.Is(err, githubapp.ErrNoBranch) {
-		return false, nil
+		_, err = client.Repository(ctx, token, owner, repo)
+		return false, err
 	}
 	return err == nil, err
 }

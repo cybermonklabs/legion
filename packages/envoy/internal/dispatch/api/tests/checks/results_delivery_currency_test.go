@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -81,6 +82,15 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 			var refStatus atomic.Int32
 			var unreadBranchReads atomic.Int32
 			var refReads atomic.Int32
+			var repoHidden atomic.Bool
+			repoRoute := apitest.GitHubRoute{Pattern: "GET /repos/" + repo, Handler: func(w http.ResponseWriter, r *http.Request) {
+				if repoHidden.Load() {
+					http.NotFound(w, r)
+					return
+				}
+				id, _ := apitest.TestPullIDs(repo, 0)
+				fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, id, repo)
+			}}
 			refRoute := currencyBranchRef(baseBranch, tips[baseBranch], &refStatus)
 			serveRef := refRoute.Handler
 			refRoute.Handler = func(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +121,7 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 					default:
 						return http.StatusOK, "diverged"
 					}
-				}, refRoute)
+				}, refRoute, repoRoute)
 			issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "Work merged into a non-default base").Key
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeChecks)
 			mergedAt := apitest.MergedHeadsAt
@@ -189,6 +199,12 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 				if unreadBranchReads.Load() == 0 {
 					t.Error("the results read did not ask about the previously unread descendant on the deleted branch")
 				}
+				writeBranchAnswer(t, database, repo, baseBranch, descendant, true)
+				repoHidden.Store(true)
+				read = route.read(t, handler, issue)
+				current(t, read, atMerge, baseBranch)
+				apitest.StandsAt(t, read, "k5", later, "cached membership after repository access loss", model.CommitUnknown, false)
+				apitest.StandsAt(t, read, "k5", onNeither, "fresh comparison after repository access loss", model.CommitUnknown, false)
 			})
 		})
 	}
@@ -582,12 +598,12 @@ func TestCloseDoesNotWaitForTheSourcesOfAKnownLanding(t *testing.T) {
 	r.checkSources(t, testserver.ReadChecksV2(t, r.handler, r.issue))
 }
 
-func TestCloseWhileEightResultsReadsWaitForDisplayAncestry(t *testing.T) {
+func TestCloseWhileResultsReadsFillTheirLimit(t *testing.T) {
 	t.Parallel()
 	r := holdLandingSources(t)
 	ctx := testwait.Context(t)
 	path := "/api/v1/issues/" + r.issue
-	var reads [8]<-chan *httptest.ResponseRecorder
+	var reads [core.ResultsComputationConcurrencyForTest]<-chan *httptest.ResponseRecorder
 	for i := range reads {
 		reads[i] = apitest.StartJSONRequest(t, ctx, r.handler, http.MethodGet, path+"/results", nil)
 	}
@@ -595,7 +611,7 @@ func TestCloseWhileEightResultsReadsWaitForDisplayAncestry(t *testing.T) {
 		testwait.Receive(t, "a display read reached the held comparison", r.entered)
 	}
 	closes := apitest.StartJSONRequest(t, ctx, r.handler, http.MethodPatch, path, map[string]any{"status": "done"})
-	response := testwait.Receive(t, "close before releasing eight display comparisons", closes)
+	response := testwait.Receive(t, "close before releasing the display comparisons", closes)
 	for _, read := range reads {
 		select {
 		case reply := <-read:
@@ -604,7 +620,7 @@ func TestCloseWhileEightResultsReadsWaitForDisplayAncestry(t *testing.T) {
 		}
 	}
 	r.release()
-	apitest.RequireTaken(t, "close during eight results reads", response, http.StatusOK)
+	apitest.RequireTaken(t, "close while results reads fill their limit", response, http.StatusOK)
 	apitest.CloseCheckStatus(t, r.database, r.issue, "done", true)
 	for _, read := range reads {
 		reply := testwait.Receive(t, "results after releasing the comparison", read)
