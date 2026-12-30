@@ -580,15 +580,7 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 		t.Fatalf("read indexed ask: %v", err)
 	}
 	answer := model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
-	answerJSON, err := json.Marshal(answer)
-	if err != nil {
-		t.Fatalf("encode answer: %v", err)
-	}
-	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $2 where id = $1
-	`, askID, answerJSON); err != nil {
-		t.Fatalf("answer indexed ask: %v", err)
-	}
+	answerAskOnItsNode(t, service, askID, answer)
 	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\""+answer.At.Format(time.RFC3339Nano)+"\"}\nShip it?\n:::\n")
 	var repaired int

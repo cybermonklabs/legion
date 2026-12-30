@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -104,17 +105,30 @@ func (f keptEditorSweep) settleOwed(t *testing.T, what string) int64 {
 func (f keptEditorSweep) reopen(t *testing.T) {
 	t.Helper()
 	reopener := model.Actor{Kind: "user", ID: "dave@example.com"}
-	restored := []string{f.decision.ID}
+	reopened := f.decision
+	reopened.State, reopened.Answer, reopened.Resolution = "open", nil, nil
+	restored := []model.Ask{reopened}
 	if f.approval != "" {
-		restored = append(restored, f.approval)
+		restored = append(restored, model.Ask{ID: f.approval, State: "open"})
 	}
 	if err := joinedWrite(f.service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `update asks set state = 'open', answer = null, resolution = null where id = any($1::uuid[])`, restored); err != nil {
+		// A reopen restores each withdrawn ask through WriteRestoredAsks, which writes its node as
+		// well as its row, and states what it held under the reopen's event, as the reopen route does.
+		held := make([]graphstore.Uncaused, len(restored))
+		if err := WriteRestoredAsks(ctx, tx, restored, reopener, time.Now().UTC(), held); err != nil {
 			return fmt.Errorf("restore the withdrawn asks: %w", err)
+		}
+		if err := write(ctx, tx, func(b *store.WriteBatch) error {
+			for _, written := range held {
+				graphstore.QueueCaused(b, written, graphstore.LatestEvent)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("state the restored asks on their nodes: %w", err)
 		}
 		if err := f.service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{f.decision}, reopener, false); err != nil {
 			return err

@@ -156,11 +156,11 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		node   *pmdoc.Node
 		agrees bool
 	}{
-		"a decided block showing its row's answer":               {askNodeOf(t, ownKept+ownBody), true},
-		"a decided block with none of the attributes":            {askNodeOf(t, ownBare+ownBody), true},
-		"a decided block showing open":                           {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="open"}`+"\n"+ownBody), false},
-		"a decided block showing resolved":                       {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved"}`+"\n"+ownBody), false},
-		"a decided block showing the node open with an answerer": {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" answered_by="alice"}`+"\n"+ownBody), false},
+		"a decided block showing its row's answer, which its node does not hold": {askNodeOf(t, ownKept+ownBody), false},
+		"a decided block with none of the attributes":                            {askNodeOf(t, ownBare+ownBody), true},
+		"a decided block showing open":                                           {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="open"}`+"\n"+ownBody), false},
+		"a decided block showing resolved":                                       {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved"}`+"\n"+ownBody), false},
+		"a decided block showing the node open with an answerer":                 {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" answered_by="alice"}`+"\n"+ownBody), false},
 	} {
 		if agrees := askAgreesWithItsNode(test.node, rows["own"], behind); agrees != test.agrees {
 			t.Errorf("%s, its node behind its row: agrees with its node = %v, want %v (attributes %#v)", name, agrees, test.agrees, test.node.Attrs)
