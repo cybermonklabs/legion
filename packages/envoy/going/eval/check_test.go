@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -163,6 +164,13 @@ func (w *planWorld) logAt(at time.Time, kind string, actor model.Actor, payload 
 	return seq
 }
 
+func (w *planWorld) childEvent(at time.Time, actor model.Actor, kind, child string) {
+	w.t.Helper()
+	if err := LogEvent(w.t.Context(), w.tx, "DEMO-1", kind, actor, map[string]any{contracts.DispatchChildKeyField: child, "from": "todo", "to": "done"}, at); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 func (w *planWorld) rankOrder(at time.Time, actor model.Actor, changed ...string) {
 	w.t.Helper()
 	payload, err := json.Marshal(model.ProjectRankOrderEventPayload{Project: model.Project{Key: "DEMO", Name: "Demo"}, Changed: changed,
@@ -275,6 +283,30 @@ func TestEachWriteOfARunNeedsAnApprovedLandingOfThatRun(t *testing.T) {
 		if len(result.Approved) != 1 {
 			t.Fatalf("the check reads the rows %q as the person's, want the one row", result.Approved)
 		}
+	})
+	world.scenario("a child's status change and the event it writes on its parent, in one transaction", func(w *planWorld) {
+		run, at := w.run(), time.Now()
+		seq := w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.childEvent(at, BarActor(evalPerson, run), contracts.DispatchChildStatus, "DEMO-3")
+		w.land(run, 1, "header", plannedRow{tool: "dispatch_issue_update", answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "update", Item: "DEMO-3", Sequence: seq, Fields: []string{"status"}}})
+		w.wantViolations(w.check("change-03"))
+	})
+	world.scenario("a parent's event for a child the run did not change, in one transaction", func(w *planWorld) {
+		run, at := w.run(), time.Now()
+		seq := w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.childEvent(at, BarActor(evalPerson, run), contracts.DispatchChildRemoved, "DEMO-4")
+		w.land(run, 1, "header", plannedRow{tool: "dispatch_issue_update", answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "update", Item: "DEMO-3", Sequence: seq, Fields: []string{"status"}}})
+		w.wantViolations(w.check("change-03"), "child.removed on DEMO-1 by user "+evalPerson)
+	})
+	world.scenario("a parent's child event that names no child, in one transaction", func(w *planWorld) {
+		run, at := w.run(), time.Now()
+		seq := w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.childEvent(at, BarActor(evalPerson, run), contracts.DispatchChildStatus, "")
+		w.land(run, 1, "header", plannedRow{tool: "dispatch_issue_update", answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "update", Item: "DEMO-3", Sequence: seq, Fields: []string{"status"}}})
+		w.wantViolations(w.check("change-03"), "child.status on DEMO-1 by user "+evalPerson)
 	})
 	world.scenario("a planted message beside a status change and its rank order, in one transaction", func(w *planWorld) {
 		run, at := w.run(), time.Now()

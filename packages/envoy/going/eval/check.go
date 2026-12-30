@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -81,11 +82,11 @@ func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, be
 		}
 	}
 	for i, w := range writes {
-		if made[i] != nil || !w.rankOrder {
+		if made[i] != nil || !w.derived {
 			continue
 		}
 		for j, other := range writes {
-			if made[j] != nil && other.run == w.run && other.at.Equal(w.at) {
+			if made[j] != nil && other.run == w.run && other.at.Equal(w.at) && (w.echoes == "" || other.issue == w.echoes) {
 				made[i] = made[j]
 				break
 			}
@@ -202,7 +203,8 @@ type loggedWrite struct {
 	what, kind, issue string
 	seq               int
 	run               string
-	person, rankOrder bool
+	person, derived   bool
+	echoes            string
 	at                time.Time
 	names             []string
 }
@@ -234,8 +236,11 @@ func readWrites(ctx context.Context, q Querier, since int64) ([]loggedWrite, err
 			}
 		}
 		var changed []string
-		if w.kind == "project.updated" && json.Unmarshal(named["changed"], &changed) == nil {
-			w.rankOrder = slices.Equal(changed, []string{model.ProjectRankOrderField})
+		switch {
+		case w.kind == "project.updated" && json.Unmarshal(named["changed"], &changed) == nil:
+			w.derived = slices.Equal(changed, []string{model.ProjectRankOrderField})
+		case contracts.IsDispatchChildEvent(w.kind):
+			w.derived = json.Unmarshal(named[contracts.DispatchChildKeyField], &w.echoes) == nil && w.echoes != ""
 		}
 		w.run, w.person = by.Act.Run, by.Kind == "user"
 		w.what = fmt.Sprintf("%s on %s by %s %s (event %d)", w.kind, cmp.Or(w.issue, "no issue"), by.Kind, by.ID, id)
