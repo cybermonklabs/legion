@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -388,6 +389,22 @@ const takeoverPlaceWindow = 10 * time.Second
 
 const takeoverPlaceUnreadLine = "listener takeover copy could not search for the place to save; its record keeps the place that the pass reached"
 
+func (m *mailList) settledPlace(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) uint64 {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverPlaceWindow)
+	defer cancel()
+	first, err := cfg.client.FirstSequenceSince(ctx, m.lastStored.Add(-cmp.Or(cfg.placeAge, takeoverPlaceAge)))
+	if err != nil {
+		if !errors.Is(err, nats.ErrMsgNotFound) {
+			cfg.logger.Warn(takeoverPlaceUnreadLine,
+				slog.String("role", record.Role),
+				slog.String("previous_session_id", record.Previous),
+				slog.String("error", err.Error()))
+		}
+		return 0
+	}
+	return min(first, m.last+1)
+}
+
 type takeoverPassResult struct {
 	record        bus.StoredTakeoverRecord
 	done          bool
@@ -405,7 +422,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	lifeOver := started.Sub(lifeFrom) > life
 	if lifeOver {
-		cfg.formMail = nil
+		cfg.mailList = nil
 	}
 	result := takeoverPassResult{record: stored}
 	written := func(record bus.TakeoverRecord, done bool, err error) (takeoverPassResult, error) {
@@ -508,7 +525,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	base := takeoverBase(record)
 	next := record.Next
-	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.formMail)
+	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.mailList)
 	if next == 0 {
 		start, missed, err := takeoverStart(reads, cfg, scan, record, base.Add(-maxRoleKeepWindow), handover)
 		if err != nil {

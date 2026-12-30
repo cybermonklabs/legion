@@ -1,0 +1,15 @@
+# nats-session-path-note-keeps-a-lapsed-path: a login that read a path before its 31 days ended keeps it after they ended, with its old link.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestALoginUnderWayBringsNoOlderLinkBack/the-path-lapses-before-its-note
+# must fail: TestALoginUnderWayBringsNoOlderLinkBack/the-path-lapses-while-its-note-waits
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -271,7 +271,7 @@
+ 			programs = coalesce($4, programs),
+ 			actor = actor or $5,
+ 			used_at = case when $6 and kept.used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else kept.used_at end
+-		from p where session = $1 and link = $2 and ` + counts
++		from p where session = $1 and link = $2`
+ }
+ 
+ func (s Store) note(ctx context.Context, session string, stored storedPath, holder string, programs []Path, actor, used bool) (bool, error) {
