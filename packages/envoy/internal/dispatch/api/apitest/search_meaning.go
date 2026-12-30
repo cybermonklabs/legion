@@ -94,7 +94,7 @@ func IssueEmbeddingText(title, spec string) string {
 	return title + "\n\n" + spec + "\n"
 }
 
-func ApplySearchUpkeep(t *testing.T, database *store.Store) {
+func ApplySearchUpkeep(t testing.TB, database *store.Store) {
 	t.Helper()
 	leases := storetest.RawLeases(t, database.Pool)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -115,7 +115,7 @@ func ApplySearchUpkeep(t *testing.T, database *store.Store) {
 	})
 }
 
-func HeldSearchQueue(t *testing.T, database *store.Store, embedder embed.Embedder) (embedqueue.Deps, func()) {
+func HeldSearchQueue(t testing.TB, database *store.Store, embedder embed.Embedder) (embedqueue.Deps, func()) {
 	t.Helper()
 	deps := embedqueue.Deps{Store: database, Embedder: embedder, Holder: uuid.New()}
 	hold, err := duty.TryHold(t.Context(), storetest.RawLeases(t, database.Pool), embedqueue.HoldName,
@@ -134,7 +134,7 @@ func HeldSearchQueue(t *testing.T, database *store.Store, embedder embed.Embedde
 	return deps, release
 }
 
-func ProcessAllPending(t *testing.T, database *store.Store, embedder embed.Embedder) {
+func ProcessAllPending(t testing.TB, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
 	ApplySearchUpkeep(t, database)
 	deps, release := HeldSearchQueue(t, database, embedder)
