@@ -63,6 +63,8 @@ type chainBroker struct {
 	selfReads    int
 	polledBy     []string
 	releasedTo   []string
+
+	beforeReleaseReply func()
 }
 
 func (b *chainBroker) writeNotLive(w http.ResponseWriter) {
@@ -246,7 +248,11 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 	mux.HandleFunc("POST /v1/grants/grant-chain/values", func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		b.releasedTo = append(b.releasedTo, proofEID(r))
+		beforeReply := b.beforeReleaseReply
 		b.mu.Unlock()
+		if beforeReply != nil {
+			beforeReply()
+		}
 		writeJSON(w, map[string]any{"values": map[string]string{"TEST_KEY": chainValue}, "expires_at": time.Now().Add(time.Hour)})
 	})
 	b.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -620,6 +626,48 @@ func TestABoundGrantChecksTheHelperThatSignsIt(t *testing.T) {
 				t.Fatalf("the matching helper did not issue the grant: exit %d, request signers %v", code, signed)
 			}
 		})
+	}
+}
+
+func TestABoundGrantRefusesAHelperReplacementDuringRelease(t *testing.T) {
+	t.Parallel()
+	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	rig := newChainRig(t, chainBinary(t), broker)
+	socket := filepath.Join(shortTempDir(t), "helper.sock")
+	replaced := make(chan struct{})
+	replaceOnce := sync.OnceFunc(func() { close(replaced) })
+	broker.mu.Lock()
+	broker.beforeReleaseReply = replaceOnce
+	broker.mu.Unlock()
+	fakeHelperAnswering(t, socket, func(int) helper.Response {
+		enrollment, binding := "original-helper", "fixture-original"
+		select {
+		case <-replaced:
+			enrollment, binding = "replacement-helper", "fixture-replacement"
+		default:
+		}
+		claims, _ := json.Marshal(map[string]string{"eid": enrollment})
+		return helper.Response{
+			OK: true, Proof: "x." + base64.RawURLEncoding.EncodeToString(claims) + ".x",
+			RequestObject: "fixture-signed-object", SignerBinding: binding,
+		}
+	})
+	rig.env["AGENT_SECRETS_HELPER_SOCK"] = socket
+	binding, _ := rig.requireBindingReport(broker.URL(), "helper", "")
+	childStarted := filepath.Join(t.TempDir(), "child-started")
+	code, stdout, stderr := rig.run("TEST_KEY", "--identity-binding", binding, "--", "sh", "-c",
+		`: > "$1"; echo "${#TEST_KEY}"`, "sh", childStarted)
+	broker.mu.Lock()
+	releasedTo := slices.Clone(broker.releasedTo)
+	broker.mu.Unlock()
+	if !slices.Equal(releasedTo, []string{"original-helper"}) {
+		t.Fatalf("broker released to %v, want one release to the original helper", releasedTo)
+	}
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "selected helper session changed") {
+		t.Errorf("a helper replacement during release was not refused: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(childStarted); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the credential consumer started after the helper changed: file status %v", err)
 	}
 }
 

@@ -280,6 +280,8 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 			writeJSON(w, map[string]any{})
 		case "UNKNOWN_STATE":
 			writeJSON(w, map[string]any{"state": "unrecognized"})
+		case "GRANTED_WITHOUT_REQUEST_ID":
+			writeJSON(w, map[string]any{"state": "granted", "grant_id": "grant-without-request"})
 		case "WAITING_ME":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -1356,6 +1358,33 @@ func TestRequestRefusesAnAnswerWithoutAKnownState(t *testing.T) {
 			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil, "request", name, "--json")
 			if exit != 1 || stdout != "" || !strings.Contains(stderr, "unexpected request state") {
 				t.Fatalf("request exited %d, stdout %q, stderr %q", exit, stdout, stderr)
+			}
+		})
+	}
+	if got := atomic.LoadInt32(&counters.createRequest); got != 2 {
+		t.Fatalf("broker got %d request calls, want 2", got)
+	}
+}
+
+func TestRequestRefusesAGrantWithoutARequestID(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	broker, counters := fakeBroker(t)
+	defer broker.Close()
+	keyDir := newKeyDir(t)
+
+	for _, mode := range []struct {
+		name string
+		args []string
+	}{
+		{name: "plain"},
+		{name: "json", args: []string{"--json"}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			args := append([]string{"request", "GRANTED_WITHOUT_REQUEST_ID"}, mode.args...)
+			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil, args...)
+			if exit != 1 || stdout != "" || !strings.Contains(stderr, "without a request ID") {
+				t.Fatalf("a granted reply without a request ID was not refused: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
 			}
 		})
 	}
