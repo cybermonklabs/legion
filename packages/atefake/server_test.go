@@ -819,6 +819,7 @@ func TestTerminationKeepsMemoryOfActorSuspendedAfterSignal(t *testing.T) {
 
 func TestMissingNodeObjectDoesNotEndOldExecution(t *testing.T) {
 	s, c, ref, uid, paths := runningWriter(t)
+	first := readActor(t, c, ref).GetStatus().GetWorkerAssignment().GetActorActivationUid()
 	old := waitWriters(t, paths.Volume, 1, nil)
 	must(t, s.SetNodeGone("a"))
 	_, err := c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}})
@@ -830,6 +831,18 @@ func TestMissingNodeObjectDoesNotEndOldExecution(t *testing.T) {
 	must(t, err)
 	if node := next.GetActor().GetStatus().GetAssignedNode(); node != "b" {
 		t.Fatalf("replacement node = %q, want b", node)
+	}
+	replacement, err := s.Paths(ref)
+	must(t, err)
+	for _, execution := range []struct{ name, metadata, activation string }{
+		{"old", paths.Metadata, first},
+		{"replacement", replacement.Metadata, next.GetActor().GetStatus().GetWorkerAssignment().GetActorActivationUid()},
+	} {
+		got, err := os.ReadFile(filepath.Join(execution.metadata, "activation-uid"))
+		must(t, err)
+		if string(got) != execution.activation {
+			t.Errorf("the %s execution reads activation-uid %q, want %q", execution.name, got, execution.activation)
+		}
 	}
 	both := waitWriters(t, paths.Volume, 2, old)
 	waitWriters(t, paths.Volume, 2, both)
@@ -1084,6 +1097,40 @@ func TestTerminationSparesActorResumedOnAnotherWorker(t *testing.T) {
 	if !alive {
 		t.Fatal("old worker's shutdown stopped the process of the actor resumed on b")
 	}
+	waitWriters(t, paths.Volume, 1, writer)
+}
+
+func TestTerminationSparesAnExecutionThatAnotherNodeKept(t *testing.T) {
+	s, c := fixture(t, Config{
+		Workers: map[string]map[string]string{"a": nil, "b": nil},
+		Templates: map[string]Template{"test": {Command: []string{
+			"sh", "-c", `trap '' TERM; n=0; while :; do n=$((n+1)); printf '%s %s\n' "$$" "$n" >> "$ATEFAKE_VOLUME/writer-$$"; sleep .02; done`,
+		}}},
+	})
+	expire := controlBudget(s)
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	paths, err := s.Paths(ref)
+	must(t, err)
+	writer := waitWriters(t, paths.Volume, 1, nil)
+	_, err = s.TerminateWorker("a")
+	must(t, err)
+	_, err = suspend(t.Context(), c, ref, uid)
+	must(t, err)
+	moved, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	if node := moved.GetActor().GetStatus().GetAssignedNode(); node != "b" {
+		t.Fatalf("resumed on %q, want b", node)
+	}
+	must(t, s.SetNodeGone("b"))
+	_, err = c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "b"}})
+	must(t, err)
+	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+	must(t, err)
+	waitWriters(t, paths.Volume, 1, writer)
+	expire()
+	waitShutdown(t, s)
 	waitWriters(t, paths.Volume, 1, writer)
 }
 
