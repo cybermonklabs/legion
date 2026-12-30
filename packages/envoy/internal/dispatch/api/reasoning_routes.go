@@ -187,7 +187,7 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	}
 	invoked := written[0]
 	answer := lensInvoked{
-		Address: invocation.address, ID: invocation.id, Kind: invocation.kind.ID, On: cmp.Or(invocation.on.Ref, input.On),
+		Address: invocation.address, ID: invocation.id, Kind: invocation.kindID, On: cmp.Or(invocation.on.Ref, input.On),
 		Verdict: invocation.verdict, TriggeredBy: invocation.triggeredBy, Author: writtenAuthor(invoked),
 		CreatedAt: invoked.MadeAt, State: invoked.State, Visibility: invoked.Visibility,
 		Findings: make([]lensFinding, 0, len(input.Findings)),
@@ -202,11 +202,11 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 
 func lensInvocationRefusal(kind, on string, findings []string, version core.ApiVersion) error {
 	if core.BlankText(kind) {
-		return core.Errorf(apicode.LensKindRequired,
+		return core.InputErrorf("kind", apicode.LensKindRequired,
 			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", core.LensCatalogueRead(version))
 	}
 	if core.BlankText(on) {
-		return core.Errorf(apicode.LensInput,
+		return core.InputErrorf("on", apicode.LensInput,
 			"on is required: the dispatch:// address of the node under the issue the lens is invoked on")
 	}
 	for index, text := range findings {
@@ -219,8 +219,9 @@ func lensInvocationRefusal(kind, on string, findings []string, version core.ApiV
 
 type lensInvocation struct {
 	on           model.GraphNode
-	kind         model.GraphNode
+	kindID       string
 	id, address  string
+	visibility   string
 	verdict      *string
 	triggeredBy  *string
 	triggerNamed core.NamedEnd
@@ -238,13 +239,11 @@ func readLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor
 		return lensInvocation{}, err
 	}
 	id := uuid.NewString()
-	invocation := lensInvocation{on: on, kind: kind, id: id, address: core.LensAddress(id)}
-	visibility := cmp.Or(input.Visibility, on.Visibility)
+	invocation := lensInvocation{on: on, kindID: kind.ID, id: id, address: core.LensAddress(id), visibility: cmp.Or(input.Visibility, on.Visibility)}
 	if input.Verdict != nil && !core.BlankText(*input.Verdict) {
 		invocation.verdict = input.Verdict
 	}
-	lens := core.NewLens(id, kind.ID, onEnd, visibility, invocation.verdict)
-	// The trigger, which the write reads again under the issue's owner lock (refuseGoneFarEnds).
+	lens := core.NewLens(id, kind.ID, onEnd, invocation.visibility, invocation.verdict)
 	if input.TriggeredBy != nil {
 		trigger, triggerEnd, err := findEndUnderIssue(ctx, q, reader, key, *input.TriggeredBy)
 		if err != nil {
@@ -256,11 +255,12 @@ func readLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor
 		})
 		invocation.triggeredBy = &trigger.Ref
 		invocation.triggerNamed = core.NamedEnd{StoredEnd: triggerEnd, Address: trigger.Ref}
+		// The write reads the trigger again under the issue's owner lock (refuseGoneFarEnds).
 		invocation.farEnds = []core.NamedEnd{{StoredEnd: triggerEnd, Address: *input.TriggeredBy}}
 	}
 	invocation.nodes = []core.ReasoningNode{lens}
 	for _, text := range input.Findings {
-		invocation.nodes = append(invocation.nodes, newFinding(id, visibility, text))
+		invocation.nodes = append(invocation.nodes, newFinding(id, invocation.visibility, text))
 	}
 	return invocation, nil
 }
