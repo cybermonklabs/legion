@@ -278,20 +278,12 @@ export function firstLineIn(tree: AssembledTree, text: string, limit = 80): stri
   return firstLine(read, limit);
 }
 
-function subtree(tree: AssembledTree, id: string): readonly TreeRow[] {
-  const found: TreeRow[] = [];
-  const walk = (each: string): void => {
-    const row = tree.rows.get(each);
-    if (row === undefined) return;
-    found.push(row);
-    for (const child of row.children) walk(child);
-  };
-  walk(id);
-  return found;
-}
-
 export function rowWaits(row: TreeRow, maySettle: boolean): boolean {
   return maySettle && isProposalKind(row.kind) && row.state === "proposed";
+}
+
+function liveRequirement(row: TreeRow): boolean {
+  return row.kind === "requirement" && !isRemoved(row.state);
 }
 
 export function treeMap(
@@ -300,50 +292,39 @@ export function treeMap(
   reader: string | undefined
 ): readonly MapEntry[] {
   const entries: MapEntry[] = [];
-  const listed = new Set<string>();
-  for (const root of tree.roots) {
-    const top = tree.rows.get(root);
-    if (top === undefined) continue;
-    const all = subtree(tree, root);
-    listed.add(root);
-    entries.push({
-      depth: 0,
-      id: root,
-      kind: top.kind,
-      person: top.person,
-      requirements: all.filter((row) => row.kind === "requirement" && !isRemoved(row.state)).length,
-      state: top.state,
-      sub: false,
-      waiting: all.some((row) => waitsOnReader(row, maySettle, reader)),
-      words: firstLineIn(tree, top.text || top.chosen.join(", ")),
-    });
-    for (const row of all) {
-      if (row === top) continue;
-      const requirements = row.children.filter((child) => {
-        const each = tree.rows.get(child);
-        return each?.kind === "requirement" && !isRemoved(each.state);
-      }).length;
-      const question = row.kind === "question" && !isRemoved(row.state);
-      if (requirements === 0 && !question) continue;
-      let depth = 0;
-      for (let up = row.parent; up != null; up = tree.rows.get(up)?.parent ?? null) {
-        if (listed.has(up)) depth += 1;
-      }
-      listed.add(row.id);
-      entries.push({
+  const walk = (row: TreeRow, depth: number): { requirements: number; waits: boolean } => {
+    const children = row.children.flatMap((id) => tree.rows.get(id) ?? []);
+    const direct = children.filter(liveRequirement).length;
+    const question = row.kind === "question" && !isRemoved(row.state);
+    const listed = depth === 0 || direct > 0 || question;
+    const slot = entries.length;
+    if (listed) entries.length += 1;
+    let requirements = liveRequirement(row) ? 1 : 0;
+    let waitsBelow = false;
+    for (const child of children) {
+      const below = walk(child, listed ? depth + 1 : depth);
+      requirements += below.requirements;
+      waitsBelow ||= below.waits;
+    }
+    const waits = waitsOnReader(row, maySettle, reader);
+    if (listed) {
+      entries[slot] = {
         depth,
         id: row.id,
         kind: row.kind,
         person: row.person,
-        requirements,
+        requirements: depth === 0 ? requirements : direct,
         state: row.state,
-        sub: true,
-        waiting: subtree(tree, row.id).some(
-          (each) => (each !== row || question) && waitsOnReader(each, maySettle, reader)
-        ),
-        words: firstLineIn(tree, row.text || row.chosen.join(", "), 60),
-      });
+        sub: depth > 0,
+        waiting: waitsBelow || ((depth === 0 || question) && waits),
+        words: firstLineIn(tree, row.text || row.chosen.join(", "), depth === 0 ? 80 : 60),
+      };
     }
+    return { requirements, waits: waits || waitsBelow };
+  };
+  for (const id of tree.roots) {
+    const root = tree.rows.get(id);
+    if (root !== undefined) walk(root, 0);
   }
   return entries;
 }

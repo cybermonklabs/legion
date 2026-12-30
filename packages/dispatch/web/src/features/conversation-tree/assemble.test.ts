@@ -324,6 +324,31 @@ test("the map lists each root, the rows that hold requirements, and marks what w
   ).toEqual([rowIdOf("ask", IDS.q2)]);
 });
 
+test("the map reads each row of a chain a few times, not once for each row above or below it", () => {
+  const size = 2_000;
+  const chain: ConversationNode[] = [];
+  for (let index = 0; index < size; index += 1) {
+    chain.push(
+      treeNode(
+        { id: `r-chain-${index}`, kind: "requirement", state: "proposed", text: `Link ${index}.` },
+        chain.at(-1) ?? null
+      )
+    );
+  }
+  const tree = assembleTree(chain);
+  let reads = 0;
+  const rows = new Map(tree.rows);
+  const get = rows.get.bind(rows);
+  rows.get = (id: string) => {
+    reads += 1;
+    return get(id);
+  };
+  const entries = treeMap({ ...tree, rows }, true, READER.id);
+  expect(entries).toHaveLength(size - 1);
+  expect(entries.at(-1)).toMatchObject({ depth: size - 2, requirements: 1, waiting: true });
+  expect(reads).toBeLessThan(4 * size);
+});
+
 test("the map marks a row as waiting while a proposal anywhere under it waits, also under a rejected requirement", () => {
   const nodes = withState(withState(sampleNodes(), IDS.r1, { state: "rejected" }), IDS.r2, {
     state: "settled",
