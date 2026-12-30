@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -26,7 +26,6 @@ import (
 // composition composed.
 type Server struct {
 	Mux      *routing.RecordingMux
-	Modules  []app.Module
 	Composed []app.ComposedRoute
 }
 
@@ -57,14 +56,14 @@ func New(t testing.TB, options ...Option) Server {
 	for _, option := range options {
 		option(&set)
 	}
-	composed, faults := app.Compose(set.modules, api.Deps{TestHooksEnabled: !set.noTestHooks})
+	composed, faults := app.Compose(set.modules, core.Deps{TestHooksEnabled: !set.noTestHooks})
 	if len(faults) > 0 {
 		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
 	}
 	mux := &routing.RecordingMux{}
 	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules), roles.All)
 	testcleanup.Add(t, background.Wait)
-	return Server{Mux: mux, Modules: set.modules, Composed: composed}
+	return Server{Mux: mux, Composed: composed}
 }
 
 func appContext(t testing.TB, testHooks bool) *routes.AppContext {

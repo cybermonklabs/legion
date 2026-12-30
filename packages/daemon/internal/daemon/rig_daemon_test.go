@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,115 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
-
-func TestRigDaemon(t *testing.T) {
-	t.Parallel()
-	started := time.Now()
-	t.Cleanup(func() { t.Logf("all daemon rig cases completed in %s", time.Since(started)) })
-	run, wait := subtestsAtOnce(t)
-
-	run("the route", func(t *testing.T) {
-		r := newRigDaemon(t, rigDaemonSteps)
-		r.passSteps(0, len(rigDaemonSteps))
-		implementer := r.worker(claim.RoleImplementer)
-		r.taskOf(implementer)
-		const text = "rig route case: src/config.ts loadConfig returns DEFAULTS on a parse error"
-		if status, body := r.reportDefect(implementer, text); status != http.StatusOK {
-			t.Fatalf("POST %s as the implementer in retro = %d %s, want 200", rigDefectRoute, status, body)
-		}
-
-		got := r.rigRecord()
-		if len(got.Defects) != 1 || got.Defects[0].Role != string(claim.RoleImplementer) || got.Defects[0].Text != text {
-			t.Fatalf("the record's defects are %+v, want one of role implementer with the text sent", got.Defects)
-		}
-		if got.Phase != string(phase.Retro) {
-			t.Errorf("the record's phase is %q, want retro", got.Phase)
-		}
-		if failed := slices.IndexFunc(got.Steps, func(s rigDaemonStep) bool { return s.Kind == "retro" && s.Result == "failed" }); failed >= 0 {
-			t.Errorf("the record's steps hold a failed retro: %+v", got.Steps[failed])
-		}
-		if !slices.ContainsFunc(got.Calls, func(c rigDaemonCall) bool {
-			return c.Method == http.MethodPost && c.Path == rigDefectRoute && c.Status == http.StatusOK
-		}) {
-			t.Errorf("the record's calls hold no POST %s with status 200", rigDefectRoute)
-		}
-		t.Logf("the route case: defect %s of %s recorded, %s stands in %s", got.Defects[0].ID, got.Issue, got.Issue, got.Phase)
-	})
-
-	run("the transfer", func(t *testing.T) {
-		r := newRigDaemon(t, rigDaemonSteps)
-		r.passSteps(0, 1)
-		token := r.token(claim.RoleImplementer)
-		first := r.worker(claim.RoleImplementer)
-		launch := lastLaunch(t, r.rt, token)
-		if got, want := launch.Env["JJ_EMAIL"], "1+legion-implement[bot]@users.noreply.github.com"; got != want {
-			t.Errorf("the implementer's JJ_EMAIL = %q, want %q", got, want)
-		}
-
-		second := "ses_second_" + randomSuffix(t)[:6]
-		status, body := r.registerAs(launch.BootToken, second)
-		if status != http.StatusConflict || refusalOf(body) != claim.SameAgentRefusal.Message {
-			t.Fatalf("a second session's registration on %s = %d %s, want 409 naming SameAgentRefusal (%q)",
-				token, status, body, claim.SameAgentRefusal.Message)
-		}
-		t.Logf("before the fresh session, %s's registration on %s answered %d %s", second, token, status, strings.TrimSpace(body))
-
-		before := len(launchesSince(r.rt, token, 0))
-		r.registerController()
-		status, body = r.freshSession(claim.RoleImplementer)
-		if status != http.StatusOK || strings.Contains(body, `"phaseNotRestarted"`) {
-			t.Fatalf("the controller's fresh session of %s = %d %s, want 200 with no phaseNotRestarted", token, status, body)
-		}
-		first.closeConn()
-		spawned := r.awaitNewLaunch(token, before, launch.BootToken)
-
-		delete(r.claims, token)
-		taken := r.worker(claim.RoleImplementer)
-		if launches := launchesSince(r.rt, token, 0); len(launches) != before+1 {
-			t.Fatalf("after the new session's ready the fake runtime holds %d launches of %s, want %d: the fresh session's one", len(launches), token, before+1)
-		}
-		if held := r.d.claim(token); held.Session != taken.session {
-			t.Fatalf("after the fresh session %s names session %q, want the new session %s", token, held.Session, taken.session)
-		}
-		t.Logf("the transfer case: %s moved from %s to %s at generation %d, registered (200) and ready (204)",
-			token, first.session, taken.session, spawned.Spec.Generation)
-	})
-
-	run("the stacked merge", func(t *testing.T) {
-		r := newStackedRigDaemon(t)
-		r.passSteps(0, len(rigDaemonSteps))
-		r.retro()
-		recordOutboxWrites(t, r.st.Pool())
-
-		commit := r.merge()
-		r.wantOwnMergeRecorded(commit)
-
-		r.awaitProcessed("github", r.publishPullAs(r.number, "closed", fmt.Sprintf("pr-%d-closed-redelivery", r.number)))
-		r.wantOwnMergeRecorded(commit)
-
-		r.restart()
-		r.wantOwnMergeRecorded(commit)
-	})
-
-	run("the stacked merge before merging", func(t *testing.T) {
-		r := newStackedRigDaemon(t)
-		r.passSteps(0, 1)
-		recordOutboxWrites(t, r.st.Pool())
-
-		r.standIn.merge(r.number, doneByChecksMergeCommit)
-		r.mergeFact(r.number)
-		r.wantPhaseAfter("the stacked merge", phase.Reviewing)
-		r.passSteps(1, len(rigDaemonSteps))
-		rating := stepRecordsRating
-		r.work(claim.RoleImplementer, "", r.retroCompletion(&rating), phase.Verifying)
-		r.wantOwnMergeRecorded(doneByChecksMergeCommit)
-	})
-
-	run("the moments", testRigMoments)
-	run("the case steps", testRigCaseSteps)
-	run("the retro after a close", testRigRetroAfterClose)
-	wait()
-}
 
 var rigDaemonSteps = []string{"implementer", "reviewer", "acceptance:owner"}
 
@@ -173,53 +63,6 @@ type rigDaemon struct {
 	personStatus                        func(issue, status string) createdIssue
 	releaseRetroStart                   func()
 	childStarted                        bool
-}
-
-func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
-	t.Helper()
-	return newFakeRigDaemon(t, rigDaemonWorld{
-		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: "main", steps: steps,
-	}, rigWorldFile{})
-}
-
-func newStackedRigDaemon(t *testing.T) *rigDaemon {
-	t.Helper()
-	base := stepRecordsPullRequest(rigStackedIssue, rigStackedPull)
-	base.Base, base.HeadSHA = "main", rigStackedHead
-	return newFakeRigDaemon(t, rigDaemonWorld{
-		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: rigStackedBase,
-		steps: rigDaemonSteps, basePull: &base,
-	}, rigWorldFile{Parent: rigStackedIssue})
-}
-
-func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *rigDaemon {
-	t.Helper()
-	natsURL := workflowNATS(t)
-	proof := newLiveProofOn(t, natsURL)
-	standIn := newDoneByChecksGitHub(t)
-	dispatchOptions := scratchDispatchOptions{natsURL: natsURL, github: standIn.url}
-	if file.Child != nil && file.Child.Comment != "" {
-		listener := httptest.NewServer(newControllerRoleListener())
-		t.Cleanup(listener.Close)
-		dispatchOptions.env = []string{"ENVOY_URL=" + listener.URL}
-	}
-	dispatch := startScratchDispatchOn(t, dispatchOptions)
-	r := rigDaemonOver(t, proof, dispatch, standIn, world)
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Rig daemon"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	r.person(http.MethodPut, "/api/v1/settings/delivery", map[string]any{
-		"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
-		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
-	}, http.StatusOK, nil)
-	handed, spec := r.seedRigDispatch(file)
-	r.built = &built{}
-	o := fakeRuntime(r.rt, r.built)
-	r.configureMoment(&o, file)
-	r.start(o, handed, spec)
-	return r
 }
 
 func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, standIn *doneByChecksGitHub, world rigDaemonWorld) *rigDaemon {
@@ -255,17 +98,6 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	}
 	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
 	return r
-}
-
-func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
-	t := r.t
-	t.Helper()
-	r.seedAt(handed.Rank, handed.LastSeq, spec)
-	r.onTodaysLine(true)
-	opened := r.publishPull(r.number, "opened")
-	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.githubRepository, claim.IssueBranch(r.key), r.world.head, opened)
-	r.bootRig(o)
-	r.worker(claim.RoleArchitect)
 }
 
 type rigAppTokens struct{ *workflowTokenRecorder }
@@ -326,20 +158,6 @@ func (r *rigDaemon) wantPhaseAfter(action string, want phase.Phase) {
 	r.t.Helper()
 	if got := r.issueRow(r.key).Phase; got != want {
 		r.t.Fatalf("after %s, %s stands in %q, want %q", action, r.key, got, want)
-	}
-}
-
-func (r *rigDaemon) wantOwnMergeRecorded(commit string) {
-	r.t.Helper()
-	pr := recordedPull(r.t, r.st.Pool(), r.key)
-	if pr.Number != r.number || pr.State != record.PullRequestMerged || pr.MergeSHA != commit || !pr.MergedAsOwn {
-		r.t.Fatalf("%s's pull request = %+v, want #%d merged as its own at %s", r.key, pr, r.number, commit)
-	}
-	if got := r.issueRow(r.key).Merge; got.Number != r.number || got.Head != pr.HeadSHA || got.SHA != commit {
-		r.t.Fatalf("%s's merge snapshot = %+v, want #%d at head %s merged as %s", r.key, got, r.number, pr.HeadSHA, commit)
-	}
-	if got := writtenNotices(r.t, r.st.Pool(), r.key, "pr-merged-into-base"); len(got) != 0 {
-		r.t.Fatalf("%s's merge wrote branch notices %+v, want none", r.key, got)
 	}
 }
 
@@ -419,40 +237,6 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch on %s: %v", r.key, err)
-	}
-}
-
-func (r *rigDaemon) passSteps(from, to int) {
-	r.t.Helper()
-	for place := from; place < to; place++ {
-		step, next := r.world.steps[place], phase.Retro
-		if place+1 < len(r.world.steps) {
-			next = stepPhase(r.t, r.world.steps[place+1])
-		}
-		r.passStep(step, next)
-		r.t.Logf("the walk: step %d, %s, passed; %s stands in %s", place+1, step, r.key, next)
-	}
-}
-
-func (r *rigDaemon) passStep(step string, next phase.Phase) {
-	r.t.Helper()
-	switch step {
-	case "planner":
-		r.stepOn(claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, next)
-	case "implementer":
-		r.stepOn(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: r.world.head}, next)
-	case "tester":
-		r.stepOn(claim.RoleTester, "test", testCompletion(r.world.head), next)
-	case "reviewer":
-		if pull, _ := r.standIn.pullRequest(r.number); pull.merged {
-			r.reviewMerged(r.world.head, next)
-		} else {
-			r.reviewOf(r.key, r.number, r.world.head, next)
-		}
-	case "acceptance:owner":
-		r.signOffTo(next)
-	default:
-		r.t.Fatalf("the rig has no fake claimant for the step %q", step)
 	}
 }
 

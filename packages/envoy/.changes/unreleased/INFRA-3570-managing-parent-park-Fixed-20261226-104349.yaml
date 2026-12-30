@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A proven managing architect can park an active Legion child in a listed project or a project
+  with proven sessions enabled. It can resume its own park after the child's dependencies finish.
+  A stop by a person or the project's controller supersedes the park, including a stop that leaves
+  the child in Backlog. When Dispatch cannot verify the prior park, a person or controller must
+  resume the child.
+time: 2026-12-26T10:43:49Z
+custom:
+  Issue: INFRA-3570

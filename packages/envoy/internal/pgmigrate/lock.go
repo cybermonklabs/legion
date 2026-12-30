@@ -100,7 +100,10 @@ var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_main
 
 const diagnosisCleanupTimeout = 1 * time.Second
 
-const lockNotAvailable = "55P03"
+const (
+	lockNotAvailable = "55P03"
+	deadlockDetected = "40P01"
+)
 
 const queryCanceled = "57014"
 
@@ -277,6 +280,11 @@ const (
 
 const LockTimeoutRetryBudget = 3 * time.Minute
 
+// LockRefusedRetryPause is the pause after an attempt whose NOWAIT was refused and that the lock watch never saw waiting.
+// Nothing queued behind it, so the next one may come soon; an attempt that waited for a lock held up every later write
+// and pauses longer.
+const LockRefusedRetryPause = 200 * time.Millisecond
+
 const deadlineCancelTimeout = 1 * time.Second
 
 const deadlineInterval = 100 * time.Millisecond
@@ -323,7 +331,7 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 func (l Locking) RetryLockTimeouts(ctx context.Context, migration string, attempt func(context.Context) error) error {
 	return l.retryLockTimeouts(ctx, "a migration", "migration", migration, func(err error) bool {
 		var lockTimeout *LockTimeoutError
-		return errors.As(err, &lockTimeout)
+		return errors.As(err, &lockTimeout) || lostDeadlock(err)
 	}, attempt)
 }
 
@@ -341,12 +349,22 @@ func (l Locking) RetryTableLockTimeouts(ctx context.Context, what, table string,
 
 func lockTimedOut(err error) bool {
 	var lockTimeout *LockTimeoutError
-	return errors.As(err, &lockTimeout) || isLockNotAvailable(err)
+	return errors.As(err, &lockTimeout) || isLockNotAvailable(err) || lostDeadlock(err)
 }
 
 func isLockNotAvailable(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable
+}
+
+func lostDeadlock(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == deadlockDetected
+}
+
+func refusedAtOnce(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable && strings.HasPrefix(pgErr.Message, "could not obtain lock")
 }
 
 func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, timedOut func(error) bool, attempt func(context.Context) error) error {
@@ -358,7 +376,7 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 	if run == nil {
 		run = &runBudget{}
 	}
-	pause := LockTimeoutRetryPause
+	waitedPause := LockTimeoutRetryPause
 	for n := 1; ; n++ {
 		began := c.Now()
 		run.begin(began, budget)
@@ -368,19 +386,31 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			return err
 		}
 		spent := run.spend(c.Now().Sub(began))
-		bound := l.timeoutSetting()
+		bound, waited := l.timeoutSetting(), !refusedAtOnce(err)
 		var lockTimeout *LockTimeoutError
 		if errors.As(err, &lockTimeout) {
 			bound = millisecondsSetting(lockTimeout.Timeout)
+			waited = waited || lockTimeout.Wait != nil
+		}
+		pause := LockRefusedRetryPause
+		if waited {
+			pause, waitedPause = waitedPause, nextPause(waitedPause)
+		}
+		lost := what + " gave up waiting for a lock"
+		switch {
+		case lostDeadlock(err):
+			lost = what + " lost a deadlock"
+		case refusedAtOnce(err):
+			lost = what + " was refused a lock"
 		}
 		giveUp := func(why string) error {
-			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
+			slog.Warn("pgmigrate: "+lost+" on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
 		}
 		if !triesAgain(spent, pause, budget) {
 			return giveUp("the next pause would take the run's timed-out attempts and pauses past its retry budget")
 		}
-		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "pause", pause, "reason", err.Error())
+		slog.Warn("pgmigrate: "+lost+"; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "pause", pause, "reason", err.Error())
 		paused := c.Now()
 		if c.Sleep(ctx, pause) != nil {
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
@@ -388,7 +418,6 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		if spent = run.spend(c.Now().Sub(paused)); !triesAgain(spent, 0, budget) {
 			return giveUp("the pause after it took the run's timed-out attempts and pauses past its retry budget")
 		}
-		pause = nextPause(pause)
 	}
 }
 
@@ -617,6 +646,7 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 		timeout = l.indexBuildTimeout()
 	}
 	return l.watchExec(ctx, conn, LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}, signIn, sent != nil, func(ctx context.Context) error {
+		defer markRunning(conn.PgConn(), migration.Name)()
 		var err error
 		if migration.NonTransactional {
 			statementCtx := ctx
@@ -671,7 +701,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	if deadlineCut {
 		timedOut.RunDeadline, timedOut.RetryBudget = true, l.retryBudget()
 	}
-	if wait != nil {
+	if wait != nil && !refusedAtOnce(err) {
 		c, d, holders := l.clock(), l.deadline(), wait.Holders
 		timedOut.diagnose = func(ctx context.Context) []string {
 			if outlives {
@@ -930,7 +960,9 @@ func (e *LockTimeoutError) Error() string {
 	if e.RunDeadline {
 		ended = fmt.Sprintf("when the lock watch cancelled the wait, which would have taken the run's timed-out attempts and pauses past its retry budget of %s, while it waited for that lock under its lock_timeout (%s)", e.RetryBudget, bound)
 	}
-	if e.Wait == nil {
+	if refusedAtOnce(e.Err) {
+		fmt.Fprintf(&b, "%s was refused a lock that it asks for with NOWAIT%s", subject, effect)
+	} else if e.Wait == nil {
 		fmt.Fprintf(&b, "%s gave up waiting for a lock %s%s; the lock watch did not see which lock", subject, ended, effect)
 		if e.WatchErr != nil {
 			fmt.Fprintf(&b, " (%v)", e.WatchErr)

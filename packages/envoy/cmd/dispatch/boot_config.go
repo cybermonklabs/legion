@@ -1,4 +1,4 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
 
 import (
@@ -8,8 +8,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -34,8 +36,8 @@ type bootConfig struct {
 	AgentTokens                   *auth.SharedAgentTokens
 	ProjectOwnerFallback          string
 	Admins                        []string
-	AccessAccounts                []api.ServiceSubject
-	PrivacyStores                 api.PrivacyStores
+	AccessAccounts                []core.ServiceSubject
+	PrivacyStores                 core.PrivacyStores
 	ParentStatusRuleProjects      []string
 	NewIssueLabel                 string
 	NewIssueSession               string
@@ -43,12 +45,14 @@ type bootConfig struct {
 	EnvoyURL                      string
 	GitHubAPIBase                 string
 	ResultsGitHubTokenSource      githubapp.RepositoryTokenSource
+	ResultsGitHubRepository       string
 	GitHubLink                    routes.GitHubLink
 	VerdictAppID                  string
 	RedeliveryHook                string
 	ClosePullRequests             bool
 	MergeWindowRepos              []string
 	MergeWindowWorkerURL          string
+	MergeWindowContentsTokens     githubapp.RepositoryTokenSource
 	MergeWindowQueueCaps          mergewindow.QueueCaps
 	MergeWindowCIGate             []string
 	MergeBotModes                 mergebot.Modes
@@ -68,9 +72,9 @@ type bootConfig struct {
 	SignInDomain                  string
 	NATSDisabled                  bool
 	NATSReplicas                  int
+	MachineID                     string
 	TestHooksEnabled              bool
 	ExtraLeaseCaller              string
-	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
@@ -83,7 +87,7 @@ type bootConfig struct {
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration
 	DefineBound                   time.Duration
-	GoingFrozenSearch             *api.GoingFrozenSearch
+	GoingFrozenSearch             *core.GoingFrozenSearch
 	HorizonStallAfter             time.Duration
 	HorizonWarnEvery              time.Duration
 	EditNoticeQuiet               time.Duration
@@ -134,19 +138,21 @@ type bootConfig struct {
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step
 	DecisionsStepInterval     time.Duration
+	VersionPassInterval       time.Duration
 	ArchitectureImportAtStart bool
 	DeliveryCommit            string
 	MergeBotFast              bool
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
-	ProjectRepositoryReaders  []api.ServiceSubject
-	SessionMoveConsumers      []api.ServiceSubject
+	ProjectRepositoryReaders  []core.ServiceSubject
+	SessionMoveConsumers      []core.ServiceSubject
 	ExclusionRosterReaders    map[string]string
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
+	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
-	DeployRecorderRows        api.DeployRecorderRows
+	DeployRecorderRows        core.DeployRecorderRows
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string
@@ -162,6 +168,7 @@ type bootConfig struct {
 	PprofAddr                 string
 	MaxLiveRooms              int
 	MaxDocConnections         int
+	OutboxLaneWindow          int
 	DevSignIn                 bool
 	DevSignInSharedKey        string
 	WebDist                   string
@@ -176,10 +183,12 @@ type bootConfig struct {
 	RoleHolderWindows         roles.Windows
 	SearchFillOff             bool
 	TextTreeFillOff           bool
+	VersionPassOff            bool
 	SearchHedgeAfter          time.Duration
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
+	SearchCoverageWindow      embedqueue.CoverageWindow
 	Embedder                  embedderConfig
 	Decision                  decisionConfig
 	Writing                   writingSettings

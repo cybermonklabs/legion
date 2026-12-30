@@ -20,7 +20,7 @@ if [ "$CALLOUT" = true ]; then
     --token "$callout_audience=$API_ACCOUNT=$callout_dispatch_token")
   callout_listener_env=(NATS_SERVICE_TOKEN_FILE="$callout_listener_token")
   callout_dispatch_env=(NATS_SERVICE_TOKEN_FILE="$callout_dispatch_token")
-  callout_natsd_args=(-callout-keys "$callout_dir" -callout-wss-port -1 -m -1)
+  callout_natsd_args=(-callout-keys "$callout_dir")
 fi
 
 callout_monitor_url="" callout_wss_url=""

@@ -26,14 +26,16 @@ same step before and after its change, and compares the two rows.
 | `asks-census-2026-12-03.json`, `listener-census-2026-12-03.json` | Dated production counts for asks, comments, reader threads, inbound references and listener rows. These files hold no production identifiers or text. |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the waits for the outbox and for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed`, `cluster.sh seed` and `vm.sh seed` all run |
 | `seedlists.go` | `loadgen seed-lists`: the list seed of [INFRA-7293](dispatch://INFRA-7293) (`listseed.Seed` at c-limits' sizes) by SQL, its stored roster made stale, then the people's agent tokens, which `seedtokens.go` mints (The ten-times corpus and the list seed, below) |
-| `seedissuelists.go` | `loadgen seed-issue-lists`: the issue list's corpus of [INFRA-7548](dispatch://INFRA-7548) (`issuelistseed.Seed` at its `Production` profile, or `Tenfold` with `-profile tenfold`) by SQL, `issue-list-corpus.json`, and the counts it reads back; for `Tenfold`, the restricted reader, who sees one small project alone, and the private project, which `person-7` alone is listed on and the people's tokens do not see (The issue list's corpus, below) |
+| `seedissuelists.go` | `loadgen seed-issue-lists`: the issue list's corpus of [INFRA-7548](dispatch://INFRA-7548) (`issuelistseed.Seed` at its `Production` profile, or `Tenfold` with `-profile tenfold`, or `Tenth` with `-profile tenth`) by SQL, `issue-list-corpus.json`, and the counts it reads back; for `Tenfold`, the restricted reader, who sees one small project alone, and the private project, which `person-7` alone is listed on and the people's tokens do not see (The issue list's corpus, below) |
 | `seedtokens.go` | `loadgen seed-tokens`: the people's agent tokens alone, the token half of `seed-lists`, which `stack.sh seed --corpus issue-lists` runs |
 | `tokens.go` | The people's own agent tokens: their mint through `POST /api/v1/me/agent-tokens`, `tokens.json` (mode 600), and who a route's request is sent as (`requestIdentity`), a line's one person of `person:<login>` among them |
 | `probe.go` | `loadgen probe`: a step's writes and identities tried once on the clone the step measures (The probe, below) |
 | `rosterfront.go` | `loadgen roster-front`: the front of the listener that pads its session list (The roster front, below) |
 | `accesslog.go` | `loadgen accesslog`: Dispatch's access lines read, reported by route and judged on the read limits, each line to its `first_byte_ms` where it carries one (The access-log report, below) |
 | `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits over the time it is judged and over that time's last 5 minutes (the whole window, or for a mix of groups the groups' judged minutes for each route and throughout form and its group's for a form of a group, each group's forms in a table of its own), with the all-visible share of `issues` at the window's start and end under `-visibility` (The access-log report, below) |
+| `accesslog_v1forms.go` | `loadgen accesslog -v1-forms`: the report of `routes-INFRA-7548-v1-tenfold.txt`'s run, whose verdict is one line a rule (The access-log report, below) |
 | `issuelist.go` | The issue list's load: a route line's form (its encoding, `trees` and the User-Agent `loadgen-issue-list/<form>`), the forms' own client, the `{il_*}` placeholders from `issue-list-corpus.json`, each `changed_after` line's cursor, and each paging line's pager, which pages a form through its whole answer (Route mix, below); and `loadgen issue-list-totals`, c-v2-tenfold's comparison of each page's total with its form's count by SQL (The issue list's checks in a Job, below) |
+| `wholeread.go` | The whole read of an answer of `GET /api/v1/issues`, which a route line that names `whole` sends: its body read to the last byte and its issues counted by key; and the pace of a line's slow readers (Route mix, below) |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
 | `refs_census.go` | `loadgen refs-census`: measure the ordinary distribution and the twenty largest totals of inbound references through Dispatch |
 | `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
@@ -44,7 +46,7 @@ same step before and after its change, and compares the two rows.
 | `loopseed_check.go` | `loadgen loop-seed-check`: what a seeded database holds of a plan, beside what the plan expected, one line per check. Every expected number comes from the plan file, so a rehearsal checks against its own totals. |
 | `loopseed_export.go` | `loadgen loop-seed-export`: `loopseed.seed.json`, which `loadgen run -loop-seed` reads — per proposal its issue key, its part documents with the last marked, its spare quote rows, its review pages and index, a capped sample of its open and resolved thread ids, and its requirement-id count. It is also this package's reader of that file and the weighted draw a step lands a read or a write with. |
 | `proposals-64796913-byid.tsv` | The seed's source: one row per proposal of the spec loop, by requirement id, as the loop held them on 2026-10-26. Its verified totals are the seed's identity, and a file that disagrees with one of them is refused by that total's name rather than planned under this seed's name. |
-| `stubembed.go` | `loadgen stub-embed`: Dispatch's own Azure embeddings contract, served over https with a certificate it writes, for a deployment that has no Azure resource (The embedding gate and the stub embedder, below) |
+| `stubembed.go` | `loadgen stub-embed`: Dispatch's own Azure embeddings contract, served over https with a certificate it writes, for a deployment that has no Azure resource, and with `-query-delays` each query call answered after a time drawn from production's query embedding times (The embedding gate and the stub embedder, below) |
 | `run.go` | One step: its phases (the dashboard probe, the window, the dashboard streams, the event and request generators on one open-loop schedule, the probes) and `summary.json` |
 | `schedule.go` | The `-schedule` parser and the rate plan that the open-loop schedule follows |
 | `recovery.go` | The recovery after the schedule's last drop, in 10 s windows |
@@ -136,13 +138,16 @@ same step before and after its change, and compares the two rows.
 | `routes-INFRA-7548.txt` | The route mix of [INFRA-7548](dispatch://INFRA-7548)'s issue list: each form of the issue list at its rate a second, with the encoding and the headers of the clients that send it (The INFRA-7548 mix, below) |
 | `routes-INFRA-7548-v2-tenfold.txt` | The route mix of R7, the `/api/v2` issue list at ten times the data: each `/api/v2` form c-v2-tenfold names at 1 a second while it runs, read with a person's token as the reader who sees every project but the private one, the `changed_after`, `priority` and `advances` forms twice more, as `person-7`, who sees every project, and as the restricted reader, who sees one small project alone, and the `priority=none`, four-level and `priority=3` forms as the walk reader `person-11`, who sees the largest project alone, each paging through its whole answer; the plain, `ancestor=`, `changed_after=` and `key=` forms run throughout and every other form in one of three groups of 30 (`group=<n>`), which the issue list's Job's `v2-explain` mode explains and its `v2-tenfold` mode runs (The INFRA-7548 mix, below) |
 | `routes-INFRA-7548-v2-tenfold.counts.sql` | The count by SQL of the issues each form of that mix keeps and its reader may read, with which the Job's `v2-tenfold` mode compares each page's `total` (The INFRA-7548 mix, below) |
+| `routes-INFRA-7548-v1-tenfold.txt` | The route mix of the `/api/v1` issue list at ten times the data: each page and each whole list c-v1-tenfold names, read to its last byte, and the four slow readers of the window's last 5 minutes (The INFRA-7548 mix, below) |
+| `routes-INFRA-7548-v1-tenfold.counts.sql` | The count by SQL of the issues each form of that mix lists, with which the Job's `v1-tenfold` mode judges each read, and the checks of the values the mix writes out (The INFRA-7548 mix, below) |
 | `routes-INFRA-7548-v2-priority-gate.txt` | The query-plan gate's priority forms at ten times the data: `GET /api/v2/issues` and the largest project's route, each with `priority=none`, with every priority level (`priority=0` to `3` and `none`), with the four levels without `none` (`priority=0` to `3`), with `priority=3` and with `advances=none`, as c-v2-tenfold's three readers and as the walk reader `person-11`, whom the Tenfold seed lists on the largest project alone; a form the v2 mix names too is the same line there, and the `advances=none` forms are the gate's alone; the Job's `v2-explain` mode reads it after the v2 mix, and no step runs it (The issue list's checks in a Job, below) |
-| `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
-| `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the base's refusal of the filter, `base-refused.json`: the load client's cursor is tested on them |
+| `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes-json.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; `issue-list-new-shapes.txt`, the same lines in the text form of an older build; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
+| `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the refusal of the filter by a build that does not take it, `base-refused.json`: the load client's cursor is tested on them |
 | `testdata/heaponly/` | Two made-up `heap-only.json` in `heap_only_summary`'s shape, a base run and a head run, over which `heaponly_test.go` runs `job/issue-list-run.sh heap-only-judge` (The issue list's checks in a Job, below) |
 | `testdata/rosterfront/sessions.json` | The stack's own listener's answer to `GET /v1/sessions?include=unresponsive` with three sessions, which `loadgen roster-front` clones its synthetic sessions from (The roster front, below) |
 | `job/lists-run.sh`, `job/lists-job.yaml` | One run of INFRA-7293's read limits in a Kubernetes Job, and its manifest (The lists run in a Job, below) |
-| `job/issue-list-run.sh`, `job/issue-list-job.yaml` | Every heavy check of INFRA-7548's issue list in a Kubernetes Job, one mode a run (`load`, `heap-only`, `v2-explain`, `v2-tenfold`, `check-stream`, `v1-same`, `lint-counts`, `scale-tests`), the render of that Job, the submitter's `heap-only-judge` of c-heap-only's four runs, and its manifest (The issue list's checks in a Job, below) |
+| `job/lists-run.test.sh` | The lists runner's quiet-box gate, route verdicts and log collection, tested with fake tools and a listener that writes its final line when stopped. |
+| `job/issue-list-run.sh`, `job/issue-list-job.yaml` | Every heavy check of INFRA-7548's issue list in a Kubernetes Job, one mode a run (`load`, `heap-only`, `v2-explain`, `v2-tenfold`, `v1-tenfold`, `check-stream`, `v1-same`, `lint-counts`, `scale-tests`), the render of that Job, the submitter's `heap-only-judge` of c-heap-only's four runs, and its manifest (The issue list's checks in a Job, below) |
 | `job/v2-tenfold-count-cap.patch` | c-v2-tenfold's second negative control: Dispatch's `/api/v2` issue list with its `total` capped at 1,000, applied to a scratch commit of the head and never merged (The issue list's checks in a Job, below) |
 | `job/v2-tenfold-start-state.sh` | run-step.sh's `--before-window` script of the `v2-tenfold` mode: c-v2-tenfold's start state of `issues` before the probe and the warm-up, updates that change no value, read right after them and before any autovacuum (the judge's visibility recovery holds at least 50% of its heap pages not all-visible then), with each build's own settings of `issues` kept, or, with `ISSUE_LIST_V2_START_STATE=skip` on the base side alone, a reading of `issues` at that moment alone (`issue-list-run.sh`'s `v2-start-state` mode) |
 | `routes-read-limits.txt` | The judged mix: each route at ten times its baseline, or at 1 request/s where that gives fewer than 1,000 requests in 30 minutes (The read-limits run, below). |
@@ -422,7 +427,7 @@ The step name comes first.
 It holds at most 184 ASCII letters, digits, `.`, `_` and `-`.
 `loadgen run -name` and its default from the output directory have the same bound.
 That leaves room in Dispatch's 256-byte access-log field for the largest uint64 sequence and the longest user-agent tag without losing the request's join or conditional mode.
-Every flag takes a value but `--heap-samples` and `--replay`, which take none.
+Every flag takes a value but `--heap-samples`, `--probe` and `--replay`, which take none.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -1058,7 +1063,8 @@ request line.
 ```
 
 It reads Dispatch's request lines, the one line each served request writes
-(`msg="dispatch: request"`, `internal/dispatch/accesslog`), whose time is in `[--from, --to]`
+(`dispatch: request`, `internal/dispatch/accesslog`), in its JSON form or an older build's text
+form, whose time is in `[--from, --to]`
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
 the 5xx count (a status of 500 to 599, or a line with `aborted=true`, an answer that ended before
@@ -1165,9 +1171,10 @@ The processes:
   `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
   Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off`, independent of the installation's sample config.
   The compression is off as production's Cloud SQL flag sets it: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)).
-  A running server must include `pg_textsearch` in its preload list and run with `pg_textsearch.compress_segments` off.
+  Before an owned start, `stack.sh` writes `log_parameter_max_length = 0` into the data directory's `postgresql.conf` where it is missing, so a statement that `log_min_duration_statement` logs carries no parameter values.
+  A running server must include `pg_textsearch` in its preload list, and run with `pg_textsearch.compress_segments` off and `log_parameter_max_length` 0.
   Other libraries in that list do not cause a refusal.
-  If the library is absent or the compression is on, run `stack.sh stop` and `stack.sh start`.
+  If the library is absent or either setting differs, run `stack.sh stop` and `stack.sh start`.
   This is the load test's own durable server and superuser, not `legion-testpg` or a supplied DSN.
   `psql`, shared `sql_dispatch`, replay's `pg_dump` and replay's `pg_restore` use only this installation's PostgreSQL 18 clients.
   A missing or wrong-major client is an error, never a reason to use a system wrapper.
@@ -1316,8 +1323,13 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    the template holds exactly the selected build's migrations, at the base commit and at the head
    alike, and the seed command is that commit's own. Its output goes to
    `$LOADTEST_ROOT/logs/dispatch-seed-corpus.log` and to stderr, so a Job's log keeps it too.
-3. Dispatch starts again; `loadgen seed` and `loadgen seed-refs`, as above, in their own projects `LGA` to `LGD`, so
-   `seed.json` is theirs and every write kind of the default mix has its targets.
+
+3. Dispatch starts again on the corpus.
+   `LOADTEST_CORPUS_BOOT_SECONDS` sets the `/healthz` wait, from 1 to 86,400 s, default 10,800 s.
+   A build with the migrate step runs its release passes in `envoy-dispatch migrate` before this wait; the migrate command has no time limit.
+   Then `loadgen seed` and `loadgen seed-refs` write their own projects `LGA` to `LGD`, so `seed.json` supplies the default event mix's targets.
+   With `--polls`, `loadgen seed-polls` follows them, as in a seed of no corpus.
+
 4. `loadgen seed-lists` (log `$LOADTEST_ROOT/logs/seed-lists.log`): the list seed
    (`internal/dispatch/store/storetest/listseed`, the one body the page tests seed) by SQL, over a
    direct connection, at c-limits' sizes, `listseed.TestSizes`: 22,890 roster sessions
@@ -1334,10 +1346,38 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    identity header, so each token is a row of the template and of every clone, and keeps their
    plaintexts in `$LOADTEST_ROOT/tokens.json`, mode 600, which a route of the `token` identity reads
    (Route mix, below). `-tokens-out` writes them elsewhere.
+   Then Dispatch stops and starts again, with step 3's wait.
+   This settles the list seed's decisions-step work in the template rather than leaving it to each step's reset.
+
 5. `loadgen seed-finish`, the seed's last write, as above: the outbox, the block index, the
    reference keys, `vacuum analyze` and the commit recorder `public.loadtest_event_commits`.
+
 6. Dispatch stops, `seed.meta.json` records `corpus: "dispatch-seed"`, and the database becomes
    the template.
+
+`stack.sh seed` says how long the two long starts took: `the first boot on the corpus reported /healthz ok after N s` and `the boot after the list seed reported /healthz ok after N s`.
+A wait of the stack that runs past half an hour says every half hour how long it has waited, the newest line of its log and the statement that has run longest on the seed's database.
+
+**The corpus can be kept and used again.**
+Keep a corpus dump to reuse the seed and its first boot.
+
+- `LOADTEST_CORPUS_DUMP_OUT=<path>` dumps the database that step 2 filled to that path before step 3's boot (`pg_dump -Fd`, one job a CPU).
+  `<path>.json` beside it names the Dispatch commit whose tree made it, its highest migration and `after_first_boot: false`.
+  Once step 3's boot reports `/healthz`, Dispatch stops, a dump with `after_first_boot: true` takes the first one's place, and Dispatch starts again for the rest of the seed.
+  The replacement includes that build's completed release passes.
+  A run that fails before the second dump keeps the first.
+
+- `LOADTEST_CORPUS_DUMP_IN=<path>` restores such a dump into the new database in place of steps 1 and 2 (`pg_restore -j`, log `$LOADTEST_ROOT/logs/corpus-restore.log`).
+  Step 3 migrates the restored database to the selected build's schema and runs its release passes.
+  Restore jobs build their indexes with `max_parallel_maintenance_workers = 0`: a `pg_textsearch` index build fails when it can launch no parallel worker, and one job for each CPU can take every worker slot.
+  `seed.meta.json`'s `corpus_dump_in` is the restored dump's record, or `null` for a seed that restored none.
+
+Either is refused without `--corpus dispatch-seed`, and so are the two together.
+The input directory must hold `toc.dat`, and its `<path>.json` must parse as JSON.
+For an output, the parent directory must exist and be writable, and `<path>`, `<path>.json`, `<path>.booted` and `<path>.booted.json` must not exist.
+Neither path may end in `/`.
+These checks run before Dispatch stops or the old seed is dropped.
+Saving a dump when a seed already stands requires `--force`; a no-op seed does not make a dump.
 
 `stack.sh seed` asks the loadgen at `$BIN` for `seed-lists -h` and the build record for its
 tree before it drops anything, so a loadgen or a build that cannot finish the corpus seed is
@@ -1371,7 +1411,8 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    `tenfold` is `issuelistseed.Tenfold`, production's shape at ten times the data,
    163,710 issues with `P01` at 75,580, subtrees of 8,690 and 5,250 issues,
    and the priorities' lists scaled by 163,710 over 17,502,
-   which the issue list's Job's `v2-explain` mode seeds (The issue list's checks in a Job, below).
+   which the issue list's Job's `v2-explain`, `v2-tenfold` and `v1-tenfold` modes seed (The issue list's checks in a Job, below);
+   `tenth` is `issuelistseed.Tenth`, a tenth of production's size, 1,750 issues, to try the harness.
    `Tenfold` also holds the Board's open asks and read marks (`issuelistseed.WriteBoard`):
    an open ask on each issue whose number is 7 in 85, about 1,926,
    and for each of `person-0` to `person-11` a read mark on each issue whose number is 3 in 20,
@@ -1763,7 +1804,8 @@ resource:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen stub-embed -key-file <path> \
-  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0]
+  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0] \
+  [-query-delays <file> [-query-delay-draw each-call]]
 ```
 
 Dispatch's own client is the contract (`internal/dispatch/embed/azure.go`): the stub serves the
@@ -1782,6 +1824,68 @@ production deployment — and background work gets two thirds of it. The stub an
 can hash, which is faster than that pace, so a seed waits on Dispatch's queue and not on this
 server. `-throttle-every n` answers 429 to every nth batch, which is the one way to exercise the
 queue's throttle path without a real quota.
+
+**A query call waits as long as production's do, given `-query-delays`.**
+A query call (`input_type` `query`) is the one a reader waits for: a search, or a related-item
+check, embeds its own text and waits for the vector up to its bound (`internal/dispatch/api`,
+`embedQuery`). Answered as fast as a hash, that wait costs a run nothing, which production never
+sees. `-query-delays <file>` names production's query embedding times, one a line in whole
+microseconds: the `embed_us` of each record of `GET /api/v2/search-records` in the window read,
+leaving out the records whose `embed_us` is null, which hold no time; the route answers at most
+500 records a page, so a whole window is every page of it (`jq -r '.items[].embed_us // empty'`
+over each page's body). The stub answers each query call that it would answer with vectors after
+a time drawn from those times, or until its caller gives up, and the call's log line ends
+`, query delay <n>us` with the time drawn, so a run's count and percentiles of what its embedder
+drew come from the stub's log. A batch (`input_type` `document`) is the embedding
+queue's, which the pace above bounds, and a refusal is what Azure answers before any model runs:
+both are answered at once, and their lines name no delay. Without `-query-delays` every call is
+answered at once. A line that is not a whole number of microseconds, 0 or more, and a file with no
+time in it are refused naming the file and the line, before the port is taken. Each request whose
+body the stub read names its model (deployment) on its line, as `model "<name>"`, so a run whose
+Dispatch sends two deployments, as a hedged embedding call does, can tell their calls apart.
+
+**`-query-delay-draw` selects how that time is drawn.**
+Dispatch sends two calls for each query embedding at once and takes the first answer
+(`embed.FirstOf`), so a run that compares two builds may need one search to meet the same times in
+both. The flag needs `-query-delays`, and an unknown value is refused:
+
+- `each-call`, the default: each call draws uniformly at random, apart from every other call.
+- `by-text`: the call's text alone fixes its time, so equal texts take equal times in every process
+  and every run with the same file.
+- `by-text-second-apart`: as `by-text`, but the second call of a search takes a time of its own,
+  which the text fixes too.
+- `by-search`: both calls of one search take one time, drawn at random for each search, so a text
+  searched often does not take the same time each time.
+
+Another program computes the pick of the two text modes so: with `n` times in the file (blank lines
+do not count) and `D` the SHA-256 of the text's UTF-8 bytes as the call carries it, the first call
+takes time number `uint64(D[0:8]) mod n` and the second, in `by-text-second-apart`, time number
+`uint64(D[8:16]) mod n`, each word read big-endian and the times counted from 0. For the text `abc`
+and a file of 7 times those are times 2 and 0. A call of several texts, which Dispatch never sends
+as a query, counts as their join with a newline.
+
+The stub tells a second call from a first by what still waits, in every mode. A query call is the
+second when a first call of the same text still waits for its time and has had no second yet;
+otherwise it is a first. The deployment does not decide it, because both calls name one deployment
+when `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT` is unset, and then nothing on the wire tells them
+apart. Each query call's line names the role before the delay, as `, query role first` or
+`, query role second`, so the first calls less the second calls are the calls that found no partner.
+A later search of the text starts a new pair, whose first call takes the first draw again in the two
+text modes and a new one in the others.
+
+Four limits follow, and a comparison has to allow for them:
+
+- **Overlapping searches of one text.** When a second search of a text sends its calls while a call
+  of the first search has no partner yet, the stub can pair calls of different searches. A Dispatch
+  that sends one call for each search has no second calls, so there a search that overlaps another of
+  its text is taken for that search's second call, and a third one starts a new pair.
+- **A late second call.** A second call that arrives after its first was answered takes the first's
+  draw in the two text modes, a new random one in the others, and is logged as a first. Dispatch has its answer by then.
+- **A refused call.** With `-throttle-every`, a call answered 429 takes no role, so its partner
+  counts as a call that found none.
+- **Which call is first.** The first call is the one that arrives first, not the primary
+  deployment's, so with two deployments a text's two times can change places between runs. The
+  shorter of the two, which the search waits for, stays the same.
 
 `LOADTEST_DISPATCH_ENV` names a file of `NAME=value` lines that `stack.sh` appends to Dispatch's
 environment when it starts it. It is a file rather than a variable so a key never reaches another
@@ -2207,13 +2311,13 @@ The request generator sends GET requests at `--requests` per second, picked from
 One route per line. Blank lines and lines that start with `#` are skipped.
 
 ```text
-<weight> <caller> <identity: person|person:<login>|agent|token> GET <path template> [trees | identity|gzip [trees] [cycle-priority|cycle-advances]] [group=<n>]
+<weight> <caller> <identity: person|person:<login>|agent|token> GET <path template> [trees | identity|gzip [trees] [cycle-priority|cycle-advances] [whole]] [group=<n>|readers=<n>]
 <weight> <caller> <identity: person|person:<login>|agent|token> GET-IF <path template without dynamic paging placeholders> [trees] [group=<n>]
 22 browser person GET /api/v1/issues/{key}
 0.5 v1-advances person GET /api/v1/issues?advances={il_largest_priority} gzip trees
 ```
 
-- The weights are relative and must be more than 0.
+- The weights are relative and must be more than 0, but for a line of `readers=<n>`, whose weight is 0.
 - `person` sends a login drawn from `--readers` in `X-Dispatch-User` (by default `person-0` through
   `person-6`), and `person:<login>` sends that one person on every request, a login of the stack's people (`person-<n>`). `agent` sends the stack's bearer
   token. `token` sends `Authorization: Bearer` one of `person-0` to `person-6`'s own agent tokens,
@@ -2241,6 +2345,20 @@ One route per line. Blank lines and lines that start with `#` are skipped.
   The value is a label, never a priority id; `-1` means no total has been observed yet.
   `loadgen issue-list-forms` lists scheduled forms with their nested value paths;
   `-concrete-values` lists those paths separately, with no additional scheduled rate.
+- `whole` after the encoding, on a line of `GET /api/v1/issues` alone, has the load client judge each body as it reads it to its last byte (`wholeread.go`):
+  the body closes, holds each key once, and is a list, whose issues it counts,
+  or a page, which holds as many issues as its `total`, `limit` and `offset` leave it, and which counts its `total`.
+  The route's `whole` in `summary.json` holds `counts`, the reads by the count they answered, and `wrong`, the reads by what was wrong with a body that closed;
+  a read that was refused or ended early is in neither.
+  The rows of a mix that holds such a line are taken in turn, each due again one over its weight after it was due last, and not drawn at random,
+  so a row read once in tens of seconds keeps its interval.
+  Such a mix has no group, and such a line no value cycle and no paging placeholder.
+- `readers=<n>` as a line's last word, on a line that names `whole`, makes it no scheduled request:
+  n readers send it, each one request after another without a pause,
+  from 5 minutes before the window's end (or from its start, where that is later) until the window ends,
+  and each takes 1 MB of the body a second.
+  The body under way at the window's end is read to its end.
+  A reader waits a second after a read that was refused or ended early.
 - `group=<n>` as a line's last word puts the line in group n, a whole number from 1 written with
   no sign or leading zero; a mix's groups are numbered from 1 with none skipped, and a line with
   no marker runs throughout. Under `--group-warmup` the groups run one after another, each for its
@@ -2264,6 +2382,12 @@ One route per line. Blank lines and lines that start with `#` are skipped.
   - `{event_head}`: the event log's newest id when the run began, which `loadgen run` reads from
     Postgres once, before the warm-up, and only for a mix that uses it: a recent id, from which a
     tail of the log pages (`GET /api/v1/events/log?after={event_head}&limit=1000`).
+
+  - `{roster_middle}` and `{roster_end}`: time-only `after` positions for `GET /api/v2/agents`, written as `<RFC3339 time>,` and computed at each request.
+    They are 45 s and 414.695 s before the request.
+    The latter includes the fixture's 324.695 s lag and the 90 s heartbeat cycle.
+    It selects a terminal band that can be empty, not an exact final page.
+
   - Only the loop's own seed fills six more, the first four from the proposal the request landed
     on (The spec loop's route mix, below): `{part_artifact_id}` and `{part_slug}`, the
     artifact id and the slug of one of the proposal's part documents;
@@ -2271,7 +2395,7 @@ One route per line. Blank lines and lines that start with `#` are skipped.
     review index; `{search_term}`, a proposal name, which is the target of a requirement query;
     and `{status_term}`, one of the six words a thread's status ends under (`live`, `met`,
     `rejected`, `parked`, `withdrawn`, `other`).
-  - Twenty-three more are the issue list's (`{il_*}`). Twenty-one are its corpus, which `loadgen run` reads from
+  - Thirty-six more are the issue list's (`{il_*}`). Thirty-four are its corpus, which `loadgen run` reads from
     `$LOADTEST_ROOT/issue-list-corpus.json` (`-issue-list-corpus` names another file), which
     `loadgen seed-issue-lists` writes, and only for a mix that uses one: `{il_big_project}`, the
     largest project (7,558 issues); `{il_project_2243}`, `{il_project_108}`,
@@ -2283,7 +2407,9 @@ One route per line. Blank lines and lines that start with `#` are skipped.
     `{il_largest_subtree}`, the root of the largest subtree (869 issues, 8,690 in `Tenfold`),
     and `{il_largest_subtree_project}`, its project; `{il_parent_20}`, an issue with 20 children;
     `{il_leaf}`, an issue with none; `{il_largest_priority}`, the priority of the largest list,
-    and `{il_open_priority}`, the one whose open list holds 100 to 600 issues; `{il_keys_100}`,
+    `{il_priority_2}` to `{il_priority_12}`, those of the lists after it by their size,
+    and `{il_open_priority}`, the one whose open list holds 100 to 600 issues;
+    `{il_big_last_offset_50}` and `{il_big_last_offset_250}`, the offset of the largest project's last page of 50 and of 250; `{il_keys_100}`,
     the corpus's 100 keys as 100 `key=` pairs; `{il_after_every_update}`, a moment after every
     issue's update;
     `{il_updated_from}` and `{il_updated_to}`, the window of the newest tenth of the issues' updates,
@@ -2328,7 +2454,7 @@ One route per line. Blank lines and lines that start with `#` are skipped.
 `loadgen run` refuses the file, with its line number, before any request when a line has:
 
 - a field count other than 5 to 8 besides a final group marker,
-- a weight that is not a positive number,
+- a weight that is not a positive number, or 0 on a line of `readers=<n>`,
 - an identity other than `person`, `person:<login>`, `agent` or `token`, or a login that is not
   `person-<n>`,
 - a method other than `GET` or `GET-IF` (writes belong to the event generator),
@@ -2336,10 +2462,12 @@ One route per line. Blank lines and lines that start with `#` are skipped.
 - a path template that does not start with `/`, or has a `{` or `}` without its pair,
 - an unknown placeholder,
 - a first word after the template other than `trees`, `identity` or `gzip`, any word after a leading
-  `trees`, or a word after the encoding other than `trees` or a value cycle,
+  `trees`, or a word after the encoding other than `trees`, a value cycle or `whole`,
+- `whole` on another route than `GET /api/v1/issues`, or with a value cycle or a paging placeholder,
+- `readers=<n>` on a line that names no `whole`, or with an n that is no whole number from 1,
 - the same route as an earlier line.
 
-It also refuses a file with no routes.
+It also refuses a file with no routes, and one that holds both a line that names `whole` and a group.
 
 The default file, `routes-2026-10-26-1719Z.txt`, is built into the binary. It has 18 routes. Its
 source is the request-source capture of 2026-10-26 17:19Z: 60 s of Dispatch's requests,
@@ -2418,11 +2546,14 @@ holds the file to the plan's table, the identities it names and the list seed's 
 | `GET /api/v1/events/log` | 2.0 | `after={event_head}&limit=1000` |
 | `GET /api/v1/me/agents/state`, `GET /api/v1/me/state` | 1.6, 1.0 | a person, `person-0` to `person-6` |
 | `GET /api/v1/artifacts/{id}/comments` | 1.0 | the big document and the list seed's small one, half each |
-| `GET /api/v2/agents` | 1.0 | `limit=200` at `offset` 0, 11400 and 22800 |
+| `GET /api/v2/agents` | 1.0 | `limit=200` at the head of the list and after `{roster_middle}` and `{roster_end}`, a third each; a build that does not page by position answers those two 400 |
 | `GET /api/v2/me/marks` | 1.0 | no kind, `kind=agent` and `kind=issue` |
-| `GET /api/v2/issues/{key}/comments` | 1.0 | `LS-1` at `offset=0` and `offset=9950` |
-| `GET /api/v2/artifacts/{id}/comments`, `GET /api/v2/issues/{key}/events`, `GET /api/v2/events` | 1.0 each | the big document; `LS-1`; `limit=200` |
+| `GET /api/v2/issues/{key}/comments` | 1.0 | `LS-1` at `offset=0`, `offset=5000` and `offset=9950` |
+| `GET /api/v2/artifacts/{id}/comments`, `GET /api/v2/issues/{key}/events`, `GET /api/v2/events` | 1.0 each | the big document at `offset=0` and `offset=5000`; `LS-1`; `limit=200` |
 | `GET /api/v2/me` | 1.0 | a person, the shared token and a personal token, a third each |
+
+The four comment lists, the two issue event lists, `GET /api/v1/events/log` and `GET /api/v2/events` ask for display trees at half their rate.
+The lines that ask use caller labels `pod-trees` or `cli-trees`; the other half sends no trees header.
 
 The table of the plan names each route's shapes and not their shares, so the split is this
 file's: even over the shapes of `{key}`, and the big issue and the big document at 1 a second of
@@ -2440,7 +2571,7 @@ line a form and each line's weight its rate a second, so a step run with `--requ
 sum of the weights, drives each form at its rate over the issue list's corpus (The issue list's
 corpus, above). Each line names its encoding, so each is a form (Route mix, above), and its caller
 is the form's name. `TestTheIssueListMixNamesEveryFormAtItsRate` holds the file to the plan's
-table of forms and rates, and every other committed mix but `routes-INFRA-7548-v2-tenfold.txt`
+table of forms and rates, and every other committed mix but the other `routes-INFRA-7548-*` files
 (below) to holding no form and no `{il_*}` placeholder.
 
 | Lines | Rate a second | Forms |
@@ -2562,6 +2693,35 @@ that the token reader's `advances=` counts fewer issues on both routes than the 
 and that its `priority=` counts the same as the same filter with whole chains, its statement with the readable filter put back in its climb counting fewer;
 and the first page of every form but the `changed_after` and `route_status` forms against the total of a Dispatch built from the tree,
 each read as its own reader. The Job's run proves the rest against the server's totals.
+
+`routes-INFRA-7548-v1-tenfold.txt` is the mix of c-v1-tenfold, the `/api/v1` list at ten times the data,
+over the corpus `seed-issue-lists -profile tenfold` writes:
+one line a form, `--requests 8.77` in all, each line naming `whole`, so its rows are taken in turn (Route mix, above).
+
+| Lines | Rate a second, each | Forms |
+| --- | ---: | --- |
+| pages | 0.2 | a page of 50 and one of 250 with no filter, of the largest project, of it with `status=done` and with `status=todo`, and its last page; a page of 50 with each other filter, and in `order=rank` alone and with `status=todo`, `label=`, `parent=` and `priority=` |
+| whole lists of at most 5,000 issues | 0.2 | `parent=`, `pinned=true`, `route_status=unknown` and `no_holder`, the smallest project, the largest project's `status=todo` |
+| whole lists of more | 0.025 | `label=`, `updated_since=`, `closed_since=`, `closed_before=`, `open=true`, `status=done`, `moved=true`, `priority=` a value, in either order, and `none`, `advances=none`, `any` and `any` with `own=true`, the largest project |
+| the list of all issues | 0.01 | in each order |
+| the lists of one priority | 0.07 and 0.09 | `advances=` each of the corpus's twelve priorities, 1 a second in all |
+| `v1-slow-readers` | 0 | the largest project's list, `readers=4` |
+
+The value of a filter is the one that most issues match:
+`label=api`, `priority=3`, the parent of the most children, the priority of the largest list, and for a time filter a moment that no issue lies outside of.
+`route_status=unknown` keeps nothing while the listener answers.
+The lines read in turn as a person's own token, which sees every project but the seed's private one, and as `person-7`, who sees every project; the pinned forms read as `person-0`.
+The list holds no access rule, so each reader reads the same issues, but while a project is private the server decides for each reader which parents and priority sources it hides.
+`TestTheV1TenfoldMixReadsEveryFilterPagedAndWhole` holds the file to the query keys the route declares:
+each filter in a page and in a whole list, so a filter the route takes and the mix lacks fails.
+`limit`, `offset` and `after` place a page and `as_of` reads a past cut, so they are no filters.
+`TestTheV1TenfoldMixReadsEachListAsOftenAsItsSizeAsks` holds the rates to the report's rule of the load.
+
+`routes-INFRA-7548-v1-tenfold.counts.sql` counts by SQL the issues each form lists, one row a form,
+over the issues, their parent chains and the priorities' tuples, and reads none of the tables that Dispatch derives from them.
+Its `check:` rows are 0 where each value the mix writes out is the one most issues match, which holds for `Tenfold`'s corpus.
+`TestTheV1TenfoldCountsCountWhatTheFormsList` runs it over `Tenth`'s corpus
+and holds each form's count to the list a Dispatch built from the tree answers the load client.
 
 ### Editors
 
@@ -4805,32 +4965,34 @@ then stops Dispatch and refuses the step, its not-run record holding the probe's
 step, above). The probe needs `tokens.json`, which `stack.sh seed --corpus dispatch-seed` and
 `stack.sh seed --corpus issue-lists` mint (`loadgen seed-lists` after its list seed, and
 `loadgen seed-tokens` alone).
+Against another stack it needs an explicit `-tokens` (The guard, below).
 
 ## The roster front
 
-[INFRA-7293](dispatch://INFRA-7293) measures the agents lists at 22,890 sessions, ten times
-production's roster. That many registrations would make as many JetStream consumers on one stack
-and measure the listener, so a front between Dispatch and the stack's listener pads the
-listener's session list instead, and keeps it the same for the whole run, so two builds read one
-roster:
+The agents load uses a roster of 22,890 sessions.
+Registering that many sessions would create as many JetStream consumers and measure the listener.
+Instead, the roster front pads the listener's answer with synthetic sessions whose heartbeats move their positions in the list:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen roster-front -listen 127.0.0.1:<port> \
   -upstream http://127.0.0.1:<the stack's listener port> [-pad 22890]
 ```
 
-- `GET /v1/sessions` is asked of the listener with the request's own query and headers, its bearer
-  among them. Its answer (`listenerwire.SessionInfo` rows) is answered as the listener wrote it,
-  then followed by synthetic sessions named as the list seed names its roster's sessions
-  (`listseed.SessionID`: `ses-list-00000` onward, the sessions whose events and asks
-  `loadgen seed-lists` wrote) until the list holds `-pad`
-  sessions; a listener that holds the pad or more gets none. Each synthetic session is a copy of a
-  row of `testdata/rosterfront/sessions.json`, in turn, under its own id (its directory, title,
-  topics and tmux window renamed with it), its `last_seen` as far behind now as its row was behind
-  that file's newest, less a spread of up to 90 s, one heartbeat, so a copy of the unresponsive
-  row is unresponsive. The synthetic rows are encoded once, when the front starts.
+- `GET /v1/sessions` goes to the listener with the request's query and headers.
+  The front preserves its rows and adds synthetic sessions until the answer holds `-pad` rows.
+  A listener with that many rows or more gets none.
+  Synthetic session ids match `loadgen seed-lists`: `ses-list-00000` onward.
+  Each row copies `testdata/rosterfront/sessions.json` in turn, with its directory, title, topics and tmux window renamed for its id.
+
+- Each synthetic session heartbeats once in every 90 s cycle (`contracts.SessionHeartbeat`), at a phase of its own spread over the cycle.
+  Its `last_seen` is the latest heartbeat less its fixture row's lag behind the newest row; `updated_at` moves by the same amount.
+  Unresponsive fixture rows stay unresponsive.
+  Answers 90 s apart move every synthetic session once; answers 5 s apart move about one in 18.
+  Each answer copies the pre-encoded rows and replaces their timestamps.
+
 - An answer of the listener other than 200 (a refill's 503 with its `Retry-After`, a refused
   bearer) passes through as it came; a listener that does not answer is a 502.
+
 - Every other request passes through unchanged, as it streams.
 
 Dispatch's `ENVOY_URL` names the front through a line of `LOADTEST_DISPATCH_ENV`
@@ -4848,14 +5010,17 @@ unresponsive session.
 
 ## The access-log report
 
-`loadgen accesslog` reads Dispatch's own access lines (`msg="dispatch: request"`,
-`internal/dispatch/accesslog`), the same slog text in a step's `dispatch.log` and in production's
+`loadgen accesslog` reads Dispatch's own access lines (`dispatch: request`,
+`internal/dispatch/accesslog`), one JSON object each in a step's `dispatch.log` and in production's
+`jsonPayload`, or the text form that an older build wrote and that production's log keeps as
 `textPayload`, and reports each route:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <RFC 3339>] [-to <RFC 3339>] \
   [-mix <route-mix file>] [-summary <summary.json>] [-samples <samples.json>] [-issue-list] \
   [-expect-head] [-v2-forms [-visibility <readings.jsonl>] [-group-warmup <duration>]] [-judge]
+packages/envoy/loadtest/stack.sh loadgen accesslog -v1-forms -log <dispatch.log> -from <RFC 3339> -to <RFC 3339> \
+  -mix <route-mix file> -summary <summary.json> -counts <counts.tsv> [-samples <samples.json>]
 ```
 
 - `-from` and `-to` bound the lines by their `time`, both bounds included: a step's window is its
@@ -4867,19 +5032,23 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   literal pattern winning, as Go's mux takes the most specific. A route of the mix that the log
   never served is a row of its own, served nothing.
 - `offered` is what the generator sent on the route in the window, from `-summary`'s
-  `requests.routes.<route name>.count`, summed over every mix line the route serves; `-` without a
-  summary. `completed` is the route's lines. `p50 ms`, `p95 ms` and `p99 ms` are of each line's
-  judged time, by nearest rank: its `first_byte_ms` where it carries one, a stream whose client had
-  bytes before it read the list's last row, and its `elapsed_ms` otherwise. `≥ 1 s` counts the
-  judged times of 1,000 ms or more, `5xx` the lines of status 500 or more and the lines with
-  `aborted=true`, an answer that ended before its last byte whatever status it had sent, `4xx` the
-  refusals other than 499, and `499` the requests whose client left.
-- `-judge` adds each route's verdict on the read limits of INFRA-7293's c-limits: p95 at most
-  300 ms and p99 at most 1,000 ms of the judged time, at most one 5xx in 1,000, and at least 95%
-  of the offered count completed. It fails too a route that served nothing, and one that refused
-  a request (4xx other than 499): such a route measured a refusal, an overload's 429 or a mix's
-  mistake, and not the read. It exits 1 naming how many routes failed, and prints `PASS: every
-  one of N routes meets the read limits` otherwise.
+  `requests.routes.<route name>.count`, summed over every mix line the route serves.
+  It leaves out the scheduled requests dropped at the in-flight cap.
+  It prints `-` without a summary, without a mix, or when any mix line of the route lacks a count; an explicit 0 is known.
+  `completed` is the route's lines.
+  `p50 ms`, `p95 ms` and `p99 ms` use nearest rank over each line's judged time: `first_byte_ms` for a stream that sent bytes before reading its last row, otherwise `elapsed_ms`.
+  Whole-read forms use `elapsed_ms` even when the line carries `first_byte_ms`.
+  `≥ 1 s` counts judged times of at least 1,000 ms.
+  `5xx` includes status 500 or higher and `aborted=true`, an answer cut before its last byte whatever its status.
+  `4xx` counts refusals other than 499; `499` counts clients that left.
+- `-judge` adds each route's verdict on the read limits: p95 at most 300 ms, p99 at most 1,000 ms, at most one 5xx in 1,000 requests and at least 95% of offered requests completed.
+  A route with no completed request fails.
+  A 4xx other than 499 also fails: a refusal, including an overload's 429, does not measure the read.
+  For the route report, `-summary` requires `-mix` and a count in the summary for every line of that mix.
+  Without `-summary` it judges all but the share completed.
+  The route report refuses a window with no request line, and a refusal gives no route a verdict.
+  The separate issue-list report below keeps its existing rules; it still reads a missing offered count as 0.
+  It exits 1 with the number of failed routes, or prints `PASS: every one of N routes meets the read limits`.
 - A request line it cannot read (a field every line carries missing, a number that does not
   read, an `aborted` that is not a boolean, as `server-latency` reads it) refuses the log, naming
   the line; other lines of the log are passed over.
@@ -4936,6 +5105,8 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   filters and the size classes on the read limits,
   each line to its `first_byte_ms` where it carries one,
   so a class of streamed answers is judged to its first byte, as its route is.
+  The list of one priority, `advances=<id>` alone or with `open`, is judged to its last byte though it streams,
+  in its own row and in each other row its lines are in.
   The route's line is mostly small answers,
   so only a class's own line shows that the large answers, the streamed unpaged listing among
   them, meet the limits.
@@ -5013,6 +5184,36 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   `TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState` and
   `TestTheV2FormsJudgeRefusesReadingsItCannotJudge` hold it to its rule.
 
+- With `-v1-forms`, for a `-mix` whose every line names `whole` (`routes-INFRA-7548-v1-tenfold.txt`, c-v1-tenfold),
+  the report is of the reads of `GET /api/v1/issues` that started in the window, each to its end, past `-to` too,
+  and a read that started before `-from` is in no row.
+  `-counts` is each form's count by SQL, a form, a tab and the count a line.
+  A line is judged to its `first_byte_ms` where it carries one, and else to its `elapsed_ms`.
+  A line carries one where the server read a row after that byte, so where a whole list took more than one block;
+  that judgement rests on c-stream's pass at the same head.
+  A line of status 499 counts as an early end, since no client of the run closes a request.
+  It gives the route over the window and over its last 5 minutes;
+  each form's count by SQL, offered and completed reads, server time, `db_ms`, time to the last byte where it streamed, largest body, 5xx and early ends, whole reads and longest gap between two reads;
+  `db_wait_ms` of the route's other reads in the last 5 minutes, of those before them, and of the slow readers' own;
+  the most streamed lists under way, and holding a connection, at one time, and the longest hold, for the route's other reads, the readers' own and both;
+  and one `PASS:` or `FAIL:` line for each rule:
+  1. the route over the window has p95 at most 300 ms, p99 at most 1 s and at most 1 answer in 1,000 that is a 5xx or ends early;
+  2. the route over the window's last 5 minutes has the same;
+  3. no read of a whole list of more than 5,000 issues answers 5xx or ends early;
+  4. each form of fewer than 100 reads has a median of at most 300 ms, and each of its reads ends whole with its first byte within 1 s;
+  5. each form of 100 reads or more is within the route's limits, and none of its reads was cut short where the server's line calls it whole;
+  6. each body that closed holds each key once and as many issues as SQL counts;
+  7. each read of the slow readers ends whole with its first byte within 1 s;
+  8. the load ran as asked: the route at 4.98 requests a second or more, the lists of one priority at 1 in all,
+     and each form at least once every 10 s, a whole list of more than 5,000 issues once a minute, the list of all issues once every 2 minutes in each order.
+
+  The slow readers' reads are in rule 7 alone and in no figure of the route.
+  A `NOTE:` line names each form of fewer than 100 reads whose p95 is over 300 ms, whose cause the run's record gives,
+  and each form that fails rule 5 on its p95 or p99 where the route meets both,
+  which c-v1-tenfold passes only on the architect's answer that the form is left; the command fails on it all the same.
+  It exits 1 naming `N of 8 rules of the /api/v1 issue list fail`.
+  `TestTheV1FormsJudgeHoldsEachRuleApart` spoils one thing at a time and holds the report to the rules that then fail.
+
 `testdata/accesslog/production.txt` holds one production line of each shape (200, 304, 499, the
 agents list's 503 with `roster_wait_ms`, a session's write with `credential=`, a search with
 `search_key`, an aborted download), read with `gcloud logging read '<filter>'
@@ -5020,83 +5221,91 @@ agents list's 503 with `roster_wait_ms`, a session's write with `credential=`, a
 --location=global --format='value(textPayload)' --freshness=4d --limit=2`, the filter
 `resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\""`
 and a condition for each shape (`textPayload:"status=499"`, `textPayload:"credential="`, ...),
-on 2026-12-03. Each host, caller, address, peer and credential is a placeholder
+on 2026-12-03. These lines are slog text. A JSON line is in `jsonPayload`: select it with
+`jsonPayload.message="dispatch: request"` and `jsonPayload.status=499`, and read it with
+`--format=json | jq -c '.[].jsonPayload'`. Each host, caller, address, peer and credential is a placeholder
 (`<name>.<tailnet>.ts.net`, `person@example.com`, `192.0.2.1`), and each issue key and id one of
 the stack's. `TestTheAccessLogReaderReadsEveryShapeOfLine` reads every file of that directory.
 
 `testdata/accesslog/issue-list-production.txt` holds production's lines of the issue list, read
 the same way on 2026-12-03: six of `GET /api/v1/issues`, at least one in each size class, and one
-of `GET /api/v2/issues`. `issue-list-new-shapes.txt` holds a line of each shape the request line
-gained for the issue list (a stream with `first_byte_ms`, an early end of each cause, a stream its
-client closed, a line with `query_keys`), as `TestTheRequestLineShapesForTheJudge` prints them:
+of `GET /api/v2/issues`. `issue-list-new-shapes-json.txt` holds a line of each shape the request
+line gained for the issue list (a stream with `first_byte_ms`, an early end of each cause, a stream
+its client closed, a line with `query_keys`), as `TestTheRequestLineShapesForTheJudge` prints them,
+and `issue-list-new-shapes.txt` the same lines in the text form of an older build:
 
 ```bash
-cd packages/envoy && go test -tags testhooks -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep 'msg="dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes.txt
+cd packages/envoy && go test -tags testhooks -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep '"message":"dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes-json.txt
 ```
 
 `issue-list-advances-forms.txt` holds the lines of `advances=<id>`, `advances=any`,
 `advances=none` and two ids, which `TestTheRequestLineNamesTheAdvancesFormAndNoID`
-(`internal/dispatch/api`) writes where `ISSUE_LIST_CAPTURE_DIR` names that directory.
+(`internal/dispatch/api/tests/issues`) writes where `ISSUE_LIST_CAPTURE_DIR` names that directory.
 
 ## The lists run in a Job
 
-[INFRA-7293](dispatch://INFRA-7293)'s c-limits runs in a Kubernetes Job on the build cluster,
-never in an issue pod: `job/lists-job.yaml` runs `job/lists-run.sh`, which
+Run the lists load on the build cluster, not in an issue pod.
+`job/lists-job.yaml` runs `job/lists-run.sh`, which:
 
-1. clones the public repository at the harness commit (`LISTS_HARNESS_COMMIT`) with the Dispatch
-   commit beside it (`LOADTEST_DISPATCH_COMMIT`), each commit alone;
-2. runs `stack.sh setup` with `LOADTEST_PG_BINDIR=/usr/lib/postgresql/18/bin` and Dispatch's
-   `GOMAXPROCS` at the container's CPU limit, `start`, and `seed --corpus dispatch-seed`;
-3. starts `loadgen roster-front -pad 22890` on the stack's Postgres port plus 2000, checks that it
-   answers 22,890 sessions, and points Dispatch's `ENVOY_URL` at it;
-4. runs `run-step.sh lists --probe` with the INFRA-7293 mix at 297.4 requests a second, 1,000
-   registered sessions, writes at 20.6 a second (ten times production's ~177,700 a day), a
-   5-minute warm-up and a 30-minute window, and `LOADTEST_MAX_BUSY_BEFORE=1`, since the node's
-   other pods would hold the quiet-box gate (the step still records `box_busy_before`);
-5. checks that `GET /api/v1/agents` answered the padded roster (a median over 5 MB), and runs
-   `loadgen accesslog -judge` over the window with the step's `summary.json`.
+1. Clones the harness at `LISTS_HARNESS_COMMIT` and fetches `LOADTEST_DISPATCH_COMMIT` for the server and corpus seed.
 
-It copies `run.txt`, the setup and seed logs, `seed.meta.json`, the step's `TABLES.md`,
-`summary.json`, `meta.json`, `run.log`, `dispatch.log.gz` and the report `report.md` to
-`$LISTS_BUCKET/<run>/` (the build bucket's output prefix for this issue) as each is made, with the pod's own Google
-identity, and prints the report to its log. It reads each tool's success from the text the tool
-prints as well as its status, and exits 0 when every route met the limits, 3 when at least one
-did not (the base run's agents lists must: c-limits' negative control), and 4 when the harness
-failed; the manifest ends the Job on 3 and 4 rather than running it again.
+2. Sets up PostgreSQL 18, starts the stack and seeds `--corpus dispatch-seed`.
+   Dispatch's `GOMAXPROCS` equals the container's CPU limit.
+   `LISTS_CORPUS_DUMP_OUT=1` saves the corpus at `$LISTS_BUCKET/$LISTS_RUN/corpus-dump`; `LISTS_CORPUS_DUMP_IN` restores a saved dump instead.
+   Set only one of them.
+   The runner supplies its dump path to the corpus seed alone, not to later step preparation, and ignores inherited `LOADTEST_CORPUS_DUMP_IN` and `LOADTEST_CORPUS_DUMP_OUT`.
+   `LISTS_CORPUS_BOOT_SECONDS` sets each long start's health wait, from 1 to 86,400 s, default 10,800 s.
 
-The manifest is agent-infra's `build-warm` template: namespace `builds`, the on-demand class and no
-`runtimeClassName` (Postgres and Dispatch timed without gVisor), CPU request equal to its limit
-with `theorem.dev/cpu-qos: "guaranteed"`, a 150 GiB build-scratch claim at `/scratch`, and a
-6-hour deadline, past the 4 hours the Spot class gives a pod that cannot resume. Its comments
-give the basis of the CPU, memory and ephemeral storage sizes, which are estimates too.
+3. Starts the roster front, checks its 22,890-session answer and points Dispatch's `ENVOY_URL` at it.
 
-No run of this kind has been measured, so the deadline and the claim are estimates:
+4. Runs `run-step.sh lists --probe` with `routes-INFRA-7293.txt`: 297.4 requests/s, 20.6 writes/s, 1,000 registered sessions, a 5-minute warm-up and a 30-minute window.
+   The normal quiet-box gate stays in force unless the run sets `LOADTEST_MAX_BUSY_BEFORE` or `LOADTEST_QUIET_WAIT` (Environment, above).
 
-- **The deadline.** A run should take about 3.3 hours, too close to the Spot class's 4.
-  `cmd/dispatch-seed --scale 1` takes about 80 minutes
-  ([A large test database](../../../docs/site/src/content/docs/dispatch/server/large-test-database.md)),
-  `loadgen seed` 14 to 27 minutes and `seed-refs` about 23 minutes on 2 vCPUs (The seed, above).
-  The rest is the list seed, seed-finish's vacuum, the builds, the reset's copy of the template, and
-  the step's 5-minute warm-up, 30-minute window, grace and tables.
-- **The claim.** A run should write about 45 GB, and the claim has a margin of three. The `dispatch-seed`
-  database is about 14 GB (the same page) and is held twice: the template `dispatch_seed`, and the
-  step's clone of it, which the reset writes through the WAL. The rest is the stack's own seed (about
-  520 MB: Requirements, above), two source snapshots, Go's build and module caches, and the logs.
+5. Reads the stored roster from `route_roster` to check its size and that its answer was sent since the window began, then judges the window's access log with the step's `summary.json`.
+   Wire bytes do not prove roster size because the client accepts gzip.
 
-The manifest holds seven placeholders, which these lines fill, for the base run
-(the harness at the branch's pushed head, Dispatch at the base) and,
-with the head's commit in both and a `run` of its own, for a head run. The image and the bucket are the deployment's,
-named at render and never in the repository, which is public:
+Read `$LISTS_BUCKET/$LISTS_RUN/report.md` for the per-route verdict, latency percentiles, offered and completed counts, refusals, lock waits and WAL fsyncs.
+The Job also prints this report to its log.
+A Dispatch that takes no `after` on `GET /api/v2/agents` refuses the mix's middle and terminal reads with 400; those refusals fail the route and are not latency measurements.
+
+The runner uploads `run.txt`, setup and seed logs, `seed.meta.json`, `TABLES.md`, `summary.json`, `meta.json`, `run.log`, `dispatch.log.gz` and `report.md` as they become available.
+Disk and database samples are in `disk.txt`, `pg_test_fsync.txt`, `notify-lock.tsv` and `wal-io.tsv`.
+It exits 0 when every route passes, 3 when a route fails, and 4 for a harness or collection failure.
+The manifest ends the Job on 3 or 4 rather than retrying.
+A step set aside exits 4; its report judges the access log for the record, not as a valid load result.
+On a harness failure, the runner stops the stack and uploads the logs collected so far as `logs.tgz`, including the step's logs.
+It separately uploads any completed corpus dump that this runner made and has not already copied.
+
+Before archiving logs, the runner stops the stack so the archives include the listener's final buffered output.
+`stack-logs.tgz` holds `root/logs` and `root/pg/log`; `pg-log.tgz` holds the PostgreSQL log.
+`collection.txt` records the route verdict's exit status, stop time, script and archive SHA-256 digests, and archive members.
+A collection failure exits 4 even when the routes passed.
+
+From `packages/envoy`, run `bash loadtest/job/lists-run.test.sh` to test the quiet-box gate, verdict handling and stopped-log collection without a cluster.
+`--parts` lists the cases; a case name runs it alone.
+
+The manifest requests 12 CPUs, 32 GiB memory and 10 GiB ephemeral storage, with equal limits and `theorem.dev/cpu-qos: "guaranteed"`.
+It uses an on-demand node without gVisor, a 150 GiB scratch claim and a 4 GiB memory-backed `/dev/shm` for PostgreSQL's parallel work.
+The Job and pod deadlines are 24 hours.
+These sizes are estimates; allow room for the database template and its clone, source trees, Go caches, corpus dumps and logs.
+
+Fill all ten placeholders before submitting.
+The harness commit can differ from the Dispatch commit, so use the same harness to compare a server base and head.
+Supply the deployment's image by digest and its output bucket:
 
 ```bash
 cd packages/envoy/loadtest/job
-head=<the pushed head, 40 hex> dispatch=5273c550e7a7d3c1280d9857ee3099dc906ab573 run=base-1
+head=<the pushed head, 40 hex> dispatch=<the head's merge base with main, 40 hex> run=base-1
 image=<the worker image the issue pod runs, by digest> bucket=gs://<build bucket>/out/infra-7293
+dump_in= dump_out=
+boot=10800
 id=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-$PI_SESSION_ID}} title='INFRA-7293 c-limits'
 t=$(<lists-job.yaml)
 t=${t//'${OMP_SESSION_ID}'/"$id"}; t=${t//'${OMP_SESSION_TITLE}'/"${title//"'"/"''"}"}
 t=${t//'${LISTS_HARNESS_COMMIT}'/"$head"}; t=${t//'${LISTS_DISPATCH_COMMIT}'/"$dispatch"}; t=${t//'${LISTS_RUN}'/"$run"}
 t=${t//'${LISTS_IMAGE}'/"$image"}; t=${t//'${LISTS_BUCKET}'/"$bucket"}
+t=${t//'${LISTS_CORPUS_DUMP_IN}'/"$dump_in"}; t=${t//'${LISTS_CORPUS_DUMP_OUT}'/"$dump_out"}
+t=${t//'${LISTS_CORPUS_BOOT_SECONDS}'/"$boot"}
 printf '%s\n' "$t" >"$TMPDIR/lists-$run.yaml"
 KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/lists-$run.yaml" -o jsonpath='{.spec.managedBy}'
 KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/lists-$run.yaml"
@@ -5124,7 +5333,7 @@ mode, which the script's header describes in full:
   (`person:<login>` for a line of one person), its encoding, its trees header and whether it is a
   form of the priority page; the step's `--requests` is the sum of those rates, which the mix's
   header must name. It reads the statements each form sent from the stack Postgres's own log (for
-  that phase alone `log_min_duration_statement = 0`, with a `jsonlog` destination), the bytes the
+  that phase alone `log_min_duration_statement = 0` and `log_parameter_max_length = -1`, with a `jsonlog` destination), the bytes the
   log gained between its files' sizes before the request and 2 s after the answer: the reads
   (`select`, `with` with no `insert`, `update` or `delete` in it, `declare` or `fetch`, after
   leading whitespace and comments) that name `issues` or fetch, less each whose text, without its
@@ -5221,7 +5430,7 @@ mode, which the script's header describes in full:
   From the snapshots, the step's `dispatch.log` and the kinds phase it writes `heap-only.json` and, as tables, `heap-only.md`:
   the run, the side, the commits, the PostgreSQL version, the container's CPUs and kernel,
   the write requests (`POST`, `PUT`, `PATCH` and `DELETE`) and the read requests
-  of the access log's `msg="dispatch: request"` lines between the two snapshots,
+  of the access log's request lines between the two snapshots,
   the mixed window's exact LSN range, its WAL bytes (the LSN difference) and records, each per write request too, its full-page images,
   and all its records by resource manager and by record type, workload and background writes alike (null without `pg_walinspect`),
   for each table its updates, its heap-only (HOT) updates and their share, its measured autovacuum and autoanalyze runs and their time,
@@ -5389,7 +5598,29 @@ mode, which the script's header describes in full:
   This control need not fail latency; the head keeps every latency limit.
   Its Job, `disk.txt`, `pg_test_fsync.txt`, the two samplers and the report's last section are
   `load`'s.
-- `check-stream`, c-stream: the `internal/dispatch/api` test binary built at `ISSUE_LIST_COMMIT`,
+- `v1-tenfold`, c-v1-tenfold, the `/api/v1` list at ten times the data, in three parts.
+  `ISSUE_LIST_V1_PART=1`, `2` or `3` runs one part alone, so that three Jobs can run beside each other; without it one Job runs the three in turn.
+  Part 1 is the load, at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
+  `v2-tenfold`'s seed, whose template `loadgen seed-finish` vacuums and analyzes, so every clone has its statistics,
+  Dispatch's shared pool set to 51 connections (`DISPATCH_POOL_SIZE_SHARED`),
+  and `load`'s step with `routes-INFRA-7548-v1-tenfold.txt` (The INFRA-7548 mix, above), its sessions, writes, warm-up and 30-minute window.
+  After the step, psql runs `routes-INFRA-7548-v1-tenfold.counts.sql` on the seeded template and on the step's database,
+  with the listener's roster as `v2-tenfold` reads it.
+  The run fails (exit 4) where the two differ, since the step's writes change no list's count,
+  or where a `check:` row is not 0.
+  Then `loadgen accesslog -v1-forms` judges the window (The access-log report, above) into `report.md`.
+  Its negative control is `ISSUE_LIST_SIDE=base`, which runs part 1 alone:
+  at a build whose lists of all issues and of the largest project end as 500, rules 3 and 4 fail and name them.
+  That build's own statements can take the processors that the generator needs.
+  So this side's step is judged even where it was set aside, and `report.md` says so before its rows; where every rule then holds, the run fails (exit 4).
+  Part 2 runs `TestEachV1ListEndsWholeWithNoStatistics` (`cmd/dispatch`) over a server built at the head and writes `no-statistics.md`.
+  Part 3 runs `TestNoV1ListTakesMoreDatabaseTimeThanTheBase` over servers built at the head and at `ISSUE_LIST_BASE_COMMIT` and writes `pairs.md`.
+  Each of its servers reaches PostgreSQL through a latency proxy of its own (`loadgen proxy -rtt 1ms`), and `pairs.md` gives the round trips of each list beside its times.
+  Both use the Job's own PostgreSQL 18, as `check-stream` starts it, and seed their own corpora.
+  A part that fails does not keep the later ones from running, and the last line names each that failed.
+  `ISSUE_LIST_PROFILE=tenth`, given to `render`, seeds part 1 at a tenth of production's size, to try the harness: the `check:` rows of the values `Tenfold` holds are then not judged.
+  The rule of the load fails at that size: the mix sends each list as often as its full size asks, and the judge wants a list of up to 5,000 issues every 10 s.
+- `check-stream`, c-stream: the `internal/dispatch/api/tests/issues` test binary built at `ISSUE_LIST_COMMIT`,
   run against the Job's own PostgreSQL 18
   (an `initdb` of its own, with pgvector,
   collating under `en_US.UTF-8` with the libc provider as CI's Postgres does,
@@ -5406,17 +5637,15 @@ mode, which the script's header describes in full:
   7,558-issue listing: for each fixed block of 250, 500 and 1,000 rows, the same binary runs the
   first-row test and the heap test again, each in a run of its own, with
   `DISPATCH_ISSUE_STREAM_TEST_BLOCK` at that block, which those two tests give their server through
-  `setIssueStreamBlockSize`; beside them, the tree's default (`defaultIssueStreamBlockSize` rows
-  first and twice as many each next fetch, up to `defaultIssueStreamBlockCap`) is read from the
+  `setIssueStreamBlockSize`; beside them, the tree's default (up to `defaultIssueStreamBlockCap` keys
+  in the first fetch; a list of more has a first block of `defaultIssueStreamBlockSize` rows and up to
+  `defaultIssueStreamBlockCap` in each next one) is read from the
   head's own runs. Its report names the fixed block the plan's rule takes, the smallest whose
-  `db_ms` is within 5% of the largest block's. With
-  `ISSUE_LIST_BASE_COMMIT` set, it runs the same three runs in a tree of the base into which each
-  named test's file that the base lacks is copied, and records each verdict beside the one the
-  test's doc comment names (`Base verdict:`).
+  `db_ms` is within 5% of the largest block's.
 
 - `v1-same`, c-v1-same: both source revisions are exported into isolated evidence build trees.
-  `job/v1-evidence-build.sh` injects identical clock-input wiring at `routes.mount`,
-  immediately before `api.Register`, after `api.NewDeps` has built the listener client.
+  `job/v1-evidence-build.sh` injects identical clock-input wiring in `routes.mountOn`,
+  immediately before it calls `mount`, after `api.NewDeps` has built the listener client.
   It uses `clocktest.WithNow(clock.Real(), fixedNow)` at the UTC instant `v1CompareNow`.
   Only `Now()` is fixed: listener time, duration timers, context/connection deadlines and PostgreSQL limits stay real.
   These are evidence builds, not untouched release binaries; the deployed server gains no clock setting.
@@ -5441,8 +5670,7 @@ mode, which the script's header describes in full:
   A failed comparison exits 3; startup without a selected-test verdict exits 4.
   A nonzero test process exit never passes, even when the selected tests reported passes.
   CI sets no evidence paths, so these opt-in proofs skip there.
-  `TestTheV2IssueFiltersAnswerOnABuiltServer` also uses `DISPATCH_BASE_SERVER` for the base's refusal of new filters.
-  `ISSUE_LIST_CAPTURE_DIR` records its `changed_after` pages for the client's `testdata/changedafter` fixtures.
+  `ISSUE_LIST_CAPTURE_DIR` has `TestTheV2IssueFiltersAnswerOnABuiltServer` record its `changed_after` pages for the client's `testdata/changedafter` fixtures.
 
 - Reproduce the v1 byte comparison on the build route, from the repository root, with `base` and `head` at the source SHAs
   and `DISPATCH_TEST_DATABASE_URL` at an isolated test database.
@@ -5467,9 +5695,9 @@ mode, which the script's header describes in full:
   head, each count by linter, and each head finding that the base has fewer of; with
   `ISSUE_LIST_QUALITY_REPORT=1`, `tools/quality`'s report of the two commits too.
 - `scale-tests`, the issue list's scale tests: the test binaries of
-  `internal/dispatch/api`, `internal/dispatch/store/storetest/issuelistseed` and `loadtest`, built at
+  `internal/dispatch/api/tests/issues`, `internal/dispatch/store/storetest/issuelistseed` and `loadtest`, built at
   `ISSUE_LIST_COMMIT`, each run once against the Job's own PostgreSQL 18, as `check-stream`'s, with
-  `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`: the api package's tests under
+  `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`: the tests that `internal/dispatch/api/tests/issues` names under its
   `test_membership/issue_list_scale/`, which read Production's corpus, and the seed's and the load client's tests of
   Production's and `Scale(7558)`'s corpora. Each has a smaller sibling, on AccessTree's corpus
   or, for the load client's, on Tenth's, Production's shape at a tenth of its size.
@@ -5536,11 +5764,10 @@ mode, which the script's header describes in full:
 Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
 read limits, which the base `load` run's `GET /api/v1/issues` line must be: c-limits' negative
-control; a form over the read limits, a form whose pager reached no last page, a visibility of
+control; a rule of `v1-tenfold`'s load; a form over the read limits, a form whose pager reached no last page, a visibility of
 `issues` that did not recover before the window or a page whose `total` is not its form's count by
 SQL, which `v2-tenfold`'s controls must give; a read of the query-plan gate's forms
-over its bound in `v2-explain`; a test that failed; a base verdict other than the test's doc
-names; a new lint finding)
+over its bound in `v2-explain`; a test that failed; a new lint finding)
 or 4 when the harness could not run it, which it reads from the text its tools print as well as
 from their status. The manifest's `podFailurePolicy` ends the Job on 3 and 4, and a reclaimed pod
 runs again from the start. Each result goes to `$ISSUE_LIST_BUCKET/$ISSUE_LIST_RUN/` as it is
@@ -5555,7 +5782,7 @@ The manifest is agent-infra's `build-warm` template.
 for both the test process and PostgreSQL, which gVisor does not expose.
 Its CPU request equals its limit, and its pod carries `theorem.dev/cpu-qos: "guaranteed"`.
 `load` is a timed comparison of the base and the head, whose latency must not move with the pods beside it,
-and `heap-only`, `v2-explain` and `v2-tenfold` run in the same shape, as c-heap-only asks and as R7 measures,
+and `heap-only`, `v2-explain`, `v2-tenfold` and `v1-tenfold` run in the same shape, as c-heap-only asks and as R7 and R8 measure,
 so their render sets the container's CPU request equal to its limit,
 gives the pod template the label `theorem.dev/cpu-qos: "guaranteed"`, so the CPU-burst policy keeps that request,
 and deletes `runtimeClassName`, so Postgres and Dispatch are timed without gVisor's syscall cost
@@ -5568,11 +5795,13 @@ it was estimated from, or beside the run that measured it);
 the render refuses an unset name, a value of the wrong form, and a Job
 that still holds a `${NAME}`.
 `ISSUE_LIST_V2_START_STATE` is `v2-tenfold`'s alone, `skip` or empty: the render and the Job refuse any other value, any value for another mode, and `skip` at `ISSUE_LIST_SIDE=head`.
+`ISSUE_LIST_V1_PART` is `v1-tenfold`'s alone, `1`, `2`, `3` or empty, and `1` at `ISSUE_LIST_SIDE=base`: the render and the Job refuse any other.
 `load` runs on the on-demand class with 32 GiB, a 4-hour deadline and a CPU request and limit of 16,
 so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run of a base and a head;
 `heap-only` likewise with a 2-hour deadline, which holds two runs of at most about 51 minutes with the kinds phase, its quiet gate's 10 minutes at most and each kind's row counts' minute at most to settle among them (`render_mode`'s row),
 `v2-explain` likewise with a 4.5-hour deadline, which holds two runs of a base side, about 90 minutes each, whose EXPLAINs run to their statement timeout, where a head's run took 33 to 41 minutes (`render_mode`'s row),
 `v2-tenfold` likewise with a 7-hour-20-minute deadline, which holds two runs of about 3 h 35 min: `v2-explain-1`'s measured seed, the step's 105 minutes of load, the judge and the totals, each with the page past its end (`render_mode`'s row).
+`v1-tenfold` likewise with `v2-tenfold`'s deadline, which holds two runs of its three parts in turn: about 63, 11 and 30 minutes, each measured in a Job of its own.
 The other modes run on Spot.
 `check-stream` uses the native Spot class with a 6-hour deadline; `v1-same` has a 6.5-hour deadline; `scale-tests` has a 4-hour deadline, which no run has measured yet.
 Each holds one full rerun after a reclaim at the first run's end: twice its measured run plus 30 minutes (`render_mode`'s row).
@@ -5597,6 +5826,10 @@ ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=v2-explain-base-1 bash issue-list-run.sh ren
 ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=v2-tenfold-head-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-head-1.yaml"
 ISSUE_LIST_SIDE=base ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d ISSUE_LIST_V2_START_STATE=skip ISSUE_LIST_RUN=v2-tenfold-base-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-base-1.yaml"
 ISSUE_LIST_SIDE=base ISSUE_LIST_BASE_COMMIT=<the count-cap scratch commit, 40 hex> ISSUE_LIST_RUN=v2-tenfold-cap-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-cap-1.yaml"
+ISSUE_LIST_SIDE=head ISSUE_LIST_V1_PART=1 ISSUE_LIST_RUN=v1-tenfold-load-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-load-1.yaml"
+ISSUE_LIST_SIDE=head ISSUE_LIST_V1_PART=2 ISSUE_LIST_RUN=v1-tenfold-statistics-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-statistics-1.yaml"
+ISSUE_LIST_SIDE=head ISSUE_LIST_V1_PART=3 ISSUE_LIST_RUN=v1-tenfold-pairs-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-pairs-1.yaml"
+ISSUE_LIST_SIDE=base ISSUE_LIST_V1_PART=1 ISSUE_LIST_RUN=v1-tenfold-base-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-base-1.yaml"
 ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
 ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
 ISSUE_LIST_QUALITY_REPORT=1 ISSUE_LIST_RUN=lint-counts-1 bash issue-list-run.sh render lint-counts >"$TMPDIR/infra-7548-lint-counts-1.yaml"
@@ -5683,6 +5916,12 @@ back to the local stack would have a run write to the remote Dispatch while it c
 the local database or profiled the local Dispatch, with no error.
 Give `-nats-server-name` to keep the NATS check. The sampler gets no pids. `meta.json` records
 `allow_foreign`, and `pg_direct` false.
+Personal tokens are selected separately.
+A `run` with any `token` route and every `probe` requires explicit `-tokens` with `-allow-foreign` or when the resolved `-stack` file is not the resolved default `$LOADTEST_ROOT/stack.json`, including another file below that root.
+`seed-lists` and `seed-tokens` require `-tokens-out` in those modes before connecting, seeding or minting.
+Symlinks are resolved: a link to another stack is foreign; a link back to this root's stack keeps the local default.
+A foreign run without token routes reads no personal-token file.
+Local commands default to `$LOADTEST_ROOT/tokens.json`.
 
 ## Differences from production
 
@@ -5907,9 +6146,16 @@ cluster's own token issuer is out of their reach. The copy has an issuer of its 
   can name, so every answer is a refusal and nothing is written. A listener that reads role marks
   (from #4387 on) answers 400 naming the role only after it takes the mark from Dispatch's verified
   principal. A build from before role marks answers 400 naming the missing target: it admitted the
-  token, and the replay's role-routed sends reach their targets unmarked. A 503 is a listener still
-  starting (its readiness passes on `/healthz`'s `starting`, before `/v1` serves) or one that cannot
-  read its issuer, so `up` sends again every 3 s for 120 s, and a 503 that lasts the 120 s stops it.
+  token, and the replay's role-routed sends reach their targets unmarked. The send goes through the
+  listener's Service, which sends nothing to a pod whose readiness fails, and a listener with the
+  delivery lease fails it while it starts: its `/healthz` answers `503 starting` until NATS is
+  connected, its webhook and `/v1` routes are open, its receive loop has started, its interest and
+  session copies have each read their bucket, which may come after `/v1` opens, and it has held the
+  lease once or seen another holder's record advance. With fresh consumer names it also waits for an
+  admitted selection. So a 503 is a listener that cannot
+  read its issuer, or a listener build without the delivery lease still starting: its `/healthz`
+  answers 200 `starting` before its `/v1` opens, so it is Ready while `/v1` answers `503 service
+  starting`. `up` sends again every 3 s for 120 s, and a 503 that lasts the 120 s stops it.
   A send that did not run (an API server error, kubectl's own time-out, curl's exit 7 or 28) is made
   again the same way. Any other answer stops `up` and names it: 401 is a token the listener did not
   verify, 403 is another principal. A listener whose Deployment names no

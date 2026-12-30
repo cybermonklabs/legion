@@ -18,7 +18,7 @@ import type {
   MyReplyRow,
   ReferenceTarget,
 } from "../../../api/types";
-import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
@@ -28,12 +28,7 @@ import { replyRow } from "../../threads/replies-fixture";
 import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
-import {
-  CONTROL_LABELS,
-  FILTER_SIGNAL_WORDS,
-  PRESET_NAMES,
-  PRESET_ORDER,
-} from "../page-words";
+import { CONTROL_LABELS, FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER } from "../page-words";
 import type { Filter } from "../presets";
 import { ProvidersSlot } from "./providers";
 import { ViewRowSlot } from "./view-row";

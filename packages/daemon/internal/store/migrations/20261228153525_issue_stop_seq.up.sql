@@ -1,0 +1,29 @@
+-- 20261228153525_issue_stop_seq.up.sql — the sequence, in a held issue's own Dispatch event log, of
+-- the event that holds it (record.Issue.StopSeq).
+--
+-- Dispatch sequences are per issue: a source's stop at its own sequence and a descendant's todo at
+-- the descendant's own sequence do not compare. What compares is the issue's own log. The named
+-- issue's own stop event (its backlog, its label removal, a controller's park) is on its own log,
+-- and Dispatch writes its issue.stopped notice on each open descendant at the descendant's own
+-- sequence in the stop's transaction. issues.stop_seq holds that sequence for the source that holds
+-- the issue (issues.stopped_by), or 0 where no such event is applied yet: a local walk or a task
+-- custody walk marks a descendant before its notice arrives.
+--
+-- A todo at sequence t clears the hold only when stop_seq > 0 and t > stop_seq: the todo was made
+-- after the stop. The daemon applies an issue's log in order, so a todo made after the stop comes
+-- after the stop's own event, which sets stop_seq first. A todo made before the stop leaves the hold.
+-- Clearing the hold sets stop_seq to 0, and so does a new mark. A hold this migration finds gets 0:
+-- no todo clears it until the issue's own stop event or notice is applied again.
+--
+-- The release before names each column of issues it reads and writes (record's issueColumns and
+-- putIssueSQL), so it neither reads nor writes this one, and its insert takes the default 0. There
+-- is no down file: the way back is the one transaction that closes this header, its last paragraph
+-- (migrations.WayBack), run with every daemon of the database stopped and before the release before
+-- starts. It drops the column, which the release before never reads, and deletes this migration's
+-- version row, so a roll forward adds the column again with 0 on every row.
+--
+-- begin;
+-- alter table issues drop column if exists stop_seq;
+-- delete from schema_version where version = 20261228153525;
+-- commit;
+alter table issues add column stop_seq bigint not null default 0 check (stop_seq >= 0);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -66,7 +67,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 		{name: "a comment whose mention of the new holder failed", role: "kept-again-mention", seed: func(t *testing.T, rig *roleRig, role string) (int64, map[string]string) {
 			event, commentID := mentioningComment(t, rig, role, "session:"+holder, holder)
 			return event.ID, map[string]string{
-				holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, "session:"+holder, "steer")),
+				holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, "session:"+holder, "steer", 1)),
 			}
 		}},
 		{name: "a document's event", role: "kept-again-document", seed: func(t *testing.T, rig *roleRig, role string) (int64, map[string]string) {
@@ -179,6 +180,43 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 		}
 		if lane := keptLane(t, rig.client, role); len(lane) != 1 {
 			t.Fatalf("role %s's kept lane holds %d copies, want no second keep of a comment the role has", role, len(lane))
+		}
+	})
+	t.Run("a mention is on its way", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		rig := newRoleRig(t)
+		const role, target = "kept-again-waits", "session:" + holder
+		rig.silent(t, contracts.RoleTopicPrefix+role)
+		event, commentID := mentioningComment(t, rig, role, target, holder)
+		outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+		outbox.scan(ctx, unfenced{})
+		expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID))
+		seedDelivery(t, rig.database, commentID, target, holder, "pending")
+
+		before := databaseNow(t, rig.database)
+		outbox.passKeptExpiries(ctx, unfenced{})
+
+		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].settled || rows[0].failures != 0 ||
+			rows[0].due == nil || rows[0].due.Before(before.Add(mentionPendingDelay)) {
+			t.Fatalf("event %d's expiries are %+v, want its one still owed, with no try counted, and due %v after the pass", event.ID, rows, mentionPendingDelay)
+		}
+		if lane := keptLane(t, rig.client, role); len(lane) != 1 {
+			t.Fatalf("role %s's kept lane holds %d copies, want no keep without the pending mention's key", role, len(lane))
+		}
+
+		settleMentions(t, rig.database, commentID, model.DeliveryStateSent)
+		if _, err := rig.database.Pool.Exec(ctx, `
+			update outbox_role_copy_expiries set next_attempt_at = now() where event_id = $1 and role = $2
+		`, event.ID, role); err != nil {
+			t.Fatalf("make the owed expiry's retry due: %v", err)
+		}
+		outbox.passKeptExpiries(ctx, unfenced{})
+
+		want := map[string]string{holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 2))}
+		if again := envelopeOf(t, newestCopyOf(t, rig, role, event.ID)); len(keptLane(t, rig.client, role)) != 2 || !maps.Equal(again.MentionDedupeKeys, want) {
+			t.Fatalf("role %s's kept lane holds %d copies, the newest with the mention keys %v, want a second one with %v",
+				role, len(keptLane(t, rig.client, role)), again.MentionDedupeKeys, want)
 		}
 	})
 }

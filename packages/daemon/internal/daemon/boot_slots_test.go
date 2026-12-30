@@ -188,6 +188,8 @@ const flowRunsMigration = 20261223063823
 
 const idleReleaseRemovedMigration = 20261225235258
 
+const issueStoppedByMigration = 20261228153509
+
 func withheldWithTheFence(version int) bool {
 	return version == treeFenceMigration || version == sharedReturnReportsFenceMigration ||
 		version == blockerMergeReadsMigration || version == workerEventsFenceMigration || version == flowRunsMigration ||
@@ -305,7 +307,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		}
 		seeded = append(seeded, bootIssue(heldReady, running, "retro", phase.Merging))
 		for _, issue := range seeded {
-			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
+			if err := seedLegacyBootIssue(ctx, tx, records, issue); err != nil {
 				return err
 			}
 		}
