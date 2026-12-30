@@ -733,7 +733,7 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	siblings := map[string]string{
 		"ask_block_refs": "relationships", "block_refs": "relationships",
 		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
-		"push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
+		"request_invocation_steps": "ids alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
 		"person_answers": "a later part gives it the keys of its question, and the switch refuses until then",
 	}
 	for _, child := range children {

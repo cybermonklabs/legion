@@ -43,13 +43,8 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-			var initiallyPresent bool
-			if err := tx.QueryRow(t.Context(), `select to_regrole('dispatch_reader') is not null`).Scan(&initiallyPresent); err != nil || initiallyPresent {
-				t.Fatalf("private-cluster reader initially present = %t, error %v; want false", initiallyPresent, err)
-			}
-			if present {
-				contentReaderGrantSQL(t, tx, `create role dispatch_reader nologin nosuperuser nobypassrls;
-					grant usage on schema public to dispatch_reader`)
+			if !present {
+				contentReaderGrantSQL(t, tx, `drop owned by dispatch_reader; drop role dispatch_reader`)
 			}
 			initial := contentReaderGrantColumns(t, tx)
 			for _, producer := range producers {
@@ -275,6 +270,9 @@ func openContentReaderGrantStore(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the private producer-grant pool to close", database.Pool.Close) })
 	withTestDeadline(t, database)
+	if _, err := database.Pool.Exec(ctx, `create role dispatch_reader nologin nosuperuser nobypassrls; grant usage on schema public to dispatch_reader`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.applyPending(ctx, shippedMigrations(t), func(version int) bool {
 		return version < firstReaderProducer && version != 20261224052013
 	}); err != nil {

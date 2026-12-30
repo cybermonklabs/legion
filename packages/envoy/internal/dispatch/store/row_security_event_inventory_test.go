@@ -170,6 +170,10 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "user_state.updated", explicitFields: []string{"login", "state", "changed"}},
 	{kind: "user_thread_state.updated", sample: model.UserThreadStateEventPayload{}},
 	{kind: "workflow.report.accepted", sample: report.Wake{}},
+	{kind: report.TaskChangedEvent, sample: report.TaskChanged{}},
+	{kind: report.TaskGitHubReadinessChangedEvent, sample: report.TaskGitHubReadinessWake{}, repoHandling: "owned by its issue (issue_key); names the pull request that the issue's own task watches"},
+	{kind: "workflow.wait.acknowledged", explicitFields: []string{"wait_id", "disposition", "answer_event_id", "deadline_event_id"}},
+	{kind: "workflow.wait.declared", explicitFields: []string{"wait_id", "ask_id", "ask_revision", "deadline"}},
 }
 
 func validateEventRepoInventory(eventTypes []string, entries []eventRepoInventoryRule) []string {
