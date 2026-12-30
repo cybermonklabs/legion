@@ -147,24 +147,20 @@ func (w *window) capContends(x completionIndex, members []int, contender int) bo
 func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trackQueueWait bool) ([]replayFact, []bool) {
 	var facts []replayFact
 	ids := map[replayKey]int{}
-	add := func(key replayKey, cause string, member, pull int) {
+	add := func(key replayKey, cause string, member int) {
 		if k, ok := ids[key]; ok {
-			if member >= 0 && !slices.Contains(facts[k].members, member) {
+			if !slices.Contains(facts[k].members, member) {
 				facts[k].members = append(facts[k].members, member)
 			}
 			return
 		}
 		ids[key] = len(facts)
-		f := replayFact{key: key, cause: cause, pull: pull}
-		if member >= 0 {
-			f.members = []int{member}
-		}
-		facts = append(facts, f)
+		facts = append(facts, replayFact{key: key, cause: cause, pull: w.prs[member].Number, members: []int{member}})
 	}
 	addQueue := func(i int) {
 		p := &w.prs[i]
 		if w.trunkKnown[i] && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) {
-			add(replayKey{kind: replayQueue, name: fmt.Sprintf("the queue of #%d", p.Number)}, p.UnreadCauses[UnreadQueue], i, p.Number)
+			add(replayKey{kind: replayQueue, name: fmt.Sprintf("the queue of #%d", p.Number)}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
 	seen := make([]bool, len(w.prs))
@@ -182,17 +178,17 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			if r.Fact == UnreadState && w.s.QueueCap > 0 && !p.Draft {
 				kind = replayState
 			}
-			add(replayKey{kind: kind, name: r.Unread}, r.Cause, i, p.Number)
+			add(replayKey{kind: kind, name: r.Unread}, r.Cause, i)
 		}
 		if !p.Rank.Known {
 			name := p.Rank.Unread
 			if name == "" {
 				name = fmt.Sprintf("the delivery rank of #%d", p.Number)
 			}
-			add(replayKey{kind: replayRank, name: name}, "", i, p.Number)
+			add(replayKey{kind: replayRank, name: name}, "", i)
 		}
 		if w.stackFact(i) {
-			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i, p.Number)
+			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
 		}
 		offer := w.botUnread(i)
 		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) {
@@ -201,10 +197,10 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			}
 		}
 		if offer != "" {
-			add(replayKey{kind: replayOffer, name: offer}, "", i, p.Number)
+			add(replayKey{kind: replayOffer, name: offer}, "", i)
 		}
 		if w.priority[i] == rankCarryUnread {
-			add(replayKey{kind: replayCarry, name: w.carryFact(i)}, "", i, p.Number)
+			add(replayKey{kind: replayCarry, name: w.carryFact(i)}, "", i)
 		}
 	}
 	addWithLenders := func(i int) {
@@ -240,7 +236,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			addQueue(q.q)
 			if !answered(answer) {
 				name := fmt.Sprintf("the conflict of #%d with #%d", w.prs[q.x].Number, w.prs[q.q].Number)
-				add(replayKey{kind: replayConflict, name: name, question: q.key}, "", -1, w.prs[q.x].Number)
+				add(replayKey{kind: replayConflict, name: name, question: q.key}, "", q.x)
 			}
 			addRunRanks()
 			addWithLenders(q.q)
