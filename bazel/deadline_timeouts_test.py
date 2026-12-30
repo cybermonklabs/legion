@@ -359,9 +359,11 @@ source "$0" "$@"
 import signal
 import sys
 
-for sig in (signal.SIGTERM, signal.SIGHUP):
-    signal.signal(sig, lambda received, _: print(received, flush=True))
+signals = (signal.SIGTERM, signal.SIGHUP)
+signal.pthread_sigmask(signal.SIG_BLOCK, signals)
 print("ready", flush=True)
+for sig in signals:
+    print(int(signal.sigwait({sig})), flush=True)
 sys.exit(7 if sys.stdin.buffer.read(1) == b"x" else 6)
 """
         with tempfile.TemporaryDirectory() as scratch:
