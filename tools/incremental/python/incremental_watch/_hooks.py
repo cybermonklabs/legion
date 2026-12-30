@@ -246,7 +246,7 @@ def put_back() -> None:
 
 def listening() -> Listener | None:
     """Who is told what this thread does now."""
-    return None if _here.is_quiet else listener
+    return None if listener is None or _here.is_quiet else listener
 
 
 _PASSED_ON = (*STANDARD_LIBRARY, listening.__code__.co_filename)
@@ -462,8 +462,14 @@ def _is_for_packages() -> bool:
     return frame is not None and frame.f_code.co_filename.endswith(_OF_PACKAGES)
 
 
-def _hear(event: str, given: tuple[Any, ...]) -> None:
-    if event not in _HEARD or (told := listening()) is None:
+def _hear(
+    event: str,
+    given: tuple[Any, ...],
+    heard: Collection[str] = _HEARD,
+    listening: Callable[[], Listener | None] = listening,
+) -> None:
+    # At its very end Python can take the names of this module away, and still tells its hooks.
+    if event not in heard or (told := listening()) is None:
         return
     try:
         if event == "open":
