@@ -21,6 +21,7 @@ import {
   DispatchWriteLandedError,
 } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
@@ -33,10 +34,17 @@ import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
+import {
+  askSideQuestion,
+  codexProcessEnv,
+  fitArgument,
+  queueMessage,
+  readSpilledEnding,
+  readSpilledText,
+} from "../src/codex/codex-cli"
 import { CodexRollout } from "../src/codex/codex-history"
 import { createCodexHostRecords } from "../src/codex/codex-host-records"
-import { type CodexInboxItem, NO_DELIVERIES } from "../src/codex/codex-inbox"
+import { type CodexInboxItem, NO_DELIVERIES, shownContent } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
@@ -246,6 +254,15 @@ describe("the Codex session record", () => {
     const file = /the whole of it is in (.+)\.\]$/.exec(fitted)?.[1]
     expect(file).toBeDefined()
     expect(readFileSync(file ?? "", "utf8")).toBe(long)
+  })
+
+  test("the queued part of a message too long for one argument says that it may be a repeat", () => {
+    const long = shownContent({ content: "x".repeat(200_000), mayBeRepeat: true })
+    const fitted = fitArgument(long, join(directory, "spill"))
+    expect(fitted).toContain(`x\n${MAY_BE_A_REPEAT}\n\n`)
+    const ending = readSpilledEnding(fitted)
+    if (ending === undefined) throw new Error("the queued part names no file")
+    expect(readSpilledText(ending, fitted.slice(0, ending.start))).toBe(long)
   })
 
   // If this test fails because it is brittle, delete it.

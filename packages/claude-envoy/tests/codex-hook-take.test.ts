@@ -11,7 +11,11 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts"
-import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import {
+  digestOfWords,
+  type HandledIdentity,
+  MAY_BE_A_REPEAT,
+} from "@legion/envoy-client/host/identity"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { type CodexHostRecords, createCodexHostRecords } from "../src/codex/codex-host-records"
@@ -457,7 +461,8 @@ Bun.write = async (...args) => {
       expect(await message.place()).toBe("given again")
 
       const context = contextOf((await runHook(f)).stdout)
-      expect(context).toBe(inboxContext([item]))
+      expect(context).toBe(inboxContext([{ ...item, mayBeRepeat: true }]))
+      expect(context.split(MAY_BE_A_REPEAT)).toHaveLength(2)
       expect(await message.place()).toBe("with its hook")
       f.rollout.append(hookContextRow(context))
       await message.settled
@@ -558,7 +563,7 @@ test("a file of the release before this one, whose hook can bring no row, goes t
       return queued.length > 0
     })
     await again
-    expect(queued).toEqual([item])
+    expect(queued).toEqual([{ ...item, mayBeRepeat: true }])
     expect(filesIn(f, "waiting")).toEqual([])
   } finally {
     await delivery.stop()
@@ -579,7 +584,9 @@ test("a new server gives a message again once the hook that has it can bring no 
     await after.behind()
     f.rollout.append(turnEnded)
     await until("the message given again", async () => (await after.place()) === "given again")
-    expect(contextOf((await runHook(f)).stdout)).toBe(inboxContext([person, STATUS]))
+    expect(contextOf((await runHook(f)).stdout)).toBe(
+      inboxContext([{ ...person, mayBeRepeat: true }, STATUS]),
+    )
   } finally {
     await after.close()
   }
@@ -629,7 +636,7 @@ test("a hook that cannot save its finished note exits with 1, and the next hook 
     const next = await runHook(f)
     expect({ code: next.code, context: contextOf(next.stdout) }).toEqual({
       code: 0,
-      context: inboxContext([person]),
+      context: inboxContext([{ ...person, mayBeRepeat: true }]),
     })
   } finally {
     await message.close()
@@ -670,7 +677,7 @@ test("a finished hook that names no turn keeps its message past a turn's end and
     await codex.exited
     expect(await message.place()).toBe("given again")
     const context = await take(crypto.randomUUID(), processes.running, processes.running)
-    expect(context).toBe(inboxContext([person]))
+    expect(context).toBe(inboxContext([{ ...person, mayBeRepeat: true }]))
     f.rollout.append(hookContextRow(context))
     await message.settled
     expect((await runHook(f)).stdout).toBe("")
@@ -1023,7 +1030,7 @@ test.each([
       run.send(message)
     }
     const again = await run.nextNativeRun()
-    expect(again.message).toBe("Ship it.")
+    expect(again.message).toBe(`Ship it.\n${MAY_BE_A_REPEAT}`)
     journal.append(...inputRows(again.message, again.clientId))
     await run.kill()
 

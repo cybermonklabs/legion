@@ -10,7 +10,11 @@ import {
 } from "node:fs"
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"
-import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import {
+  digestOfWords,
+  type HandledIdentity,
+  MAY_BE_A_REPEAT,
+} from "@legion/envoy-client/host/identity"
 import type { Unavailable } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -187,7 +191,10 @@ test.each(["empty", "unreadable"] as const)(
         rmSync(`${f.calls}.broken`)
       }
       await pending
-      expect(queuedCalls(f.calls).map(({ text }) => text)).toEqual([first.content, second.content])
+      expect(queuedCalls(f.calls).map(({ text }) => text)).toEqual([
+        `${first.content}\n${MAY_BE_A_REPEAT}`,
+        second.content,
+      ])
     } finally {
       f.stopping.abort()
       await delivery.stop()
@@ -465,7 +472,7 @@ test.each(["dropped", "saved"] as const)(
       await delivery.turnEnded()
       await pending
       expect(queuedCalls(f.calls).map(({ text }) => text)).toEqual(
-        outcome === "saved" ? [] : [item.content],
+        outcome === "saved" ? [] : [`${item.content}\n${MAY_BE_A_REPEAT}`],
       )
       await delivery.turnEnded()
       expect(queuedCalls(f.calls)).toHaveLength(outcome === "saved" ? 0 : 1)
@@ -555,7 +562,7 @@ test("dropped hook output with a concurrent Retry is queued once through its ori
   const retry = run.send(run.person(message, "Ship it.", { attempt: 2 }))
   journal.append(turnEnded)
   const queued = await run.nextRun()
-  expect(queued.message).toBe("Ship it.")
+  expect(queued.message).toBe(`Ship it.\n${MAY_BE_A_REPEAT}`)
   queued.end()
   queued.take()
   journal.append(...inputRows(queued.message, queued.clientId))

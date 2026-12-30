@@ -3,6 +3,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { span } from "@legion/test-fixtures/wait"
 import { roleStateFile } from "../src/session-identity"
 import {
@@ -35,13 +36,14 @@ type Conversation = ReturnType<typeof open>
 const openPod = (): Conversation =>
   open(FIRST, { podSession: POD_SESSION, follows: [ISSUE_MESSAGE_TOPIC] })
 
-async function show(run: Conversation, journal: Rollout, frame: RelayedFrame): Promise<void> {
+async function show(run: Conversation, journal: Rollout, frame: RelayedFrame): Promise<string> {
   const sent = run.send(frame)
   const queued = await run.nextRun()
   expect(queued.thread).toBe(journal.thread)
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  return queued.message
 }
 
 async function showBeforeAKill(
@@ -226,7 +228,9 @@ test.each([
       await run.start(next)
     } else await moveTo(run, next)
     if (state === "Codex has unloaded") await run.unload(FIRST)
-    for (const frame of Object.values(frames)) await show(run, next, frame)
+    const shown = []
+    for (const frame of Object.values(frames)) shown.push(await show(run, next, frame))
+    expect(shown.map((message) => message.includes(MAY_BE_A_REPEAT))).toEqual([false, false])
     expect(older.map((queued) => queued.waits())).toEqual([false, false])
     expect(await run.fates(frames)).toEqual({ card: "done", asked: "done" })
     expect(run.queuedRuns()).toBe(4)
@@ -247,9 +251,33 @@ test("a message whose turn a kill ended in the older thread shows once, in the n
 
   const next = run.rollout({ thread: NEXT, made: 2 })
   await run.start(next, { preload: run.clockAhead() })
-  await show(run, next, frame)
+  expect(await show(run, next, frame)).toBe(`${queued.message}\n${MAY_BE_A_REPEAT}`)
   expect(await run.relay(frame)).toBe("done")
   expect(run.queuedRuns()).toBe(2)
+})
+
+test("a message that may be a repeat still says so once when it is taken out of an older thread's queue", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  await run.start(first, { preload: run.clockBehind() })
+  const frame = run.mail("evt-killed", "in the thread's turn at the kill")
+  run.send(frame)
+  const queued = await run.nextRun()
+  queued.end()
+  queued.take()
+  first.append(turnLeftOpen(), turnStarted, turnInterrupted)
+  await run.kill()
+
+  await run.start(first)
+  run.send(frame)
+  const again = await run.nextRun()
+  again.end()
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await moveTo(run, next)
+  const shown = await show(run, next, frame)
+  expect(again.waits()).toBe(false)
+  const asRepeat = `${queued.message}\n${MAY_BE_A_REPEAT}`
+  expect([again.message, shown]).toEqual([asRepeat, asRepeat])
 })
 
 test("a message that an interrupted thread takes up just as it is taken out of its queue stays with that thread", async () => {

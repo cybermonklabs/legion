@@ -109,6 +109,7 @@ An entry in Codex's queue whose client id tells no time is known by its words al
 Every rollout of the thread counts, with the rows that going back or `/compact` took out of the conversation. A fork also counts what its source showed up to the fork.
 While a rollout behind the thread is missing or unreadable, or the rollouts have lost a row that the records name, the session registers nothing and takes no messages.
 Outside a pod, a fork waits so for a minute at most, and a source that it read before gets a minute of its own. It then goes on without that source, and a message in it can show a second time.
+After a crash, Codex can be unable to say whether the agent had read a message. The message then comes again, and its last line says that it may be a repeat. An agent can act on such a message twice.
 A row that is put right in the file counts again at the next read, without a restart.
 A rollout that is archived or deleted while the session runs is still read, because the server keeps its file open. An archived one still counts at its new place.
 A deleted one of the running thread no longer proves a take: new messages still reach Codex, but one that it shows gets no `done`.

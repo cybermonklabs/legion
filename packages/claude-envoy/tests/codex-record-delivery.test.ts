@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, renameSync, rmSync, statSync, writeFileSync
 import { join } from "node:path"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
@@ -296,7 +297,7 @@ test.each([
     let shown = queued
     if (again) {
       shown = await run.nextRun()
-      expect(shown.message).toBe(queued.message)
+      expect(shown.message).toBe(`${queued.message}\n${MAY_BE_A_REPEAT}`)
       shown.end()
     } else {
       await span(LOOKS_MS, NO_ANSWER_COMES)

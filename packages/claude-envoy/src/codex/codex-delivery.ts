@@ -8,16 +8,19 @@ import {
 import { StartupDeferral } from "../startup-deferral"
 import { CodexQueueUnansweredError } from "./codex-cli"
 import {
+  asPossibleRepeat,
   type CodexInboxItem,
   fitStatusLine,
   forgetHookTakes,
   hookTakeState,
   inboxItemName,
+  markPossibleRepeat,
   putInbox,
   retryHookTake,
   returnServerTake,
   takeInbox,
   withdrawWaiting,
+  withRepeatOf,
 } from "./codex-inbox"
 import { olderIdentity } from "./codex-older-item"
 import type { EntryAnswer } from "./codex-take-rule"
@@ -160,7 +163,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         forwarded.delete(name)
         const handoff = { inbox: directory, entry: name }
         const waiter = waiting.get(name)
-        const item = waiter?.managed === false ? waiter.item : file
+        const item = waiter?.managed === false ? withRepeatOf(waiter.item, file) : file
         let passedOn: Promise<void> | undefined
         try {
           passedOn = options.passOn(item)
@@ -271,6 +274,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       return
     }
     if (lane === "hook") {
+      if (answer === "again") markPossibleRepeat(directory, name)
       if (managed) await handoffs?.putBack(handoff)
       else retryHookTake(directory, name)
     }
@@ -356,6 +360,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           ? undefined
           : await handoffs?.resume(directory, card)
     let held: Extract<Settled, { readonly kind: "join" }>["held"] | undefined
+    let given = item
     if (managed?.stage !== true) {
       const waits = (): void => {
         requireSession()
@@ -364,9 +369,13 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       const settled = await options.settle(sessionId, item, { waits, isOwned, endOf, inTurn })
       const isShown = settled.kind === "shown"
       if (settled.kind === "join") held = settled.held
+      if (settled.kind === "give" && settled.wasGiven) given = asPossibleRepeat(item)
       if (managed !== undefined) {
         if (isShown && !(await isManagedTaken(managed))) await handoffs?.confirm(managed)
-        if (settled.kind === "give") managed = await handoffs?.giveAgain(managed)
+        if (settled.kind === "give") {
+          const again = await handoffs?.giveAgain(managed)
+          managed = again && { ...again, item: withRepeatOf(again.item, given) }
+        }
         if (held !== undefined && held.entry !== managed?.entry) managed = undefined
       }
       if (isShown) return
@@ -384,7 +393,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       throw new Error("the Codex session changed while preparing its handoff")
     }
     if (kept === undefined && (!running || deliveryKey !== undefined)) {
-      await options.queue(item, deliveryKey)
+      await options.queue(given, deliveryKey)
       return
     }
     const { inbox, entry: name } = kept ?? proposed
@@ -400,7 +409,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     waiting.set(name, {
       directory: inbox,
       thread: held?.thread ?? sessionId,
-      item: held?.item ?? item,
+      item: held?.item ?? given,
       done: written.promise,
       managed: managed !== undefined,
       landed: landed.promise,
@@ -413,7 +422,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         kept === undefined ||
         (managed?.stage === true && (await hookTakeState(inbox, name)) === undefined)
       ) {
-        await putInbox(inbox, managed?.item ?? item, name)
+        await putInbox(inbox, managed?.item ?? given, name)
       }
       landed.resolve(true)
       placed()

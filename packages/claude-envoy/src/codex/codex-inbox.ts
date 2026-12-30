@@ -1,9 +1,13 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity"
+import {
+  type HandledIdentity,
+  HandledIdentitySchema,
+  MAY_BE_A_REPEAT,
+} from "@legion/envoy-client/host/identity"
 import { z } from "zod"
 import type { CameBy } from "../came-by-move"
 import { readKeptFile, readKeptFileSync } from "../kept-file"
@@ -24,7 +28,19 @@ export interface CodexInboxItem {
   /** True for a status line, which only a hook takes and no sweep queues. */
   readonly status?: true
   readonly cameBy?: CameBy
+  readonly mayBeRepeat?: true
 }
+
+export const asPossibleRepeat = (item: CodexInboxItem): CodexInboxItem => ({
+  ...item,
+  mayBeRepeat: true,
+})
+
+export const withRepeatOf = (item: CodexInboxItem, other: CodexInboxItem): CodexInboxItem =>
+  other.mayBeRepeat === true ? asPossibleRepeat(item) : item
+
+export const shownContent = ({ content, mayBeRepeat }: CodexInboxItem): string =>
+  mayBeRepeat === true ? `${content}\n${MAY_BE_A_REPEAT}` : content
 
 export const itemIdentity = ({
   identity,
@@ -250,6 +266,14 @@ export function retryHookTake(directory: string, name: string): void {
   renameSync(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
 }
 
+export function markPossibleRepeat(directory: string, name: string): void {
+  const taken = join(directory, TAKEN_DIRECTORY.hook, name)
+  const item: CodexInboxItem = JSON.parse(readFileSync(taken, "utf8"))
+  const temporary = join(directory, `.${name}.tmp`)
+  writeFileSync(temporary, JSON.stringify(asPossibleRepeat(item)), { mode: 0o600 })
+  renameSync(temporary, taken)
+}
+
 export function returnServerTake(directory: string, name: string): void {
   renameSync(join(directory, TAKEN_DIRECTORY.server, name), join(directory, "waiting", name))
 }
@@ -419,8 +443,8 @@ export function inboxContext(items: readonly CodexInboxItem[]): string {
     INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
-        ? item.content
-        : `${dispatchItemLabel(item)}\n${item.content}`,
+        ? shownContent(item)
+        : `${dispatchItemLabel(item)}\n${shownContent(item)}`,
     ),
   ].join("\n\n")
 }
@@ -486,7 +510,7 @@ export function recordQueued(
     {
       at,
       ...(clientId === undefined ? {} : { clientId }),
-      ...(text === item.content ? {} : { cut: true as const }),
+      ...(text === shownContent(item) ? {} : { cut: true as const }),
       ...(item.eventId === undefined ? {} : { eventId: item.eventId }),
       ...(item.dispatchMessageId === undefined
         ? {}

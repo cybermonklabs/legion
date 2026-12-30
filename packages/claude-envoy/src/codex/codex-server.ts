@@ -134,6 +134,7 @@ import {
   inboxItemName,
   putInbox,
   retryHookTake,
+  withRepeatOf,
 } from "./codex-inbox"
 import { giveMovedMessage } from "./codex-moved-message"
 import {
@@ -1952,7 +1953,9 @@ function startCodexThreadRuntime(
       }
       await takes.queue(
         target.session_id,
-        registered === null ? item : await managedItem(registered, item.identity),
+        registered === null
+          ? item
+          : withRepeatOf(await managedItem(registered, item.identity), item),
         managed === undefined
           ? undefined
           : {

@@ -1004,9 +1004,9 @@ exit "$(cat "$call/exit")"
       return JSON.parse(printed).hookSpecificOutput.additionalContext
     }
 
-    const clockAhead = (): string => {
-      const preload = join(root, "clock-ahead.ts")
-      const source = `const now = Date.now\nDate.now = () => now() + ${CLOCK_AHEAD_MS}\n`
+    const clockMovedBy = (ms: number): string => {
+      const preload = join(root, `clock-moved-by-${ms}.ts`)
+      const source = `const now = Date.now\nDate.now = () => now() + ${ms}\n`
       writeFileSync(preload, source)
       return preload
     }
@@ -1084,7 +1084,8 @@ exit "$(cat "$call/exit")"
     return {
       holdQueueReads,
       breakQueueReads,
-      clockAhead,
+      clockAhead: () => clockMovedBy(CLOCK_AHEAD_MS),
+      clockBehind: () => clockMovedBy(-CLOCK_AHEAD_MS),
       unload,
       root,
       home,
