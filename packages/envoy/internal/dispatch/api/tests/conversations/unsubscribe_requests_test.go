@@ -173,6 +173,8 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	caller := testserver.NewBrokerCaller(t)
 	const token = "unsub-report-session-token"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+	contract := testserver.NewTourContract(t)
+	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 
 	own := core.IssueOwnerForTest(fixture.Issue)
 	user := model.Actor{Kind: "user", ID: "alice"}
@@ -192,6 +194,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	if first.Code != http.StatusNoContent {
 		t.Fatalf("first report: status=%d body=%s, want 204", first.Code, first.Body.String())
 	}
+	contract.Hold(t, reportRoute, first)
 
 	live := testwait.Receive(t, "the report event on the browser feed", feed)
 	if live.Type != "subscription.removed" || live.IssueKey == nil || *live.IssueKey != fixture.Issue {
@@ -247,6 +250,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	if repeat.Code != http.StatusNoContent {
 		t.Fatalf("repeat report: status=%d body=%s, want 204", repeat.Code, repeat.Body.String())
 	}
+	contract.Hold(t, reportRoute, repeat)
 	if n := countReports(req.ID); n != 1 {
 		t.Fatalf("report count after repeat PUT = %d, want 1", n)
 	}
@@ -288,6 +292,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 		if resp.Code != http.StatusNoContent {
 			t.Fatalf("concurrent report %d: status=%d body=%s, want 204", i+1, resp.Code, resp.Body.String())
 		}
+		contract.Hold(t, reportRoute, resp)
 	}
 	if n := countReports(req2.ID); n != 1 {
 		t.Fatalf("report count after two concurrent PUTs = %d, want 1", n)

@@ -197,7 +197,6 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 	options.Clock = clock
 	options.DeployRecorderRows = testserver.MustDeployRecorderRows(t, apitest.DeploysTokenService+"="+apitest.DeploysTokenSession+"="+repo+"=worker")
 	rig := testserver.NewBrokerTokenRigOn(t, options)
-	contract := testserver.NewTourContract(t)
 	presenter := testserver.NewBrokerCaller(t)
 	for _, identity := range []struct{ token, service, session string }{
 		{"granted", apitest.DeploysTokenService, apitest.DeploysTokenSession},

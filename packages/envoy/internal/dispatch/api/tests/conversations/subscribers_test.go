@@ -980,8 +980,13 @@ func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
 						if row.ends != nil {
 							ends = [][]string{row.ends}
 						}
-					} else if code, _ := testserver.RefusalOf(t, pressed); pressed.Code != row.refusal.Status() || code != row.refusal.Name() {
-						t.Fatalf("status=%d body=%s, want %d %s", pressed.Code, pressed.Body.String(), row.refusal.Status(), row.refusal.Name())
+					} else {
+						if strings.HasPrefix(place.path, "/api/v2/") {
+							rig.contract.HoldStatusOrDefault(t, place.removal, pressed)
+						}
+						if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, pressed); pressed.Code != row.refusal.Status() || refusal.Code != row.refusal.Name() {
+							t.Fatalf("status=%d body=%s, want %d %s", pressed.Code, pressed.Body.String(), row.refusal.Status(), row.refusal.Name())
+						}
 					}
 					rig.requireRequests(t, place, session, requested...)
 					var asked [][]string
@@ -1049,7 +1054,10 @@ func TestAnUnsubscribeWithNoOpenRequestIsRefusedAsTheListenerAnswers(t *testing.
 				refused := rig.press(t, place, session)
 				rig.answerInterest(nil)
 
-				if code, _ := testserver.RefusalOf(t, refused); refused.Code != state.refusal.Status() || code != state.refusal.Name() {
+				if strings.HasPrefix(place.path, "/api/v2/") {
+					rig.contract.HoldStatusOrDefault(t, place.removal, refused)
+				}
+				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != state.refusal.Status() || refusal.Code != state.refusal.Name() {
 					t.Fatalf("status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), state.refusal.Status(), state.refusal.Name())
 				}
 				rig.requireRequests(t, place, session)
@@ -1427,7 +1435,10 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	for _, place := range rig.places {
 		t.Run(place.name+", where a session's read fails", func(t *testing.T) {
 			refused := apitest.DispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, "alice")
-			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
+			if strings.HasPrefix(place.path, "/api/v2/") {
+				rig.contract.HoldStatusOrDefault(t, place.list, refused)
+			}
+			if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != http.StatusServiceUnavailable || refusal.Code != apicode.EnvoyUnavailable.Name() {
 				t.Fatalf("the list where a session's read fails: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", refused.Code, refused.Body.String())
 			}
 		})
@@ -2249,6 +2260,9 @@ func TestARemovalTellsTheDirectoryWhoAsks(t *testing.T) {
 		t.Fatalf("planner's own removal: status=%d body=%s; a person's: status=%d body=%s; want 202 each",
 			own.Code, own.Body.String(), person.Code, person.Body.String())
 	}
+	contract, removalRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "DELETE /api/v2/issues/{key}/subscribers/{session_id}")
+	contract.Hold(t, removalRoute, own)
+	contract.Hold(t, removalRoute, person)
 	if want := []envoy.Asker{{SessionID: "planner"}, {}}; !slices.Equal(directory.askers, want) {
 		t.Fatalf("the directory was told the askers %+v, want planner and then a person: %+v", directory.askers, want)
 	}

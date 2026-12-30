@@ -113,8 +113,8 @@ func TestADefaultRepositoryThatIsNoRepositoryIsRefused(t *testing.T) {
 		"a path out of a tree":  {"repo": "../x"},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-repository", body, "alice")
-		code, _ := testserver.RefusalOf(t, response)
-		if response.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
+		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_PROJECT" {
 			t.Errorf("%s: status=%d body=%s, want 400 INVALID_PROJECT", name, response.Code, response.Body.String())
 		}
 	}
@@ -127,7 +127,7 @@ func TestADefaultRepositoryThatIsNoRepositoryIsRefused(t *testing.T) {
 
 	unknown := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/NOPE/default-repository",
 		map[string]any{"repo": "acme/widgets"}, "alice")
-	if code, _ := testserver.RefusalOf(t, unknown); unknown.Code != http.StatusNotFound || code != "PROJECT_NOT_FOUND" {
+	if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, unknown); unknown.Code != http.StatusNotFound || refusal.Code != "PROJECT_NOT_FOUND" {
 		t.Fatalf("an unknown project: status=%d body=%s, want 404 PROJECT_NOT_FOUND", unknown.Code, unknown.Body.String())
 	}
 }
@@ -150,7 +150,7 @@ func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 		"the shared token": apitest.AgentRequest(t, rig.Handler, http.MethodPut, path,
 			map[string]any{"repo": "acme/widgets", "actor": apitest.SessionActor()}, "agent-token"),
 	} {
-		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused)
+		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused)
 		if refused.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() ||
 			refused.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
 			t.Fatalf("%s: status=%d body=%s, want 403 %s naming settings", what, refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.V1Name())
