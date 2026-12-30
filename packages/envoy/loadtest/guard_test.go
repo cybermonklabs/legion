@@ -66,14 +66,6 @@ func TestGuardTakesEndpointsFromTheStack(t *testing.T) {
 	}
 }
 
-func foreignFlags() endpointFlags {
-	return endpointFlags{
-		url: "http://dispatch.example:8080/", listener: "http://listener.example:9120", nats: "nats://nats.example:4222",
-		natsMon: "http://nats.example:8222", pprof: "http://dispatch.example:6061", pg: "postgres://postgres@db.example:5432/dispatch",
-		token: "cluster-agent-token", listenerToken: "cluster-listener-token", allowForeign: true,
-	}
-}
-
 func TestGuardAllowForeignRefusesAMissingFlag(t *testing.T) {
 	unsetters := map[string]func(*endpointFlags){
 		"-token-file":          func(f *endpointFlags) { f.token = "" },

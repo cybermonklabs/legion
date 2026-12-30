@@ -355,24 +355,6 @@ func TestConditionalTokenReadersKeepTheirOwnPrimedETags(t *testing.T) {
 	}
 }
 
-func conditionalFixtureSeed() seedFile {
-	sf := seedFile{Projects: []string{"LGA"}}
-	for i := range 4 {
-		sf.Issues = append(sf.Issues, seedIssue{
-			Key:                fmt.Sprintf("LGA-%03d", i+1),
-			Project:            "LGA",
-			ArtifactID:         fmt.Sprintf("20000000-0000-4000-8000-%012d", i+1),
-			SpecName:           specName,
-			SpecBytes:          4000,
-			Quotes:             []string{fmt.Sprintf("Requirement LGA-%03d-R1 holds", i+1)},
-			AnchoredCommentIDs: []string{fmt.Sprintf("30000000-0000-4000-8000-%012d", i+1)},
-			PlainCommentIDs:    []string{fmt.Sprintf("40000000-0000-4000-8000-%012d", i+1)},
-			Route:              "session:" + sessionID(i),
-		})
-	}
-	return sf
-}
-
 func TestConditionalPrimingSkipsReplaySteps(t *testing.T) {
 	t.Parallel()
 	routes, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events?after=0\n")
