@@ -163,7 +163,7 @@ index 42f7793cc37ed0d36e08d0c90a3b4a9d8c34074e..d404788fd6a9c8dd83cba4bcb5a6254f
  	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
  	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 diff --git a/packages/envoy/cmd/dispatch/startup_wakes.go b/packages/envoy/cmd/dispatch/startup_wakes.go
-index d54f3c2ea380352858dccfe8cdf3e4db0b3e006e..3ee8d7ea8e685ebee4bea7c3405e0fcad8b8dc54 100644
+index 371d7aa06a3b99f8ebb370b31c7a226dffc6ccad..b3a4a8bd07870e9b49635ca5190e5f1b3f9a9f51 100644
 --- a/packages/envoy/cmd/dispatch/startup_wakes.go
 +++ b/packages/envoy/cmd/dispatch/startup_wakes.go
 @@ -2,12 +2,12 @@ package main
@@ -218,7 +218,7 @@ index d54f3c2ea380352858dccfe8cdf3e4db0b3e006e..3ee8d7ea8e685ebee4bea7c3405e0fca
  		}
  	}
  	var mergeGroupCancelWake <-chan struct{}
-@@ -86,15 +86,15 @@ func (state *startupState) configureWakes() {
+@@ -86,18 +86,18 @@ func (state *startupState) configureWakes() {
  	deployFanOutWake := wakeFor(jobDeployFanOut, delivery.DeployFanOutChannel)
  	var textVersionsEventsWake, textVersionsReleasedWake <-chan struct{}
  	if !boot.SearchFillOff {
@@ -234,14 +234,19 @@ index d54f3c2ea380352858dccfe8cdf3e4db0b3e006e..3ee8d7ea8e685ebee4bea7c3405e0fca
  	}
 -	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, core.EventsChannel)
 +	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, events.EventsChannel)
- 	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
- 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
- 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
+ 	fileTextWakes := api.FileTextWakes{
+-		Fresh:   wakeFor(jobFileTextExtractor, core.EventsChannel),
+-		Backlog: wakeFor(jobFileTextExtractor, core.EventsChannel),
++		Fresh:   wakeFor(jobFileTextExtractor, events.EventsChannel),
++		Backlog: wakeFor(jobFileTextExtractor, events.EventsChannel),
+ 		// kept for one release: file-search-roll-repair
+ 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
+ 	}
 diff --git a/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel b/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
-index 5776216f3527dd4e3bab3a8a0ad8a31f2a5c849f..34b35faddc67cfa7098bcba0f10b1452480378e0 100644
+index a996228b4afd01962dc7ecbbdc7d0fae023ea98c..f6d7c5442ba25be3aa8dd4de540c5b4190a8e5d9 100644
 --- a/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
-@@ -645,6 +645,7 @@ go_library(
+@@ -647,6 +647,7 @@ go_library(
          "//packages/envoy/internal/dispatch/embedqueue",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -352,10 +357,10 @@ index f7d2b2636fde6e3d039ab3c1f0639de8f4c824ba..5f20cf5ff0a4c2cc779d78951a919bcf
  
  func LegionBodyProject(t *testing.T, body json.RawMessage) string {
 diff --git a/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel b/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
-index 11395abe9b8c07490480b9d667748ac79d175374..00b2744433865b772b414eb1dd538d3e97e846ae 100644
+index 847c58aaf82a92420c23a4c76d36a164e8534bdd..d047f850d25a2d8cf4e5fe097c89a07bc50a88d1 100644
 --- a/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
-@@ -469,6 +469,7 @@ go_library(
+@@ -470,6 +470,7 @@ go_library(
          "//packages/envoy/internal/dispatch/embed",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -450,6 +455,28 @@ index 230e40c3046f001d8e6b096a1122d5e0669be43a..51c8bd6a02c429289cd090b27dfec653
 -	return core.RelayGenerationStreamForTest(core.EventStreamRelayGenerationForTest(relay)).SubscriberCount()
 -}
 +func RelaySubscribers(relay *events.EventStreamRelay) int { return relay.StateForTest().Subscribers }
+diff --git a/packages/envoy/internal/dispatch/api/apitest/testserver/file_text.go b/packages/envoy/internal/dispatch/api/apitest/testserver/file_text.go
+index 12ee8c7b353913fc6da1b57ae6f113dc47bc9fa8..cc62058f0ab18440b48f9466a5e7b0137908e846 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/testserver/file_text.go
++++ b/packages/envoy/internal/dispatch/api/apitest/testserver/file_text.go
+@@ -9,7 +9,7 @@ import (
+ 
+ 	"github.com/sjawhar/envoy/internal/dispatch/api"
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
++	"github.com/sjawhar/envoy/internal/dispatch/events"
+ 	"github.com/sjawhar/envoy/internal/dispatch/files"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+@@ -38,7 +38,7 @@ func UploadFileVersion(t *testing.T, handler http.Handler, issueKey, name, conte
+ 
+ func StartFileTextExtractor(t *testing.T, database *store.Store, objects files.Store) {
+ 	t.Helper()
+-	wakes := hubtest.Wakes(t, database, core.EventsChannel, core.EventsChannel, processes.MembershipChannel)
++	wakes := hubtest.Wakes(t, database, events.EventsChannel, events.EventsChannel, processes.MembershipChannel)
+ 	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
+ 		api.RunFileTextExtractor(ctx, database, objects, "", api.FileTextWakes{Fresh: wakes[0], Backlog: wakes[1], Membership: wakes[2]})
+ 	})
 diff --git a/packages/envoy/internal/dispatch/api/apitest/testserver/live_events.go b/packages/envoy/internal/dispatch/api/apitest/testserver/live_events.go
 index ec044cf66df9866280a25f8b9e2bcb2273651d0c..0448302a87f969bb38cf16123b7c8da3efd62801 100644
 --- a/packages/envoy/internal/dispatch/api/apitest/testserver/live_events.go
@@ -907,6 +934,19 @@ index 86a974413b62cf2c9ca4fa60bda9ee87dc041261..9bb049989565b090d095f9122a412714
  			return floor, err
  		}
  	}
+diff --git a/packages/envoy/internal/dispatch/api/file_text.go b/packages/envoy/internal/dispatch/api/file_text.go
+index 2fdb1aa34f227f8c7e19659e88ab204169d0e5b9..4b8fab16df8288a8e7095f1b4e6a9941a22309b2 100644
+--- a/packages/envoy/internal/dispatch/api/file_text.go
++++ b/packages/envoy/internal/dispatch/api/file_text.go
+@@ -27,7 +27,7 @@ const (
+ 
+ // FileTextWakes are the wakes of the file text extractor's two lanes, registered on the process's
+ // listener hub before the hub runs (cmd/dispatch's configureWakes): Fresh and Backlog each on
+-// EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
++// events.EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
+ // Membership on processes.MembershipChannel.
+ type FileTextWakes struct {
+ 	Fresh, Backlog <-chan struct{}
 diff --git a/packages/envoy/internal/dispatch/api/live_events.go b/packages/envoy/internal/dispatch/api/live_events.go
 index 05e1e6f316f76f07da5191215942fd53fb7a5804..119dbdb705b3368b2696383ad8d0abfc6e6cb56c 100644
 --- a/packages/envoy/internal/dispatch/api/live_events.go
@@ -1025,7 +1065,7 @@ index 05e1e6f316f76f07da5191215942fd53fb7a5804..119dbdb705b3368b2696383ad8d0abfc
  		Wire:      liveEventFrame(sub, event),
  		Epoch:     epoch,
 diff --git a/packages/envoy/internal/dispatch/api/search_items.go b/packages/envoy/internal/dispatch/api/search_items.go
-index 75f5c906ec68718abcf36edfd7c9ab3ff66735b8..95b0cb86cc27014725b326490394c89d3d3985ca 100644
+index 690b1cc142b9c0ef0fcd822a4f0f4aa9a8fa4ef5..b552265550133d08c7b1bf39d800e34540465f1f 100644
 --- a/packages/envoy/internal/dispatch/api/search_items.go
 +++ b/packages/envoy/internal/dispatch/api/search_items.go
 @@ -22,7 +22,7 @@ const (
@@ -2413,6 +2453,27 @@ index e0d11e1c4a47d425aefecfe0a423080c40479113..bcfac37c121e504e849f7fd385e88963
 +	defer letGo()
 +	relay.EndHeldForTest()
  }
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/file_text_test.go b/packages/envoy/internal/dispatch/api/tests/documents/file_text_test.go
+index 2e60e374e57dd54bfd1d6c4161a85bae16792e2e..6e409f4d88f8ace3e5102131706ffebcaca995a7 100644
+--- a/packages/envoy/internal/dispatch/api/tests/documents/file_text_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/documents/file_text_test.go
+@@ -22,6 +22,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+ 	"github.com/sjawhar/envoy/internal/dispatch/duty"
++	"github.com/sjawhar/envoy/internal/dispatch/events"
+ 	"github.com/sjawhar/envoy/internal/dispatch/files"
+ 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+ 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
+@@ -478,7 +479,7 @@ func TestASecondVersionBeforeTheFirstIsReadWakesTheExtractor(t *testing.T) {
+ 	id := oweFileVersion(t, handler, database, issue, "twice.log", []byte("version two\n"), 0)
+ 	requireFileTextState(t, database, "the first owed version", id, 2, "pending", "")
+ 	const marker = "file_text_test_marker"
+-	wakes := hubtest.Wakes(t, database, core.EventsChannel, marker)
++	wakes := hubtest.Wakes(t, database, events.EventsChannel, marker)
+ 	testwait.Receive(t, "the extractor's wake once its LISTEN stands", wakes[0])
+ 	testwait.Receive(t, "the marker's wake once its LISTEN stands", wakes[1])
+ 	woke := func() bool {
 diff --git a/packages/envoy/internal/dispatch/api/tests/documents/suggestion_outcomes_test.go b/packages/envoy/internal/dispatch/api/tests/documents/suggestion_outcomes_test.go
 index e712f558b4d96ca19b5932efe15fc3b46fc0afbb..cc72ad057e03511160a1ae782884adca3a36454f 100644
 --- a/packages/envoy/internal/dispatch/api/tests/documents/suggestion_outcomes_test.go
@@ -2612,36 +2673,36 @@ index 950493d77794d0da670f4af9840aed4f5dd2c855..40e85b159fb47debbd6ee87fa883488c
  		apitest.WaitUntil(t, "the stopped subscription leaves the relay", func() bool {
  			return testserver.RelaySubscribers((*api.ServerEventRelayForTest(served))) == 0
 diff --git a/packages/envoy/internal/dispatch/api/tests/search/search_items_worker_test.go b/packages/envoy/internal/dispatch/api/tests/search/search_items_worker_test.go
-index 552f093fe2ccc5f241542cdc94fdacb27c38a16e..19c86c79fd4d6585495eaf9af95fd34fabe2ba07 100644
+index 62b649223263049ad6bc2ec5edeb924991fcd077..d9a807b8209ef0d756386e6d02bd38c98bbf0939 100644
 --- a/packages/envoy/internal/dispatch/api/tests/search/search_items_worker_test.go
 +++ b/packages/envoy/internal/dispatch/api/tests/search/search_items_worker_test.go
-@@ -27,6 +27,7 @@ import (
+@@ -26,6 +26,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
  	"github.com/sjawhar/envoy/internal/dispatch/api/core"
  	"github.com/sjawhar/envoy/internal/dispatch/duty"
- 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 +	"github.com/sjawhar/envoy/internal/dispatch/events"
  	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
  	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
  	"github.com/sjawhar/envoy/internal/dispatch/model"
-@@ -156,7 +157,7 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
+@@ -130,7 +131,7 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
  	t.Parallel()
  	database := storetest.Open(t)
  	seedSearchItemsParent(t, database)
 -	wake := hubtest.Wakes(t, database, core.EventsChannel)[0]
 +	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
- 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+ 	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
  		return api.SearchItemsWorkerForTest(database, wake, clock.Real())
  	})
-@@ -195,7 +196,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
+@@ -169,7 +170,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
  	seed = append(seed, insertSearchDocument(document.id, "", "field-notes-md", "field-notes.md", "Notes on the pelican.")...)
  	seed = append(seed, searchItemsSQL(`delete from document_search where artifact_id = $1`, document.id))
  	searchItemsCommit(t, database, "seed an ask, and a document with no document_search row", seed)
 -	wake := hubtest.Wakes(t, database, core.EventsChannel)[0]
 +	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
- 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+ 	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
  		return api.SearchItemsWorkerForTest(database, wake, clock.Real())
  	})
-@@ -392,7 +393,7 @@ func seedSearchItemsTheLimitEnds(t *testing.T, database *store.Store, most int,
+@@ -439,7 +440,7 @@ func seedSearchItemsTheLimitEnds(t *testing.T, database *store.Store, most int,
  func TestOnlyAQueueInsertThatQueuedARowNotifies(t *testing.T) {
  	t.Parallel()
  	database := storetest.Open(t)
