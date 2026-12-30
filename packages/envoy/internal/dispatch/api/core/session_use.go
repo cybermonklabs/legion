@@ -65,11 +65,11 @@ func (s *Server) actThroughSession(r *http.Request, caller model.Actor, session 
 }
 
 func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) error {
-	if s.Deps.Store == nil || use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.recorded(use) {
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil
 	}
-	if _, err := s.ReadyPool(); err != nil {
-		return err
+	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.recorded(use) {
+		return nil
 	}
 	ctx = store.WithSystemWork(store.WithoutBeforeCommit(ctx))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
