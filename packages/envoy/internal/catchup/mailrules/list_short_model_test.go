@@ -123,7 +123,7 @@ func TestListShortRuleModelV2(t *testing.T) {
 				bound.over = 30
 			}
 			t.Log("v3 switches: -four -cameback -nolist -outside -oneread -readend -listid -entryid -landgap -addtold -through -translate -byid -againlost -answergap -notnolist; current contract excludes ended answer gaps; rs-v-told rejects untold running endings except the two named cases")
-			t.Logf("bounds: two programs; %+v; nine retained log entries; sixteen list identities; six million states; 76 settlement rounds; each program judged with fan-out current, one round behind or stopped and with it alone, both or neither program running", bound)
+			t.Logf("bounds: two programs; %+v; %d retained log entries; sixteen list identities; six million states; 76 settlement rounds; each program judged with fan-out current, one round behind or stopped and with it alone, both or neither program running", bound, len(St{}.Log))
 			searchShortRule(t)
 		})
 	}

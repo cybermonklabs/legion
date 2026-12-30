@@ -91,7 +91,7 @@ type Send struct {
 // and Nx the highest number that was told as lost. The last line counts what was used up.
 type St struct {
 	Last, N, G, R, Th int8
-	Log               [9]Ent
+	Log               [16]Ent
 	C                 Copy
 	H                 [8]Copy
 	NH                int8

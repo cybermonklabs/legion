@@ -101,7 +101,7 @@ func (s *St) takes(p int, own int16) (f fault) {
 func (s *St) hears(p int, a int, lacks bool) (f fault) {
 	q, e := &s.P[p], s.C.E
 	switch {
-	case a == changed && s.Ns != 0 && !(q.G == s.C.G && q.N == e.num() && q.J == e.write() || q.G != s.C.G && q.N != 0 && (q.N <= s.Th || s.at(q.N).I != 0 && s.at(q.N).write() == q.J)):
+	case a == changed && s.Ns != 0 && !(q.G == s.C.G && q.N == e.num() && q.J == e.write() || q.G == s.C.G && q.N < e.num() && s.from(e.L, q.L) || q.G != s.C.G && q.N != 0 && (q.N <= s.Th || s.at(q.N).I != 0 && s.at(q.N).write() == q.J)):
 		return "UNDONE a program hears changed after both stores came back, and no program has stored a list since"
 	case a == changed && q.G == s.C.G && q.N > e.num() && !(s.marked() && s.C.WAb >= q.N):
 		return "UNHEARD a number above the newest one is answered with changed, and no gap is noted"

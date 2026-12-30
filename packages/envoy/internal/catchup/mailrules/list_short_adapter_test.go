@@ -279,7 +279,11 @@ func (s *St) repair(recovered *rules.ListEntry, above *rules.LogPosition, mark *
 	}
 	source, from := s.C.E, s.C.G
 	if d.Writing.Entry.WriteID != finished.WriteID {
-		source, from = s.find(d.Writing.Entry), s.G
+		chosen := d.Writing.Entry
+		if recovered != nil && recovered.WriteID == chosen.WriteID {
+			chosen = *recovered
+		}
+		source, from = s.find(chosen), s.G
 	}
 	next := Wr{E: source, K: 3, G: s.G, A: int8(d.Writing.After), Ab: int8(d.Writing.Above)}
 	next.E.S, next.E.F, next.E.B, next.E.O = 0, int8(d.Writing.Entry.FirstNumber), modelNumber(d.Writing.Entry.BeforeID), int8(d.Writing.Entry.OfList)
