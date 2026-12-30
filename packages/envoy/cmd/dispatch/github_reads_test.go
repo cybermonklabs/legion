@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -152,6 +153,15 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
+	// The listener's sweep makes the webhook redelivery read and reports each attempt to this
+	// process (bus.RedeliveryAttempt), which records it as Dispatch's own sweep did. Here the test
+	// sends the listener's report of GitHub's 503, in the App client's words.
+	listing := "GET " + github.URL + "/app/hook/deliveries?per_page=100: status 503: " + `{"message":"Service Unavailable"}`
+	if _, err := connectSettingsBus(t, natsURL).RequestDispatchRedelivery(t.Context(), bus.DispatchRedeliveryRequest{
+		Operation: bus.RedeliveryAttempt, Failed: true, Cause: listing,
+	}); err != nil {
+		t.Fatalf("report the listener's failed listing to Dispatch: %v", err)
+	}
 
 	answer := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
 		var missing []string
@@ -186,6 +196,7 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		t.Fatalf("Dispatch logged %v for the architecture pass; want one structured source line for ARCH with one GitHub request", rawLines(lines))
 	}
 	names := map[githubreads.Read][]string{
+		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
 		githubreads.ArchitectureImport: {"acme/arch", "/app/installations/1/access_tokens"},
 		githubreads.DeliveryReconcile:  {"acme/deploy", "/app/installations"},
 	}
