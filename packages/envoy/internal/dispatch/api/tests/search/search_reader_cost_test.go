@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -81,6 +82,52 @@ func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 	}
 }
 
+func captureReaderFullList(t *testing.T, who, stage string, run int, nodes []explaintest.Node) {
+	t.Helper()
+	label := fmt.Sprintf("who=%q stage=%q run=%d", who, stage, run)
+	top := nodes[0]
+	t.Logf("reader capture plan %s nodes=%d shared_hit=%g shared_read=%g", label, len(nodes), top.SharedHitBlocks, top.SharedReadBlocks)
+	bodyScans := make([]bool, len(nodes))
+	orderedOnce, full, projects := 0, 0, 0
+	for at, node := range nodes {
+		bodyIndex := node.Index == core.SearchBM25IndexForTest || strings.HasPrefix(node.Index, core.SearchBM25IndexForTest+"_")
+		bodyScans[at] = node.Type == "Index Scan" && node.Relation == "search_items" && bodyIndex && strings.Contains(node.OrderBy, "<@>")
+		var access string
+		switch {
+		case bodyScans[at]:
+			access = "body"
+			if node.Loops == 1 {
+				orderedOnce++
+				if node.Rows >= readerCostOpen {
+					full++
+				}
+			}
+		case node.Relation == "projects" && node.Loops > 0:
+			access = "projects"
+			projects++
+		default:
+			continue
+		}
+		bodyAt := at
+		for bodyAt >= 0 && !bodyScans[bodyAt] {
+			bodyAt = nodes[bodyAt].Parent
+		}
+		var parentType string
+		if node.Parent >= 0 {
+			parentType = nodes[node.Parent].Type
+		}
+		t.Logf("reader capture %s %s node=%d type=%q relation=%q index=%q alias=%q parent=%d parent_type=%q subplan=%q subplan_name=%q body_node=%d loops=%g rows=%g removed_by_filter=%g removed_by_recheck=%g shared_hit=%g shared_read=%g heap_fetches=%g order_by=%q index_cond=%q recheck_cond=%q filter=%.512q",
+			access, label, at, node.Type, node.Relation, node.Index, node.Alias, node.Parent, parentType, node.Subplan, node.SubplanName, bodyAt,
+			node.Loops, node.Rows, node.RowsRemovedByFilter, node.RowsRemovedByIndexRecheck, node.SharedHitBlocks, node.SharedReadBlocks, node.HeapFetches,
+			node.OrderBy, node.IndexCond, node.RecheckCond, node.Filter)
+	}
+	if full == 0 {
+		t.Logf("reader capture summary %s full_list=UNKNOWN depth=%d ordered_once=%d projects_executed=%d", label, readerCostOpen, orderedOnce, projects)
+		return
+	}
+	t.Logf("reader capture summary %s full_list=%d depth=%d ordered_once=%d projects_executed=%d", label, full, readerCostOpen, orderedOnce, projects)
+}
+
 // TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt runs a keyword search as the
 // server runs it, for a reader of OPEN beside VAULT, a project ten times its size that he may not
 // read, and for a reader of both who asks for OPEN alone. The candidate read, the count and the page
@@ -152,8 +199,13 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 				if len(reported) != 1 {
 					t.Fatalf("run %d of the search %s reported %d plans of %s, want the one it ran", run, who, len(reported), stages[i].name)
 				}
-				top := explaintest.Nodes(t, reported[0])[0]
+				nodes := explaintest.Nodes(t, reported[0])
+				top := nodes[0]
 				buffers[i] = append(buffers[i], int(top.SharedHitBlocks+top.SharedReadBlocks))
+				// Sample a warm candidate read from each group used by the buffer checks.
+				if i == 0 && (run == 2 || run == 6) {
+					captureReaderFullList(t, who, stages[i].name, run, nodes)
+				}
 			}
 		}
 		read := make([]readerCost, len(stages))
