@@ -1152,7 +1152,7 @@ func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"}, apitest.RefineRule(t))
 	id := rig.UploadBlock(apitest.RewriteDocument("Wait."))
-	rig.Rewrite(id)
+	start := rig.Rewrite(id)
 	rig.WaitRewrite(id, model.RewriteRewritten)
 	rig.AnswerSideQuestion(rig.SideQuestionOf(id), apitest.AgentAnswer)
 	apitest.PollUntil(t, 20*time.Second, "a new version of the document holding the refine", func() bool {
@@ -1164,6 +1164,20 @@ func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	})
 	if got := rig.Question(id); got != strings.ReplaceAll(apitest.RefinedBody, "\n", " ") {
 		t.Fatalf("the refined block asks %q, want the refine %q", got, apitest.RefinedBody)
+	}
+	var previous, original string
+	var accepted time.Time
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select payload->'previous'->>'question', payload->'rewrite'->'original'->>'body',
+			(payload->'rewrite'->'block_receipt'->>'run_at')::timestamptz
+		from events where type = 'ask.edited' and payload->>'id' = $1 order by id desc limit 1`,
+		id).Scan(&previous, &original, &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(strings.Fields(previous), " ") != "Ship the reviewer? The held ask's test fails on its first call; ship it today or wait for a fix." ||
+		strings.Join(strings.Fields(original), " ") != "Ship the reviewer? We spin up the node." ||
+		!accepted.Equal(start.Rewrite.At) {
+		t.Fatalf("refine replaced %q, original %q, run %s; want the first saved wording and accepted start %s", previous, original, accepted, start.Rewrite.At)
 	}
 }
 
@@ -1192,7 +1206,7 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 		picture = "![the wait](https://ci.test/chart.png)"
 		asked   = "Ship the reviewer? See " + link + " " + picture
 	)
-	document := "# Rollout\n\nThe plan for the rollout.\n\n:::ask{urgency=\"med\"}\n" + asked +
+	document := "# Rollout\n\nThe plan for the rollout.\n\n:::ask{#rewrite-review urgency=\"med\"}\n" + asked +
 		"\n\n- Ship it: Release it today.\n- Do not file: Wait.\n:::\n"
 	options := []map[string]string{apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait.")}
 	for name, test := range map[string]struct {
@@ -1202,6 +1216,7 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 		"dropped": {
 			body: "Ship it today or wait for a fix? See " + link + " https://ci.test/chart.png", state: model.RewriteFailed,
 		},
+		"unchanged": {body: asked, state: model.RewriteRewritten},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1210,11 +1225,52 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 			})
 			id := rig.UploadBlock(document)
 			original := rig.Question(id)
-			rig.Rewrite(id)
+			artifact, _ := rig.BlockDocument(id)
+			head, err := docs.ReadRoomHead(t.Context(), rig.Database.Pool, artifact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := rig.Rewrite(id)
 			rig.WaitRewrite(id, test.state)
 			if test.state == model.RewriteFailed {
 				if got := rig.Question(id); got != original {
 					t.Fatalf("the block asks %q after a rewrite that was not applied", got)
+				}
+				if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.BlockReceipt != nil {
+					t.Fatalf("refused Rewrite has a saved receipt: %+v", read)
+				}
+				return
+			}
+			var receipt struct {
+				RunAt     time.Time `json:"run_at"`
+				BlockID   string    `json:"block_id"`
+				Saved     string    `json:"saved"`
+				Snapshot  string    `json:"snapshot"`
+				Unchanged bool      `json:"unchanged"`
+			}
+			var raw []byte
+			var previous string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `
+				select payload->'rewrite'->'block_receipt', payload->'previous'->>'question'
+				from events where type = 'ask.edited' and payload->>'id' = $1 order by id desc limit 1`,
+				id).Scan(&raw, &previous); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &receipt); err != nil {
+				t.Fatalf("read saved block receipt: %v", err)
+			}
+			if previous != asked || receipt.Saved != test.body || receipt.BlockID != "rewrite-review" ||
+				!receipt.RunAt.Equal(start.Rewrite.At) || receipt.Snapshot == "" || receipt.Unchanged != (name == "unchanged") {
+				t.Fatalf("edit previous %q, receipt %+v, accepted start %s", previous, receipt, start.Rewrite.At)
+			}
+			read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id)
+			if read == nil || read.Original.Body != asked {
+				t.Fatalf("settled read has Original %+v, want %q", read, asked)
+			}
+			if name == "unchanged" {
+				after, err := docs.ReadRoomHead(t.Context(), rig.Database.Pool, artifact)
+				if err != nil || after != head {
+					t.Fatalf("unchanged Rewrite advanced document head: before %+v after %+v, error %v", head, after, err)
 				}
 				return
 			}
@@ -1581,9 +1637,11 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 func TestADefinitionStreamSendsTheDraftThenEnds(t *testing.T) {
 	t.Parallel()
 	const meaning = "The database holds the record of every deployment before it is sent."
+	rest, release := apitest.HeldReply(t)
 	rig := testserver.NewRewriteRig(t, nil, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{
 		Text:       `{"definitions":[{"words":"store","meaning":"` + meaning + `","links":[]}]}`,
 		ChunkDelay: 250 * time.Millisecond,
+		Rest:       rest,
 	}})
 	ask := rig.Ask("The store keeps the deploy record.")
 	created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions",
@@ -1597,7 +1655,7 @@ func TestADefinitionStreamSendsTheDraftThenEnds(t *testing.T) {
 	if other.Code != http.StatusNotFound || !strings.Contains(other.Body.String(), "DEFINITION_NOT_FOUND") {
 		t.Fatalf("another person's stream = %d %s, want DEFINITION_NOT_FOUND", other.Code, other.Body)
 	}
-	own := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "alice")
+	own := apitest.StreamUntilDrafted(t, rig.Handler, target, "alice", release)
 	if own.Code != http.StatusOK || own.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("own stream = %d %q %s", own.Code, own.Header().Get("Content-Type"), own.Body)
 	}

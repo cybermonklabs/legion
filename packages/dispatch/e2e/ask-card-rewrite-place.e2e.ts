@@ -79,7 +79,7 @@ function rewritten(question: string): string {
 
 const LONGER = " It also says when the team that loses this choice hears of it, and from whom.";
 
-async function longerDescription(askId: string): Promise<string> {
+async function longerDescription(askId: string, question = rewritten): Promise<string> {
   const ask = await askNow(askId);
   const [first, second] = ask.options ?? [];
   if (first === undefined || second === undefined)
@@ -88,7 +88,7 @@ async function longerDescription(askId: string): Promise<string> {
     first,
     { ...second, description: `${second.description ?? ""}${LONGER}`.trim() },
   ];
-  return rewriteText(rewritten(await recordedBody(askId)), options, ask.multiple);
+  return rewriteText(question(await recordedBody(askId)), options, ask.multiple);
 }
 
 async function relabelled(askId: string, question = rewritten): Promise<string> {
@@ -351,12 +351,14 @@ function noted(name: string, move: Move): Move {
 }
 
 function firstWordsAt(samples: readonly Sample[], marker?: string): number {
-  const baseline = samples[0]?.asked ?? "";
+  const baseline = samples[0]?.visible ?? "";
   if (marker !== undefined) expect(baseline).not.toContain(marker);
-  const index = samples.findIndex((sample) =>
-    marker === undefined
-      ? sample.asked !== "" && sample.asked !== baseline
-      : sample.asked.includes(marker)
+  const index = samples.findIndex(
+    (sample) =>
+      sample.busy === "true" &&
+      (marker === undefined
+        ? sample.asked !== "" && sample.asked !== baseline
+        : sample.asked.includes(marker))
   );
   expect(index, "a frame drew the draft's first words").toBeGreaterThan(0);
   return index;
@@ -616,7 +618,7 @@ function drawnSamples(move: number): Sample[] {
       answer: 600 + moved,
       asked: index < 10 ? "the agent's question" : "the rewritten question",
       badge: index >= saved - 5 ? "Rewritten" : "Rewriting…",
-      busy: index >= saved ? null : "true",
+      busy: index < 10 || index >= saved ? null : "true",
       content: 300,
       focusKept: true,
       height: 300 - (index >= saved + 1 ? 4 : 0) - (index >= saved + 40 ? 6 : 0),
@@ -629,7 +631,12 @@ function drawnSamples(move: number): Sample[] {
       reduced: false,
       scrollY: 0,
       t: index * 16.7,
-      visible: after ? "the saved question" : "the rewritten question",
+      visible:
+        index < 10
+          ? "the agent's question"
+          : after
+            ? "the saved question"
+            : "the rewritten question",
       wording: after ? "saved" : "shown",
     };
   });
@@ -646,10 +653,27 @@ test("the saved-wording check catches the pane moving with the controls still", 
   const frames = drawnSamples(0).map((sample) => ({ ...sample, pane: 9 }));
   const saved = savedWordingAt(frames, 10);
   expect(() => expectNoJump(frames, 500, expected)).not.toThrow();
-  const shifted = frames.map((sample, index) =>
-    index < saved ? sample : { ...sample, height: (sample.height ?? 0) - 3, pane: 6 }
-  );
-  expect(() => expectNoJump(shifted, 500, expected)).toThrow(/saved wording moves pane by -3 px/);
+  const shifted = frames.map((sample, index) => (index < saved ? sample : { ...sample, pane: 6 }));
+  expect(largestMove(shifted, saved, saved, ALL)).toMatchObject({ measure: "pane", px: -3 });
+  expect(() => expectNoJump(shifted, 500, expected)).toThrow();
+});
+
+test("first words are sampled before the next piece and only while drafting", () => {
+  const frames = drawnSamples(0)
+    .slice(0, 4)
+    .map((sample, index) => ({
+      ...sample,
+      asked:
+        [
+          "Original question",
+          "Original question",
+          "Mirror-check.",
+          "Mirror-check. The mirror agrees.",
+        ][index] ?? "",
+      busy: index < 2 ? null : "true",
+      visible: index === 0 ? "Original question" : sample.visible,
+    }));
+  expect(firstWordsAt(frames, "Mirror-check.")).toBe(2);
 });
 
 function stalledSamples(jump: number): Sample[] {
@@ -720,9 +744,10 @@ for (const { place, reduced } of ROWS) {
         question.length
       );
     }
+    const firstWord = "Mirror-check.";
     const reply = inBlock
-      ? await longerDescription(seeded.askId)
-      : await keptRewrite(seeded.askId, plainRewrite);
+      ? await longerDescription(seeded.askId, (body) => `${firstWord}\n\n${rewritten(body)}`)
+      : await keptRewrite(seeded.askId, (body) => `${firstWord}\n\n${plainRewrite(body)}`);
     await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
     const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
     try {
@@ -741,7 +766,7 @@ for (const { place, reduced } of ROWS) {
       const last = lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
       expectNoJump(samples, last, {
         end: "Rewritten",
-        firstWords: inBlock ? "Before any" : "So the choice",
+        firstWords: firstWord,
         inBlock,
         margin: place === "document page",
         reduced,
@@ -779,8 +804,12 @@ for (const reduced of [false, true]) {
     await seedProject();
     const seeded = await seedBlock();
     const before = await getArtifactText(seeded.artifactId);
+    const firstWord = "Mirror-check.";
     await setModelRules([
-      rewriteRule(await relabelled(seeded.askId), { chunkMs: 50, delayMs: 1_000 }),
+      rewriteRule(await relabelled(seeded.askId, (body) => `${firstWord}\n\n${rewritten(body)}`), {
+        chunkMs: 50,
+        delayMs: 1_000,
+      }),
     ]);
     const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
     try {
@@ -798,6 +827,7 @@ for (const reduced of [false, true]) {
       const last = lastIndexBy(samples, (samples[failed]?.t ?? 0) + AFTER_END_MS);
       expectNoJump(samples, last, {
         end: "Rewrite failed",
+        firstWords: firstWord,
         inBlock: true,
         margin: false,
         movesOnce: reduced,
@@ -865,6 +895,35 @@ async function holdEditorMessages(page: Page, artifactId: string) {
   };
 }
 
+async function allowNullDraft(page: Page, askId: string): Promise<void> {
+  await page.addInitScript((id) => {
+    const networkFetch = window.fetch.bind(window);
+    window.fetch = async (...request) => {
+      const response = await networkFetch(...request);
+      if (
+        response.body === null ||
+        new URL(response.url, location.href).pathname !== `/api/v1/asks/${id}/rewrites/stream`
+      ) {
+        return response;
+      }
+      let reset: () => void;
+      const stream = response.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          start(controller) {
+            reset = () =>
+              controller.enqueue(new TextEncoder().encode("event: draft\ndata: null\n\n"));
+            document.addEventListener("test-reset-rewrite-draft", reset, { once: true });
+          },
+          flush() {
+            document.removeEventListener("test-reset-rewrite-draft", reset);
+          },
+        })
+      );
+      return new Response(stream, { headers: response.headers, status: response.status });
+    };
+  }, askId);
+}
+
 // SLOW(>=2s): a held editor update separates the completed badge, toggle and hand-back.
 test("the original toggle works before the editor receives the saved Rewrite", async ({
   browser,
@@ -878,6 +937,12 @@ test("the original toggle works before the editor receives the saved Rewrite", a
     const editor = await holdEditorMessages(page, seeded.artifactId);
     const opened = await openPlace(page, "document page", seeded);
     await placeBeforePress(page, opened, "document page");
+    await page.route(
+      (url) =>
+        url.pathname === `/api/v1/artifacts/${seeded.artifactId}/text` &&
+        url.searchParams.has("blocks"),
+      (route) => route.fulfill({ status: 503 })
+    );
     editor.hold();
     await pressRewrite(page, seeded.askId);
     await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
@@ -912,10 +977,12 @@ for (const scenario of [
   "a motion switch",
   "reduced motion without a draft",
   "an option-only Rewrite",
+  "a taller saved decision",
 ] as const) {
   const switchMotion = scenario === "a motion switch";
   const optionsOnly = scenario === "an option-only Rewrite";
-  const noDraft = scenario === "reduced motion without a draft" || optionsOnly;
+  const taller = scenario === "a taller saved decision";
+  const noDraft = scenario === "reduced motion without a draft" || optionsOnly || taller;
   // SLOW(>=2s): the model and editor are released separately to sample the settled and hand-back paints.
   test(`a rich decision and reflowing options hand back together with ${scenario}`, async ({
     browser,
@@ -929,7 +996,11 @@ for (const scenario of [
     if (first === undefined || second === undefined) throw new Error("the question has no options");
     const shorter = `${FIRST_LINE}\n${MARKER}, check the mirror.\n${details}\n${REF_LINE}\n${PICTURE_LINE}\n${FAILED_PICTURE}`;
     const long = `${second.description ?? ""}${LONGER.repeat(4)}`;
-    const saved = optionsOnly ? await recordedBody(seeded.askId) : shorter;
+    const saved = optionsOnly
+      ? await recordedBody(seeded.askId)
+      : taller
+        ? `${shorter}\n\n${PARAGRAPHS.join("\n\n")}\n\n${REWRITTEN_PARAGRAPHS.join("\n\n")}`
+        : shorter;
     const reply = rewriteText(saved, [first, { ...second, description: long }], before.multiple);
     const marker = optionsOnly ? PARAGRAPHS[0] : MARKER;
     const pauseAfter = reply.indexOf(marker) + marker.length;
@@ -1024,7 +1095,8 @@ for (const scenario of [
       const preceding = samples[handedBack - 1];
       expect(after?.reduced).toBe(true);
       if (!optionsOnly) {
-        expect((preceding?.height ?? 0) - (after?.height ?? Infinity)).toBeGreaterThan(16);
+        const delta = (after?.height ?? 0) - (preceding?.height ?? 0);
+        expect(taller ? delta : -delta).toBeGreaterThan(16);
       }
       expect((after?.optionsHeight ?? 0) - (preceding?.optionsHeight ?? Infinity)).toBeGreaterThan(
         16
@@ -1037,6 +1109,17 @@ for (const scenario of [
           : [];
       });
       expect(reflows, "option reflow is in the editor hand-back frame").toStrictEqual([handedBack]);
+      if (!switchMotion && !optionsOnly && !noDraft) {
+        await page.reload();
+        const reopened = await openPlace(page, "document page", seeded);
+        await badgeOf(reopened.frame).click();
+        await expect(badgeOf(reopened.frame)).toHaveText("Original");
+        const originalSlot = reopened.frame.locator(
+          "[data-dispatch-ask-question] [data-ask-question]"
+        );
+        await expect(originalSlot).toContainText(PARAGRAPHS[0]);
+        await assertRich(originalSlot);
+      }
     } finally {
       resumeStream.resolve();
       await resetFakeModel();
@@ -1051,7 +1134,12 @@ for (const refused of [false, true]) {
     browser,
   }) => {
     await seedProject();
-    const seeded = await seedBlock();
+    const seeded = await seedBlock(
+      questionOf(PARAGRAPHS).replace(
+        `The run that found it: ${RUN_LINK}`,
+        `Read the [audit report](${RUN_LINK}).`
+      )
+    );
     const taller = `\n\n${PARAGRAPHS[1]}\n\n${PARAGRAPHS[2]}`;
     const lengthen = (body: string) =>
       rewritten(body).replace(REWRITTEN_PARAGRAPHS[1], REWRITTEN_PARAGRAPHS[1] + taller);
@@ -1066,6 +1154,7 @@ for (const refused of [false, true]) {
     const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
     try {
       const page = await alice.newPage();
+      if (!refused) await allowNullDraft(page, seeded.askId);
       const editor = await holdEditorMessages(page, seeded.artifactId);
       const opened = await openPlace(page, "document page", seeded);
       const answerDraft = opened.card.locator("[data-ask-answer]");
@@ -1110,6 +1199,7 @@ for (const refused of [false, true]) {
       await answerDraft.press("Control+End");
       await answerDraft.pressSequentially(" Confirm the mirror count too.");
       await expect(answerDraft).toHaveValue(keptAnswer);
+      await answerDraft.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(12, 18));
       const stale = await page.evaluate(
         async ({ askId, at }) => {
           const response = await fetch(
@@ -1153,11 +1243,35 @@ for (const refused of [false, true]) {
       const heldHeight = refused ? (duringRetry[0]?.height ?? Infinity) : tall;
       for (const sample of duringRetry)
         expect(sample.height ?? 0).toBeGreaterThanOrEqual(heldHeight - STILL_PX);
+      if (!refused) {
+        const height = await slot.evaluate((element) => element.getBoundingClientRect().height);
+        await page.evaluate(() => document.dispatchEvent(new Event("test-reset-rewrite-draft")));
+        await expect(slot).toHaveText("");
+        expect(
+          await slot.evaluate((element) => element.getBoundingClientRect().height)
+        ).toBeGreaterThanOrEqual(height - STILL_PX);
+        await expect(answerDraft).toHaveValue(keptAnswer);
+      }
       expect(await releaseModelCalls()).toBe(1);
       await expect(opened.question).toContainText(phrase);
       await expect(opened.question).toBeVisible();
       await expect(answerDraft).toHaveValue(keptAnswer);
+      await expect(answerDraft).toBeFocused();
+      expect(
+        await answerDraft.evaluate((field: HTMLTextAreaElement) => [
+          field.selectionStart,
+          field.selectionEnd,
+        ])
+      ).toEqual([12, 18]);
       expect((await getArtifactText(seeded.artifactId)).markdown).toContain(phrase);
+      await badgeOf(opened.frame).click();
+      await expect(badgeOf(opened.frame)).toHaveText("Original");
+      await expect(slot).toContainText(refused ? PARAGRAPHS[0] : MARKER);
+      await expect(slot).not.toContainText(phrase);
+      await expect(slot.getByRole("link", { name: "audit report" })).toHaveAttribute(
+        "href",
+        RUN_LINK
+      );
     } finally {
       await resetFakeModel();
       await alice.close();
@@ -1183,6 +1297,17 @@ for (const action of ["Answer", "Close"] as const) {
       await pressRewrite(page, seeded.askId);
       await expect(opened.frame.locator("[data-dispatch-ask-question]")).toContainText(MARKER);
       await expect(opened.question).toBeHidden();
+      const answerDraft = opened.card.locator("[data-ask-answer]");
+      const words = "Keep the ledger mirror count with the decision.";
+      await answerDraft.fill(words);
+      await answerDraft.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(9, 15));
+      await expect(answerDraft).toBeFocused();
+      expect(
+        await answerDraft.evaluate((field: HTMLTextAreaElement) => [
+          field.selectionStart,
+          field.selectionEnd,
+        ])
+      ).toEqual([9, 15]);
       if (action === "Answer") {
         await opened.card.locator("[data-ask-option]").first().check();
         await opened.card.locator("[data-ask-action]").click();
@@ -1196,6 +1321,11 @@ for (const action of ["Answer", "Close"] as const) {
       await expect
         .poll(async () => (await askNow(seeded.askId)).state)
         .toBe(action === "Answer" ? "answered" : "resolved");
+      if (action === "Answer") {
+        expect((await askNow(seeded.askId)).answer?.text).toBe(words);
+      } else {
+        await expect(page.getByText(words, { exact: true }).first()).toBeVisible();
+      }
       const content = page.locator(
         `[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`
       );

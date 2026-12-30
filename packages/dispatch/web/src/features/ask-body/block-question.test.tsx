@@ -1,8 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { act, renderHook } from "@testing-library/react";
-
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { useBlockDraws } from "./block-question";
+import { renderWithEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { useBlockDraws, useBlockReceiptDrawn } from "./block-question";
 
 beforeAll(warmMarkdownRenderer);
 
@@ -175,4 +175,60 @@ test("shorter wording made of existing words waits for that exact order", async 
   } finally {
     frame.remove();
   }
+});
+
+function decisionQuestion(markdown: string): ProseMirrorNode {
+  let document: ProseMirrorNode | undefined;
+  const cancel = renderWithEngine(markdown, undefined, "space", "text", ({ parsed }) => {
+    document = parsed;
+  });
+  cancel();
+  if (document === undefined) throw new Error("the seeded decision question did not parse");
+  return document;
+}
+
+test("an unchanged Rewrite's exact rich wording or a causal successor can take over", () => {
+  const start = "2026-12-28T12:20:00.123456Z";
+  const before = decisionQuestion("Read [the audit](https://example.test/old).");
+  const saved = decisionQuestion("Read [the audit](https://example.test/saved).");
+  const newer = decisionQuestion("Read [the audit](https://example.test/newer).");
+  const ask = { block_id: "ledger", multiple: false, options: [] };
+  const editor = {
+    blockId: "ledger",
+    document: before,
+    multiple: false,
+    options: [],
+    text: "Read the audit.",
+    witness: undefined,
+  };
+  const receipt = {
+    block_id: "ledger",
+    run_at: start,
+    saved: "Read [the audit](https://example.test/saved).",
+    snapshot: "AAEBAQ==",
+    unchanged: true,
+  };
+  const { rerender, result } = renderHook(
+    ({ document, applied, runAt }) =>
+      useBlockReceiptDrawn(
+        ask,
+        {
+          ...editor,
+          document,
+          witness: applied
+            ? { contains: (snapshot) => snapshot === "AAEBAQ==", subscribe: () => () => {} }
+            : undefined,
+        },
+        receipt,
+        runAt
+      ),
+    { initialProps: { document: before, applied: false, runAt: start } }
+  );
+  expect(result.current).toBe(false);
+  rerender({ document: saved, applied: false, runAt: start });
+  expect(result.current).toBe(true);
+  rerender({ document: newer, applied: true, runAt: "2026-12-28T12:20:00.123457Z" });
+  expect(result.current).toBe(false);
+  rerender({ document: newer, applied: true, runAt: start });
+  expect(result.current).toBe(true);
 });

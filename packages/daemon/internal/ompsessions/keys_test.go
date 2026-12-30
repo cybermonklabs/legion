@@ -640,8 +640,9 @@ func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn, fixture := connectWithKeys(t, idTable, refTables)
-	h1, h2, h3, absent := blobHash("one"), blobHash("two"), blobHash("three"), blobHash("absent")
-	putBlobs(t, fixture, h1, h2, h3)
+	h1, h2, h3, deleted := blobHash("one"), blobHash("two"), blobHash("three"), blobHash("deleted")
+	absent, dropped := blobHash("absent"), blobHash("dropped")
+	putBlobs(t, fixture, h1, h2, h3, deleted)
 	sorted := func(hashes ...string) []string { return slices.Sorted(slices.Values(hashes)) }
 	keeps := func(t *testing.T, what, path, wantID string, wantRefs []string) {
 		t.Helper()
@@ -659,21 +660,25 @@ func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 	if err := Replace(ctx, conn, path, Absent, []byte(content), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	keeps(t, "a first whole write", path, "mixed-case-id", []string{h1})
+	keeps(t, "a first whole write", path, "mixed-case-id", sorted(h1, absent))
 	saved := int64(len(content))
 
-	appended := header("another") + imageLine(h2)
+	appended := header("another") + imageLine(h2, deleted, dropped)
 	if err := Append(ctx, conn, path, saved, []byte(appended), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	keeps(t, "an append past offset 0", path, "mixed-case-id", sorted(h1, h2))
+	keeps(t, "an append past offset 0", path, "mixed-case-id", sorted(h1, absent, h2, deleted, dropped))
 	saved += int64(len(appended))
 
-	content = header("second") + imageLine(h3)
+	if _, err := fixture.Exec(ctx, "DELETE FROM public.omp_session_files_blobs WHERE sha256 = $1", deleted); err != nil {
+		t.Fatal(err)
+	}
+
+	content = header("second") + imageLine(absent, deleted, h3)
 	if err := Replace(ctx, conn, path, saved, []byte(content), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	keeps(t, "a whole write over it", path, "second", []string{h3})
+	keeps(t, "a whole write over it that still names a blob deleted since", path, "second", sorted(absent, deleted, h3))
 	saved = int64(len(content))
 
 	content = `{"type":"message"}` + "\n"
@@ -694,7 +699,7 @@ func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 	if _, err := Import(ctx, conn, imported, []byte(header("imported-id")+imageLine(h2, absent)), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	keeps(t, "an Import", imported, "imported-id", []string{h2})
+	keeps(t, "an Import", imported, "imported-id", sorted(h2, absent))
 	if path, found, unlisted, err := FindByID(ctx, conn, "imported-id"); err != nil || !found || unlisted || path != imported {
 		t.Errorf("FindByID of the imported session = %q, %t, unlisted %t, %v; want %s through its id row", path, found, unlisted, err, imported)
 	}
@@ -704,10 +709,10 @@ func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	keeps(t, "an empty whole write", empty, "", nil)
-	if err := Append(ctx, conn, empty, 0, []byte(header("first-line")+imageLine(h1)), time.Now()); err != nil {
+	if err := Append(ctx, conn, empty, 0, []byte(header("first-line")+imageLine(h1, absent)), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	keeps(t, "an append at offset 0", empty, "first-line", []string{h1})
+	keeps(t, "an append at offset 0", empty, "first-line", sorted(h1, absent))
 
 	for i, written := range []struct {
 		what   string
@@ -768,6 +773,37 @@ func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 			}
 		}
 		keeps(t, "the four writes", path, "counted", nil)
+	})
+
+	t.Run("a write locks each stored blob that the session names or named before", func(t *testing.T) {
+		trace := &tracer{}
+		traced := tracedConn(t, fixture.Config().ConnString(), trace)
+		path := podSessions + "/--keys--/2026-12-05T00-06-00-000Z_locks.jsonl"
+		content := header("locks") + imageLine(h1)
+		if err := Replace(ctx, traced, path, Absent, []byte(content), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		var unlocked []string
+		trace.hook(func(_ *pgx.Conn, sql string) {
+			if !strings.HasPrefix(sql, "INSERT INTO public.omp_session_files_refs") {
+				return
+			}
+			rows, err := fixture.Query(ctx, "SELECT sha256 FROM public.omp_session_files_blobs FOR UPDATE SKIP LOCKED")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if unlocked, err = column(rows); err != nil {
+				t.Error(err)
+			}
+		})
+		defer trace.hook(nil)
+		if err := Replace(ctx, traced, path, int64(len(content)), []byte(header("locks")+imageLine(h2, absent)), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(unlocked, []string{h3}) {
+			t.Errorf("as the write that names %s in place of %s adds its references, another transaction can lock the blobs %q; want only %q", h2, h1, unlocked, h3)
+		}
 	})
 
 	for i, unkeyed := range []struct{ what, id string }{

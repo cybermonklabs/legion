@@ -3,6 +3,7 @@ package asking
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -22,7 +23,8 @@ type Edit struct {
 	// Deletes is the count of deletes of the block's document that the editor read, or nil.
 	Deletes *int64
 	// Rewrite is the rewording by a model that the edit writes.
-	Rewrite *model.AskRewriteEdit
+	Rewrite        *model.AskRewriteEdit
+	rewriteStarted time.Time
 }
 
 // Editor is who edits an ask. A session edits its own asks, and another's with the person scope,
@@ -54,11 +56,11 @@ func (a *Asks) Reword(
 			return err
 		}
 		who := editor.Who
-		if who.Kind == "session" && !current.Ask.Author.SameAs(who) && editor.AsPerson != nil {
+		if ofAnotherSession(current.Ask, who) && editor.AsPerson != nil {
 			who = *editor.AsPerson
 		}
-		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who)
 		reworded.Previous = model.NewAskEditPrevious(current.Ask)
+		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who, &reworded.Previous)
 		return err
 	}); err != nil {
 		return Reworded{}, err
@@ -74,7 +76,7 @@ func RefuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
 		return apicode.Refuse(apicode.AskNotOpen, "only open asks may be edited")
 	case ask.Kind == "approval":
 		return apicode.Refuse(apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
-	case editor.Who.Kind == "session" && !ask.Author.SameAs(editor.Who) && !editor.HoldsPerson:
+	case ofAnotherSession(ask, editor.Who) && !editor.HoldsPerson:
 		return apicode.Refuse(apicode.NotAuthor,
 			"only the asking session, or a credential holding the person scope, may edit an ask")
 	}
@@ -82,7 +84,11 @@ func RefuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
 	return RefuseLongWording(wording.Question, wording.Options)
 }
 
-func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, edit Edit, who model.Actor) (asks.Ask, *model.Event, error) {
+func ofAnotherSession(ask asks.Ask, who model.Actor) bool {
+	return who.Kind == "session" && !ask.Author.SameAs(who)
+}
+
+func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, edit Edit, who model.Actor, previous *model.AskEditPrevious) (asks.Ask, *model.Event, error) {
 	wording := edit.of(ask)
 	if ask.BlockID != nil {
 		if ask.BlockArtifactID == nil {
@@ -95,6 +101,7 @@ func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.O
 		stored, err := a.Docs.SetAskBlockText(ctx, *ask.BlockArtifactID, *ask.BlockID, docs.AskBlockEdit{
 			Question: edit.Question, Options: edit.Options, Multiple: edit.Multiple, Urgency: edit.Urgency,
 			QuestionMarkdown: edit.QuestionMarkdown,
+			RewriteStarted:   edit.rewriteStarted,
 		}, who, read)
 		if err != nil {
 			return asks.Ask{}, nil, err
@@ -103,6 +110,17 @@ func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.O
 		wording.Options = stored.Options
 		if stored.SeveralOptionLists {
 			wording.Options = ask.Options
+		}
+		if stored.Rewrite != nil && wording.Rewrite != nil {
+			record := *wording.Rewrite
+			record.BlockReceipt = &stored.Rewrite.Receipt
+			previous.Question = stored.Rewrite.Original
+			if record.Original == nil {
+				record.Original = &model.TextWording{
+					Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple,
+				}
+			}
+			wording.Rewrite, wording.BlockPrevious = &record, previous
 		}
 	}
 	written, event, err := asks.Reword(ctx, ledger.Asks, lock, ask.ID, wording, who)

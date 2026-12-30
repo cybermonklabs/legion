@@ -17,6 +17,8 @@ var AgentListenerClaimOneForTest = (*AgentListener).claimOne
 
 type AgentResponseForTest = AgentResponse
 
+var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
+
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
 type DeciderFieldsForTest struct {
@@ -47,8 +49,6 @@ const GoingGrantSessionEndedForTest = goingGrantSessionEnded
 
 const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
-var GoingKeepLinkWordsForTest = goingKeepLinkWords
-
 var GoingOneOfArgumentsForTest = goingOneOfArguments
 
 const GoingReplyFrameForTest = goingReplyFrame
@@ -56,8 +56,6 @@ const GoingReplyFrameForTest = goingReplyFrame
 var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
-
-var GoingVisibilityActorForTest = goingVisibilityActor
 
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}

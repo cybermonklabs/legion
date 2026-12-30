@@ -4,7 +4,7 @@ import { IDBObjectStore } from "fake-indexeddb";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
-
+import { documentContainsSnapshot } from "../src/parking";
 import { discardPendingEdits, listKeptDocuments, readKeptRows } from "../src/pending-edits";
 import {
   newFormKey,
@@ -66,6 +66,39 @@ afterEach(() => {
 
 afterEach(() => {
   setSystemTime();
+});
+
+test("a later insert cannot stand in for a held deletion dependency", () => {
+  const author = new Y.Doc();
+  const writer = new Y.Doc();
+  const editor = new Y.Doc();
+  author.clientID = 1;
+  writer.clientID = 2;
+  try {
+    author.getText("decision").insert(0, "obsolete");
+    const dependency = Y.encodeStateAsUpdate(author);
+    Y.applyUpdate(writer, dependency);
+    const before = Y.encodeStateVector(writer);
+    writer.transact(() => {
+      writer.getText("decision").delete(0, 8);
+      writer.getMap("witness").set("rewrite", true);
+    });
+    const update = Y.encodeStateAsUpdate(writer, before);
+    // V1 snapshot: delete client 1's clocks 0–7, and require clients 1 and 2 through clocks 8 and 1.
+    const witness = Uint8Array.of(1, 1, 1, 0, 8, 2, 2, 1, 1, 8).toBase64();
+    Y.applyUpdate(editor, update);
+    expect(editor.getMap("witness").get("rewrite")).toBe(true);
+    expect(documentContainsSnapshot(editor, witness)).toBe(false);
+    Y.applyUpdate(editor, dependency);
+    expect(editor.getText("decision").toString()).toBe("");
+    expect(documentContainsSnapshot(editor, witness)).toBe(true);
+    editor.getText("decision").insert(0, "newer wording");
+    expect(documentContainsSnapshot(editor, witness)).toBe(true);
+  } finally {
+    editor.destroy();
+    writer.destroy();
+    author.destroy();
+  }
 });
 
 function quietConsoleError() {

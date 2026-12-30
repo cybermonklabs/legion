@@ -1170,6 +1170,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 
 	var files airlockFiles
 	if values.Airlock != nil {
+		released.proxyUser = airlockCommandUser()
 		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 			var refused *releaseRefusal

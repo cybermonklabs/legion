@@ -68,6 +68,13 @@ func (r Rewriting) State(ctx context.Context, q store.Queryer) (string, error) {
 	return state, nil
 }
 
+// StartedAt names the accepted start of this exact run for its document write.
+func (r Rewriting) StartedAt(ctx context.Context, q store.Queryer) (time.Time, error) {
+	var at time.Time
+	err := q.QueryRow(ctx, `select started_at from ask_rewrites where ask_id = $1 and run = $2`, r.AskID, r.Run).Scan(&at)
+	return at, err
+}
+
 // Beat says that the run still goes on.
 func (r Rewriting) Beat(ctx context.Context, pool *store.Pool) error {
 	_, err := pool.Exec(ctx, `

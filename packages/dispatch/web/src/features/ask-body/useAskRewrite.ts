@@ -46,9 +46,10 @@ function startedRunKey(askId: string): readonly [string, string] {
 export interface AskRewrite {
   readonly badge: ComponentProps<typeof RewriteBadge>;
   readonly draft: string | undefined;
+  readonly blockDraft: string | null | undefined;
   readonly instructions: RewriteInstructions | undefined;
   readonly original: TextWording | undefined;
-  readonly readingDraft: boolean;
+  readonly runAt: string | undefined;
   readonly revealing: boolean;
   readonly running: boolean;
   readonly shownRewrite: TextRewrite | undefined;
@@ -126,7 +127,12 @@ export function useAskRewrite({
           state: "failed",
         }
       : (rewriting.data?.rewrite ?? undefined);
-  const shownRewrite = newerRewrite(pressRewrite, ask.rewrite);
+  const editedAfterPress =
+    pressRewrite?.state === "rewriting" &&
+    ask.rewrite === undefined &&
+    ask.edited_at != null &&
+    compareTimestamps(ask.edited_at, pressRewrite.at) > 0;
+  const shownRewrite = newerRewrite(editedAfterPress ? undefined : pressRewrite, ask.rewrite);
   const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
   const original = originalWording(shownRewrite, showingOriginal);
   const startedRun = useQuery({
@@ -209,6 +215,7 @@ export function useAskRewrite({
       showingOriginal: original !== undefined,
       toggleKey: "w",
     },
+    blockDraft: streamed === null ? null : streamed?.body,
     draft,
     instructions:
       heldBox.open && isOpen && !isApproval
@@ -222,7 +229,7 @@ export function useAskRewrite({
           }
         : undefined,
     original,
-    readingDraft: draftPath !== null,
+    runAt: !rewritePending && shownRewrite?.state === "rewriting" ? shownRewrite.at : undefined,
     revealing: reveal.revealing,
     running: rewriteRunning,
     shownRewrite,

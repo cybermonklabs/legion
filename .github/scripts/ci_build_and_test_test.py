@@ -2,6 +2,7 @@ import concurrent.futures
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -139,6 +140,10 @@ class BuildAndTestStep(unittest.TestCase):
     @classmethod
     def bash(cls, script, runner, **given):
         environment = dict(cls.environment, RUNNER_TEMP=str(runner), BEP_DIR=str(runner / "bazel-bep"), **given)
+        # Steps run in the tested checkout and call some of its scripts by a relative path.
+        checkout = runner / ".github"
+        if runner.is_dir() and not os.path.lexists(checkout):
+            checkout.symlink_to(ROOT / ".github")
         stopped = []
 
         def stop(reason):
@@ -437,6 +442,23 @@ class PackageResultsTest(LocalBuildStep):
                                      BAZEL_TEST_STREAM=COLD_STREAM.read_text().rstrip("\n"))
         self.assertEqual(ran.returncode, 0, ran.stderr)
 
+    def test_package_check_runs_the_tested_checkouts_copy_even_when_the_base_lacks_it(self):
+        # The step runs the checker from its working directory, the tested checkout, as it ran this
+        # code when the code was in ci.yaml. The comparison base at GITHUB_WORKSPACE can predate it.
+        stream = COLD_STREAM.read_text().rstrip("\n")
+        base = self.temp / "base without the checker"
+        shutil.copytree(ROOT / ".github/scripts", base / ".github/scripts",
+                        ignore=shutil.ignore_patterns("ci-package-results.py"))
+        _, ran = self.build_and_test("checker of the tested checkout", labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
+                                     BAZEL_TEST_STREAM=stream, GITHUB_WORKSPACE=str(base))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        refusing = self.temp / "tested checker refuses"
+        shutil.copytree(ROOT / ".github/scripts", refusing / ".github/scripts")
+        (refusing / ".github/scripts/ci-package-results.py").write_text("import sys\nsys.exit('::error::the tested copy ran')\n")
+        _, ran = self.build_and_test(refusing.name, labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required", BAZEL_TEST_STREAM=stream)
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertIn("::error::the tested copy ran", ran.stderr)
+
     def test_package_check_rejects_missing_start_and_premature_evidence(self):
         progress, fetch, start, *body = COLD_STREAM.read_text().splitlines()
         preamble = [progress, fetch]
@@ -639,6 +661,73 @@ class RecorderTest(LocalBuildStep):
                                 '"$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"', runner)
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(written(runner)["ci-failed-targets"], ("test", "exited", 3, "incomplete", [BUILT], FIRST_ERROR))
+
+    def test_a_command_stopped_with_its_events_still_private_names_what_failed_before_the_clean_up(self):
+        # The test command stopped (test.timeout, no test.exit) before build-service.sh published its event
+        # file, or while it did. Bazel then wrote a failure after the size snapshot.
+        private_value = "grpcs://buildbarn.private.test"
+        stream = events({"id": {"started": {}}, "started": {"command": "test"}},
+                        {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": [f"--remote_executor={private_value}"]}},
+                        summary("//:gazelle_test", "FAILED")) + "\n"
+        for name, publish_stopped in (("before the publish", False), ("in the publish", True)):
+            with self.subTest(name):
+                runner = self.temp / f"private, stopped {name}"
+                state, records, private = runner / "ci-build-and-test", runner / "bazel-bep", runner / "build-service"
+                for directory in (state, records, private / "raw", runner / "testlogs"):
+                    directory.mkdir(parents=True)
+                (runner / "testlogs-path").write_text(f"{runner}/out/testlogs\n")
+                (private / "redact").write_text(f"{private_value}\nbuildbarn.private.test\n")
+                (private / "raw/bep.json").write_text(stream)
+                (state / "command").write_text("test\n")
+                (state / "test.timeout").touch()
+                if publish_stopped:
+                    (private / "partial").mkdir()
+                    (private / "partial/bep.json").write_text(stream[:40])
+                    (records / "REDACTION-INCOMPLETE.txt").write_text("build-service.sh publish ended with status 124.\n")
+                self.assertEqual(self.step("Release report disk reserve", runner).returncode, 0)
+                with (private / "raw/bep.json").open("a") as raw:
+                    raw.write(events(summary("//:after_cleanup", "FAILED")) + "\n")
+                for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
+                    ran = self.step(step, runner)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
+                record = json.loads((records / "ci-failed-targets.json").read_text())
+                self.assertEqual((record["termination"], record["events_read"], record["stopped_at"]),
+                                 ("interrupted", True, len(stream)))
+                self.assertEqual(written(runner)["ci-failed-targets"][4], [("test", "//:gazelle_test", "FAILED")])
+                self.assertEqual([*(private / "raw").iterdir()], [])
+                self.assertFalse((records / "REDACTION-INCOMPLETE.txt").exists())
+                self.assertNotIn(b"private.test", b"".join(path.read_bytes() for path in records.rglob("*") if path.is_file()))
+
+    def test_a_base_whose_helper_has_no_sizes_still_bounds_a_stopped_command(self):
+        # A pull request's run takes ci-build-and-test.sh from its base. A base from before `sizes` and
+        # `publish` accepts only `record`; its Bazel ran here and wrote the published file.
+        old = self.temp / "old base"
+        (old / ".github/scripts").mkdir(parents=True)
+        (old / ".github/scripts/ci-build-and-test.sh").write_text(
+            '[[ $# == 3 && $1 == record ]] || { echo "usage: ci-build-and-test.sh record <producer> <run-id>" >&2; exit 2; }\n'
+            f'exec bash {shlex.quote(str(ROOT / ".github/scripts/ci-build-and-test.sh"))} "$@"\n')
+        stream = events({"id": {"started": {}}, "started": {"command": "test"}}, summary("//:gazelle_test", "FAILED")) + "\n"
+        runner = self.temp / "stopped, old base"
+        state, records = runner / "ci-build-and-test", runner / "bazel-bep"
+        for directory in (state, records, runner / "testlogs"):
+            directory.mkdir(parents=True)
+        (runner / "testlogs-path").write_text(f"{runner}/out/testlogs\n")
+        (records / "bep.json").write_text(stream)
+        (state / "command").write_text("test\n")
+        (state / "test.timeout").touch()
+        ran = self.step("Release report disk reserve", runner, GITHUB_WORKSPACE=str(old))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("usage: ci-build-and-test.sh record", ran.stderr)
+        with (records / "bep.json").open("a") as late:
+            late.write(events(summary("//:after_cleanup", "FAILED")) + "\n")
+        for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
+            ran = self.step(step, runner, GITHUB_WORKSPACE=str(old))
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
+        record = json.loads((records / "ci-failed-targets.json").read_text())
+        self.assertEqual((record["termination"], record["events_read"], record["stopped_at"]), ("interrupted", True, len(stream)))
+        self.assertEqual(written(runner)["ci-failed-targets"][4], [("test", "//:gazelle_test", "FAILED")])
 
     def test_a_full_disk_as_a_command_ends_keeps_its_record_and_fails_the_step(self):
         unread = ("test", "interrupted", None, "incomplete")

@@ -19,6 +19,34 @@ function covers(
   return false;
 }
 
+export function documentContainsSnapshot(doc: Y.Doc, encoded: string): boolean {
+  const wanted = Y.decodeSnapshot(Uint8Array.from(atob(encoded), (byte) => byte.charCodeAt(0)));
+  const live = Y.snapshot(doc);
+  for (const [client, clock] of wanted.sv) {
+    if ((live.sv.get(client) ?? 0) < clock) return false;
+  }
+  for (const [client, ranges] of wanted.ds.clients) {
+    const held = live.ds.clients.get(client) ?? [];
+    let index = 0;
+    for (const range of ranges) {
+      while (index < held.length) {
+        const entry = held[index];
+        if (entry === undefined || entry.clock + entry.len > range.clock) break;
+        index += 1;
+      }
+      const entry = held[index];
+      if (
+        entry === undefined ||
+        entry.clock > range.clock ||
+        entry.clock + entry.len < range.clock + range.len
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 function addsPendingDeletes(before: Uint8Array | null, after: Uint8Array | null): boolean {
   if (after === null) {
     return false;

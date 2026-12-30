@@ -53,8 +53,15 @@ export const AskBlockCard = memo(function AskBlockCard({
     const text = document.textBetween(0, document.content.size, " ", (leaf) =>
       leaf.type.name === "hardbreak" ? "\n" : ""
     );
-    return { document, options: facts.options, text };
-  }, [facts.options, host.node]);
+    return {
+      blockId: facts.blockId,
+      document,
+      multiple: facts.multiple,
+      options: facts.options,
+      text,
+      witness: host.witness,
+    };
+  }, [facts.blockId, facts.multiple, facts.options, host.node, host.witness]);
   useLayoutEffect(() => {
     host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
   }, [host, facts.state]);
