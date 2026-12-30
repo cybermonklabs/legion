@@ -18,9 +18,6 @@ export function fakeBrokerToken(answer: FakeIntrospection): string {
   return fakeBrokerTokenPrefix + Buffer.from(JSON.stringify(answer)).toString("base64url");
 }
 
-// The members of an EC public key that its RFC 7638 thumbprint reads. A JsonWebKey is one; the
-// structural type keeps this file free of the DOM lib, which pi-legion's typecheck (through
-// api.ts) does not load.
 interface ThumbprintKey {
   readonly crv?: string;
   readonly kty?: string;
