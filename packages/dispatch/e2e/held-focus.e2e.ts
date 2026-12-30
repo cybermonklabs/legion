@@ -563,6 +563,19 @@ for (const label of ["Ask back instead", "answer box"] as const) {
   });
 }
 
+test("Inbox picked option keeps keyboard focus while b asks back", async ({ page }) => {
+  const { ask, issue } = await seedAsk();
+  await page.goto("/");
+  const card = await askCard(page, ask.id);
+  const ship = card.getByRole("radio", { exact: true, name: "Ship" });
+  await ship.check();
+  await card.getByLabel("Your answer").fill("How does this fit our release plan?");
+  await checkPress(ship, "picked option", /Sending/, "POST", issueURL(issue.key, "/comments"), {
+    busyIn: button(card, "Sending…"),
+    key: "b",
+  });
+});
+
 for (const label of ["Decline", "decline note box"] as const) {
   test(`${label} keeps keyboard focus while declining an ask`, async ({ page }) => {
     const { ask } = await seedAsk();

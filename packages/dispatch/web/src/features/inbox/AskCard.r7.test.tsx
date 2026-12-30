@@ -6,6 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -102,10 +103,11 @@ test("an open question's menu holds its other actions in three groups, each with
 
 test("`b` sends the box as a question back over a picked option, and leaves the action Answer", async () => {
   const user = userEvent.setup();
-  const posted = answerIssueComments().mockImplementation(
-    () => Promise.withResolvers<Comment>().promise
-  );
-  const { view } = renderCard(keyedCard(openAsk()));
+  const reply = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockReturnValue(reply.promise);
+  const ask = openAsk();
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const { view } = renderCard(keyedCard(ask));
   try {
     const ship = await card().findByRole("radio", { name: /^Ship/ });
     expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
@@ -114,17 +116,19 @@ test("`b` sends the box as a question back over a picked option, and leaves the 
     const box = card().getByLabelText("Your answer");
     await user.click(box);
     await user.paste("Can we wait for the freeze?");
-    act(() => ship.focus());
-    await user.keyboard("b");
-    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await pressHeld(user, ship, { name: "Ship", press: "b", sent: () => posted.mock.calls.length });
     expect(posted.mock.calls[0]?.[1]).toEqual({
       ask_id: "ask-1",
       body: "Can we wait for the freeze?",
     });
-    expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
+    expect(card().getByRole("button", { name: "Sending…" })).toBeTruthy();
+
+    await act(async () => reply.resolve(sentBack));
+    expect(await card().findByRole("button", { name: "Answer" })).toBeTruthy();
     expect(card().queryByRole("button", { name: "Ask back" })).toBe(null);
   } finally {
     view.unmount();
+    getAsk.mockRestore();
   }
 });
 

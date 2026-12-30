@@ -1295,6 +1295,7 @@ for (const when of [
         );
       }
       expect(sent()).toEqual(["alice/one"]);
+      expect(alices.isMutating()).toBe(2);
       if (when.startsWith("the session")) {
         signIn(undefined);
         await screen.findByRole("link", { name: "Sign in with Google" });

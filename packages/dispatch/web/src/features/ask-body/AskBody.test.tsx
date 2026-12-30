@@ -14,11 +14,12 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask, AskWithTrees } from "../../api/types";
+import type { Ask, AskWithTrees, Comment } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
+import { commentRecord } from "../issue-page/composer-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
@@ -296,7 +297,8 @@ for (const [name, ask, pick] of [
 ] as const) {
   test(`on ${name}, the menu's Ask back sends the box as a question back at once`, async () => {
     const user = userEvent.setup();
-    const posted = answerIssueComments();
+    const reply = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments().mockReturnValue(reply.promise);
     const view = draw(<Body ask={ask} />);
     try {
       const root = bodyOf(view.container);
@@ -313,7 +315,14 @@ for (const [name, ask, pick] of [
         ask_id: ask.id,
         body: "Can we wait for the freeze?",
       });
-      expect(action).toHaveTextContent(/^(Answer|Answering…)/);
+      expect(action).toHaveTextContent(/^Sending…$/);
+      await user.click(action);
+      expect(posted).toHaveBeenCalledTimes(1);
+
+      await act(async () =>
+        reply.resolve(commentRecord("asked-back", { id: "alice", kind: "user" }, "Can we wait?"))
+      );
+      await waitFor(() => expect(action).toHaveTextContent(/^Answer$/));
       expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
     } finally {
       view.unmount();

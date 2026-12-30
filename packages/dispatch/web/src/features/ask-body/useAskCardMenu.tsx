@@ -240,16 +240,12 @@ export function useAskCardMenu({
         ],
       ];
   const actionLabel = asksBack ? ASK_FORM_WORDS.ask_back : ASK_FORM_WORDS.answer;
-  const actionBusy = asksBack
-    ? questionBackOut
-      ? ASK_FORM_WORDS.sending
-      : uploading
-        ? ASK_FORM_WORDS.ask_back
-        : undefined
+  const actionBusy = questionBackOut
+    ? ASK_FORM_WORDS.sending
     : refusing && answerOut
       ? ASK_FORM_WORDS.answering
       : uploading
-        ? ASK_FORM_WORDS.answer
+        ? actionLabel
         : undefined;
   const actionRefusal = sendsQuestionBack ? clarificationRefusal : answerRefusal;
   const actionMark = asksBack
