@@ -122,6 +122,15 @@ export async function openCardMore(card: Locator): Promise<Locator> {
   return menu;
 }
 
+export async function openFootConversation(scope: Locator): Promise<void> {
+  const line = scope.locator("[data-foot-line]");
+  await expect(line, "the conversation's line in the foot").toBeVisible();
+  await expect(async () => {
+    if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
+    await expect(line).toHaveAttribute("aria-expanded", "true", { timeout: 1_000 });
+  }, "the conversation in the foot is open").toPass({ timeout: 15_000 });
+}
+
 export function listScrollTop(page: Page): Promise<number> {
   return page.evaluate(() => {
     const list = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');

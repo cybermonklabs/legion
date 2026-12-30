@@ -20,6 +20,7 @@ import {
   backToList,
   inboxList,
   inboxPane,
+  openFootConversation,
   paneScroller,
   readingViewOf,
   selectRow,
@@ -27,7 +28,7 @@ import {
 import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
-import { expand, verticalOrder } from "./threads-order";
+import { documentOrder, expand } from "./threads-order";
 import { asUser } from "./users";
 
 type Order = "newest" | "oldest";
@@ -126,6 +127,10 @@ async function seedThreads(): Promise<Seeded> {
   };
 }
 
+function footReplies(thread: Drawn): Locator {
+  return thread.scope.locator("[data-held-foot] [data-foot-replies]");
+}
+
 function parts(thread: Drawn): Record<string, Locator> {
   const named: Record<string, Locator> = {};
   if (thread.root !== undefined) {
@@ -135,7 +140,7 @@ function parts(thread: Drawn): Record<string, Locator> {
     named[`option-${index + 1}`] = thread.scope.getByRole("radio", { exact: true, name: label });
   });
   thread.replies.forEach((line, index) => {
-    named[`reply-${index + 1}`] = thread.scope.getByText(line).first();
+    named[`reply-${index + 1}`] = footReplies(thread).getByText(line).first();
   });
   named.box = thread.box;
   return named;
@@ -150,11 +155,17 @@ function newestLast(thread: Drawn): string[] {
 
 async function expectNewestLast(thread: Drawn, what: string): Promise<void> {
   await expect
-    .poll(() => verticalOrder(parts(thread)), { message: `${thread.name}, ${what}` })
+    .poll(() => documentOrder(parts(thread)), { message: `${thread.name}, ${what}` })
     .toEqual(newestLast(thread));
   expect(
     await thread.box.evaluate((box) => box.closest("[data-held-foot]") !== null),
     `${thread.name}, ${what}: its box stands in the foot held at the column's bottom`
+  ).toBe(true);
+  const area = await footReplies(thread).boundingBox();
+  const box = await thread.box.boundingBox();
+  expect(
+    area !== null && box !== null && area.y + area.height <= box.y + 1,
+    `${thread.name}, ${what}: its replies stand above the box`
   ).toBe(true);
 }
 
@@ -165,18 +176,9 @@ async function expectFoldOpen(thread: Drawn): Promise<void> {
   ).toHaveAttribute("aria-expanded", "true");
 }
 
-async function openConversation(thread: Drawn): Promise<void> {
-  const line = thread.scope.locator("[data-held-foot] [data-foot-line]");
-  if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
-  await expect(line, `${thread.name}: its conversation is open`).toHaveAttribute(
-    "aria-expanded",
-    "true"
-  );
-}
-
 async function openFold(thread: Drawn): Promise<void> {
   const count = thread.folded;
-  await openConversation(thread);
+  await openFootConversation(thread.scope);
   await thread.scope
     .getByRole("button", { name: `Show ${count} earlier ${count === 1 ? "reply" : "replies"}` })
     .click();
@@ -205,7 +207,7 @@ async function switchBothWays(
 ): Promise<void> {
   const boxes = {
     pane: paneScroller(page),
-    replies: thread.scope.locator("[data-held-foot] [data-foot-replies]"),
+    replies: footReplies(thread),
   };
   const before = await scrollPositions(page, boxes);
   const expectAfterSwitch = async (order: Order) => {

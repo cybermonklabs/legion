@@ -5,13 +5,14 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { openAgents } from "./agents";
 import { listMyReplies } from "./api";
 import { drawer } from "./inbox-drawer";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { inboxPane, openFootConversation, selectRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import {
   collapsedParts,
   DECISION_BLOCK,
+  documentOrder,
   expand,
   FOLD_ORDERS,
   foldParts,
@@ -120,19 +121,25 @@ test("a margin thread and the Conversation show every reply in the chosen order"
   }
 });
 
-async function expectOrderAndHeldBox(
+async function expectOldestFirstWithHeldBox(
   page: Page,
   body: Locator,
-  expected: readonly string[],
   what: string
 ): Promise<void> {
-  const { box: inThread, ...parts } = collapsedParts(
-    body,
-    4,
-    body.getByRole("textbox", { name: "Reply" })
-  );
-  expect(await verticalOrder(parts), what).toEqual(expected);
-  await expect(inThread, `${what}: a Reply box among the thread's turns`).toHaveCount(0);
+  const foot = inboxPane(page).locator("[data-held-foot]");
+  await openFootConversation(foot);
+  const replies = foot.locator("[data-foot-replies]");
+  const parts = {
+    fold: replies.getByRole("button", { name: "Show 4 earlier replies" }),
+    "reply-5": replies.getByText(REPLIES[4] ?? "").first(),
+    "reply-6": replies.getByText(REPLIES[5] ?? "").first(),
+    root: body.getByText(ROOT).first(),
+  };
+  expect(await documentOrder(parts), what).toEqual(["root", "fold", "reply-5", "reply-6"]);
+  await expect(
+    body.getByRole("textbox", { name: "Reply" }),
+    `${what}: a Reply box among the thread's turns`
+  ).toHaveCount(0);
   const boxes = inboxPane(page).getByRole("textbox", { name: "Reply" });
   await expect(boxes, `${what}: the column's Reply boxes`).toHaveCount(1);
   await expect(boxes, what).toBeVisible();
@@ -142,7 +149,7 @@ async function expectOrderAndHeldBox(
   ).toBe(true);
 }
 
-test("the Inbox's pane, its reading view and the drawer's card read a thread in the chosen order, and keep it over a reload", async ({
+test("the Inbox's pane and its reading view read a thread oldest first in the foot whatever the chosen order, and the drawer's card reads it in the chosen order kept over a reload", async ({
   browser,
 }) => {
   const scene = await seedThreads();
@@ -156,47 +163,36 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
 
     await setThreadOrder(page, "oldest");
     let body = await openInPane(page, id);
-    await expectOrderAndHeldBox(
-      page,
-      body,
-      ["root", "fold", "reply-5", "reply-6"],
-      "the pane, oldest first"
-    );
+    await expectOldestFirstWithHeldBox(page, body, "the pane, Thread order oldest");
     expect(
-      await inboxPane(page).evaluate((pane, text) => {
-        let scroller = pane;
-        for (const candidate of pane.querySelectorAll<HTMLElement>("*")) {
-          const overflow = window.getComputedStyle(candidate).overflowY;
-          if (overflow === "auto" || overflow === "scroll") {
-            scroller = candidate;
-            break;
-          }
-        }
-        const fifth = [...pane.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")].find(
-          (turn) => (turn.textContent ?? "").includes(text)
-        );
-        if (fifth === undefined) return false;
-        const box = scroller.getBoundingClientRect();
-        const rect = fifth.getBoundingClientRect();
-        return rect.bottom > box.top && rect.top < box.bottom;
-      }, REPLIES[4] ?? "")
+      await inboxPane(page)
+        .locator("[data-held-foot] [data-foot-replies]")
+        .evaluate((area, text) => {
+          const fifth = [...area.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")].find(
+            (turn) => (turn.textContent ?? "").includes(text)
+          );
+          if (fifth === undefined) return false;
+          const box = area.getBoundingClientRect();
+          const rect = fifth.getBoundingClientRect();
+          return rect.bottom > box.top && rect.top < box.bottom;
+        }, REPLIES[4] ?? ""),
+      "the first unread reply stands in view in the foot's replies"
     ).toBe(true);
 
     await setThreadOrder(page, "newest");
     body = await openInPane(page, id);
-    const newest = ["root", "reply-6", "reply-5", "fold"];
-    await expectOrderAndHeldBox(page, body, newest, "the pane, newest first");
+    await expectOldestFirstWithHeldBox(page, body, "the pane, Thread order newest");
 
     await page.reload();
     body = await openInPane(page, id);
-    await expectOrderAndHeldBox(page, body, newest, "the pane, newest first, after a reload");
+    await expectOldestFirstWithHeldBox(page, body, "the pane, Thread order newest, after a reload");
 
     await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/");
     await selectRow(page, id);
     body = inboxPane(page).locator("[data-inbox-thread-body]");
     await expect(page.getByTestId("inbox-reading-view")).toBeVisible();
-    await expectOrderAndHeldBox(page, body, newest, "the reading view, newest first");
+    await expectOldestFirstWithHeldBox(page, body, "the reading view, Thread order newest");
     await openAgents(page);
     await page.keyboard.press("i");
     const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-inbox-thread-body]`);
@@ -222,13 +218,16 @@ test("an unread reply is never folded: with 3 to 6 unread the fold holds only 1 
     await holdReadMarks(page);
     await page.goto("/");
     await setThreadOrder(page, "oldest");
-    const body = await openInPane(page, replyRowId(scene.comment));
-    await expect(body.getByRole("button", { name: "Show 2 earlier replies" })).toBeVisible();
-    await expect(body.locator("[data-inbox-thread-turn]")).toHaveCount(5);
+    await openInPane(page, replyRowId(scene.comment));
+    const foot = inboxPane(page).locator("[data-held-foot]");
+    await openFootConversation(foot);
+    const replies = foot.locator("[data-foot-replies]");
+    await expect(replies.getByRole("button", { name: "Show 2 earlier replies" })).toBeVisible();
+    await expect(replies.locator("[data-inbox-thread-turn]")).toHaveCount(4);
     for (const reply of REPLIES.slice(2)) {
-      await expect(body.getByText(reply)).toBeVisible();
+      await expect(replies.getByText(reply)).toBeVisible();
     }
-    await expect(body.getByText(REPLIES[1] ?? "")).toHaveCount(0);
+    await expect(inboxPane(page).getByText(REPLIES[1] ?? "")).toHaveCount(0);
   } finally {
     await alice.close();
   }

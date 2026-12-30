@@ -120,14 +120,16 @@ export async function readAskThrough(
   await markThreadRead(askId, replies[through - 1]?.created_at ?? "");
 }
 
-export async function verticalOrder(items: Record<string, Locator>): Promise<string[]> {
+type Measure = "document" | "top";
+
+async function orderBy(items: Record<string, Locator>, measure: Measure): Promise<string[]> {
   const parts = Object.entries(items);
   for (const [, locator] of parts) {
     await expect(locator.first()).toBeVisible();
   }
   const page = parts[0]?.[1].page();
   if (page === undefined) return [];
-  const tops = await standingValue("a part", async () => {
+  const places = await standingValue("a part", async () => {
     const taken = await Promise.allSettled(
       parts.map(([, locator]) => locator.first().elementHandle())
     );
@@ -137,11 +139,18 @@ export async function verticalOrder(items: Record<string, Locator>): Promise<str
         return result.value;
       });
       return await page.evaluate(
-        (elements) =>
-          elements.every((element) => element.getClientRects().length > 0)
-            ? elements.map((element) => element.getBoundingClientRect().y)
-            : null,
-        nodes
+        ({ by, elements }) => {
+          if (!elements.every((element) => element.getClientRects().length > 0)) return null;
+          if (by === "top") return elements.map((element) => element.getBoundingClientRect().y);
+          return elements.map(
+            (element) =>
+              elements.filter(
+                (other) =>
+                  (other.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+              ).length
+          );
+        },
+        { by: measure, elements: nodes }
       );
     } finally {
       await Promise.all(
@@ -151,14 +160,22 @@ export async function verticalOrder(items: Record<string, Locator>): Promise<str
   });
   return parts
     .map(([name], index): [string, number] => {
-      const top = tops[index];
-      if (typeof top !== "number") {
-        throw new Error(`a part never stood on the page for one read: no top for ${name}`);
+      const place = places[index];
+      if (typeof place !== "number") {
+        throw new Error(`a part never stood on the page for one read: no ${measure} for ${name}`);
       }
-      return [name, top];
+      return [name, place];
     })
     .sort((left, right) => left[1] - right[1])
     .map(([name]) => name);
+}
+
+export function verticalOrder(items: Record<string, Locator>): Promise<string[]> {
+  return orderBy(items, "top");
+}
+
+export function documentOrder(items: Record<string, Locator>): Promise<string[]> {
+  return orderBy(items, "document");
 }
 
 export function collapsedParts(
