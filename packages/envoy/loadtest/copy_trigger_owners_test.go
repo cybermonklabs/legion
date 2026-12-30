@@ -142,6 +142,7 @@ var (
 		"search_coverage_issues": "rebuild recomputes each issue's row, whatever its triggers wrote",
 
 		"meaning_vectors":             "the trigger clears a vector whose embedding changed, and the copy changes an embedding's times alone",
+		"search_upkeep_window_slots":  "the trigger counts up the rows it locks for its transaction, and no reader takes the count",
 		"user_agent_thread_dismissed": "the trigger clears a mark at a later message, and the source's marks already follow all its messages",
 	}
 )
@@ -384,7 +385,7 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 
 func copyPausedNames(t *testing.T, ctx context.Context, pool *store.Pool) map[[2]string]bool {
 	t.Helper()
-	rows, err := pool.Query(ctx, copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyReviewPinTriggers, copyStepOrderTriggers, copyWrittenVersionTriggers))
+	rows, err := pool.Query(ctx, copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyReviewPinTriggers, copyStepOrderTriggers, copyUpkeepTriggers, copyWrittenVersionTriggers))
 	if err != nil {
 		t.Fatalf("read the triggers the multiply pauses: %v", err)
 	}
