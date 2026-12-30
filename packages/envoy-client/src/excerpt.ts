@@ -56,12 +56,19 @@ function redactServerUrls(text: string): string {
   return text.replace(
     /(?<![\w+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"`<>]+|(?<![\w/:])\/\/[^\s"`<>]+|(?<![\w/@.-])((?:[^\s"`<>/@]+@)?(?:[a-z0-9-]+\.)+[a-z]{2,63}(?::[0-9]{1,5})?\/[^\s"`<>]*[?#][^\s"`<>]+)|(?<![\w/@.:+-])((?:[a-z0-9_.~%+-][^\s"`<>?#/@:]*)?\/[^\s"`<>?#]*[?#][^\s"`<>]+)/gi,
     (found: string, bareHost: string | undefined, relative: string | undefined, at: number) => {
-      // Keep a closing quote only when the source opened one. Other trailing
-      // punctuation may belong to a query value and must pass through masking.
+      // Keep a closing quote only when the source opened one.
       const quotedEnd = text[at - 1] === "'" ? /'[),.;]*$/.exec(found) : null;
-      const address = quotedEnd === null ? found : found.slice(0, quotedEnd.index);
+      const quoted = quotedEnd === null ? found : found.slice(0, quotedEnd.index);
       const base = "https://dispatch.invalid";
-      const url = URL.parse(bareHost === undefined ? address : `https://${address}`, base);
+      const scheme = bareHost === undefined ? "" : "https://";
+      // Trailing punctuation inside a query value or a private fragment may be
+      // part of that value, so it is masked with it. After a host, port or path
+      // it ends the sentence, so it stays outside the address.
+      const whole = URL.parse(scheme + quoted, base);
+      const masksTail = whole !== null && (whole.search !== "" || whole.hash.includes("="));
+      const address = masksTail ? quoted : quoted.replace(/[),.;']+$/, "");
+      const closing = found.slice(address.length);
+      const url = masksTail ? whole : URL.parse(scheme + address, base);
       if (url === null) return REDACTED;
       const privateFragment = url.hash.includes("=");
       if (!url.username && !url.password && !url.search && !privateFragment) return found;
@@ -85,14 +92,14 @@ function redactServerUrls(text: string): string {
       }
       if (privateFragment) url.hash = REDACTED;
       if (relative !== undefined) {
-        return `${address.split(/[?#]/, 1)[0]}${url.search}${url.hash}${quotedEnd?.[0] ?? ""}`;
+        return `${address.split(/[?#]/, 1)[0]}${url.search}${url.hash}${closing}`;
       }
       const safe = address.startsWith("//")
         ? url.href.slice(url.protocol.length)
         : bareHost === undefined
           ? url.href
           : url.href.slice("https://".length);
-      return safe + (quotedEnd?.[0] ?? "");
+      return safe + closing;
     }
   );
 }

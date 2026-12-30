@@ -93,6 +93,24 @@ test.each([
   expect(shown).toBe(`Sign in at ${path}?code=[redacted] then contact support.`);
 });
 
+test.each([
+  ["a port", "https://sso.example.invalid:8443", "https://sso.example.invalid:8443", "."],
+  ["a path", "https://docs.example.invalid/guide", "https://docs.example.invalid/guide", ")."],
+  [
+    "a path with user information",
+    `https://user:${fixtureSecret("password")}@docs.example.invalid/guide`,
+    "https://docs.example.invalid/guide",
+    ").",
+  ],
+] as const)(
+  "an excerpt keeps sentence punctuation after %s outside the address",
+  (_as, address, shown, tail) => {
+    expect(excerpt(`A redirect to ${address}${tail} The client did not follow it.`, [])).toBe(
+      `A redirect to ${shown}${tail} The client did not follow it.`
+    );
+  }
+);
+
 // If this test fails because it is brittle, delete it.
 test("the JWS pattern does bounded work on twenty pages that start a JWS at every fourth character", () => {
   for (let page = 0; page < 20; page += 1) {
