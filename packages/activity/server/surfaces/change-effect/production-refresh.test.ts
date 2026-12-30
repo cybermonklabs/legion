@@ -172,10 +172,12 @@ test(
     (await productionRefresh(repo, database, refreshAnswers([repo.merged], [], true))).close();
     // main is rewritten to a history that shares no commit with the old one.
     await repo.run("switch", "-q", "--orphan", "rewritten");
-    await repo.commit("new first");
-    const newSecond = await repo.commit("new second");
-    await repo.commit("new third");
-    const newTip = await repo.commit("new fourth");
+    const [, newSecond, , newTip] = await repo.commitEmptySeries(
+      "refs/heads/rewritten",
+      undefined,
+      ["new first", "new second", "new third", "new fourth"]
+    );
+    if (!newSecond || !newTip) throw new Error("The rewritten branch is missing commits");
     await repo.run("branch", "-q", "-f", "main", newTip);
     await repo.run("switch", "-q", "main");
     await repo.run("branch", "-q", "-D", "rewritten");
@@ -523,8 +525,11 @@ test(
     useRowGuard(gitRowGuardMs);
     const repo = await origin(await temp());
     await repo.run("switch", "-q", "-c", "release", repo.first);
-    const changes: string[] = [];
-    for (let index = 0; index < 40; index++) changes.push(await repo.commit(`release ${index}`));
+    const changes = await repo.commitEmptySeries(
+      "refs/heads/release",
+      repo.first,
+      Array.from({ length: 40 }, (_, index) => `release ${index}`)
+    );
     await repo.run("switch", "-q", "main");
     const reach = [9, 33, 39];
     const heads = [...reach.map((index) => changes[index] ?? ""), repo.merged];

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "producer_pin": "e8384fc486d020773d3e527183a2d7105fe62811",
-  "contract_sha256": "bb39b269c9c9cb9fc2fa6da8d0b1234b8a89934fa89a4f7f6f1dee1a72f6cd9c",
+  "contract_sha256": "62052414198d5da8742cf39175a464bd83c0ea86fd1377c551438c3e93f41cd9",
   "dispatch_grammar_vocabulary": [
     "access_group.changed",
     "architecture.sync_failed",
@@ -4468,7 +4468,8 @@
       "wrapper": false,
       "exception_wrapper": false,
       "credit": false,
-      "dispatch_issue": false
+      "dispatch_issue": false,
+      "family_claim": ["notifications", "envoy", "brokerwake"]
     }
   ]
 }

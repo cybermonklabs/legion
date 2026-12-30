@@ -183,6 +183,7 @@ class Publisher:
     kind: str
     number: int | None
     exception_wrapper: bool
+    family_claim: tuple[str, ...] = ()
     wrapped_by: str | None = None
 
     def wrap(self, prefix, key):
@@ -190,7 +191,8 @@ class Publisher:
             return tuple(dataclasses.replace(pattern, prefix=prefix + pattern.prefix) for pattern in patterns)
 
         return dataclasses.replace(self, anchors=wrap_patterns(self.anchors), grammar=wrap_patterns(self.grammar),
-                                   traffic=wrap_patterns(self.traffic), kind='other', number=None, wrapped_by=key)
+                                   traffic=wrap_patterns(self.traffic), kind='other', number=None,
+                                   family_claim=(), wrapped_by=key)
 
 
 def slot_options(slot):
@@ -272,7 +274,8 @@ def compile_publisher(row):
     number = next((slot['index'] for slot in slots if slot.get('name') == 'number'), None) if pr == 'numbered' else None
     kind = 'pull_request' if pr else 'dispatch' if row['dispatch_issue'] else 'other'
     return Publisher(row['key'], row['origin'], anchors, tuple(grammar), tuple(traffic), kind, number,
-                     exception_wrapper=row.get('exception_wrapper', True))
+                     exception_wrapper=row.get('exception_wrapper', True),
+                     family_claim=tuple(row.get('family_claim', ())))
 
 
 def compile_publishers(facts):
@@ -542,6 +545,10 @@ def pr_topic(tokens, repository, matches):
 def envoy_filter(topic, repository, at=None, *, packed=False):
     tokens = wire_tokens(topic)
     if tokens is None:
+        return 'corrupt'
+    if any(tuple(tokens[:len(row.family_claim)]) == row.family_claim
+           and not any(shape.matches(tokens) for shape in row.grammar)
+           for row in PUBLISHER_CLAIMS):
         return 'corrupt'
     credited = [row for row in PUBLISHERS if any(
         (shape.since is None or at is not None and at >= shape.since) and shape.matches(tokens)
@@ -1545,6 +1552,7 @@ def json_doc(path):
 
 
 PUBLISHERS = compile_publishers(json_doc(os.path.join(DATA_DIR, 'envoy-publisher-facts.json')))
+PUBLISHER_CLAIMS = tuple(row for row in PUBLISHERS if row.family_claim)
 
 
 def sha(path):

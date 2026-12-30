@@ -43,6 +43,7 @@ type PublisherFact = {
   matcher: boolean;
   wrapper: boolean;
   exception_wrapper?: boolean;
+  family_claim?: readonly string[];
   credit: boolean;
   pr?: "numbered" | "numberless";
   dispatch_issue: boolean;
@@ -62,6 +63,7 @@ type Publisher = {
   origin: PublisherFact["origin"];
   grammar: readonly Shape[];
   anchors: readonly Shape[];
+  familyClaim?: readonly string[];
   credit: readonly Credit[];
   pr?: PublisherFact["pr"];
   dispatchIssue: boolean;
@@ -221,6 +223,7 @@ function compile(row: PublisherFact): Publisher {
     origin: row.origin,
     grammar,
     anchors,
+    familyClaim: row.family_claim,
     credit: row.credit ? (credit ?? grammar.map((shape) => ({ shape, since }))) : [],
     pr: row.pr,
     dispatchIssue: row.dispatch_issue,
@@ -243,6 +246,7 @@ function wrap(row: Publisher, prefix: readonly string[]): Publisher {
     ...row,
     anchors: row.anchors.map(prefixShape),
     grammar: row.grammar.map(prefixShape),
+    familyClaim: undefined,
     credit: row.credit.map(({ shape, since }) => ({ shape: prefixShape(shape), since })),
     pr: undefined,
     dispatchIssue: false,
@@ -251,6 +255,7 @@ function wrap(row: Publisher, prefix: readonly string[]): Publisher {
 
 const rows = facts.rows as readonly PublisherFact[];
 const unwrapped = rows.filter((row) => row.matcher && !row.wrapper).map(compile);
+const claimed = unwrapped.filter((row) => row.familyClaim !== undefined);
 const wrapper = rows.find((row) => row.wrapper && !row.matcher);
 const wrapperPrefix = wrapper?.slots.map(literal);
 const wrapped =
@@ -323,6 +328,12 @@ export function envoyFilter(
     tokens.includes("") ||
     tokens.slice(0, -1).includes(">")
   )
+    return "corrupt";
+
+  const claim = claimed.find((row) =>
+    row.familyClaim?.every((token, index) => tokens[index] === token)
+  );
+  if (claim !== undefined && !claim.grammar.some((shape) => intersects(tokens, shape)))
     return "corrupt";
 
   const matched = publishers.filter((row) =>

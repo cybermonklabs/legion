@@ -3804,6 +3804,38 @@ test("broker wake and Dispatch keep their own filters in a confirmed subscriptio
   }
 });
 
+test.each([
+  ["bare prefix", "envoy.brokerwake"],
+  ["dotted session", "notifications.envoy.brokerwake.bad.session"],
+  ["embedded wildcard", "envoy.brokerwake.bad*session"],
+  ["extra wildcard token", "notifications.envoy.brokerwake.*.>"],
+])("malformed broker wake %s stops a confirmed declared wait", (_, wake) => {
+  const orders = [[wake], [wake, brokerWakeIssue], [brokerWakeIssue, wake]];
+  const declaredWaits = [declare(0, 2000, "another agent")];
+  for (const topics of orders) {
+    const field = topics.join(" ");
+    const set = recordedEnvoyWait(field);
+    const direct = splitSession(
+      recoveryInput([...set.intervals], { set, declaredWaits }),
+      exact(0, 2000)
+    );
+    expect(direct.slices.map(topicSlice)).toEqual([
+      ["cause_unknown", 0n, 2_000_000_000n, "gap", [source("intervals", field, "corrupt")]],
+    ]);
+
+    const subscription = splitSession(
+      recoveryInput([iv("message_wait", 0, 2000)], {
+        declaredWaits,
+        envoyCalls: [envoy(0, "subscribe", topics)],
+      }),
+      exact(0, 2000)
+    );
+    expect(subscription.slices.map(topicSlice)).toEqual([
+      ["cause_unknown", 0n, 2_000_000_000n, "gap", [source("envoyCalls", wake, "corrupt")]],
+    ]);
+  }
+});
+
 const qualifiedDependency =
   "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.workflow.task.dependency_changed";
 const legacyDependency = "notifications.dispatch.issue.EXAMPLE-1.workflow.task.dependency_changed";
