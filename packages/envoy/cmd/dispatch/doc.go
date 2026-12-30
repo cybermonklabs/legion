@@ -256,7 +256,8 @@
 // envoy_dispatch_outbox_publish_failures_total{reason} counts one failure for each destination an
 // outbox attempt did not reach. denied is a connection publish permission refusal. refused is a
 // permanent NATS envelope or subject refusal. unanswered means NATS took a forward but the stream
-// did not acknowledge the copy. failed covers other failures.
+// did not acknowledge the copy. role_service means the role service did not take the copy.
+// send_window means a post's send limit passed before its request started. failed covers other failures.
 //
 // envoy_dispatch_outbox_role_forwards_held_total{holder_state} counts a role forward that waits
 // for its holder without sending. unresponsive means the holder is past the live window. undated

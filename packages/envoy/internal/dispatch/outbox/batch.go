@@ -233,6 +233,7 @@ type chainSend struct {
 	turn          *model.SendTurn
 	launchedAhead bool
 	published     string
+	triedAt       time.Time
 }
 
 func (s *chainSend) envelope() contracts.Envelope {
@@ -256,7 +257,7 @@ const chainRelayWindow = 4
 // reached with nothing to send (roleForward.skip), for a copy D4 skipped, or for one waiting on a
 // mention still being sent, none of which delivers anything to anyone.
 func (s *chainSend) sent() bool {
-	if s.dest.forward != nil && s.dest.forward.skip != "" {
+	if s.dest.forward != nil && s.dest.forward.skip != "" || errors.Is(s.err, errPastRoleLimit) {
 		return false
 	}
 	switch s.state {
@@ -621,6 +622,17 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if send.intentKey != "" {
 			routed.DedupeKey = send.intentKey
 		}
+		if forward := send.dest.forward; forward != nil && forward.skip == "" {
+			now := deps.now()
+			if send.event.pastRoleLimit(send.dest.role, now) {
+				send.answer = failedAnswer(errPastRoleLimit)
+				inflight = append(inflight, c)
+				return
+			}
+			if send.triedAt.IsZero() {
+				send.triedAt = now
+			}
+		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
 			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
@@ -687,6 +699,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					"event_id", send.event.event.ID, "topic", send.dest.subject)
 			}
 			send.state = reached
+		case errors.Is(err, errPastRoleLimit):
+			send.state = refused
 		case errors.Is(err, bus.ErrRefused):
 			// Refused the same way however often it is retried (the envelope is past the server's
 			// max payload, or its subject past NATS's limit or holding whitespace, as an unbounded
@@ -750,6 +764,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				deps.countPublishFailure("denied")
 			case hold != nil:
 				deps.countRoleForwardHeld(hold.heldState)
+			case errors.As(err, new(sendWindowWait)):
+				deps.countPublishFailure("send_window")
 			case send.awaitsRoleService():
 				deps.countPublishFailure("role_service")
 			case forwardUnanswered(send.dest.forward != nil, err):

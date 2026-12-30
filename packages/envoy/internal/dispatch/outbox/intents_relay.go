@@ -18,6 +18,12 @@ import (
 // sent (sendState waiting): nothing failed, and the next read decides who sends the attempt.
 var errIntentLeftToLaterRelease = errors.New("delivery intent relay: a later release sends this attempt")
 
+const eventAwaitsSendWindow = "dispatch outbox: event waits for its post's send window"
+
+type sendWindowWait struct{ text string }
+
+func (e sendWindowWait) Error() string { return e.text }
+
 // relayIntentDestination relays one intent destination inside an event batch (sendChains): it
 // checks the hold's deadline first, then relays the intent with turn - its turn on its chain
 // (model.SendTurn), nil where no turn applies - in a goroutine (relayWithTurn) answering on a
@@ -69,6 +75,10 @@ func relayIntentDestination(
 		}
 		if outcome.LeftToLaterRelease {
 			answer <- errIntentLeftToLaterRelease
+			return
+		}
+		if outcome.SendWindowPassed {
+			answer <- sendWindowWait{text: outcome.Error}
 			return
 		}
 		if outcome.AwaitsRoleService {
