@@ -9,7 +9,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
 
@@ -168,6 +170,22 @@ func TestAJobThatRanIsNotForgottenWhenATurnEndsBeforeTheAgentReadsOfIt(t *testin
 		pass(time.Minute)
 		wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
 		pass(time.Minute)
+		wantHeld(t, r, "job:One")
+	})
+}
+
+func TestTheJobsOfATurnInWhichTheProgramDiedAreInTheJournalWhenItEnds(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, script := scripted(t)
+		script.took = []agentrun.Job{{ID: "job:One", Name: "job One"}}
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return agentruntest.Outcome{Error: &acp.RequestError{Code: 1001, Message: "The program was killed."}}
+		}
+		r.turn("m-1", "Do it.").next()
+		pass(time.Millisecond)
 		wantHeld(t, r, "job:One")
 	})
 }

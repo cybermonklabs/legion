@@ -307,6 +307,7 @@ func (r *runner) saveEnd(t *turn) error {
 	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
 		ending.NextTry = r.nextTry(ending.Error)
 	}
+	r.running = running(r.program.Background()) // The end can say that the program died, with no update after it.
 	r.saveRunning()
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {

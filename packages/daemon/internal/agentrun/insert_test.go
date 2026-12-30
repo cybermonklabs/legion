@@ -31,15 +31,23 @@ type jobs struct {
 // script is what a test decides about a program with jobs, over all its runs. Untold is what the program
 // says of a job with the key untold when the runner asks, and asked counts how often it does. While unread
 // is set, nobody can read the conversation. A silent program says nothing beside the answer to a prompt, as
-// Codex does.
+// Codex does. When a prompt fails, the jobs in took run instead of those that an update showed, as when Codex
+// dies in the turn.
 type script struct {
+	took   []agentrun.Job
+	failed atomic.Bool
 	untold atomic.Value
 	asked  atomic.Int64
 	unread atomic.Bool
 	silent bool
 }
 
-func (p jobs) Background() []agentrun.Job { return *p.running }
+func (p jobs) Background() []agentrun.Job {
+	if p.failed.Load() {
+		return p.took
+	}
+	return *p.running
+}
 
 func (p jobs) Update(update acpclient.Update) agentrun.Signal {
 	var line struct {
@@ -102,6 +110,9 @@ func (p jobs) Extension(method string, params json.RawMessage) agentrun.Signal {
 }
 
 func (p jobs) Ending(response acp.PromptResponse, failure error) journal.Ending {
+	if failure != nil && p.took != nil {
+		p.failed.Store(true)
+	}
 	switch {
 	case !p.silent:
 		return p.Program.Ending(response, failure)
