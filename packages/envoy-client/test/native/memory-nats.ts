@@ -17,6 +17,7 @@ export class MemoryHub {
   readonly #connections = new Set<MemoryConnection>();
   refuses: (subject: string) => boolean = () => false;
   dials = 0;
+  mostBytes = Number.POSITIVE_INFINITY;
   readonly published: { subject: string; data: Uint8Array; reply?: string; headers?: MsgHdrs }[] =
     [];
 
@@ -33,6 +34,10 @@ export class MemoryHub {
 
   get connected(): number {
     return this.#connections.size;
+  }
+
+  listens(subject: string): boolean {
+    return [...this.#connections].some((connection) => connection.listens(subject));
   }
 
   later(run: () => void): void {
@@ -88,6 +93,7 @@ export class MemoryConnection {
     if (this.#isClosed) throw new Error("the connection is closed");
     if (!this.#isUp) return;
     const data = typeof payload === "string" ? new TextEncoder().encode(payload) : payload;
+    if (data.length > this.#hub.mostBytes) throw new Error("the payload is too large");
     this.#hub.deliver(subject, data, options?.reply, options?.headers);
   }
 
@@ -107,6 +113,10 @@ export class MemoryConnection {
       });
     }
     return { unsubscribe: () => this.#subscriptions.delete(subscription) };
+  }
+
+  listens(subject: string): boolean {
+    return [...this.#subscriptions].some(({ parts }) => matches(parts, subject.split(".")));
   }
 
   take(parts: readonly string[], message: Msg): void {
