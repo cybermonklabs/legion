@@ -26,10 +26,10 @@ BEGIN
     FROM pg_roles request_role JOIN pg_roles held_role
       ON pg_has_role(request_role.oid, held_role.oid, 'SET')
     WHERE request_role.rolname IN ('dispatch_app', 'dispatch_open')
-      AND (held_role.rolsuper OR held_role.rolcreaterole OR held_role.rolreplication OR held_role.rolbypassrls)
+      AND (held_role.rolcanlogin OR held_role.rolsuper OR held_role.rolcreaterole OR held_role.rolreplication OR held_role.rolbypassrls)
     ORDER BY request_role.rolname LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION 'The role % holds SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS, itself or through a membership: remove it before Dispatch''s login is granted the role', unsafe;
+    RAISE EXCEPTION 'The role % holds LOGIN, SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS, itself or through a membership: remove it before Dispatch''s login is granted the role', unsafe;
   END IF;
 END
 $$;
