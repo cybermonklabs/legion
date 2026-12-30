@@ -407,8 +407,9 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // adopting the candidate where the server holds it and else creating a fresh one at that start,
 // whether or not the server still holds the current.
 //
-// A replacement reports the subjects its filter no longer covers once its selection record is
-// published. If a conflict sends the restart around again, only the successful round reports.
+// A replacement reports the filter patterns it no longer covers once the selection write is
+// acknowledged. If the write lands but its reply is lost, the replacement can become current
+// without a warning. If a conflict sends the restart around again, only the successful round reports.
 //
 // Its answer carries what the fixed mode's restart reports. A kept current's is keepAtFloor's. A
 // replacement's names the predecessor, as info read it before the replace, as its prior consumer
