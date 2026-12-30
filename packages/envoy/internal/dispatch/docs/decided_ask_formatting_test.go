@@ -427,6 +427,23 @@ func TestAnAnsweredAskGetsPlainWordsWhereTheContentPutBackReadsOtherwise(t *test
 	}
 }
 
+func TestAnAnsweredAskGetsBackAPictureThatStandsAloneInItsParagraph(t *testing.T) {
+	t.Parallel()
+	markdown := strings.Replace(parcelsDocument, "See the [timetable]", "![the yard](https://trains.example/yard.png)\n\nSee the [timetable]", 1)
+	for name, change := range map[string]func(peer *roomPeer){
+		"a word of another paragraph": func(peer *roomPeer) { typeWord(peer, "Run ", "first", "last") },
+		"the picture deleted":         onAsk(func(ask *pmdoc.Node) { ask.Children = slices.Delete(ask.Children, 1, 2) }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, document, _ := answeredParcelsIn(t, markdown)
+			before := storedAsk(t, service, document)
+			change(newRoomPeer(t, service, document, 1, typist, nil))
+			settleTwiceBackTo(t, service, document, before)
+		})
+	}
+}
+
 func (t *statementTracer) sentSince(since int, holding string) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -488,4 +505,30 @@ func TestOnlyAChangedDecidedAskReadsAnEarlierVersion(t *testing.T) {
 		uploadVersion(t, service, document, replacing("before you answer", "after you answer"))
 		settle()
 	}, map[string]int{blockIDs: 1, version: 1})
+}
+
+func TestAnAnsweredAskWhoseDecidedWordsNoBlockCanHoldReadsNoEarlierVersionAgain(t *testing.T) {
+	t.Parallel()
+	tracer := &statementTracer{}
+	database := storetest.TracedStore(t, storetest.Open(t), tracer)
+	document := createDocument(t, database, "# First")
+	service := newTestServiceOn(t, database)
+	ask := openParcels(t, service, document, parcelsDocument)
+	decideParcels(t, service, document, true)
+	settleCurrentGeneration(t, service, document)
+	before := storedAsk(t, service, document)
+	if _, err := database.Pool.Exec(context.Background(), `update asks set question = $2 where id = $1`, ask, "Which train?\n\n\n\nWhich cart?"); err != nil {
+		t.Fatalf("change the ask's row: %v", err)
+	}
+	settleCurrentGeneration(t, service, document)
+	typeWord(newRoomPeer(t, service, document, 1, typist, nil), "Closing words.", "words", "lines")
+	since := tracer.mark()
+	settleCurrentGeneration(t, service, document)
+	if sent := tracer.sentSince(since, "v.artifact_id = $1::uuid and v.number = $2"); sent != 0 {
+		t.Errorf("the second settlement read %d earlier versions, want none", sent)
+	}
+	requireAskContent(t, "the ask whose decided words no block can hold", storedAsk(t, service, document), before)
+	if markdown := storedMarkdown(t, database, document); !strings.Contains(markdown, "Closing lines.") {
+		t.Errorf("the settled document reads\n%s\nwant the typing outside the ask kept", markdown)
+	}
 }

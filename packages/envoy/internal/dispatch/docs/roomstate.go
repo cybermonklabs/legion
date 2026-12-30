@@ -42,6 +42,7 @@ type roomState struct {
 	settleDue         roomSettleDue
 	unrecorded        map[pmdoc.MarkRef]time.Time
 	departed          map[string]time.Time
+	wordingSearched   sync.Map
 	durableAppends    atomic.Int64
 	roomGeneration    uint64
 	liveWriter        *liveWrite

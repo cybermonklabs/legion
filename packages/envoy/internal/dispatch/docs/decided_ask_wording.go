@@ -52,25 +52,24 @@ func decidedAskIn(stored versions.Stored, blockID string, decided model.AskEditP
 	return source
 }
 
-func lastDecidedVersionAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest latestVersionRow, blockID string, ask asks.Ask) (*versionAsk, error) {
+func lastDecidedVersionAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest latestVersionRow, searched int, blockID string, ask asks.Ask) (*versionAsk, error) {
 	stored := latest.stored()
-	for read := 1; ; read++ {
+	for number := latest.Number; number > max(searched, latest.Number-versionsForDecidedWording); number-- {
+		if number < latest.Number {
+			var err error
+			if stored, err = versions.Text(ctx, tx, artifactID, number); err != nil {
+				return nil, fmt.Errorf("read version %d of %s for the wording of its decided ask %s: %w", number, artifactID, ask.ID, err)
+			}
+		}
 		if source := decidedAskIn(stored, blockID, ask.Previous()); source != nil {
 			return source, nil
 		}
-		number := stored.Number - 1
-		if read == versionsForDecidedWording || number < 1 {
-			return nil, nil
-		}
-		var err error
-		if stored, err = versions.Text(ctx, tx, artifactID, number); err != nil {
-			return nil, fmt.Errorf("read version %d of %s for the wording of its decided ask %s: %w", number, artifactID, ask.ID, err)
-		}
 	}
+	return nil, nil
 }
 
-func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest latestVersionRow, tree *pmdoc.Node, block askBlock, ask asks.Ask) (*pmdoc.Node, error) {
-	source, err := lastDecidedVersionAsk(ctx, tx, artifactID, latest, block.id, ask)
+func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest latestVersionRow, searched int, tree *pmdoc.Node, block askBlock, ask asks.Ask) (*pmdoc.Node, error) {
+	source, err := lastDecidedVersionAsk(ctx, tx, artifactID, latest, searched, block.id, ask)
 	if err != nil || source == nil {
 		return nil, err
 	}

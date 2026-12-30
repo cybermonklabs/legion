@@ -519,13 +519,21 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 
 		reworded := false
 		decided := ask.State != "open" && !(issueClosed && closeWithdrawn(ask))
-		if previous := ask.Previous(); !block.asks(previous) && decided {
-			whole, err := wholeDecidedAsk(ctx, tx, artifactID, latest, tree, block, ask)
+		previous := ask.Previous()
+		if block.asks(previous) {
+			credit.state.wordingSearched.Delete(ask.ID)
+		} else if decided {
+			through, _ := credit.state.wordingSearched.Load(ask.ID)
+			searched, _ := through.(int)
+			whole, err := wholeDecidedAsk(ctx, tx, artifactID, latest, searched, tree, block, ask)
 			if err != nil {
 				return settlementReconciliation{}, err
 			}
 			if whole == nil {
-				whole, err = plainDecidedAsk(block.node, ask)
+				if whole, err = plainDecidedAsk(block.node, ask); err != nil {
+					// The block stays as it is, so each later settlement comes here again and would read the same versions.
+					credit.state.wordingSearched.Store(ask.ID, latest.Number)
+				}
 			}
 			changed := false
 			if err == nil {
@@ -544,7 +552,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
 			}
-		} else if !block.asks(previous) && !issueClosed {
+		} else if !issueClosed {
 			var edited *asks.Event
 			if ask, edited, err = asks.Reword(ctx, unsent, owner.lock, ask.ID, asks.Wording{
 				Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency, Settled: true,
