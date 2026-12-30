@@ -1397,6 +1397,48 @@ test("a comment editor its comment's deletion in another session closes, with th
   }
 });
 
+test("a comment deleted in another session while the reader types a reply to it leaves the focus on its card", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const tree = (current: Thread) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <EditableCard
+          actionFailure={undefined}
+          artifactSlug="spec"
+          expanded
+          hovered={false}
+          isClosed={false}
+          onAction={() => {}}
+          onEdit={async () => undefined}
+          onRetryAction={() => {}}
+          onToggle={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          pendingAction={false}
+          thread={current}
+          viewerLogin="alice"
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree(thread()));
+  try {
+    const field = screen.getByRole("textbox", { name: "Reply" });
+    await user.click(field);
+    await user.paste("A reply");
+    expect(field).toHaveFocus();
+    view.rerender(tree(thread({ root: { comment: deletedRoot, kind: "comment" } })));
+    await afterFrameAndTasks();
+    expect(field.isConnected).toBe(false);
+    expect(screen.getByTestId(`margin-comment-${root.id}`)).toHaveFocus();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+  }
+});
+
 for (const kept of ["typed", "refused", "stopped"] as const) {
   test(`a margin reply ${heldDraftWords[kept]} under a root deleted since is drawn itself, with no Reply to go on with it`, async () => {
     const user = userEvent.setup();

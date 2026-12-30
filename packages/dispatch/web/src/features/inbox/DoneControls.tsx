@@ -28,7 +28,7 @@ import {
 } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
-import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import {
   answeredThroughApproveToken,
@@ -112,55 +112,64 @@ interface AgreePress {
   readonly eventId: number;
 }
 
-function useRefusalAtMark(eventId: number) {
+const agreeTarget = (askId: string) => `agreement:${askId}`;
+
+function useClaimedRefusal(
+  owns: (key: string) => boolean,
+  standing: "here" | "left" | "saved"
+): (how: "settle" | "unclaim") => void {
   const writes = useWrites();
-  const drawn = useRef<number | undefined>(undefined);
-  const told = useRef<Error | undefined>(undefined);
   const end = useCallback(
     (how: "settle" | "unclaim"): void => {
-      const refusal = told.current;
-      told.current = undefined;
-      const row = writes.rows().find((one) => one.status === "refused" && one.refusal === refusal);
-      if (row !== undefined) writes[how](row.id);
+      for (const row of writes.rows()) {
+        if (row.status === "refused" && row.claimed && owns(row.pressedKey)) writes[how](row.id);
+      }
     },
-    [writes]
+    [owns, writes]
   );
   useLayoutEffect(() => {
-    drawn.current = eventId;
-    return () => {
-      drawn.current = undefined;
-      end("unclaim");
-    };
-  }, [end, eventId]);
-  const claim = (pressed: number, refusal: Error): "claim" | false => {
-    if (drawn.current !== pressed) return false;
-    told.current = refusal;
-    return "claim";
-  };
-  return { claim, settle: () => end("settle") };
+    if (standing === "left") end("unclaim");
+    if (standing === "saved") end("settle");
+  }, [end, standing]);
+  useLayoutEffect(() => () => end("unclaim"), [end]);
+  return end;
 }
 
 function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
   const view = useContext(DoneViewContext);
   const queryClient = useQueryClient();
-  const atMark = useRefusalAtMark(answer.event_id);
+  const writes = useWrites();
+  const drawn = useDrawn(true);
   const write = useKeyedWrite<Result<"/api/v1/asks/{id}/agreement", "put">, AgreePress>({
-    inline: (press, refusal) => atMark.claim(press.eventId, refusal),
+    inline: () => drawn.current === true && "claim",
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: myAgreementsKey }),
+    onSuccess: (_saved, press) => {
+      for (const row of writes.rows()) {
+        if (row.target === agreeTarget(press.askId)) writes.supersede(row.id);
+      }
+      return queryClient.invalidateQueries({ queryKey: myAgreementsKey });
+    },
     request: (press) =>
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
-    target: (press) => `agreement:${press.askId}`,
+    target: (press) => agreeTarget(press.askId),
   });
   const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
   const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;
-  const refused = useRefusalOfSubject(write, pressedHere);
+  const standingOf = (sent: AgreePress) => {
+    if (!pressedHere(sent)) return "left";
+    return view?.marks.known === true && stood === sent.agreed ? "saved" : "here";
+  };
+  const endClaim = useClaimedRefusal(
+    write.owns,
+    write.isError && write.variables !== undefined ? standingOf(write.variables) : "here"
+  );
+  const refused = useRefusalOfSubject(write, (sent) => standingOf(sent) === "here");
   const out = write.isPending ? write.variables : undefined;
   const agreed = out !== undefined && pressedHere(out) ? out.agreed : stood;
   const earlierOut = out !== undefined && !pressedHere(out);
   const waitingId = useId();
   const press = heldPress(write.isPending || view?.marks.known === false, () => {
-    atMark.settle();
+    endClaim("settle");
     write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id });
   });
   return (

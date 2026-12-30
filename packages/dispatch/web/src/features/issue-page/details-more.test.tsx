@@ -1802,8 +1802,10 @@ test("an Accept the reader stopped says nothing more once a new read shows the s
     });
     expect(screen.getByText(/may have been saved/)).toBeDefined();
     expect(facts.control(CONTROL_LABELS.retry)).not.toBeNull();
+    act(() => facts.control(CONTROL_LABELS.retry)?.focus());
 
     facts.read({ ...suggestion, resolved: true, suggestion: { ...REPLACED, accepted: false } });
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
     expect(screen.queryByText(/may have been saved/)).toBeNull();
     expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
   } finally {

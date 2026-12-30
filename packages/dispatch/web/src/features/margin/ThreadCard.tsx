@@ -517,6 +517,9 @@ export function ThreadCard({
     const card = articleRef.current;
     return card === null || expandButton.current !== null ? undefined : ownStopOf(card);
   });
+  const failureLeft = useFocusHandOff(() =>
+    articleRef.current === null ? undefined : ownStopOf(articleRef.current)
+  );
   const closeReply = (byReader: boolean) => {
     replyClosed.current = byReader;
     onToggle();
@@ -884,7 +887,7 @@ export function ThreadCard({
         {composerFirst ? null : replyComposer}
         {expanded ? null : renderDeliveries?.(root)}
         {actionFailure === undefined ? null : (
-          <div className="mt-2">
+          <div className="mt-2" ref={failureLeft}>
             <QueryError
               message={actionFailure.message}
               onRetry={actionFailure.retryable ? onRetryAction : undefined}

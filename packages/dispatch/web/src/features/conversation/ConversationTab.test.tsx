@@ -2212,6 +2212,54 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
   }
 });
 
+test("a late read that takes a failed action's line away while its Retry has the focus leaves the focus on the card", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("lost-resolve", { body: "Comment to resolve" });
+  const stub = stubLists({ comments: [root] });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const reread = Promise.withResolvers<CommentThreadPage>();
+  const write = spyOn(api, "resolveComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/lost-resolve/resolve", new TypeError("Failed to fetch"))
+  );
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      await user.click(screen.getByRole("button", { name: "Expand thread" }));
+      await user.click(screen.getByRole("button", { name: "Resolve" }));
+      expect(write).toHaveBeenCalled();
+      list.mockReturnValue(reread.promise);
+      await stopTheLateWrite(client);
+    });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await act(async () =>
+      reread.resolve(
+        commentThreadPage([
+          {
+            ...root,
+            resolved: true,
+            resolved_at: "2026-09-09T00:01:00Z",
+            resolved_by: { id: "alice", kind: "user" },
+          },
+        ])
+      )
+    );
+    await waitFor(() => expect(retry.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect(screen.getByTestId(`margin-comment-${root.id}`)).toHaveFocus();
+  } finally {
+    reread.resolve(commentThreadPage([]));
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
 test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);

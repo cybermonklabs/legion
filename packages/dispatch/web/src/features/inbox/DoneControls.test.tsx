@@ -320,9 +320,9 @@ test.each([
   }
 });
 
-test("a refused Agree that a second press saves is not told again once its answer leaves", async () => {
+test("an Agree refused twice is told once when its answer leaves", async () => {
   const user = userEvent.setup();
-  const agreements = answerAgreements().mockRejectedValueOnce(
+  const agreements = answerAgreements().mockRejectedValue(
     new ApiError(403, { code: "FORBIDDEN", error: "not your question" })
   );
   const queryClient = client();
@@ -333,10 +333,143 @@ test("a refused Agree that a second press saves is not told again once its answe
     await screen.findByRole("alert");
     await user.click(screen.getByRole("button", { name: "Agree" }));
     await waitFor(() => expect(agreements).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await screen.findByRole("alert");
     await act(afterFrameAndTasks);
+    expect(pendingChanges(queryClient)).toEqual([]);
     rendered.rerender(line(answeredAsk([answerEntry({ ask_id: "ask-2", event_id: 201 })])));
-    expect(writesOf(queryClient).rows()).toEqual([]);
+    expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED);
+  } finally {
+    rendered.unmount();
+    queryClient.clear();
+  }
+});
+
+function savedFromTheRow() {
+  const stored: { rows: MyAgreementRow[] } = { rows: [] };
+  const reads = spyOn(api, "listMyAgreements").mockImplementation(async () => ({
+    limit: 200,
+    offset: 0,
+    rows: stored.rows,
+    total: stored.rows.length,
+  }));
+  restores.push(reads);
+  const agreements = answerAgreements()
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not your question" }))
+    .mockImplementation(async (id, body) => {
+      stored.rows = [
+        {
+          agreed_at: "2026-10-08T07:00:00Z",
+          answer_at: "2026-10-08T04:00:00Z",
+          answer_event_id: body.answer_event_id ?? 0,
+          ask_id: id,
+          current: true,
+        },
+      ];
+      return {
+        agreed: true,
+        agreed_at: "2026-10-08T07:00:00Z",
+        answer_event_id: body.answer_event_id ?? 0,
+        ask_id: id,
+      };
+    });
+  const queryClient = client();
+  const answered = answeredAsk([answerEntry({ event_id: 101 })]);
+  const drawn = (pane: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <section aria-label="Row">
+        <MarkedLine answered={answered} />
+      </section>
+      {pane ? (
+        <section aria-label="Pane">
+          <MarkedLine answered={answered} />
+        </section>
+      ) : null}
+    </QueryClientProvider>
+  );
+  const view = render(drawn(true));
+  const agreeIn = (name: string) =>
+    within(screen.getByRole("region", { name })).getByRole("button", { name: /Agree/ });
+  return {
+    agreements,
+    agreeIn,
+    leavePane: () => view.rerender(drawn(false)),
+    queryClient,
+    reads,
+    unmount: () => {
+      view.unmount();
+      queryClient.clear();
+    },
+  };
+}
+
+test("a refused Agree is told no more once the marks show it saved from the question's other control", async () => {
+  const user = userEvent.setup();
+  const both = savedFromTheRow();
+  try {
+    await waitFor(() => expect(both.agreeIn("Pane")).not.toHaveAttribute("aria-disabled"));
+    await user.click(both.agreeIn("Pane"));
+    await screen.findByRole("alert");
+    await user.click(both.agreeIn("Row"));
+    await waitFor(() => expect(both.agreeIn("Pane")).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    both.leavePane();
+    await act(afterFrameAndTasks);
+    expect(writesOf(both.queryClient).rows()).toEqual([]);
+  } finally {
+    both.unmount();
+  }
+});
+
+test("a refused Agree saved from the question's other control is told nowhere when the reader leaves before the marks are read", async () => {
+  const user = userEvent.setup();
+  const both = savedFromTheRow();
+  const held = Promise.withResolvers<Awaited<ReturnType<typeof api.listMyAgreements>>>();
+  try {
+    await waitFor(() => expect(both.agreeIn("Pane")).not.toHaveAttribute("aria-disabled"));
+    await user.click(both.agreeIn("Pane"));
+    await screen.findByRole("alert");
+    both.reads.mockReturnValue(held.promise);
+    await user.click(both.agreeIn("Row"));
+    await waitFor(() => expect(both.agreements).toHaveBeenCalledTimes(2));
+    await act(afterFrameAndTasks);
+    both.leavePane();
+    await act(afterFrameAndTasks);
+    expect(writesOf(both.queryClient).rows()).toEqual([]);
+  } finally {
+    held.reject(new Error("the test ended"));
+    both.unmount();
+  }
+});
+
+test("an Agree that could not be taken off is still told while the marks are read anew", async () => {
+  const user = userEvent.setup();
+  answerAgreements().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "not your question" })
+  );
+  const queryClient = client();
+  const answered = answeredAsk([answerEntry({ event_id: 101 })]);
+  const mark: MyAgreementRow = {
+    agreed_at: "2026-10-08T07:00:00Z",
+    answer_at: "2026-10-08T04:00:00Z",
+    answer_event_id: 101,
+    ask_id: "ask-1",
+    current: true,
+  };
+  const drawn = (known: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <DoneViewContext value={view(new Map(known ? [[101, mark]] : []), { known }).done}>
+        <DoneActLine answered={answered} />
+      </DoneViewContext>
+    </QueryClientProvider>
+  );
+  const rendered = render(drawn(true));
+  try {
+    await user.click(screen.getByRole("button", { name: /Agreed/ }));
+    await screen.findByRole("alert");
+    rendered.rerender(drawn(false));
+    expect(screen.getByRole("alert")).toBeVisible();
+    rendered.unmount();
+    expect(pendingChanges(queryClient)).toEqual([{ label: "Agree taken off", status: "refused" }]);
   } finally {
     rendered.unmount();
     queryClient.clear();

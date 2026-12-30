@@ -16,6 +16,7 @@ import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../a
 import { CopyButton } from "../../components/CopyButton";
 import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
@@ -383,6 +384,7 @@ function ItemControls({
   ];
   const pinControl = useRef<HTMLButtonElement>(null);
   const threadControl = useRef<HTMLButtonElement>(null);
+  const failureLeft = useFocusHandOff(() => threadControl.current ?? pinControl.current);
   const held = useRef<PressWatch | null>(null);
   const hear = (event: SyntheticEvent) => held.current?.hear(event.nativeEvent);
   useEffect(() => () => held.current?.stop(), []);
@@ -519,7 +521,7 @@ function ItemControls({
         </ul>
       )}
       {actionFailure === undefined ? null : (
-        <div {...authorText}>
+        <div {...authorText} ref={failureLeft}>
           <DetailsErrorLine
             message={actionFailure.message}
             onRetry={actionFailure.retryable ? actions.retryItem : undefined}
