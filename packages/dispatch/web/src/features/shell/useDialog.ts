@@ -342,7 +342,7 @@ export function useDialog<T extends HTMLElement>({
     return () => {
       focusRecords.delete(container);
     };
-  }, [open, initialFocusRef]);
+  }, [open, initialFocusRef, openerRef]);
 
   useEffect(() => {
     if (!open) {
@@ -503,7 +503,7 @@ export function usePackageDialog({
     return () => {
       focusRecords.delete(container);
     };
-  }, [container, initialFocusRef]);
+  }, [container, initialFocusRef, openerRef]);
 
   useEffect(() => {
     if (container === null) {
