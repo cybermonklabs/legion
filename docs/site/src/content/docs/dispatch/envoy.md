@@ -352,6 +352,10 @@ Nothing delivers a mention it stores to a session until the intake processor run
 A session with a broker token gets a mention only while the listener holds the list of private projects that Dispatch writes, since a
 Slack message names no project. Until that list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.
 So a listener without Dispatch gives such a session no mention. `envoy_private_projects_absent` reads 1 there.
+Each waiting mention keeps one of the 1,024 places that a session has for messages it has not settled. A session with 1,024 mentions
+waiting gets no other mail until some of them expire.
+A listener that connects to NATS as the static user reads no list and treats no project as private: mentions pass there, and
+`envoy_private_projects_absent` reads 0.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
 agent calls to read the thread of a mention posted inside one, needs

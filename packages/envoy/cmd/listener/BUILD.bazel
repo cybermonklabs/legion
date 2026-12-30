@@ -71,6 +71,8 @@ _FANOUT_SIZE = [
 
 # keep
 _FANOUT_VISIBILITY = [
+    "TestADoubledFieldOnARolesSubjectReachesNoRole",
+    "TestADoubledTopicWakesNoSessionThatTheSubjectDoesNotAddress",
     "TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList",
     "TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes",
     "TestAStoredDuplicateRefusesForgedFrames",
@@ -82,6 +84,8 @@ _FANOUT_VISIBILITY = [
     "TestStoredFrameDoorPaths",
     "TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole",
     "TestTheExpiryWalkOwesNoForgedStoredFrame",
+    "TestTheExpiryWalkReadsACICopyByItsExactKeys",
+    "TestTheReadersBehindTheDoorTakeExactKeys",
     "TestTheRelayLoopRefusesForgedStoredFrames",
     "TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope",
 ]
