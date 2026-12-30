@@ -10,6 +10,9 @@ type Layout struct {
 	footnotes   footnoteLabelSet
 	spanCells   int
 	incremental bool
+	wholeCause  string
+	schema      Schema
+	census      *[]blockCarryUnit
 }
 
 type blockCharge struct {
@@ -27,6 +30,11 @@ const (
 	blockOtherListMarker
 )
 
+const (
+	causeBlankEmptyCode     = "a blank empty code block"
+	causeSpansPastTheBudget = "table spans past their budget"
+)
+
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
 
 func RenderWithLayout(doc *Node) (string, []BlockOffset, *Layout, error) {
@@ -38,11 +46,22 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 }
 
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
+	schema := ServedSchema()
 	r, err := renderDocument(doc, maxSpanCells, validate, true)
 	if err != nil {
 		return "", nil, nil, err
 	}
+	r.layout.schema = schema
 	return r.b.String(), r.blockOffsets, r.layout, nil
+}
+
+// Schema is the schema served when the render that made the layout began; a splice keeps the
+// schema of the layout it splices.
+func (l *Layout) Schema() Schema {
+	if l == nil {
+		return Schema{}
+	}
+	return l.schema
 }
 
 func newLayout(blocks int) *Layout {
@@ -50,7 +69,10 @@ func newLayout(blocks int) *Layout {
 }
 
 func onlyAnEmptyParagraphLayout() *Layout {
-	return &Layout{ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}}
+	return &Layout{
+		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph},
+		census: &[]blockCarryUnit{},
+	}
 }
 
 func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int) {
@@ -89,8 +111,14 @@ func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
 	l.spanCells = spanCells - r.spanBudget
+	switch {
+	case blankEmptyCode:
+		l.wholeCause = causeBlankEmptyCode
+	case r.spansCutShort:
+		l.wholeCause = causeSpansPastTheBudget
+	}
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
-		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
+		l.wholeCause == "" && spanCells == maxSpanCells
 	l.footnotes = r.footnoteLabels
 	l.compactStructure()
 }

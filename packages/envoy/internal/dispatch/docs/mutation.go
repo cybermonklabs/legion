@@ -183,7 +183,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 			"room", op.write.artifactID, "error", LoggedError(err))
 		return err
 	}
-	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
+	op.write.tree, op.write.markdown, op.write.offsets, op.write.layout = rendered.tree, rendered.markdown, rendered.offsets, rendered.layout
 	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
@@ -392,7 +392,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if err != nil {
 		return writtenOperation{}, err
 	}
-	made := writtenOperation{rendered: renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree}
+	made := writtenOperation{rendered: renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, layout: layout}, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree}
 	if op.read.warm() {
 		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, markdown, offsets, layout), forkVector: op.spec.forkVector}
 	}
@@ -2789,7 +2789,7 @@ func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered 
 		if again {
 			made = renderedTree{tree: rendered.tree, head: rendered.head}
 			var err error
-			if made.markdown, made.offsets, err = documentMarkdownWithOffsets(rendered.tree); err != nil {
+			if made.markdown, made.offsets, made.layout, err = documentRenderingWithLayout(rendered.tree); err != nil {
 				return stagedVersion{}, err
 			}
 		}

@@ -43,12 +43,13 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	}
 	unread := tree
 	keepsTurn, err := underDocumentSchema(ctx, artifactID, func() (bool, error) {
+		schema := pmdoc.ServedSchema()
 		read := unread
 		unread = nil
 		if !bySettlement || moved.RequestedVersion != moved.Version {
 			return false, nil
 		}
-		keepsTurn, err := restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text)
+		keepsTurn, err := restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text, schema)
 		if err != nil || keepsTurn {
 			return keepsTurn, err
 		}
