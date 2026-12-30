@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Dispatch's task readiness keeps a pull request's approval across a merge of its base. The
+  readiness read counted only approvals at the head, so after a merge of main the merge task
+  waited for an approval that reviewers, by the rulings recorded at dispatch://INFRA-4843 and
+  dispatch://INFRA-3570, no longer give: they post a comment. The read now asks the conflict
+  worker about each approval at an earlier commit, and counts it at the head, toward
+  `head_approvals` and `all_approvals_current`, where the worker answers that the head adds only
+  merges of the base (`base_merges_only`), a merge that resolved a conflict included. An approval
+  before a commit of the pull request's own still does not count. Where the base's rules want an
+  approval after the last push, the read asks nothing. A question the token source or the worker
+  fails counts nothing, the reconcile's unread log names it as `github_readiness_approval_carry`,
+  and the pass asks no more; decided answers are kept in memory. The merge window's ranking reads
+  the same answer (`conflicts.ForwardMergeAnswer.CarriesApproval`). Without the conflict worker
+  or a contents token source, the carry is off and the startup log says so. To roll back, revert
+  this change: readiness again counts approvals at the head alone.
+time: 2026-12-30T15:50:16Z
+custom:
+    Issue: approval-carries-base-merges
