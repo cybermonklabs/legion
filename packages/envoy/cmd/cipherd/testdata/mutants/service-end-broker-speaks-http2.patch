@@ -1,0 +1,17 @@
+# service-end-broker-speaks-http2: the broker's API server takes HTTP/2, where a connection carries many callers.
+# package: ./cmd/cipherd/
+# must fail: TestTheServersSpeakHTTP1Alone/the_API
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -818,7 +818,11 @@
+ func wholeSeconds(d time.Duration) string { return strconv.Itoa(int(d/time.Second)) + "s" }
+ 
+ func newAPIServer(mux http.Handler, answers *metrics.Counter) *http.Server {
++	protocols := new(http.Protocols)
++	protocols.SetHTTP1(true)
++	protocols.SetUnencryptedHTTP2(true)
+ 	return &http.Server{
++		Protocols:         protocols,
+ 		Handler:           withRequestDeadline(answer.Middleware(mux, answers), requestDeadline),
+ 		ReadHeaderTimeout: 10 * time.Second,
+ 		ReadTimeout:       30 * time.Second,

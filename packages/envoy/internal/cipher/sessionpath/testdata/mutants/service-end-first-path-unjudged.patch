@@ -1,0 +1,15 @@
+# service-end-first-path-unjudged: a session's first path is stored for a caller that has ended.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestNothingNewIsStoredAfterAnEnd/ended
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -408,9 +408,6 @@
+ }
+ 
+ func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, programs []Path) (bool, error) {
+-	if err := serviceends.Judge(ctx); err != nil {
+-		return false, fmt.Errorf("sessionpath: store a session's first path: %w", err)
+-	}
+ 	tag, err := s.Pool.Exec(ctx, s.insertPath(), l.Session, path, link, l.Holder, programs, l.Actor)
+ 	if err != nil {
+ 		return false, fmt.Errorf("sessionpath: store a session's first path: %w", err)

@@ -1,0 +1,19 @@
+# service-end-answer-over-at-the-return: an answer counts as over once its handler has returned.
+# package: ./internal/cipher/openanswer/
+# must fail: TestAnEndedCallersAnswerClosesInTime/a_small_answer_whose_handler_has_returned
+--- a/packages/envoy/internal/cipher/openanswer/openanswer.go
++++ b/packages/envoy/internal/cipher/openanswer/openanswer.go
+@@ -100,7 +100,12 @@
+ 		a.mu.Unlock()
+ 	}
+ 	ctx = context.WithValue(ctx, requestKey{}, r)
+-	return serviceends.WithJudge(ctx, r.judge), func() { cancel(context.Canceled) }
++	return serviceends.WithJudge(ctx, r.judge), func() {
++			cancel(context.Canceled)
++			if conn != nil {
++				a.finish(conn)
++			}
++		}
+ }
+ 
+ // Check asks whether origin has ended, for a caller whose token was just verified, and states it for ctx's

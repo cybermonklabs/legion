@@ -211,6 +211,9 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway)
+	// ServiceEnded is the broker's 403 to Dispatch's own ServiceAccount token, once the operator has ended
+	// Dispatch's pod or account. It is answered 502 for the reason AccountTokenExpired is.
+	ServiceEnded = v2Only("service_ended", http.StatusBadGateway)
 	// IssuerUnavailable is an outage that the broker asks to be waited out: a 502 would carry
 	// no Retry-After.
 	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)

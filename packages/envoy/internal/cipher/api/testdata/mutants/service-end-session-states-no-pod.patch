@@ -1,0 +1,13 @@
+# service-end-session-states-no-pod: the open answer of a session does not name the pod of its enrollment.
+# package: ./internal/cipher/api/
+# must fail: TestTheOpenAnswerOfAProofClosesWithItsPod/a_session
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -649,7 +649,6 @@
+ 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "this route needs a session proof, not a launcher proof")
+ 		return caller{}, false
+ 	}
+-	openanswer.State(r.Context(), serviceends.Origin{Pod: subject.Enrollment.Pod})
+ 	session := requests.SessionPrincipal{Enrollment: subject.EnrollmentID}
+ 	if s.deps.Machine != nil {
+ 		session = s.deps.Machine.ProvedSession(subject)
