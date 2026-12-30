@@ -19977,7 +19977,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/graphcensus:graphcensus_test	go	["TestAnOrphanedDocumentNodeIsStatedGoneUnderItsRemoval"]	300	["//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_5","go",["TestAnOrphanedDocumentNodeIsStatedGoneUnderItsRemoval"]]
 //packages/envoy/internal/dispatch/graphcensus:graphcensus_test	go	["TestAnOrphanedNodesLineNamesItsAddressWhole"]	300	["//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_4","go",["TestAnOrphanedNodesLineNamesItsAddressWhole"]]
 //packages/envoy/internal/dispatch/graphcensus:graphcensus_test	go	["TestCensusCountsEveryNodeThatIsNotGone"]	300	["//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_7","go",["TestCensusCountsEveryNodeThatIsNotGone"]]
-//packages/envoy/internal/dispatch/graphcensus:graphcensus_test	go	["TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk"]	300	["//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_2","go",["TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk"]]
 //packages/envoy/internal/dispatch/graphcensus:graphcensus_test	go	["TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk"]	300	["//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_8","go",["TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk"]]
 //packages/envoy/internal/dispatch/graphcensus:graphcensus_test	go	["TestDelegatedCommentOwnerCensusAndSizing"]	300	["//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_5","go",["TestDelegatedCommentOwnerCensusAndSizing"]]
 //packages/envoy/internal/dispatch/graphcensus:graphcensus_test	go	["TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode"]	300	["//packages/envoy/internal/dispatch/graphcensus:graphcensus_test_shard_5","go",["TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode"]]
@@ -23474,8 +23473,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store/projectowners:projectowners_test	go	["TestAWriteThatClearsTheOwnerIsRefused"]	300	-
 //packages/envoy/internal/dispatch/store/projectowners:projectowners_test	go	["TestAnInsertWithNoOwnerTakesTheDefaultAssignee"]	300	-
 //packages/envoy/internal/dispatch/store/projectowners:projectowners_test	go	["TestAnOwnerIsANonEmptyLowercaseLogin"]	300	-
-//packages/envoy/internal/dispatch/store/projectowners:projectowners_test	go	["TestEveryProjectHasAnOwner"]	300	-
-//packages/envoy/internal/dispatch/store/projectowners:projectowners_test	go	["TestTheBootNamesEveryProjectItCannotGiveAnOwner"]	300	-
 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test	go	["TestDropHoldsTheListenerHubsRedialUntilItsRelease"]	300	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate"]	1800	-
