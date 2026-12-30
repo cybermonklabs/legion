@@ -134,11 +134,9 @@ type MyAnswerToken struct {
 	Scopes    []string `json:"scopes"`
 }
 
-// MyAgreementRow is one of the caller's agree marks: the answer it endorses, named by the id of
-// that answer's ask.answered event and its `at`, when its maker marked it, whether that answer is
-// still its ask's current one, the first answer the ask took after it, absent while it took none,
-// and the agent's act the mark was made through (a personal token or a signed-in session), absent
-// on a mark the person made in the browser.
+// MyAgreementRow records one of the caller's agree marks. Consecutive writes
+// of the same answer keep the mark current. Change names the first answer
+// that superseded it. ThroughToken records an agent's mark.
 type MyAgreementRow struct {
 	AskID         string             `json:"ask_id"`
 	AnswerEventID int64              `json:"answer_event_id"`
@@ -149,17 +147,17 @@ type MyAgreementRow struct {
 	ThroughToken  *MyAgreementToken  `json:"through_token,omitempty"`
 }
 
-// MyAgreementToken is the agent's act an agree mark was made through: the session the act of the
-// mark's write named, and the name of the personal token it presented as its row of agent_tokens
-// holds it now, each absent where there is none (a signed-in session presents no personal token).
+// MyAgreementToken records the session and stable personal token ID that made an agree mark,
+// with the token's current name for display. The fields are absent when the act did not use them.
 type MyAgreementToken struct {
-	Session   string `json:"session,omitempty"`
-	TokenName string `json:"token_name,omitempty"`
+	Session       string `json:"session,omitempty"`
+	SessionProven bool   `json:"session_proven,omitempty"`
+	TokenID       string `json:"token_id,omitempty"`
+	TokenName     string `json:"token_name,omitempty"`
 }
 
-// MyAgreementChange is the first answer an ask took after a marked one: the id of its
-// ask.answered event, its `at`, and the actor that event records, with the act of the agent that
-// gave it for the person where one did.
+// MyAgreementChange identifies the answer that superseded a marked answer.
+// Its actor includes the agent's act when the answer was delegated.
 type MyAgreementChange struct {
 	AnswerEventID int64     `json:"answer_event_id"`
 	At            time.Time `json:"at"`

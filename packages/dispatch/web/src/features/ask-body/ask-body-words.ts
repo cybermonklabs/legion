@@ -52,6 +52,9 @@ export const ASK_FORM_WORDS = Object.freeze({
   answer: "Answer",
   answer_anyway: "Answer with it anyway",
   answering: "Answering…",
+  approval_reviews_loading: "Reading the reviews for this approval.",
+  approval_reviews_moved:
+    "The approval or its document reviews changed. Cancel and reopen Change answer to read them again.",
   ask_back: "Ask back",
   ask_back_instead: "Ask back instead",
   cancel: "Cancel",

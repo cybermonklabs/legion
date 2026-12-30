@@ -18,6 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
+const (
+	sightAskEventRead  = "GET /api/v2/events/{id}"
+	sightAskEventQuery = "assignee=me&kind=ask"
+)
+
 var sightKnownLeaks = map[string][]string{
 	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
 	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
@@ -197,6 +202,10 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					continue
 				}
 				response := f.Serve(route, call, login)
+				if name == sightAskEventRead && strings.HasSuffix(call.Target, "?"+sightAskEventQuery) &&
+					(response.Code != http.StatusNotFound || apitest.GateRefusalOf(response).Code != apicode.NotFound.Name()) {
+					t.Errorf("%s at %s as %s answered %d %.600s, want 404 NOT_FOUND", name, call.Target, login, response.Code, response.Body.String())
+				}
 				if route.Sight == core.SightUntilPrivateForTest && !refused {
 					if testserver.RefusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
@@ -266,6 +275,10 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				continue
 			}
 			held := apitest.HeldMarkers(markers, call, response.Body.String())
+			if name == sightAskEventRead {
+				seen = seen || (response.Code == http.StatusOK && len(held) > 0)
+				continue
+			}
 			switch route.Sight {
 			case core.SightOwnForTest, core.SightDeploymentForTest:
 				if len(held) > 0 {
@@ -317,6 +330,13 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			}
 		}
 	}
+	eventPath := "/api/v2/events/" + f.WalkValues[sightAskEventRead+" {id}"] + "?" + sightAskEventQuery
+	apitest.RequireTaken(t, "read the private event as its listed assignee",
+		apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, eventPath, nil, apitest.SightControl), http.StatusOK)
+	apitest.RequireTaken(t, "take the assignee off HIDDEN's access list",
+		apitest.DispatchRequest(t, f.Rig.Handler, http.MethodDelete, "/api/v2/projects/"+apitest.SightHidden+"/access/persons/"+apitest.SightControl, nil, "alice"), http.StatusOK)
+	apitest.RequireTaken(t, "hide the same event from its assignee after revoking project access",
+		apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, eventPath, nil, apitest.SightControl), http.StatusNotFound)
 	if len(reportPaths) != 0 {
 		t.Errorf("the sight walk missed report routes %v", reportPaths)
 	}

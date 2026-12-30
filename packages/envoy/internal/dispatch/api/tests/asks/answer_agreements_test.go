@@ -40,8 +40,10 @@ type doneRow struct {
 	Project         *string    `json:"project"`
 	Root            *string    `json:"root"`
 	Answer          *struct {
-		At       time.Time `json:"at"`
-		Selected []string  `json:"selected"`
+		At       time.Time       `json:"at"`
+		Selected []string        `json:"selected"`
+		Text     *string         `json:"text"`
+		Act      *model.ActorAct `json:"act"`
 	} `json:"answer"`
 	Reply *struct {
 		ID string `json:"id"`
@@ -147,7 +149,10 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 		t.Fatalf("narrow the approve token: %v", err)
 	}
 	for _, restated := range []struct{ askID, statement string }{
-		{legacyAsk, `update events set actor = actor #- '{act,scopes}' where type = 'ask.answered' and payload->>'id' = $1`},
+		{legacyAsk, `update events set
+			actor = jsonb_set(actor #- '{act,scopes}', '{act,session_proven}', 'true'),
+			payload = payload #- '{answer,act}'
+			where type = 'ask.answered' and payload->>'id' = $1`},
 		{goneAsk, `update events set actor = jsonb_set(actor #- '{act,scopes}', '{act,token_id}', '"00000000-0000-4000-8000-00000000dead"')
 			where type = 'ask.answered' and payload->>'id' = $1`},
 	} {
@@ -175,6 +180,24 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 	legacyRow := doneRowOf(t, page, legacyAsk, "answer")
 	requireThroughToken(t, "the answer whose act recorded no scopes", legacyRow, "session-legacy", "legacy",
 		[]string{model.ScopePerson, model.ScopeApprove})
+	requireLegacyAct := func(where string, act *model.ActorAct) {
+		t.Helper()
+		if act == nil || act.TokenID != legacy.ID || act.Session != "session-legacy" || !act.SessionProven {
+			t.Fatalf("%s: answer act = %+v, want the token id and proved session kept on the event", where, act)
+		}
+	}
+	requireLegacyAct("wide history", legacyRow.Answer.Act)
+	scoped := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+legacyAsk+"/my-answers", nil, "alice")
+	if scoped.Code != http.StatusOK {
+		t.Fatalf("read the legacy ask's scoped history: status=%d body=%s", scoped.Code, scoped.Body.String())
+	}
+	exact := apitest.DecodeBody[struct {
+		Items []doneRow `json:"items"`
+	}](t, scoped).Items
+	if len(exact) != 1 || exact[0].Answer == nil {
+		t.Fatalf("scoped history = %+v, want one answer", exact)
+	}
+	requireLegacyAct("scoped history", exact[0].Answer.Act)
 	goneRow := doneRowOf(t, page, goneAsk, "answer")
 	requireThroughToken(t, "the answer through a token no row holds", goneRow, "session-gone", "helper", []string{})
 
@@ -238,8 +261,10 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 }
 
 type markToken struct {
-	Session   string `json:"session"`
-	TokenName string `json:"token_name"`
+	Session       string `json:"session"`
+	TokenID       string `json:"token_id"`
+	SessionProven bool   `json:"session_proven"`
+	TokenName     string `json:"token_name"`
 }
 
 type agreementWrite struct {
@@ -303,6 +328,44 @@ func requireAgreementRefusal(t *testing.T, what string, response *httptest.Respo
 	t.Helper()
 	if response.Code != status || apitest.DecodeBody[apitest.RefusedAnswer](t, response).Code != code {
 		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
+	}
+}
+
+func TestOwnHistoryListsOnlyProjectsThePresentedCredentialCanRead(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	const login = apitest.AccessOwner
+	public := testserver.OpenAskAs(t, f.Handler, f.Project(t, "VISIBLE"), "session-asking", "Public question")
+	private := testserver.OpenAskAs(t, f.Handler, f.Project(t, "PRIVATE"), "session-asking", "Private question")
+	for _, id := range []string{public, private} {
+		browserAnswer(t, f.Handler, id, login, "Yes", nil)
+		event := apitest.AnswerEventIDsOf(t, f.Database, id)[0]
+		agreeWith(t, f.Handler, login, id, event, true)
+	}
+	f.MakePrivate(t, "PRIVATE")
+	token := apitest.MintPersonalToken(t, f.Handler, login, "history reader", []string{model.ScopePerson})
+	privateRoute := "/api/v2/asks/" + private + "/my-answers"
+	if reply := apitest.AgentRequest(t, f.Handler, http.MethodGet, privateRoute, nil, token.Token); reply.Code != http.StatusNotFound {
+		t.Fatalf("token's read of the private ask: %d %s, want 404", reply.Code, reply.Body.String())
+	}
+	for _, route := range []string{"/api/v1/me/answers", "/api/v1/me/agreements"} {
+		t.Run(route, func(t *testing.T) {
+			browserReply := f.Send(t, http.MethodGet, route, nil, login)
+			browser := apitest.DecodeBody[donePage](t, browserReply)
+			if browserReply.Code != http.StatusOK || browser.Total != 2 || len(browser.Rows) != 2 || browser.Rows[0].AskID != private {
+				t.Fatalf("browser's history: %d %s, want both rows, private first", browserReply.Code, browserReply.Body.String())
+			}
+			tokenReply := apitest.AgentRequest(t, f.Handler, http.MethodGet, route+"?limit=1", nil, token.Token)
+			page := apitest.DecodeBody[donePage](t, tokenReply)
+			if tokenReply.Code != http.StatusOK || page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].AskID != public {
+				t.Errorf("token's first page: %d %s, want only the public row and total=1", tokenReply.Code, tokenReply.Body.String())
+			}
+			tokenReply = apitest.AgentRequest(t, f.Handler, http.MethodGet, route+"?limit=1&offset=1", nil, token.Token)
+			page = apitest.DecodeBody[donePage](t, tokenReply)
+			if tokenReply.Code != http.StatusOK || page.Total != 0 || len(page.Rows) != 0 {
+				t.Errorf("token's second page: %d %s, want empty rows and total=0", tokenReply.Code, tokenReply.Body.String())
+			}
+		})
 	}
 }
 
@@ -448,7 +511,7 @@ func (m *markToken) String() string {
 
 type agentAgreement func(what string, agreed bool) agreementWrite
 
-func requireTheBrowserMarkWins(t *testing.T, handler http.Handler, login, askID string, event int64, agent agentAgreement, session, name string) {
+func requireTheBrowserMarkWins(t *testing.T, handler http.Handler, login, askID string, event int64, agent agentAgreement, session, name string, proved bool) {
 	stored := func() *agreementRow {
 		t.Helper()
 		for _, row := range agreementsOf(t, handler, login, "?ask="+askID).Rows {
@@ -469,6 +532,10 @@ func requireTheBrowserMarkWins(t *testing.T, handler http.Handler, login, askID 
 			t.Fatalf("after %s the read holds no mark on answer event %d, want the agent's", what, event)
 		}
 		requireMadeThrough(t, what+", in the read", mark.ThroughToken, session, name)
+		if written.ThroughToken.SessionProven != proved || mark.ThroughToken.SessionProven != proved {
+			t.Fatalf("%s: wrote session_proven=%t and read session_proven=%t, want %t",
+				what, written.ThroughToken.SessionProven, mark.ThroughToken.SessionProven, proved)
+		}
 	}
 	requireBrowserMark := func(what string, written agreementWrite, agreedAt string) {
 		t.Helper()
@@ -534,11 +601,25 @@ func TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt(t *testing.T) {
 
 	byProxy := tokenMarks(t, handler, proxy.Token, proxySession, proxyAsk, proxyEvent, true)
 	requireMadeThrough(t, "the owner proxy's mark as the route answers it", byProxy.ThroughToken, proxySession, "owner-proxy")
+	if byProxy.ThroughToken.TokenID != proxy.ID {
+		t.Fatalf("the proxy mark returned token_id %q, want %q", byProxy.ThroughToken.TokenID, proxy.ID)
+	}
 	byAlice := agreeWith(t, handler, "alice", browserAsk, browserEvent, true)
 	requireMadeInBrowser(t, "alice's browser mark as the route answers it", byAlice.ThroughToken)
 	read := agreementsOf(t, handler, "alice", "")
 	requireMadeThrough(t, "the owner proxy's mark in alice's agreements", markOf(t, read, proxyEvent).ThroughToken, proxySession, "owner-proxy")
 	requireMadeInBrowser(t, "alice's browser mark in alice's agreements", markOf(t, read, browserEvent).ThroughToken)
+	byTokenWithoutSession := tokenMarks(t, handler, proxy.Token, "", browserAsk, browserEvent, true)
+	requireMadeInBrowser(t, "mark over the browser's existing mark", byTokenWithoutSession.ThroughToken)
+	agreeWith(t, handler, "alice", browserAsk, browserEvent, false)
+	byTokenWithoutSession = tokenMarks(t, handler, proxy.Token, "", browserAsk, browserEvent, true)
+	requireMadeThrough(t, "personal-token mark without a session", byTokenWithoutSession.ThroughToken, "", "owner-proxy")
+	tokenRead := markOf(t, agreementsOf(t, handler, "alice", "?ask="+browserAsk), browserEvent)
+	requireMadeThrough(t, "read of the personal-token mark without a session", tokenRead.ThroughToken, "", "owner-proxy")
+	if byTokenWithoutSession.ThroughToken.TokenID != proxy.ID || tokenRead.ThroughToken.TokenID != proxy.ID {
+		t.Fatalf("the sessionless mark wrote and read token IDs %q and %q, want %q",
+			byTokenWithoutSession.ThroughToken.TokenID, tokenRead.ThroughToken.TokenID, proxy.ID)
+	}
 	viaToken := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask="+proxyAsk, nil, proxy.Token)
 	if viaToken.Code != http.StatusOK {
 		t.Fatalf("the owner proxy's token reads alice's agreements: status=%d body=%s", viaToken.Code, viaToken.Body.String())
@@ -549,21 +630,15 @@ func TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt(t *testing.T) {
 	requireTheBrowserMarkWins(t, handler, "alice", proxyAsk, proxyEvent, func(what string, agreed bool) agreementWrite {
 		t.Helper()
 		return tokenMarks(t, handler, proxy.Token, proxySession, proxyAsk, proxyEvent, agreed)
-	}, proxySession, "owner-proxy")
+	}, proxySession, "owner-proxy", false)
 }
 
-func TestAnAgreeMarkASignedInSessionMadeNamesThatSession(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewBrokerTokenRig(t)
+func signedSessionAgreement(t *testing.T, rig *testserver.BrokerTokenRig, askID string, event int64) agentAgreement {
+	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-signed-in-session-token"
 	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, "SIGNED", "Agreed by a signed-in session", "A spec")
-	askID := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asking", "Which transport?")
-	browserAnswer(t, rig.Handler, askID, apitest.BrokerTestPerson, "Yes", nil)
-	event := apitest.AnswerEventIDsOf(t, rig.Database, askID)[0]
-
-	requireTheBrowserMarkWins(t, rig.Handler, apitest.BrokerTestPerson, askID, event, func(what string, agreed bool) agreementWrite {
+	return func(what string, agreed bool) agreementWrite {
 		t.Helper()
 		response := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v1/asks/"+askID+"/agreement", token,
 			map[string]any{"answer_event_id": event, "agreed": agreed}))
@@ -575,7 +650,63 @@ func TestAnAgreeMarkASignedInSessionMadeNamesThatSession(t *testing.T) {
 			t.Fatalf("%s answered %+v, want the answer on answer event %d of ask %s", what, written, event, askID)
 		}
 		return written
-	}, apitest.BrokerTestSession, "")
+	}
+}
+
+func TestAnAgreeMarkASignedInSessionMadeNamesThatSession(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "SIGNED", "Agreed by a signed-in session", "A spec")
+	askID := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asking", "Which transport?")
+	browserAnswer(t, rig.Handler, askID, apitest.BrokerTestPerson, "Yes", nil)
+	event := apitest.AnswerEventIDsOf(t, rig.Database, askID)[0]
+
+	requireTheBrowserMarkWins(t, rig.Handler, apitest.BrokerTestPerson, askID, event,
+		signedSessionAgreement(t, rig, askID, event), apitest.BrokerTestSession, "", true)
+}
+
+func TestLegacyAgreementWriterCannotRestoreSessionProof(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "LEGACY", "An older writer changes the mark", "A spec")
+	askID := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asking", "Which transport?")
+	const login, session = apitest.BrokerTestPerson, apitest.BrokerTestSession
+	browserAnswer(t, rig.Handler, askID, login, "Yes", nil)
+	event := apitest.AnswerEventIDsOf(t, rig.Database, askID)[0]
+	signedSessionAgreement(t, rig, askID, event)("the signed-in session marks the answer", true)
+
+	before := markOf(t, agreementsOf(t, rig.Handler, login, "?ask="+askID), event).ThroughToken
+	requireMadeThrough(t, "before the older writer", before, session, "")
+	if !before.SessionProven || before.TokenID != "" {
+		t.Fatalf("the signed-in session's stored mark has session_proven=%t and token_id=%q, want true and no token ID",
+			before.SessionProven, before.TokenID)
+	}
+
+	const legacyUpdate = `
+		update answer_agreements set token_id = $4, session = $5
+		where login = $1 and ask_id = $2 and answer_event_id = $3
+	`
+	apitest.SeedExec(t, rig.Database, "the older writer changes the maker", legacyUpdate,
+		login, askID, event, "older-token", "older-session")
+	apitest.SeedExec(t, rig.Database, "the older writer restores the original maker", legacyUpdate,
+		login, askID, event, nil, session)
+
+	var hasProof bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select proved_maker is not null from answer_agreements
+		where login = $1 and ask_id = $2 and answer_event_id = $3
+	`, login, askID, event).Scan(&hasProof); err != nil {
+		t.Fatalf("read the agreement after both legacy updates: %v", err)
+	}
+	if hasProof {
+		t.Fatal("the older writer restored the original maker and the stored proof reattached")
+	}
+	after := markOf(t, agreementsOf(t, rig.Handler, login, "?ask="+askID), event).ThroughToken
+	requireMadeThrough(t, "after the older writer restored the maker", after, session, "")
+	if after.SessionProven || after.TokenID != "" {
+		t.Fatalf("the restored maker has session_proven=%t and token_id=%q, want false and no token ID",
+			after.SessionProven, after.TokenID)
+	}
 }
 
 func TestAnAgreeMarkStaysOnTheAnswerItEndorsedWhenTheAnswerChanges(t *testing.T) {
@@ -642,6 +773,129 @@ func TestAnAgreeMarkStaysOnTheAnswerItEndorsedWhenTheAnswerChanges(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+func TestAgreementFollowsSameValueWritesToTheOriginalReceipt(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "SAME", "Repeated answer", "A spec")
+	askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
+	token := apitest.MintPersonalToken(t, handler, "alice", "owner-proxy", []string{model.ScopePerson})
+	tokenAnswer(t, handler, askID, token.Token, "session-proxy", "Yes")
+	first := doneRowOf(t, doneAnswers(t, handler, "alice"), askID, "answer")
+	original := apitest.AnswerEventIDsOf(t, database, askID)[0]
+	agreeWith(t, handler, "alice", askID, original, true)
+
+	current := func() doneRow {
+		t.Helper()
+		rows := doneRowsOf(doneAnswers(t, handler, "alice"), askID, "answer")
+		index := slices.IndexFunc(rows, func(row doneRow) bool { return row.Current })
+		if index == -1 {
+			t.Fatalf("no current answer in history of ask %s: %+v", askID, rows)
+		}
+		return rows[index]
+	}
+	delegated := apitest.AnswerAsToken(t, handler, askID, token.Token, "session-delegated", map[string]any{
+		"selected": []string{"Yes"}, "text": "\uFEFF", "expected_answer_at": first.Answer.At,
+	})
+	if delegated.Code != http.StatusOK {
+		t.Fatalf("repeat through a token: status=%d body=%s", delegated.Code, delegated.Body.String())
+	}
+	second := current()
+	if second.Answer.Text == nil || *second.Answer.Text != "\uFEFF" {
+		t.Fatalf("the native same-value write must store the Unicode blank, got %+v", second.Answer)
+	}
+	browserAnswer(t, handler, askID, "alice", "Yes", &second.Answer.At)
+	third := current()
+	events := apitest.AnswerEventIDsOf(t, database, askID)
+	if len(events) != 3 || third.EventID == nil || *third.EventID != events[2] {
+		t.Fatalf("answer events = %v, want the original and two distinct same-value writes", events)
+	}
+	apitest.SeedExec(t, database, "record a mark from an older client on the latest same-value event", `
+		insert into answer_agreements (login, ask_id, answer_event_id, answer_at, token_id, session)
+		values ('alice', $1, $2, $3, $4, 'legacy-agent')
+	`, askID, events[2], third.Answer.At, token.ID)
+	page := agreementsOf(t, handler, "alice", "?ask="+askID+"&limit=1")
+	if page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].AnswerEventID != original || page.Rows[0].ThroughToken != nil {
+		t.Fatalf("canonical agreement page = %+v, want one browser mark on event %d", page, original)
+	}
+	marks := agreementsOf(t, handler, "alice", "?ask="+askID).Rows
+	if len(marks) != 1 || !marks[0].Current || marks[0].Change != nil || marks[0].AnswerEventID != original {
+		t.Fatalf("after repeated answers, marks = %+v, want the current mark on original event %d", marks, original)
+	}
+	agreeWith(t, handler, "alice", askID, original, false)
+	if cleared := agreementsOf(t, handler, "alice", "?ask="+askID); len(cleared.Rows) != 0 {
+		t.Fatalf("removing the original mark left %+v", cleared.Rows)
+	}
+	response := putAgreement(t, handler, "alice", askID, events[2], true)
+	if response.Code != http.StatusOK || apitest.DecodeBody[agreementWrite](t, response).AnswerEventID != original {
+		t.Fatalf("mark from latest receipt %d: status=%d body=%s, want original receipt %d", events[2], response.Code, response.Body.String(), original)
+	}
+	browserAnswer(t, handler, askID, "alice", "No", &third.Answer.At)
+	changed := apitest.AnswerEventIDsOf(t, database, askID)
+	marks = agreementsOf(t, handler, "alice", "?ask="+askID).Rows
+	if len(changed) != 4 || len(marks) != 1 || marks[0].Current || marks[0].Change == nil || marks[0].Change.AnswerEventID != changed[3] {
+		t.Fatalf("after a different answer, marks = %+v, want only the genuine change", marks)
+	}
+	requireAgreementRefusal(t, "mark after a different answer", putAgreement(t, handler, "alice", askID, original, true),
+		http.StatusConflict, "ANSWER_NOT_CURRENT")
+	changedAnswer := current()
+	browserAnswer(t, handler, askID, "alice", "Yes", &changedAnswer.Answer.At)
+	requireAgreementRefusal(t, "mark after changing back to the original value", putAgreement(t, handler, "alice", askID, original, true),
+		http.StatusConflict, "ANSWER_NOT_CURRENT")
+}
+
+func TestFoldingAnAgreementAliasCopiesSessionProof(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "FOLD", "A proved mark on a repeated answer", "A spec")
+	askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
+	const login, session = apitest.BrokerTestPerson, apitest.BrokerTestSession
+	browserAnswer(t, handler, askID, login, "Yes", nil)
+	first := doneRowOf(t, doneAnswers(t, handler, login), askID, "answer")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+		"selected": []string{"Yes"}, "text": "\uFEFF", "expected_answer_at": first.Answer.At,
+	}, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("repeat the same answer: status=%d body=%s", response.Code, response.Body.String())
+	}
+	repeated := apitest.DecodeBody[model.Ask](t, response)
+	events := apitest.AnswerEventIDsOf(t, database, askID)
+	if len(events) != 2 || repeated.Answer == nil {
+		t.Fatalf("the repeated answer was %+v with answer events %v, want a distinct same-value answer event", repeated.Answer, events)
+	}
+	original, alias := events[0], events[1]
+	apitest.SeedExec(t, database, "an older proved alias and a later unproved original mark", `
+		insert into answer_agreements (login, ask_id, answer_event_id, answer_at, agreed_at, session, proved_maker)
+		values ($1, $2, $3, $4, now(), 'unproved-session', null),
+		       ($1, $2, $5, $6, now() - interval '1 second', $7::text, array[null::text, $7::text])
+	`, login, askID, original, first.Answer.At, alias, repeated.Answer.At, session)
+	apitest.SeedExec(t, database, "record the folded maker before the browser upsert replaces it", `
+		create table folded_agreement_makers (answer_event_id bigint, session text, proved_maker text[]);
+		create function record_folded_agreement_maker() returns trigger language plpgsql as $$
+		begin
+			insert into folded_agreement_makers values (new.answer_event_id, new.session, new.proved_maker);
+			return null;
+		end $$;
+		create trigger record_folded_agreement_maker after update on answer_agreements
+		for each row when (new.session is not null) execute function record_folded_agreement_maker();
+	`)
+
+	written := agreeWith(t, handler, login, askID, original, true)
+	requireMadeInBrowser(t, "the browser's mark after folding", written.ThroughToken)
+
+	var copiedProof, aliasRemains bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select proved_maker is not distinct from array[null::text, $2::text],
+		       exists (select from answer_agreements where login = $3 and answer_event_id = $4)
+		from folded_agreement_makers where answer_event_id = $1 and session = $2
+	`, original, session, login, alias).Scan(&copiedProof, &aliasRemains); err != nil {
+		t.Fatalf("read the maker folded from alias event %d to original event %d: %v", alias, original, err)
+	}
+	if !copiedProof || aliasRemains {
+		t.Fatalf("folding alias event %d into event %d copied the proof=%t and left the alias=%t, want true and false",
+			alias, original, copiedProof, aliasRemains)
 	}
 }
 

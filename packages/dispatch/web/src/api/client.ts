@@ -45,7 +45,11 @@ import {
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  ApprovalReviewCorrectionInput,
+  CommentBodyInput,
+  CommentBodyV2,
+} from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -595,6 +599,10 @@ export function interruptRequest(
 
 export function answerAskRequest(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">) {
   return writeRequest("post", "/api/v1/asks/{id}/answer", { id }, input);
+}
+
+export function correctApprovalReviewRequest(id: string, input: ApprovalReviewCorrectionInput) {
+  return writeRequest("post", "/api/v2/asks/{id}/approval-review-corrections", { id }, input);
 }
 
 export function declineAskRequest(id: string, input: DeclineAskInput) {
@@ -1741,6 +1749,10 @@ export class DispatchApiClient {
 
   answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {
     return this.send(answerAskRequest(id, input), bounds, DISPATCH_TIMING_POST_ROUTES.askAnswer);
+  }
+
+  correctApprovalReview(id: string, input: ApprovalReviewCorrectionInput, bounds: WriteBounds) {
+    return this.send(correctApprovalReviewRequest(id, input), bounds);
   }
 
   declineAsk(id: string, input: DeclineAskInput, bounds: WriteBounds) {

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -40,13 +41,18 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	if err != nil {
 		return response, err
 	}
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
+	credential, err := s.RequestCredentialArgument(r)
+	if err != nil {
+		return response, err
+	}
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, credential}
 	where := filters.where(&args, historyColumns{
 		project: "ar.project_key", issue: "ar.issue_key",
 		actRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", tokenName: "review.actor->'act'->>'token_name'",
 		at: "coalesce(e.created_at, review.created_at)",
 	})
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
+ with review_viewer as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg)
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
@@ -66,7 +72,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
    (review.ask_id is null and review.kind = 'person'
      and review.actor->>'kind' = 'user' and user_threads_login(review.actor->>'id') = $1)
    or (review.kind = 'parent_owner' and user_threads_login(coalesce(child.assignee, p.default_assignee)) = $1)
- ) `+where+`
+ ) and `+access.DocumentClause("ar", "(select arg from review_viewer)")+where+`
  order by coalesce(e.created_at, review.created_at) desc, e.id desc nulls last, review.id desc
  limit $2 offset $3`, args...)
 	if err != nil {

@@ -73,7 +73,14 @@ export const INBOX_SHOWS = ["inbox", "done"] as const;
 export type InboxShow = (typeof INBOX_SHOWS)[number];
 
 export const INBOX_ANSWERED_BY = ["agent", "you"] as const;
-export type InboxAnsweredBy = (typeof INBOX_ANSWERED_BY)[number];
+export type InboxAnsweredBy =
+  | (typeof INBOX_ANSWERED_BY)[number]
+  | `session:${string}`
+  | `token:${string}`;
+
+export function isInboxAnsweredBy(value: string): value is InboxAnsweredBy {
+  return value === "agent" || value === "you" || /^(session|token):[^,\s]+$/.test(value);
+}
 
 export const NO_FILTER_VALUE = "none";
 

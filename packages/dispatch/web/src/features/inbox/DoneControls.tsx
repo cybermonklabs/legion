@@ -5,7 +5,7 @@ import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, us
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { myAgreementsKey } from "../../api/queries";
-import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
+import type { MyAnswerRow, MyAnswerToken, MyReplyRow } from "../../api/types";
 import { controlPadding } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -21,7 +21,7 @@ import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
 import { refusedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
-  answeredThroughApproveToken,
+  answerAgent,
   handledWord,
   newestAnswer,
   REQUEST_CHANGES,
@@ -113,10 +113,16 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
     target: (press) => `agreement:${press.askId}`,
   });
-  const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
-  const agreed = write.isPending && write.variables !== undefined ? write.variables.agreed : stood;
+  const marks = view?.marks.byEvent;
+  const current = marks?.get(answer.event_id);
+  const mark = current?.current
+    ? current
+    : [...(marks?.values() ?? [])].find((row) => row.ask_id === answer.ask_id && row.current);
+  const agreementEventId = mark?.answer_event_id ?? answer.event_id;
+  const agreed =
+    write.isPending && write.variables !== undefined ? write.variables.agreed : mark !== undefined;
   const press = heldPress(write.isPending || view?.marks.known === false, () =>
-    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id })
+    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: agreementEventId })
   );
   return (
     <>
@@ -124,7 +130,7 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
         aria-disabled={press["aria-disabled"]}
         aria-pressed={agreed}
         className={`relative flex h-9 shrink-0 items-center gap-1 rounded-md border px-3 text-sm font-medium xl:any-pointer-coarse:before:absolute xl:any-pointer-coarse:before:inset-x-0 xl:any-pointer-coarse:before:-inset-y-2.25 md:h-7 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${agreed ? surfaceMutedBg : ""}`}
-        data-done-agree={answer.event_id}
+        data-done-agree={agreementEventId}
         onClick={press.onClick}
         type="button"
       >
@@ -189,10 +195,13 @@ export function DoneActLine({
 }
 
 export function throughTokenWords(answer: MyAnswerRow): string {
-  if (answer.ask_kind !== "approval") return DONE_WORDS.forYou.answered;
-  return (answer.answer?.selected ?? []).includes(REQUEST_CHANGES)
-    ? DONE_WORDS.forYou.changes
-    : DONE_WORDS.forYou.approved;
+  const verb =
+    answer.ask_kind !== "approval"
+      ? "answered"
+      : (answer.answer?.selected ?? []).includes(REQUEST_CHANGES)
+        ? "requested changes"
+        : "approved";
+  return `${verb} ${answer.answer?.act?.token_id || answer.through_token ? "through your token" : "for you"}`;
 }
 
 export function TokenAgent({ token }: { token: MyAnswerToken }): ReactNode {
@@ -205,15 +214,50 @@ export function TokenAgent({ token }: { token: MyAnswerToken }): ReactNode {
 }
 
 export function DoneActWords({ answered }: { answered: AnsweredAsk }): ReactNode {
+  const { thread } = answered;
+  const dismissal =
+    thread?.dismissed_at != null && thread.dismissal?.act != null ? (
+      <DoneDismissalWords thread={thread} />
+    ) : null;
   const answer = newestAnswer(answered.entries);
-  const token = answer?.through_token;
-  if (answer === undefined || token === undefined || !answeredThroughApproveToken(answer)) {
-    return (
-      <span className={`shrink-0 text-sm ${textSecondaryOnCanvas}`} data-done-handled="">
-        {handledWord(answered)}
-      </span>
-    );
+  const token = answerAgent(answer);
+  const handled = handledWord(answered);
+  if (token === undefined && dismissal !== null && handled === DONE_WORDS.handled.dismissed) {
+    return dismissal;
   }
+  const answerWords =
+    answer === undefined || token === undefined ? (
+      <span className={`shrink-0 text-sm ${textSecondaryOnCanvas}`} data-done-handled="">
+        {handled}
+      </span>
+    ) : (
+      <DelegatedDoneAct token={token} words={throughTokenWords(answer)} />
+    );
+  if (dismissal === null) return answerWords;
+  return (
+    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+      {answerWords}
+      {dismissal}
+    </span>
+  );
+}
+
+export function DoneDismissalWords({ thread }: { thread: MyReplyRow }): ReactNode {
+  const act = thread.dismissal?.act;
+  if (thread.dismissed_at == null || act == null) return null;
+  return (
+    <DelegatedDoneAct
+      token={{
+        scopes: act.scopes ?? null,
+        session: act.session_proven === true ? act.session : undefined,
+        token_name: act.token_name,
+      }}
+      words={act.token_id ? "dismissed through your token" : "dismissed for you"}
+    />
+  );
+}
+
+function DelegatedDoneAct({ token, words }: { token: MyAnswerToken; words: string }): ReactNode {
   return (
     <span
       className={`flex min-w-0 shrink items-baseline gap-1 text-sm ${textSecondaryOnCanvas}`}
@@ -223,7 +267,7 @@ export function DoneActWords({ answered }: { answered: AnsweredAsk }): ReactNode
       <span className="min-w-0 truncate">
         <TokenAgent token={token} />
       </span>
-      <span className="shrink-0">{throughTokenWords(answer)}</span>
+      <span className="shrink-0">{words}</span>
     </span>
   );
 }

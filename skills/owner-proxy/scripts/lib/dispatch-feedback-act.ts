@@ -59,21 +59,22 @@ export function feedbackActor(
     return "other";
   }
   if (act === null) return "owner";
-  if (act.session === undefined || act.session === "") return "other";
-  if (act.session === sources.coverSession) {
-    return !act.token_id && !act.token_name ? "cover" : "other";
+  if (!act.token_id) {
+    return act.session_proven === true &&
+      act.session &&
+      act.session === sources.coverSession &&
+      !act.token_name
+      ? "cover"
+      : "other";
   }
-  if (
-    act.token_id &&
-    sources.proxySenders?.some(
-      (sender) =>
-        sender.session === act.session &&
-        sender.tokenId === act.token_id &&
-        ((sender.sourceId !== undefined && sender.sourceId === receipt.sourceId) ||
-          (sender.eventId !== undefined && sender.eventId === receipt.eventId))
-    )
-  ) {
-    return "proxy";
+  for (const sender of sources.proxySenders ?? []) {
+    if (sender.session !== act.session || sender.tokenId !== act.token_id) continue;
+    if (
+      (sender.sourceId !== undefined && sender.sourceId === receipt.sourceId) ||
+      (sender.eventId !== undefined && sender.eventId === receipt.eventId)
+    ) {
+      return "proxy";
+    }
   }
   return "other";
 }

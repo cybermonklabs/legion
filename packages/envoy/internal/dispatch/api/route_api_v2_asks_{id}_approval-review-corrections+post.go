@@ -28,6 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
 		Description: "Correct an answered approval request as the person who gave its current answer. " +
+			"Token callers must name their worker session in actor. Browser callers may omit actor. " +
 			"Give its expected_answer_at and expected_edited_at, using null for a request that was never edited. " +
 			"Name every document exactly once with its artifact_id, settled version and the ID of its current review in expected_review_id. " +
 			"Every current review must belong to this approval request. " +
@@ -60,7 +61,7 @@ type approvalReviewCorrectionInput struct {
 	Documents        []approvalCorrectionDocument `json:"documents" required:"true" nullable:"false"`
 	State            string                       `json:"state" required:"true" enum:"approved,changes_requested"`
 	Reason           *string                      `json:"reason"`
-	Actor            model.Actor                  `json:"actor" required:"true"`
+	Actor            *model.Actor                 `json:"actor"`
 }
 
 type approvalCorrectionDocument struct {
@@ -80,7 +81,11 @@ func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := core.V2Body[approvalReviewCorrectionInput](r)
-	if input.Actor.Kind != "session" || strings.TrimSpace(input.Actor.ID) == "" {
+	_, browser, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	if (!browser || input.Actor != nil) && (input.Actor == nil || input.Actor.Kind != "session" || strings.TrimSpace(input.Actor.ID) == "") {
 		core.WriteError(w, r, apicode.InvalidReview, "actor must name the worker session")
 		return
 	}
@@ -88,9 +93,11 @@ func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	actor, ok = s.ActSessionFromBody(w, r, actor, &input.Actor)
-	if !ok {
-		return
+	if !browser {
+		actor, ok = s.ActSessionFromBody(w, r, actor, input.Actor)
+		if !ok {
+			return
+		}
 	}
 	if input.ExpectedAnswerAt == nil {
 		core.WriteError(w, r, apicode.InvalidAnswer, "expected_answer_at must name the current answer's RFC3339 timestamp")

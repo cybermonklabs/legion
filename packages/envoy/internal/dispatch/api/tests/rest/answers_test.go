@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -57,11 +56,7 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 		t.Fatalf("write ask reply: status=%d body=%s", replied.Code, replied.Body.String())
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list my answers: status=%d body=%s", listed.Code, listed.Body.String())
-	}
-	answers := apitest.DecodeBody[displaymodel.MyAnswersResponse](t, listed)
+	answers := testserver.GetMyAnswers(t, handler, "alice", "")
 	if answers.Total != 3 || len(answers.Rows) != 3 || answers.Limit != 50 || answers.Offset != 0 {
 		t.Fatalf("answer page = %#v, want three default-page rows", answers)
 	}
@@ -89,22 +84,19 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	if page.Total != 3 || page.Limit != 1 || page.Offset != 1 || len(page.Rows) != 1 || page.Rows[0].AskID != secondAsk.ID {
 		t.Fatalf("answer page at offset one = %#v", page)
 	}
-	readScoped := func(askID, query string) core.Page[displaymodel.MyAnswerRow] {
+	readScoped := func(askID, query string) core.Page[testserver.MyAnswerRowRead] {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID+"/my-answers"+query, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("scoped answer page: status=%d body=%s", response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[core.Page[displaymodel.MyAnswerRow]](t, response)
+		return apitest.DecodeBody[core.Page[testserver.MyAnswerRowRead]](t, response)
 	}
 	one := readScoped(firstAsk.ID, "?limit=1")
 	if one.Total != 1 || one.Limit != 1 || one.Offset != 0 || len(one.Items) != 1 || one.Items[0].AskID != firstAsk.ID {
 		t.Fatalf("scoped answer page = %#v, want only Alice's first ask", one)
 	}
-	if one.Items[0].EventID == nil || answers.Rows[2].EventID == nil {
-		t.Fatal("Alice's first answer is missing its event ID")
-	}
-	if got, want := *one.Items[0].EventID, *answers.Rows[2].EventID; got == 0 || got != want {
+	if got, want := one.Items[0].EventID, answers.Rows[2].EventID; got == 0 || got != want {
 		t.Fatalf("scoped answer event = %d, want original event %d", got, want)
 	}
 	if beyond := readScoped(firstAsk.ID, "?limit=1&offset=1"); beyond.Total != 1 || beyond.Offset != 1 || len(beyond.Items) != 0 {

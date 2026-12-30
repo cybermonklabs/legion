@@ -215,6 +215,96 @@ function resuming(
   return writes;
 }
 
+test("a later stale approval refusal blocks Retry of the older retained correction without discarding it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const key = keyMinted(Date.now());
+    const request: WriteRequest = {
+      method: "POST",
+      path: "/api/v2/asks/ask-1/approval-review-corrections",
+      body: { documents: [{ expected_review_id: "old-review" }] },
+    };
+    const moved = new ApiError(409, {
+      code: "REVIEW_VERSION_MOVED",
+      error: "The review moved",
+    });
+    const send = spyOn(api, "send").mockResolvedValue({} as never);
+    try {
+      const writes = resuming(
+        tab,
+        key,
+        { status: "refused", refusal: { kind: "stopped" } },
+        request
+      );
+      const retained = row(writes);
+      if (retained === undefined) throw new Error("Missing retained approval correction");
+      expect(retained.status === "refused" && retained.refusal).toBeInstanceOf(SendStoppedError);
+      await expect(
+        writes.run({
+          detail: null,
+          kind: plainWrite,
+          label: "Correct approval",
+          presentation: "quiet",
+          request,
+          write: attemptOf(request, () => Promise.reject(moved)),
+        })
+      ).rejects.toBe(moved);
+      writes.retry(retained.id);
+      writes.pressAnew(retained.id);
+      await settle();
+      expect(send).not.toHaveBeenCalled();
+      expect(row(writes)).toEqual(retained);
+      expect(tab.kept(key)).toBeDefined();
+    } finally {
+      send.mockRestore();
+      tab.close();
+      window.sessionStorage.removeItem("dispatch.approval-refusal:ask-1");
+    }
+  });
+});
+
+test("reload reads a saved stale refusal before automatically resuming an older correction", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const sending = keyMinted(Date.now());
+    const request: WriteRequest = {
+      method: "POST",
+      path: "/api/v2/asks/ask-1/approval-review-corrections",
+      body: { documents: [{ expected_review_id: "old-review" }] },
+    };
+    const send = spyOn(api, "send").mockResolvedValue({} as never);
+    try {
+      keptEntry(tab, sending, { status: "sending" }, request);
+      await tick(1);
+      keptEntry(
+        tab,
+        keyMinted(Date.now()),
+        {
+          status: "refused",
+          refusal: {
+            kind: "api",
+            status: 409,
+            code: "REVIEW_VERSION_MOVED",
+            message: "Review moved",
+          },
+        },
+        request
+      );
+      const { writes } = storeOf(tab);
+      writes.resume("alice");
+      await settle();
+      expect(send).not.toHaveBeenCalled();
+      const retained = writes.rows().find((each) => each.key === sending);
+      expect(retained?.status === "refused" && retained.refusal).toBeInstanceOf(SendStoppedError);
+      expect(tab.kept(sending)).toBeDefined();
+    } finally {
+      send.mockRestore();
+      tab.close();
+      window.sessionStorage.removeItem("dispatch.approval-refusal:ask-1");
+    }
+  });
+});
+
 test("one key per press, reused by every attempt the store makes", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();

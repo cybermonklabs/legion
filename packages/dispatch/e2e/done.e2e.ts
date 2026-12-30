@@ -56,11 +56,10 @@ function sizeOf(size: Size): string {
 }
 
 const WORDS = {
-  answered: "Answered",
   changed: "Answer changed",
   change: "Change answer",
   throughToken: "answered through your token",
-  agentFilter: /^An agent, through your token/,
+  proxyFilter: /^owner-proxy · token /,
   approval: "An approval can't be changed",
   closed: "Closed, so it can't be changed",
   reopened: "Open again: answer it from the Inbox",
@@ -340,19 +339,19 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
               )
           ).map(name),
         {
-          message: `${at}: no row but the approve-token answer's says it was answered through a token`,
+          message: `${at}: only the two delegated rows say they were answered through a token`,
         }
       )
-      .toEqual([seed.names.get(seed.proxy)]);
+      .toEqual([seed.names.get(seed.proxy), seed.names.get(seed.helper)]);
     await showDoneRow(page, seed.helper);
     await expect(
       handledOf(row(page, seed.helper)),
-      `${at}: the token-without-approve answer: its row reads as the reader's own answer`
-    ).toHaveText(WORDS.answered);
+      `${at}: the helper's answer identifies the token even without the Approve permission`
+    ).toContainText(WORDS.throughToken);
 
     if (size === WIDE) {
       const choices = await openField(page, "answered by");
-      await choices.getByRole("option", { name: WORDS.agentFilter }).click();
+      await choices.getByRole("option", { name: WORDS.proxyFilter }).click();
       await page.keyboard.press("Escape");
       await expect(choices).toHaveCount(0);
       await page.keyboard.press("Escape");
@@ -360,10 +359,10 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       await hidePhoneOptions(page);
       expect(
         (await walkDone(page, 1)).map(name),
-        `${at}: Answered by: an agent shows exactly the approve-token answer's row`
+        `${at}: the owner's proxy token filter shows only its answer`
       ).toEqual([seed.names.get(seed.proxy)]);
       const again = await openField(page, "answered by");
-      await again.getByRole("option", { name: WORDS.agentFilter }).click();
+      await again.getByRole("option", { name: WORDS.proxyFilter }).click();
       await page.keyboard.press("Escape");
       await expect(again).toHaveCount(0);
       await page.keyboard.press("Escape");

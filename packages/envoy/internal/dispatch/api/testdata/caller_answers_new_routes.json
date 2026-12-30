@@ -1,6 +1,47 @@
 [
   {
     "method": "GET",
+    "pattern": "/api/v2/asks/{id}/my-answers",
+    "private": {
+      "200, Cache-Control: private, no-cache": "cookie cookie-changed-login iap read-only session-other session-own",
+      "401 BROKER_TOKEN_NOT_A_SESSION": "session-none",
+      "401 NO_IDENTITY": "none",
+      "401 UNAUTHORIZED": "service-account-listed service-account-unlisted",
+      "403 APPROVE_ONLY_TOKEN": "approve-only",
+      "403 AS_OF_TOKEN_NOT_SERVED": "read-only-cut",
+      "403 OAUTH_SCOPE_REQUIRED, WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"person\"": "account-entry daemon daemon-other job service-only service-only-login shared",
+      "403 OAUTH_SCOPE_REQUIRED, WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"person\", Dispatch-Token-Expires: named": "personal-noscope",
+      "403 RESULTS_ONLY_TOKEN": "results",
+      "404 ASK_NOT_FOUND": "outsider restricted",
+      "404 ASK_NOT_FOUND, Dispatch-Token-Expires: named": "personal-person personal-person-approve personal-person-login"
+    },
+    "public": {
+      "200, Cache-Control: private, no-cache": "outsider",
+      "200, Dispatch-Token-Expires: named, Cache-Control: private, no-cache": "personal-person personal-person-approve personal-person-login"
+    }
+  },
+  {
+    "method": "GET",
+    "pattern": "/api/v2/events/{id}",
+    "private": {
+      "200, Cache-Control: private, no-cache": "cookie cookie-changed-login iap read-only session-other session-own",
+      "401 BROKER_TOKEN_NOT_A_SESSION": "session-none",
+      "401 NO_IDENTITY": "none",
+      "401 UNAUTHORIZED": "service-account-listed service-account-unlisted",
+      "403 APPROVE_ONLY_TOKEN": "approve-only",
+      "403 AS_OF_TOKEN_NOT_SERVED": "read-only-cut",
+      "403 OAUTH_SCOPE_REQUIRED, WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"person\"": "account-entry daemon daemon-other job service-only service-only-login shared",
+      "403 OAUTH_SCOPE_REQUIRED, WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"person\", Dispatch-Token-Expires: named": "personal-noscope",
+      "403 RESULTS_ONLY_TOKEN": "results",
+      "404 NOT_FOUND": "outsider restricted",
+      "404 NOT_FOUND, Dispatch-Token-Expires: named": "personal-person personal-person-approve personal-person-login"
+    },
+    "public": {
+      "200, Dispatch-Token-Expires: named, Cache-Control: private, no-cache": "personal-person personal-person-approve personal-person-login"
+    }
+  },
+  {
+    "method": "GET",
     "pattern": "/api/v2/projects/{key}/outside-task-grants",
     "private": {
       "200, Cache-Control: private, no-cache": "daemon",

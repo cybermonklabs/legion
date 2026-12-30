@@ -551,6 +551,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/deploys":               url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/ci-verification":       stampQuery,
 		"GET /api/v2/search-records":        searchedWindow,
+		"GET /api/v2/events/{id}":           url.Values{"assignee": {"me"}, "kind": {"ask"}, "project": {"TEST"}}.Encode(),
 		"GET /api/v2/events/pages":          url.Values{"issue": {owned.issue}}.Encode(),
 		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
@@ -614,6 +615,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"/issues/{key}", "/issues/" + owned.issue},
 		{"/comments/{id}", "/comments/" + owned.comment},
 		{"/asks/{id}", "/asks/" + owned.ask},
+		{"/api/v2/events/{id}", "/api/v2/events/" + strconv.FormatInt(owned.askEvent, 10)},
 		{"/messages/{id}", "/messages/" + owned.message},
 		{"/artifacts/{id}", "/artifacts/" + owned.document},
 		{"/documents/{id}", "/documents/" + owned.document},
@@ -654,6 +656,7 @@ func probeWithoutCredential(t *testing.T, handler http.Handler, route core.ApiRo
 type crossProject struct {
 	otherKey, otherIssue                           string
 	issue, comment, ask                            string
+	askEvent                                       int64
 	artifact, slug, block                          string
 	message, document, documentSlug, documentBlock string
 	step, retro, plan                              string
@@ -816,7 +819,8 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	}](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": "A comment of this project."}, "alice"))
 	owned.comment = comment.ID
-	owned.ask = apitest.CreateIssueAsk(t, handler, issue.Key, "A question of this project?")
+	ask := apitest.CreateAskForEventRead(t, handler, issue.Key, "A question of this project?", "alice")
+	owned.ask, owned.askEvent = ask.ID, *ask.OpenedEventID
 	owned.block = testserver.FirstBlockOf(t, handler, issue.PrimaryArtifactID)
 	message := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
 		map[string]any{"body": "A message of this project."}, "alice")

@@ -24,6 +24,10 @@
     "deleted_by": {
       "$ref": "#/components/schemas/Actor"
     },
+    "dismissal": {
+      "$ref": "#/components/schemas/MyReplyDismissal",
+      "description": "The event that set the current dismissal, where Dispatch recorded a link to it."
+    },
     "dismissed_at": {
       "format": "date-time",
       "type": "string"

@@ -12,6 +12,7 @@ import { replyRefusal } from "./AskThread";
 import type { AskOrdinal } from "./ask-name";
 import { useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { DismissControl } from "./DismissControl";
+import { DoneDismissalWords } from "./DoneControls";
 import {
   type InboxListRow,
   rowApprovalGate,
@@ -185,6 +186,7 @@ export function ThreadShortRow({
           case "owner":
             return (
               <>
+                <DoneDismissalWords thread={thread} />
                 <ThreadOwnerLine
                   className={`truncate text-sm ${textMutedOnCanvas}`}
                   sizedByKey

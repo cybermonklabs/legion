@@ -366,7 +366,8 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
 	var credential model.Actor
-	if wantReply || after != nil {
+	resolveViewer := wantReply || after != nil || wantAgent && state == myRepliesStateDismissed
+	if resolveViewer {
 		var admitted bool
 		if credential, _, admitted = core.AdmittedCallerOf(r); !admitted {
 			return displaymodel.MyRepliesResponse{}, core.ErrNoAdmittedCaller
@@ -384,7 +385,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var visibility []byte
-	if wantReply || after != nil {
+	if resolveViewer {
 		viewer, err := access.Resolve(ctx, tx, credential)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
@@ -483,6 +484,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	var second pgx.Batch
 	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
 	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins)
+	if state == myRepliesStateDismissed {
+		queueInboxDismissalHistory(&second, login, rows, string(visibility))
+	}
 	if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
 	}

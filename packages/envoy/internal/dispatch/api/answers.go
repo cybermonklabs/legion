@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -52,20 +52,33 @@ var myAnswerItemColumns = inboxsql.AskItemRefExpression + ` as ref,
 		       ` + core.AskReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
+const answerHistoryViewer = `(select arg from history_viewer)`
+
+func answerHistoryVisibilitySQL(credential string) string {
+	return `with history_viewer as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
+}
+
+var answerHistoryAskVisible = inboxsql.InboxAskVisible(answerHistoryViewer)
+
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters, askID string) (displaymodel.MyAnswersResponse, error) {
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
+	credential, err := s.RequestCredentialArgument(r)
+	if err != nil {
+		return displaymodel.MyAnswersResponse{}, err
+	}
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller), string(credential)}
 	mine := `
 			from person_answers mine
-			where mine.login = $1` + filters.where(&args, historyColumns{
+			join asks a on a.id = mine.ask_id` + inboxsql.AskedOfPersonJoins + `
+			where mine.login = $1 and ` + answerHistoryAskVisible + filters.where(&args, historyColumns{
 		project: "mine.project_key", issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		actRecorded: "mine.act_recorded", tokenName: "mine.token_name", at: "mine.at",
 	})
 	if askID != "" {
 		args = append(args, askID)
-		mine += fmt.Sprintf(` and mine.ask_id = $%d::uuid`, len(args))
+		mine += fmt.Sprintf(" and mine.ask_id = $%d::uuid", len(args))
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
-		with counted as (
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), answerHistoryVisibilitySQL("$5")+`,
+		counted as (
 			select count(*) as total`+mine+`
 		), page as materialized (
 			select mine.at, mine.event_id, mine.reply_id`+mine+`
@@ -179,6 +192,7 @@ func (s *server) collectMyAnswers(r *http.Request, rows pgx.Rows, limit, offset 
 			if err != nil {
 				return displaymodel.MyAnswersResponse{}, fmt.Errorf("decode the act of answer event %d: %w", *eventID, err)
 			}
+			row.Answer.Act = token.act
 			row.ThroughToken = token.answer
 			if token.answer != nil && len(token.answer.Scopes) == 0 {
 				unscoped[len(response.Rows)] = token.id
@@ -224,6 +238,7 @@ func (s *server) collectMyAnswers(r *http.Request, rows pgx.Rows, limit, offset 
 }
 
 type recordedToken struct {
+	act    *model.ActorAct
 	answer *model.MyAnswerToken
 	id     string
 }
@@ -232,14 +247,15 @@ func answerToken(act []byte) (recordedToken, error) {
 	if len(act) == 0 {
 		return recordedToken{}, nil
 	}
-	var recorded model.ActorAct
+	var recorded *model.ActorAct
 	if err := json.Unmarshal(act, &recorded); err != nil {
 		return recordedToken{}, err
 	}
-	if recorded.TokenID == "" {
-		return recordedToken{}, nil
+	if recorded == nil || recorded.TokenID == "" {
+		return recordedToken{act: recorded}, nil
 	}
 	return recordedToken{
+		act:    recorded,
 		answer: &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes},
 		id:     recorded.TokenID,
 	}, nil

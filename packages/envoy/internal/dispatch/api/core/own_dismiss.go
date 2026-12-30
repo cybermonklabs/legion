@@ -26,19 +26,26 @@ const ownReplyDismissal = `
 		  and replied_at <= greatest(read_through, now())
 		returning thread_id
 	)
-	select count(*) from dismissed d
-	join user_threads prior on prior.login = $1 and prior.thread_id = d.thread_id
-	where prior.dismissed_at is null`
+	select count(*) > 0, count(*) filter (where prior.dismissed_at is null)
+	from dismissed d
+	join user_threads prior on prior.login = $1 and prior.thread_id = d.thread_id`
 
-func queueOwnReplyDismissal(ctx context.Context, b *store.WriteBatch, login, thread string, at time.Time) {
+func queueOwnReplyDismissal(ctx context.Context, b *store.WriteBatch, login, thread string, at time.Time, written *bool) {
 	b.Queue("dismiss the writer's Reply thread", ownReplyDismissal, login, thread, at).QueryRow(func(row pgx.Row) error {
 		var dismissed int64
-		if err := row.Scan(&dismissed); err != nil {
+		if err := row.Scan(written, &dismissed); err != nil {
 			return err
 		}
 		accesslog.NoteInboxDismissed(ctx, int(dismissed))
 		return nil
 	})
+}
+
+func queueOwnReplyDismissalEvent(b *store.WriteBatch, login, thread string, at time.Time, eventID int64) {
+	b.Queue("link the writer's Reply dismissal to its ask event", `
+		update user_threads set dismissal_event_id = $4
+		where login = $1 and thread_id = $2 and dismissed_at = $3
+	`, login, thread, at, eventID)
 }
 
 const ownAgentReplyLockRoot = `select 1 from messages where id = $1 for update`

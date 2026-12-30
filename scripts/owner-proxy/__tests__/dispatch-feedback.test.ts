@@ -3,6 +3,7 @@ import {
   readDispatchAskFeedback,
   readDispatchFeedback,
 } from "../../../skills/owner-proxy/scripts/lib/dispatch-feedback.ts";
+import type { DispatchRead } from "../../../skills/owner-proxy/scripts/lib/dispatch-feedback-read.ts";
 
 const askId = "01930000-0000-7000-8000-000000000001";
 const threadId = "01930000-0000-7000-8000-000000000002";
@@ -50,9 +51,22 @@ type AnswerEvent = {
   issue_key?: string;
   artifact_id?: string;
   project: string;
-  actor: { id: string; kind: string; proven?: boolean };
+  actor: { id: string; kind: string; proven?: boolean; act?: Record<string, unknown> };
   payload: { id: string; answer: Answer; previous_answer?: Answer };
 };
+
+function independentAnswerEvent(id: number, value: Answer): AnswerEvent {
+  return {
+    id,
+    seq: id,
+    type: "ask.answered",
+    created_at: value.at,
+    issue_key: "TEST-1",
+    project: "TEST",
+    actor: { id: value.user, kind: "user", proven: true, act: value.act },
+    payload: { id: askId, answer: value },
+  };
+}
 
 function changeEvent(id: number, second: number, previous?: Answer): AnswerEvent {
   return {
@@ -194,7 +208,11 @@ test("feedback attributes the owner, the cover and each paired proxy sender", as
     reader({
       answers: [...rows].reverse(),
       agreements: [delegatedMark, ...agreements.slice(1)],
-      events: [changeEvent(20, 10)],
+      events: rows.map((row) => {
+        const event = independentAnswerEvent(row.event_id, row.answer);
+        if ("through_token" in row) event.actor.act = row.through_token;
+        return event;
+      }),
     }),
     sources
   );
@@ -211,12 +229,12 @@ test("feedback attributes the owner, the cover and each paired proxy sender", as
   expect(labels).toContainEqual([18, "cover", "owner"]);
   expect(labels).toContainEqual([19, "other", "owner"]);
   expect(labels).toContainEqual([20, "owner", "owner"]);
-  expect(labels).toContainEqual([32, "other", "owner"]);
+  expect(labels).toContainEqual([32, "other", "other"]);
 });
 
 test("both feedback reads require the confirmed source receipt as well as the sender pair", async () => {
   const confirmed = { ...answer(1, proxyAct), id: "confirmed-answer" };
-  const different = { ...answer(2, proxyAct), id: "different-answer" };
+  const different = { ...answer(2, proxyAct), id: "42" };
   const legacy = answer(3, proxyAct);
   const read = reader({
     answers: [answerRow(41, confirmed), answerRow(42, different), answerRow(43, legacy)],
@@ -225,11 +243,13 @@ test("both feedback reads require the confirmed source receipt as well as the se
       answer_event_id: id,
       agreed_at: at(4),
     })),
+    events: [independentAnswerEvent(42, different), independentAnswerEvent(43, legacy)],
   });
   const receipt = {
     owner: "alice",
     proxySenders: [
-      { session: "proxy-session", tokenId: "proxy-token", sourceId: "confirmed-answer" },
+      { session: "proxy-session", tokenId: "proxy-token", eventId: 41 },
+      { session: "proxy-session", tokenId: "proxy-token", sourceId: "42" },
       { session: "proxy-session", tokenId: "proxy-token", eventId: 43 },
     ],
   };
@@ -244,6 +264,81 @@ test("both feedback reads require the confirmed source receipt as well as the se
       { kind: "agreement", originalAnswerEventId: 43, original: { actor: "proxy" } },
     ]);
   }
+});
+
+test.each([
+  { token_id: "approver-token" },
+  { token_id: "proxy-token", session: "owner-api-session" },
+])("both readers withhold owner credit for delegated acts through %p", async (delegatedAct) => {
+  const original = answer(1, proxyAct);
+  const agreements = [
+    { ask_id: askId, answer_event_id: 11, agreed_at: at(2), through_token: delegatedAct },
+  ];
+  for (const getFeedback of [
+    (read: DispatchRead) => readDispatchFeedback(read, sources),
+    (read: DispatchRead) => readDispatchAskFeedback(read, sources, [askId]),
+  ]) {
+    expect(
+      await getFeedback(reader({ answers: [answerRow(11, original)], agreements }))
+    ).toMatchObject([
+      {
+        kind: "agreement",
+        originalAnswerEventId: 11,
+        original: { actor: "proxy" },
+        actor: "other",
+      },
+    ]);
+    expect(
+      await getFeedback(
+        reader({
+          answers: [answerRow(11, original)],
+          agreements: [{ ...agreements[0], through_token: { token_name: "older token label" } }],
+        })
+      )
+    ).toMatchObject([{ kind: "agreement", original: { actor: "proxy" }, actor: "other" }]);
+    expect(
+      await getFeedback(
+        reader({
+          answers: [answerRow(11, original)],
+          agreements: [{ ...agreements[0], through_token: proxyAct }],
+        })
+      )
+    ).toMatchObject([{ kind: "agreement", original: { actor: "proxy" }, actor: "other" }]);
+  }
+});
+
+test.each([false, true])(
+  "a cover agreement uses the recorded session proof (%p)",
+  async (proven) => {
+    const read = reader({
+      answers: [answerRow(11, answer(1, proxyAct))],
+      agreements: [
+        {
+          ask_id: askId,
+          answer_event_id: 11,
+          agreed_at: at(2),
+          through_token: { session: "cover-session", session_proven: proven },
+        },
+      ],
+    });
+    const expected = [{ kind: "agreement", actor: proven ? "cover" : "other" }];
+    expect(await readDispatchFeedback(read, sources)).toMatchObject(expected);
+    expect(await readDispatchAskFeedback(read, sources, [askId])).toMatchObject(expected);
+  }
+);
+
+test("an answer from a different session sharing the proxy token gives no owner credit", async () => {
+  const original = answer(1, proxyAct);
+  const otherAct = { token_id: proxyAct.token_id, session: "another-session" };
+  const change = changeEvent(25, 3, original);
+  change.actor.act = otherAct;
+  change.payload.answer.act = otherAct;
+  const read = reader({
+    answers: [answerRow(11, original), answerRow(25, change.payload.answer)],
+    events: [change],
+  });
+  expect(await readDispatchFeedback(read, sources)).toEqual([]);
+  expect(await readDispatchAskFeedback(read, sources, [askId])).toEqual([]);
 });
 
 test("an owner correction supersedes only the agreement on the answer it replaced", async () => {
@@ -274,7 +369,7 @@ test("an owner correction supersedes only the agreement on the answer it replace
         agreeing(24, original.at, at(4), corrected),
         agreeing(21, earlier.at, "2026-12-20T12:00:01.500Z", reopened),
       ],
-      events: [reopened, corrected],
+      events: [reopened, independentAnswerEvent(24, original), corrected],
     }),
     sources
   );
@@ -348,6 +443,78 @@ test("an unchanged saved answer preserves the proxy agreement and the original e
       supersededAgreement: { at: at(2), actor: "owner" },
     },
   ]);
+});
+
+test("delegated same-value events carry a later owner correction back to the original receipt", async () => {
+  const original = answer(1, proxyAct);
+  const delegated = changeEvent(24, 3, original);
+  delegated.actor = { id: "alice", kind: "user", proven: true, act: proxyAct };
+  delegated.payload.answer = answer(3, proxyAct);
+  const repeated = changeEvent(26, 4, delegated.payload.answer);
+  repeated.payload.answer = answer(4);
+  const changed = changeEvent(25, 5, repeated.payload.answer);
+  const read = reader({
+    answers: [
+      answerRow(11, original),
+      answerRow(24, delegated.payload.answer),
+      answerRow(26, repeated.payload.answer),
+      answerRow(25, changed.payload.answer),
+    ],
+    agreements: [{ ask_id: askId, answer_event_id: 24, agreed_at: at(4) }],
+    events: [delegated, repeated, changed],
+  });
+  for (const feedback of [
+    await readDispatchFeedback(read, sources),
+    await readDispatchAskFeedback(read, sources, [askId]),
+  ]) {
+    expect(feedback).toMatchObject([
+      {
+        kind: "disagreement",
+        originalAnswerEventId: 11,
+        changedAnswerEventId: 25,
+        original: { actor: "proxy" },
+        supersededAgreement: { at: at(4), actor: "owner" },
+      },
+    ]);
+  }
+});
+
+test("the owner's first same-value save counts once with or without a plus one", async () => {
+  const original = answer(1, proxyAct);
+  const delegated = changeEvent(24, 2, original);
+  delegated.actor.act = proxyAct;
+  delegated.payload.answer = { ...answer(2, proxyAct), text: "\uFEFF" };
+  const first = changeEvent(26, 3, delegated.payload.answer);
+  first.payload.answer = answer(3);
+  const second = changeEvent(27, 4, first.payload.answer);
+  second.payload.answer = answer(4);
+  const answers = [
+    answerRow(11, original),
+    answerRow(24, delegated.payload.answer),
+    answerRow(26, first.payload.answer),
+    answerRow(27, second.payload.answer),
+  ];
+  const events = [delegated, first, second];
+  for (const getFeedback of [
+    (read: DispatchRead) => readDispatchFeedback(read, sources),
+    (read: DispatchRead) => readDispatchAskFeedback(read, sources, [askId]),
+  ]) {
+    expect(await getFeedback(reader({ answers: answers.slice(0, 2), events }))).toEqual([]);
+    expect(await getFeedback(reader({ answers, events }))).toMatchObject([
+      { kind: "agreement", originalAnswerEventId: 11, original: { actor: "proxy" }, at: at(3) },
+    ]);
+    expect(
+      await getFeedback(
+        reader({
+          answers,
+          events,
+          agreements: [{ ask_id: askId, answer_event_id: 11, agreed_at: at(5) }],
+        })
+      )
+    ).toMatchObject([
+      { kind: "agreement", originalAnswerEventId: 11, original: { actor: "proxy" }, at: at(5) },
+    ]);
+  }
 });
 
 test("later pages keep each dismissal event's actor separate from the reply author", async () => {

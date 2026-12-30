@@ -90,7 +90,7 @@ const inboxReadMarkThreads = `
 	update user_threads set read_through = least($2::text::timestamptz, now())
 	where login = $1 and thread_id = any($3::uuid[])
 	  and read_through < least($2::text::timestamptz, now())
-	returning project_key`
+	returning project_key, thread_id::text`
 
 const inboxReadMarkAgentReplies = `
 	insert into user_agent_reply_read (login, session_id, reply_id)
@@ -447,25 +447,18 @@ func (s *server) markInboxReadThreads(
 			events = append(events, userAgentStateEvent(actor, session))
 		}
 	}
-	return s.commitInboxMarks(ctx, tx, marked, events)
+	return s.commitInboxMarks(ctx, tx, login, marked, inboxMarkBatch{events: events})
 }
 
 func (s *server) commitInboxMarks(
-	ctx context.Context, tx pgx.Tx, changed int, events []model.Event,
+	ctx context.Context, tx pgx.Tx, login string, changed int, marks inboxMarkBatch,
 ) (int, []model.Event, error) {
-	if len(events) == 0 {
+	if len(marks.events) == 0 {
 		return 0, nil, tx.Rollback(ctx)
 	}
-	if err := s.Deps.Events.LockOwners(ctx, tx, events...); err != nil {
-		return 0, nil, fmt.Errorf("lock the changed threads' projects: %w", err)
-	}
-	appended := make([]model.Event, 0, len(events))
-	for _, event := range events {
-		written, err := s.AppendEvent(ctx, tx, event)
-		if err != nil {
-			return 0, nil, err
-		}
-		appended = append(appended, written)
+	appended, err := s.appendInboxMarkEvents(ctx, tx, login, marks)
+	if err != nil {
+		return 0, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
@@ -586,6 +579,7 @@ func lockInboxReadOwners(
 type inboxReadMarked struct {
 	marked int
 	keys   []string
+	rows   map[string][]string
 }
 
 func writeInboxThreadMarks(
@@ -600,19 +594,19 @@ func writeInboxThreadMarks(
 		return moved, err
 	}
 	defer rows.Close()
-	projects := map[string]struct{}{}
+	moved.rows = make(map[string][]string)
 	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
+		var project, thread string
+		if err := rows.Scan(&project, &thread); err != nil {
 			return moved, err
 		}
 		moved.marked++
-		projects[project] = struct{}{}
+		moved.rows[project] = append(moved.rows[project], thread)
 	}
 	if err := rows.Err(); err != nil {
 		return moved, err
 	}
-	moved.keys = slices.Sorted(maps.Keys(projects))
+	moved.keys = slices.Sorted(maps.Keys(moved.rows))
 	return moved, nil
 }
 

@@ -64,53 +64,42 @@ const records = [
 
 test("daily counts read the recorded live ask without opening the off kind or project", async () => {
   const paths: string[] = [];
+  const answers = [
+    {
+      event: 743,
+      time: answeredAt,
+      act: { session: "judge-live", token_id: "token-judge-live", session_proven: true },
+    },
+    {
+      event: 744,
+      time: "2026-11-05T10:16:00Z",
+      act: { session: "judge-live", token_id: "other-token", session_proven: true },
+    },
+    {
+      event: 745,
+      time: "2026-11-05T10:17:00Z",
+      act: { session: "judge-live", session_proven: true },
+    },
+    {
+      event: 747,
+      time: "2026-11-05T10:18:00Z",
+      act: { session: "judge-live", token_id: "token-judge-live", session_proven: true },
+    },
+  ].map(({ event, time, act }) => ({
+    kind: "answer",
+    event_id: event,
+    ask_id: live,
+    ask_kind: "decision",
+    ref: `/issues/LIVE-1/asks/${live}`,
+    at: time,
+    owner: { issue: { key: "LIVE-1" } },
+    answer: { user: config.owner.email, selected: [], text: "The recorded answer", at: time, act },
+  }));
   const result = await dailyFeedbackCounts(config, records, from, to, async (_config, path) => {
     const url = new URL(path, "https://dispatch.example.test");
     paths.push(url.pathname);
     if (url.pathname === `/api/v2/asks/${live}/my-answers`) {
-      const candidates = [
-        {
-          event: 743,
-          time: answeredAt,
-          act: { session: "judge-live", token_id: "token-judge-live", session_proven: true },
-        },
-        {
-          event: 744,
-          time: "2026-11-05T10:16:00Z",
-          act: { session: "judge-live", token_id: "other-token", session_proven: true },
-        },
-        {
-          event: 745,
-          time: "2026-11-05T10:17:00Z",
-          act: { session: "judge-live", session_proven: true },
-        },
-        {
-          event: 747,
-          time: "2026-11-05T10:18:00Z",
-          act: { session: "judge-live", token_id: "token-judge-live", session_proven: true },
-        },
-      ];
-      return {
-        offset: 0,
-        total: 4,
-        limit: 200,
-        items: candidates.map((candidate) => ({
-          kind: "answer",
-          event_id: candidate.event,
-          ask_id: live,
-          ask_kind: "decision",
-          ref: `/issues/LIVE-1/asks/${live}`,
-          at: candidate.time,
-          owner: { issue: { key: "LIVE-1" } },
-          answer: {
-            user: config.owner.email,
-            selected: [],
-            text: "The recorded answer",
-            at: candidate.time,
-            act: candidate.act,
-          },
-        })),
-      };
+      return { offset: 0, total: answers.length, limit: 200, items: answers };
     }
     if (url.pathname === "/api/v1/me/agreements" && url.searchParams.get("ask") === live) {
       return {
@@ -124,9 +113,22 @@ test("daily counts read the recorded live ask without opening the off kind or pr
         })),
       };
     }
+    if (url.pathname === "/api/v1/issues/LIVE-1/events") {
+      expect(url.searchParams.get("ids")).toBe("744,745,747");
+      return answers.slice(1).map(({ event_id, answer }) => ({
+        id: event_id,
+        type: "ask.answered",
+        actor: { id: answer.user, kind: "user", proven: true, act: answer.act },
+        payload: { id: live, answer },
+      }));
+    }
     throw new Error(`Read outside the one live ask: ${path}`);
   });
-  expect(paths.sort()).toEqual(["/api/v1/me/agreements", `/api/v2/asks/${live}/my-answers`]);
+  expect(paths.sort()).toEqual([
+    "/api/v1/issues/LIVE-1/events",
+    "/api/v1/me/agreements",
+    `/api/v2/asks/${live}/my-answers`,
+  ]);
   expect(result).toEqual({ agreements: 1, disagreements: 0 });
 });
 
