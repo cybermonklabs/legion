@@ -14,8 +14,10 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,6 +41,7 @@ func TestAStateWriteRunsAgainAfterAConflictOfThePassThatWrites(t *testing.T) {
 		t.Run(conflict.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStatusChangeRig(t, true)
+			(*api.ServerConflictHookForTest(rig.served)) = &core.WriteConflictHookForTest{}
 			issue := rig.File(t, "A close that meets a conflict", "in_progress", "")
 			before := rig.Quiet(t)
 			path, reason := apitest.IssueStatePath(issue), "The work is done."
