@@ -13,6 +13,7 @@ go_library(
         "context_records.go",
         "copy_generated.go",
         "dead_letter.go",
+        "delivery_mode.go",
         "digest.go",
         "doc.go",
         "envelope_generated.go",
