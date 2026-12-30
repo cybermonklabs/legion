@@ -270,7 +270,8 @@ impl Cases {
     }
 
     /// Does a case: each line is `a <order>`, `b <order>` or `both <order>|<order>`. Gives the end of both units. After the line
-    /// `a end` or `b end` that process goes on, but no more for its unit. A line `early <order>` is done before a unit begins.
+    /// `a end` or `b end` that process goes on, but no more for its unit. A line `early <order>` is done before a unit begins, and
+    /// a line `out <order>` by a program that no recorder watches.
     fn case(&mut self, orders: &[String], always: bool) -> [End; 2] {
         self.begun(orders, always, &mut |_, _| {})
     }
@@ -343,6 +344,11 @@ impl Cases {
                 let order = format!("{order} {}", units[at]);
                 let said = worker.ask(&format!("{who} {order}"));
                 saw[at].push((order, said));
+                continue;
+            }
+            if who == "out" {
+                assert_eq!(self.free.ask(&format!("in {}", root.to_str().expect("a text"))), "ok");
+                assert_eq!(self.free.ask(&format!("a {order}")), "ok", "{order}");
                 continue;
             }
             let said = worker.ask(line);
@@ -728,6 +734,40 @@ fn a_unit_is_not_kept_over_what_no_unit_did_beside_it() {
         saw += usize::from(end.saw.iter().any(|(order, said)| order == "get" && said == "\"1\""));
     }
     assert!(saw > 0, "it never saw what the process that was left wrote, so this shows nothing");
+}
+
+/// Somebody whom no recorder watches puts another directory, or a link to one, where a unit made its own, between two looks of the
+/// unit, or takes it away and makes it anew. No call says so, and what the unit does not see alone is at a place of its own, about
+/// which there is no question.
+#[test]
+fn a_unit_is_not_kept_where_a_stranger_swapped_its_own_directory() {
+    let mut cases = Cases::new("pairs-stranger");
+    let swaps = [
+        ("out rename r/d2/m r/old; out rename r/w r/d2/m", "out rename r/d2/m r/w; out rename r/old r/d2/m"),
+        ("out rename r/d2/m r/old; out symlink ../w r/d2/m", "out remove r/d2/m; out rename r/old r/d2/m"),
+        (
+            "out remove r/d2/m/p; out remove r/d2/m/s/n; out rmdir r/d2/m/s; out rmdir r/d2/m; out mkdir r/d2/m; out write r/d2/m/x 1",
+            "out new r/d2/m/p",
+        ),
+    ];
+    let looks = ["stat r/d2/m/p", "read r/d2/m/x", "list r/d2/m", "stat r/d2/m/s/n"];
+    let start = "out mkdir r/w; out write r/w/x 1; a mkdir r/d2/m; a new r/d2/m/p; a mkdir r/d2/m/s; a new r/d2/m/s/n; \
+                 a stat r/d2/m/p; a stat r/d2/m/s/n";
+    for look in looks {
+        let [a, _] = cases.case(&lines(&format!("{start}; a {look}")), true);
+        assert_eq!(a.alone[0].as_ref(), Some(&a.saw), "{look}");
+        assert!(a.is_kept(0), "with nothing swapped it is not kept, so the rest shows nothing: {look}: {:?}", a.gaps);
+    }
+    let all = swaps.iter().flat_map(|(swap, back)| {
+        looks.iter().flat_map(move |look| {
+            // The recorder looks once in each tick of the clock.
+            let swapped = format!("{start}; {swap}; a sleep 15; a {look}");
+            let taken_back = format!("{swapped}; {back}; a stat r/d2/m/p");
+            [swapped, taken_back]
+        })
+    });
+    let wrong = kept_wrongly(&mut cases, all);
+    assert!(wrong.is_empty(), "{} of 24: {wrong:#?}", wrong.len());
 }
 
 /// A look at a directory tells its number, and the C compiler drops the second of two include directories that have the same one.
