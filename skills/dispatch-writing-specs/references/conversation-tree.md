@@ -13,8 +13,8 @@ Write the spec as a conversation with the person in the issue's conversation tre
 | Read the tree | `dispatch read --issue KEY --view conversation` |
 | Ask | `dispatch ask --issue KEY --under REF --question Q [--option "<label>: <description>"]...` |
 | Reply | `dispatch comment --issue KEY --under REF --body B` |
-| Propose a requirement | `dispatch requirement --issue KEY --under REF --text T [--informed-by REF]...` |
-| Propose a check | `dispatch check --issue KEY --serves REF [--under REF] --text T (--run R \| --ci-check JOB) --surface S --negative-control T [--when W]` |
+| Propose a requirement, with its first check | `dispatch requirement --issue KEY --under REF --text T [--informed-by REF]... [--check-text T (--check-run R \| --check-ci-check JOB) --check-surface S --check-negative-control T [--check-when W]]` |
+| Propose a further check | `dispatch check --issue KEY --serves REF [--under REF] --text T (--run R \| --ci-check JOB) --surface S --negative-control T [--when W]` |
 | Change your requirement or check, or take back one that still waits for the person | `dispatch requirement --issue KEY --node REF --revision N` with the new `--text`, `--informed-by` list or `--under`, or with `--delete`; `dispatch check` the same way, also with a new field such as `--negative-control`. Any change but a new `--informed-by` list puts an accepted one back to waiting for the person |
 | Close your own open question | `dispatch resolve-ask --ask <id> --kind resolved --reason R` |
 | Reword your own open question | `dispatch edit-ask --ask <id> --question Q [--option "<label>: <description>"]...`; the options you give replace all the old ones, and an answered or closed question refuses it |
@@ -45,15 +45,14 @@ Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, 
    A requirement is a sentence of the spec: it stands alone in the Spec view, with no word about questions, answers or this conversation, and no part still open.
    When a later answer makes an accepted requirement wrong or out of date, change its text and each of its checks that the change makes wrong, and say in one line under it what changed.
 
-5. **Propose its first check together with it, before the accept.** Give in `--text` what it shows, in `--run` the command or the tests that run it, also tests not yet written, in `--surface` where it looks (`browser`, `cli` or `api`), and in `--negative-control` (Fails when) a fault that, traced through the check, makes it fail. Give `--when after_merge` only for a check that cannot run before the merge.
+5. **Propose its first check in the same command.** Give in `--text` what it shows, in `--run` the command or the tests that run it, also tests not yet written, in `--surface` where it looks (`browser`, `cli` or `api`), and in `--negative-control` (Fails when) a fault that, traced through the check, makes it fail. Use `--when after_merge` only when it cannot run before the merge.
    When one pull-request CI job runs the check, name that job in `--ci-check` in place of `--run`, never `ci-ok`.
    Propose its next check once the person accepts or edits the one before; after a rejection, follow step 6. When the person edits the requirement, correct a waiting check that no longer fits.
-   Its checks are enough when each outcome and limit it states has a check that fails without it; propose no more.
+   Stop when each outcome and limit it states has a check that fails without it.
 
 6. **Take up a rejection.** Wait for the person's reason under the rejected node.
    Propose a corrected requirement under the reason and a corrected check under its requirement, or ask under the reason.
-   When the person reopens an accepted node with no reason, write nothing: it waits for them again.
-   If it still waits at the end, ask under it what must change.
+   When the person reopens an accepted node with no reason, wait. If it still waits at the end, ask under it what must change.
 
 7. **Follow the person.** When the person writes at another place in the tree, go on from that place.
 
@@ -70,8 +69,7 @@ Once each requirement is accepted and has its accepted checks, and none of your 
    Drop each finding that the tree or the person's answer refutes.
    Take the others to the person in the tree: a question when they must choose, else a proposal, never a report.
    When an accepted check would pass under its `--negative-control`, or no longer fits its requirement, change it and write the line of step 4 under it.
-   Go on once all of this holds again.
-2. Make the issue's `spec.md` one line that links to its Spec view, `<Dispatch base URL>/issues/KEY/spec`, and nothing else.
+2. Make the issue's `spec.md` one line that links to its Spec view, `<Dispatch base URL>/issues/KEY/spec`.
 3. Request one approval: `dispatch request-approval --issue KEY --summary S`. In S, count the accepted and the waiting requirements and checks and the open questions, and link the Spec view.
 4. Register the spec step of the issue's design gate on that version of `spec.md`.
 
