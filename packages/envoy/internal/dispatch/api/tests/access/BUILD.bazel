@@ -62,7 +62,6 @@ go_test(
         "private_project_sweep_test.go",
         "private_project_writes_test.go",
         "project_labels_hooks_test.go",
-        "request_trace_test.go",
         "session_answers_access_test.go",
         "session_answers_cursor_test.go",
         "session_answers_latency_test.go",

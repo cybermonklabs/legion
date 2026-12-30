@@ -2692,6 +2692,10 @@ See [`personAccess` in the broker route table](https://github.com/cybermonklabs/
 ### Dispatch and model access for the judge
 
 The broker trades its projected token for a broker-issued `dispatch-judge` credential and sends it to `BROKER_JUDGE_DISPATCH_URL` for the issue, its assignee and spec, and the cited ask.
+Set `BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE` to the pod token projected for `BROKER_EXCHANGE_K8S_AUDIENCE`, and list the account in `BROKER_EXCHANGE_READ_ACCOUNTS` with both service and session `dispatch-judge`.
+Dispatch admits that credential to `GET /api/v1/issues/{key}`, `GET /api/v1/issues/{key}/artifacts/spec/text`, `GET /api/v1/asks/{id}` and the [caller-introspection routes](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs).
+Each route requires a read-only token under project scope `none` with no named project. Private rows answer as missing.
+The assignee lookup uses the same Dispatch reader even when no model is configured.
 Dispatch refuses a direct projected Kubernetes service-account token on those routes. The broker writes nothing there and identifies its reads as `envoy-broker-judge/<commit>` in the `User-Agent` header.
 
 The broker calls `BROKER_JUDGE_MODEL_URL` with a Google identity token for `BROKER_JUDGE_MODEL_AUDIENCE`.
