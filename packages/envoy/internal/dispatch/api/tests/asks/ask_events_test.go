@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -89,20 +90,30 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 	}
 
 	apitest.SeedExec(t, database, "an ask.answered that does not decode",
-		`update events set payload = jsonb_set(payload, '{options}', '7') where type = 'ask.answered' and payload->>'id' = $1`, ask.ID)
-	events = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=50", nil, "alice")
-	if events.Code != http.StatusOK {
-		t.Fatalf("list events beside one that does not decode: status=%d body=%s", events.Code, events.Body.String())
-	}
-	served := map[string]string{}
-	for _, row := range apitest.DecodeBody[[]struct {
-		Payload map[string]json.RawMessage `json:"payload"`
-		Type    string                     `json:"type"`
-	}](t, events) {
-		served[row.Type] = string(row.Payload["options"])
-	}
-	if served["ask.answered"] != "7" || !strings.Contains(served["ask.opened"], "Ship") {
-		t.Errorf("the events were served with the options %q, want the undecodable ask.answered as it is stored, beside the ask.opened", served)
+		`update events set payload = payload || '{"options":7,"referenced_by_count":3,"anchor_artifact":{"slug":"a"},"approval_artifact":{"slug":"b"}}'
+		where type = 'ask.answered' and payload->>'id' = $1`, ask.ID)
+	for reader, events := range map[string]*httptest.ResponseRecorder{
+		"a person":  apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=50", nil, "alice"),
+		"a session": apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=50", nil),
+	} {
+		if events.Code != http.StatusOK {
+			t.Fatalf("list events beside one that does not decode as %s: status=%d body=%s", reader, events.Code, events.Body.String())
+		}
+		served := map[string]map[string]json.RawMessage{}
+		for _, row := range apitest.DecodeBody[[]struct {
+			Payload map[string]json.RawMessage `json:"payload"`
+			Type    string                     `json:"type"`
+		}](t, events) {
+			served[row.Type] = row.Payload
+		}
+		if answered := served["ask.answered"]; string(answered["options"]) != "7" || !strings.Contains(string(served["ask.opened"]["options"]), "Ship") {
+			t.Errorf("%s was served %s, want the undecodable ask.answered as it is stored, beside the ask.opened", reader, events.Body.String())
+		}
+		for _, member := range []string{"referenced_by_count", "anchor_artifact", "approval_artifact"} {
+			if stored, given := served["ask.answered"][member]; given {
+				t.Errorf("%s was served the stored %s %s of an event that does not decode, want none: it depends on the reader", reader, member, stored)
+			}
+		}
 	}
 }
 

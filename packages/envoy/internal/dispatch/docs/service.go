@@ -161,6 +161,7 @@ type Service struct {
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64
 	maxPendingItems             int
+	roomItemLimit               int
 	afterEditNoticeIDs          func(ids []string)
 	afterEditNoticeRead         func(artifactID string)
 	rooms                       sync.Map
@@ -188,6 +189,7 @@ type Service struct {
 	afterSettleTreeRead         func(room string, read *pmdoc.Node)
 	beforeSettleVersionRender   func(room string, read *pmdoc.Node, reused bool)
 	afterSettleReconcile        func(room string)
+	afterSettleItemsCounted     func()
 	afterSettleVersionRead      func(room string)
 	afterBlockIndexWrite        func(artifactID string) error
 	afterExcerptRead            func(artifactID string)
@@ -281,6 +283,8 @@ type Service struct {
 	hostname                    string
 	logger                      *slog.Logger
 	beforePeerApply             func(room string)
+
+	afterConditionalEditAdmission func(artifactID string)
 }
 
 func (s *Service) log() *slog.Logger {
@@ -647,6 +651,7 @@ func New(deps Deps) *Service {
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
+		roomItemLimit:     maxUpdateItems,
 		logger:            deps.Logger,
 		safeDeleteHooks:   deps.SafeDeleteHooks,
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
@@ -1221,20 +1226,26 @@ func ArtifactVersionEventPayload(
 	}
 }
 
-func stampBlockIDs(doc *crdt.Doc, origin any, at func(), mint func() string) (*pmdoc.Node, int, []stampedAsk, error) {
+func (s *Service) stampBlockIDs(ctx context.Context, doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
+	return stampBlockIDsWith(doc, at, nil, func(rewrite func(*crdt.Transaction) error) error {
+		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
+	})
+}
+
+func stampBlockIDsWith(doc *crdt.Doc, at func(), mint func() string, transact func(rewrite func(*crdt.Transaction) error) error) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
-	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
+	tree, err := rewriteLiveWith(doc, func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
 		}
 		before := askBlockOrder(live)
-		minted = pmdoc.EnsureBlockIDsWith(live, mint)
+		minted, stamped = pmdoc.EnsureBlockIDsWith(live, mint), nil
 		if minted > 0 && len(before) > 0 {
 			stamped = stampedAskBlocks(before, askBlockOrder(live))
 		}
 		return minted > 0
-	}, writeJudged)
+	}, writeJudged, transact)
 	return tree, minted, stamped, err
 }
 
@@ -1355,6 +1366,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
 	var inFlight []inFlightRun
+	exposedRepair := false
 	defer func() {
 		resolveInFlightRuns(inFlight, false)
 		if err != nil && s.afterSettleCommitFailed != nil {
@@ -1364,6 +1376,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if flush := ledger.flushFor(room); flush != nil {
 		appended = flush.appended(nil)
 		advanced = len(appended) > 0
+		exposedRepair = len(flush.repairs) > 0
 		if advanced {
 			inFlight = recordInFlightRun(inFlight, flush.cursor, appended)
 		}
@@ -1375,6 +1388,9 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	}
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
 	if err = s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
+		if !exposedRepair && store.CommitWasNotSent(err) {
+			return false, err
+		}
 		if advanced {
 			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
 		}
@@ -1676,10 +1692,12 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil, nil)
-		report.Stamped = minted
-		renamed = stampRenamed
-		return err
+		_, minted, stampRenamed, err := s.stampBlockIDs(backfillCtx, doc, origin, nil)
+		if err != nil {
+			return err
+		}
+		report.Stamped, renamed = minted, stampRenamed
+		return nil
 	})
 	if slot == nil {
 		if err != nil {

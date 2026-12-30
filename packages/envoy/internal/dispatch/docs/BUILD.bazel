@@ -217,6 +217,9 @@ _PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 _CONDITIONAL_PLACEMENT_REBUILD = ["TestAConditionalInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 
 # keep
+_SETTLEMENT_ITEM_LIMIT = ["TestASettlementLeavesADocumentAtTheItemLimitLoadable"]
+
+# keep
 _RENDER_STORMS = [
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
@@ -454,6 +457,7 @@ go_test(
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
         "observer_test.go",
+        "open_repair_hooks_test.go",
         "outlived_fork_test.go",
         "own_text_link_whole_find_test.go",
         "page_drop_test.go",
@@ -469,6 +473,7 @@ go_test(
         "parked_peer_update_test.go",
         "parked_resync_test.go",
         "peer_test.go",
+        "pending_authors_hooks_test.go",
         "pending_authors_test.go",
         "persist_never_waits_hooks_test.go",
         "persist_never_waits_test.go",
@@ -518,6 +523,7 @@ go_test(
         "render_storm_test.go",
         "replace_marked_span_test.go",
         "replace_span_matrix_test.go",
+        "request_abort_test.go",
         "require_document_test.go",
         "resident_render_drain_test.go",
         "resident_render_overtaken_test.go",
@@ -587,6 +593,8 @@ go_test(
         "settle_depth_test.go",
         "settle_search_vector_test.go",
         "settlement_credit_test.go",
+        "settlement_item_limit_plain_test.go",
+        "settlement_item_limit_test.go",
         "settlement_lock_steps_test.go",
         "settlement_read_invariant_test.go",
         "settlement_render_once_hooks_test.go",
@@ -624,6 +632,7 @@ go_test(
         "stored_text_read_test.go",
         "stored_update_credit_hooks_test.go",
         "stored_update_credit_test.go",
+        "stored_work_hooks_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_hooks_test.go",
@@ -676,7 +685,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -715,6 +724,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/auth",
@@ -745,6 +755,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
@@ -845,6 +856,21 @@ go_test_part(
         anchored(_CONDITIONAL_PLACEMENT_REBUILD),
         "-test.v",
     ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_settlement_item_limit_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_SETTLEMENT_ITEM_LIMIT),
+        "-test.v",
+    ],
+    deadline = 60,
     shared = True,
 )
 

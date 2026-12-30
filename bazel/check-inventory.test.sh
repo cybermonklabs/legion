@@ -162,6 +162,7 @@ cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 set -euo pipefail
 printf '%s:%s\n' "${PWD##*/}" "$(<bazel/slow_tests.py)" >> "$RULE_LOG.checker"
 printf '%s\n' "$#" > "$RULE_LOG.count"
+python3 -c 'import sys; sys.path.insert(0, "bazel"); import bazel_patterns'
 if [[ ${EDIT_DURING_INVENTORY:-} == yes ]]; then
   printf 'changed\n' >> bazel/query-input.py
 fi
@@ -175,7 +176,8 @@ git -C "$root" commit -q -am "change the checker"
 : > "$STUB_LOG"
 : > "$RULE_LOG"
 status=0
-output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL -u PYTHONDONTWRITEBYTECODE -u PYTHONPYCACHEPREFIX \
+  BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
   bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 
 commands() { awk -F '\t' -v tree="$1" '$1 == tree && $2 != "clean" { print $2 }' "$STUB_LOG" | LC_ALL=C sort | paste -sd ' ' -; }
@@ -186,6 +188,7 @@ echo "case: a change to a checker file"
 check "the base tree's graph query and checker both run Bazel" "$(is "$(commands base-tree)" "build info query")"
 check "the current checker runs in the candidate checkout without querying again" "$(is "$(commands candidate)" build)"
 check "the clean candidate reuses both graphs from the reader that names bazel/sh/defs.bzl" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "importing a checker module leaves no new files in the candidate" "$(is "$(git -C "$root" ls-files --others)" "")"
 check "the candidate's snapshot is queried and replayed" "$(is "$(commands head-tree)" "build info query")"
 check "both replays read the committed graphs for their own tree and the comparison base" \
   "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"

@@ -2,6 +2,18 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # keep
 exports_files(
+    [
+        "handler_errors.go",
+        "legion_fence.go",
+        "route_callers.go",
+        "server.go",
+        "server_fence_state.go",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
+)
+
+# keep
+exports_files(
     ["status_change.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
@@ -56,6 +68,7 @@ go_library(
         "bridge_shared_testhooks.go",
         "broadcasts.go",
         "broker_token.go",
+        "caller_header.go",
         "capability_check.go",
         "capability_command_call.go",
         "capability_judge.go",
@@ -209,6 +222,7 @@ go_library(
         "item_blocks.go",
         "json_members.go",
         "legion_board.go",
+        "legion_fence.go",
         "legion_issue.go",
         "legion_observations.go",
         "legion_outage.go",
@@ -344,6 +358,7 @@ go_library(
         "server_delivery_state.go",
         "server_documents_state.go",
         "server_events_state.go",
+        "server_fence_state.go",
         "server_github_state.go",
         "server_going_state.go",
         "server_issue_list_state.go",
@@ -544,10 +559,18 @@ go_library(
 go_test(
     name = "core_test",
     size = "small",  # keep
-    srcs = ["refusal_site_test.go"],
+    srcs = [
+        "event_trees_test.go",
+        "refusal_site_test.go",
+        "write_recipients_test.go",
+    ],
     embed = [":core"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/encoding",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/logtest",
     ],
 )

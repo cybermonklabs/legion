@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -35,22 +36,13 @@ func EventPostOf(eventType string, payload []byte) (EventPost, bool) {
 	if !carriesBody {
 		return EventPost{}, false
 	}
-	id := eventPostID(eventType, payload)
-	return EventPost{Kind: kind, ID: id}, id != ""
-}
-
-func eventPostID(eventType string, payload []byte) string {
-	stored, err := model.DecodeEventPayload(eventType, payload)
-	if err != nil {
-		return model.StoredPayloadString(json.RawMessage(payload), "id")
+	var header struct {
+		ID string `json:"id"`
 	}
-	switch post := model.DecodedEventPayload(model.Event{Payload: stored}).(type) {
-	case model.CommentEventPayload:
-		return post.ID
-	case model.MessageEventPayload:
-		return post.ID
+	if err := json.Unmarshal(payload, &header); err != nil || header.ID == "" {
+		return EventPost{}, false
 	}
-	return ""
+	return EventPost{Kind: kind, ID: header.ID}, true
 }
 
 type EventPostMarks struct {
@@ -120,9 +112,12 @@ func MarkEventPayload(eventType string, payload []byte, marks EventPostMarks) ([
 	if err != nil {
 		return nil, fmt.Errorf("decode %s payload: %w", eventType, err)
 	}
-	marked := map[string]any{}
+	var failures []error
+	set := func(name string, value any) {
+		failures = append(failures, model.SetStoredMember(members, name, value))
+	}
 	if marks.editedAt != nil {
-		marked["edited_at"] = marks.editedAt
+		set("edited_at", marks.editedAt)
 	}
 	if marks.deletedAt != nil {
 		delete(members, "body")
@@ -131,17 +126,13 @@ func MarkEventPayload(eventType string, payload []byte, marks EventPostMarks) ([
 		var anchor map[string]json.RawMessage
 		if err := json.Unmarshal(members["anchor"], &anchor); err == nil && anchor != nil && marks.quoteCleared {
 			anchor["quote"] = json.RawMessage(`""`)
-			marked["anchor"] = anchor
+			set("anchor", anchor)
 		}
-		marked["deleted_at"] = marks.deletedAt
-		marked["deleted_by"] = marks.deletedBy
+		set("deleted_at", marks.deletedAt)
+		set("deleted_by", marks.deletedBy)
 	}
-	for name, value := range marked {
-		member, err := json.Marshal(value)
-		if err != nil {
-			return nil, fmt.Errorf("encode %s of a %s payload: %w", name, eventType, err)
-		}
-		members[name] = member
+	if err := errors.Join(failures...); err != nil {
+		return nil, fmt.Errorf("mark %s payload: %w", eventType, err)
 	}
 	encoded, err := json.Marshal(members)
 	if err != nil {

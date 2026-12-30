@@ -48,6 +48,17 @@ func readProjectController(ctx context.Context, q core.Queryer, key string) (pro
 	return state, err
 }
 
+func (s *server) refuseUnseenProject(ctx context.Context, actor model.Actor, key string) error {
+	viewer, err := s.ViewerAt(ctx, actor)
+	if err != nil {
+		return err
+	}
+	if _, sees := slices.BinarySearch(viewer.Sees, key); !sees {
+		return core.ErrProjectNotFound()
+	}
+	return nil
+}
+
 func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {

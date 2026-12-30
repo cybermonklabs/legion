@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Duration) bool {
@@ -26,7 +27,7 @@ func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Durati
 // a session's list, one whose sender gave it a shorter life than the stream does, and a CI copy that only refers to another
 // message.
 func (m *sessionRelays) expiryNeverTold(stored bus.StoredMessage, maxAge time.Duration) bool {
-	if bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, bus.ListTopicPrefix) || maxAge > 0 && stored.EndsBefore(maxAge) {
+	if bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge) {
 		return true
 	}
 	canonical := m.cfg.repositoryRenames.CanonicalTopic(stored.Subject)

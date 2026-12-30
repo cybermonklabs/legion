@@ -15,6 +15,8 @@ import (
 // NewRun is a person's request that a model rewords an ask.
 type NewRun struct {
 	AskID, Instructions string
+	// Viewer is what the person may see: the model is shown no more than that.
+	Viewer model.Viewer
 	// HasModel says that the deployment has a model for it.
 	HasModel bool
 }
@@ -24,6 +26,7 @@ type Run struct {
 	asks.Rewriting
 	Started      time.Time
 	By           model.Actor
+	Viewer       model.Viewer
 	Instructions string
 	// Waiting is the question that an earlier run sent to the session that asked and that it can
 	// still answer, or nil.
@@ -77,7 +80,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 	case ask.State != asks.StateOpen:
 		return requested, apicode.Refuse(apicode.AskNotOpen, "only an open question is rewritten")
 	}
-	run := Run{Rewriting: asks.Rewriting{AskID: ask.ID, Run: uuid.NewString()}, By: who, Instructions: asked.Instructions}
+	run := Run{Rewriting: asks.Rewriting{AskID: ask.ID, Run: uuid.NewString()}, By: who, Viewer: asked.Viewer, Instructions: asked.Instructions}
 	if run.Waiting, err = a.Reads.In(tx).WaitingQuestionUnchecked(ctx, ask.ID); err != nil {
 		return requested, err
 	}

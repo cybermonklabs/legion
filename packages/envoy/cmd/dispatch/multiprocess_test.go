@@ -4961,15 +4961,14 @@ func announceAwarenessClients(socket *gws.Conn, artifactID string, first, count,
 	return socket.WriteMessage(gws.BinaryMessage, frame)
 }
 
+//nolint:paralleltest // its first three subtests hold a keystroke, a cursor and an API edit to reaching the other process within liveWithin's one second, a wall-clock bound load could break.
 func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := startPair(t, nil)
 	project := uniqueProjectKey(t, "LIVE")
 	pair.a.createProject(t, project, "Live across processes")
 
 	t.Run("each keystroke reaches the editor on the other process within a second", func(t *testing.T) {
-		t.Parallel()
 		_, artifactID := pair.a.createIssueIn(t, project, "Typed on both", "x")
 		alice := pair.a.openEditorAs(t, "alice", artifactID, "x\n")
 		bob := pair.b.openEditorAs(t, "bob", artifactID, "x\n")
@@ -4983,7 +4982,6 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 	})
 
 	t.Run("cursors and presence cross processes within a second", func(t *testing.T) {
-		t.Parallel()
 		_, artifactID := pair.a.createIssueIn(t, project, "Cursors on both", "x")
 		alice := pair.a.openEditorAs(t, "alice", artifactID, "x\n")
 		if err := alice.SetAwareness(aliceAwarenessClient, cursorState("alice", 0)); err != nil {
@@ -5020,7 +5018,6 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 	})
 
 	t.Run("an edit through B's API reaches an editor on A within a second", func(t *testing.T) {
-		t.Parallel()
 		_, artifactID := pair.a.createIssueIn(t, project, "Written through the other API", "x")
 		alice := pair.a.openEditorAs(t, "alice", artifactID, "x\n")
 		if answer := pair.b.send(t, http.MethodPost, editPath(artifactID), editBody(t, "x", "y", "", false), asUser("bob")); answer.status != http.StatusOK {

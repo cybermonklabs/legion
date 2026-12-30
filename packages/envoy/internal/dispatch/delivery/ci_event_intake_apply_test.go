@@ -389,12 +389,16 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 // it an hour old, its next apply alone that the deadlock ends parks it lock_conflict, or the one
 // after where that apply read the clock before the hour, and the broker no longer holds it; when
 // the deadlock stops, the replayer applies it once, and every other message is applied once. The
-// hour is the test's own, not read from the intake. Mutants: the intake never sets
+// hour is the test's own, not read from the intake. The test ends the deadlock once a replay of the
+// row has failed on it, and moves the clock on by the replay's pause once the fetch under way then
+// has ended, so every replay the deadlock failed has set its next try before the move. Mutants: the
+// intake never sets
 // ParkLockConflict (message 7 is handed back three times at the hour; fails); the intake sets it
 // from a message's fifth delivery whatever its age (message 7 is parked at the stream's own time;
 // fails); the intake sets it from 30 deliveries (message 7, delivered about ten times before the
 // hour, is handed back three times at the hour; fails); the replayer reads no_handler rows alone
-// (the lock_conflict row is never applied; fails).
+// (the lock_conflict row is never applied; fails); a failed replay tries again only after ten
+// times its pause (the row is not applied once the clock has moved on by one pause; fails).
 func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourOld(t *testing.T) {
 	t.Parallel()
 	const parkAge = time.Hour
@@ -472,8 +476,18 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		t.Errorf("message 7 is parked as %+v, want reason %s with the deadlock's text", parked, cievents.ParkedLockConflict)
 	}
 	r.awaitAckFloor(last)
+	testwait.Until(t, "a replay of message 7's lock_conflict row that the deadlock fails", func() (int, bool) {
+		failed := 0
+		for _, line := range r.logged("dispatch ci intake: replay parked rows") {
+			if text, _ := line["error"].(string); strings.Contains(text, "the injected 40P01") {
+				failed++
+			}
+		}
+		return failed, failed > 0
+	})
 	conflicting.Store(false)
 	// A replay that failed while the conflict lasted tries again no sooner than its pause.
+	r.awaitFetches(1)
 	r.tuning.offset.Add(int64(ciReplayRetryPause))
 	testwait.Until(t, "the replayer to apply message 7's lock_conflict row", func() (ciParked, bool) {
 		row, ok := r.parked(epoch, 7)

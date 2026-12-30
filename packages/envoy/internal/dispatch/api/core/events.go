@@ -428,6 +428,9 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 		payload, err := model.DecodeEventPayload(event.Type, raw)
 		if err != nil {
 			slog.Warn("dispatch: decode event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
+			if event.Payload, err = withoutAskMembersOfAReader(raw); err != nil {
+				return fmt.Errorf("withhold members of event %d (%s): %w", event.ID, event.Type, err)
+			}
 			continue
 		}
 		read := model.Event{Type: event.Type, Payload: payload}
@@ -459,11 +462,11 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 		return err
 	}
 	for index, one := range stored {
-		if err := setMember(one.members, "opened_event_id", *described[index].OpenedEventID); err != nil {
+		if err := model.SetStoredMember(one.members, "opened_event_id", *described[index].OpenedEventID); err != nil {
 			return err
 		}
 		if count := described[index].ReferencedByCount; count != nil {
-			if err := setMember(one.members, model.ReferencedByCountKey, *count); err != nil {
+			if err := model.SetStoredMember(one.members, model.ReferencedByCountKey, *count); err != nil {
 				return err
 			}
 		}
@@ -484,13 +487,15 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	return nil
 }
 
-func setMember(members map[string]json.RawMessage, name string, value any) error {
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("encode payload member %s: %w", name, err)
+func withoutAskMembersOfAReader(stored json.RawMessage) (json.RawMessage, error) {
+	members := model.StoredPayloadMembers(stored)
+	if members == nil {
+		return stored, nil
 	}
-	members[name] = encoded
-	return nil
+	for _, member := range []string{model.ReferencedByCountKey, "anchor_artifact", "approval_artifact"} {
+		delete(members, member)
+	}
+	return json.Marshal(members)
 }
 
 func setAnswerMember(members map[string]json.RawMessage, answer, name string, value any) error {
@@ -498,15 +503,15 @@ func setAnswerMember(members map[string]json.RawMessage, answer, name string, va
 	if err := json.Unmarshal(members[answer], &fields); err != nil {
 		return fmt.Errorf("decode payload member %s: %w", answer, err)
 	}
-	if err := setMember(fields, name, value); err != nil {
+	if err := model.SetStoredMember(fields, name, value); err != nil {
 		return err
 	}
-	return setMember(members, answer, fields)
+	return model.SetStoredMember(members, answer, fields)
 }
 
 func attachAskEventPartIDs(members map[string]json.RawMessage, ask model.Ask) error {
 	if ask.Revision > 0 {
-		if err := setMember(members, "revision", ask.Revision); err != nil {
+		if err := model.SetStoredMember(members, "revision", ask.Revision); err != nil {
 			return err
 		}
 	}
@@ -519,11 +524,11 @@ func attachAskEventPartIDs(members map[string]json.RawMessage, ask model.Ask) er
 			if option == nil || ask.Options[index].ID == "" {
 				continue
 			}
-			if err := setMember(option, "id", ask.Options[index].ID); err != nil {
+			if err := model.SetStoredMember(option, "id", ask.Options[index].ID); err != nil {
 				return err
 			}
 		}
-		if err := setMember(members, "options", options); err != nil {
+		if err := model.SetStoredMember(members, "options", options); err != nil {
 			return err
 		}
 	}
@@ -564,12 +569,12 @@ func (s *Server) attachAskDocumentArtifacts(ctx context.Context, stored []stored
 			delete(one.members, "anchor_artifact")
 			delete(one.members, "approval_artifact")
 			if anchor := named[askID].Anchor; anchor != nil {
-				if err := setMember(one.members, "anchor_artifact", *anchor); err != nil {
+				if err := model.SetStoredMember(one.members, "anchor_artifact", *anchor); err != nil {
 					return err
 				}
 			}
 			if request := named[askID].Request; request != nil {
-				if err := setMember(one.members, "approval_artifact", *request); err != nil {
+				if err := model.SetStoredMember(one.members, "approval_artifact", *request); err != nil {
 					return err
 				}
 			}

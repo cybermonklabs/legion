@@ -1405,7 +1405,7 @@ func collectIssueRouteCandidatesV2(rows pgx.Rows, changedAfter bool) ([]v2IssueR
 
 func (s *Server) ReadListingRoster(ctx context.Context, routeStatus string) (RouteRoster, error) {
 	if routeStatus != "" && routeStatus != model.RouteUnknown {
-		return s.ReadRouteRoster(ctx)
+		return s.readRouteRosterOnArrival(ctx)
 	}
 	return s.RouteRosterOrUnknown(ctx), nil
 }

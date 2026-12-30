@@ -282,6 +282,9 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	envoy, end := startedOnce(ctx, writeRecipientsWait)
 	defer end()
 	selected, err := s.Deps.ResolveWriteDestinations(ctx, envoy, ids)
+	if err != nil {
+		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", err)
+	}
 	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := RestrictedPersonViewer(ctx)
 	answer.Known = err == nil && !limited

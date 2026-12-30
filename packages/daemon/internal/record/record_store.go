@@ -97,6 +97,12 @@ type Store interface {
 	PutRepoNote(ctx context.Context, tx pgx.Tx, note RepoNote) error
 
 	PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error
+	PutDispatchIssues(ctx context.Context, tx pgx.Tx, readings []DispatchReading) error
+	BeginDispatchRecovery(ctx context.Context, tx pgx.Tx, project, listing string) (int64, error)
+	StageDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64, readings []DispatchReading) error
+	PublishDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64) error
+	AbandonDispatchRecovery(ctx context.Context, tx pgx.Tx, project string) error
+	ReclaimDispatchRecovery(ctx context.Context, tx pgx.Tx, project string, limit int) (bool, error)
 
 	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string) (removed []string, refilled bool, err error)
 
@@ -112,6 +118,7 @@ type Store interface {
 	DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error)
 
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
+	DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []string) (map[string]int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
 
 	AllPhases(ctx context.Context, tx pgx.Tx, project string) (map[string][]PhaseRow, error)
@@ -255,6 +262,8 @@ type Store interface {
 
 	AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
 
+	OweDecisionAgain(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
+
 	ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error)
 
 	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error)
@@ -264,6 +273,8 @@ type Store interface {
 	MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error
 
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
+
+	ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue string, source int64, named KeptDecisions) error
 
 	ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, marks []DecisionMark) ([]string, error)
 
@@ -281,11 +292,15 @@ type Store interface {
 	OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
 
 	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
+
+	DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error
+
+	ForgetClaimedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval, row int64) (bool, error)
 	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)
 
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
 
-	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
+	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) (KeptDecisions, error)
 
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
 	ClaimGeneration(ctx context.Context, tx pgx.Tx, token claim.Token) (uint64, error)

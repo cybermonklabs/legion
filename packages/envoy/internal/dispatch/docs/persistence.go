@@ -170,7 +170,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use fun
 	if err != nil {
 		return DocumentStamp{}, 0, fmt.Errorf("begin document load: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer store.Rollback(ctx, tx)
 	stored, err := readStoredLog(ctx, tx, room)
 	if err != nil {
 		return DocumentStamp{}, 0, err
@@ -238,7 +238,7 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 	if err != nil {
 		return nil, fmt.Errorf("read document stamp: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer store.Rollback(ctx, tx)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		if len(stamps) == len(rooms) {
 			stamps = stamps[:len(stamps)-1]

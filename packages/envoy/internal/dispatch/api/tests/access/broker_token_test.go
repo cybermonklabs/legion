@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -718,7 +719,9 @@ func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 		requireProofStoreRefusal(t, testwait.Receive(t, "the answer once the spend's context ended", answered))
 	})
 	t.Run("Dispatch's store behind a held lock", func(t *testing.T) {
-		rig := testserver.NewBrokerTokenRig(t)
+		database := storetest.Open(t)
+		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database},
+			func(o *ciphertoken.Options) { o.Replay = dpopreplay.NewDPoPProofs(database.Pool) })
 		caller := testserver.NewBrokerCaller(t)
 		const access = "a-token-whose-proof-table-is-locked"
 		rig.Broker.Says(access, apitest.LiveNamedToken(caller.Jkt))

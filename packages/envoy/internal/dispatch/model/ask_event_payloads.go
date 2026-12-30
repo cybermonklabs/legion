@@ -1,5 +1,7 @@
 package model
 
+import "encoding/json"
+
 // SubscriptionRemovedEventPayload is the payload of subscription.remove_requested and of
 // subscription.removed: the session whose subscription to the event's owner ends, who asked for it,
 // and the topics that the session leaves. A session's report that it left them is a
@@ -16,15 +18,15 @@ type SubscriptionRemovedEventPayload struct {
 
 // These declarations bind the ask.* writers and readers to their payload types.
 var (
-	AskAnchorRefreshed = declareEventPayload[AskEventPayload]("ask.anchor_refreshed")
-	AskAnswered        = declareEventPayload[AskAnsweredEventPayload]("ask.answered")
-	AskAskedOf         = declareEventPayload[AskEventPayload]("ask.asked_of")
-	AskEdited          = declareEventPayload[AskEditEventPayload]("ask.edited")
+	AskAnchorRefreshed = declareEventPayloadRead("ask.anchor_refreshed", readAskEventPayload)
+	AskAnswered        = declareEventPayloadRead("ask.answered", readAskAnsweredEventPayload)
+	AskAskedOf         = declareEventPayloadRead("ask.asked_of", readAskEventPayload)
+	AskEdited          = declareEventPayloadRead("ask.edited", readAskEditEventPayload)
 	AskFollowerAdded   = declareEventPayload[AskFollowerEventPayload]("ask.follower_added")
 	AskFollowerRemoved = declareEventPayload[AskFollowerEventPayload]("ask.follower_removed")
-	AskHandedBack      = declareEventPayload[AskEventPayload]("ask.handed_back")
-	AskOpened          = declareEventPayload[AskEventPayload]("ask.opened")
-	AskResolved        = declareEventPayload[AskEventPayload]("ask.resolved")
+	AskHandedBack      = declareEventPayloadRead("ask.handed_back", readAskEventPayload)
+	AskOpened          = declareEventPayloadRead("ask.opened", readAskEventPayload)
+	AskResolved        = declareEventPayloadRead("ask.resolved", readAskEventPayload)
 	AskRewriteFailed   = declareEventPayload[AskRewriteEventPayload]("ask.rewrite_failed")
 	AskRewriting       = declareEventPayload[AskRewriteEventPayload]("ask.rewriting")
 )
@@ -49,4 +51,34 @@ func AskOf(event Event) (Ask, bool) {
 	default:
 		return Ask{}, false
 	}
+}
+
+func readAskEventPayload(raw []byte) (payload AskEventPayload, err error) {
+	stored := struct {
+		*AskEventPayload
+		Question *string `json:"question"`
+	}{AskEventPayload: &payload}
+	err = json.Unmarshal(raw, &stored)
+	payload.Question, payload.NoQuestion = storedText(stored.Question)
+	return payload, err
+}
+
+func readAskAnsweredEventPayload(raw []byte) (payload AskAnsweredEventPayload, err error) {
+	stored := struct {
+		*AskAnsweredEventPayload
+		Question *string `json:"question"`
+	}{AskAnsweredEventPayload: &payload}
+	err = json.Unmarshal(raw, &stored)
+	payload.Question, payload.NoQuestion = storedText(stored.Question)
+	return payload, err
+}
+
+func readAskEditEventPayload(raw []byte) (payload AskEditEventPayload, err error) {
+	stored := struct {
+		*AskEditEventPayload
+		Question *string `json:"question"`
+	}{AskEditEventPayload: &payload}
+	err = json.Unmarshal(raw, &stored)
+	payload.Question, payload.NoQuestion = storedText(stored.Question)
+	return payload, err
 }
