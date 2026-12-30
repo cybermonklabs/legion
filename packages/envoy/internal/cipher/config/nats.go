@@ -92,13 +92,13 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		settings.URLs = append(settings.URLs, entry)
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
-		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" && !sessionPathsSet(getenv) {
+		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS, the three seed files, BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS", entry.Text, NATSEdgeListener)
 			}
 		}
-		return NATSCallout{Services: services}, nil
+		return NATSCallout{Services: services, SessionPaths: sessionPaths}, nil
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
@@ -153,12 +153,12 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 }
 
 func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
-	switch value := strings.TrimSpace(getenv("BROKER_NATS_HOLD_READ")); value {
-	case "", "false":
-	case "true":
-		settings.HoldRead = true
-	default:
-		return fmt.Errorf("BROKER_NATS_HOLD_READ must be true or false, got %q", value)
+	var err error
+	if settings.HoldRead, err = natsSwitch(getenv, "BROKER_NATS_HOLD_READ"); err != nil {
+		return err
+	}
+	if settings.StreamsOperatorMade, err = natsSwitch(getenv, "BROKER_NATS_STREAMS_OPERATOR_MADE"); err != nil {
+		return err
 	}
 	keys, err := signedrecord.ParsePublicKeys("BROKER_NATS_HOLD_SIGNING_KEYS", getenv("BROKER_NATS_HOLD_SIGNING_KEYS"))
 	if err != nil {
@@ -206,6 +206,19 @@ func parseNATSHoldReaders(raw string, identities boot.Settings) ([]identity.Acco
 		readers = append(readers, account)
 	}
 	return readers, nil
+}
+
+// natsSwitch reads setting as true, false or unset, which is false, and refuses any other value,
+// naming the setting: a misspelled value must refuse the start rather than leave the switch off.
+func natsSwitch(getenv func(string) string, setting string) (bool, error) {
+	switch value := strings.TrimSpace(getenv(setting)); value {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got %q", setting, value)
+	}
 }
 
 func (n NATSCallout) edgeEntries() []NATSService {

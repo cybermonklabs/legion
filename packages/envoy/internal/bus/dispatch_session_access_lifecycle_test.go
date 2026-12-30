@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -28,7 +30,7 @@ func TestASessionAccessServiceWhoseStartFailedTakesNoRequestAfterAReconnect(t *t
 	releasing, cleanup := make(chan struct{}), make(chan struct{})
 	continueCleanup := sync.OnceFunc(func() { close(cleanup) })
 	t.Cleanup(continueCleanup)
-	client.beforeFailedRelease = func() {
+	client.testHooks.beforeFailedRelease = func() {
 		close(releasing)
 		<-cleanup
 	}
