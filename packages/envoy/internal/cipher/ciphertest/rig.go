@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -189,6 +190,7 @@ type providerConfig struct {
 	actorPilot     *exchange.ActorPilot
 	paneAccounts   []string
 	paneEntries    []string
+	googlePanes    bool
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -224,6 +226,12 @@ func WithPaneRegistrar(account, person, session string) ProviderOption {
 		c.paneAccounts = append(c.paneAccounts, account)
 		c.paneEntries = append(c.paneEntries, entry)
 	}
+}
+
+// WithGooglePaneRegistrar lists GoogleMachineAccount in BROKER_PANE_REGISTRARS, with an entry of
+// ExchangeProject that names ExchangePerson and fixes no session. It needs WithGoogleIssuer.
+func WithGooglePaneRegistrar() ProviderOption {
+	return func(c *providerConfig) { c.googlePanes = true }
 }
 
 func WithLease(lease time.Duration) Option {
@@ -430,7 +438,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	})
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
-		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
+		Store: st, Lease: config.lease, Skew: time.Minute, Pod: booted.Pods, Issuers: booted.Issuers,
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
 		Subjects: identities, Policy: identities.Policy(),
 	}, requests.PendingEnder{})
@@ -682,7 +690,11 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		if len(config.paneEntries) > 0 {
 			panes = map[string]string{"BROKER_EXCHANGE_ACCOUNTS": exchangeAccounts + " " + strings.Join(config.paneEntries, " ")}
 		}
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot, panes).Registry
+		var googlePanes map[string]string
+		if config.googlePanes {
+			googlePanes = map[string]string{"BROKER_VM_EXCHANGE_ACCOUNTS": GoogleMachineAccount + "=" + ExchangeProject + "=" + ExchangePerson}
+		}
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot, panes, googlePanes).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {
@@ -711,6 +723,9 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	for _, account := range config.paneAccounts {
 		exchangeConfig.PaneRegistrars = append(exchangeConfig.PaneRegistrars, identity.Account{Kind: pods, Address: account})
+	}
+	if config.googlePanes {
+		exchangeConfig.PaneRegistrars = append(exchangeConfig.PaneRegistrars, identity.Account{Kind: google.Kind, Address: GoogleMachineAccount})
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()

@@ -7,12 +7,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 func registeredActorBinding(t *testing.T, s *oauthstore.Store) oauthstore.ActorBinding {
 	t.Helper()
-	b, _, err := s.RegisterActorBinding(context.Background(), oauthstore.ActorBinding{
+	b, _, err := s.RegisterActorBinding(context.Background(), serviceends.Origin{}, oauthstore.ActorBinding{
 		Session: "pilot-session", ActorUID: "actor-uid", Generation: 1, Registrar: registrarA, Owner: "example-session",
 		Thumbprint: "key-thumbprint", Person: "ada@example.com", ProjectScope: "named", Projects: []string{"ACME"},
 	}, "google:pilot@example.com")

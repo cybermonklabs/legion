@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 var ErrActorBindingUnavailable = errors.New("actor binding is absent, ended or conflicts with a registered generation")
@@ -37,12 +39,15 @@ func readActorBinding(row pgx.Row) (ActorBinding, error) {
 
 // RegisterActorBinding stores the registrar's grant and takes the session name for holder in
 // the same transaction, including on an exact retry. It returns any displaced live holder.
-func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder string) (ActorBinding, string, error) {
+func (s *Store) RegisterActorBinding(ctx context.Context, from serviceends.Origin, b ActorBinding, holder string) (ActorBinding, string, error) {
 	ctx, err := s.BeginTX(ctx)
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
 	defer s.Rollback(ctx)
+	if err := s.Admit(ctx, from); err != nil {
+		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
+	}
 	// The live-session index serializes simultaneous registrations, including the first one.
 	db := s.db(ctx)
 	_, err = db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
