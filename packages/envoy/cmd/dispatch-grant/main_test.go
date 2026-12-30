@@ -69,6 +69,8 @@ func TestTheListenersDocumentIsWhatTheAuthServiceGrantsEachEntryThatNamesAMachin
 			granted[string(kind)] = decision.Grant
 		}
 	}
+	require.Contains(t, granted, "dispatch", "the app's own entry names a machine")
+	delete(granted, "dispatch")
 
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run([]string{"-listeners"}, &stdout, &stderr), stderr.String())

@@ -608,7 +608,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
-	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch} {
+	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener} {
 		t.Run(string(kind), func(t *testing.T) {
 			text := string(kind) + "/" + machineID + "/*=" + listenerAccount
 			services, err := config.ParseNATSServices(text, boot.Settings{})

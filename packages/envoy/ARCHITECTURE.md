@@ -914,6 +914,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `cmd/dispatch-grant` writes both files, and its package comment says for which stand-in machine ids and project.
   `natsgrant.ListenerEntry` alone composes the grant of an entry that a listener signs in under, for the auth service's answer and for `listener-grant.json`, so the two differ only by the denies that the service adds as it issues the grant.
 
+- Dispatch and the listener beside it sign in for one machine id under an entry of its own kind each, `dispatch` and `dispatch-listener`, so that a fault in one cannot use the rights of the other.
+  With a listener's rights, Dispatch could take a role from an agent at work; with Dispatch's, the listener could speak as Dispatch, open a private project or write Dispatch's events.
+  The grant of `dispatch-listener` starts from what this listener uses (`natsgrant.DispatchListener`), because a right that is there from the start costs a login level to take back, and one that is missing costs none to add.
+  A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.
+
 - Every grant built from `natsgrant` that the auth service issues or a hub renders denies each protected consumer call its allow reaches unless the owner list keeps that call.
   The inventory is built from the stack's project list and listener machine ids; the auth service starts only with both lists, and a hub requires them beside a static user that it builds from `natsgrant` with a grant that names protected consumers by wildcard.
   Inventory ids name distinct listener durables, so two spellings of one durable cannot give it two owners.

@@ -95,6 +95,7 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		grants["WebhookListener("+id+")"] = WebhookListener(id)
 		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id)
 		grants["Dispatch("+id+")"] = Dispatch(id)
+		grants["DispatchListener("+id+")"] = DispatchListener(id)
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
 		// A machine id that is not one subject token gives a Dispatch no caller at the role service.

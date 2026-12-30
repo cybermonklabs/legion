@@ -53,6 +53,12 @@ func webhookListenerAnswer(machineID string) natsgrant.Permissions {
 	return joined(joined(grant, natsgrant.RolePassListener()), roleListenerAnswer(machineID))
 }
 
+func dispatchListenerAnswer(machineID string) natsgrant.Permissions {
+	grant := natsgrant.DispatchListener(machineID)
+	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
+	return joined(grant, roleListenerAnswer(machineID))
+}
+
 var privateProjectsSubjects = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 	"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
@@ -88,6 +94,7 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 		{config.NATSDispatch, natsgrant.Dispatch("m"), dispatchAnswer("m"), append(natsgrant.PrivateProjectsWrite(), "envoy.roles.v1.send.dispatch.m", "envoy.roles.v1.read.dispatch.m"), true},
 		{config.NATSListener, natsgrant.Listener("m"), listenerAnswer("m"), listenerCalls, false},
 		{config.NATSWebhookListener, natsgrant.WebhookListener("m"), webhookListenerAnswer("m"), listenerCalls, false},
+		{config.NATSDispatchListener, natsgrant.DispatchListener("m"), dispatchListenerAnswer("m"), slices.Concat(natsgrant.PrivateProjectsRead(), roleListenerAnswer("m").Publish), false},
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			t.Parallel()
@@ -122,12 +129,13 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 		listenerReads := reachedPrivateProjectsSubjects(listenerAnswer("m"))
 		everyStreamsInfo := []string{"$JS.API.STREAM.INFO.KV_envoy_private_projects"}
 		want := map[string][]string{
-			string(config.NATSDispatch):        reachedPrivateProjectsSubjects(dispatchAnswer("m")),
-			string(config.NATSListener):        listenerReads,
-			string(config.NATSWebhookListener): listenerReads,
-			string(config.NATSMeasure):         everyStreamsInfo,
-			string(config.NATSJSRead):          everyStreamsInfo,
-			string(config.NATSRoleStorage):     {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},
+			string(config.NATSDispatch):         reachedPrivateProjectsSubjects(dispatchAnswer("m")),
+			string(config.NATSListener):         listenerReads,
+			string(config.NATSWebhookListener):  listenerReads,
+			string(config.NATSDispatchListener): listenerReads,
+			string(config.NATSMeasure):          everyStreamsInfo,
+			string(config.NATSJSRead):           everyStreamsInfo,
+			string(config.NATSRoleStorage):      {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},
 			string(config.NATSOperator) + "(" + string(natsgrant.OperatorPhaseHeld) + ")": {"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch"},
 			string(config.NATSTopology): {
 				"$JS.API.STREAM.INFO.KV_envoy_private_projects",

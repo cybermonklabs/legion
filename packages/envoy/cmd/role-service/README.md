@@ -79,6 +79,7 @@ A static user whose rules somebody writes by hand could do the same on any hub: 
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
 | A Legion daemon | `daemon/-/-=<account>`. With `daemon/-/*` it cannot send. `daemon/-/-` also lets the daemon read the events of private projects only where they are its own. | It may send as `daemon`, `<project token>`, for each project of its account, once it has its row in `ENVOY_ROLE_TRUSTED_SCOPES` too. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs, and passes calls of its own callers on. |
+| The listener beside Dispatch | `dispatch-listener/<machine id>/*=<account>`, in place of the `dispatch` entry that it had (`packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity") | It passes calls of its own callers on. It takes no hand-overs. |
 | An edge listener | `edge-listener/<machine id>/<projects>=<account>`, the entry that it has already | It passes calls of its own callers on, about the roles of its projects alone. |
 
 A Dispatch and a session need no setting of the role service: the entry gives the one its right, and its own token the other.

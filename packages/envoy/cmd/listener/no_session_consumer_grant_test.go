@@ -31,21 +31,26 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func grantedHub(t *testing.T) (server *testnats.Server, adminURL, dispatchURL, listenerURL string) {
+func grantedHub(t *testing.T) (server *testnats.Server, adminURL, dispatchURL, besideURL, listenerURL string) {
 	t.Helper()
 	listener := natsgrant.Listener(grantedListenerMachine)
 	listener.Publish = append(listener.Publish, natsgrant.PrivateProjectsRead()...)
+	beside, err := natsgrant.ListenerEntry(natsgrant.KindDispatchListener, besideDispatchMachine, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	config := fmt.Sprintf(`jetstream {}
 authorization {
   users = [
     { user: admin, password: admin, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } },
     { user: dispatch, password: dispatch, permissions: %s },
+    { user: beside, password: beside, permissions: %s },
     { user: listener, password: listener, permissions: %s }
   ]
 }
-`, grantPermissions(natsgrant.Dispatch(besideDispatchMachine)), grantPermissions(listener))
+`, grantPermissions(natsgrant.Dispatch(besideDispatchMachine)), grantPermissions(beside), grantPermissions(listener))
 	server, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	return server, asUser(t, uri, "admin"), asUser(t, uri, "dispatch"), asUser(t, uri, "listener")
+	return server, asUser(t, uri, "admin"), asUser(t, uri, "dispatch"), asUser(t, uri, "beside"), asUser(t, uri, "listener")
 }
 
 const (
@@ -225,8 +230,9 @@ func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.
 }
 
 // The listener beside envoy-dispatch connects as Dispatch's user, here its static grant
-// (natsgrant.Dispatch), which holds none of the session consumers' calls, no read of their
-// selection bucket and no read of the private projects' bucket. Its configuration says so of the
+// (natsgrant.Dispatch), or under an entry of its own kind (natsgrant.KindDispatchListener). Neither
+// grant holds a session consumer's call or a read of their selection bucket, and Dispatch's static
+// grant no read of the private projects' bucket. Its configuration says so of the
 // session consumers (config.Service.NoSessionConsumerGrant), and with that setting it sends no call
 // the grant refuses: the server logs no violation of its calls from its start to the row's end,
 // where the row reads the log once the listener's relays, session delivery and client have stopped.
@@ -261,13 +267,17 @@ func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.
 // consumer with its record.
 func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 	t.Parallel()
-	granted, adminURL, besideURL, grantedListenerURL := grantedHub(t)
+	granted, adminURL, dispatchURL, ownKindURL, grantedListenerURL := grantedHub(t)
 	const markerRead = "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
 	const consumerList = "$JS.API.CONSUMER.LIST." + bus.Stream
-	for _, noGrant := range []bool{true, false} {
-		t.Run(fmt.Sprintf("%s %t", bus.NoSessionConsumerGrantEnvVar, noGrant), func(t *testing.T) {
+	for _, beside := range []struct {
+		kind, url string
+		noGrant   bool
+	}{{natsgrant.KindDispatch, dispatchURL, true}, {natsgrant.KindDispatch, dispatchURL, false}, {natsgrant.KindDispatchListener, ownKindURL, true}} {
+		noGrant, besideURL := beside.noGrant, beside.url
+		t.Run(fmt.Sprintf("%s %s %t", beside.kind, bus.NoSessionConsumerGrantEnvVar, noGrant), func(t *testing.T) {
 			ctx := testwait.Context(t)
-			prefix := fmt.Sprintf("ses_beside_%t_", noGrant)
+			prefix := fmt.Sprintf("ses_beside_%s_%t_", beside.kind, noGrant)
 			logged, listed := len(granted.Log()), refusedProbes(granted)
 			if noGrant {
 				t.Cleanup(func() {
@@ -403,7 +413,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			own.relays.receiptWait = math.MaxInt64
 			own.relays.setOwned(true)
 			claimed := prefix + "claimed"
-			role := "beside-claim-" + strconv.FormatBool(noGrant)
+			role := beside.kind + "-claim-" + strconv.FormatBool(noGrant)
 			agent := contracts.LegacyAgentSubject(claimed)
 			standIn := startSessionStandIn(t, adminURL, claimed, answerDone)
 			own.subscribe(t, consumerRegistration(claimed, "epoch-1"))

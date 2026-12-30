@@ -40,6 +40,7 @@ func roleServices(t testing.TB) []config.NATSService {
 		"webhook-listener/example-webhook/*=" + webhookListenerAccount,
 		"dispatch/example-dispatch/*=" + roleDispatchAccount,
 		"dispatch/example-dispatch/*=" + secondDispatchAccount,
+		"dispatch-listener/example-dispatch/*=" + dispatchListenerAccount,
 		"daemon/-/*=" + daemonAccount,
 		"edge-listener/example-edge/PRIV=" + edgeAccount,
 	}, " "), boot.Settings{})
@@ -493,12 +494,13 @@ func TestOnlyAnAllProjectListenerTakesAHandOver(t *testing.T) {
 				})
 			}
 			for name, conn := range map[string]*nats.Conn{
-				"edge-listener":    hub.service(t, edgeAccount),
-				"dispatch":         hub.service(t, roleDispatchAccount),
-				"daemon":           hub.service(t, daemonAccount),
-				"host":             hub.host(t),
-				"old-shared-login": hub.oldSharedLogin(t),
-				"session":          hub.session(t, a),
+				"edge-listener":     hub.service(t, edgeAccount),
+				"dispatch":          hub.service(t, roleDispatchAccount),
+				"dispatch-listener": hub.service(t, dispatchListenerAccount),
+				"daemon":            hub.service(t, daemonAccount),
+				"host":              hub.host(t),
+				"old-shared-login":  hub.oldSharedLogin(t),
+				"session":           hub.session(t, a),
 			} {
 				t.Run(name, func(t *testing.T) {
 					require.Equal(t, row.reaches, hub.publishes(t, conn, answer), "it answers a hand-over")
@@ -664,6 +666,7 @@ var listenerCallers = []listenerCaller{
 	{"listener", listenerAccount, "example-hub", hubContext, hubStatesPRIV},
 	{"webhook-listener", webhookListenerAccount, "example-webhook", webhookContext, hubContext},
 	{"edge-listener", edgeAccount, "example-edge", edgeContext, edgeStatesAll},
+	{"dispatch-listener", dispatchListenerAccount, "example-dispatch", dispatchListenerContext, hubContext},
 }
 
 func TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone(t *testing.T) {

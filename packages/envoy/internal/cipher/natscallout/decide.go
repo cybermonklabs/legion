@@ -166,7 +166,7 @@ func credentialKind(req Request) string {
 
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
-	case config.NATSDispatch, config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
+	case config.NATSDispatch, config.NATSDispatchListener, config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
 		grant, _ := natsgrant.ListenerEntry(string(entry.Kind), entry.MachineID, entry.AllProjects, entry.Projects)
 		return grant
 	case config.NATSIntakeReceiver:
@@ -234,7 +234,7 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.SessionListenerOwner(entry.MachineID)
 	case config.NATSWebhookListener:
 		return natsgrant.WebhookListenerOwner(entry.MachineID)
-	case config.NATSEdgeListener:
+	case config.NATSEdgeListener, config.NATSDispatchListener:
 		return natsgrant.ListenerPairOwner(entry.MachineID)
 	case config.NATSDispatch:
 		return natsgrant.DispatchOwner(entry.MachineID)
@@ -255,7 +255,7 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 
 func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 	switch kind {
-	case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+	case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener:
 		return natsgrant.FamilyGrantListener
 	default:
 		return natsgrant.FamilyGrantNone

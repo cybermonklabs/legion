@@ -57,7 +57,7 @@ func TestLoginLevelLoopNamesTheLevelsUnderItsSettings(t *testing.T) {
 	rule := loginRule{name: "hold", setting: "BROKER_HOLD", on: func(s Settings) bool { return s.Account == "held" }}
 	levels := []answerableLevel{{level: 0}, {level: 1}, {level: 2, rules: []loginRule{rule}}}
 	require.Equal(t, "envoy-broker-callout levels=0-1", loginName(offered(levels, Settings{})))
-	require.Equal(t, "envoy-broker-callout levels=0-2", loginName(offered(levels, Settings{Account: "held"})))
+	require.Equal(t, "envoy-broker-callout levels=0-3", loginName(offered(levels, Settings{Account: "held"})))
 }
 
 // TestLoginLevelLoopReadsTheHubsRefusals holds the adapter to a real server that accepts one queue.

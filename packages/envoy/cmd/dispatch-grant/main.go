@@ -7,8 +7,9 @@
 // The first form writes dispatch-grant.json, the grant natsgrant.Dispatch: an object with the keys
 // publish and subscribe, each with the sorted lists allow and deny. The second writes
 // listener-grant.json: an object with one grant of that shape for each kind of BROKER_NATS_SERVICES
-// entry that a listener signs in under (natsgrant.ListenerEntry), by the kind's name in the entry:
-// dispatch, for the listener beside envoy-dispatch, edge-listener, listener and webhook-listener.
+// entry that is a listener's (natsgrant.ListenerEntry), by the kind's name in the entry:
+// dispatch-listener, for the listener beside envoy-dispatch, edge-listener, listener and
+// webhook-listener.
 //
 // Fixed values stand in for what differs from one deployment to the next, so two releases' documents
 // differ only where their grants do. The machine id is dispatch in dispatch-grant.json and
@@ -89,7 +90,7 @@ func render(grant natsgrant.Permissions) ([]byte, error) {
 
 func renderListeners() ([]byte, error) {
 	documents := map[string]grantDocument{}
-	for _, kind := range []string{natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener} {
+	for _, kind := range []string{natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener} {
 		var projects []string
 		if kind == natsgrant.KindEdgeListener {
 			projects = []string{edgeProject}
