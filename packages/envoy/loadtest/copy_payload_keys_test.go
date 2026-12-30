@@ -151,7 +151,7 @@ func payloadKeysIn(walk func(readFile func(serverSource), readSQL func(text, sit
 	}
 	ofTheSchema := map[string]bool{}
 	for list, keys := range declared {
-		if !slices.ContainsFunc(keys, func(key keyRef) bool { return !created[key.name] }) {
+		if slices.ContainsFunc(keys, func(key keyRef) bool { return created[key.name] }) {
 			ofTheSchema[list] = true
 			continue
 		}
