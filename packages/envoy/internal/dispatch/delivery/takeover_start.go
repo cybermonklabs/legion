@@ -37,7 +37,7 @@ func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig,
 	config := wanted
 	if bus.MetadataGeneration(deployed.Config.Metadata, consumerGenerationKey) > consumerConfigGeneration {
 		config = deployed.Config
-		config.DeliverSubject = natsgo.NewInbox()
+		config.DeliverSubject = wanted.DeliverSubject
 		config.OptStartTime = nil
 		config.Metadata = bus.OwnMetadata(deployed.Config.Metadata, 0)
 	}

@@ -837,6 +837,7 @@ func TestAnUnreadPrivateProjectsListingChangesNoMetadata(t *testing.T) {
 // TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread: the leader cannot read one entry, and
 // another copy of the stream can. The listing is whole, so a pass writes what changed. A project that was
 // deleted there stays public until it is made private again, over the deletion that the leader cannot read.
+// The watch that reads the other copy takes its messages under the word of the bucket's account.
 func TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -860,6 +861,9 @@ func TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread(t *testing.
 			}
 			unread := bustest.StartUnreadableKeys(t, hub.server.URL(), bus.PrivateProjectsBucket)
 			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, row.key), -1)
+			admin := testnats.Connect(t, hub.server.AdminURL)
+			t.Cleanup(admin.Close)
+			watches := testnats.FollowConsumerCreates(t, admin, "KV_"+bus.PrivateProjectsBucket)
 			logs := &logtest.Buffer{}
 			writer := hub.writerOn(t, "reader", unread.URL(), clocktest.WithNow(clock.Real(), hub.clock.Now), bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 			stands["NEXT"] = at(1, committed)
@@ -872,6 +876,11 @@ func TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread(t *testing.
 			said := logs.String()
 			require.Equal(t, 1, strings.Count(said, "another copy of the stream gave them"), "the WARN of two listings:\n%s", said)
 			require.Contains(t, said, fmt.Sprintf(`"keys":[%q]`, row.key))
+			made := watches.Take(t)
+			require.NotEmpty(t, made, "the watch of the other copy")
+			for _, watch := range made {
+				require.Regexp(t, `^_INBOX\.notifications\.[^.]+$`, watch.DeliverSubject, "where the other copy's entries are sent")
+			}
 		})
 	}
 }

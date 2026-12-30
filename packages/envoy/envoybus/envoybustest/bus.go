@@ -99,6 +99,10 @@ func WithName(name string) ConnectOption {
 	return bus.WithName(name)
 }
 
+func WithStoreReplies(heard string, prefixOf func(stream string) (string, error)) ConnectOption {
+	return bus.WithStoreReplies(heard, prefixOf)
+}
+
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 	return bus.WithEnvironment(lookup)
 }
