@@ -232,7 +232,7 @@ func newReleaseOneRoll(t *testing.T, migrated bool) *releaseOneRoll {
 	if err != nil {
 		t.Fatalf("open JetStream on the roll's NATS: %v", err)
 	}
-	declareClickHouseDurable(t, js)
+	declareClickHouseDurable(t, builds.nats)
 	return &releaseOneRoll{
 		twoBuilds: builds,
 		listener:  startReleaseOneListener(t, conn, releaseOneBaseSender, releaseOneHeadSender),
