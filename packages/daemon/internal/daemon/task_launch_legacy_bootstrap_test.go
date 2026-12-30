@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -147,6 +149,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		release      string
 		laterDelete  bool
 		refused      bool
+		admission    string
 	}{
 		{name: "first_import", delivery: true},
 		{name: "continuation", continuation: true, delivery: true},
@@ -161,6 +164,8 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "deleted_sandbox_with_forecast_absent", delivery: true, release: "no_forecast"},
 		{name: "deleted_sandbox_before_release_interruption", continuation: true, delivery: true, release: "interrupted"},
 		{name: "deleted_sandbox_before_an_unrelated_release", delivery: true, release: "superseded"},
+		{name: "first_import_of_an_issue_waiting_for_admission", delivery: true, admission: "waits"},
+		{name: "first_import_of_an_issue_out_of_admission", delivery: true, admission: "out"},
 		{name: "non_native", retired: true},
 		{name: "unrelated_open_run", unrelated: true},
 		{name: "interrupted_release", unproved: "interrupted"},
@@ -191,6 +196,12 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			owner.TreeEpoch = lifetime.Epoch
+			if tc.admission == "" {
+				// A project release frees no admission slot, so the issue keeps the slot it ran with.
+				if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, owner.Issue); err != nil {
+					t.Fatal(err)
+				}
+			}
 			const repository = "acme/widgets"
 			current := owner
 			if tc.live == "advanced" || tc.live == "replaced" || tc.release != "" {
@@ -358,6 +369,28 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				log: quietLogger(), outbox: &outbox{supervisor: r.sup}}
 			w.overSupervisor.Store(r.sup)
 			starts := func() int { return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) }
+			// The Dispatch state the roster pass reads, with the plan Dispatch returns beside it. The release's forecast
+			// of the next boot reads the same state, and says the boot starts the architect only where the roster's
+			// pass over it does.
+			task := dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Repository: repository}
+			slot := dispatch.WorkflowTaskSlot{ID: task.ID, Key: "build", TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true,
+				ReadinessRevision: 6}
+			snapshot := dispatch.WorkflowSnapshot{Issue: owner.Issue, Project: "LEGION", Status: "in_progress", Revision: 1, Open: true,
+				Labeled: true, Repository: new(repository), Plan: &dispatch.WorkflowPlan{ID: id, Tasks: []dispatch.WorkflowTask{task}},
+				Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build",
+					TeamRun: team, Current: true, PlanID: id, Definition: task}}}
+			snapshot.Admission.Eligible = tc.admission == "waits"
+			forecastStarts := func(t *testing.T) (bool, string) {
+				t.Helper()
+				forecaster := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", taskStore: st, now: time.Now,
+					log: quietLogger(), dispatch: releasedImportForecastClient{releasedImportRosterClient: client, snapshot: snapshot}}
+				forecast, err := forecaster.bootLeaves(ctx, []store.ProjectReleaseClaim{{Token: owner.Token, Tree: owner.Tree,
+					Issue: owner.Issue, Role: owner.Role, Session: owner.Session, State: supervise.StateWorking}})
+				if err != nil {
+					t.Fatalf("forecast the next boot's start of the imported architect: %v", err)
+				}
+				return forecast.starts(owner.Token)
+			}
 			if tc.live != "" {
 				for range 2 {
 					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
@@ -370,10 +403,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					got.Locator != nil && got.Locator.Incarnation != current.Locator.Incarnation {
 					t.Fatalf("the import changed the live replacement: %+v", got)
 				}
-				snapshot := dispatch.WorkflowSnapshot{Issue: owner.Issue, Project: "LEGION", Repository: new(repository), Open: true,
-					Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: team, Current: true,
-						Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Repository: repository}}}}
-				slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 				for pass := range 2 {
 					if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 						t.Fatalf("roster pass %d after the import: %v", pass, err)
@@ -470,16 +499,37 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					t.Fatalf("the loaded claim must hold the delivery binding the import wrote: %+v", held)
 				}
 			}
-			snapshot := dispatch.WorkflowSnapshot{Issue: owner.Issue, Project: "LEGION", Repository: new(repository), Open: true,
-				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: team, Current: true,
-					Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Repository: repository}}}}
-			slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			boots, unknown := forecastStarts(t)
+			switch tc.admission {
+			case "":
+				if !boots || unknown != "" {
+					t.Fatalf("the release must forecast the roster's start of the imported architect: %t, %q", boots, unknown)
+				}
+			case "waits":
+				// Admission decides when the issue gets a slot, so only it can tell whether the boot starts the architect.
+				if boots || !strings.Contains(unknown, "admission") {
+					t.Fatalf("the release must report the start of an architect whose issue waits for admission as not known: %t, %q", boots, unknown)
+				}
+			default:
+				if boots || unknown != "" {
+					t.Fatalf("the release forecasts a start of the architect of an issue admission does not hold: %t, %q", boots, unknown)
+				}
+			}
+			// The task roster's pass over the issue, as the boot runs it.
+			if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
 				t.Fatalf("resume the imported native task: %v", err)
+			}
+			if tc.admission != "" {
+				latest, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+				if err != nil || !found || latest.Launch != old.Launch || starts() != 0 || client.confirmations != 0 {
+					t.Fatalf("the roster must not start the architect of an issue without an admission slot: latest %+v (found %t, %v), starts %d, confirmations %d",
+						latest, found, err, starts(), client.confirmations)
+				}
+				return
 			}
 			snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: old.Launch + 1,
 				Placement: client.placement, ReportWriteRoute: report.DurableWriteRoute}}
-			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
 				t.Fatalf("read the task again while the replacement registers: %v", err)
 			}
 			if err := machine.Handle(ctx, start); err != nil {
@@ -619,4 +669,19 @@ func (c *releasedImportRosterClient) ConfirmTaskLaunch(ctx context.Context, issu
 	c.confirmations++
 	c.placement = &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: binding.Repository}
 	return report.Confirmation{Placement: c.placement, ReportWriteRoute: report.DurableWriteRoute}, nil
+}
+
+// releasedImportForecastClient answers the release's forecast with the Dispatch state the roster pass reads.
+type releasedImportForecastClient struct {
+	*releasedImportRosterClient
+	snapshot dispatch.WorkflowSnapshot
+}
+
+func (c releasedImportForecastClient) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return c.snapshot, nil
+}
+
+func (c releasedImportForecastClient) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	return dispatch.Issue{Key: key, Project: c.snapshot.Project, Status: c.snapshot.Status, LastSeq: c.snapshot.Revision,
+		HandedOver: c.snapshot.Labeled}, nil
 }
