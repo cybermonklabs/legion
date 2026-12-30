@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	claimAsk      = "claim:"
-	claimsAsked   = 8
-	claimBatches  = 4
+	claimAsk      = "numbers"
+	claimWrong    = 0.1
+	claimsAsked   = 32
 	passagesHeld  = 12
 	passageChars  = 600
 	sentenceChars = 300
@@ -40,27 +40,22 @@ type source struct {
 
 // unsupported says which sentence of the answer gives a number that the items give for something
 // else. The number itself is in some item, which check has made sure of; only the decision model
-// can tell what the number counts there.
+// can tell what the number counts there. It judges each claim alone, since claims in one call
+// change each other's judgment, and only a sure no refuses one: a true claim that puts several
+// items together scores as low as 0.14.
 func (a *answer) unsupported(ctx context.Context, text string) (string, error) {
 	claims := a.claims(text)
-	for batch := range slices.Chunk(claims[:min(len(claims), claimsAsked*claimBatches)], claimsAsked) {
-		questions := make(map[string]agentloop.Question, len(batch))
-		for at := range batch {
-			batch[at].Number = at
-			questions[fmt.Sprint(claimAsk, at)] = noul("Does `held` of claim %d in `claims` say what `says` of that claim says, so that each number in `says` counts or measures the same thing as in `held`? Answer no when `held` gives the number for something else, or gives another number for that thing.", at)
-		}
-		state, err := json.Marshal(claimState{Claims: batch})
+	for _, said := range claims[:min(len(claims), claimsAsked)] {
+		state, err := json.Marshal(claimState{Claims: []claim{said}})
 		if err != nil {
 			return "", err
 		}
-		found, err := a.run.Decide(ctx, state, questions)
+		found, err := a.run.Decide(ctx, state, map[string]agentloop.Question{claimAsk: noul("Does `held` of claim 0 in `claims` say what `says` of that claim says, so that each number in `says` counts or measures the same thing as in `held`? Answer no when `held` gives the number for something else, or gives another number for that thing.")})
 		if err != nil {
 			return "", err
 		}
-		for at, claim := range batch {
-			if !decisions(found).yes(fmt.Sprint(claimAsk, at)) {
-				return fmt.Sprintf("it says %q, and no fact and no item gives that number for that. Write what they say, or leave it out.", claim.Says), nil
-			}
+		if found[claimAsk].Noul <= claimWrong {
+			return fmt.Sprintf("it says %q, and no fact and no item gives that number for that. Write what they say, or leave it out.", said.Says), nil
 		}
 	}
 	return "", nil
@@ -91,7 +86,7 @@ func (a *answer) claims(text string) []claim {
 
 func (a *answer) sources(text string) (first, rest []source) {
 	for _, fact := range a.facts {
-		first = append(first, source{sentences: sentences(fact)})
+		first = append(first, source{sentences: sentences(itemRef.ReplaceAllString(fact, ""))})
 	}
 	for _, block := range a.blocks {
 		rows := rowsText(block.Rows, a.request.Now)

@@ -185,7 +185,7 @@ func TestAProjectThePersonCannotSeeIsSaidAndNeverWidenedToEveryProject(t *testin
 		run := opsRun(2, "I found no project ZEBRA.")
 		run.yes = yes
 		run.picks = map[string]string{pickScope: "other"}
-		ask(t, run, "how is ZEBRA going")
+		ask(t, run, "how is project ZEBRA going")
 		facts := factsOf(run)
 		if !strings.Contains(facts, "found no project by a name in the question among those the person can see") {
 			t.Errorf("%v: the facts do not say that the project was not found:\n%.900s", yes, facts)
@@ -197,18 +197,48 @@ func TestAProjectThePersonCannotSeeIsSaidAndNeverWidenedToEveryProject(t *testin
 }
 
 func TestAWordThatMayBeNoProjectIsAnsweredForEveryProjectAndSaysSo(t *testing.T) {
-	run := opsRun(2, "There are 2 issues of every project.")
-	run.yes = map[string]bool{aspectListing: true}
-	run.picks = map[string]string{pickScope: "other"}
-	ask(t, run, "open Terraform issues")
-	facts := factsOf(run)
-	if !strings.Contains(facts, "are those of every project: say so") || !strings.Contains(facts, "OPS-1") {
-		t.Errorf("the issues of every project are not given with the words that say so:\n%.900s", facts)
+	for _, words := range []string{"open Terraform issues", "open PDF issues", "which API issues are open", "open issues of ZEBRA"} {
+		run := opsRun(2, "There are 2 issues of every project.")
+		run.yes = map[string]bool{aspectListing: true}
+		run.picks = map[string]string{pickScope: "other"}
+		ask(t, run, words)
+		facts := factsOf(run)
+		if !strings.Contains(facts, "are those of every project: say so") || !strings.Contains(facts, "OPS-1") {
+			t.Errorf("%q: the issues of every project are not given with the words that say so:\n%.900s", words, facts)
+		}
 	}
 	named := opsRun(2, "There are 2 issues.")
 	named.yes = map[string]bool{aspectListing: true}
 	ask(t, named, "which issues are open")
 	if facts := factsOf(named); strings.Contains(facts, "every project") || strings.Contains(facts, "in the answer.") {
 		t.Errorf("a question that names no project is told which project it is of:\n%.900s", facts)
+	}
+}
+
+func TestAQuestionThatGroupsByProjectNamesNoProject(t *testing.T) {
+	for _, words := range []string{"open asks by project", "open asks per project and state", "asks of each project", "which project has the most open asks"} {
+		run := opsRun(2, "The table shows the open asks.")
+		run.reads["/api/v2/asks?limit=200&offset=0&state=open"] = `{"items":[{"id":"k1","issue_key":"OPS-1","project":"OPS","question":"Which berth?","state":"open"}],"total":1}`
+		run.yes = map[string]bool{aspectAskListing: true, aspectTable: true}
+		run.picks = map[string]string{pickScope: "other", pickShape: shapeTable, pickGroup: "project"}
+		ask(t, run, words)
+		if facts := factsOf(run); strings.Contains(facts, "Dispatch did not find") || strings.Contains(facts, "found no project") {
+			t.Errorf("%q is told of a project that was not found:\n%.900s", words, facts)
+		}
+		if len(run.drawn) != 1 {
+			t.Errorf("%q drew %d blocks, want its table", words, len(run.drawn))
+		}
+	}
+}
+
+func TestAProjectOfThePersonsOwnListNarrowsWhateverTheChoiceSays(t *testing.T) {
+	for _, words := range []string{"open PDF issues in OPS", "open PDF issues of operations"} {
+		run := opsRun(2, "OPS has 2 open issues.")
+		run.yes = map[string]bool{aspectListing: true, aspectCount: true}
+		run.picks = map[string]string{pickScope: "other"}
+		ask(t, run, words)
+		if facts := factsOf(run); !strings.Contains(facts, "of OPS: ") || strings.Contains(facts, "every project") {
+			t.Errorf("%q is not answered for OPS alone:\n%.900s", words, facts)
+		}
 	}
 }

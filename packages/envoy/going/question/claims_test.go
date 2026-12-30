@@ -71,8 +71,33 @@ func TestARowOfABlockIsToldApartFromTheRowsBesideIt(t *testing.T) {
 	}
 }
 
-func TestEachClaimIsJudgedInBatchesAndTheRefusalNamesTheFirstUnsupportedOne(t *testing.T) {
-	a := newAnswer(&fakeRun{denied: "11 jobs"}, Request{Words: "how did the workers do", Now: noon})
+func TestOnlyASureJudgmentRefusesAClaim(t *testing.T) {
+	for noul, refused := range map[float64]bool{0.02: true, 0.07: true, 0.14: false, 0.45: false, 0.9: false} {
+		run := berthRun("[FERRY-7](1) has 3 sailings a day.")
+		a := newAnswer(run, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
+		a.facts = []string{"FERRY-7 has 3 sailings a day."}
+		run.nouls = map[string]float64{claimAsk: noul}
+		refusal, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day.")
+		if err != nil || (refusal != "") != refused {
+			t.Errorf("a claim judged %.2f gives the refusal %q, %v; want one: %v", noul, refusal, err, refused)
+		}
+	}
+}
+
+func TestTheNumberOfAnItemIsNoEvidenceForAClaim(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "how did the tests go", Now: noon})
+	a.facts = []string{"Beside all else the answer needs, the items [3] and [7] say something that answers the question: leave none of them out."}
+	if claims := a.claims("There are 3 failures."); len(claims) != 1 || len(claims[0].Held) != 0 {
+		t.Errorf("the claim is judged by %+v, want nothing", claims)
+	}
+	if refusal := a.check("There are 7 failures."); !strings.Contains(refusal, "the number 7") {
+		t.Errorf("a number that only an item's own number gives is accepted: %q", refusal)
+	}
+}
+
+func TestEachClaimIsJudgedAloneAndTheRefusalNamesTheFirstUnsupportedOne(t *testing.T) {
+	run := &fakeRun{denied: "11 jobs"}
+	a := newAnswer(run, Request{Words: "how did the workers do", Now: noon})
 	var text []string
 	for n := range 12 {
 		a.facts = append(a.facts, fmt.Sprintf("Worker ran %d jobs.", n+1))
@@ -84,6 +109,9 @@ func TestEachClaimIsJudgedInBatchesAndTheRefusalNamesTheFirstUnsupportedOne(t *t
 	}
 	if !strings.Contains(refusal, `"- it ran 11 jobs"`) && !strings.Contains(refusal, `"it ran 11 jobs"`) {
 		t.Fatalf("the refusal is %q, want the eleventh claim named", refusal)
+	}
+	if len(run.judged) != 11 || slices.Max(run.judged) != 1 {
+		t.Fatalf("the claims went to the decision model in groups of %v, want each alone up to the refused one", run.judged)
 	}
 	a.run = &fakeRun{}
 	if refusal, err := a.unsupported(t.Context(), strings.Join(text, "\n")); err != nil || refusal != "" {

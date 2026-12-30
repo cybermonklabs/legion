@@ -21,6 +21,7 @@ type shownFrame struct {
 }
 
 type fakeRun struct {
+	judged   []int
 	reads    map[string]string
 	statuses map[string]int
 	yes      map[string]bool
@@ -52,21 +53,12 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 	return Read{Step: r.step, Status: cmp.Or(r.statuses[path], 200), Body: []byte(body)}, nil
 }
 
-func (r *fakeRun) denies(state json.RawMessage, id string) bool {
-	var held struct {
-		Claims []struct {
-			Number int      `json:"number"`
-			Says   string   `json:"says"`
-			Held   []string `json:"held"`
-		} `json:"claims"`
-	}
+func (r *fakeRun) denies(state json.RawMessage) bool {
+	var held claimState
 	_ = json.Unmarshal(state, &held)
-	for _, claim := range held.Claims {
-		if fmt.Sprint("claim:", claim.Number) == id {
-			return len(claim.Held) == 0 || r.denied != "" && strings.Contains(claim.Says, r.denied)
-		}
-	}
-	return true
+	return slices.ContainsFunc(held.Claims, func(c claim) bool {
+		return len(c.Held) == 0 || r.denied != "" && strings.Contains(c.Says, r.denied)
+	})
 }
 
 func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
@@ -75,9 +67,14 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 		r.asked = map[string]agentloop.Question{}
 	}
 	maps.Copy(r.asked, questions)
+	if _, claimed := questions[claimAsk]; claimed {
+		var held claimState
+		_ = json.Unmarshal(state, &held)
+		r.judged = append(r.judged, len(held.Claims))
+	}
 	for id, question := range questions {
 		answer := agentloop.Decision{Type: question.Type}
-		if question.Type == "noul" && (r.yes[id] || strings.HasPrefix(id, "claim:") && !r.denies(state, id)) {
+		if question.Type == "noul" && (r.yes[id] || id == claimAsk && !r.denies(state)) {
 			answer.Noul = 1
 		}
 		if noul, held := r.nouls[id]; held && question.Type == "noul" {

@@ -28,7 +28,7 @@ let decisions = nothingDecided;
 
 function decide(id: string, question: WireQuestion): Record<string, unknown> {
   if (question.type === "noul") {
-    const yes = decisions.yes.includes(id) || id.startsWith("claim:");
+    const yes = decisions.yes.includes(id) || id === "numbers";
     return { confidence: 1, noul: yes ? 1 : 0, type: "noul" };
   }
   const options = Object.keys(question.criteria ?? {}).sort();

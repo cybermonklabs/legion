@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"maps"
 	"net/http"
 	"net/url"
@@ -417,7 +418,7 @@ func (h hit) issue() string {
 }
 
 func (h hit) line() string {
-	snippet := strings.NewReplacer("<mark>", "", "</mark>", "").Replace(h.Snippet)
+	snippet := snippetWords(h.Snippet)
 	switch {
 	case h.Kind == "issue":
 		return fmt.Sprintf("issue %s: %s", h.Owner.Key, h.Owner.Title)
@@ -810,7 +811,7 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 			break
 		}
 		owner := found.issue()
-		snippet := strings.NewReplacer("<mark>", "", "</mark>", "").Replace(found.Snippet)
+		snippet := snippetWords(found.Snippet)
 		if owner != "" && slices.Contains(targets, owner) && (found.Kind == "issue" || a.holds(snippet)) {
 			continue
 		}
@@ -830,6 +831,10 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 		}
 	}
 	return nil
+}
+
+func snippetWords(snippet string) string {
+	return html.UnescapeString(strings.NewReplacer("<mark>", "", "</mark>", "").Replace(snippet))
 }
 
 func (a *answer) holds(words string) bool {
@@ -941,13 +946,19 @@ func (a *answer) namesProject(project projectRead) bool {
 		slices.ContainsFunc(a.request.Earlier, func(turn Turn) bool { return namesProject(turn.Words, project) })
 }
 
-var projectNamed = regexp.MustCompile(`\b[A-Z]{2}[A-Z0-9]*\b|(?i:\bproject\s+[\p{L}\p{N}]|[\p{L}\p{N}]\s+project\b)`)
+var (
+	projectNamed   = regexp.MustCompile(`\b[Pp]roject\s+["'“‘]?\p{Lu}|(?i:\b(?:in|of|for|on|from)\s+(?:the\s+)?project\s+["'“‘]?[\p{L}\p{N}])`)
+	projectGrouped = regexp.MustCompile(`(?i)\b(?:by|per|each|every|which|what|across|all)\s+(?:the\s+)?projects?\b`)
+)
 
 // sayScope tells the writer which project the items are of, where the words do not say it. It
-// answers false when the words name a project that Dispatch did not find: nothing else answers
-// such a question. The decision model also takes a word such as Terraform in "Terraform issues"
-// for a project, so without a key or the word project the items are those of every project.
+// answers false when the words name a project outright and Dispatch did not find it: nothing else
+// answers such a question. The decision model also takes a word such as Terraform or PDF for a
+// project, so without the word project before the name the items are those of every project.
 func (a *answer) sayScope() bool {
+	if a.look.scope == pickOther {
+		a.look.scope = a.projectOfWords()
+	}
 	page := a.pageProject()
 	if a.look.scope != pickOther {
 		if page != "" && a.scope() == page && !a.namesProject(projectRead{Key: page}) {
@@ -955,16 +966,32 @@ func (a *answer) sayScope() bool {
 		}
 		return true
 	}
-	said := "Dispatch found no project by a name in the question among those the person can see"
+	looked := ""
 	if a.projectsAll > len(a.projects) {
-		said += fmt.Sprintf(" (it looked at %d of their %d projects)", len(a.projects), a.projectsAll)
+		looked = fmt.Sprintf(" (it looked at %d of their %d projects)", len(a.projects), a.projectsAll)
 	}
 	if projectNamed.MatchString(a.request.Words) {
-		a.facts = append(a.facts, said+". Say so in a few words, and never answer for other projects instead.")
+		a.facts = append(a.facts, "Dispatch found no project by a name in the question among those the person can see"+looked+". Say so in a few words, and never answer for other projects instead.")
 		return false
 	}
-	a.facts = append(a.facts, said+", so the items and the numbers are those of every project: say so.")
+	if !projectGrouped.MatchString(a.request.Words) {
+		a.facts = append(a.facts, "The question may name a project that Dispatch did not find among those the person can see"+looked+", so the items and the numbers are those of every project: say so.")
+	}
 	return true
+}
+
+func (a *answer) projectOfWords() string {
+	named := pickOther
+	for _, project := range a.projects {
+		if !namesProject(a.request.Words, project) {
+			continue
+		}
+		if named != pickOther {
+			return pickOther
+		}
+		named = project.Key
+	}
+	return named
 }
 
 func namesProject(words string, project projectRead) bool {

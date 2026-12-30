@@ -298,6 +298,7 @@ func linkWords(item Item) string {
 var (
 	listMarker = regexp.MustCompile(`(?m)^\s*\d+[.)]\s`)
 	linkTarget = regexp.MustCompile(`\]\([^()\s]*\)`)
+	itemRef    = regexp.MustCompile(`\[\d+\]`)
 )
 
 func (a *answer) check(text string) string {
@@ -306,7 +307,9 @@ func (a *answer) check(text string) string {
 	}
 	held := map[int64]bool{}
 	sources := append([]string{a.request.Words}, a.read...)
-	sources = append(sources, a.facts...)
+	for _, fact := range a.facts {
+		sources = append(sources, itemRef.ReplaceAllString(fact, ""))
+	}
 	for _, turn := range a.request.Earlier {
 		sources = append(sources, turn.Words, turn.Answer)
 	}

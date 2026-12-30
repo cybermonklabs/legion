@@ -28,6 +28,24 @@ func TestAnOldCommentThatSearchFindsOnTheNamedIssueReachesTheAnswer(t *testing.T
 	}
 }
 
+func TestAHitIsReadAsTextSoThatACommentReadWholeIsGivenOnce(t *testing.T) {
+	const words = "why can't the ferry of FERRY-7 leave"
+	run := ferryRun("[It waits](1).")
+	run.yes = map[string]bool{aspectDiscussion: true}
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"It can't leave & waits.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`
+	run.reads[searchFor(words)] = `{"items":[
+		{"kind":"comment","owner":{"kind":"issue","key":"FERRY-7","title":"Ferry timetable for winter"},"id":"c1","snippet":"It <mark>can&#39;t</mark> leave &amp; waits."},
+		{"kind":"comment","owner":{"kind":"issue","key":"FERRY-7","title":"Ferry timetable for winter"},"id":"c9","snippet":"The crew &quot;won&#39;t&quot; sail."}],"total":2}`
+	ask(t, run, words)
+	facts := factsOf(run)
+	if read := strings.Count(facts, "It can't leave & waits."); read != 1 || strings.Contains(facts, "&#39;") {
+		t.Errorf("the comment is given %d times as it is written, want once and no HTML entity:\n%.900s", read, facts)
+	}
+	if !strings.Contains(facts, `The crew "won't" sail.`) {
+		t.Errorf("a found comment is not given as it is written:\n%.900s", facts)
+	}
+}
+
 func TestThePartOfALongDocumentThatSearchFindsReachesTheAnswer(t *testing.T) {
 	const words, answer = "who signs the winter plan of FERRY-7", "The harbour master signs the winter plan."
 	long := strings.Repeat("The ferry leaves the pier each morning. ", 400) + answer
