@@ -718,6 +718,8 @@ type KeptRoleCursor struct {
 	DeadLetter         string `json:"dead_letter,omitempty"`
 	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
 	EndID              string `json:"end_id,omitempty"`
+	// Notice identifies the notice that the claim at Claiming sends for a copy that is not in Passed.
+	Notice NoticeIdentity `json:"notice,omitzero"`
 	// Passed lists, oldest first, each copy at or before Kept that a walk passed over and that is still to be
 	// delivered or ended.
 	Passed []PassedKeptCopy `json:"passed,omitempty"`
@@ -725,16 +727,28 @@ type KeptRoleCursor struct {
 
 // PassedKeptCopy is one copy that a walk of a role's kept lane passed over because its holder could not be given it.
 // DeadLetter says why a walk began to end the copy, as KeptRoleCursor's does for a copy of the lane: the notice of that
-// end can be stored, so no later walk may forward the copy.
+// end can be stored, so no later walk may forward the copy, and one that sends the notice again sends it under Notice.
 type PassedKeptCopy struct {
-	Sequence           uint64 `json:"seq"`
-	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
-	DeadLetter         string `json:"dead_letter,omitempty"`
+	Sequence           uint64         `json:"seq"`
+	ForwardUnconfirmed bool           `json:"forward_unconfirmed,omitempty"`
+	DeadLetter         string         `json:"dead_letter,omitempty"`
+	Notice             NoticeIdentity `json:"notice,omitzero"`
 }
 
 // PassedAt is the place of the copy at seq in the list of passed copies, or -1.
 func (c KeptRoleCursor) PassedAt(seq uint64) int {
 	return slices.IndexFunc(c.Passed, func(p PassedKeptCopy) bool { return p.Sequence == seq })
+}
+
+// NoticeOf is the identity of the notice that a walk began to send for the copy at seq, or the zero value.
+func (c KeptRoleCursor) NoticeOf(seq uint64) NoticeIdentity {
+	if i := c.PassedAt(seq); i >= 0 {
+		return c.Passed[i].Notice
+	}
+	if c.Claiming == seq {
+		return c.Notice
+	}
+	return NoticeIdentity{}
 }
 
 // Settled reports whether the walks are done with the copy at seq: it was delivered or it ended.
@@ -745,7 +759,7 @@ func (c KeptRoleCursor) Settled(seq uint64) bool {
 // Equal reports whether both cursors say the same.
 func (c KeptRoleCursor) Equal(other KeptRoleCursor) bool {
 	return c.Kept == other.Kept && c.Claiming == other.Claiming && c.DeadLetter == other.DeadLetter &&
-		c.ForwardUnconfirmed == other.ForwardUnconfirmed && c.EndID == other.EndID && slices.Equal(c.Passed, other.Passed)
+		c.ForwardUnconfirmed == other.ForwardUnconfirmed && c.EndID == other.EndID && c.Notice == other.Notice && slices.Equal(c.Passed, other.Passed)
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {

@@ -557,25 +557,28 @@ func TestEachCursorAWalkWritesKeepsTheCopiesPassedBefore(t *testing.T) {
 	public := bus.KeptRoleCursor{Kept: 4, ForwardUnconfirmed: 5}
 	listed := bus.KeptRoleCursor{Kept: 9, ForwardUnconfirmed: 10, Passed: []bus.PassedKeptCopy{{Sequence: 5}, {Sequence: 7, ForwardUnconfirmed: true}}}
 	ending := bus.KeptRoleCursor{Kept: 9, Passed: []bus.PassedKeptCopy{{Sequence: 5, DeadLetter: "delivery_mode"}}}
+	letter := bus.NoticeIdentity{Nonce: "n", EventID: "e", DedupeKey: "d"}
 	for _, row := range []struct {
 		name string
 		at   bus.KeptRoleCursor
 		next func(*roleKeepLaneCursor) bus.KeptRoleCursor
 		want string
 	}{
-		{"a forward's claim, no copy passed", public, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(5, "") }, `{"kept":4,"claiming":5}`},
+		{"a forward's claim, no copy passed", public, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(5, "", bus.NoticeIdentity{}) }, `{"kept":4,"claiming":5}`},
+		{"a claim that ends the next copy with a letter", public, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(5, "expired", letter) },
+			`{"kept":4,"claiming":5,"dead_letter":"expired","notice":{"nonce":"n","event_id":"e","dedupe_key":"d"}}`},
 		{"a delivery, no copy passed", public, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.settled(5) }, `{"kept":5,"claiming":0}`},
 		{"a release, no copy passed", public, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.released(5, false) }, `{"kept":4,"claiming":0}`},
 		{"a release after a forward, no copy passed", public, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.released(5, true) }, `{"kept":4,"claiming":0,"forward_unconfirmed":5}`},
 		{"the first copy passed", public, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.passed(5, false) }, `{"kept":5,"claiming":0,"passed":[{"seq":5}]}`},
-		{"a claim that ends a passed copy", listed, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(5, "expired") },
-			`{"kept":9,"claiming":5,"forward_unconfirmed":10,"passed":[{"seq":5,"dead_letter":"expired"},{"seq":7,"forward_unconfirmed":true}]}`},
+		{"a claim that ends a passed copy", listed, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(5, "expired", letter) },
+			`{"kept":9,"claiming":5,"forward_unconfirmed":10,"passed":[{"seq":5,"dead_letter":"expired","notice":{"nonce":"n","event_id":"e","dedupe_key":"d"}},{"seq":7,"forward_unconfirmed":true}]}`},
 		{"a delivery after a passed copy whose end began", ending, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.settled(10) },
 			`{"kept":10,"claiming":0,"passed":[{"seq":5,"dead_letter":"delivery_mode"}]}`},
 		{"a passed copy whose end began, passed again", ending, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.passed(5, true) },
 			`{"kept":9,"claiming":0,"passed":[{"seq":5,"forward_unconfirmed":true,"dead_letter":"delivery_mode"}]}`},
 		{"that copy ended", ending, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.settled(5) }, `{"kept":9,"claiming":0}`},
-		{"a claim of the copy after them", listed, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(10, "") },
+		{"a claim of the copy after them", listed, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(10, "", bus.NoticeIdentity{}) },
 			`{"kept":9,"claiming":10,"passed":[{"seq":5},{"seq":7,"forward_unconfirmed":true}]}`},
 		{"a passed copy delivered", listed, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.settled(7) },
 			`{"kept":9,"claiming":0,"forward_unconfirmed":10,"passed":[{"seq":5}]}`},
