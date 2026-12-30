@@ -576,14 +576,14 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	// answer the request gets (nameTokenExpiry). The scopes and the list are the cache entry's,
 	// which no reader of a credential writes to.
 	owner := token.Owner
-	return model.Actor{
-		Kind:  "session",
-		Owner: &owner,
-		Credential: &model.Credential{
-			Scopes: token.Scopes, TokenID: token.ID, TokenName: token.Name, TokenExpiresAt: token.ExpiresAt, ReadOnly: token.ReadOnly,
-			Projects: token.Projects,
-		},
-	}, nil
+	return model.Actor{Kind: "session", Owner: &owner, Credential: personalTokenCredential(token)}, nil
+}
+
+func personalTokenCredential(token identity.KeptToken) *model.Credential {
+	return &model.Credential{
+		Scopes: token.Scopes, TokenID: token.ID, TokenName: token.Name, TokenExpiresAt: token.ExpiresAt, ReadOnly: token.ReadOnly,
+		Projects: token.Projects,
+	}
 }
 
 // lookUpPersonalToken reads the token whose SHA-256 is hash from agent_tokens and

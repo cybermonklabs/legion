@@ -13,8 +13,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -42,7 +42,7 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	_, pemText := githubtest.Key(t)
 
 	bucket := ciStateBucket(t, natsURL)
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 	if entry, err := bucket.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the CI bucket holds a record of %s before the process starts (%v, %v), so a record read later need not be the pass's", key, entry, err)
 	}
@@ -79,7 +79,7 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	ci := makeCIStateBucket(t, natsURL)
 	t.Cleanup(ci.StopWatch)
 	bucket := ciStateBucket(t, natsURL)
-	head := cistore.State{
+	head := cirecord.State{
 		Owner: "acme", Repo: "widgets", Number: "17", SHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		VerifiedRev: 18446744073709551615, VerifiedStream: 1795305734588519172,
 	}
@@ -87,7 +87,7 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode a CI head record: %v", err)
 	}
-	if _, err := bucket.Put(cistore.Key(head.Owner, head.Repo, head.Number, head.SHA), encoded); err != nil {
+	if _, err := bucket.Put(cirecord.Key(head.Owner, head.Repo, head.Number, head.SHA), encoded); err != nil {
 		t.Fatalf("seed a CI head record: %v", err)
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
@@ -108,7 +108,7 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 		}
 	}
 	broken := strings.Repeat("b", 40)
-	if _, err := bucket.Put(cistore.Key(head.Owner, head.Repo, head.Number, broken), []byte("{")); err != nil {
+	if _, err := bucket.Put(cirecord.Key(head.Owner, head.Repo, head.Number, broken), []byte("{")); err != nil {
 		t.Fatalf("seed a CI head record that does not decode: %v", err)
 	}
 	for _, row := range []struct {
@@ -166,7 +166,7 @@ func awaitCIReconcileHeadRecord(t *testing.T, bucket natsgo.KeyValue, key string
 		if err != nil {
 			return fmt.Sprintf("no record of %s: %v", key, err), false
 		}
-		var state cistore.State
+		var state cirecord.State
 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
 			return fmt.Sprintf("the record of %s does not decode: %v", key, err), false
 		}
