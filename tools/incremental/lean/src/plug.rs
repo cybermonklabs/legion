@@ -12,6 +12,7 @@
 
 use crate::compile::Compiled;
 use crate::contrib;
+use crate::door;
 use crate::graph::{Graph, side_by_side};
 use crate::heads::{Below, Heads, record_of};
 use crate::keys::{self, wrong};
@@ -863,13 +864,14 @@ impl Plugin for Lake {
     }
 
     fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
+        door::pass()?;
         // `lake build` writes the setup file of a module with each compile, and an output that comes out of the store
         // brings none, so the file of the source that made those outputs is written here, before they are in their
         // places: a run that is killed after this leaves no outputs of a module without their setup file.
         let Some(node) = self.shared.node(unit) else { return Ok(()) };
         locked(&self.shared.heads).made_anew(node);
         if let Err(why) = crate::compile::write_setup(&self.shared.project, &self.shared.graph, node) {
-            eprintln!("leanplug: {unit} has no setup file: {why}");
+            door::tell(format_args!("leanplug: {unit} has no setup file: {why}"))?;
         }
         Ok(())
     }
@@ -907,6 +909,7 @@ impl Plugin for Lake {
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
+        door::pass()?;
         for unit in &units {
             let work = self.shared.work(&unit.unit);
             let work = work.ok_or_else(|| Error::new(format!("the project has no module {}", unit.unit)))?;

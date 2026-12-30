@@ -4,8 +4,10 @@
 //! It is a guess and nothing more. Before anything that stays, the run compares all of it with what Lake and Lean say now
 //! ([`crate::plug::Guess`]), so a file that is damaged or old costs time and can not keep anything wrongly.
 
+use crate::door;
 use crate::graph::Graph;
 use crate::project::Project;
+use incremental::Result;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -30,23 +32,25 @@ pub fn guess(root: &Path, cache: &Path) -> Option<(Project, Graph)> {
 }
 
 /// Keeps this project for the next run. What can not be written costs that run time, and nothing else.
-pub fn keep(project: &Project, graph: &Graph, cache: &Path) {
-    graph.keep_headers();
+pub fn keep(project: &Project, graph: &Graph, cache: &Path) -> Result<()> {
+    graph.keep_headers()?;
     let mut text = format!("{FORMAT}{}", project.said());
     for node in graph.nodes.iter().filter(|node| node.module.is_some() && !node.sha256.is_empty()) {
         let _ = writeln!(text, "{}\t{}", node.name, node.sha256);
     }
     let file = place(cache);
     if std::fs::read_to_string(&file).is_ok_and(|then| then == text) {
-        return;
+        return Ok(());
     }
-    replace(&file, &text);
+    replace(&file, &text)
 }
 
 /// Puts a file with this text in place at once. Where that fails, the one from before stays.
-pub(crate) fn replace(file: &Path, text: &str) {
+pub(crate) fn replace(file: &Path, text: &str) -> Result<()> {
+    door::pass()?;
     let new = file.with_extension(format!("{}.new", std::process::id()));
     if std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, file)).is_err() {
         let _ = std::fs::remove_file(&new);
     }
+    Ok(())
 }

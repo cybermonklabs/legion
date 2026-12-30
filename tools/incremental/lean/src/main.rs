@@ -11,6 +11,7 @@ use incremental::store::{Maker, Store};
 use incremental::world::World;
 use incremental::{Error, On, Result};
 use leanplug::check::{Before, Modules};
+use leanplug::door;
 use leanplug::graph::Graph;
 use leanplug::kept;
 use leanplug::plug::{Compiler, Lake, Lean, VERSION};
@@ -221,6 +222,9 @@ fn build_ahead(
             let mut loading = loading.borrow_mut();
             let (project, graph) = loading.wait()?;
             let wrong = guess.is_wrong(project, graph);
+            if wrong.is_none() {
+                door::open();
+            }
             profile::event_at(wrong.as_deref().unwrap_or("the gate is open"));
             Ok(wrong.is_none())
         };
@@ -256,7 +260,7 @@ fn run(options: Options) -> Result<u8> {
     let guess = (!options.is_check).then(|| std::thread::spawn(move || kept::guess(&at, &cache)));
     let opened = Opened::new(world, &options.store)?;
     for refused in &opened.store.refused {
-        eprintln!("not used: {refused}");
+        door::tell(format_args!("not used: {refused}"))?;
     }
     drop(open);
     let start = profile::Span::new(profile::Class::Start);
@@ -268,6 +272,7 @@ fn run(options: Options) -> Result<u8> {
         None => (None, Some(opened)),
         Some(guess) => {
             profile::event_at("the guess is there");
+            door::shut();
             let ahead = build_ahead(opened, guess, &loading, &options)?;
             profile::note("runs_that_started_over", u64::from(ahead.is_none()));
             (ahead, None)
@@ -282,6 +287,7 @@ fn run(options: Options) -> Result<u8> {
                 Some(opened) => opened,
                 None => {
                     leanplug::native::forget();
+                    door::open();
                     Opened::new(World::new(root), &options.store)?
                 }
             };
@@ -291,11 +297,12 @@ fn run(options: Options) -> Result<u8> {
         }
     };
     for other in &plugin.project().others {
-        eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
+        door::tell(format_args!("leanplug: `lake build` makes {other} too, and this program does not"))?;
     }
     // The setup file of a module that was put back is written where its outputs come back (`Plugin::outputs_come_back`
     // of the plug-in), and not here: a run that is killed between the two would leave outputs without their file, and
     // the next run, which keeps them, writes none. A build where nothing changed writes and reads no setup file.
+    door::pass()?;
     let lines: String = ends.iter().map(|(unit, end)| line(unit, end, "") + "\n").collect();
     std::io::stdout().write_all(lines.as_bytes()).on("what became of each module")?;
     let is_for_toolchain = |end: &&End| match end {
@@ -303,14 +310,16 @@ fn run(options: Options) -> Result<u8> {
         _ => false,
     };
     for line in plugin.of_toolchain(ends.values().filter(is_for_toolchain).count()) {
-        eprintln!("leanplug: {line}");
+        door::tell(format_args!("leanplug: {line}"))?;
     }
     for (why, count) in plugin.counts() {
-        eprintln!("leanplug: {count} modules compile again whenever something below them changes: {why}");
+        let what = "modules compile again whenever something below them changes";
+        door::tell(format_args!("leanplug: {count} {what}: {why}"))?;
     }
     let doubtful = plugin.doubtful();
     if let Some(first) = doubtful.first() {
-        eprintln!("leanplug: the records of {} modules do not say all, such as that of {first}", doubtful.len());
+        let count = doubtful.len();
+        door::tell(format_args!("leanplug: the records of {count} modules do not say all, such as that of {first}"))?;
     }
     // The project that Lake loaded in this run, which is that of the plug-in where the run did not begin with a guess.
     let loading = loading.into_inner();
@@ -318,7 +327,7 @@ fn run(options: Options) -> Result<u8> {
         Loading::Is(loaded) => (&loaded.0, &loaded.1),
         _ => (plugin.project(), plugin.graph()),
     };
-    kept::keep(project, graph, &options.cache);
+    kept::keep(project, graph, &options.cache)?;
     project.wait_for_lakeside();
     let is_built = ends.values().all(End::is_good);
     let report = match (modules, answers) {

@@ -176,9 +176,10 @@ impl Graph {
     }
 
     /// Writes what the starts of the sources say. Without the file, Lean reads them again.
-    pub fn keep_headers(&self) {
-        if let Some((file, text)) = &self.unwritten {
-            crate::kept::replace(file, text);
+    pub fn keep_headers(&self) -> Result<()> {
+        match &self.unwritten {
+            Some((file, text)) => crate::kept::replace(file, text),
+            None => Ok(()),
         }
     }
 

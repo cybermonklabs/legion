@@ -6,6 +6,7 @@ pub mod compile;
 pub mod contrib;
 pub mod dec;
 mod digests;
+pub mod door;
 pub mod graph;
 pub mod heads;
 pub mod kept;
