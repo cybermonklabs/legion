@@ -4,6 +4,7 @@ go_library(
     name = "deliverytest",
     srcs = [
         "deliverytest.go",
+        "heads.go",
         "linear.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest",
