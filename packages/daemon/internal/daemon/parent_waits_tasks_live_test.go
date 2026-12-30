@@ -966,6 +966,58 @@ func (p *parentWaitsTree) takenOnlyWhenReady(issue, id string) {
 	}
 }
 
+func closeOutcome(asked treeClose) string {
+	who := "other"
+	if settledClose(asked) {
+		who = "own"
+	}
+	return who + " " + cmp.Or(asked.Code, "closed")
+}
+
+func (f *taskFront) ledgerDiffers(takes map[string]int, closes map[string][]string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var differs []string
+	taken := map[string]int{}
+	for _, take := range f.takes {
+		name := take.Issue + "/" + take.Task
+		if taken[name]++; taken[name] > takes[name] || !take.Ready {
+			differs = append(differs, fmt.Sprintf("take %d of %s at revision %d (ready %t, waiting on %q) is not one the case advertises",
+				taken[name], name, take.Revision, take.Ready, take.Blocker))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(takes)) {
+		if taken[name] < takes[name] {
+			differs = append(differs, fmt.Sprintf("%s was taken %d times, want %d", name, taken[name], takes[name]))
+		}
+	}
+	answered := map[string][]string{}
+	for issue := range closes {
+		answered[issue] = nil
+	}
+	for _, asked := range f.closes {
+		answered[asked.Issue] = append(answered[asked.Issue], closeOutcome(asked))
+	}
+	for _, issue := range slices.Sorted(maps.Keys(answered)) {
+		if !slices.Equal(answered[issue], closes[issue]) {
+			differs = append(differs, fmt.Sprintf("Dispatch answered the closes of %s %q, want %q", issue, answered[issue], closes[issue]))
+		}
+	}
+	return differs
+}
+
+func (p *parentWaitsTree) finalLedger(takes map[string]int, closes map[string][]string) {
+	p.t.Helper()
+	var differs []string
+	if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool {
+		differs = p.front.ledgerDiffers(takes, closes)
+		return len(differs) != 0
+	}) {
+		p.t.Fatalf("the stand-in's final ledger differs from the takes and closes the case advertises: %s", strings.Join(differs, "; "))
+	}
+	p.note("read back over 2s: the stand-in's final ledger holds the takes %v and the closes %v, and no other take or close", takes, closes)
+}
+
 // TestParentWaitsLive runs a whole daemon on the current task wire against the task stand-in
 // (taskFront). The stand-in serves what Dispatch serves for an issue whose selected plan names roles:
 // each slot's readiness, take, launch binding, release, and the verified close, which refuses to close
@@ -974,7 +1026,9 @@ func (p *parentWaitsTree) takenOnlyWhenReady(issue, id string) {
 // TestComposedWorkflowOpenChildLive checks on real Dispatch. Each change is an event on the issue's
 // log, published on its subject, and a child's status change adds child.status to its parent's log,
 // as Dispatch does. The root's default plan has a preceding task, a task bound to the child, and a
-// tester that needs the child's result; a later owner plan adds an independent reviewer.
+// tester that needs the child's result; a later owner plan adds an independent reviewer. At the end
+// the stand-in's ledger holds one take of each task that runs, the architect's refused close, the
+// parent's own close and the child's close, and no other take or close request.
 //
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, whose stream ENVOY_NOTIFICATIONS it creates.
 func TestParentWaitsLive(t *testing.T) {
@@ -1064,6 +1118,8 @@ func TestParentWaitsLive(t *testing.T) {
 		testwait.Eventually(t, root+" done in Dispatch", func() bool { return p.board.statusOf(root) == record.DoneStatus })
 	})
 	p.step("step6-each-start-and-effect-happened-once", func() {
+		p.finalLedger(map[string]int{root + "/preceding": 1, root + "/independent": 1, root + "/waiting": 1, child + "/original": 1},
+			map[string][]string{root: {"other CLOSE_CHILD_OPEN", "own closed"}, child: {"own closed"}})
 		var broken string
 		if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool {
 			switch {
@@ -1073,17 +1129,13 @@ func TestParentWaitsLive(t *testing.T) {
 			case len(p.spawns(child, claim.RoleImplementer)) != 1 || p.starts(child, claim.RoleArchitect) != 1:
 				broken = fmt.Sprintf("%s's original task started %d times and its architect start was queued %d times, want once each", child,
 					len(p.spawns(child, claim.RoleImplementer)), p.starts(child, claim.RoleArchitect))
-			case len(slices.DeleteFunc(p.front.closesOf(root), func(asked treeClose) bool { return asked.Code != "" })) != 1:
-				broken = fmt.Sprintf("Dispatch closed %s more than once: %+v", root, p.front.closesOf(root))
-			case slices.ContainsFunc(p.front.closesOf(root), func(asked treeClose) bool { return settledClose(asked) && asked.Code == "CLOSE_CHILD_OPEN" }):
-				broken = fmt.Sprintf("the daemon asked its own close of %s over the open child: %+v", root, p.front.closesOf(root))
 			}
 			return broken != ""
 		}) {
 			t.Fatal(broken)
 		}
 		p.noDuplicateEffects(0, root, child)
-		p.note("read back over 2s: one start of each task of %s and %s, one architect start of %s, one accepted close each, and no notice published twice",
+		p.note("read back over 2s: one start of each task of %s and %s, one architect start of %s, and no notice published twice",
 			root, child, child)
 	})
 }
@@ -1092,7 +1144,8 @@ func TestParentWaitsLive(t *testing.T) {
 // plans bind no task to their open child: a default plan of one task, and an owner plan of two
 // dependent tasks. Each parent's work starts beside the open child and keeps its slot. Dispatch refuses
 // each parent's own close while its child is open, and the child's close starts a new close decision
-// at the next revision with no timer.
+// at the next revision with no timer. At the end the stand-in's ledger holds one take of each task,
+// one refused and one accepted own close of each parent, and no other take or close request.
 //
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, whose stream ENVOY_NOTIFICATIONS it creates.
 func TestParentWaitsWithoutAChildInputLive(t *testing.T) {
@@ -1140,6 +1193,10 @@ func TestParentWaitsWithoutAChildInputLive(t *testing.T) {
 			}
 			testwait.Eventually(t, parent+" done in Dispatch", func() bool { return p.board.statusOf(parent) == record.DoneStatus })
 		}
+	})
+	p.step("step4-each-take-and-close-happened-once", func() {
+		p.finalLedger(map[string]int{defaultParent + "/independent": 1, ownerParent + "/independent": 1, ownerParent + "/checker": 1},
+			map[string][]string{defaultParent: {"own CLOSE_CHILD_OPEN", "own closed"}, ownerParent: {"own CLOSE_CHILD_OPEN", "own closed"}})
 		p.noDuplicateEffects(0, defaultParent, ownerParent)
 	})
 }
