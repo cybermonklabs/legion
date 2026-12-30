@@ -169,8 +169,6 @@ type rig struct {
 	proofs           *proofs
 }
 
-// startRig starts three servers in one cluster with JetStream on text, and signs in as the census's
-// user, with natsgrant.HoldCensus and no other right.
 func startRig(t *testing.T, text string) *rig {
 	t.Helper()
 	census, censusSeed := newKey(t)
@@ -218,7 +216,6 @@ func (r *rig) giveAll(t *testing.T, file []byte) {
 	}
 }
 
-// read gives a slow machine's servers a longer wait, and a server that stays silent a short one.
 func (r *rig) read(ctx context.Context) ([]natscensus.ServerAccounts, error) {
 	for wait := 150 * time.Millisecond; ; wait *= 2 {
 		read, err := natscensus.ReadAccounts(ctx, r.census, natscensus.Options{Servers: r.servers, Wait: wait})
@@ -249,7 +246,6 @@ func (r *rig) requireProved(t *testing.T) {
 	require.Equal(t, "kept", r.proofs.data["other"])
 }
 
-// requireRefused proves hub over an old proof, and returns the text of the error that it must give.
 func (r *rig) requireRefused(t *testing.T, hub natsproof.Hub, differs bool) string {
 	t.Helper()
 	r.proofs.put(t, "an old proof")
@@ -257,8 +253,6 @@ func (r *rig) requireRefused(t *testing.T, hub natsproof.Hub, differs bool) stri
 	return r.proofs.requireNone(t, digest, err, differs)
 }
 
-// requireNone requires that a run failed, left no proof and kept every other key, and returns the text
-// of its error.
 func (p *proofs) requireNone(t *testing.T, digest string, err error, differs bool) string {
 	t.Helper()
 	require.Error(t, err)
@@ -271,8 +265,6 @@ func (p *proofs) requireNone(t *testing.T, digest string, err error, differs boo
 	return err.Error()
 }
 
-// requireRefusedInTime is requireRefused for a hub that is read until the caller's time ends, which is
-// here after its second reading.
 func (r *rig) requireRefusedInTime(t *testing.T, differs bool) string {
 	t.Helper()
 	r.proofs.put(t, "an old proof")

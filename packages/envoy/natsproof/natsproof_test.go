@@ -21,8 +21,6 @@ import (
 
 type answers func(reading int, servers []natscensus.ServerAccounts)
 
-// answeringHub is a hub of three servers that each answer as nats-server answers for file, changed by
-// change where it is given.
 func answeringHub(t *testing.T, file []byte, change answers) (natsproof.Hub, *int) {
 	t.Helper()
 	accounts, err := natsproof.Loaded(file)
