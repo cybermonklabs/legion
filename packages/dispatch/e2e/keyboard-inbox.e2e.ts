@@ -11,7 +11,6 @@ import { listTrigger, pickFromList } from "./filters";
 import { clearAssigneeFilter, closeAssigneeFilter, pickAssignee } from "./inbox-filter";
 import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
-import { pressOnceTheShellListens } from "./keyboard";
 import {
   agentRowId,
   replyRowId,
@@ -19,6 +18,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { pressOnceTheShellListens } from "./keyboard";
 import {
   askIdOf,
   goToRow,
@@ -809,9 +809,18 @@ test("k-other-key: nine picks the ninth option and zero picks Other and focuses 
       const answer = card.locator("[data-ask-answer]");
       await expect(card.getByRole("radio", { name: "Window 9" })).toBeChecked();
       await expect(other).not.toBeChecked();
-      await expect(card.locator("label:has(input[type=radio]) kbd")).toHaveText(
-        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
-      );
+      await expect(card.locator("label:has(input[type=radio]) kbd")).toHaveText([
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "0",
+      ]);
       await expect(card.locator("label:has(input[type=radio]) kbd").last()).toBeVisible();
 
       if (width < 1024) {

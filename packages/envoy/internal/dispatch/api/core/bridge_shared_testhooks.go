@@ -261,6 +261,14 @@ const CompressibleMinimumForTest = CompressibleMinimum
 
 const ControllerRuleForTest = ControllerRuleForAPI
 
+var CountAuthorFirstForTest = countAuthorFirst
+
+const SearchNobodysItemForTest = searchNobodysItem
+
+func SearchBM25AuthorCountForTest(count string) string {
+	return searchBM25AuthorCount(count, searchBM25ReadParams(searchSince))
+}
+
 var CountBM25ForTest = countBM25
 
 var CurrentSessionMoveForTest = CurrentSessionMove
@@ -1190,6 +1198,8 @@ var ScopedCommentSideTablesQueryForTest = scopedCommentSideTablesQuery
 var ScopelessCredentialForTest = scopelessCredential
 
 var SearchBM25AnyWordForTest = searchBM25AnyWord
+
+const SearchBM25AuthorForTest = searchBM25Author
 
 var SearchBM25CountArgumentsForTest = searchBM25CountArguments
 
