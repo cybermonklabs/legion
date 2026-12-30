@@ -1685,15 +1685,30 @@ test("an ask card's time stays with its author, never opening a line of its own 
     await page.goto("/");
     const card = await askCard(page, ask.id);
     await expect(card).toBeVisible();
-    const middle = async (locator: Locator) => {
-      const box = await locator.boundingBox();
-      return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
-    };
+    const words = (locator: Locator) =>
+      locator.evaluate((element) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        const lines: DOMRect[] = [];
+        for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          lines.push(...range.getClientRects());
+        }
+        const top = Math.min(...lines.map((line) => line.top));
+        const bottom = Math.max(...lines.map((line) => line.bottom));
+        return { drawn: lines.length, middle: (top + bottom) / 2 };
+      });
     const chip = card.getByRole("link", { name: /Reviewing PR #1489/ });
     const time = card.locator("time").first();
     await expect(chip).toBeVisible();
     await expect(time).toBeVisible();
-    expect(await middle(time)).toBe(await middle(chip));
+    const [timeWords, authorWords] = [await words(time), await words(chip)];
+    expect(timeWords.drawn, "the time's words are drawn").toBeGreaterThan(0);
+    expect(authorWords.drawn, "the author's words are drawn").toBeGreaterThan(0);
+    expect(
+      Math.abs(timeWords.middle - authorWords.middle),
+      "the middle of the time's words stands within 1 px of the middle of the author's words"
+    ).toBeLessThanOrEqual(1);
   } finally {
     await alice.close();
   }
