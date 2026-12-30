@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -158,10 +158,10 @@
+@@ -159,10 +159,10 @@
  	if err != nil {
  		return "", err
  	}

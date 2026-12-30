@@ -19,43 +19,48 @@ func loginLevelNames() map[string]*int {
 	return map[string]*int{"none": nil, "0": pulumi.IntRef(0), "1": pulumi.IntRef(1)}
 }
 
+// The hub's file is core's text for the same users, level and layout step, byte for byte, and beside it
+// only the entry by which a file with a level or accounts names itself.
 func TestLoginLevelClusteredHubRendersCoresText(t *testing.T) {
 	t.Parallel()
 	for name, level := range loginLevelNames() {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			args := accountLayoutArgs()
-			args.ProtectedConsumers, args.SessionUser = nil, nil
-			args.Users = []gcp.NATSUserArgs{
-				{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
-				{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},
-				authServiceUser(),
-			}
-			args.LoginLevel = level
-			hub, err := gcp.ResolveClusteredNatsHub(args)
-			require.NoError(t, err)
-
-			host, _ := core.KindGrant(core.KindHost, "example-host-a", false)
-			dispatch, _ := core.KindGrant(core.KindDispatch, "example-dispatch", false)
-			header, _, _ := strings.Cut(hub.AuthConf, "\n")
-			want, err := core.Authorization{
-				Users: []core.User{
-					{Name: "example-host-a", NKey: keyA, HasSeed: true, Kind: core.KindHost, Publish: &host.Publish, Subscribe: &host.Subscribe},
-					{Name: "example-dispatch", NKey: keyC, HasSeed: true, Kind: core.KindDispatch, Publish: &dispatch.Publish, Subscribe: &dispatch.Subscribe},
-					{Name: "example-auth", NKey: keyAuth, HasSeed: true, Kind: core.KindPermissions,
-						Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},
-				},
-				Callout:    authCallout().Core(),
-				LoginLevel: level,
-			}.Render([]string{strings.TrimPrefix(header, "# ")})
-			require.NoError(t, err)
-			if level != nil {
-				named, err := natslayout.WithFileEntry(hub.Name+"-config", []byte(want))
+		for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepFirstHold} {
+			t.Run(fmt.Sprintf("level=%s/step=%s", name, step), func(t *testing.T) {
+				t.Parallel()
+				args := accountLayoutArgs()
+				args.ProtectedConsumers, args.SessionUser = nil, nil
+				args.Users = []gcp.NATSUserArgs{
+					{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
+					{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},
+					authServiceUser(),
+				}
+				args.LoginLevel, args.AccountLayout = level, string(step)
+				hub, err := gcp.ResolveClusteredNatsHub(args)
 				require.NoError(t, err)
-				want = string(named)
-			}
-			require.Equal(t, want, hub.AuthConf)
-		})
+
+				host, _ := core.KindGrant(core.KindHost, "example-host-a", false)
+				dispatch, _ := core.KindGrant(core.KindDispatch, "example-dispatch", false)
+				header, _, _ := strings.Cut(hub.AuthConf, "\n")
+				want, err := core.Authorization{
+					Users: []core.User{
+						{Name: "example-host-a", NKey: keyA, HasSeed: true, Kind: core.KindHost, Publish: &host.Publish, Subscribe: &host.Subscribe},
+						{Name: "example-dispatch", NKey: keyC, HasSeed: true, Kind: core.KindDispatch, Publish: &dispatch.Publish, Subscribe: &dispatch.Subscribe},
+						{Name: "example-auth", NKey: keyAuth, HasSeed: true, Kind: core.KindPermissions,
+							Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},
+					},
+					Callout:    authCallout().Core(),
+					LoginLevel: level,
+					Layout:     step,
+				}.Render([]string{strings.TrimPrefix(header, "# ")})
+				require.NoError(t, err)
+				if level != nil || step != natslayout.StepNone {
+					named, err := natslayout.WithFileEntry(hub.Name+"-config", []byte(want))
+					require.NoError(t, err)
+					want = string(named)
+				}
+				require.Equal(t, want, hub.AuthConf)
+			})
+		}
 	}
 }
 

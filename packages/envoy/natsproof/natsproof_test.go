@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -64,7 +65,7 @@ func changedOnce(t *testing.T, raw json.RawMessage, from, to string) json.RawMes
 }
 
 // A server that reloads has none of an account's entries for a moment. So accounts that differ are read
-// once more, and only once.
+// once more, and only once. Where the caller's time ends before that, nothing is said to differ.
 func TestLiveAccountsThatDifferAreReadOnceMore(t *testing.T) {
 	t.Parallel()
 	file := openFile(t)
@@ -83,6 +84,15 @@ func TestLiveAccountsThatDifferAreReadOnceMore(t *testing.T) {
 	hub, readings = answeringHub(t, file, emptied(2))
 	refusal(t, testwait.Context(t), hub, true)
 	require.Equal(t, 2, *readings)
+
+	ctx, end := context.WithCancel(testwait.Context(t))
+	hub, readings = answeringHub(t, file, func(reading int, servers []natscensus.ServerAccounts) {
+		emptied(1)(reading, servers)
+		end()
+	})
+	err = errors.New(refusal(t, ctx, hub, false))
+	require.ErrorContains(t, err, `no second reading shows again that "n3" (nats-server 1.2.3) lacks the account "EXAMPLE_A"`)
+	require.Equal(t, 1, *readings)
 }
 
 // The entries that a server adds to an account by itself are no difference in their own form, and one
@@ -334,7 +344,9 @@ func TestLiveAccountsAreNotProvedByAnythingButADigest(t *testing.T) {
 		store := &proofs{data: map[string]string{natsproof.LayoutKey: "an old proof", "other": "kept"}}
 		version, err := natsproof.Remove(t.Context(), store)
 		require.NoError(t, err)
-		store.requireNone(t, "", natsproof.Write(t.Context(), store, version, text), false)
+		require.ErrorContains(t, natsproof.Write(t.Context(), store, version, text), "no digest")
+		_, ok := store.proof(t)
+		require.False(t, ok, "%q", text)
 		require.NoError(t, natsproof.Write(t.Context(), store, version, digest))
 	}
 }
@@ -345,13 +357,16 @@ func TestLiveAccountsAreComparedWithoutALogLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "output")
 	output, err := os.Create(path)
 	require.NoError(t, err)
-	stdout, stderr := os.Stdout, os.Stderr
+	stdout, stderr, logged := os.Stdout, os.Stderr, log.Writer()
 	os.Stdout, os.Stderr = output, output
+	log.SetOutput(output)
 	hub, _ := answeringHub(t, openFile(t), func(_ int, servers []natscensus.ServerAccounts) {
 		delete(servers[0].Accounts, "EXAMPLE_A")
+		servers[1].Accounts["EXAMPLE_A"] = changedOnce(t, servers[1].Accounts["EXAMPLE_A"], "example.project-7.open", "example.project-7.closed")
 	})
 	_, compared := natsproof.Compare(testwait.Context(t), hub)
 	os.Stdout, os.Stderr = stdout, stderr
+	log.SetOutput(logged)
 	require.NoError(t, output.Close())
 	require.ErrorIs(t, compared, natsproof.ErrDiffers)
 	text, err := os.ReadFile(path)

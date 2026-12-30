@@ -17,5 +17,5 @@
 +	return len(f.missing)+len(f.otherFile)+len(f.unknown)+len(f.accounts) > 0
 +}
  
- func (f findings) err() error {
+ func (f findings) err(again bool) error {
  	uncompared := strings.Join(slices.Concat(f.missing, f.unknown), "; ")

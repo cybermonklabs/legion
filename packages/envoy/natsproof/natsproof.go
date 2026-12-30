@@ -86,7 +86,8 @@ var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // the same of itself both times. A server takes a changed file a moment after the ConfigMap has it,
 // so Compare reads again until ctx ends where a reading is not complete, and only then refuses. ctx
 // must have a deadline. A complete reading that differs is read once more, since a server that
-// reloads has none of an account's entries for a moment.
+// reloads has none of an account's entries for a moment. Where ctx ends before that, the comparison
+// could not be made.
 //
 // The answers of a server leave some settings of the file out. For response_threshold, leafnodes and
 // everything that says who may sign in, only the name of the file speaks. A file with any other
@@ -119,7 +120,7 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 			now, err := hub.File(ctx)
 			switch {
 			case err != nil && ctx.Err() != nil && found.any():
-				return "", found.err()
+				return "", found.err(differed)
 			case err != nil:
 				return "", fmt.Errorf("natsproof: could not compare: read the hub's file again: %w", err)
 			case !bytes.Equal(now, file):
@@ -127,9 +128,9 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 			case !found.any():
 				return declared.digest, nil
 			case found.complete() && (differed || len(found.unknown) > 0):
-				return "", found.err()
+				return "", found.err(differed)
 			}
-			last, differed = found.err(), found.complete()
+			last, differed = found.err(false), found.complete()
 		case ctx.Err() == nil || last == nil:
 			last, differed = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err), false
 		}

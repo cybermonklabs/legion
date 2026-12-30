@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_that_said_another_thing_of_itself
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -135,7 +135,7 @@
+@@ -137,7 +137,7 @@
  		case before != d.entry || after != d.entry:
  			found.otherFile = append(found.otherFile, fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s",
  				versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry)))

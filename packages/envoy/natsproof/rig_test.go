@@ -225,6 +225,19 @@ func (r *rig) read(ctx context.Context) ([]natscensus.ServerAccounts, error) {
 	}
 }
 
+func (r *rig) readAround(ctx context.Context, act func()) ([]natscensus.ServerAccounts, error) {
+	read, err := r.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	act()
+	after, err := r.read(ctx)
+	for i := range after {
+		read[i].After = after[i].After
+	}
+	return read, err
+}
+
 func (r *rig) hub() natsproof.Hub {
 	return natsproof.WithoutPause(natsproof.Hub{
 		Servers: r.servers,
@@ -258,6 +271,7 @@ func (p *proofs) requireNone(t *testing.T, digest string, err error, differs boo
 	require.Error(t, err)
 	require.Empty(t, digest)
 	require.Equal(t, differs, errors.Is(err, natsproof.ErrDiffers), "%v", err)
+	require.Equal(t, !differs, strings.Contains(err.Error(), "could not compare"), "%v", err)
 	requireNoCrossing(t, err.Error())
 	_, ok := p.proof(t)
 	require.False(t, ok, "a proof stands after a failure")
@@ -265,18 +279,18 @@ func (p *proofs) requireNone(t *testing.T, digest string, err error, differs boo
 	return err.Error()
 }
 
-func (r *rig) requireRefusedInTime(t *testing.T, differs bool) string {
+func (r *rig) requireRefusedInTime(t *testing.T, hub natsproof.Hub, differs bool) string {
 	t.Helper()
 	r.proofs.put(t, "an old proof")
 	ctx, end := context.WithCancel(testwait.Context(t))
 	defer end()
-	hub, reads := r.hub(), 0
+	read, reads := hub.Read, 0
 	hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
 		if reads++; reads > 2 {
 			end()
 			return nil, ctx.Err()
 		}
-		return r.read(ctx)
+		return read(ctx)
 	}
 	digest, err := natsproof.Prove(ctx, hub)
 	require.Equal(t, 3, reads)

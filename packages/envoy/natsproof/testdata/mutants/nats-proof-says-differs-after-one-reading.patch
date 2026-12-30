@@ -1,0 +1,14 @@
+# nats-proof-says-differs-after-one-reading: a hub that differs in the only reading that the time of the caller allows is said to differ.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatDifferAreReadOnceMore
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -103,7 +103,7 @@
+ 	switch {
+ 	case differing == "":
+ 		return errors.New("natsproof: could not compare: " + uncompared)
+-	case f.complete() && !again:
++	case false:
+ 		return errors.New("natsproof: could not compare: " + strings.Join(append(slices.Clone(f.unknown), "no second reading shows again that "+differing), "; "))
+ 	case uncompared == "":
+ 		return fmt.Errorf("%w, as nats-server %s reads it: %s", ErrDiffers, natsserver.VERSION, differing)

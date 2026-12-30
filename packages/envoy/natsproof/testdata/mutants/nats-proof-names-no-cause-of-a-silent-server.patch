@@ -1,0 +1,14 @@
+# nats-proof-names-no-cause-of-a-silent-server: the refusal of a silent server does not say that the comparison could not be made.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAnotherSetOfServersAreNotCompared
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -132,7 +132,7 @@
+ 			}
+ 			last, differed = found.err(false), found.complete()
+ 		case ctx.Err() == nil || last == nil:
+-			last, differed = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err), false
++			last, differed = fmt.Errorf("natsproof: read the servers' accounts: %w", err), false
+ 		}
+ 		if !hub.waited(ctx) {
+ 			return "", last

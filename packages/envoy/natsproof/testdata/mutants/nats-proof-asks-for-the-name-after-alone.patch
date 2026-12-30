@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsOfAServerThatLeavesTheFileAreRefused/before_the_first_answer
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -132,7 +132,7 @@
+@@ -134,7 +134,7 @@
  			missing(name, "gave no id")
  		case server.Before.ID != server.After.ID:
  			missing(name, "started anew between two of its answers")

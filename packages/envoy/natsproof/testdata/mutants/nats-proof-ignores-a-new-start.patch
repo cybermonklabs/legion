@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -130,12 +130,12 @@
+@@ -132,12 +132,12 @@
  			missing(name, "did not answer")
  		case server.Before.ID == "":
  			missing(name, "gave no id")

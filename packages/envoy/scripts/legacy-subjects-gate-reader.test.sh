@@ -204,10 +204,12 @@ EOF
 
 metadata='server_metadata: {"envoy-login-level": "1"}'
 echo "case: a render that names its file beside its level reads as it reads without that name"
-check "authorization-login-level-1.golden with an envoy-file entry reads as without it" \
-  "$(reading <"${goldens[authorization-login-level-1.golden]}")" \
-  "$(varied authorization-login-level-1.golden "$metadata" \
-    'server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}' | reading)"
+for level in 0 1; do
+  check "authorization-login-level-$level.golden with an envoy-file entry reads as without it" \
+    "$(reading <"${goldens[authorization-login-level-$level.golden]}")" \
+    "$(varied "authorization-login-level-$level.golden" "server_metadata: {\"envoy-login-level\": \"$level\"}" \
+      "server_metadata: {\"envoy-login-level\": \"$level\", \"envoy-file\": \"example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}" | reading)"
+done
 
 echo "case: a render whose server_metadata line is not one level's, or one level's and one file's, is refused there"
 while IFS= read -r changed; do

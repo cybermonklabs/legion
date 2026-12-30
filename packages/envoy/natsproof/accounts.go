@@ -97,12 +97,14 @@ func (f findings) complete() bool { return len(f.missing)+len(f.otherFile) == 0 
 
 func (f findings) any() bool { return !f.complete() || len(f.unknown)+len(f.accounts) > 0 }
 
-func (f findings) err() error {
+func (f findings) err(again bool) error {
 	uncompared := strings.Join(slices.Concat(f.missing, f.unknown), "; ")
 	differing := strings.Join(slices.Concat(f.otherFile, f.accounts), "; ")
 	switch {
 	case differing == "":
 		return errors.New("natsproof: could not compare: " + uncompared)
+	case f.complete() && !again:
+		return errors.New("natsproof: could not compare: " + strings.Join(append(slices.Clone(f.unknown), "no second reading shows again that "+differing), "; "))
 	case uncompared == "":
 		return fmt.Errorf("%w, as nats-server %s reads it: %s", ErrDiffers, natsserver.VERSION, differing)
 	}

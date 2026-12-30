@@ -42,13 +42,15 @@ func TestLiveAccountsOfARightHubAreProved(t *testing.T) {
 	r.requireProved(t)
 }
 
-// A hub that starts on its closed file has the listener of the link too, and a hub of every account of
-// the layout is proved as a small one is.
+// A hub that starts on its closed file has the listener of the link too, and an export with a time to
+// answer in, neither of which a server reports. A hub of every account of the layout is proved as a
+// small one is.
 func TestLiveAccountsAreProvedInEachLayout(t *testing.T) {
 	t.Parallel()
 	for name, text := range map[string]string{
-		"closed from the start": closedText(t, openText(t)) + "leafnodes {\n  port: -1\n}\n",
-		"containment":           golden(t, "authorization-containment.golden"),
+		"closed from the start": replacedOnce(t, closedText(t, openText(t)), `{"service": "example.project-7.open"}`,
+			`{"service": "example.project-7.open", "response_type": "singleton", "response_threshold": "1m"}`) + "leafnodes {\n  port: -1\n}\n",
+		"containment": golden(t, "authorization-containment.golden"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -66,6 +68,7 @@ func edited(from, to string) func(t *testing.T, text string) string {
 func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 	t.Parallel()
 	const oneImport = `      {"service": {"account": "EXAMPLE_A", "subject": "example.project-7.one"}}` + "\n"
+	const sameExport = "  EXAMPLE_C {\n    exports: [\n      {\"service\": \"example.project-7.one\"}\n    ]\n  }\n"
 	machine := natsgrant.EdgeInboxPrefix("machine-9") + ".>"
 	for group, rows := range map[string][]struct {
 		name  string
@@ -94,6 +97,7 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 			}, []string{`"HUB_LINK" lacks 1 service export`, `"JETSTREAM" lacks 1 service import`}},
 			{"a crossing of the link too many", edited(`      {"service": "$JS.FC.EXAMPLE.*.*", "accounts": ["JETSTREAM"]}`+"\n",
 				`      {"service": "$JS.FC.EXAMPLE.*.*", "accounts": ["JETSTREAM"]}`+"\n"+`      {"stream": "MIRROR.OTHER.>", "accounts": ["JETSTREAM"]}`+"\n"), []string{`"HUB_LINK" has 1 stream export`}},
+			{"a crossing to another account", edited(oneImport, strings.Replace(oneImport, "EXAMPLE_A", "EXAMPLE_C", 1)), []string{`"EXAMPLE_B" lacks 1 service import of the file, has 1`}},
 		},
 		"mappings and JetStream": {
 			{"a mapping too many", edited(`"example.project-7.old": `, `"example.project-7.more": "example.new", "example.project-7.old": `), []string{`"EXAMPLE_A" has 1 mapping`}},
@@ -109,7 +113,7 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 			t.Parallel()
 			text := openText(t)
 			if group == "closed" {
-				text = closedText(t, text)
+				text = closedText(t, replacedOnce(t, text, "  EXAMPLE_C {}\n", sameExport))
 			}
 			r := startRig(t, text)
 			for _, row := range rows {
@@ -184,7 +188,7 @@ func TestLiveAccountsOfAServerThatNamesAnotherFileAreRefused(t *testing.T) {
 		"an entry of no pattern": {[]byte(replacedOnce(t, text, entry, "project-7")), "no ConfigMap's name and hash"},
 	} {
 		r.give(t, 2, row.file)
-		err := r.requireRefusedInTime(t, true)
+		err := r.requireRefusedInTime(t, r.hub(), true)
 		require.Contains(t, err, `"n3" (nats-server 2.`, name)
 		require.Contains(t, err, "runs another file", name)
 		require.Contains(t, err, row.named, name)
@@ -192,27 +196,28 @@ func TestLiveAccountsOfAServerThatNamesAnotherFileAreRefused(t *testing.T) {
 	}
 }
 
-// A server that names the hub's file before its first answer and another one after its last does not
-// run the file for the whole of the reading, however often it is read.
+// A server that names the hub's file before its first answer and another one after its last, or the
+// other way round, does not run the file for the whole of the reading, however often it is read.
 func TestLiveAccountsOfAServerThatLeavesTheFileAreRefused(t *testing.T) {
 	t.Parallel()
-	for name, leave := range map[string]func(server *natscensus.ServerAccounts, other map[string]string){
-		"after the last answer":   func(server *natscensus.ServerAccounts, other map[string]string) { server.After.Metadata = other },
-		"before the first answer": func(server *natscensus.ServerAccounts, other map[string]string) { server.Before.Metadata = other },
+	r := startRig(t, openText(t))
+	older := named(t, configMap, "# an older text\n"+string(r.file))
+	for _, row := range []struct {
+		name          string
+		before, after []byte
+	}{
+		{"after the last answer", r.file, older},
+		{"before the first answer", older, r.file},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			other, err := natslayout.FileEntryOf(named(t, "another-config", openText(t)))
-			require.NoError(t, err)
-			ctx, end := context.WithCancel(testwait.Context(t))
-			defer end()
-			hub, _ := answeringHub(t, openFile(t), func(reading int, servers []natscensus.ServerAccounts) {
-				leave(&servers[2], map[string]string{natslayout.FileEntryKey: other})
-				if reading == 2 {
-					end()
-				}
-			})
-			require.Contains(t, refusal(t, ctx, hub, true), `"n3" (nats-server 1.2.3) runs another file`)
+		t.Run(row.name, func(t *testing.T) {
+			hub := r.hub()
+			hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+				r.give(t, 2, row.before)
+				return r.readAround(ctx, func() { r.give(t, 2, row.after) })
+			}
+			err := r.requireRefusedInTime(t, hub, true)
+			require.Contains(t, err, `"n3" (nats-server 2.`)
+			require.Contains(t, err, "runs another file")
 		})
 	}
 }
@@ -223,10 +228,10 @@ func TestLiveAccountsOfAnotherSetOfServersAreNotCompared(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, openText(t))
 	r.servers = []string{"n1", "n2"}
-	require.Contains(t, r.requireRefusedInTime(t, false), `"n3"`)
+	require.Contains(t, r.requireRefusedInTime(t, r.hub(), false), `"n3"`)
 	r.servers = []string{"n1", "n2", "n3"}
 	r.cluster.Servers[2].Stop(t)
-	require.Contains(t, r.requireRefusedInTime(t, false), `"n3"`)
+	require.Contains(t, r.requireRefusedInTime(t, r.hub(), false), `"n3"`)
 }
 
 // A server that takes the hub's file, leaves it for a moment or starts anew on it while Compare reads
@@ -257,16 +262,10 @@ func TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain(t *testing.T) {
 			if reads == 2 && row.before != nil {
 				row.before(t)
 			}
-			read, err := r.read(ctx)
-			if reads != 1 || row.while == nil || err != nil {
-				return read, err
+			if reads != 1 || row.while == nil {
+				return r.read(ctx)
 			}
-			row.while(t)
-			after, err := r.read(ctx)
-			for i := range after {
-				read[i].After = after[i].After
-			}
-			return read, err
+			return r.readAround(ctx, func() { row.while(t) })
 		}
 		digest, err := natsproof.Prove(testwait.Context(t), hub)
 		require.NoError(t, err, row.name)
@@ -286,11 +285,11 @@ func TestLiveAccountsOfAFileThatComesBackAreProvedAnew(t *testing.T) {
 	r.file = named(t, configMap, replacedOnce(t, string(a), "  EXAMPLE_C {}\n", ""))
 	r.give(t, 0, r.file)
 	r.give(t, 1, r.file)
-	r.requireRefusedInTime(t, true)
+	r.requireRefusedInTime(t, r.hub(), true)
 	r.file = a
 	_, ok := r.proofs.proof(t)
 	require.False(t, ok)
-	r.requireRefusedInTime(t, true)
+	r.requireRefusedInTime(t, r.hub(), true)
 	r.giveAll(t, a)
 	r.requireProved(t)
 }
