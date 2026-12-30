@@ -844,19 +844,27 @@ func TestManagedPersonPodDistinguishesDirectAndPlacedLaunches(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
 		stamp, origin, workload string
+		newPod                  bool
 		want                    int
 	}{
-		{"placed", "manager-sandbox-uid", "manager", managedFixturePod, http.StatusOK},
-		{"direct", "", "", "", http.StatusOK},
-		{"placement stamp missing", "", "manager", managedFixturePod, http.StatusForbidden},
-		{"placement origin missing", "manager-sandbox-uid", "", managedFixturePod, http.StatusForbidden},
-		{"placement Workload missing", "manager-sandbox-uid", "manager", "", http.StatusForbidden},
+		{"placed", "manager-sandbox-uid", "manager", managedFixturePod, false, http.StatusOK},
+		{"live placed Pod loses its marks", "", "", "", false, http.StatusForbidden},
+		{"direct", "", "", "", true, http.StatusOK},
+		{"placement stamp missing", "", "manager", managedFixturePod, false, http.StatusForbidden},
+		{"placement origin missing", "manager-sandbox-uid", "", managedFixturePod, false, http.StatusForbidden},
+		{"placement Workload missing", "manager-sandbox-uid", "manager", "", false, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			next := b.live
+			token := b.oldToken
+			if tc.newPod {
+				// A direct launch has its own Pod identity, distinct from the held placed recipient.
+				next.podUID = "replacement-pod-uid"
+				token = b.replacementToken
+			}
 			next.placementStamp, next.placementOrigin, next.placementWorkload = tc.stamp, tc.origin, tc.workload
 			b.state.Store(&next)
-			by, status, _ := b.managedLogin(b.oldToken)
+			by, status, _ := b.managedLogin(token)
 			if status != tc.want || (by.credentialID != "") != (tc.want == http.StatusOK) {
 				t.Fatalf("launcher login returned %d, credential issued = %t; want %d", status, by.credentialID != "", tc.want)
 			}
@@ -1585,6 +1593,7 @@ func TestEngineeringRolePodEnrollment(t *testing.T) {
 	const checkoutHost = "github.com"
 	const checkoutPath = "/acme-org/checkout.git/info/refs"
 	const checkoutTokenValue = "ghs_fixture_engineering_checkout"
+	const checkoutScopedTokenValue = checkoutTokenValue + "_checkout"
 	const checkoutResponse = "001e# service=git-upload-pack\n0000"
 	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: map[string]int64{"acme-org": 7}, Repositories: map[string][]string{"acme-org": {"checkout"}},
@@ -1600,7 +1609,7 @@ func TestEngineeringRolePodEnrollment(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return true
 		}
-		if seen.Header.Get("Authorization") != "Bearer "+checkoutTokenValue {
+		if seen.Header.Get("Authorization") != "Bearer "+checkoutScopedTokenValue {
 			w.WriteHeader(http.StatusUnauthorized)
 			return true
 		}
@@ -1737,7 +1746,7 @@ func TestEngineeringRolePodEnrollment(t *testing.T) {
 			t.Fatalf("proxied checkout exited %d and reached GitHub %d times; want one ref advertisement", code, len(seen))
 		}
 		header := seen[0].Header
-		if !slices.Equal(header.Values("Authorization"), []string{"Bearer " + checkoutTokenValue}) ||
+		if !slices.Equal(header.Values("Authorization"), []string{"Bearer " + checkoutScopedTokenValue}) ||
 			len(header.Values("Proxy-Authorization")) != 0 || len(header.Values(oauthwire.ManagedPodProofHeader)) != 0 || len(header.Values("Cookie")) != 0 {
 			t.Fatal("checkout origin did not receive only the minted provider credential")
 		}
