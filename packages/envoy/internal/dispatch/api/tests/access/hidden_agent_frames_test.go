@@ -25,13 +25,13 @@ import (
 
 // TestNoEventNamesAHiddenAgent searches the whole bytes of each event that a reader gets in the lists, as it is written on the live
 // socket and in its replay: one event for each place in which an event can name an agent. The control in each case is the reader who
-// sees the agent.
+// sees the agent. A limited member has no live socket, so an agent of theirs that is held to the one project reads there.
 func TestNoEventNamesAHiddenAgent(t *testing.T) {
 	t.Parallel()
 	const outside, limited = "bob", "dave"
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outside, "full", "")
-	limitMember(t, rig.Database, limited, apitest.BrokerTestProject)
+	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "full", "")
 	issue := rig.Issue(t, apitest.BrokerTestProject, "The issue of every event", nil)
 	asked := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way?"})
 	apitest.RequireTaken(t, "ask on the issue", asked, http.StatusCreated)
@@ -44,10 +44,18 @@ func TestNoEventNamesAHiddenAgent(t *testing.T) {
 	testserver.SettleServed(t, rig.Served)
 	server := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, server.Close)
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "an agent of one project", "scopes": []string{}, "projects": []string{apitest.BrokerTestProject}}, limited)
+	apitest.RequireTaken(t, "mint the token of an agent that is held to one project", minted, http.StatusCreated)
+	held := apitest.WithBearer(apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token)
 	dial := func(login string) *testserver.SocketClient {
 		t.Helper()
+		header := apitest.AsUser(login)
+		if login == limited {
+			header = held
+		}
 		return testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=hidden-agent-test",
-			apitest.AsUser(login)).ServedBy(rig.Database).Read()
+			header).ServedBy(rig.Database).Read()
 	}
 	readTo := func(client *testserver.SocketClient, last int64, frames map[int64][]byte) {
 		t.Helper()
@@ -104,6 +112,8 @@ func TestNoEventNamesAHiddenAgent(t *testing.T) {
 		}
 	}
 
+	limitMember(t, rig.Database, limited, apitest.BrokerTestProject)
+	testserver.SettleServed(t, rig.Served)
 	const page = "the page before its answer"
 	list := func(route, login string) map[int64][]byte {
 		t.Helper()
