@@ -18,8 +18,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
@@ -199,12 +199,12 @@ func newLaneRepairRig(t *testing.T) *laneRepairRig {
 	ctx := t.Context()
 	pool, _ := testPool(t)
 	_, url := testnats.Start(t)
-	client := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	client := envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
 	js, err := client.Connection().JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatal(err)
 	}
 	cfg := bus.StreamConfig()

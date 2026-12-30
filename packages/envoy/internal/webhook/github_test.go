@@ -243,14 +243,15 @@ func TestGitHubHandler(t *testing.T) {
 			wantTopics:    []string{"notifications.github.sjawhar.legion.issue.42.sub_issue"},
 		},
 		{
-			name:          "push event — publishes 1 envelope",
+			name:          "a push publishes its original and cache notification",
 			method:        "POST",
 			body:          pushEvent,
 			delivery:      "d-4",
 			event:         "push",
 			secret:        "s",
 			wantStatus:    200,
-			wantPublished: 1,
+			wantPublished: 2,
+			wantTopics:    []string{"notifications.github.sjawhar.legion.push.branch.main", "notifications.github.repository_cache"},
 		},
 		{
 			name:          "check_run records without publishing a raw observation",
@@ -674,8 +675,8 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
-	if info.State.Msgs != 1 {
-		t.Fatalf("the stream holds %d messages, want only the republished delivery", info.State.Msgs)
+	if info.State.Msgs != 2 {
+		t.Fatalf("the stream holds %d messages, want the original and the cache notification once each", info.State.Msgs)
 	}
 	msg, err := js.GetLastMsg(bus.Stream, topic)
 	if err != nil {
@@ -893,7 +894,7 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 		if rr.Code != 200 {
 			t.Fatalf("status = %d, want 200", rr.Code)
 		}
-		if len(pub.published) != 1 || len(rec.calls) != 0 {
+		if len(pub.published) != 2 || len(rec.calls) != 0 {
 			t.Fatalf("non-CI published=%d recorded=%d", len(pub.published), len(rec.calls))
 		}
 	})
@@ -1218,6 +1219,65 @@ func largePushPayload(t *testing.T, commits int) []byte {
 	return body
 }
 
+func TestGitHubHandlerPublishesOnlyRepositoryCacheFieldsOnTheDaemonSubject(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.repository_cache"
+	for _, row := range []struct {
+		name  string
+		event string
+		body  string
+		want  string
+	}{
+		{"push", "push", `{"repository":{"full_name":"acme/widgets","id":541},"ref":"refs/heads/release/v7.1","after":"private-sha","pusher":{"name":"private-author"},"head_commit":{"message":"private-commit-message"}}`, `{"repository":"acme/widgets","branch":"release/v7.1"}`},
+		{"default branch edit", "repository", `{"action":"edited","repository":{"full_name":"acme/widgets","id":541,"default_branch":"private-new-default"},"changes":{"default_branch":{"from":"private-old-default"}}}`, `{"repository":"acme/widgets","repository_id":"541"}`},
+		{"rename", "repository", `{"action":"renamed","repository":{"full_name":"acme/gadgets","id":541},"changes":{"repository":{"name":{"from":"widgets"}}}}`, `{"repository":"acme/gadgets","repository_id":"541"}`},
+		{"transfer", "repository", `{"action":"transferred","repository":{"full_name":"new-owner/widgets","id":541},"changes":{"owner":{"from":{"login":"private-old-owner"}}}}`, `{"repository":"new-owner/widgets","repository_id":"541"}`},
+		{"tag", "push", `{"repository":{"full_name":"acme/widgets","id":541},"ref":"refs/tags/v7.1"}`, ""},
+		{"description edit", "repository", `{"action":"edited","repository":{"full_name":"acme/widgets","id":541},"changes":{"description":{"from":"private-description"}}}`, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := []byte(row.body)
+			pub := &mockPublisher{}
+			handler := GitHubHandler("s", "@legion", "", pub, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
+			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
+			req.Header.Set("X-GitHub-Delivery", "cache-coverage")
+			req.Header.Set("X-GitHub-Event", row.event)
+			req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+			}
+			var projected []contracts.Envelope
+			for _, item := range pub.published {
+				if item.Topic == subject {
+					projected = append(projected, item)
+				}
+			}
+			if row.want == "" {
+				if len(projected) != 0 {
+					t.Fatalf("published %d cache notifications, want none", len(projected))
+				}
+				return
+			}
+			if len(projected) != 1 {
+				t.Fatalf("published %d cache notifications on %s, want one", len(projected), subject)
+			}
+			item := projected[0]
+			if item.Payload != row.want {
+				t.Errorf("cache payload = %s, want %s", item.Payload, row.want)
+			}
+			encoded, err := json.Marshal(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(encoded, []byte("private-")) || item.GithubBody != "" || item.GithubEvent != "" || item.Source != "github" {
+				t.Errorf("cache envelope exposes webhook contents or has the wrong source: %s", encoded)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 	const secret = "s"
@@ -1238,8 +1298,8 @@ func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", rr.Code, rr.Body.String())
 	}
-	if len(pub.published) != 1 {
-		t.Fatalf("published = %d, want 1", len(pub.published))
+	if len(pub.published) != 2 {
+		t.Fatalf("published %d envelopes, want the push and the cache notification", len(pub.published))
 	}
 	var payload map[string]string
 	if err := json.Unmarshal([]byte(pub.published[0].Payload), &payload); err != nil {

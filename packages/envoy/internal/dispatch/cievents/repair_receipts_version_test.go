@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -15,14 +14,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type versionRig struct {
@@ -43,16 +42,16 @@ func newVersionRig(t *testing.T) *versionRig {
 	ctx := t.Context()
 	rig := &versionRig{t: t, pool: storetest.Open(t).Pool}
 	_, url := testnats.Start(t)
-	client := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	client := envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
 	js, err := client.Connection().JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
 	rig.js = js
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatal(err)
 	}
-	cfg := bus.StreamConfig()
+	cfg := envoybustest.StreamConfig()
 	cfg.Replicas, cfg.MaxBytes = 1, 1<<20
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
@@ -68,7 +67,7 @@ func newVersionRig(t *testing.T) *versionRig {
 	}
 	rig.copyEpoch = info.Epoch
 	if _, err := rig.pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
-		values ($1,0,$2,6,now(),now())`, bus.DispatchCICopiesPosition, rig.copyEpoch); err != nil {
+		values ($1,0,$2,6,now(),now())`, envoybustest.DispatchCICopiesPosition, rig.copyEpoch); err != nil {
 		t.Fatal(err)
 	}
 	// The ready range the scan pages for, which authorizes each claim (claimExpiredReceipt).
@@ -168,7 +167,7 @@ func (rig *versionRig) drain() []Raw {
 	rig.t.Helper()
 	var raws []Raw
 	for {
-		answer, err := rig.js.GetMsg(bus.Stream, rig.published+1)
+		answer, err := rig.js.GetMsg(testnatsstream.NotificationsStream, rig.published+1)
 		if err != nil {
 			return raws
 		}
@@ -178,7 +177,7 @@ func (rig *versionRig) drain() []Raw {
 			rig.t.Fatal(err)
 		}
 		raw := envelopeRaw(rig.t, envelope, rig.copyEpoch+100, rig.published)
-		raw.Stream = bus.Stream
+		raw.Stream = testnatsstream.NotificationsStream
 		raws = append(raws, raw)
 	}
 }
@@ -397,7 +396,7 @@ func TestAnEarlierReleasesSettleLeavesAVersionedReceiptUnanswered(t *testing.T) 
 					(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
 						where durable = $13 and worker = 0 and stream_epoch = $7)))`,
 			testRepo, readerSHA, contracts.GithubStatusKind, 0, statusContext, 0, rig.copyEpoch, 6,
-			bus.Stream, false, cievidence.CopiesStream, true, bus.DispatchCICopiesPosition); err != nil {
+			testnatsstream.NotificationsStream, false, cievidence.CopiesStream, true, envoybustest.DispatchCICopiesPosition); err != nil {
 			t.Fatalf("run the earlier release's settle of %s: %v", statusContext, err)
 		}
 	}
@@ -626,7 +625,7 @@ func TestAnEarlierReleasesClaimOnAVersionedReceiptIsTakenBackAfterTheRollForward
 				and u.raw_stream = $14
 				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
 		testRepo, readerSHA, contracts.GithubStatusKind, 0, "ci/e", 0, rig.copyEpoch, int64(5), int64(6), "earlier-claim", false,
-		int64(0), bus.DispatchCICopiesPosition, cievidence.CopiesStream)
+		int64(0), envoybustest.DispatchCICopiesPosition, cievidence.CopiesStream)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("run the earlier release's claim of status 701's receipt: %v, %v", tag, err)
 	}
@@ -637,7 +636,7 @@ func TestAnEarlierReleasesClaimOnAVersionedReceiptIsTakenBackAfterTheRollForward
 				(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
 					where durable = $13 and worker = 0 and stream_epoch = $7)))`,
 		testRepo, readerSHA, contracts.GithubStatusKind, 0, "ci/e", 0, rig.copyEpoch, 6,
-		bus.Stream, false, cievidence.CopiesStream, true, bus.DispatchCICopiesPosition); err != nil {
+		testnatsstream.NotificationsStream, false, cievidence.CopiesStream, true, envoybustest.DispatchCICopiesPosition); err != nil {
 		t.Fatalf("run the earlier release's settle of status 701's receipt: %v", err)
 	}
 	if r := rig.row("earlier-claim"); r.claimed != 6 || r.answered != 0 {

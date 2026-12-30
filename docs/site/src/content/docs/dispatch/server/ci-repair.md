@@ -115,7 +115,9 @@ A receipt stored in `ENVOY_CI_RECEIPTS` before an operator replaces that stream 
 A lane gap that a covered range holds whole stops marking statuses `status_before_lane_gap`:
 a context with no receipt in it had no delivery, so its stored status is current, and a context with a receipt the repair has not answered reads `ci_copy_not_applied` until it does.
 A gap that no covered range holds still marks every status stored before its end: one whose range is waiting, unknown or on the legacy stream, one of copies stored before the activation, and one whose extent is unknown.
-The covered ranges of a stream epoch hold a gap's copies together: a copy is held while no covered range of its epoch names it, so the union of several covered ranges can hold a gap that no single range holds, a policy change of this release.
+A measured legacy gap with no recorded reason keeps its own `gap_to` until one covered range of its epoch contains the whole gap.
+For measured gaps with a recorded reason, covered ranges of the same stream epoch can jointly release their copies.
+The per-copy cutoff rule below applies only to those rows.
 Each held copy holds the lane until the earliest `gap_to` among the rows that name it, so a later observation of a copy with a later end does not move the lane gap later.
 The intake records a gap's extent for each loss its copy durable's deliveries prove, each quiet tail and each jump's span, and the purge command records the extent of what it removes.
 A gap recorded for a stream re-created under the intake, for a replaced `dispatch-ci` that does not deliver from the stream's first copy, for a message left unworked past the stream's age limit that names no first unacknowledged copy, and every unmeasured gap row a build before this one wrote with none, has an unknown extent and holds the lane until a full backfill of each head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
