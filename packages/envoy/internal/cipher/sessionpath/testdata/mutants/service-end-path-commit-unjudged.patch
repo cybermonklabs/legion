@@ -1,0 +1,24 @@
+# service-end-path-commit-unjudged: the change of a session's path is committed for a caller that ended during it.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestNothingNewIsStoredAfterAnEnd/ended
+# package: ./internal/cipher/api/
+# must fail: TestNothingNewStartsAfterAnEnd/the_commit_of_a_path_change
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -12,7 +12,6 @@
+ 
+ 	"github.com/sjawhar/envoy/internal/cipher/ends"
+ 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+-	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+ 
+@@ -50,7 +49,7 @@
+ 		if v, err = s.change(ctx, tx, rules, r); err != nil || !v.stores {
+ 			return false, err
+ 		}
+-		return true, serviceends.Judge(ctx)
++		return true, nil
+ 	})
+ 	if err != nil {
+ 		return Changed{}, nil, err

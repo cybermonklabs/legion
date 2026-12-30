@@ -1,0 +1,14 @@
+# service-end-token-login-unasked: a pod's token login does not ask whether the pod has ended.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndedServiceIsRefusedOnEveryRoute/a_token_login
+--- a/packages/envoy/internal/cipher/api/handlers_launcher.go
++++ b/packages/envoy/internal/cipher/api/handlers_launcher.go
+@@ -94,7 +94,7 @@
+ 		return
+ 	}
+ 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
+-	if err := s.deps.OpenAnswers.Check(r.Context(), accountOrigin(account)); err != nil {
++	if err := s.deps.OpenAnswers.Check(r.Context(), accountOrigin(account)); errors.Is(err, serviceends.ErrUnjudged) {
+ 		if tokenLoginEnded(w, r) {
+ 			return
+ 		}

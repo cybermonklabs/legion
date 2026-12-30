@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
@@ -235,6 +236,7 @@ func (m GitHubApp) revokeInstallationToken(ctx context.Context, mint *mintRetry,
 }
 
 func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token string, installationID int64) error {
+	ctx = serviceends.WithJudge(ctx, nil)
 	const what = "revoke GitHub App installation token"
 	request, err := githubRequest(ctx, http.MethodDelete, m.base()+"/installation/token", token, nil)
 	if err != nil {

@@ -1,0 +1,576 @@
+package api_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/cipherappops"
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	leakedPod = "0f7c1c0e-1111-4222-8333-00000000000a"
+	soundPod  = "0f7c1c0e-1111-4222-8333-00000000000b"
+)
+
+type endsOf func(ctx context.Context, origins []serviceends.Origin) ([]bool, error)
+
+func (f endsOf) Ended(ctx context.Context, origins ...serviceends.Origin) ([]bool, error) {
+	return f(ctx, origins)
+}
+
+var nobodyEnded endsOf = func(_ context.Context, origins []serviceends.Origin) ([]bool, error) {
+	return make([]bool, len(origins)), nil
+}
+
+type endsAtAQuestion struct {
+	mu    sync.Mutex
+	asked int
+	at    int
+	fails error
+}
+
+func (e *endsAtAQuestion) Ended(_ context.Context, origins ...serviceends.Origin) ([]bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.asked++
+	answers := make([]bool, len(origins))
+	if e.at > 0 && e.asked >= e.at {
+		if e.fails != nil {
+			return nil, e.fails
+		}
+		for i := range answers {
+			answers[i] = true
+		}
+	}
+	return answers, nil
+}
+
+func (e *endsAtAQuestion) from(question int, fails error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.asked, e.at, e.fails = 0, question, fails
+}
+
+func endService(t *testing.T, pool *pgxpool.Pool, end serviceends.End, also ...string) {
+	t.Helper()
+	end.Reason, end.By = "its token leaked", holdOperatorAccount
+	err := pgx.BeginTxFunc(testwait.Context(t), pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := serviceends.StoreEnd(t.Context(), tx, end); err != nil {
+			return err
+		}
+		for _, statement := range also {
+			if _, err := tx.Exec(t.Context(), statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+const noEndCanBeRead = `alter table service_ends rename to away_service_ends`
+
+func statusAndCode(status int, body []byte) string {
+	var refusal struct{ Code, Error string }
+	_ = json.Unmarshal(body, &refusal)
+	if refusal.Code == "" {
+		refusal.Code = refusal.Error
+	}
+	return strings.TrimSpace(fmt.Sprintf("%d %s", status, refusal.Code))
+}
+
+func podClaims(claims map[string]any, pod string) map[string]any {
+	now := time.Now()
+	claims["iat"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(30*time.Minute).Unix()
+	if pod != "" {
+		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
+	}
+	return claims
+}
+
+func TestAnEndedServiceIsRefusedOnEveryRoute(t *testing.T) {
+	t.Parallel()
+	const (
+		ended  = "403 service_ended"
+		unread = "503 DATABASE_UNAVAILABLE"
+	)
+	free := &ratelimit.Limit{Every: time.Microsecond, Burst: 1 << 20}
+	ts := newTestServerWith(t, func(d *api.Deps) { d.AccountLimit, d.IntrospectionLimit = free, free })
+	hold := newHoldRig(t)
+	reader, readerKey := hold.withGoogleReader()
+	hold.deps.AccountLimit = free
+	hold.restart()
+
+	whatDecides := map[string]string{
+		api.CallerLauncher: "its login: enroll.AuthenticateLauncher refuses the login of an ended pod or account",
+		api.CallerSession:  "its enrollment, which the end of its pod ends for good",
+		api.CallerPerson:   "a person's sign-in, which is no service's",
+	}
+	publicRoutes := map[string]string{
+		"POST /v1/launcher-credentials/token":               "asked in a_token_login",
+		"POST /v1/oauth/token":                              "the exchange asks for its subject and its actor in its own transaction",
+		"POST /v1/oauth/exchange/pane-sessions":             "the registration asks for the machine in its own transaction",
+		"POST /v1/oauth/exchange/pane-sessions/release":     "the check of the machine's token asks for it",
+		"POST /v1/oauth/exchange/actor-bindings/{id}/renew": "the renewal asks for the binding's pod in its own transaction",
+		"POST /v1/oauth/device_authorization":               "a person approves the login, and nothing of a service is shown",
+		"POST /v1/secrets/{name}/reread":                    "nobody is named, and the caller gets no value",
+		"GET /.well-known/oauth-authorization-server":       "the same answer for everybody",
+		"GET /v1/settings":                                  "the same answer for everybody",
+		"GET /healthz":                                      "the same answer for everybody",
+		"GET /approve/assets/approve.css":                   "the same answer for everybody",
+		"GET /signin/status":                                "a person's sign-in, which is no service's",
+	}
+	ask := func(t *testing.T, route api.CallerRoute, pod string) string {
+		t.Helper()
+		base, token := ts.URL, ""
+		switch route.Class {
+		case api.KeySetOperator, api.KeySetHoldRead:
+			base, token = hold.url, hold.issuer.Mint(t, hold.signer, podClaims(hold.issuer.Claims(holdOperatorAccount, holdNATSAudience), pod))
+		case api.KeySetService:
+			token = ts.accountToken(t, daemonAccount, pod, time.Hour)
+		case api.KeySetAccount, api.KeySetEdgeListener:
+			token = ts.accountToken(t, dispatchAccount, pod, time.Hour)
+		default:
+			t.Fatalf("api.CallerRoutes names the class %q, which this test cannot call as", route.Class)
+		}
+		got := send(t, http.DefaultClient, request(t, route.Method, base+concretePath(route.Pattern), nil, map[string]string{"Authorization": "Bearer " + token}))
+		return statusAndCode(got.status, got.body)
+	}
+
+	var routes []api.CallerRoute
+	before := map[string]string{}
+	for _, route := range api.CallerRoutes() {
+		name := route.Method + " " + route.Pattern
+		if whatDecides[route.Class] != "" {
+			continue
+		}
+		if route.Class == api.CallerPublic {
+			if publicRoutes[name] == "" {
+				t.Errorf("%s asks for no credential: say in publicRoutes why an ended pod gains nothing by it, or what asks", name)
+			}
+			delete(publicRoutes, name)
+			continue
+		}
+		routes = append(routes, route)
+		before[name] = ask(t, route, leakedPod)
+		if before[name] == ended || before[name] == unread {
+			t.Fatalf("%s = %s before anything ended", name, before[name])
+		}
+	}
+	for name := range publicRoutes {
+		t.Errorf("publicRoutes names %s, which the broker does not serve without a credential", name)
+	}
+	readsTheHold := func(t *testing.T, issued time.Time) string {
+		claims := holdReaderClaims(reader)
+		claims["iat"], claims["exp"] = issued.Unix(), issued.Add(50*time.Minute).Unix()
+		got := hold.do(http.MethodGet, "/v1/nats-hold", reader.Mint(t, readerKey, claims), nil)
+		return statusAndCode(got.status, got.body)
+	}
+
+	for _, pool := range []*pgxpool.Pool{ts.Store.Pool, hold.pool} {
+		endService(t, pool, serviceends.End{Kind: serviceends.KindPod, Record: leakedPod})
+	}
+	for _, route := range routes {
+		name := route.Method + " " + route.Pattern
+		if got := ask(t, route, leakedPod); got != ended {
+			t.Errorf("%s from the ended pod = %s, want %s", name, got, ended)
+		}
+		for _, pod := range []string{soundPod, ""} {
+			if got := ask(t, route, pod); got != before[name] {
+				t.Errorf("%s from the pod %q, which has not ended = %s, want %s as before the end", name, pod, got, before[name])
+			}
+		}
+	}
+
+	t.Run("a_token_login", func(t *testing.T) {
+		logins := func() (n int) {
+			if err := ts.Store.Pool.QueryRow(t.Context(), `select count(*) from launcher_credentials`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		before := logins()
+		if got := statusAndCode(ts.tokenLogin(t, ts.accountToken(t, daemonAccount, leakedPod, time.Hour), ts.daemonRequest(t, newSigningKey(t)))); got != ended || logins() != before {
+			t.Fatalf("the login of an ended pod = %s and %d logins more, want %s and none", got, logins()-before, ended)
+		}
+		for i, pod := range []string{soundPod, ""} {
+			if got := statusAndCode(ts.tokenLogin(t, ts.accountToken(t, daemonAccount, pod, time.Hour), ts.daemonRequest(t, newSigningKey(t)))); got != "200" || logins() != before+i+1 {
+				t.Fatalf("the login of the pod %q, which has not ended = %s, want 200", pod, got)
+			}
+		}
+	})
+	t.Run("a_Google_account", func(t *testing.T) {
+		if got := readsTheHold(t, time.Now().Add(-5*time.Second)); got == ended {
+			t.Fatalf("the hold's reader is ended before its account is")
+		}
+		at := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+		endService(t, hold.pool, serviceends.End{Kind: serviceends.KindAccount, Record: holdGoogleReader, At: at.Add(500 * time.Millisecond)})
+		for issued, want := range map[time.Time]bool{at.Add(-time.Minute): true, at: true, at.Add(time.Second): false, at.Add(61 * time.Second): false} {
+			if got := readsTheHold(t, issued); (got == ended) != want {
+				t.Errorf("the hold's reader with a token made %s after the end = %s, want it refused: %t", issued.Sub(at), got, want)
+			}
+		}
+	})
+	t.Run("nobody_can_read_the_ends", func(t *testing.T) {
+		for _, pool := range []*pgxpool.Pool{ts.Store.Pool, hold.pool} {
+			if _, err := pool.Exec(t.Context(), noEndCanBeRead); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, route := range routes {
+			if got := ask(t, route, soundPod); got != unread {
+				t.Errorf("%s %s while nobody can read the ends = %s, want %s", route.Method, route.Pattern, got, unread)
+			}
+		}
+		if got := statusAndCode(ts.tokenLogin(t, ts.accountToken(t, daemonAccount, soundPod, time.Hour), ts.daemonRequest(t, newSigningKey(t)))); got != unread {
+			t.Errorf("a login while nobody can read the ends = %s, want %s", got, unread)
+		}
+	})
+}
+
+func TestNothingNewStartsAfterAnEnd(t *testing.T) {
+	t.Parallel()
+	outcomes := []struct {
+		name  string
+		fails error
+		want  string
+	}{
+		{"ended", nil, "403 service_ended"},
+		{"ends_unread", errors.New("the ends cannot be read"), "503 DATABASE_UNAVAILABLE"},
+	}
+
+	t.Run("the_commit_of_a_hold_step", func(t *testing.T) {
+		t.Parallel()
+		rig := newHoldRig(t)
+		ends := &endsAtAQuestion{}
+		rig.deps.OpenAnswers = openanswer.New(ends)
+		rig.restart()
+		step := func(method, path string, body any) {
+			t.Helper()
+			const admission, commit = 1, 2
+			for _, outcome := range outcomes {
+				before := rig.holdTables()
+				ends.from(commit, outcome.fails)
+				if got := rig.do(method, path, rig.operator(), body); statusAndCode(got.status, got.body) != outcome.want {
+					t.Errorf("%s %s whose caller is %s before the commit = %d %s, want %s", method, path, outcome.name, got.status, got.body, outcome.want)
+				}
+				if after := rig.holdTables(); after != before {
+					t.Fatalf("%s %s whose caller is %s before the commit was stored:\nbefore %s\nafter %s", method, path, outcome.name, before, after)
+				}
+			}
+			ends.from(0, nil)
+			if got := rig.do(method, path, rig.operator(), body); got.status/100 != 2 {
+				t.Fatalf("%s %s of a caller that has not ended = %d %s", method, path, got.status, got.body)
+			}
+			if ends.asked != commit {
+				t.Errorf("%s %s asked %d times whether its caller has ended, want at its admission (%d) and at its commit (%d)", method, path, ends.asked, admission, commit)
+			}
+		}
+		step(http.MethodPost, "/v1/nats-hold/restore", rig.restoreBody(1, "released", ""))
+		step(http.MethodPut, "/v1/nats-hold", rig.moveBody(1, "prepare", "hold-w"))
+		step(http.MethodPut, "/v1/nats-hold/records", rig.recordBody("hold-w", "cohort", "cohort", 0, `{"threshold":3}`))
+		step(http.MethodDelete, rig.signedDelete("hold-w", "cohort", "cohort", 1), nil)
+		rig.move(2, "held", "hold-w")
+		step(http.MethodPut, "/v1/nats-hold/cutover", rig.cutoverBody("session", "done", "hold-w", 3))
+	})
+
+	t.Run("the_commit_of_a_path_change", func(t *testing.T) {
+		t.Parallel()
+		rig := newHoldRig(t)
+		ends := &endsAtAQuestion{}
+		rig.deps.OpenAnswers = openanswer.New(ends)
+		rig.deps.SessionPaths.Store = sessionpath.Store{Pool: rig.pool, Schema: rig.deps.NATSHold.Store.Schema}
+		rig.deps.SessionPaths.Rules = sessionpath.Rules{Offer: sessionpath.Offered}
+		rig.restart()
+		for _, outcome := range outcomes {
+			ends.from(2, outcome.fails)
+			want := outcome.want
+			if outcome.fails != nil {
+				want = "503 try_again"
+			}
+			if got := rig.do(http.MethodPut, pathRoute, rig.operator(), json.RawMessage(pathStep)); statusAndCode(got.status, got.body) != want {
+				t.Errorf("the change of a path whose caller is %s before the commit = %d %s, want %s", outcome.name, got.status, got.body, want)
+			}
+			if stored := rig.count(`select count(*) from session_paths`); stored != 0 {
+				t.Fatalf("%d paths are stored for a caller that is %s before the commit", stored, outcome.name)
+			}
+		}
+		ends.from(0, nil)
+		rig.do(http.MethodPut, pathRoute, rig.operator(), json.RawMessage(pathStep)).require(t, "the change of a caller that has not ended", http.StatusOK, "")
+		if stored := rig.count(`select count(*) from session_paths`); stored != 1 {
+			t.Fatalf("%d paths are stored, want 1", stored)
+		}
+	})
+
+	t.Run("an_operation_as_the_App", func(t *testing.T) {
+		t.Parallel()
+		ends := &endsAtAQuestion{}
+		rig := newAppOpsRig(t, appOpsSetup{ends: ends})
+		refuse := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }
+		getApp := `{"operation": "` + wire.AppOperationGetApp + `"}`
+		redeliver := `{"operation": "` + wire.AppOperationRedeliverHookDelivery + `", "delivery_id": 9}`
+		if status, body := rig.post(t, dispatchAccount, getApp); status != http.StatusOK {
+			t.Fatalf("the first operation = %d %s, want 200", status, body)
+		}
+		for _, row := range []struct {
+			name, body string
+			refused    bool
+			ends, sent int
+		}{
+			{"the_first_send", redeliver, false, 2, 0},
+			{"the_send_with_a_new_JSON_Web_Token", getApp, true, 3, 1},
+		} {
+			for _, outcome := range outcomes {
+				rig.github.reset()
+				if row.refused {
+					rig.github.answerOnce("GET /app", refuse)
+				}
+				ends.from(row.ends, outcome.fails)
+				status, body := rig.post(t, dispatchAccount, row.body)
+				if got := statusAndCode(status, []byte(body)); got != outcome.want {
+					t.Errorf("%s of a caller that is %s = %s, want %s", row.name, outcome.name, got, outcome.want)
+				}
+				if sent := rig.github.requests(); len(sent) != row.sent {
+					t.Errorf("%s of a caller that is %s: GitHub got %v, want %d calls", row.name, outcome.name, sent, row.sent)
+				}
+			}
+			rig.github.reset()
+			if row.refused {
+				rig.github.answerOnce("GET /app", refuse)
+			}
+			ends.from(0, nil)
+			if status, body := rig.post(t, dispatchAccount, row.body); status/100 != 2 || len(rig.github.requests()) != row.sent+1 {
+				t.Errorf("%s of a caller that has not ended = %d %s after %d calls, want GitHub's answer after %d", row.name, status, body, len(rig.github.requests()), row.sent+1)
+			}
+		}
+	})
+
+	t.Run("the_other_service_has_the_write_already", func(t *testing.T) {
+		t.Parallel()
+		ends := &endsAtAQuestion{}
+		rig := newAppOpsRig(t, appOpsSetup{ends: ends})
+		entered, answer := make(chan struct{}), make(chan struct{})
+		rig.github.answerOnce("POST /app/hook/deliveries/9/attempts", func(w http.ResponseWriter, _ *http.Request) {
+			close(entered)
+			<-answer
+			w.WriteHeader(http.StatusAccepted)
+		})
+		outcome := make(chan error, 1)
+		client := rig.client(t, dispatchAccount)
+		go func() {
+			_, err := client.RedeliverHookDelivery(testContext(), 9)
+			outcome <- err
+		}()
+		testwait.Receive(t, "GitHub to get the write", entered)
+		ends.from(1, nil)
+		if err := rig.open.Look(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		err := testwait.Receive(t, "the answer of the ended caller to close", outcome)
+		if refused := (*cipherappops.RefusedError)(nil); err == nil || errors.As(err, &refused) {
+			t.Errorf("the ended caller got %v, want a connection that closed: nobody can say whether GitHub made the write", err)
+		}
+		close(answer)
+		ends.from(0, nil)
+		if status, body := rig.post(t, dispatchAccount, `{"operation": "`+wire.AppOperationGetApp+`"}`); status != http.StatusOK {
+			t.Fatalf("the next caller = %d %s, want 200", status, body)
+		}
+		sent := 0
+		for _, call := range rig.github.requests() {
+			if call.method == http.MethodPost {
+				sent++
+			}
+		}
+		if sent != 1 {
+			t.Errorf("GitHub got the write %d times, want once: %v", sent, rig.github.requests())
+		}
+	})
+}
+
+type smallBuffers struct{ net.Listener }
+
+func (l smallBuffers) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.SetWriteBuffer(4 << 10)
+	}
+	return conn, err
+}
+
+type watchedEnds struct {
+	serviceends.Store
+	failed chan struct{}
+}
+
+func (e *watchedEnds) Ended(ctx context.Context, origins ...serviceends.Origin) ([]bool, error) {
+	answers, err := e.Store.Ended(ctx, origins...)
+	if err != nil {
+		e.failed <- struct{}{}
+	}
+	return answers, err
+}
+
+type openCall struct {
+	conn     *net.TCPConn
+	response *http.Response
+	err      error
+}
+
+// TestAnOpenAnswerClosesInTime runs on the machine's clock and a server's own connections. Each caller has one
+// answer that waits for a locked table, and one of 4 MiB that it does not read.
+func TestAnOpenAnswerClosesInTime(t *testing.T) {
+	t.Parallel()
+	const inTime = 10 * time.Second
+	for _, row := range []struct {
+		name  string
+		away  []string
+		close bool
+	}{
+		{"the_ends_can_be_read", nil, true},
+		{"nobody_can_read_the_ends", []string{noEndCanBeRead}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ends := &watchedEnds{failed: make(chan struct{}, 100)}
+			open := openanswer.New(ends)
+			ts := newTestServerWith(t, func(d *api.Deps) {
+				ends.Pool = d.Enroll.Store.Pool
+				d.OpenAnswers = open
+			})
+			server := httptest.NewUnstartedServer(ts.handler)
+			server.Listener = smallBuffers{server.Listener}
+			open.Watch(server.Config)
+			server.Start()
+			t.Cleanup(server.Close)
+			running, stop := context.WithCancel(t.Context())
+			var ending sync.WaitGroup
+			ending.Go(func() { open.Run(running) })
+			t.Cleanup(func() { stop(); ending.Wait() })
+
+			ts.mintLauncherCredential(t, testApprover, "example-host")
+			if _, err := ts.Store.Pool.Exec(t.Context(), `update launcher_credentials set host = repeat('x', $1)`, 4<<20); err != nil {
+				t.Fatal(err)
+			}
+			call := func(pod string) *openCall {
+				conn, err := net.Dial("tcp", server.Listener.Addr().String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				tcp := conn.(*net.TCPConn)
+				_ = tcp.SetReadBuffer(4 << 10)
+				r := request(t, http.MethodGet, server.URL+"/v1/launcher-credentials?approver="+testApprover, nil,
+					map[string]string{"Authorization": "Bearer " + ts.accountToken(t, dispatchAccount, pod, time.Hour)})
+				if err := r.Write(conn); err != nil {
+					t.Fatal(err)
+				}
+				return &openCall{conn: tcp}
+			}
+			begin := func(c *openCall) { c.response, c.err = http.ReadResponse(bufio.NewReader(c.conn), nil) }
+			pods := []string{leakedPod, soundPod}
+			unread, held := map[string]*openCall{}, map[string]*openCall{}
+			for _, pod := range pods {
+				unread[pod] = call(pod)
+				if begin(unread[pod]); unread[pod].err != nil || unread[pod].response.StatusCode != http.StatusOK {
+					t.Fatalf("the answer to the pod %s = %+v, %v, want 200", pod, unread[pod].response, unread[pod].err)
+				}
+			}
+			lock, err := ts.Store.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
+			if _, err := lock.Exec(t.Context(), `lock table launcher_credentials in access exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan string, len(pods))
+			for i, pod := range pods {
+				held[pod] = call(pod)
+				testwait.Until(t, "the call of the pod "+pod+" to wait for the table", func() (int, bool) {
+					waiting := lockWaiters(t, ts.Store.Pool)
+					return waiting, waiting == i+1
+				})
+				go func() {
+					begin(held[pod])
+					answered <- pod
+				}()
+			}
+
+			endService(t, ts.Store.Pool, serviceends.End{Kind: serviceends.KindPod, Record: leakedPod}, row.away...)
+			start := time.Now()
+			if row.close {
+				if pod := testwait.Receive(t, "the held answer of the ended caller to close", answered); pod != leakedPod || held[leakedPod].err == nil {
+					t.Fatalf("the first call to end is of the pod %s with %v, want the ended pod's with a closed connection", pod, held[pod].err)
+				}
+				testwait.Until(t, "the connection of the ended caller that reads nothing to close", func() (error, bool) {
+					_, err := unread[leakedPod].conn.Write([]byte("x"))
+					return err, err != nil
+				})
+				if took := time.Since(start); took >= inTime {
+					t.Errorf("the ended caller's answers closed %s after the end, want less than %s", took, inTime)
+				}
+				if body, err := io.ReadAll(unread[leakedPod].response.Body); err == nil {
+					t.Errorf("the ended caller read its answer whole, %d bytes", len(body))
+				}
+				testwait.Until(t, "the held answer to be counted as one whose caller has gone", func() (int, bool) {
+					counted := ts.answersCounted(t, `outcome="cancelled",code="HTTP_500",caller_class="account"`)
+					return counted, counted == 1
+				})
+				pods = pods[1:]
+			} else {
+				for range 2 {
+					testwait.Receive(t, "a reading of the ends to fail", ends.failed)
+				}
+			}
+			if err := lock.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			for range pods {
+				testwait.Receive(t, "a held answer", answered)
+			}
+			for _, pod := range pods {
+				for what, c := range map[string]*openCall{"held": held[pod], "unread": unread[pod]} {
+					if c.err != nil {
+						t.Errorf("the %s answer to the pod %s ended with %v, want it whole", what, pod, c.err)
+						continue
+					}
+					body, err := io.ReadAll(c.response.Body)
+					if err != nil || c.response.StatusCode != http.StatusOK || len(body) < 4<<20 || !json.Valid(body) {
+						t.Errorf("the %s answer to the pod %s = %d with %d bytes, %v, want it whole", what, pod, c.response.StatusCode, len(body), err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func lockWaiters(t *testing.T, pool *pgxpool.Pool) (waiting int) {
+	t.Helper()
+	if err := pool.QueryRow(t.Context(), `select count(*) from pg_locks where not granted and relation = 'launcher_credentials'::regclass and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting); err != nil {
+		t.Fatal(err)
+	}
+	return waiting
+}

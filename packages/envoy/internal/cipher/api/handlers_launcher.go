@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -49,7 +50,8 @@ type tokenLoginResponse struct {
 // own and its account's (refuseLogin, LauncherLimits). The pair is the device-code route's, address then login.
 // A login whose token verified and that the broker then could not complete (5xx, such as one the
 // database was away for) gives back every bucket it spent. A token check that reaches no verdict because the
-// issuer, the person's pod cluster, or the roster is unavailable gives back its address's request,
+// issuer, the person's pod cluster, or the roster is unavailable, or because nobody can read whether the
+// operator has ended the pod or the account, gives back its address's request,
 // the one bucket it reached. These logins retry through the outage, and the broker decided nothing
 // about them; spending their requests would leave the first login after the outage refused 429.
 // An unreadable issuer key set is fetched at most once per FailureSpacing (oidc.Keys), however
@@ -63,7 +65,8 @@ type tokenLoginResponse struct {
 // BROKER_SERVICE_LOGINS does not name for the requested service 403 ACCOUNT_NOT_LISTED, and for a
 // person's pod of a role namespace each refusal writePodPersonRefusal answers, a request
 // object that does not verify or repeats a jti 400 REQUEST_INVALID, a key another live credential
-// holds 409 KEY_HOLDS_LIVE_CREDENTIAL, a key a live read token is bound to 409
+// holds 409 KEY_HOLDS_LIVE_CREDENTIAL, a pod or account that the operator has ended 403 service_ended, a key a
+// live read token is bound to 409
 // KEY_BINDS_READ_TOKEN, and a broker that trusts no Kubernetes token issuer answers 404
 // TOKEN_LOGIN_OFF. An unavailable issuer, person's pod cluster, or roster answers 503 with
 // Retry-After, not a final refusal, and a login whose caller hung up 503 REQUEST_ENDED.
@@ -91,6 +94,16 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
+	if err := s.deps.OpenAnswers.Check(r.Context(), accountOrigin(account)); err != nil {
+		if tokenLoginEnded(w, r) {
+			return
+		}
+		refuseJudged(w, err)
+		if errors.Is(err, serviceends.ErrUnjudged) {
+			giveBackAddress()
+		}
+		return
+	}
 	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
 	if refused {
 		return
@@ -162,12 +175,15 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 // label names no person 403 POD_UNOWNED; a token the cluster no longer accepts for a live pod 403
 // POD_GONE (the token login answers this one 401 TOKEN_INVALID, machine.ErrTokenInvalid wrapping
 // it); an account the rosters do not hold 403 POD_IDENTITY_MISMATCH; and a cluster that did not
-// answer 503 CLUSTER_UNAVAILABLE, which the pod sends again. Each names the pod and never the
+// answer 503 CLUSTER_UNAVAILABLE, which the pod sends again; and a caller that has ended, or of
+// which nobody could read whether it has, as refuseJudged answers it. Each names the pod and never the
 // token.
 func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavailable bool) {
 	switch {
 	case err == nil || errors.Is(err, machine.ErrTokenInvalid) || errors.Is(err, machine.ErrAccountNotListed):
 		return false, false
+	case refuseJudged(w, err):
+		return true, errors.Is(err, serviceends.ErrUnjudged)
 	case rosterUnavailable(w, "decide a person's pod", err):
 		return true, true
 	case errors.Is(err, podperson.ErrClusterUnavailable):
