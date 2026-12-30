@@ -1,6 +1,6 @@
 import { AlertDialog as BaseAlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
-import { createContext, type RefObject, useContext, useState } from "react";
+import { createContext, type RefObject, useCallback, useContext, useState } from "react";
 import { buttonLook } from "./Button";
 import {
   isInputMethodKey,
@@ -131,13 +131,13 @@ export function AlertDialogTrigger<Payload = unknown>({
 export type DialogPlacement = "center" | "top" | "top-card" | "left" | "right" | "bottom";
 const PLACEMENTS: Record<DialogPlacement, string> = {
   center:
-    "left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg shadow-lg",
-  top: "inset-x-0 top-0 w-full shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
+    "max-h-dvh left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg shadow-lg",
+  top: "max-h-dvh inset-x-0 top-0 w-full shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
   "top-card":
-    "left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl",
-  left: "inset-y-0 left-0 w-full shadow-lg",
-  right: "inset-y-0 right-0 w-full shadow-lg",
-  bottom: "inset-x-0 bottom-0 rounded-t-lg shadow-lg",
+    "max-h-[calc(100dvh_-_var(--spacing)*24)] left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl",
+  left: "max-h-dvh inset-y-0 left-0 w-full shadow-lg",
+  right: "max-h-dvh inset-y-0 right-0 w-full shadow-lg",
+  bottom: "max-h-dvh inset-x-0 bottom-0 rounded-t-lg shadow-lg",
 };
 
 export type DialogWidth = "sm" | "md" | "lg";
@@ -187,6 +187,14 @@ export function DialogPopup({
 }: DialogPopupProps) {
   const { modal, open, finalFocus } = useContext(DialogContext);
   const modalElement = useModalElement(modal && open);
+  const popupRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      modalElement(node);
+      if (typeof ref === "function") return ref(node);
+      if (ref != null) ref.current = node;
+    },
+    [modalElement, ref]
+  );
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
       {modal && (
@@ -203,12 +211,8 @@ export function DialogPopup({
           onKeyDown?.(event);
           if (!modal) stopPopupKey(event);
         }}
-        ref={(node) => {
-          modalElement(node);
-          if (typeof ref === "function") return ref(node);
-          if (ref != null) ref.current = node;
-        }}
-        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} max-h-dvh overflow-y-auto border border-border bg-surface p-4 text-text ${className ?? ""}`}
+        ref={popupRef}
+        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} overflow-y-auto border border-border bg-surface p-4 text-text ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>

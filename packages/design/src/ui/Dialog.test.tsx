@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
+import { useCallback, useState } from "react";
 import { Dialog, DialogPopup, type DialogPopupProps } from "./index";
 
 function classesOf(props: Partial<DialogPopupProps>): string[] {
@@ -25,4 +26,32 @@ test("the top placement spans the width under 1280 px and caps it above", () => 
 test("a card near the top keeps its width and its corners at every size", () => {
   const card = classesOf({ placement: "top-card", width: "sm" });
   expect(card).toEqual(expect.arrayContaining(["top-20", "max-w-sm", "rounded-lg"]));
+});
+
+test("a dialog whose owner draws again keeps its popup's ref", () => {
+  const held: boolean[] = [];
+  let drawn = 0;
+  function Owner({ title }: { title: string }) {
+    drawn += 1;
+    const [, setPopup] = useState<HTMLElement | null>(null);
+    const popup = useCallback((node: HTMLElement | null) => {
+      held.push(node !== null);
+      setPopup(node);
+    }, []);
+    return (
+      <Dialog open>
+        <DialogPopup aria-label={title} ref={popup}>
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    );
+  }
+  const view = render(<Owner title="Rename" />);
+  const popup = screen.getByRole("dialog", { name: "Rename" });
+  expect(held).toEqual([true]);
+  const before = drawn;
+  view.rerender(<Owner title="Rename it" />);
+  expect(screen.getByRole("dialog", { name: "Rename it" })).toBe(popup);
+  expect(held).toEqual([true]);
+  expect(drawn).toBe(before + 1);
 });

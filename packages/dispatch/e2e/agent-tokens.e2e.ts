@@ -15,6 +15,7 @@ import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choic
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
+import { dismissBanner, updateBanner } from "./foot-floats";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -1740,32 +1741,22 @@ test("while New token is open a screen reader reaches only the dialog, and Setti
   await expect(page.getByRole("heading", { name: "Agent tokens" })).toHaveCount(1);
 });
 
-test("with New token open, Retry in the corner sends a refused revoke again, and the dialog stays open with the focus back in its Label", async ({
+test("with New token open, Dismiss on the update notice leaves the dialog open and gives the focus back to its Label", async ({
   page,
 }) => {
-  await mintAsAlice({ name: "Refused revoke" });
+  await page.route("**/api/v1/dashboard/builds", (route) =>
+    route.fulfill({
+      json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
+    })
+  );
   await page.goto("/settings");
-  let revokes = 0;
-  await page.route("**/api/v1/me/agent-tokens/*", (route) => {
-    if (route.request().method() !== "DELETE") return route.fallback();
-    revokes += 1;
-    return route.fulfill({
-      body: JSON.stringify({ code: "TOKEN_REVOKE_REFUSED", error: "Not now." }),
-      contentType: "application/json",
-      status: 400,
-    });
-  });
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Revoke Refused revoke" }).click();
-  await expect.poll(() => revokes).toBe(1);
-  const retry = page.getByTestId("pending-writes").getByRole("button", { name: "Retry" });
-  await expect(retry).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(updateBanner(page)).toBeVisible();
 
   const dialog = await openNewToken(page);
   const label = dialog.getByLabel("Label", { exact: true });
   await expect(label).toBeFocused();
-  await retry.click();
-  await expect.poll(() => revokes).toBe(2);
+  await dismissBanner(page);
   await expect(dialog).toBeVisible();
   await expect(label).toBeFocused();
 });
