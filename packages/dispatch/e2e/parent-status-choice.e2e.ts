@@ -124,7 +124,7 @@ async function expectQuestion(
 }
 
 // SLOW(>=2s): nineteen seeded issues, two issue pages, the board with two whole-card drags and the
-test("parent-status-choice: a parent's close asks which way its open issues go, and nothing else asks", async ({
+for (const turn of [0, 1, 2]) test("parent-status-choice: a parent's close asks which way its open issues go, and nothing else asks" + ` PROBE ${turn}`, async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -337,6 +337,11 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     await straySelect.check();
     await pickFromList(epicPick, closing.title);
     await patchIssue(closing.key, { parent: roadmap.key });
+    await page.waitForTimeout(1_000);
+    await page.route(/\/issues(\?|$)/, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      await route.continue();
+    });
     await patchIssue(closing.key, { status: "done" });
     await patchIssue(roadmap.key, { status: "done" });
     await epicPick.click();
