@@ -788,6 +788,45 @@ test("an action that moves into More as the window narrows the bar hands the foc
   }
 });
 
+for (const { display, focus, name, resized } of [
+  { focus: "on More", name: "Save view", resized: true },
+  { focus: "in the open menu of More", name: "Save view", resized: true },
+  { display: true, focus: "in the open menu of More", name: "View", resized: true },
+  { focus: "on More", name: undefined, resized: false },
+]) {
+  test(`${resized ? "a window that widens the bar" : "a bar that widens alone"} takes More away and hands a focus ${focus} to ${name ?? "nothing"}`, async () => {
+    const user = userEvent.setup();
+    const sizes = installResizeObserver();
+    const bar = { width: 390 };
+    const restore = layOutBar(bar);
+    const view = render(
+      <Bar actions={[saveView(), pressAction("New document")]} narrowDisplayInMore={display} />
+    );
+    let restoreWindow = () => {};
+    try {
+      if (focus === "on More") {
+        act(() => within(row()).getByRole("button", { name: "More" }).focus());
+      } else {
+        const { menu } = await openMore(user);
+        await user.keyboard("{End}");
+        expect(within(menu).getByRole("menuitem", { name: "New document" })).toHaveFocus();
+      }
+      bar.width = 1280;
+      if (resized) restoreWindow = resizeWindow(window.innerWidth + 400);
+      sizes.resize();
+      expect(within(row()).queryByRole("button", { name: "More" })).toBeNull();
+      expect(document.activeElement).toBe(
+        name === undefined ? document.body : within(row()).getByRole("button", { name })
+      );
+    } finally {
+      view.unmount();
+      restoreWindow();
+      restore();
+      sizes.restore();
+    }
+  });
+}
+
 test("an action that moves into More at a viewport whose resize event is still to come hands the focus to More", () => {
   const sizes = installResizeObserver();
   const bar = { width: 1280 };

@@ -900,6 +900,39 @@ test("a window the reader narrows moves a focused Upload into More and hands the
   await expect(more).toBeFocused();
 });
 
+// SLOW(>=2s): an issue page loads, then the window is resized and the bar is drawn at its width.
+test("a window the reader widens takes More away and hands its focus, or the one in its open menu, to the first action it held", async ({
+  page,
+}) => {
+  await createProject({ key: "WIDER", name: "Window widening" });
+  const issue = await createIssue({ project: "WIDER", title: "A menu the window empties" });
+  await page.addInitScript(() => {
+    localStorage.setItem("dispatch.issue.page:alice", "tabs");
+    localStorage.setItem("dispatch.shell.sidebar:alice", "shown");
+    localStorage.setItem("dispatch.shell.margin:alice", "shown");
+    localStorage.setItem("dispatch.shell.margin-width:alice", "384");
+  });
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  const row = page.locator('[data-control="control-row"]').filter({
+    has: page.getByLabel("Filter artifacts", { exact: true }),
+  });
+  const more = row.getByRole("button", { exact: true, name: "More" });
+  const newDocument = row.getByRole("button", { exact: true, name: "New document" });
+  await more.focus();
+  await page.setViewportSize({ height: 900, width: 1600 });
+  await expect(more).toHaveCount(0);
+  await expect(newDocument).toBeFocused();
+
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await expect(more).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByRole("menuitem", { name: "Upload" })).toBeFocused();
+  await page.setViewportSize({ height: 900, width: 1600 });
+  await expect(more).toHaveCount(0);
+  await expect(newDocument).toBeFocused();
+});
+
 // SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
 test("Space held on New document in More writes no space in the title that the press opens @webkit @firefox", async ({
   page,

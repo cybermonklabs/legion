@@ -226,6 +226,14 @@ function focusLeaves(noted: Element | undefined, event: FocusEvent): boolean {
   return event.relatedTarget !== null || document.activeElement !== event.target;
 }
 
+function inMoreMenu(row: HTMLElement, focused: Element): boolean {
+  const more = controlIn(row, CONTROL.moreMenu);
+  if (more === null) return false;
+  return (
+    more === focused || (more.getAttribute("aria-expanded") === "true" && !row.contains(focused))
+  );
+}
+
 const NO_ACTIONS: readonly BarActionProps[] = [];
 
 export interface PhoneRowOptions {
@@ -323,11 +331,11 @@ export function ControlRow<TData = unknown>({
   const panelRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<LineLayout | null>(null);
   const [open, setOpen] = useState(false);
-  const focused = useRef<{ element: Element; from: "action" | "chips" } | null>(null);
+  const focused = useRef<{ element: Element; from: "action" | "chips" | "more" } | null>(null);
   const focusedDisplay = useRef<Element | null>(null);
   const layoutBefore = useRef(layout);
 
-  const [narrowBar, narrowedByReader, byReader] = useNarrowBar(rowRef);
+  const [narrowBar, changedByReader, byReader] = useNarrowBar(rowRef);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
 
@@ -416,24 +424,33 @@ export function ControlRow<TData = unknown>({
     if (next !== null) landWhole(next);
   });
   const wasNarrow = useRef(narrowBar);
+  const displayWasInMore = useRef(displayInMore);
+  const inPlaceOfMore = (row: HTMLElement) => {
+    if (controlIn(row, CONTROL.moreMenu) !== null) return null;
+    const first = displayWasInMore.current ? controlIn(row, CONTROL.displayMenu) : null;
+    return first ?? row.querySelector<HTMLElement>("[data-bar-actions] button") ?? triggerNow();
+  };
   useLayoutEffect(() => {
     const refitted = causedByReader();
     layoutBefore.current = layout;
-    const narrowed = narrowBar && !wasNarrow.current;
+    const changed = narrowBar !== wasNarrow.current;
     wasNarrow.current = narrowBar;
     const held = focused.current;
     if (held === null || held.element.isConnected) return;
     focused.current = null;
     const ofChips = held.from === "chips";
-    const byTheReader = narrowed ? narrowedByReader.current : ofChips && refitted;
+    const ofMore = held.from === "more";
+    const byTheReader =
+      changed && (narrowBar || ofMore) ? changedByReader.current : ofChips && refitted;
     if (!byTheReader || !focusOnDocument() || rowRef.current === null) return;
     const lastChip = boxRef.current?.firstElementChild?.lastElementChild ?? null;
     const next = ofChips
       ? (moreRef.current ?? (lastChip === null ? triggerNow() : focusableOf(lastChip)))
-      : controlIn(rowRef.current, CONTROL.moreMenu);
+      : ofMore && !narrowBar
+        ? inPlaceOfMore(rowRef.current)
+        : controlIn(rowRef.current, CONTROL.moreMenu);
     if (next !== null) focusNoScroll(next);
   });
-  const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
     const moved = displayInMore && !displayWasInMore.current;
     displayWasInMore.current = displayInMore;
@@ -443,8 +460,7 @@ export function ControlRow<TData = unknown>({
     const menu = displayNow.current;
     if (!moved || menu === undefined || !menu.open) return;
     menu.onOpenChange(false);
-    if (!taken || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null)
-      return;
+    if (!taken || !changedByReader.current || !focusOnDocument() || rowRef.current === null) return;
     const more = controlIn(rowRef.current, CONTROL.moreMenu);
     if (more !== null) focusNoScroll(more);
   });
@@ -461,6 +477,8 @@ export function ControlRow<TData = unknown>({
     if (boxRef.current?.contains(element) === true) focused.current = { element, from: "chips" };
     else if (element.closest("[data-bar-actions]") !== null) {
       focused.current = { element, from: "action" };
+    } else if (inMoreMenu(event.currentTarget, element)) {
+      focused.current = { element, from: "more" };
     } else focused.current = null;
   };
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
