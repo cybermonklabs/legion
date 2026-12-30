@@ -250,6 +250,10 @@ type copyJSONImage func(kind, value string) (string, error)
 
 func keepJSONValue(_, value string) (string, error) { return value, nil }
 
+func copyJSONPerson(kind, value string) bool {
+	return kind == copyJSONTarget && strings.HasPrefix(value, "user:")
+}
+
 func (s *copyJSONShape) rewrite(raw []byte, image copyJSONImage) ([]byte, error) {
 	in := json.NewDecoder(bytes.NewReader(raw))
 	in.UseNumber()
@@ -476,13 +480,13 @@ func (c copyJSONColumn) each(ctx context.Context, q store.Queryer, private strin
 	return nil
 }
 
-func (c copyJSONColumn) rewritePrivate(ctx context.Context, tx pgx.Tx, private string, args []any, image copyJSONImage) error {
+func (c copyJSONColumn) rewriteRows(ctx context.Context, tx pgx.Tx, owner string, args []any, private, public copyJSONImage) error {
 	var changed []copyJSONRow
-	if err := c.each(ctx, tx, private, args, func(row copyJSONRow) error {
-		if !row.private {
-			return nil
+	if err := c.each(ctx, tx, owner, args, func(row copyJSONRow) error {
+		image, differs := public, false
+		if row.private {
+			image = private
 		}
-		differs := false
 		out, err := c.shape.rewrite(row.raw, func(kind, value string) (string, error) {
 			out, err := image(kind, value)
 			differs = differs || out != value
@@ -554,7 +558,7 @@ func scrubPrivateJSON(ctx context.Context, pool *store.Pool, privateProjects []s
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 		private, args := c.owner(schema, privateProjects)
-		if err := c.rewritePrivate(ctx, tx, private, args, privateJSONText(seedBase)); err != nil {
+		if err := c.rewriteRows(ctx, tx, private, args, privateJSONText(seedBase), keepJSONValue); err != nil {
 			return err
 		}
 		if err := checkpoint.commitStage(ctx, tx, stage, nil); err != nil {
@@ -608,6 +612,10 @@ func (x *copyPrivateIDs) readJSON(ctx context.Context, pool *store.Pool, columns
 				if kind == copyJSONProse || kind == copyJSONWord || kind == copyJSONTime {
 					return value, nil
 				}
+				if copyJSONPerson(kind, value) {
+					collect.reference(value)
+					return value, nil
+				}
 				eachWord(value, func(word string) {
 					x.taken[strings.ToLower(word)] = true
 					if !row.private {
@@ -641,7 +649,7 @@ func (m copyVersionMaps) rewriteJSON(ctx context.Context, tx pgx.Tx, columns []c
 		if c.table == "workflow_task_github_readiness_owed" {
 			owner, args = "true", nil
 		}
-		if err := c.rewritePrivate(ctx, tx, owner, args, func(kind, value string) (string, error) {
+		if err := c.rewriteRows(ctx, tx, owner, args, func(kind, value string) (string, error) {
 			switch kind {
 			case copyJSONProse, copyJSONWord, copyJSONTime:
 				return value, nil
@@ -651,6 +659,11 @@ func (m copyVersionMaps) rewriteJSON(ctx context.Context, tx pgx.Tx, columns []c
 				return m.branch(value)
 			}
 			return m.reference(value), nil
+		}, func(kind, value string) (string, error) {
+			if copyJSONPerson(kind, value) {
+				return m.reference(value), nil
+			}
+			return value, nil
 		}); err != nil {
 			return err
 		}

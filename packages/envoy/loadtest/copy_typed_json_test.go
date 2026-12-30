@@ -241,6 +241,42 @@ func TestAPrivateStoredDocumentHoldsNoWordOfItsProject(t *testing.T) {
 	}
 }
 
+// TestAThreadNoticeOfAPublicImportHoldsNoPrivateLogin scrubs a public issue's import whose notices are for three
+// people, a session and a role. The server shows a thread's notice to its recipient alone, so the import proves
+// no login public. One login stands in a private issue's row too, and one in the list of people alone: each gets
+// one made-up login in every column. The login of the public issue's author stays, and so do the session, the
+// role and the rest of the import.
+func TestAThreadNoticeOfAPublicImportHoldsNoPrivateLogin(t *testing.T) {
+	t.Parallel()
+	target := openCopyDocuments(t, copyPublicText(`
+insert into user_issue_state (login, issue_key) values ('zorblatt', 'QUOKKA-1'), ('marrowby', 'QUOKKA-1');
+insert into people (email, name) values ('quillfen', 'quillfen');
+update issues set created_by = '{"kind":"user","id":"marrowby"}' where key = 'KEY-1';
+insert into workflow_task_imports (issue_key, import_id, contents) values ('KEY-1', '@40', '{"import_id":"@40","attempts":[],"notices":[
+	{"id":"@41","kind":"thread","state":"unread","recipient":"user:zorblatt","source_id":"@41","owed_at":"2026-01-02T03:04:05Z","thread_version":1},
+	{"id":"@42","kind":"thread","state":"unread","recipient":"user:marrowby","source_id":"@42","owed_at":"2026-01-02T03:04:05Z","thread_version":1},
+	{"id":"@43","kind":"message","state":"pending","recipient":"session:fixture-session","source_id":"@43","owed_at":"2026-01-02T03:04:05Z"},
+	{"id":"@45","kind":"thread","state":"unread","recipient":"user:quillfen","source_id":"@45","owed_at":"2026-01-02T03:04:05Z","thread_version":1},
+	{"id":"@44","kind":"message","state":"pending","recipient":"role:KEY.controller","source_id":"@44","owed_at":"2026-01-02T03:04:05Z"}]}');`))
+	read := func() string {
+		return readCopyDocument(t, target, "workflow_task_imports", "contents", "issue_key", "WORK-1")
+	}
+	source := read()
+	if _, _, err := scrubPrivateData(t.Context(), target, nil, 7, nil); err != nil {
+		t.Fatalf("scrub the private issue: %v", err)
+	}
+	var shared, email, name string
+	if err := target.Pool.QueryRow(t.Context(), `select s.login, p.email, p.name from user_issue_state s cross join people p where s.login <> 'marrowby'`).Scan(&shared, &email, &name); err != nil {
+		t.Fatal(err)
+	}
+	if shared == "zorblatt" || email == "quillfen" || name != email {
+		t.Errorf("the private issue's row holds the login %q, and the list of people %q named %q; want made-up logins, and one for the same person", shared, email, name)
+	}
+	if got, want := read(), strings.NewReplacer("user:zorblatt", "user:"+shared, "user:quillfen", "user:"+email).Replace(source); got != want || strings.Contains(got, "zorblatt") || strings.Contains(got, "quillfen") {
+		t.Errorf("the public import is\n%s\nwant the logins that the other columns hold,\n%s", got, want)
+	}
+}
+
 const copyRoleTasks = `[{"id":"{w}-task","type":"review","role":"tester","text":"the {b} work of {W}","block_id":"b1"},{"id":"ship","role":"{w}-role","text":"the {b} work of {W}","needs":["{w}-task"]},{"id":"{w}-join","type":"joining","role":"joiner","text":"the {b} work of {W}"},{"id":"{w}-build","type":"implementation","role":"implementer","text":"the {b} work of {W}"}]`
 
 // TestAPrivatePlanOfRoleTasksIsCopied scrubs a private plan whose tasks name a role and no steps, as
