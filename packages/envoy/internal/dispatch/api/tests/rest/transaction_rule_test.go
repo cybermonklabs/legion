@@ -728,7 +728,9 @@ func TestTheBoundOfAWriteCountsItsTransactionAndNotItsWait(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	server := &core.Server{Deps: core.Deps{Store: storetest.Open(t)}}
-	lock := func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, store.IssueOwner("BOUND-1")) }
+	lock := func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner("BOUND-1"))
+	}
 	first, err := server.BeginInTurn(ctx, lock)
 	if err != nil {
 		t.Fatalf("open the write that the other one waits for: %v", err)
