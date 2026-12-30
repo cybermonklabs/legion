@@ -10,7 +10,7 @@ import { graphNode } from "./__tests__/graph-fixture";
 import { heldSession } from "./__tests__/held-session";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
-import { answerIssuePatches } from "./__tests__/send-answers";
+import { answerAskHandOns, answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
@@ -24,7 +24,12 @@ import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
-import { inboxIssue, widenToReadingPane } from "./features/inbox/inbox-page-fixture";
+import {
+  handOnFromMenu,
+  inboxIssue,
+  mockPeople,
+  widenToReadingPane,
+} from "./features/inbox/inbox-page-fixture";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
@@ -308,6 +313,76 @@ test("a sign-in from another tab leaves nothing that the person before had read"
     narrow();
   }
 });
+
+test.each(["at once", "after the session of the person before ended"])(
+  "a hand-on still out when another person signs in %s puts nothing of the person before back",
+  async (when) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const sockets = installFakeLiveSockets();
+    let login: string | null = "alice";
+    const whoAmI = spyOn(api, "whoAmI").mockImplementation(async () => {
+      if (login === null) throw new ApiError(401, { code: "NO_IDENTITY", error: "sign in" });
+      return { event_head: "0", kind: "user", login };
+    });
+    const alicesInbox = [
+      inboxIssue("ask-hers", "CORE-1", "Does Alice ship it?", { asked_of: "alice" }),
+      inboxIssue("ask-his", "CORE-2", "Does Bob ship it?", { asked_of: "bob" }),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockImplementation(() =>
+      login === "alice" ? Promise.resolve(alicesInbox) : new Promise(() => {})
+    );
+    const handedOn = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
+    const spies = [
+      getInbox,
+      mockPeople(),
+      spyOn(api, "listIssues").mockResolvedValue([]),
+      spyOn(api, "listProjects").mockResolvedValue([]),
+      spyOn(api, "getMyState").mockResolvedValue({}),
+    ];
+    const queryClient = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <QueryClientProvider client={queryClient}>
+          <AuthGate />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const otherTab = new BroadcastChannel("dispatch-sign-in");
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      await screen.findAllByText("Does Alice ship it?");
+      await handOnFromMenu(user, document.body, "bob");
+      await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(1));
+
+      if (when !== "at once") {
+        login = null;
+        act(() => otherTab.postMessage(null));
+        await screen.findByRole("link", { name: "Sign in with Google" });
+      }
+      login = "bob";
+      act(() => otherTab.postMessage("bob"));
+      await screen.findByText(wholeText("Signed in as bob"));
+      await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
+      await settle();
+      expect(JSON.stringify(queryClient.getQueriesData({}))).not.toContain("ship it?");
+      expect(screen.queryAllByText("Does Bob ship it?")).toEqual([]);
+      expect(writesOf(queryClient).rows()).toEqual([]);
+    } finally {
+      otherTab.close();
+      view.unmount();
+      liveSocketFor(queryClient).close();
+      queryClient.clear();
+      sockets.restore();
+      whoAmI.mockRestore();
+      handedOn.mockRestore();
+      for (const spy of spies) spy.mockRestore();
+      narrow();
+    }
+  }
+);
 
 test("a lapsed session keeps every write, and the same person's sign-in resumes them", async () => {
   jest.useFakeTimers();
