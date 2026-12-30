@@ -53,8 +53,9 @@ func readEventAsks(sessionID string, text frameprojects.Text) (read eventAsks, e
 	own := func(project string) bool { return project != "" && project == text.Owner }
 	read = cutForAsks(text, frameprojects.Reader{Session: sessionID, SeesResult: own})
 	if hidden := read.unread; hidden != "" {
+		everything := func() bool { return true }
 		read = cutForAsks(text, frameprojects.Reader{
-			Session: sessionID, SeesResult: func(string) bool { return true }, SeesUnknownQuote: func() bool { return true },
+			Session: sessionID, SeesResult: func(string) bool { return true }, SeesUnknownQuote: everything, SeesCutReferences: everything,
 		})
 		if len(read.asks.Results) > 0 {
 			read.asks.ResultsUnread = hidden
@@ -74,7 +75,7 @@ func readEventAsks(sessionID string, text frameprojects.Text) (read eventAsks, e
 }
 
 func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read eventAsks) {
-	seesResult, seesQuote := reader.SeesResult, reader.SeesUnknownQuote
+	seesResult, seesQuote, seesCutReferences := reader.SeesResult, reader.SeesUnknownQuote, reader.SeesCutReferences
 	reader.Sees = func(project string) bool {
 		if project != "" {
 			read.referenced = append(read.referenced, project)
@@ -94,8 +95,12 @@ func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read even
 		return false
 	}
 	reader.SeesUnknownQuote = func() bool {
-		read.asks.Unplaced = true
+		read.asks.Unplaced, read.asks.Quote = true, true
 		return seesQuote != nil && seesQuote()
+	}
+	reader.SeesCutReferences = func() bool {
+		read.asks.Unplaced = true
+		return seesCutReferences != nil && seesCutReferences()
 	}
 	if _, err := text.Cut(reader); err != nil {
 		return eventAsks{unread: frameUnread(err).reason}
@@ -125,18 +130,15 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	if m.private == nil && !facts.PrivateRecord {
 		return framePasses()
 	}
-	held, service := m.privateScope(sessionID)
+	held := m.privateScope(sessionID)
 	if facts.PrivateRecord {
 		verdict := framePasses()
 		if facts.Unread != "" {
 			verdict = frameDrops(facts.Unread)
-		} else if !slices.ContainsFunc(facts.Projects, func(project string) bool { return slices.Contains(held.projects, project) }) {
+		} else if !slices.ContainsFunc(facts.Projects, func(project string) bool { return slices.Contains(held.receives, project) }) {
 			verdict = frameDrops(withheldPrivateProject)
 		}
-		return m.privateRecordAccess(held, service, verdict, recordedAsks(facts))
-	}
-	if service {
-		return framePasses()
+		return m.privateRecordAccess(held, verdict, recordedAsks(facts))
 	}
 	if verdict := privateListVerdict(facts.OriginFamily, m.private.present); verdict.action != framePass {
 		return verdict
@@ -166,7 +168,10 @@ func recordedAsks(facts session.ExpiryAccessFacts) func(*privateReader) frameVer
 		if hidden && asks.ResultsUnread != "" {
 			return frameDrops(asks.ResultsUnread)
 		}
-		if asks.Unplaced {
+		switch {
+		case asks.Quote:
+			reader.seesUnknownQuote()
+		case asks.Unplaced:
 			reader.seesUnplaced()
 		}
 		return reader.settled(framePasses())

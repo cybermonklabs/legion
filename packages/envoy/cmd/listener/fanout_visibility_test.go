@@ -56,7 +56,7 @@ func TestSlackWaitsForAReadablePrivateList(t *testing.T) {
 			if projects, _, err := privateFrameProjects(scope); err != nil || len(projects) != 0 {
 				t.Fatalf("Slack fixture names projects %v, %v; want no independently permitted project", projects, err)
 			}
-			got := privateFrameVerdict(sessionScope{known: true, projects: []string{"INFRA"}}, list.current, list.present, scope)
+			got := privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}}, list.current, list.present, scope)
 			if got.action != row.want || got.reason != "" {
 				t.Fatalf("Slack with %s private list: action %d, reason %q; want action %d without a refusal", row.name, got.action, got.reason, row.want)
 			}
@@ -101,6 +101,10 @@ func TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes(t *testing.T
 	t.Parallel()
 	const subject = "notifications.slack.T01234567.C01234567.message"
 	rules := newRulesBothWays(t, "ses_slack_record")
+	const tokenless = "ses_slack_tokenless"
+	if err := rules.sessions.Put(tokenless, session.SessionEntry{MachineID: "test-machine", CredentialAt: time.Now().UnixMilli()}); err != nil {
+		t.Fatalf("register %s: %v", tokenless, err)
+	}
 	frame := checkedStoredFrame(t, subject, []byte(`{"source":"slack","topic":"`+subject+`","payload":"private channel text"}`))
 	for _, row := range []struct {
 		name string
@@ -112,10 +116,46 @@ func TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			relays := &sessionRelays{sessions: rules.sessions, private: row.list}
-			delivered := relays.privateCheckedWithholds(rules.sessionID, subject, frame)
-			recorded := relays.expiryVerdict(rules.sessionID, relays.expiryCheckedAccessFacts(rules.sessionID, subject, frame))
-			if delivered.action != row.want || recorded.action != row.want {
-				t.Fatalf("Slack with the %s: its delivery is judged %d and its record %d, want both %d", row.name, delivered.action, recorded.action, row.want)
+			for _, sessionID := range []string{rules.sessionID, tokenless} {
+				delivered := relays.privateCheckedWithholds(sessionID, subject, frame)
+				recorded := relays.expiryVerdict(sessionID, relays.expiryCheckedAccessFacts(sessionID, subject, frame))
+				if delivered.action != row.want || recorded.action != row.want {
+					t.Fatalf("Slack to %s with the %s: its delivery is judged %d and its record %d, want both %d", sessionID, row.name, delivered.action, recorded.action, row.want)
+				}
+			}
+		})
+	}
+}
+
+func TestAFollowedWakeForSlackNeedsNoPrivateList(t *testing.T) {
+	t.Parallel()
+	const channel = "notifications.slack.T01234567.C01234567.message"
+	for _, row := range []struct {
+		name  string
+		state func(*privateProjects)
+	}{
+		{"unread_list", func(*privateProjects) {}},
+		{"absent_bucket", func(list *privateProjects) { list.recordAbsent(errPrivateProjectsUnsynced, list.now()) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			list := unreadPrivateList(harness)
+			row.state(list)
+			rig := startFollowedWakeRig(t, harness, stoppedMemberAndOutsider(t, harness), list)
+			acks := watchHarnessAcks(t)
+			item := listenerTestEnvelope(channel, "slack-wakes-without-a-list")
+			run := startEnvelopeDeliveryThrough(t, harness, rig.handler, wakeOutsider, item)
+			if answer := acks.answer(t, run.consumer, run.seq, 1); !answer.acknowledged() {
+				t.Fatalf("Slack wake with the %s: the handler sent %s at the first delivery, want an acknowledgement", row.name, answer)
+			}
+			rig.requireWoken(t, channel, wakeMember, wakeOutsider)
+			relays := &sessionRelays{sessions: harness.sessions, private: list}
+			message := bus.SessionMessage{Subject: channel, Data: marshalListenerEnvelope(t, item)}
+			for _, sessionID := range []string{wakeMember, wakeOutsider} {
+				if got := relays.privateWithholds(sessionID, message); got.action != frameGiveBack {
+					t.Errorf("the relay of %s judged the Slack message with the %s: action %d, want it given back", sessionID, row.name, got.action)
+				}
 			}
 		})
 	}

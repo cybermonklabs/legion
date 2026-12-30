@@ -19,13 +19,15 @@ body: |-
   unreadable topic or role field is refused as `forged_topic`, and so is a doubled field of the
   envelope, whose key stands twice or in another case; on every subject the listener reads a
   stored message by its exact keys alone. A role subject whose claim is invalid still reports
-  `no_holder`. Broker-token sessions' Slack frames wait while the private-project list cannot be
+  `no_holder`. Every session's Slack messages wait while the private-project list cannot be
   read, has passed its freshness bound, or is only the absent reading of a missing or unsynced
-  bucket. Service sessions pass by design. Expiry uses the same rule, including for records from
-  an earlier build whose origin family is unknown. So on a listener that never gets a synced
-  list, as one without Dispatch, a broker-token session gets no Slack message and no notice of
-  its loss: the stream drops each one after 72 hours. The log line about the missing list and
-  the help of `envoy_private_projects_absent` say so.
+  bucket. A stopped session is woken for a Slack message at once, since the wake holds none
+  of its text. Expiry uses the same rule as delivery, including for records from an earlier
+  build whose origin family is unknown. So on a listener that never gets a synced list, as one
+  without Dispatch, no session gets a Slack message or a notice of its loss: the stream drops
+  each one after 72 hours. A listener that connects as a static NATS user has an empty list, so
+  it delivers Slack. The log line about the missing list and the help of
+  `envoy_private_projects_absent` say so.
 time: 2026-12-29T07:45:00Z
 custom:
     Issue: INFRA-8633
