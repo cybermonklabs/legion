@@ -76,8 +76,9 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 // worker evidence waits, up to its Jobs' deadline and end grace; the end of each such first read
 // calls wake. After a lost connection, a watch reads its objects once and opens again after the
 // last change it delivered, or after that read where the cluster can no longer resume there. A
-// worker's Job or pod that a watch saw and that such a read lacks counts as deleted. A watch
-// that did not open opens again from the same place, with no read.
+// worker's Job or pod that a watch saw and that a read lacks counts as deleted only where the
+// watch opens after that read. A watch that did not open opens again from the same place, with no
+// read.
 func (t *BuildTester) Watch(ctx context.Context, wake func()) {
 	query := func(resource string) BuildWatchQuery {
 		return BuildWatchQuery{Resource: resource, Label: t.Settings.TokenLabel}
@@ -135,6 +136,7 @@ func buildWatchWait(last time.Duration) time.Duration {
 func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager bool, source BuildWatchSource, q BuildWatchQuery, wake func()) {
 	var wait time.Duration
 	var listed, resume string
+	var list []BuildWatchObject
 	for {
 		if wait > 0 && t.clock().Sleep(ctx, wait) != nil {
 			return
@@ -149,11 +151,13 @@ func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager boo
 				wait = buildWatchWait(wait)
 				continue
 			}
-			t.observe(cluster, q.Resource, manager, batch, wake)
 			listed = batch.Version
-			if resume == "" {
+			fresh := resume == ""
+			if fresh {
 				resume = listed
 			}
+			list = batch.Objects
+			t.observe(cluster, q.Resource, manager, batch, fresh, wake)
 		}
 		delivered := false
 		consume := func(b BuildWatchBatch) error {
@@ -161,12 +165,15 @@ func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager boo
 			if b.Version != "" {
 				resume = b.Version
 			}
-			t.observe(cluster, q.Resource, manager, b, wake)
+			t.observe(cluster, q.Resource, manager, b, false, wake)
 			return nil
 		}
 		err := source.Watch(ctx, q, resume, consume)
-		if errors.Is(err, ErrBuildWatchExpired) && resume != listed && ctx.Err() == nil {
+		if errors.Is(err, ErrBuildWatchExpired) && resume != listed && !delivered && ctx.Err() == nil {
 			resume = listed
+			if !manager {
+				t.reconcileList(cluster, q.Resource, list, wake)
+			}
 			err = source.Watch(ctx, q, resume, consume)
 		}
 		if ctx.Err() != nil {
@@ -191,7 +198,7 @@ func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager boo
 	}
 }
 
-func (t *BuildTester) observe(cluster, resource string, manager bool, batch BuildWatchBatch, wake func()) {
+func (t *BuildTester) observe(cluster, resource string, manager bool, batch BuildWatchBatch, reconcile bool, wake func()) {
 	t.mu.Lock()
 	w := t.watchedLocked()
 	list := buildListKey(cluster, resource)
@@ -203,7 +210,7 @@ func (t *BuildTester) observe(cluster, resource string, manager bool, batch Buil
 	if first {
 		w.workerLists[list] = true
 	}
-	if !manager && batch.Snapshot && w.reconcileLocked(cluster, resource, batch.Objects) {
+	if reconcile && !manager && batch.Snapshot && w.reconcileLocked(cluster, resource, batch.Objects) {
 		changed = true
 	}
 	for _, o := range batch.Objects {
@@ -219,6 +226,15 @@ func (t *BuildTester) observe(cluster, resource string, manager bool, batch Buil
 			w.changed[o.Token], changed = true, true
 		}
 	}
+	t.mu.Unlock()
+	if changed && wake != nil {
+		wake()
+	}
+}
+
+func (t *BuildTester) reconcileList(cluster, resource string, objects []BuildWatchObject, wake func()) {
+	t.mu.Lock()
+	changed := t.watchedLocked().reconcileLocked(cluster, resource, objects)
 	t.mu.Unlock()
 	if changed && wake != nil {
 		wake()
@@ -360,6 +376,12 @@ func (t *BuildTester) forget(key string, run buildRunState) {
 	}
 }
 
+func (t *BuildTester) forgetRun(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.watchedLocked().forgetLocked(key)
+}
+
 func (w *buildWatched) forgetLocked(key string) {
 	if w.retired != nil {
 		w.retired[key] = true
@@ -464,11 +486,11 @@ func (t *BuildTester) completedManagerJob(j *buildJobState) (BuildJob, bool) {
 	return job, seen && j.admitted && job.Complete
 }
 
-func deletedWorkerCopy(run buildRunState, observed map[string]map[string]buildObserved) (*buildJobState, string) {
+func deletedWorkerCopy(run buildRunState, observed map[string]map[string]buildObserved, manager map[string]BuildJob) (*buildJobState, string) {
 	for _, name := range run.order {
 		j := run.jobs[name]
 		seen, ok := observed[name][j.worker]
-		if !ok || !j.admitted || j.lost != "" {
+		if !ok || !j.admitted || j.lost != "" || manager[j.name].Complete {
 			continue
 		}
 		for _, job := range seen.jobs {

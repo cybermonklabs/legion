@@ -140,7 +140,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	t.track(key, run)
 	defer func() {
 		if err == nil && result.State != BuildPending {
-			t.forget(key, run)
+			t.readAgain(key)
 		}
 	}()
 	if run.lost != "" {
@@ -211,7 +211,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if run.lost != "" {
 		return t.cleanupLost(ctx, s, push.N, run, now)
 	}
-	if j, why := deletedWorkerCopy(run, observed); j != nil {
+	if j, why := deletedWorkerCopy(run, observed, seen); j != nil {
 		return t.lose(ctx, s, push.N, jobs, j, why, now)
 	}
 	for _, j := range jobs {
@@ -455,18 +455,18 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	if err != nil {
 		return false, err
 	}
-	observed, completed := t.completedManagerJob(j)
 	var job BuildJob
 	switch {
-	case len(byToken) == 0 && completed:
+	case len(byToken) == 0:
+		observed, completed := t.completedManagerJob(j)
+		if !completed {
+			return lose("the manager holds no Job with its run token")
+		}
 		job = observed
 	case len(byToken) != 1 || byToken[0].Name != j.jobName || byToken[0].UID != j.uid:
 		names := make([]string, len(byToken))
 		for i, b := range byToken {
 			names[i] = b.Name + "/" + b.UID
-		}
-		if len(byToken) == 0 {
-			return lose("the manager holds no Job with its run token")
 		}
 		return lose(fmt.Sprintf("the manager holds %d Jobs with its run token: %s", len(byToken), strings.Join(names, ", ")))
 	default:
@@ -474,10 +474,11 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 		if job, found, err = t.Manager.GetJob(ctx, j.jobName); err != nil {
 			return false, err
 		}
-		if !found && !completed {
-			return lose("the Job is gone from the manager")
-		}
 		if !found {
+			observed, completed := t.completedManagerJob(j)
+			if !completed {
+				return lose("the Job is gone from the manager")
+			}
 			job = observed
 		}
 	}
@@ -657,7 +658,11 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		}
 		e.FailedParts = append(e.FailedParts, part)
 	}
-	return t.append(ctx, s, push, e)
+	if err := t.append(ctx, s, push, e); err != nil {
+		return err
+	}
+	t.forgetRun(buildRunKey(s.Repo, s.ID, push))
+	return nil
 }
 
 func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string) error {
