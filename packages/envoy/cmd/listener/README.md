@@ -597,13 +597,13 @@ During a roll two builds run for one machine id, and each must deliver what the 
 A listener build without the delivery lease, whose `/healthz` carries no `role`, binds the durable with `nats.Bind`.
 An earlier build with `ENVOY_CONSUMER_NAMES=fresh` is bound to a consumer of another name, for which this build does not wait: stop it before the first pod of this build starts (`packages/envoy/deploy/README.md`, "Moving a listener off a fresh durable name").
 Run one with fixed names beside this build only during a roll from the old build to this one:
-this build's lease holder waits out a push binding unless the record carries `stale_binding` and the durable has this build's policy.
+this build's lease holder waits out a push binding unless the record carries `stale_binding` and the durable has this build's policy at an address of this listener.
 Once the binding ends, it subscribes at the next poll, within a second, unless the old build left messages outstanding.
 Then it first allows up to one ack wait of this build (6 s) for the old build to acknowledge its messages.
 Past 135 s over that whole loop it logs `lease holder cannot deliver from the durable` at ERROR, and again every 5 min, which the AWS `subscribe-exhausted` alarm matches; it never exits for it.
 
 A build without the lease writes its own policy before each bind.
-A holder that finds an unbound durable under another policy subscribes on a new deliver subject, proves that subscription, then moves the durable to it while correcting the policy.
+A holder that finds an unbound durable under another policy, or at an address that is not under this listener's reply prefix, subscribes on a new deliver subject, proves that subscription, then moves the durable to it while correcting the policy.
 It receives only once the durable names that subject, from the update's answer or a later read.
 An old build whose link returns then receives nothing on its old subject.
 Two pods of this build keep the durable's subject.

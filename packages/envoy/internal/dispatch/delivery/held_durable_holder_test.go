@@ -50,7 +50,7 @@ func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecor
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				pool, ctx := deliveryTestPool(t)
-				config := deliveryConsumerConfig(tuningFor(t))
+				config := atFreshInbox(deliveryConsumerConfig(tuningFor(t)))
 				d := built.durable(t, deliveryTestLeases(t, pool), config)
 				d.holdClock = fakeIntakeClock()
 				holdName := intakeHoldName(d.name)
@@ -102,7 +102,7 @@ func TestTheHandlingOfAHolderThatLostItsFencedHoldWritesNothingOnceASuccessorBou
 	if _, err := pool.Exec(ctx, `create table fenced_writes (holder text primary key)`); err != nil {
 		t.Fatal(err)
 	}
-	config := deliveryConsumerConfig(tuningFor(t))
+	config := atFreshInbox(deliveryConsumerConfig(tuningFor(t)))
 	bind := func(who string) (*heldDurable, context.Context) {
 		t.Helper()
 		d := newHeldDurable(tuningFor(t), nil, deliveryTestLeases(t, pool), func(*intakeTuning) natsgo.ConsumerConfig { return config },
@@ -170,7 +170,7 @@ func TestAFoundDurablesSavedFloorControlsItsGapAndAFailedGapWriteKeepsThatFloor(
 					t.Fatalf("publish before the saved start: %v", err)
 				}
 			}
-			config := startingAt(deliveryConsumerConfig(tuningFor(t)), 10)
+			config := startingAt(atFreshInbox(deliveryConsumerConfig(tuningFor(t))), 10)
 			created, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config)
 			if err != nil {
 				t.Fatalf("create the unbound durable at 10: %v", err)
