@@ -210,6 +210,19 @@ leadsearch() { local s l; for l in minute no-minute old-lead; do lead_copy $l tr
     for l in minute no-minute old-lead; do echo "lead-$l-true:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; echo "lead-$l-true:wayASim:initProfile(\"cutCases\"):AtLeastOnce:$s"; done; done |
     xargs -d '\n' -P "${P:-6}" -I{} bash -c 'alone_one "$1"' _ {} | sort
   cat "$work"/alone.*.brief 2>/dev/null | head -1500; return 0; }
+# The search near one loss: VALUE:PROFILE:STEP:SEED. The form without the repair shows whether it reaches the order.
+nearloss_one() { local v prof st seed out e; IFS=: read -r v prof st seed <<< "$1"; out="$work/nl/$v.$prof.$st.$seed"
+  timeout -k 10 "$LIMIT" "$q" run "$work/nl/$v/way_a_loss_near.qnt" --main wayALossNear --init "initProfile(\"$prof\")" --step "$st" --invariants AtLeastOnce --witnesses lossHiddenSeen numbersSignSeen placeSignSeen --max-steps 50 --max-samples 20000 --seed "$seed" --mbt --out-itf "$out.itf.json" --verbosity 2 > "$out" 2>&1; e=$?
+  echo "NEARLOSS $v $prof $st seed=$seed exit=$e states=$(grep -c '^\[State' "$out") $(grep -oE '(lossHiddenSeen|numbersSignSeen|placeSignSeen) was observed in [0-9]+' "$out" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')"
+  [ $e -gt 1 ] && tail -4 "$out" | cut -c1-300
+  [ $e = 1 ] && { echo "##### $v $prof $st seed=$seed"; node $d/itf.cjs "$out.itf.json" 200 | grep -vE 'log\.ents\[[0-9]+\]\.(before|built|count|ended|firstWrite|fw|fwr|gen|ofSeq|ofWrite|ro|sees|since|stay|topics|write):|pend\[|^  wire|ghost\.(due|topic)|env\.(wid|stored)'; } > "$out.brief"; return 0; }
+export -f nearloss_one
+lossnear() { local v prof st s; mkdir -p "$work/nl"
+  for v in off minute no-minute old-lead no-numbers; do lead_copy $v true; mkdir -p "$work/nl/$v"; cp "$d/lead-$v-true.qnt" "$work/nl/$v/way_a.qnt"; cp $d/way_a_loss_near.qnt "$work/nl/$v/"; done
+  "$q" typecheck "$work/nl/off/way_a_loss_near.qnt" || return 1
+  for v in off minute no-minute old-lead no-numbers; do for s in 0x91 0x5e1707 0xc0ffee; do for st in listLoss:step cutCases:step cutCases:stepTaken; do echo "$v:$st:$s"; done; done; done |
+    xargs -d '\n' -P "${P:-7}" -I{} bash -c 'nearloss_one "$1"' _ {} | sort | tee "$work/lossnear.out"
+  cat "$work"/nl/*.0x91.brief 2>/dev/null | head -1500; ! grep -qE 'exit=([2-9]|[0-9]{2,})' "$work/lossnear.out"; }
 # The lost message on the form of the shared part's author, in both modes, with the states of one run.
 theirs() { local mode bad=0 t
   for mode in single-own batch; do t="$work/theirs-$mode"; mkdir -p "$t" && cp $d/way_a_loss_in_round.qnt "$t/" && sed "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" $d/working.qnt > "$t/way_a.qnt"
@@ -268,6 +281,7 @@ for want in "$@"; do
     leadlook) step leadlook leadlook || rc=1 ;;
     leadsearch) step leadsearch leadsearch || rc=1 ;;
     losssearch) step losssearch losssearch || rc=1 ;;
+    lossnear) step lossnear lossnear || rc=1 ;;
     theirs) step theirs theirs || rc=1 ;;
     whys) step whys whys || rc=1 ;;
     forms) step forms forms || rc=1 ;;
