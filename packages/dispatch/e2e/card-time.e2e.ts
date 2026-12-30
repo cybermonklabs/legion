@@ -1,10 +1,67 @@
 /** @stack real the time until a decision's card is on the screen, from the real server */
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { Agent, request as httpRequest } from "node:http";
+import { createSecureServer } from "node:http2";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import type { Page } from "@playwright/test";
 
-import { createIssue, createProject, editArtifact } from "./api";
+import { baseUrl, createIssue, createProject, editArtifact } from "./api";
 import { DECISION_BLOCK, INBOX, seedInbox } from "./inbox-reading-pane";
 import { test } from "./test";
 import { asUser } from "./users";
+
+const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "host"]);
+
+async function h2Front(): Promise<{ origin: string; close: () => void }> {
+  const dir = mkdtempSync(join(tmpdir(), "card-time-"));
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+    "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"),
+  ], { stdio: "ignore" });
+  const target = new URL(baseUrl);
+  const agent = new Agent({ keepAlive: true, maxSockets: 64 });
+  const server = createSecureServer(
+    { allowHTTP1: true, cert: readFileSync(join(dir, "cert.pem")), key: readFileSync(join(dir, "key.pem")) },
+    (req, res) => {
+      const headers: Record<string, string | string[]> = {};
+      for (const [name, value] of Object.entries(req.headers)) {
+        if (name.startsWith(":") || HOP.has(name) || value === undefined) continue;
+        headers[name] = value;
+      }
+      headers.host = target.host;
+      if (typeof headers.origin === "string") headers.origin = target.origin;
+      const upstream = httpRequest(
+        { agent, headers, host: target.hostname, method: req.method, path: req.url, port: target.port },
+        (answer) => {
+          const out: Record<string, string | string[]> = {};
+          for (const [name, value] of Object.entries(answer.headers)) {
+            if (HOP.has(name) || value === undefined) continue;
+            out[name] = value;
+          }
+          res.writeHead(answer.statusCode ?? 502, out);
+          answer.pipe(res);
+        }
+      );
+      upstream.on("error", () => {
+        if (!res.headersSent) res.writeHead(502);
+        res.end();
+      });
+      req.pipe(upstream);
+    }
+  );
+  const { promise, resolve } = Promise.withResolvers<void>();
+  server.listen(0, "127.0.0.1", () => resolve());
+  await promise;
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  return { close: () => server.close(), origin: `https://127.0.0.1:${port}` };
+}
+
+let FRONT: { origin: string; close: () => void } | undefined;
+const PROTOCOL = process.env.CARD_TIME_H2 === "1" ? "h2" : "h1";
 
 interface Profile {
   readonly cpu: number;
@@ -60,7 +117,10 @@ async function sample(
   profile: Profile,
   run: number
 ): Promise<void> {
-  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  const context = await asUser(browser, "alice", {
+    ignoreHTTPSErrors: true,
+    viewport: { height: 900, width: 1440 },
+  });
   try {
     const tab = await context.newPage();
     const cdp = await context.newCDPSession(tab);
@@ -96,7 +156,7 @@ async function sample(
       });
     }
     await watch(tab, card);
-    await tab.goto(path, { timeout: 120_000 });
+    await tab.goto(FRONT === undefined ? path : `${FRONT.origin}${path}`, { timeout: 120_000 });
     await tab.locator(card).first().waitFor({ state: "visible", timeout: 120_000 });
     const read = await tab.evaluate(() => {
       const paint = performance.getEntriesByName("first-contentful-paint")[0];
@@ -120,7 +180,7 @@ async function sample(
     });
     const errors = await tab.getByText("Could not load your inbox.").count();
     console.log(
-      `CARDTIME ${JSON.stringify({ dist: LABEL, errors, page, profile: profile.name, run, ...read })}`
+      `CARDTIME ${JSON.stringify({ dist: LABEL, errors, page, profile: profile.name, protocol: PROTOCOL, run, ...read })}`
     );
     if (origin !== undefined) {
       const zero = origin;
@@ -136,7 +196,7 @@ async function sample(
         };
       });
       console.log(
-        `CARDTRACE ${JSON.stringify({ card: read.card, dist: LABEL, fcp: read.fcp, page, profile: profile.name, rows, run })}`
+        `CARDTRACE ${JSON.stringify({ card: read.card, dist: LABEL, fcp: read.fcp, page, profile: profile.name, protocol: PROTOCOL, rows, run })}`
       );
     }
   } finally {
@@ -146,6 +206,7 @@ async function sample(
 
 test("time until the decision's card is on the screen", async ({ browser }) => {
   test.setTimeout(3_600_000);
+  FRONT = PROTOCOL === "h2" ? await h2Front() : undefined;
   await seedInbox();
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -178,4 +239,5 @@ test("time until the decision's card is on the screen", async ({ browser }) => {
       }
     }
   }
+  FRONT?.close();
 });
