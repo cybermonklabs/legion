@@ -499,6 +499,10 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	}
 }
 
+func (h *testHooks) parkBeforeLock(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseBeforeLock)
+}
+
 func (h *testHooks) parkAfterFirstAppend(logger *slog.Logger, artifactID string) {
 	h.parkLiveWrite(logger, artifactID, PauseAfterFirstAppend)
 }

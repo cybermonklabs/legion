@@ -49,7 +49,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 	if err := s.askBeforeLock(ctx, artifactID); err != nil {
 		return nil, nil, s.failedBeforeLock("dispatch: the question to the other servers before a document edit's lock failed", artifactID, err)
 	}
-	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
+	defer s.hooks.parkBeforeLock(s.logger, artifactID)
 	edit, err := s.preload(ctx, artifactID)
 	if err != nil {
 		return nil, nil, err
