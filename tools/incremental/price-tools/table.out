@@ -1,0 +1,39 @@
+farm: bundle 270 of lakeside-ptable, gs://theorem-build-io/out/legion/infra-9656-lean-short/20261230T050138Z-farm/out-270.log
+farm: 527 files, 527 written, 0 taken away
+ls: cannot access '/proc/3475175': No such file or directory
+ls: cannot access '/proc/3475188': No such file or directory
+lspt: load 35.84 31.84 39.22; processes 259; kernel 6.18.66+; 44 processors
+lakeside built with 0
+after built with 0
+before built with 0
+load before the runs: 35.32 32.37 39.01
+from nothing: 8.4 s, 20 native steps ran
+plain: units that ran: ['Fast:', 'Fast.A:', 'Fast.A:c.o:', 'Fast.A:dynlib:', 'Fast.B:', 'Fast.C:', 'Fast.C:c.o:', 'Fast.C:dynlib:', 'Fast.Deep.More:', 'Fast.Deep.More.Two:', 'Fast.Deep.One:', 'Fast:shared:', 'Top:', 'Use:']; native: ['Fast.A:c.o', 'Fast.A:dynlib', 'Fast.C:c.o', 'Fast.C:dynlib', 'Fast:shared']
+before: units that ran: []; native: []
+after: units that ran: ['Fast.A:c.o:', 'Fast.A:dynlib:', 'Fast.C:c.o:', 'Fast.C:dynlib:', 'Fast:shared:']; native: ['Fast.A:c.o', 'Fast.A:dynlib', 'Fast.C:c.o', 'Fast.C:dynlib', 'Fast:shared']
+loads: {'plain': [34.4, 31.6, 31.6, 31.6, 34.2, 34.2, 34.2, 34.5, 34.5, 34.5, 33.1, 33.1], 'before': [33.1, 31.6, 31.6, 31.6, 34.2, 34.2, 34.2, 34.5, 34.5, 34.5, 33.1, 33.1], 'after': [33.1, 31.6, 31.6, 34.2, 34.2, 34.2, 34.5, 34.5, 34.5, 34.5, 33.1, 33.1]}
+--- the median of each mark, by unit and variant (ns, counts, bytes)
+Fast.A:c.o plain: {"children_cpu_ns": 113874000, "end_cpu_ns": 0, "end_wall_ns": 0, "engine_hash_bytes": 5906, "engine_hash_cpu_ns": 75020, "engine_hashes": 1, "hash_bytes": 0, "hash_cpu_in_stops_ns": 0, "hash_cpu_ns": 0, "hashes": 0, "kill_cpu_ns": 0, "read_cpu_ns": 0, "read_wall_ns": 0, "save_cpu_ns": 0, "scan_cpu_in_stops_ns": 0, "scan_cpu_ns": 0, "scans": 0, "self_cpu_ns": 1486320, "start_cpu_ns": 0, "start_wall_ns": 0, "stop_cpu_ns": 0, "stop_wall_ns": 0, "stops": 0, "stops_during_start": 0, "wall_ns": 117045467, "n": 1}
+Fast.A:dynlib plain: {"children_cpu_ns": 47340000, "end_cpu_ns": 0, "end_wall_ns": 0, "engine_hash_bytes": 6944, "engine_hash_cpu_ns": 22141, "engine_hashes": 1, "hash_bytes": 0, "hash_cpu_in_stops_ns": 0, "hash_cpu_ns": 0, "hashes": 0, "kill_cpu_ns": 0, "read_cpu_ns": 0, "read_wall_ns": 0, "save_cpu_ns": 0, "scan_cpu_in_stops_ns": 0, "scan_cpu_ns": 0, "scans": 0, "self_cpu_ns": 1192861, "start_cpu_ns": 0, "start_wall_ns": 0, "stop_cpu_ns": 0, "stop_wall_ns": 0, "stops": 0, "stops_during_start": 0, "wall_ns": 40138708, "n": 1}
+Fast.C:c.o plain: {"children_cpu_ns": 48853000, "end_cpu_ns": 0, "end_wall_ns": 0, "engine_hash_bytes": 1587, "engine_hash_cpu_ns": 6880, "engine_hashes": 1, "hash_bytes": 0, "hash_cpu_in_stops_ns": 0, "hash_cpu_ns": 0, "hashes": 0, "kill_cpu_ns": 0, "read_cpu_ns": 0, "read_wall_ns": 0, "save_cpu_ns": 0, "scan_cpu_in_stops_ns": 0, "scan_cpu_ns": 0, "scans": 0, "self_cpu_ns": 1489491, "start_cpu_ns": 0, "start_wall_ns": 0, "stop_cpu_ns": 0, "stop_wall_ns": 0, "stops": 0, "stops_during_start": 0, "wall_ns": 52952679, "n": 1}
+Fast.C:dynlib plain: {"children_cpu_ns": 50394000, "end_cpu_ns": 0, "end_wall_ns": 0, "engine_hash_bytes": 2352, "engine_hash_cpu_ns": 7790, "engine_hashes": 1, "hash_bytes": 0, "hash_cpu_in_stops_ns": 0, "hash_cpu_ns": 0, "hashes": 0, "kill_cpu_ns": 0, "read_cpu_ns": 0, "read_wall_ns": 0, "save_cpu_ns": 0, "scan_cpu_in_stops_ns": 0, "scan_cpu_ns": 0, "scans": 0, "self_cpu_ns": 1853450, "start_cpu_ns": 0, "start_wall_ns": 0, "stop_cpu_ns": 0, "stop_wall_ns": 0, "stops": 0, "stops_during_start": 0, "wall_ns": 43862849, "n": 1}
+Fast:shared plain: {"children_cpu_ns": 49916000, "end_cpu_ns": 0, "end_wall_ns": 0, "engine_hash_bytes": 71160, "engine_hash_cpu_ns": 91441, "engine_hashes": 9, "hash_bytes": 0, "hash_cpu_in_stops_ns": 0, "hash_cpu_ns": 0, "hashes": 0, "kill_cpu_ns": 0, "read_cpu_ns": 0, "read_wall_ns": 0, "save_cpu_ns": 0, "scan_cpu_in_stops_ns": 0, "scan_cpu_ns": 0, "scans": 0, "self_cpu_ns": 1976861, "start_cpu_ns": 0, "start_wall_ns": 0, "stop_cpu_ns": 0, "stop_wall_ns": 0, "stops": 0, "stops_during_start": 0, "wall_ns": 43120109, "n": 1}
+Fast.A:c.o before: {"n": 0}
+Fast.A:dynlib before: {"n": 0}
+Fast.C:c.o before: {"n": 0}
+Fast.C:dynlib before: {"n": 0}
+Fast:shared before: {"n": 0}
+Fast.A:c.o after: {"children_cpu_ns": 102515000, "end_cpu_ns": 72240, "end_wall_ns": 205820, "engine_hash_bytes": 5906, "engine_hash_cpu_ns": 61120, "engine_hashes": 1, "hash_bytes": 54530793, "hash_cpu_in_stops_ns": 70230, "hash_cpu_ns": 39651926, "hashes": 65, "kill_cpu_ns": 19360, "read_cpu_ns": 42629527, "read_wall_ns": 43853169, "save_cpu_ns": 12620, "scan_cpu_in_stops_ns": 0, "scan_cpu_ns": 0, "scans": 0, "self_cpu_ns": 64394644, "start_cpu_ns": 1927271, "start_wall_ns": 2019290, "stop_cpu_ns": 13019433, "stop_wall_ns": 19010342, "stops": 1075, "stops_during_start": 4, "wall_ns": 170784245, "n": 1}
+Fast.A:dynlib after: {"children_cpu_ns": 50380000, "end_cpu_ns": 52510, "end_wall_ns": 108830, "engine_hash_bytes": 6944, "engine_hash_cpu_ns": 16950, "engine_hashes": 1, "hash_bytes": 246061021, "hash_cpu_in_stops_ns": 82960, "hash_cpu_ns": 180278178, "hashes": 49, "kill_cpu_ns": 20500, "read_cpu_ns": 183026988, "read_wall_ns": 186206174, "save_cpu_ns": 840, "scan_cpu_in_stops_ns": 0, "scan_cpu_ns": 0, "scans": 0, "self_cpu_ns": 197718183, "start_cpu_ns": 1999091, "start_wall_ns": 2040980, "stop_cpu_ns": 8562571, "stop_wall_ns": 13981769, "stops": 472, "stops_during_start": 4, "wall_ns": 243087153, "n": 1}
+Fast.C:c.o after: {"children_cpu_ns": 52857000, "end_cpu_ns": 67440, "end_wall_ns": 223980, "engine_hash_bytes": 1587, "engine_hash_cpu_ns": 12050, "engine_hashes": 1, "hash_bytes": 54526474, "hash_cpu_in_stops_ns": 28580, "hash_cpu_ns": 39722086, "hashes": 65, "kill_cpu_ns": 20470, "read_cpu_ns": 42711556, "read_wall_ns": 44403089, "save_cpu_ns": 850, "scan_cpu_in_stops_ns": 0, "scan_cpu_ns": 0, "scans": 0, "self_cpu_ns": 64026314, "start_cpu_ns": 2196301, "start_wall_ns": 2371140, "stop_cpu_ns": 12910267, "stop_wall_ns": 24752669, "stops": 1075, "stops_during_start": 3, "wall_ns": 121220406, "n": 1}
+Fast.C:dynlib after: {"children_cpu_ns": 48377000, "end_cpu_ns": 57810, "end_wall_ns": 139140, "engine_hash_bytes": 2352, "engine_hash_cpu_ns": 8860, "engine_hashes": 1, "hash_bytes": 246056429, "hash_cpu_in_stops_ns": 39770, "hash_cpu_ns": 179961680, "hashes": 49, "kill_cpu_ns": 21540, "read_cpu_ns": 182625322, "read_wall_ns": 187414984, "save_cpu_ns": 1040, "scan_cpu_in_stops_ns": 0, "scan_cpu_ns": 0, "scans": 0, "self_cpu_ns": 197351007, "start_cpu_ns": 2131211, "start_wall_ns": 2320110, "stop_cpu_ns": 8566392, "stop_wall_ns": 14886189, "stops": 472, "stops_during_start": 3, "wall_ns": 243461402, "n": 1}
+Fast:shared after: {"children_cpu_ns": 48212000, "end_cpu_ns": 53970, "end_wall_ns": 148110, "engine_hash_bytes": 64216, "engine_hash_cpu_ns": 161760, "engine_hashes": 8, "hash_bytes": 246127589, "hash_cpu_in_stops_ns": 103550, "hash_cpu_ns": 182208790, "hashes": 58, "kill_cpu_ns": 19680, "read_cpu_ns": 185258032, "read_wall_ns": 188473294, "save_cpu_ns": 950, "scan_cpu_in_stops_ns": 0, "scan_cpu_ns": 0, "scans": 0, "self_cpu_ns": 206424687, "start_cpu_ns": 2316581, "start_wall_ns": 2480340, "stop_cpu_ns": 11263382, "stop_wall_ns": 18832410, "stops": 586, "stops_during_start": 3, "wall_ns": 253965632, "n": 1}
+--- the price of each native step, ms CPU (median of rounds)
+Traceback (most recent call last):
+  File "/work/farm/lakeside-ptable/src/tools/incremental/price-before/drive.py", line 83, in <module>
+    own = t["self_cpu_ns"] - plain["self_cpu_ns"]
+          ~^^^^^^^^^^^^^^^
+KeyError: 'self_cpu_ns'
+drive ended with 1
+load after: 33.15 32.09 38.70
+farm: lakeside-ptable ended with 0 at 08:29:23, load 33.15, disk  15%

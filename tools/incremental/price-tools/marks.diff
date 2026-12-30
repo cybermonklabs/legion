@@ -1,0 +1,239 @@
+diff --git a/tools/incremental/engine/src/lib.rs b/tools/incremental/engine/src/lib.rs
+index 65bf91f0393..c8a17c882a1 100644
+--- a/tools/incremental/engine/src/lib.rs
++++ b/tools/incremental/engine/src/lib.rs
+@@ -33,6 +33,10 @@ pub mod today;
+ pub mod views;
+ pub mod world;
+ 
++/// Scratch.
++#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++pub use observer::price;
++
+ use std::fmt;
+ 
+ /// Why the engine stopped.
+diff --git a/tools/incremental/engine/src/start.rs b/tools/incremental/engine/src/start.rs
+index 4a9adb1505b..af2f3f0d08d 100644
+--- a/tools/incremental/engine/src/start.rs
++++ b/tools/incremental/engine/src/start.rs
+@@ -328,6 +328,7 @@ mod watched {
+ 
+     impl Start for Recorder {
+         fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
++            let (p0, w0, s0, n0) = (crate::price::process_ns(), crate::price::wall_ns(), crate::price::get(crate::price::STOP_CPU), crate::price::get(crate::price::STOPS));
+             let program = command.first().ok_or_else(|| Error::new("there is no program to start"))?.display();
+             let handed = handover(&self.0, command, root)?;
+             let Watch { given, environment: of_work, accepted, stamps, results, errors_into_output, .. } = &self.0;
+@@ -360,6 +361,9 @@ mod watched {
+             };
+             let process =
+                 observer::start(&handed.command, &settings.root, &handed.environment, &settings, true).on(program)?;
++            crate::price::add(crate::price::START_CPU, (crate::price::process_ns() - p0).saturating_sub(crate::price::get(crate::price::STOP_CPU) - s0));
++            crate::price::add(crate::price::START_WALL, crate::price::wall_ns() - w0);
++            crate::price::add(crate::price::STOPS_DURING_START, crate::price::get(crate::price::STOPS) - n0);
+             Ok(Box::new(Watched { process, born }))
+         }
+     }
+@@ -436,6 +440,9 @@ mod watched {
+ 
+         fn wait(&mut self) -> Result<Option<String>> {
+             let code = self.process.wait().on("its end")?;
++            let at = |i: usize| crate::price::ENDED[i].load(std::sync::atomic::Ordering::Relaxed);
++            crate::price::add(crate::price::END_CPU, crate::price::thread_ns().saturating_sub(at(0)));
++            crate::price::add(crate::price::END_WALL, crate::price::wall_ns().saturating_sub(at(1)));
+             Ok((code != 0).then(|| format!("exit status: {code}")))
+         }
+     }
+diff --git a/tools/incremental/engine/src/world.rs b/tools/incremental/engine/src/world.rs
+index 0d3f8f91301..19aadc0ac6a 100644
+--- a/tools/incremental/engine/src/world.rs
++++ b/tools/incremental/engine/src/world.rs
+@@ -2250,6 +2250,7 @@ fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Se
+         static PART: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+     }
+     let mut to = to.map(File::create).transpose()?;
++    let h0 = crate::price::thread_ns();
+     let mut hash = Sha256::new();
+     let mut part = PART.take();
+     part.resize(1 << 17, 0);
+@@ -2257,8 +2258,11 @@ fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Se
+         let size = from.read(&mut part)?;
+         if size == 0 {
+             PART.set(part);
++            crate::price::add(crate::price::ENGINE_HASHES, 1);
++            crate::price::add(crate::price::ENGINE_HASH_CPU, crate::price::thread_ns() - h0);
+             return Ok(hex(hash));
+         }
++        crate::price::add(crate::price::ENGINE_HASH_BYTES, size as u64);
+         profile::bytes(Class::Hash, size);
+         hash.update(&part[..size]);
+         see(&part[..size]);
+diff --git a/tools/incremental/lean/src/native.rs b/tools/incremental/lean/src/native.rs
+index 0d3e62d0c5e..e2ec1cd68ef 100644
+--- a/tools/incremental/lean/src/native.rs
++++ b/tools/incremental/lean/src/native.rs
+@@ -741,7 +741,14 @@ fn started(project: &Project, tools: &Tools, args: &[String], missing: &mut Vec<
+         errors_into_output: true,
+         ..Watch::default()
+     };
+-    match recorder(watch).and_then(|mut starter| starter.start(&command, &project.root)) {
++    let off = std::env::var_os("LAKESIDE_PRICE_PLAIN").is_some();
++    let started = if off {
++        drop(watch);
++        Err(Error::new("off for the measurement"))
++    } else {
++        recorder(watch).and_then(|mut starter| starter.start(&command, &project.root))
++    };
++    match started {
+         Ok(mut process) => {
+             let mut said = Vec::new();
+             if let Some((to, mut from)) = process.pipes() {
+diff --git a/tools/incremental/lean/src/plug.rs b/tools/incremental/lean/src/plug.rs
+index bf718989a25..cdfcc0e8917 100644
+--- a/tools/incremental/lean/src/plug.rs
++++ b/tools/incremental/lean/src/plug.rs
+@@ -202,6 +202,29 @@ impl Shared {
+     /// ([`incremental::plugin::watched`]), and its end. Where the output holds a path of the project as the step gave it to
+     /// its tool, the step runs once more with whole paths, as Lake gives them ([`native::Paths`]).
+     fn make(&self, step: usize) -> Vec<Event> {
++        let children = || {
++            let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
++            unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &raw mut usage) };
++            let ns = |time: libc::timeval| time.tv_sec.unsigned_abs() * 1_000_000_000 + time.tv_usec.unsigned_abs() * 1000;
++            ns(usage.ru_utime) + ns(usage.ru_stime)
++        };
++        let _ = incremental::price::take();
++        let (p0, c0, w0) = (incremental::price::process_ns(), children(), incremental::price::wall_ns());
++        let events = self.make_timed(step);
++        let (p1, c1, w1) = (incremental::price::process_ns(), children(), incremental::price::wall_ns());
++        let plain = std::env::var_os("LAKESIDE_PRICE_PLAIN").is_some();
++        eprintln!(
++            "PRICE {{\"unit\": \"{}\", \"plain\": {plain}, \"self_cpu_ns\": {}, \"children_cpu_ns\": {}, \"wall_ns\": {}, {}}}",
++            self.steps[step].name,
++            p1 - p0,
++            c1 - c0,
++            w1 - w0,
++            incremental::price::take()
++        );
++        events
++    }
++
++    fn make_timed(&self, step: usize) -> Vec<Event> {
+         let step_of = &self.steps[step];
+         let native = self.native(step);
+         let mut paths = native::paths_of(&self.project, step_of);
+@@ -241,7 +264,10 @@ impl Shared {
+             let mut events = VecDeque::new();
+             let places: BTreeMap<String, String> = self.project.places.iter().cloned().collect();
+             let reading = Instant::now();
++            let (r0, rw0) = (incremental::price::thread_ns(), incremental::price::wall_ns());
+             let end = incremental::plugin::watched(&mut record, &self.project.root, &places, &mut events, ran);
++            incremental::price::add(incremental::price::READ_CPU, incremental::price::thread_ns() - r0);
++            incremental::price::add(incremental::price::READ_WALL, incremental::price::wall_ns() - rw0);
+             incremental::profile::note("native_record_ms", u64::try_from(reading.elapsed().as_millis()).unwrap_or(0));
+             if let Some(why) = &record.bound {
+                 eprintln!("leanplug: {}: its result holds in this checkout alone: {why}", step_of.name);
+diff --git a/tools/incremental/observer/src/answer.rs b/tools/incremental/observer/src/answer.rs
+index 9b85fe48280..e10079eee8c 100644
+--- a/tools/incremental/observer/src/answer.rs
++++ b/tools/incremental/observer/src/answer.rs
+@@ -371,7 +371,21 @@ pub fn hash(path: &[u8]) -> Result<String, i32> {
+     digest_of(file)
+ }
+ 
+-fn digest_of(mut file: std::fs::File) -> Result<String, i32> {
++fn digest_of(file: std::fs::File) -> Result<String, i32> {
++    let c0 = crate::price::thread_ns();
++    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
++    let got = digest_of_timed(file);
++    let cpu = crate::price::thread_ns() - c0;
++    crate::price::add(crate::price::HASHES, 1);
++    crate::price::add(crate::price::HASH_BYTES, size);
++    crate::price::add(crate::price::HASH_CPU, cpu);
++    if crate::price::IN_STOP.get() {
++        crate::price::add(crate::price::HASH_CPU_IN_STOPS, cpu);
++    }
++    got
++}
++
++fn digest_of_timed(mut file: std::fs::File) -> Result<String, i32> {
+     let mut hash = Sha256::new();
+     let mut part = vec![0u8; 1 << 17];
+     loop {
+diff --git a/tools/incremental/observer/src/lib.rs b/tools/incremental/observer/src/lib.rs
+index cfa0bc254fc..d819ced9dca 100644
+--- a/tools/incremental/observer/src/lib.rs
++++ b/tools/incremental/observer/src/lib.rs
+@@ -12,6 +12,7 @@
+ #![allow(non_upper_case_globals)] // libc names the call numbers so
+ 
+ pub mod answer;
++pub mod price;
+ mod cache;
+ mod child;
+ mod filter;
+@@ -377,9 +378,13 @@ impl Watched {
+         if lives_on {
+             self.world.blind("a process of the work was still running at its end".to_owned());
+         }
++        let k0 = crate::price::thread_ns();
+         self.kill();
++        crate::price::add(crate::price::KILL_CPU, crate::price::thread_ns() - k0);
+         if self.way != Way::None {
++            let s0 = crate::price::thread_ns();
+             let _ = self.save();
++            crate::price::add(crate::price::SAVE_CPU, crate::price::thread_ns() - s0);
+         }
+         self.ended = Some(ended);
+         Ok(ended)
+diff --git a/tools/incremental/observer/src/mem.rs b/tools/incremental/observer/src/mem.rs
+index b6f979486de..45031ff1446 100644
+--- a/tools/incremental/observer/src/mem.rs
++++ b/tools/incremental/observer/src/mem.rs
+@@ -310,6 +310,18 @@ pub fn now() -> u64 {
+ 
+ /// Every process that is there now, with its parent and when it began.
+ fn tree() -> HashMap<i32, (i32, u64)> {
++    let c0 = crate::price::thread_ns();
++    let all = tree_timed();
++    let cpu = crate::price::thread_ns() - c0;
++    crate::price::add(crate::price::SCANS, 1);
++    crate::price::add(crate::price::SCAN_CPU, cpu);
++    if crate::price::IN_STOP.get() {
++        crate::price::add(crate::price::SCAN_CPU_IN_STOPS, cpu);
++    }
++    all
++}
++
++fn tree_timed() -> HashMap<i32, (i32, u64)> {
+     let names = std::fs::read_dir("/proc").into_iter().flatten();
+     let pids = names.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok());
+     pids.filter_map(|pid| Some((pid, process(pid)?))).collect()
+diff --git a/tools/incremental/observer/src/notify.rs b/tools/incremental/observer/src/notify.rs
+index 9a6f051df74..a4b485154df 100644
+--- a/tools/incremental/observer/src/notify.rs
++++ b/tools/incremental/observer/src/notify.rs
+@@ -121,7 +121,13 @@ impl Shared {
+         while !self.done.load(Relaxed) {
+             let mut call: Notif = unsafe { std::mem::zeroed() };
+             if unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0 {
++                let (c0, w0) = (crate::price::thread_ns(), crate::price::wall_ns());
++                crate::price::IN_STOP.set(true);
+                 self.answer(&call);
++                crate::price::IN_STOP.set(false);
++                crate::price::add(crate::price::STOPS, 1);
++                crate::price::add(crate::price::STOP_CPU, crate::price::thread_ns() - c0);
++                crate::price::add(crate::price::STOP_WALL, crate::price::wall_ns() - w0);
+             } else if Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(self.listener, Duration::ZERO) {
+                 return; // Since Linux 6.11 each try fails so from now on.
+             }
+@@ -189,6 +195,8 @@ impl Watching {
+     /// Waits for the first process. Gives how it ended, and whether another one lives on.
+     pub fn wait(&mut self, pid: i32) -> (i32, bool) {
+         let ended = child::wait(pid);
++        crate::price::ENDED[0].store(crate::price::thread_ns(), std::sync::atomic::Ordering::Relaxed);
++        crate::price::ENDED[1].store(crate::price::wall_ns(), std::sync::atomic::Ordering::Relaxed);
+         // Nothing is started from the keeper any more. Without it only processes of the work hold the filter: also one that
+         // has ended and that nobody buried, so each of those is buried while they hold it.
+         self.keeper.end();
