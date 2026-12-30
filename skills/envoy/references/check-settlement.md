@@ -14,7 +14,7 @@ Exit 4 means the wait reached its deadline.
 A deadline, an expired credential or a delivery error leaves the result unknown.
 
 `merged: true` means the wait combined events. Read the check results from the response.
-`base_settlement` holds the starting event's `generation` and `snapshot`.
+`base_settlement` holds the selected base event's `generation` and `snapshot`.
 The tie break below applies to published events only.
 
 ## What a settlement carries
