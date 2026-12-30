@@ -1547,7 +1547,10 @@
 #       loadgen failover, which writes down each write it sends, asks for the tool's failover
 #       --failover-lead after the replay's warm-up, waits at most --failover-wait for the
 #       operation's end and each web server's return, drives on for --failover-tail, ends the replay's
-#       window and looks for the row of each write. --duration holds the three together or more. The
+#       window and looks for the row of each write. --duration holds the three together or more. With
+#       --schedule, whose 60 factors must have the mean 1, --duration is 60m and the replay is not ended:
+#       it runs the whole hour, and a server or a database that fails again in it, or a minute outside
+#       the failover that sent under 95% of its offer, makes the run not judged. The
 #       servers and the replay connect through the Cloud SQL Auth Proxy, as in shape. NAME must hold
 #       the database dispatch and the system's alone; --drop-neighbours drops the neighbour databases of a
 #       shape first. The layout is --layout split --api-replicas 3 --worker-replicas 2. Given
