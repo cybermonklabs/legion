@@ -150,8 +150,7 @@ type SessionConsumers struct {
 	deleteSendFault            func(consumer string) error
 	infoFault                  func(consumer string) error
 	recordFault                func(sessionID string) error
-	requeueFault               func() bool
-	requeueHold                func(ctx context.Context) error
+	requeueHooks               requeueHooks
 
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
@@ -275,18 +274,6 @@ func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
 }
 
 func (s *SessionConsumers) SetMaxAckPending(n int) { s.maxAckPending = n }
-
-func (s *SessionConsumers) SetRequeueHold(hold func(ctx context.Context) error) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.requeueHold = hold
-}
-
-func (s *SessionConsumers) SetRequeueFault(fault func() bool) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.requeueFault = fault
-}
 
 func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.Drain(timeout) }
 
@@ -592,21 +579,18 @@ func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, err
 }
 
 func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, read *jetstream.ConsumerInfo, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
-	s.pendingMu.Lock()
-	fault, hold := s.requeueFault, s.requeueHold
-	s.pendingMu.Unlock()
-	short := config
-	if fault == nil || !fault() {
+	short, hooks := config, s.requeueHooksNow()
+	if !hooks.faulted() {
 		short.AckWait = requeueAckWait
 	}
 	info, err := s.upsert(ctx, name, short, "update")
 	gone := errors.Is(err, jetstream.ErrConsumerDoesNotExist)
 	waits := err == nil && info.NumWaiting == 0
-	switch {
-	case hold != nil && (gone || waits):
-		err = cmp.Or(hold(ctx), err)
-	case waits:
-		err = clock.Real().Sleep(ctx, requeueWait)
+	if gone || waits {
+		held, holdErr := hooks.held(ctx)
+		if err = cmp.Or(holdErr, err); waits && !held {
+			err = clock.Real().Sleep(ctx, requeueWait)
+		}
 	}
 	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), requeueRestoreWait)
 	defer cancel()

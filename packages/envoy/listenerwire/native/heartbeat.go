@@ -134,7 +134,7 @@ func DecodeHeartbeatAnswer(raw []byte) (HeartbeatAnswer, error) {
 	answer := HeartbeatAnswer{RequestID: r.requestID()}
 	if r.form("an answer", "result", "refusal") == "refusal" {
 		refusal := r.object("refusal", r.fields["refusal"])
-		answer.Refusal = &HeartbeatRefusal{Code: HeartbeatRefusalCode(refusal.matching("code", heartbeatRefusalCodePattern.MatchString, "one lowercase word of at most 64 bytes"))}
+		answer.Refusal = &HeartbeatRefusal{Code: HeartbeatRefusalCode(refusal.sessionWord("code"))}
 		if answer.Refusal.Code == HeartbeatRefusalUnavailable {
 			answer.Refusal.RetryAfterMs = refusal.integerWithin("retry_after_ms", 1, JSONSequenceMax)
 		}
