@@ -1,4 +1,5 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # root, work, evidence and bun_bin are the caller's (lib/rig.sh); the arrays are the caller's to read
+# dispatch_broker_program names the fake broker to run: packages/dispatch/e2e/fake-broker.ts, or its bundle under Bazel.
 
 dispatch_broker_url=
 dispatch_broker_dispatch_env=()
@@ -16,8 +17,9 @@ unset _dispatch_broker_name
 
 dispatch_broker_start() {
   local log="$evidence/logs/dispatch_broker.log" port identity="$work/dispatch-broker-identity"
+  local program=${dispatch_broker_program:-$root/packages/dispatch/e2e/fake-broker.ts}
   : >"$log"
-  FAKE_BROKER_PORT='' start_process dispatch_broker "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
+  FAKE_BROKER_PORT='' start_process dispatch_broker "$bun_bin" "$program"
   await_start dispatch_broker "$dispatch_broker_pid" 120 "the fake secrets broker to report its port" \
     report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
   port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:') || fail "the fake secrets broker reported no port in $log"
@@ -32,5 +34,5 @@ dispatch_broker_start() {
     AGENT_SECRETS_MACHINE_IDENTITY=kubernetes
     AGENT_SECRETS_MACHINE_TOKEN_FILE="$identity"
   )
-  note "the daemon's secrets broker: packages/dispatch/e2e/fake-broker.ts at $dispatch_broker_url (dispatch_token_broker)"
+  note "the daemon's secrets broker: $program at $dispatch_broker_url (dispatch_token_broker)"
 }

@@ -11,7 +11,7 @@ if [ "${1:-}" = --bundle ]; then
   mkdir -p "$out/testdata"
   bun build --target=bun --format=esm --entry-naming='[name].[ext]' --outdir="$out" \
     scripts/e2e/verification-results.ts \
-    packages/dispatch/e2e/fake-envoy.ts packages/dispatch/e2e/fake-github.ts
+    packages/dispatch/e2e/fake-envoy.ts packages/dispatch/e2e/fake-github.ts packages/dispatch/e2e/fake-broker.ts
   cp -- scripts/e2e/testdata/quoted-metadata-neutral.json "$out/testdata/"
   cp -R -- packages/dispatch/e2e/testdata/github-provider "$out/testdata/"
   exit
@@ -62,6 +62,7 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   driver=$bundle/verification-results.js
   fake_envoy=$bundle/fake-envoy.js
   fake_github=$bundle/fake-github.js
+  dispatch_broker_program=$bundle/fake-broker.js
   [ -x "$nats_bin" ] || fail "the declared natsd is not executable"
 fi
 
@@ -159,7 +160,11 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin broker
-bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
+if [ -n "${TEST_SRCDIR:-}" ]; then
+  bun_bin=$(command -v bun) || fail "the Bazel proof's tools put no bun on PATH"
+else
+  bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
+fi
 dispatch_broker_start
 pass
 

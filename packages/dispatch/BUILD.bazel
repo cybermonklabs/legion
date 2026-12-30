@@ -2214,6 +2214,7 @@ filegroup(
     name = "verification_results_proof",
     srcs = glob(
         [
+            "e2e/fake-broker*.ts",
             "e2e/fake-github*.ts",
             "e2e/harness-*.ts",
             "e2e/testdata/github-provider/**/*.json",
@@ -2228,6 +2229,7 @@ filegroup(
         "e2e/subject-matches.ts",
         "package.json",
         ":pg_url",
+        "//packages/test-fixtures:srcs",
     ],
     visibility = ["//scripts:__pkg__"],
 )
@@ -2251,7 +2253,10 @@ filegroup(
 )
 
 exports_files(
-    ["e2e/fake-listener-account-token"],
+    [
+        "e2e/fake-broker-account-token",
+        "e2e/fake-listener-account-token",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 
