@@ -553,7 +553,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, projectField)
 			return
 		}
-		if strings.HasPrefix(contracts.AgentSendDedupeKey(targetSession, ""), takenFrameKeyPrefix) {
+		if contracts.TakeoverTarget(targetSession) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "target_session is reserved for the listener's takeover copies", "target_session")
 			return
 		}

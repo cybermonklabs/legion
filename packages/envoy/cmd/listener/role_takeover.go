@@ -147,7 +147,7 @@ func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 	return prefix + hex.EncodeToString(sum[:16])
 }
 
-const takenFrameKeyPrefix = "agent.takeover."
+const takenFrameKeyPrefix = contracts.TakeoverKeyPrefix
 
 func takenFrameKeyIs(candidate, frameKey string, seq uint64) bool {
 	return candidate == takenFrameDedupeKey(frameKey, "", seq) || candidate == takenFrameDedupeKey(frameKey, "dispatch", seq)
