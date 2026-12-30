@@ -369,7 +369,7 @@ func (s *Service) refreshSettledAnchors(ctx context.Context, tx pgx.Tx, artifact
 	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, "", true, true)
 }
 
-func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string, settled, holdSplitQuotes bool) error {
+func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string, settled, unversioned bool) error {
 	var surviving []string
 	if settled {
 		surviving = anchorMarkIDs(tree)
@@ -415,7 +415,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		if !mark.closed {
 			refreshed.Orphaned = len(places) == 0
-			if len(places) == 1 || (len(places) > 1 && !holdSplitQuotes) {
+			if len(places) > 0 && (!unversioned || (!settled && len(places) == 1)) {
 				refreshed.Quote = record.quote
 			}
 		}

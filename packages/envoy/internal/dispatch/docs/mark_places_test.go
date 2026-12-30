@@ -297,6 +297,52 @@ func TestAMarkOnSeveralPlacesMovesNoAnchorsBlock(t *testing.T) {
 	}
 }
 
+func TestASettlementThatWritesNoVersionLeavesTheQuote(t *testing.T) {
+	t.Parallel()
+	const phrase, whole = "beta gamma delta", "the [beta gamma delta]"
+	for _, row := range []struct {
+		name        string
+		writes      []string
+		each        bool
+		quote       string
+		uploaded    string
+		withoutMark bool
+	}{
+		{name: "the last word goes and comes back", writes: []string{"the [beta gamma ]", "the [beta gamma ]delta"}, quote: phrase, uploaded: whole},
+		{name: "the first word goes and comes back", writes: []string{"the [ gamma delta]", "the beta[ gamma delta]"}, quote: phrase, uploaded: whole},
+		{name: "the middle word goes and comes back", writes: []string{"the [beta  delta]", "the [beta ]gamma[ delta]"}, quote: phrase, uploaded: whole},
+		{name: "each word but one goes and comes back, with a settlement after each", each: true,
+			writes: []string{"the [beta gamma ]delta", "the [beta ]gamma delta"}, quote: phrase, uploaded: whole},
+		{name: "every word goes and comes back, with a settlement after each", each: true,
+			writes: []string{"the [beta gamma ]delta", "the [beta ]gamma delta", "the beta gamma delta"}, quote: phrase, uploaded: "the beta gamma delta", withoutMark: true},
+		{name: "the first word goes, and a version is written", writes: []string{"the [gamma delta]"}, quote: "gamma delta", uploaded: "the [gamma delta]"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			document := newPlacesDocument(t, placesOpenComment, true)
+			document.settles("red:a red|separator:separator|own:" + whole + "|tail:tail")
+			for _, own := range row.writes {
+				document.peerWrites("red:a red|separator:separator|own:" + own + "|tail:tail")
+				if row.each {
+					settleCurrentGeneration(t, document.service, document.artifactID)
+				}
+			}
+			settleCurrentGeneration(t, document.service, document.artifactID)
+			last := row.writes[len(row.writes)-1]
+			text := strings.NewReplacer("[", "", "]", "").Replace(last)
+			want := placesAnchor{block: text, quote: row.quote, orphaned: row.withoutMark, marked: "a red|separator|" + last + "|tail"}
+			if got := document.reads(); got != want {
+				t.Errorf("after the settlement the anchor reads %+v, want %+v", got, want)
+			}
+			document.uploads("red:a red|separator:separator|own:" + text + "|tail:tail of the upload")
+			want.marked = "a red|separator|" + row.uploaded + "|tail of the upload"
+			if got := document.reads(); got != want {
+				t.Errorf("after the upload the anchor reads %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestTheAnchorBlockBackfillGivesNoBlockOfACopy(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
