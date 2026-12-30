@@ -52,6 +52,7 @@ all_green() { # TAG, items on stdin: each run must pass
   work_off > "$work/$1.got" 2>&1; sort "$work/$1.got"
   echo "$1: green=$(grep -c ' green$' "$work/$1.got") red=$(grep -c ' red$' "$work/$1.got") none=$(grep -c ' none$' "$work/$1.got")"
   grep -qE ' (red|none)$' "$work/$1.got" && { why "$1"; return 1; }; return 0; }
+export -f items work_off why all_green
 cases() { items "$m" cases wayAReadService '^rs.*CaseTest$' | all_green cases; }
 rig() { # FILE TAG: the literal cases of the other modules, then those of one session and of the single writes
   local mod mode
