@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type openRunReads struct {
@@ -24,13 +25,20 @@ func newOpenRunReads() openRunReads {
 	return openRunReads{lines: map[uint64][]line{}, retros: map[record.TaskRetroKey]bool{}}
 }
 
-func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue, rows []record.Run) ([]workflow.OpenRun, error) {
+func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue, rows []record.Run, retained map[string]bool) ([]workflow.OpenRun, error) {
 	reads := newOpenRunReads()
 	var open []workflow.OpenRun
 	for _, row := range rows {
 		run, err := c.openRunOf(ctx, tx, issue, row, reads)
 		if err != nil {
 			return nil, err
+		}
+		if len(retained) != 0 && row.Ref.Generation() < issue.Generation {
+			ref := row.Ref
+			saved := store.LegacyTaskRun{Generation: int64(ref.Generation()), Task: ref.Task().String(), Kind: ref.Kind(),
+				Place: ref.Position(), Starts: ref.Starts()}
+			saved.Record.ID = row.Kept.ID
+			run.ImportOwns = retained[saved.ID(issue.Key)]
 		}
 		open = append(open, run)
 	}

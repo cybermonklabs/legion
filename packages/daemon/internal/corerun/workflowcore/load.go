@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Event, kept corerun.Kept[workflow.Effect]) (workflow.State, error) {
@@ -129,7 +130,19 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
 	}
-	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue, open); err != nil {
+	var retained map[string]bool
+	switch e.Kind {
+	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventWorkPoint:
+		cleansRuns := e.Kind == workflow.EventSettle || e.Kind == workflow.EventSettleStart
+		earlierRuns := cleansRuns && slices.ContainsFunc(open, func(run record.Run) bool {
+			return run.Ref.Generation() < issue.Generation
+		})
+		s.TaskImportOwnsPlan, retained, err = store.TaskWorkflowSettlement(ctx, tx, issue.Key, s.Generation, earlierRuns)
+		if err != nil {
+			return workflow.State{}, fmt.Errorf("read task import custody of %s: %w", issue.Key, err)
+		}
+	}
+	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue, open, retained); err != nil {
 		return workflow.State{}, err
 	}
 	occupyAsRun(&s)
@@ -148,7 +161,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
 	case workflow.EventSettle:
-		if task, ok := settleSubject(s); ok && !e.SettleRunsOnly {
+		if task, ok := settleSubject(s); ok && !s.TaskImportOwnsPlan {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 		}
 	case workflow.EventSignOff:

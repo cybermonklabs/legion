@@ -107,6 +107,9 @@ func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event
 	var workflowEvent workflow.Event
 	if event.Part == composed.PartWorkflow {
 		workflowEvent = event.Workflow
+	} else if event.Part == composed.PartTable && event.Table.Kind == composed.TablePoint && event.Table.Ref.Kind == "start" {
+		ref := event.Table.Ref
+		workflowEvent = workflow.NewWorkPoint(event.Table.At, ref.Kind, ref.Subject, ref.Episode)
 	}
 	issueState, err := c.Core.Load(ctx, tx, subject, workflowEvent, workflowKept)
 	if err != nil {

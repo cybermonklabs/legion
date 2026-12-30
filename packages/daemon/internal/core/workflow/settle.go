@@ -14,6 +14,7 @@ type OpenRun struct {
 	Claim      string
 	Entry      int64
 	RetroOpen  bool
+	ImportOwns bool `json:",omitempty"`
 }
 
 func settle(s State, at core.Time) (State, []Effect) {
@@ -93,6 +94,9 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 }
 
 func runOver(s State, r OpenRun, starting *StartPlace) bool {
+	if r.ImportOwns {
+		return false
+	}
 	if starting != nil && r.Task == starting.Task && r.Place == starting.Place {
 		return true
 	}

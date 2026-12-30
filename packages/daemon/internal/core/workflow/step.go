@@ -24,7 +24,7 @@ func Step(s State, e Event) (State, []Effect) {
 	case EventAwaitAgent:
 		return awaitAgent(s, e.At, e.AgentStart)
 	case EventSettle:
-		if e.SettleRunsOnly {
+		if s.TaskImportOwnsPlan {
 			return settleRuns(s, e.At, nil)
 		}
 		return settle(s, e.At)

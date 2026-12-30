@@ -91,8 +91,9 @@ type State struct {
 	RunningAgentsKnown bool
 	RunningAgents      []AgentOccupant
 
-	OpenRuns        []OpenRun
-	MergeCannotLand bool
+	OpenRuns           []OpenRun
+	MergeCannotLand    bool
+	TaskImportOwnsPlan bool `json:",omitempty"`
 
 	AwaitingPerson bool
 	OwnState       string
@@ -291,8 +292,6 @@ type Event struct {
 
 	AgentGeneration int64
 	AgentStart      Owe
-
-	SettleRunsOnly bool `json:",omitempty"`
 
 	Starting StartPlace
 

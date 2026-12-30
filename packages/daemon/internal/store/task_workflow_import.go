@@ -607,6 +607,80 @@ func (s *Store) PendingTaskWorkflowImports(ctx context.Context, project string) 
 	})
 }
 
+// TaskWorkflowSettlement reports whether the task import owns progression and which earlier
+// attempts it owns. The positional workflow may clean up open runs outside that custody.
+func TaskWorkflowSettlement(ctx context.Context, tx pgx.Tx, issue string, generation int64, earlierRuns bool) (bool, map[string]bool, error) {
+	var tasks, legacy, attempts json.RawMessage
+	err := tx.QueryRow(ctx, `select case when $3 then tasks end, case when $3 then legacy end,
+		case when $3 then payload->'attempts' end from task_workflow_imports
+		where issue = $1 and generation = $2 and jsonb_array_length(tasks) > 0`,
+		issue, generation, earlierRuns).Scan(&tasks, &legacy, &attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, nil
+	}
+	if err != nil || !earlierRuns {
+		return err == nil, nil, err
+	}
+	owned, err := taskWorkflowSettlementAttempts(ctx, tx, issue, generation, tasks, legacy, attempts)
+	return true, owned, err
+}
+
+func taskWorkflowSettlementAttempts(ctx context.Context, tx pgx.Tx, issue string, generation int64, tasks, legacy, attempts json.RawMessage) (map[string]bool, error) {
+	owned := make(map[string]bool)
+	if len(attempts) != 0 {
+		var saved []struct {
+			ID      string `json:"id"`
+			Current bool   `json:"current"`
+		}
+		if err := json.Unmarshal(attempts, &saved); err != nil {
+			return nil, err
+		}
+		for _, attempt := range saved {
+			if attempt.Current {
+				owned[attempt.ID] = true
+			}
+		}
+		return owned, nil
+	}
+	var source LegacyTaskSource
+	if err := json.Unmarshal(legacy, &source); err != nil {
+		return nil, err
+	}
+	source, err := source.WithEndedReports(issue)
+	if err != nil {
+		return nil, err
+	}
+	bindings, err := readLegacyTaskBindings(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	live, err := source.LiveTaskLaunches(issue, generation, bindings)
+	if err != nil {
+		return nil, err
+	}
+	queued, err := source.QueuedTaskRuns(issue)
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range source.Runs {
+		id := run.ID(issue)
+		if run.Generation >= generation || live[id].Run == "" && queued[id].ID == "" {
+			continue
+		}
+		if run.Kind == "step" {
+			_, stopped, err := source.SelectedTaskForRun(issue, tasks, generation, run)
+			if err != nil {
+				return nil, err
+			}
+			if stopped {
+				continue
+			}
+		}
+		owned[id] = true
+	}
+	return owned, nil
+}
+
 func ReadLegacyTaskBindings(ctx context.Context, pool TxPool, issue string) ([]LegacyTaskBinding, error) {
 	return ReadOnly(ctx, pool, "read earlier launch bindings", func(ctx context.Context, tx pgx.Tx) ([]LegacyTaskBinding, error) {
 		return readLegacyTaskBindings(ctx, tx, issue)

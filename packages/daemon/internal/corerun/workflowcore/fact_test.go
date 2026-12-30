@@ -148,12 +148,23 @@ func TestTaskWorkflowImportKeepsEarlierRunsWithCustody(t *testing.T) {
 
 			c := r.adapter()
 			events := workflowcore.NewEvents(r.runner(), c)
-			r.scoped("settle an imported issue with retained custody", func(ctx context.Context, tx pgx.Tx) error {
-				return events.Settle(c.OpenFact(ctx), tx, issueKey, "settle-with-retained-custody")
-			})
-			if n := r.count(`select count(*) from step_starts where issue = $1 and role = 'planner' and generation = 6 and run = 'open'`, issueKey); n != 1 {
-				t.Fatalf("settlement left %d earlier planner runs open, want one with %s custody", n, custody)
+			settle := func(key string) {
+				t.Helper()
+				r.scoped("settle an imported issue with retained custody", func(ctx context.Context, tx pgx.Tx) error {
+					return events.Settle(c.OpenFact(ctx), tx, issueKey, key)
+				})
+				if n := r.count(`select count(*) from step_starts where issue = $1 and role = 'planner' and generation = 6 and run = 'open'`, issueKey); n != 1 {
+					t.Fatalf("%s left %d earlier planner runs open, want one with %s custody", key, n, custody)
+				}
 			}
+			settle("settle-staged-import")
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `update task_workflow_imports set payload =
+					jsonb_build_object('attempts', jsonb_build_array(jsonb_build_object('id', $2::text, 'current', true)))
+					where issue = $1`, issueKey, run.ID(issueKey))
+				return err
+			})
+			settle("settle-sealed-import")
 		})
 	}
 }
