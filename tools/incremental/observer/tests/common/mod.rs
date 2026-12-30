@@ -4,7 +4,8 @@
 use observer::{Ask, Fact, Got, Seen, Settings, Watched, Way, answer};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
@@ -49,11 +50,25 @@ pub fn apart<T: Send>(does: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| scope.spawn(alone).join()).unwrap_or_else(|failed| std::panic::resume_unwind(failed))
 }
 
+/// Whether nobody has this port. The standard library asks with `SO_REUSEADDR`, and is given a port that the kernel still keeps for a
+/// connection that has ended.
+pub fn is_free(port: &u16) -> bool {
+    let at = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: port.to_be(),
+        sin_addr: libc::in_addr { s_addr: libc::INADDR_ANY },
+        sin_zero: [0; 8],
+    };
+    let one = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    assert!(one >= 0, "a socket: {}", std::io::Error::last_os_error());
+    let one = unsafe { std::os::fd::OwnedFd::from_raw_fd(one) };
+    unsafe { libc::bind(one.as_raw_fd(), (&raw const at).cast(), size_of_val(&at) as libc::socklen_t) == 0 }
+}
+
 /// An address that nobody has, and that nobody is given: the kernel picks ports from above these, for the other tests too.
 pub fn free() -> SocketAddr {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let next = |_| 10_000 + (std::process::id() % 256 * 64 + NEXT.fetch_add(1, Relaxed)) % 20_000;
-    let is_free = |port: &u16| TcpListener::bind(("0.0.0.0", *port)).is_ok();
     let port = apart(|| (0..1000).map(next).map(|port| port as u16).find(is_free).expect("a free port"));
     ([127, 0, 0, 1], port).into()
 }
