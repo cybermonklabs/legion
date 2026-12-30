@@ -150,7 +150,6 @@ func TestAllListsAreComparedAtOnceForANewStore(t *testing.T) {
 	require.NoError(t, err)
 	info.Config.Metadata = map[string]string{"envoy_stream_id": "records-b"}
 	testnats.UpdateStream(t, hub.js, info.Config)
-	// The first read of a store with a new identity still goes by the one that the replica remembers, and is refused.
 	only.compareLooks(t)
 	only.compareLooks(t)
 	require.Len(t, keeper.take(), 5, "new records have to wait for the hour")

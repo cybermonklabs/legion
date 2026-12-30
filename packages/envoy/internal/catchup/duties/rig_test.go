@@ -119,8 +119,6 @@ func (h *hub) logLast(t *testing.T) uint64 {
 	return info.State.LastSeq
 }
 
-// lose writes a loss value of fan-out, which names the log or the mailboxes anew. digit makes the value, and "1" is
-// the first one.
 func (h *hub) lose(t *testing.T, store, digit string) {
 	t.Helper()
 	streams := map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"}
@@ -222,7 +220,6 @@ func (h *hub) duty(t *testing.T, name string) (stores.Record, stores.Duty) {
 	return at, duty
 }
 
-// replica is one copy of the program with a clock of its own.
 type replica struct {
 	clock    *clocktest.Fake
 	logs     *logtest.Buffer
@@ -341,8 +338,6 @@ func (r *replica) rests(t *testing.T, d time.Duration) {
 	r.clock.AwaitArmedAt(t, "the replica to wait for "+d.String(), r.clock.Now().Add(d-r.stepped))
 }
 
-// step moves the time by d, while each wait keeps what is left of it. A move of the waits themselves over a long time
-// would let the replica read any time on the way.
 func (r *replica) step(d time.Duration) {
 	r.stepped += d
 	r.clock.StepWall(d)
@@ -355,7 +350,6 @@ func (r *replica) writes(t *testing.T) {
 	r.rests(t, 5*time.Second)
 }
 
-// take holds the duty without the loops of Keep, so that a test can move the clock by hours.
 func (r *replica) take(t *testing.T, name string) *Held {
 	t.Helper()
 	held, sent := r.settings.take(testnats.Context(t), name)

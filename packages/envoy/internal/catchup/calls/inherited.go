@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
-// inheritance is what waits in the mailboxes of the replaced sessions that lead to one session.
 type inheritance struct {
 	newest     map[string]uint64
 	gaps       bool
@@ -16,7 +15,6 @@ type inheritance struct {
 	unfinished []string
 }
 
-// inherited reads each unfinished mailbox whose session leads to that of at.
 func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.State) (inheritance, error) {
 	out := inheritance{newest: map[string]uint64{}}
 	read, err := c.settleReplaced(ctx, store, at, at.Record.Unfinished)

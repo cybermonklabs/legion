@@ -246,7 +246,6 @@ func TestTheWholeListIsAskedForAfterBothStoresLostIt(t *testing.T) {
 	})
 }
 
-// rewrites plants a copy as a backup or another program would leave it.
 func (r *rig) rewrites(at stores.Record, copied stores.ListCopy) {
 	r.t.Helper()
 	body, err := stores.EncodeListCopy(copied)
@@ -339,7 +338,6 @@ func TestASessionThatWasLeftOpenWaitsAndANewOneDoesNot(t *testing.T) {
 	require.Equal(t, []string{"one"}, got.NewestList.Topics)
 }
 
-// questions counts how often the leader was asked for the last entry of a session.
 func (r *rig) questions() func() int {
 	r.t.Helper()
 	asked := make(chan string, 1000)
@@ -410,7 +408,6 @@ func TestTheLastEntryIsAskedForByTheRule(t *testing.T) {
 	})
 }
 
-// last1 holds the replica's one place for this question while hold runs.
 func (r *rig) last1(t *testing.T, hold func()) {
 	t.Helper()
 	r.Keeper.last <- struct{}{}

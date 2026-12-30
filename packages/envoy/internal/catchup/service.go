@@ -4,6 +4,13 @@
 //
 // It uses two logins. The answering one takes the calls and answers them, and has no right on any
 // store. The storage one reads and writes, and can answer nobody.
+//
+// Each call and each heartbeat with mail first asks whether the service may serve on the build of the NATS
+// servers. All who ask at a time wait for one question, since the gate takes one after the other and the wait
+// for a turn heeds no context. A call whose time is over asks nothing: the answer would look like a build
+// that cannot be read.
+//
+// The presence of a sign-in takes no place of the heartbeats, so that many sign-ins keep none of them waiting.
 package catchup
 
 import (
@@ -36,7 +43,6 @@ import (
 // StopLimit is how long a stop lasts at most. It is for the calls that the service has taken.
 const StopLimit = 10 * time.Second
 
-// sayEvery is how often a line is written that one lasting state brings with every call or every heartbeat.
 const sayEvery = time.Minute
 
 const (
@@ -90,7 +96,6 @@ type Service struct {
 	recordRead   bool
 }
 
-// said is when a line was last written, and how many of its kind had none since.
 type said struct {
 	at      time.Time
 	leftOut int
@@ -106,7 +111,6 @@ func New(settings Values, logger *slog.Logger, c clock.Clock) *Service {
 	return newService(settings, logger, c, []string{topics.EveryTopic})
 }
 
-// newService takes as mayFollow the patterns of what a program may follow.
 func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow []string) *Service {
 	s := &Service{
 		settings:      settings,
@@ -142,7 +146,8 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 
 // Run signs both logins in, answers heartbeats until ctx ends, and then stops within StopLimit. It
 // returns an error where the server refuses a login its subscription, since the replica can then take no
-// heartbeat, and where the stop did not end in time.
+// heartbeat, and where the stop did not end in time. It subscribes to the calls before the heartbeats, so
+// that a refusal of the heartbeats is the connection's last error, by which this is told.
 func (s *Service) Run(ctx context.Context) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -257,9 +262,6 @@ func (s *Service) health() listenerwire.Health {
 	return health
 }
 
-// refusesMail is why the replica gives out no mail and takes no list although it can take heartbeats: the build of a
-// NATS server, or a store of the records whose settings let an older value stand for a newer one. A store that cannot
-// be read is no such reason, since that ends by itself.
 func (s *Service) refusesMail(ctx context.Context, p *logins) error {
 	if err := p.serving(ctx); err != nil {
 		return err
@@ -274,7 +276,8 @@ func (s *Service) refusesMail(ctx context.Context, p *logins) error {
 	return nil
 }
 
-// Handler serves /healthz, /readyz and /metrics.
+// Handler serves /healthz, /readyz and /metrics. A replica that takes heartbeats but may give out no mail is
+// not ready. A store of the mail that cannot be read is no such reason, since that ends by itself.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", s.registry.Handler())

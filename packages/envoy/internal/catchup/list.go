@@ -23,13 +23,11 @@ const (
 	callsAtOnce = 2048
 	callLimit   = 9 * time.Second
 
-	// faultWait is for a fault of the caller's library, which a quick repeat does not mend.
 	faultWait = time.Minute
 
 	buildRefused lists.Case = "build_refused"
 )
 
-// sessionCalls is what the service asks of calls.Calls.
 type sessionCalls interface {
 	List(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error)
 	MailStands(ctx context.Context, conn *nats.Conn, session string) (native.HeartbeatMail, error)
@@ -127,8 +125,6 @@ func (s *Service) sendList(p *logins, reply, session string, answer native.Sessi
 	return answer.Result.Status
 }
 
-// callerOf reads who calls from the subject of msg, and the caller's rights from its header. replies is empty where the
-// subject names no session and context, so that no answer has an address. An error says why the header does not count.
 func callerOf(msg *nats.Msg, verb string) (caller calls.Caller, replies string, err error) {
 	caller.Session, caller.ContextID, _ = strings.Cut(strings.TrimPrefix(msg.Subject, callPrefix(verb)), ".")
 	if replies, err = native.SessionServiceReplyPrefix(caller.Session, caller.ContextID); err != nil {
@@ -138,7 +134,6 @@ func callerOf(msg *nats.Msg, verb string) (caller calls.Caller, replies string, 
 	if len(stated) != 1 {
 		return caller, replies, fmt.Errorf("it has %d headers of the rights, not one", len(stated))
 	}
-	// The errors of the two functions can quote the header, and no log line may.
 	authority, err := native.DecodeRoleRequestAuthority([]byte(stated[0]))
 	if err != nil {
 		return caller, replies, errors.New("its header of the rights cannot be read")
@@ -151,7 +146,6 @@ func callerOf(msg *nats.Msg, verb string) (caller calls.Caller, replies string, 
 	return caller, replies, nil
 }
 
-// writeSignIn takes a place of the writes that are no heartbeats', so that many sign-ins keep no heartbeat waiting.
 func (s *Service) writeSignIn(ctx context.Context, p *logins, session string, record native.Presence) error {
 	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, storeTimeout)
 	defer cancel()
@@ -166,7 +160,6 @@ func (s *Service) writeSignIn(ctx context.Context, p *logins, session string, re
 	return err
 }
 
-// askGate asks nothing for a call whose time is over, since the answer would look like a build that cannot be read.
 func (s *Service) askGate(ctx context.Context, p *logins) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -176,8 +169,6 @@ func (s *Service) askGate(ctx context.Context, p *logins) error {
 	return err
 }
 
-// gateSays counts each refusal, and logs one until the gate serves again or gives another reason, since every call and
-// every heartbeat with mail asks. A build that cannot be read is one reason, in whatever words it fails.
 func (s *Service) gateSays(err error) {
 	why := ""
 	switch {
@@ -204,7 +195,6 @@ func (s *Service) found(c lists.Case, session string) {
 	s.sayAtTimes(string(c), "catch-up has found what an operator has to know", "case", string(c), "session", session)
 }
 
-// sayAtTimes logs line at most once every sayEvery for each kind, and then with the number of those left out.
 func (s *Service) sayAtTimes(kind, line string, about ...any) {
 	now := s.clock.Now()
 	s.mu.Lock()

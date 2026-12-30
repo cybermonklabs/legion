@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// handled gives the session a record whose host has handled the mailbox up to seq.
 func (r *rig) handled(session string, seq uint64) stores.Record {
 	r.t.Helper()
 	at, err := r.Settle(r.ctx(), r.store, session, Ask{AllSlices: true})
@@ -51,7 +50,6 @@ func TestANewMailboxCutsTheRecordWithItsGap(t *testing.T) {
 	require.Equal(t, uint64(10), record.Place.Seq)
 	require.Empty(t, gaps)
 
-	// One write is all that this replica gets through, so the new name and the gap have to be in it together.
 	once := r.losing(recordsSubject+"session.ses_a", 1)
 	_, err = once.Settle(r.short(), once.store, "ses_a", Ask{AllSlices: true})
 	require.NoError(t, err)

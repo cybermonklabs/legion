@@ -10,14 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
-// dutyFacts says what the comparison of all lists knows of the present log and records.
 type dutyFacts struct {
-	// done says that this session's list was compared too, so that it has none if there is no copy. One that the
-	// comparison has left open is not done, although all others are.
-	done bool
-	// first is the log's last number when the holder first saw these stores.
-	first *uint64
-	// restored says that the last comparison was for another log and other records, or that nobody knows of one.
+	done     bool
+	first    *uint64
 	restored bool
 }
 
@@ -51,9 +46,6 @@ func (k *Keeper) dutyOf(ctx context.Context, c *call, r *reading) (*dutyFacts, e
 	return r.duty, nil
 }
 
-// readLast finds the last entry on the session's subject, for a loss at above. Asking the leader loads the block of
-// that entry while every write waits, so a call asks only once all lists were compared, one at a time, and after a read
-// of the number that the copy names. Until then fan-out's row answers, if its place has passed above.
 func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64) (*mailrules.ListEntry, error) {
 	duty, err := k.dutyOf(ctx, c, r)
 	if err != nil {
@@ -92,7 +84,6 @@ func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64
 	return k.entry(c, r, got)
 }
 
-// entry is what a reading of the session's subject has brought, or nil where nothing stands.
 func (k *Keeper) entry(c *call, r *reading, got stores.MessageReading) (*mailrules.ListEntry, error) {
 	if got.Info.ID != r.Log.Info.ID {
 		return nil, k.failed(r.Session, "the log has another identity", bus.ErrStreamIdentityChanged)

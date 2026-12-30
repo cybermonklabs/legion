@@ -48,7 +48,6 @@ const (
 	mailLimit = 4 * time.Second
 )
 
-// benchScope names a person, whom no log line may name.
 var benchScope = native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"ALPHA"}, BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
 
 var refusesEachBuild = natsversion.HubRule{
@@ -56,7 +55,6 @@ var refusesEachBuild = natsversion.HubRule{
 	Patched: []natsversion.HubBuild{{Version: "0.0.1", GitCommit: "0000000"}},
 }
 
-// fakeCalls answers what the service asks of calls.Calls.
 type fakeCalls struct {
 	list   func(caller calls.Caller, request native.SessionListRequest, writePresence func() error) (native.SessionListResult, error)
 	stands func(session string) (native.HeartbeatMail, error)
@@ -73,23 +71,19 @@ func (f *fakeCalls) MailStands(_ context.Context, _ *natsgo.Conn, session string
 	return f.stands(session)
 }
 
-// waveClock ends a wave of writes in real time. Everything else waits for the test.
 type waveClock struct{ *clocktest.Fake }
 
 func (waveClock) AfterFunc(d time.Duration, end func()) clock.Timer {
 	return clock.Real().AfterFunc(d, end)
 }
 
-// benchWith is what a bench has other than a replica on a hub as it should be.
 type benchWith struct {
-	calls   *fakeCalls
-	grant   *natsgrant.Permissions
-	prepare func(*catchup.Service)
-	// notReady is what /readyz says where the replica never gets ready.
+	calls    *fakeCalls
+	grant    *natsgrant.Permissions
+	prepare  func(*catchup.Service)
 	notReady string
 }
 
-// bench is a replica on a server of its own, whose calls and duties the test does.
 type bench struct {
 	service   *catchup.Service
 	clock     *clocktest.Fake
@@ -222,7 +216,6 @@ func stating(t *testing.T, authority native.RoleRequestAuthority) string {
 	return string(header)
 }
 
-// callList sends request with one header for each text of stated.
 func (b *bench) callList(t *testing.T, request native.SessionListRequest, stated ...string) (id string) {
 	t.Helper()
 	request.RequestID = benchID()

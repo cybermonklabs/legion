@@ -1,8 +1,9 @@
 // Package duties does what one replica at a time does for all sessions.
 //
 // The replica that last wrote the key of a duty holds it. It writes the key every 5 seconds on the revision of its own
-// last write, and stops the work 8 seconds after its last good write. Another replica takes the duty once it has seen
-// the key stand still for 10 seconds. Each replica goes by its own clock alone, so their clocks may differ.
+// last write, and stops the work 8 seconds after it sent its last good write, since others can have seen that write long
+// before the answer came. Another replica takes the duty once it has seen the key stand still for 10 seconds. Each
+// replica goes by its own clock alone, so their clocks may differ.
 package duties
 
 import (
@@ -27,7 +28,6 @@ const (
 	holdsFor   = 8 * time.Second
 	workAgain  = 5 * time.Second
 
-	// A publish without an answer after publishTimeout leaves time for another one within leaseTimeout.
 	leaseTimeout   = 3 * time.Second
 	publishTimeout = time.Second
 )
@@ -43,9 +43,11 @@ type Settings struct {
 	Clock  clock.Clock
 	Logger *slog.Logger
 	Places *stores.Places
-	// Holder is the replica's word, 32 random hexadecimal digits.
+	// Holder is the replica's word, 32 random hexadecimal digits. Where the key has it, the replica takes the duty at
+	// once, since nobody else writes that word.
 	Holder string
-	// Hold gives the standing storage connection, and keeps its login open until release is called.
+	// Hold gives the standing storage connection, and keeps its login open until release is called. Once another login
+	// stands, the older one is closed some seconds later, whoever still uses it.
 	Hold func() (conn *nats.Conn, release func())
 	// Holds tells whether this replica holds the duty now, and Ran when a run ended.
 	Holds func(name string, held bool)
@@ -82,7 +84,6 @@ func (s Settings) on(ctx context.Context, limit time.Duration, call func(ctx con
 	return call(ctx, store)
 }
 
-// take returns the moment before its write, since another replica can have seen that write long before the answer came.
 func (s Settings) take(ctx context.Context, name string) (held *Held, sent time.Time) {
 	type version struct {
 		store string
@@ -101,7 +102,6 @@ func (s Settings) take(ctx context.Context, name string) (held *Held, sent time.
 			if read := (version{at.StoreID, at.Value.Seq}); read != last {
 				last, since = read, now
 			}
-			// The own word is from a write that landed late or from a time that has ended: nobody else writes it.
 			if duty.Holder != "" && duty.Holder != s.Holder && now.Sub(since) < standsFor {
 				return nil
 			}
@@ -168,8 +168,6 @@ func (s Settings) keepWorking(ctx context.Context, held *Held, work Work) {
 	}
 }
 
-// workOnLogin ends the work once another login stands: the service closes the older one a few seconds later, whoever
-// still uses it.
 func (s Settings) workOnLogin(ctx context.Context, held *Held, work Work) error {
 	conn, release := s.Hold()
 	defer release()
@@ -219,7 +217,8 @@ func (h *Held) Duty() stores.Duty {
 }
 
 // Note changes the duty's key on the lease's own revision. It can call change twice, each time with the stored value.
-// After an error the key can hold the change or not.
+// After an error the key can hold the change or not. A write waits 1 second for its answer and both together 3, so that
+// there is time for the second.
 func (h *Held) Note(ctx context.Context, change func(*stores.Duty)) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

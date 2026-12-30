@@ -4,9 +4,9 @@
 --- a/packages/envoy/internal/catchup/topics/topics.go
 +++ b/packages/envoy/internal/catchup/topics/topics.go
 @@ -46,7 +46,7 @@
- 		NoProjectTopic: namesNone && !leavesProjectOpen(topic),
- 		// A limited member's session gets nothing of a public project outside its rights, and only leaves_out can
- 		// tell it so.
+ 		Allowed:                allowed,
+ 		ProjectAccess:          accessTo(others, private),
+ 		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
 -		ReachesNoProject:       namesNone || len(others) > 0,
 +		ReachesNoProject:       namesNone,
  		ReachesPrivateProjects: namesNone,

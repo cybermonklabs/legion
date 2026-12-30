@@ -33,12 +33,10 @@ func (k *Keeper) note(ctx context.Context, store *stores.Store, at State, gap *m
 	return r.State, nil
 }
 
-// lost is a gap of the session's own mailbox. Its id is drawn when it is noted.
 func (r *reading) lost(since int64, openStart bool) *mailrules.Gap {
 	return &mailrules.Gap{Kind: "lost", Session: r.Session, MailboxID: r.Mailboxes.Name, Since: since, OpenStart: openStart}
 }
 
-// openLoss reports whether the record holds an open gap for lost mail of the session's own mailbox.
 func (r *reading) openLoss() (bool, error) {
 	gaps, err := stores.DecodeGaps(r.Record.Gaps)
 	return slices.ContainsFunc(gaps, func(gap stores.StoredGap) bool {
@@ -89,7 +87,6 @@ func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.G
 	return nil
 }
 
-// named is the gap just noted: under its own id, or under that of the gap into which it was joined.
 func named(gaps []mailrules.Gap, id, joined string) *mailrules.Gap {
 	for _, name := range []string{id, joined} {
 		if at := slices.IndexFunc(gaps, func(gap mailrules.Gap) bool { return gap.ID == name }); at >= 0 {
@@ -115,7 +112,6 @@ func (k *Keeper) record(ctx context.Context, c *call, r *reading, next stores.Se
 	return nil
 }
 
-// put writes body over the version in at, and returns the version that stands then.
 func (k *Keeper) put(ctx context.Context, c *call, session string, at stores.Record, body []byte) (stores.Record, error) {
 	got, err := c.store.WriteRecord(ctx, writeTimeout(ctx), at, body, false)
 	switch {
@@ -188,7 +184,6 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 	return next, named(numbers.Gaps, gap.ID, joined), nil
 }
 
-// start is when a loss of a store began. Only the loss right after the identity that the record names has a sure one.
 func (c *call) start(known bool, now stores.Identity) (since int64, openStart bool) {
 	if known {
 		return int64(now.Loss.At), false
@@ -196,8 +191,6 @@ func (c *call) start(known bool, now stores.Identity) (since int64, openStart bo
 	return mailrules.LostGapStart(c.now, nil)
 }
 
-// lostParts names each part of the mailboxes' identity that is not the record's any more, with what was right before
-// it. A bound that is not readable names no part before, and then no number of the record stays.
 func lostParts(old string, now stores.Identity) []mailrules.MailboxRecoveryPart {
 	store, value := old, ""
 	if at := strings.LastIndexByte(old, '.'); at >= 0 {
@@ -217,8 +210,6 @@ func lostParts(old string, now stores.Identity) []mailrules.MailboxRecoveryPart 
 	return parts
 }
 
-// behind names the sessions that session has replaced. While its list is missing in the log, fan-out can put mail for
-// them into their old mailboxes, also into one that had been finished.
 func behind(ctx context.Context, store *stores.Store, session string) ([]string, error) {
 	_, replaced, err := store.ReadReplaced(ctx, session)
 	if err != nil {
@@ -231,7 +222,6 @@ func behind(ctx context.Context, store *stores.Store, session string) ([]string,
 	return names, nil
 }
 
-// reopen adds each of names that unfinished does not hold yet.
 func reopen(record *stores.Session, names []string) {
 	unfinished := slices.Clone(record.Unfinished)
 	for _, name := range names {

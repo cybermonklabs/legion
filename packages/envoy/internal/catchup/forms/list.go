@@ -72,7 +72,6 @@ func Unfinished(stored *stores.WritingList) (*mailrules.ListWrite, error) {
 	return &mailrules.ListWrite{Entry: entry, After: stored.After, Above: stored.Above, LogID: stored.LogID}, nil
 }
 
-// stated is what the text of an entry says of it, without its numbers and its own id.
 func stated(list listentry.List) mailrules.ListEntry {
 	entry := mailrules.ListEntry{Kind: "list", FirstWrite: list.FirstWrite}
 	switch (listentry.Entry{List: list}).Kind() {
@@ -84,7 +83,6 @@ func stated(list listentry.List) mailrules.ListEntry {
 		entry.Kind = "handover"
 		entry.OfList, entry.OfWrite, entry.OwnEnd = list.Handover.OfList, list.Handover.OfWrite, list.Handover.OwnEnd
 		entry.TopicsMissing = list.Topics == nil
-		// A handover has no word for the end that it repeats. Only the number of the move is left of an end by a move.
 		entry.BeforeMove = list.LeftBy != nil
 	}
 	return entry
@@ -212,7 +210,6 @@ func Body(before *listentry.List, next mailrules.List, by Author) listentry.List
 	return list
 }
 
-// waiting has one time for all topics. The earliest one counts, or a gap could begin too late.
 func waiting(before *listentry.Waiting, topics []mailrules.WaitingTopic) *listentry.Waiting {
 	if len(topics) == 0 {
 		return nil
@@ -255,7 +252,8 @@ func from(before *listentry.Position, start *mailrules.LogPosition) *listentry.P
 	return &out
 }
 
-// Again is stored once more as what it was, for its age or after a loss: a list, an end or a handover.
+// Again is stored once more as what it was, for its age or after a loss: a list, an end or a handover. A repeat is no
+// sign-in, and only a repeat names its first writing.
 //
 // entry is that of the new writing, so it says which first number and id the text carries. logID is the identity under
 // which the numbers of stored count. The number in came_back counts in no other log.
@@ -265,7 +263,6 @@ func Again(stored listentry.List, entry mailrules.ListEntry, logID string) liste
 	if entry.FirstNumber != 0 {
 		list.FirstSeq = &entry.FirstNumber
 	}
-	// A repeat is no sign-in, and only a repeat names its first writing.
 	list.SignIn = stored.SignIn && entry.FirstWrite == ""
 	if stored.Handover != nil {
 		handover := *stored.Handover

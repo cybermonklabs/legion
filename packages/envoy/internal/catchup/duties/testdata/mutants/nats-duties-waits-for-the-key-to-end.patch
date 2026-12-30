@@ -4,9 +4,9 @@
 --- a/packages/envoy/internal/catchup/duties/keep.go
 +++ b/packages/envoy/internal/catchup/duties/keep.go
 @@ -102,7 +102,7 @@
+ 			if read := (version{at.StoreID, at.Value.Seq}); read != last {
  				last, since = read, now
  			}
- 			// The own word is from a write that landed late or from a time that has ended: nobody else writes it.
 -			if duty.Holder != "" && duty.Holder != s.Holder && now.Sub(since) < standsFor {
 +			if duty.Holder != "" && duty.Holder != s.Holder && now.Sub(since) < 72*time.Hour {
  				return nil

@@ -7,9 +7,9 @@
 @@ -42,7 +42,7 @@
  	parent, subagent := contracts.TaskSubagentTopicOwner(topic)
  	return mailrules.TopicFacts{
- 		Session:        session,
--		OwnSubagent:    subagent && parent == session,
-+		OwnSubagent:    subagent && parent != session,
- 		Allowed:        allowed,
- 		ProjectAccess:  accessTo(others, private),
- 		NoProjectTopic: namesNone && !leavesProjectOpen(topic),
+ 		Session:                session,
+-		OwnSubagent:            subagent && parent == session,
++		OwnSubagent:            subagent && parent != session,
+ 		Allowed:                allowed,
+ 		ProjectAccess:          accessTo(others, private),
+ 		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),

@@ -36,7 +36,6 @@ const (
 	dayMS          = int64(24 * time.Hour / time.Millisecond)
 )
 
-// rig is a cluster with the stores of the service, on which the test plays fan-out and the agents' programs.
 type rig struct {
 	t       *testing.T
 	cluster *testnats.Cluster
@@ -48,7 +47,6 @@ type rig struct {
 	service
 }
 
-// service is one replica: a keeper with its own memory, and its connection.
 type service struct {
 	*Keeper
 	store *stores.Store
@@ -101,7 +99,6 @@ func newRig(t *testing.T) *rig {
 	r.places(0)
 	r.service = r.replica(r.cluster.URL())
 	r.compared()
-	// The servers stamp what they store with the real time, so the keeper's clock begins once they stand.
 	r.clock.Set(time.Now())
 	return r
 }
@@ -110,7 +107,6 @@ func hex32(end string) string { return strings.Repeat("0", 32-len(end)) + end }
 
 func (r *rig) ctx() context.Context { return testnats.Context(r.t) }
 
-// short ends a call whose next write gets no answer.
 func (r *rig) short() context.Context {
 	ctx, cancel := context.WithTimeout(r.t.Context(), 4*time.Second)
 	r.t.Cleanup(cancel)
@@ -144,8 +140,6 @@ func (r *rig) replica(url string) service {
 	})}
 }
 
-// losing is a replica whose writes to subject never come to the server, after the first pass of them. It is as if the
-// program had stopped right before that write.
 func (r *rig) losing(subject string, pass int) service {
 	r.t.Helper()
 	relay := testnats.StartUnansweredRelayOn(r.t, r.cluster.URLs()[0], subject)
@@ -169,7 +163,6 @@ func (r *rig) mailID() string {
 	return r.losses[native.FanoutLossStoreMailboxes].StreamID + "." + r.losses[native.FanoutLossStoreMailboxes].Value
 }
 
-// draws is fan-out's new loss value for a store.
 func (r *rig) draws(store string, loss native.FanoutLoss) {
 	r.t.Helper()
 	r.losses[store] = loss
@@ -180,7 +173,6 @@ func (r *rig) draws(store string, loss native.FanoutLoss) {
 	r.put(fanoutSubject+key, body)
 }
 
-// places sets the place of each slice to seq in the present log.
 func (r *rig) places(seq uint64) {
 	r.t.Helper()
 	place := native.FanoutPlace{LogID: r.logID(), LogSeq: seq, MailboxID: r.mailID()}
@@ -196,7 +188,6 @@ func (r *rig) places(seq uint64) {
 	}
 }
 
-// row makes fan-out's row name an entry of the session. 0 is a row without a list.
 func (r *rig) row(session string, seq uint64, write string) {
 	r.t.Helper()
 	row := native.FanoutRow{LogID: r.logID()}
@@ -210,7 +201,6 @@ func (r *rig) row(session string, seq uint64, write string) {
 	r.put(fanoutSubject+key, body)
 }
 
-// logged is an entry as it stands in the log.
 type logged struct {
 	listentry.Entry
 	seq uint64
@@ -240,7 +230,6 @@ func (r *rig) last() uint64 {
 	return info.State.LastSeq
 }
 
-// reads lets fan-out catch up with the log for the sessions.
 func (r *rig) reads(sessions ...string) {
 	r.t.Helper()
 	for _, session := range sessions {
@@ -252,7 +241,6 @@ func (r *rig) reads(sessions ...string) {
 	r.places(r.last())
 }
 
-// others stores n messages of somebody else in the log.
 func (r *rig) others(n int) {
 	r.t.Helper()
 	for range n {
@@ -260,8 +248,6 @@ func (r *rig) others(n int) {
 	}
 }
 
-// loses takes all above through out of the log. An identity other than the log's own is that of a recovery, for which
-// fan-out has drawn value.
 func (r *rig) loses(through uint64, identity, value string) {
 	r.t.Helper()
 	var kept []*nats.RawStreamMsg
@@ -305,7 +291,6 @@ func ownEnd() listentry.List {
 	return end
 }
 
-// stores writes a list of a program, as the call list does.
 func (r *rig) stores(session string, topics ...string) State {
 	r.t.Helper()
 	at, err := r.Settle(r.ctx(), r.store, session, Ask{AllSlices: true})
@@ -331,7 +316,6 @@ func (r *rig) recordOf(session string) (stores.Record, stores.Session, []stores.
 	return at, value, gaps
 }
 
-// confirms ends every gap of the session, as the receipt of its host does.
 func (r *rig) confirms(session string) {
 	r.t.Helper()
 	at, record, _ := r.recordOf(session)
@@ -342,7 +326,6 @@ func (r *rig) confirms(session string) {
 	require.Equal(r.t, stores.Stored, got.Operation)
 }
 
-// compared says that all lists were compared under the present stores.
 func (r *rig) compared() {
 	r.t.Helper()
 	r.duty(stores.Compared{LogID: r.logID(), RecordsID: "records-a"}, stores.Compared{LogID: r.logID(), RecordsID: "records-a", LogLast: r.last()})
@@ -365,7 +348,6 @@ func (r *rig) duty(done, first stores.Compared, open ...string) {
 	r.put(recordsSubject+"duty.lists", body)
 }
 
-// requireAgain asks that a call was told to come again, and returns why.
 func requireAgain(t *testing.T, err error) *TryAgain {
 	t.Helper()
 	var again *TryAgain

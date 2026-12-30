@@ -3,8 +3,8 @@
 # must fail: TestTheWholeListIsAskedForAfterBothStoresLostIt
 --- a/packages/envoy/internal/catchup/lists/settle.go
 +++ b/packages/envoy/internal/catchup/lists/settle.go
-@@ -73,7 +73,7 @@
- 	// The rules take an end like a list. Whether it counts as one is their answer to the program's list alone.
+@@ -67,7 +67,7 @@
+ 	}
  	answer := mailrules.ClassifyListBase(baseFacts(facts))
  	r.NoList = d.Status == "no_list" || answer.Status == "no_list"
 -	r.Base, r.BaseWrite, r.BaseLost = d.Base, d.BaseWrite, d.BaseLost

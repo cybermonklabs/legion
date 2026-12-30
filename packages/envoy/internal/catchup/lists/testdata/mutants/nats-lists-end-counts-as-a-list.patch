@@ -3,9 +3,9 @@
 # must fail: TestAnOwnEndThatIsTakenOverIsNoEmptyList
 --- a/packages/envoy/internal/catchup/lists/settle.go
 +++ b/packages/envoy/internal/catchup/lists/settle.go
-@@ -72,7 +72,7 @@
+@@ -66,7 +66,7 @@
+ 		r.owes = r.lost(d.GapSince, d.OpenStart)
  	}
- 	// The rules take an end like a list. Whether it counts as one is their answer to the program's list alone.
  	answer := mailrules.ClassifyListBase(baseFacts(facts))
 -	r.NoList = d.Status == "no_list" || answer.Status == "no_list"
 +	r.NoList = d.Status == "no_list"

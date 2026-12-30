@@ -19,8 +19,6 @@ func (s *Store) ListedSessions(ctx context.Context) ([]string, error) {
 	return s.indexedSessions(ctx, bus.Stream, native.SessionListPrefix+"*")
 }
 
-// indexedSessions passes over a name that no session of this service can have, since no record can
-// stand under it and one such name would otherwise stop the reader of all the others.
 func (s *Store) indexedSessions(ctx context.Context, stream, filter string) ([]string, error) {
 	subjects, _, err := settledRead(ctx, s, stream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[[]string], error) {
 		subjects, indexed, err := bus.ListSubjectsInfo(ctx, api, stream, filter)

@@ -1,5 +1,6 @@
 // Package lists keeps one session's list right across the log, its copy and fan-out's row, and notes each loss in
-// the session's record before anybody goes by the list.
+// the session's record before the copy forgets what shows it, and before anybody goes by the list. The record also has
+// the rights of a list before the copy has the list, since a receipt under other rights moves no place.
 package lists
 
 import (
@@ -90,13 +91,13 @@ type Ask struct {
 	Start     bool
 	Whole     bool
 	// AllSlices asks whether each slice of fan-out has a place. A heartbeat does not need it, and only a call without
-	// it goes on while a renewal is being written.
+	// it goes on while a renewal is being written. Once each has a place in a log, that stays so, and nobody asks again.
 	AllSlices bool
 	// Move is the number of the session's newest move. A list with a lower one is from before it.
 	Move uint64
 }
 
-// State is a session whose list is settled.
+// State is a session whose list is settled. Place was read before Row, so that Row speaks for all that Place has passed.
 type State struct {
 	Session   string
 	Log       stores.Identity
@@ -143,8 +144,6 @@ type Next struct {
 	Base *mailrules.LogPosition
 }
 
-// failed turns what went wrong into the words of this package, and raises the cases that an operator has to hear of.
-// ErrChanged stays, since its reader begins again.
 func (k *Keeper) failed(session, why string, err error) error {
 	var again *TryAgain
 	switch {

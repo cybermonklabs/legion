@@ -3,8 +3,8 @@
 # must fail: TestAListThatLandsWhileASessionIsReadIsNoLoss
 --- a/packages/envoy/internal/catchup/lists/read.go
 +++ b/packages/envoy/internal/catchup/lists/read.go
-@@ -61,6 +61,11 @@
- // last. No number read before them can be above the log's end, and no name in the record can be newer than they are.
+@@ -52,6 +52,11 @@
+ 
  func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, error) {
  	r := &reading{State: State{Session: session, Gap: c.gap, ask: c.ask}}
 +	early, err := c.store.ReadLogIdentity(ctx)

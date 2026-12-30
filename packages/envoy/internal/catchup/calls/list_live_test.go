@@ -239,7 +239,6 @@ func TestAWholeListUndoesNoEnd(t *testing.T) {
 	require.Equal(t, uint64(7), r.ask(moved, native.SessionListStatusStored, wholeAfter(stay, nil, ownTopic)).List.CameBy)
 }
 
-// wideTopics are n topics of the project ALPHA with some 200 bytes each. 400 of them do not fit into a list.
 func wideTopics(n int) []string {
 	topics := make([]string, n)
 	for i := range topics {

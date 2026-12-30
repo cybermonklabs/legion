@@ -56,8 +56,6 @@ func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string)
 	return mail, nil
 }
 
-// takeOff settles the session, and writes its list again without the topics that are closed now. It judges by the
-// rights that the list states, since a heartbeat states none.
 func (c *Calls) takeOff(ctx context.Context, conn *nats.Conn, store *stores.Store, session string) (lists.State, error) {
 	for {
 		at, err := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})

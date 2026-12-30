@@ -38,7 +38,6 @@ const (
 	mailIdentity  = "mail-a." + lossValue
 )
 
-// rig is the hub with the stores of session mail. The test itself writes what fan-out and Dispatch would write.
 type rig struct {
 	t       *testing.T
 	cluster *testnats.Cluster
@@ -51,7 +50,6 @@ type rig struct {
 	ahead  time.Duration
 }
 
-// replica is one copy of the service, with a memory and a connection of its own.
 type replica struct {
 	rig   *rig
 	conn  *nats.Conn
@@ -177,7 +175,6 @@ func (r *rig) loses(store string, value native.FanoutLoss) {
 	r.putFanout(key, err, value.Encode)
 }
 
-// putPlace says how far fan-out has read the log for the sessions of slice.
 func (r *rig) putPlace(slice int, seq uint64) {
 	r.t.Helper()
 	place := native.FanoutPlace{LogID: logIdentity, LogSeq: seq, MailboxID: mailIdentity}
@@ -188,7 +185,6 @@ func (r *rig) putPlace(slice int, seq uint64) {
 	r.putFanout(key, err, place.Encode)
 }
 
-// fanoutPasses says that fan-out has read the log up to seq for every session.
 func (r *rig) fanoutPasses(seq uint64) {
 	r.t.Helper()
 	for slice := range native.FanoutSlices {
@@ -196,7 +192,6 @@ func (r *rig) fanoutPasses(seq uint64) {
 	}
 }
 
-// lastNumber is the last number of the log.
 func (r *rig) lastNumber() uint64 {
 	r.t.Helper()
 	info, err := r.js.StreamInfo(bus.Stream)
@@ -204,7 +199,6 @@ func (r *rig) lastNumber() uint64 {
 	return info.State.LastSeq
 }
 
-// saysCompared leaves the word of the lists duty that it has compared all lists in the stores of now.
 func (r *rig) saysCompared() {
 	r.t.Helper()
 	ctx := testnats.Context(r.t)
@@ -225,7 +219,6 @@ func (r *rig) putRow(session string, row native.FanoutRow) {
 	r.putFanout(key, err, row.Encode)
 }
 
-// copied is a row whose newest copy has the number seq and came to the session on its stay of change.
 func copied(seq, change uint64) native.FanoutRow {
 	return native.FanoutRow{
 		LogID: logIdentity, Copy: seq, Change: change, MailboxID: mailIdentity, MessageID: strings.Repeat("a", 64),
@@ -233,7 +226,6 @@ func copied(seq, change uint64) native.FanoutRow {
 	}
 }
 
-// fanoutReads lets fan-out take the session's last entry into row, and pass it.
 func (r *rig) fanoutReads(session string, row native.FanoutRow) {
 	r.t.Helper()
 	seq, entry := r.entry(session)
@@ -246,7 +238,6 @@ func (r *rig) fanoutReads(session string, row native.FanoutRow) {
 	r.putPlace(topology.FanoutSliceOf(session), r.lastNumber())
 }
 
-// plant puts an entry on the session's list subject and into its copy, as a later build of the service would.
 func (r *rig) plant(session string, list listentry.List) uint64 {
 	r.t.Helper()
 	entry := listentry.Entry{Write: newID(), Count: 1, List: list}
@@ -268,7 +259,6 @@ func (r *rig) plant(session string, list listentry.List) uint64 {
 	return ack.Sequence
 }
 
-// handover gives the mail of session to another one. The session came to this path by the move cameBy.
 func (r *rig) handover(session, to string, cameBy uint64) listentry.List {
 	r.t.Helper()
 	list := listentry.List{
@@ -282,7 +272,6 @@ func (r *rig) handover(session, to string, cameBy uint64) listentry.List {
 	return list
 }
 
-// entry is the last entry on the session's list subject.
 func (r *rig) entry(session string) (uint64, listentry.Entry) {
 	r.t.Helper()
 	message, err := r.js.GetLastMsg(bus.Stream, native.SessionListPrefix+session)
@@ -308,7 +297,6 @@ func (r *rig) record(session string) stores.Session {
 	return record
 }
 
-// changeRecord changes the session's record, or makes one.
 func (r *rig) changeRecord(session string, change func(*stores.Session)) {
 	r.t.Helper()
 	ctx := testnats.Context(r.t)
@@ -341,7 +329,6 @@ func (r *rig) changeCopy(session string, change func(*stores.ListCopy)) {
 	require.Equal(r.t, stores.Stored, written.Operation)
 }
 
-// beginsToWrite lets another replica be at work on the entry after list.
 func (r *rig) beginsToWrite(session string, list *native.SessionList, why lists.Why) {
 	r.t.Helper()
 	r.changeCopy(session, func(copied *stores.ListCopy) {
@@ -352,7 +339,6 @@ func (r *rig) beginsToWrite(session string, list *native.SessionList, why lists.
 	})
 }
 
-// gaps are the gaps that the session's record holds.
 func (r *rig) gaps(session string) []stores.StoredGap {
 	r.t.Helper()
 	gaps, err := stores.DecodeGaps(r.record(session).Gaps)
@@ -360,7 +346,6 @@ func (r *rig) gaps(session string) []stores.StoredGap {
 	return gaps
 }
 
-// fill raises the log's last number by n.
 func (r *rig) fill(n int) {
 	r.t.Helper()
 	for range n {
@@ -368,7 +353,6 @@ func (r *rig) fill(n int) {
 	}
 }
 
-// listsPrivate finishes the list of private projects, with these on it.
 func (r *rig) listsPrivate(projects ...string) {
 	r.t.Helper()
 	for _, project := range projects {
@@ -380,8 +364,6 @@ func (r *rig) listsPrivate(projects ...string) {
 	r.advance(topics.PrivateFor + time.Second)
 }
 
-// advance moves the clock of the service by d. Between two moves it goes with the real time, since NATS ends a
-// request by that one whatever clock its deadline was made with.
 func (r *rig) advance(d time.Duration) {
 	r.moving.Lock()
 	defer r.moving.Unlock()
@@ -410,7 +392,6 @@ func (p *replica) try(session string, request native.SessionListRequest) (native
 	return p.calls.List(p.rig.context(), p.conn, callerOf(p.rig.t, session, fullScope), request, noPresence)
 }
 
-// ask is try, for a call that is answered with status.
 func (p *replica) ask(session, status string, request native.SessionListRequest) native.SessionListResult {
 	p.rig.t.Helper()
 	got, err := p.try(session, request)
@@ -419,7 +400,6 @@ func (p *replica) ask(session, status string, request native.SessionListRequest)
 	return got
 }
 
-// refuses is a call that can't be answered now.
 func (p *replica) refuses(session string, request native.SessionListRequest) *lists.TryAgain {
 	p.rig.t.Helper()
 	_, err := p.try(session, request)
@@ -438,7 +418,6 @@ func wholeAfter(none native.SessionListResult, base *native.SessionListBase, top
 	return request
 }
 
-// signIn brings the first list of a session that is new to the service.
 func (p *replica) signIn(session string, topics ...string) *native.SessionList {
 	p.rig.t.Helper()
 	none := p.ask(session, native.SessionListStatusNoList, startOn(nil))
@@ -454,8 +433,6 @@ func (p *replica) stands(session string) native.HeartbeatMail {
 	return mail
 }
 
-// renews lets the service store the session's list once more for its age, and returns the number of the new entry. The
-// clock has to be more than six hours after the last one.
 func (p *replica) renews(session string) uint64 {
 	p.rig.t.Helper()
 	ctx := p.rig.context()

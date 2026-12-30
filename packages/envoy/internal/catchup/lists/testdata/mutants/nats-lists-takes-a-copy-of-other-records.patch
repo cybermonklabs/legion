@@ -3,9 +3,9 @@
 # must fail: TestACopyOfAnOlderRecordStoreDoesNotCount
 --- a/packages/envoy/internal/catchup/lists/read.go
 +++ b/packages/envoy/internal/catchup/lists/read.go
-@@ -90,7 +90,7 @@
+@@ -80,7 +80,7 @@
+ }
  
- // derive puts the stored values of a reading into the form of the rules. It runs again after each write of the copy.
  func (k *Keeper) derive(c *call, r *reading) error {
 -	r.counts = stands(r.CopyAt) && r.Copy.RecordsID == r.CopyAt.StoreID
 +	r.counts = stands(r.CopyAt)

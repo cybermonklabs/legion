@@ -45,7 +45,6 @@ func TestTheMomentOfARenewalIsDrawnAtRandomBetweenFourAndSixMinutesBeforeTheEnd(
 	}
 }
 
-// beat sends the presence of the process instance with mail and waits for the answer.
 func (b *bench) beat(t *testing.T, instance string, mail *native.HeartbeatMailRequest) native.HeartbeatAnswer {
 	t.Helper()
 	id := b.postBeat(t, instance, mail)

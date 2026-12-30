@@ -4,8 +4,8 @@
 # must fail: TestANumberKeepsTheLogUnderWhichItCounts
 --- a/packages/envoy/internal/catchup/forms/record.go
 +++ b/packages/envoy/internal/catchup/forms/record.go
-@@ -190,9 +190,6 @@
- // placed is at written on stored. 0 is a number of no log.
+@@ -189,9 +189,6 @@
+ 
  func placed(stored stores.CopyPosition, at mailrules.Position, logID string) stores.CopyPosition {
  	stored.Seq, stored.LogSeq, stored.LogID = at.Seq, at.LogSeq, ""
 -	if at.LogSeq != 0 && at.LogID != logID {

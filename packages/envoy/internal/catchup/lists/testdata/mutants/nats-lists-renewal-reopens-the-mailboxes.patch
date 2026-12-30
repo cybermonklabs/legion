@@ -3,9 +3,9 @@
 # must fail: TestAListThatGoesBackReopensTheMailboxesBehindIt
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -185,7 +185,7 @@
- // noteLoss tells the loss of a list that goes back, and opens the mailboxes behind it again, before the log gets it.
- // The word in the copy stands for both, so a stop between the two writes tells the loss twice and never hides it.
+@@ -175,7 +175,7 @@
+ }
+ 
  func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 -	if Why(r.Copy.Writing.Why) != Lost || r.Copy.Writing.Noted {
 +	if why := Why(r.Copy.Writing.Why); why != Lost && why != Renewal || r.Copy.Writing.Noted {

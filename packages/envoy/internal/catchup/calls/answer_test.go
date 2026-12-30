@@ -25,7 +25,6 @@ const (
 
 var rightsHash = strings.Repeat("c", 64)
 
-// fullScope are the rights of a session that may see the project ALPHA.
 var fullScope = native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{"ALPHA"}, Owner: "legion", OnBehalfOf: "somebody", BindingGeneration: 1}
 
 func textOf(t *testing.T, scope native.CanonicalScope) json.RawMessage {
@@ -35,7 +34,6 @@ func textOf(t *testing.T, scope native.CanonicalScope) json.RawMessage {
 	return text
 }
 
-// renewedList is a session whose list was written at 40 and once more, for its age, at 90.
 func renewedList(t *testing.T, change func(*listentry.List)) lists.State {
 	t.Helper()
 	list := listentry.List{

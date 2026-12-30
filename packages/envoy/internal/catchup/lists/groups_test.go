@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldReads answers no read of a number before release closes.
 type heldReads struct {
 	release chan struct{}
 	began   chan uint64

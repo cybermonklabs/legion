@@ -29,7 +29,6 @@ const (
 	contextB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
-// plainList has every field that a list can have before it is renewed, and unknown ones in it and in its parts.
 const plainList = `{"context_id":"` + contextA + `","scope":{"scope":"all","owner":"runtime-a"},
 "topics":["notifications.dispatch.a","notifications.dispatch.b"],"list_id":"sign-in-1","rests_on":90102,"sign_in":true,
 "left_out":3,"left_out_since":1798387180000,"owner":"runtime-a","came_by":7,
@@ -42,7 +41,6 @@ const handedOver = `{"to":"ses_b","since":1798387190000,"of_list":90180,"of_writ
 
 type fields map[string]string
 
-// with is body with each named field set to its text, or gone where that text is empty.
 func with(t *testing.T, body string, changes fields) string {
 	t.Helper()
 	var all map[string]json.RawMessage
@@ -76,7 +74,6 @@ func (s standing) first() uint64 {
 
 func (s standing) repeats() bool { return s.want.Kind == "list" || s.want.Kind == "handover" }
 
-// everyKind has each kind of entry that can be the last one of a session, with what the rules have to know of it.
 func everyKind(t *testing.T) []standing {
 	t.Helper()
 	entry := func(kind string, change func(*mailrules.ListEntry)) mailrules.ListEntry {
@@ -127,7 +124,6 @@ func encoded(t *testing.T, list listentry.List) string {
 	return string(body)
 }
 
-// inLog is entry as a server of the log gives it at seq.
 func inLog(t *testing.T, seq uint64, entry listentry.Entry) bus.StreamValue {
 	t.Helper()
 	header, body, err := listentry.Encode(entry)
@@ -141,7 +137,6 @@ func inLog(t *testing.T, seq uint64, entry listentry.Entry) bus.StreamValue {
 	return bus.StreamValue{Subject: native.SessionListPrefix + "ses_a", Seq: seq, Header: []byte(block.String()), Data: body}
 }
 
-// reread is copied after a write and a read of its whole value.
 func reread(t *testing.T, copied stores.ListCopy) stores.ListCopy {
 	t.Helper()
 	copied.RecordsID, copied.LogID = "records-a", logA
@@ -238,8 +233,6 @@ func TestADamagedEntryIsRefused(t *testing.T) {
 	require.Error(t, err)
 }
 
-// sent is the body that goes into the log for write. It also checks that whoever finds the write in the copy knows what
-// its first writer knew.
 func sent(t *testing.T, write mailrules.ListWrite, list listentry.List) string {
 	t.Helper()
 	entry := forms.Entry(write, list)
@@ -453,7 +446,6 @@ func TestAWholeListIsWantedAboveANumberOfTheCopysLog(t *testing.T) {
 func TestAStoredListStaysBelowItsBound(t *testing.T) {
 	const last = uint64(9_007_199_254_740_991)
 	log := strings.Repeat("l", 97)
-	// 547 topics of 114 bytes have 64,000 bytes with their quotes, their commas and one pair of brackets.
 	named := 0
 	topic := func(bytes int) string {
 		named++

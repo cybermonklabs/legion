@@ -21,7 +21,6 @@ const (
 	otherName  = "notifications.agent.ses_other"
 )
 
-// movesHere is the record of a move onto the new path that ended when the log's last number was start.
 func movesHere(change, start uint64, topics ...string) moveRecord {
 	record := movedHere(change, topics...)
 	record.start = mailrules.LogPosition{LogID: logIdentity, LogSeq: start}

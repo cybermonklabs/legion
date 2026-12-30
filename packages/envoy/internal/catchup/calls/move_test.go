@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// movedHere is the record of a move onto the new path that is over.
 func movedHere(change uint64, topics ...string) moveRecord {
 	return moveRecord{
 		state: moveClosed, onNewPath: true, change: change, topics: topics,

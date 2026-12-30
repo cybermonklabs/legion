@@ -15,21 +15,17 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// call is what one Settle or Write keeps through all its readings.
 type call struct {
 	store  *stores.Store
 	ask    Ask
 	now    int64
 	holder bool
-	// gap is the one that this call has noted. What it finds later joins it, so that one call tells one gap.
-	gap *mailrules.Gap
+	gap    *mailrules.Gap
 }
 
-// reading is one look at all that speaks of a session's list.
 type reading struct {
 	State
 
-	// counts says that the copy is of the present records, or that no list stands where there is no copy.
 	counts   bool
 	finished *mailrules.ListEntry
 	before   *mailrules.ListEntry
@@ -40,16 +36,13 @@ type reading struct {
 
 	atFinished *found
 	atRow      *found
-	// newest is the last entry on the session's subject, once somebody has read it.
-	newest *mailrules.ListEntry
-	// landing is what a refused sending has met, or nil where it has met nothing. met says that one was refused.
-	landing *mailrules.ListEntry
-	met     bool
-	bodies  map[string]listentry.List
-	owes    *mailrules.Gap
+	newest     *mailrules.ListEntry
+	landing    *mailrules.ListEntry
+	met        bool
+	bodies     map[string]listentry.List
+	owes       *mailrules.Gap
 }
 
-// found is what stands at one number of the log.
 type found struct {
 	mailrules.ListBaseRead
 	storedAt time.Time
@@ -57,8 +50,6 @@ type found struct {
 
 func stands(at stores.Record) bool { return at.Value.Data != nil }
 
-// read takes fan-out's place before its row: a row that is read later then speaks for the place too. The identities come
-// last. No number read before them can be above the log's end, and no name in the record can be newer than they are.
 func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, error) {
 	r := &reading{State: State{Session: session, Gap: c.gap, ask: c.ask}}
 	place, value, err := c.store.ReadFanoutPlace(ctx, topology.FanoutSliceOf(session))
@@ -95,7 +86,6 @@ func (k *Keeper) identified(ctx context.Context, c *call, r *reading) (err error
 	return nil
 }
 
-// derive puts the stored values of a reading into the form of the rules. It runs again after each write of the copy.
 func (k *Keeper) derive(c *call, r *reading) error {
 	r.counts = stands(r.CopyAt) && r.Copy.RecordsID == r.CopyAt.StoreID
 	r.fanout = forms.Place(r.Place)
@@ -136,7 +126,6 @@ func (r *reading) kept(c *call, stored *stores.FinishedList) (*mailrules.ListEnt
 	return entry, nil
 }
 
-// know keeps the text of an entry, and says whether the entry is from before the session's newest move.
 func (r *reading) know(c *call, entry *mailrules.ListEntry, list listentry.List) {
 	entry.BeforeMove = entry.BeforeMove || c.ask.Move != 0 && (list.CameBy == nil || *list.CameBy < c.ask.Move)
 	r.bodies[entry.WriteID] = list
@@ -146,7 +135,6 @@ func (r *reading) names(entry *mailrules.ListEntry) bool {
 	return entry != nil && r.row == mailrules.LogPosition{LogID: entry.LogID, LogSeq: entry.Number} && r.rowID == entry.WriteID
 }
 
-// byRow is the entry that fan-out's row names, if it stands.
 func (r *reading) byRow() *mailrules.ListEntry {
 	if r.names(r.finished) {
 		return r.finished
@@ -157,9 +145,6 @@ func (r *reading) byRow() *mailrules.ListEntry {
 	return nil
 }
 
-// readAt reads one number of the log at its leader. A number above the log's last one was lost with the log's end, so
-// nothing can stand there now. Between the first and the last one an empty answer can also be a block that the leader
-// can't read, so it counts only after ten minutes.
 func (k *Keeper) readAt(ctx context.Context, c *call, r *reading, seq uint64) (*found, error) {
 	got, err := c.store.ReadLog(ctx, seq)
 	if got.Info.ID != "" && got.Info.ID != r.Log.Info.ID {
@@ -188,8 +173,6 @@ func (k *Keeper) readAt(ctx context.Context, c *call, r *reading, seq uint64) (*
 	return at, nil
 }
 
-// placedEverywhere asks whether each slice of fan-out has a place in this log. Once true for a log and a bucket of
-// fan-out it stays true for them, so the answer is no older than a new question.
 func (k *Keeper) placedEverywhere(ctx context.Context, c *call, r *reading) (bool, error) {
 	pair := [2]string{r.Log.Name, r.FanoutID}
 	k.mu.Lock()

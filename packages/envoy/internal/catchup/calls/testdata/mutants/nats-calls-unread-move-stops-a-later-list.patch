@@ -3,12 +3,12 @@
 # must fail: TestOnlyTheFirstListNeedsTheRecordOfTheMove
 --- a/packages/envoy/internal/catchup/calls/move.go
 +++ b/packages/envoy/internal/catchup/calls/move.go
-@@ -46,7 +46,7 @@
+@@ -41,7 +41,7 @@
+ }
  
- // tellsAlone reports whether the record decides without the session's last entry.
  func (r moveRecord) tellsAlone() bool {
 -	return r.state != moveMissing && r.state != moveUnread
 +	return r.state != moveMissing
  }
  
- // admit refuses a session that is on the move, that has moved back, or of which nobody can tell. last is the last
+ func (c *Calls) admit(session string, record moveRecord, request native.SessionListRequest, last listentry.List) error {

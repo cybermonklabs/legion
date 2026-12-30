@@ -43,9 +43,6 @@ const (
 	streamRead = "$JS.API.STREAM.INFO."
 )
 
-// mailStores makes the stores of the session mail, each with an identity: the log, the mailboxes, the records, fan-out's
-// store, the marks, the private projects and the transfers. Fan-out has read the empty log, and Dispatch has listed no
-// project.
 func mailStores(t *testing.T, h *hub) {
 	t.Helper()
 	files := func(name, subjects string, perSubject int64) natsgo.StreamConfig {
@@ -90,7 +87,6 @@ func (h *hub) putFanout(t *testing.T, subject string, encode func() ([]byte, err
 	h.put(t, subject, body)
 }
 
-// fanoutPasses says that fan-out has read the log up to seq for every session.
 func (h *hub) fanoutPasses(t *testing.T, seq uint64) {
 	t.Helper()
 	place := native.FanoutPlace{LogID: logName, LogSeq: seq, MailboxID: mailName}
@@ -132,8 +128,6 @@ func behindKey(t *testing.T, session string) string {
 	return fanoutSubject(t, key, err)
 }
 
-// follow gives session a list that stands in the log, in fan-out's row and in the copy, and a newest copy of the number
-// newest. With to, its last entry gives its mail to that session.
 func (h *hub) follow(t *testing.T, session, to string, newest uint64) {
 	t.Helper()
 	scope := native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{"ALPHA"}, Owner: "legion", BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
@@ -166,7 +160,6 @@ func (h *hub) follow(t *testing.T, session, to string, newest uint64) {
 	h.putFanout(t, rowKey(t, session), row.Encode)
 }
 
-// startWithoutDuties is startReplica for a replica that keeps no duty, so all that it reads is for a heartbeat.
 func startWithoutDuties(t *testing.T, url string) *replica {
 	t.Helper()
 	c := clocktest.New(time.Now())
@@ -188,8 +181,6 @@ func startWithoutDuties(t *testing.T, url string) *replica {
 	return r
 }
 
-// watchStorage hands over each request to the stores and each write of a presence. The server passes on what one login
-// sends in the order in which it was sent.
 func (h *hub) watchStorage(t *testing.T) <-chan *natsgo.Msg {
 	t.Helper()
 	wire := make(chan *natsgo.Msg, 4096)
@@ -201,8 +192,6 @@ func (h *hub) watchStorage(t *testing.T) <-chan *natsgo.Msg {
 	return wire
 }
 
-// untilPresence is all that the storage login has asked for before it writes the presence of instance: the subject of
-// each value, and how many times it asked for a stream itself.
 func untilPresence(t *testing.T, wire <-chan *natsgo.Msg, instance string) (values []string, streams int) {
 	t.Helper()
 	for {
@@ -284,7 +273,6 @@ func TestAHeartbeatReadsSixValuesAndFiveForEachReplacedSession(t *testing.T) {
 				presence := presenceOf(row.sid, instance)
 				return c.ask(t, native.HeartbeatRequest{Presence: &presence, Mail: &native.HeartbeatMailRequest{}})
 			}
-			// The first heartbeat reads the private projects, which count for a minute.
 			beat("first-" + string(row.sid))
 			answer := beat("counted-" + string(row.sid))
 			require.NotNil(t, answer.Mail)
@@ -298,7 +286,6 @@ func TestAHeartbeatReadsSixValuesAndFiveForEachReplacedSession(t *testing.T) {
 			t.Log(fmt.Sprintf("a heartbeat of %s asked for %d values and %d times for a stream", row.sid, len(values), streams))
 			slices.Sort(row.reads)
 			require.Equal(t, row.reads, values)
-			// What a replica reads once and then remembers shows only here.
 			require.Equal(t, ofFanout(row.reads), ofFanout(first))
 			require.Len(t, values, row.count)
 		})

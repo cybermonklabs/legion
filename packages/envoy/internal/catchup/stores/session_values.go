@@ -129,7 +129,6 @@ func decodeList[T any](raw json.RawMessage) ([]T, error) {
 	return values, err
 }
 
-// encodeList goes through jsonobject, since json.Marshal would rewrite the text of the unknown fields.
 func encodeList[T json.Marshaler](values []T) (json.RawMessage, error) {
 	if len(values) == 0 {
 		return nil, nil
