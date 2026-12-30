@@ -49,8 +49,16 @@ const lastRequestIsStale = `(last_request_at is null or last_request_at < now() 
 // not name email: a header identity (identity.HeaderIdentity) passes the request's own header
 // value here, and the error reaches the operator's log through writeHandlerError, which writes no
 // value a request's header carries (CodeQL go/clear-text-logging).
+//
+// The server calls it each time it resolves the person again, and it stores a request once an hour
+// at most. So it first reads whether the hour's request is stored, one statement, and opens the
+// write's transaction and waits for the row's lock only where it is not. The write asks again under
+// the lock, since two requests can both read an old row.
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
-	if err := s.writeRow(ctx, email, lockStaleRequestRow, `
+	var recorded bool
+	err := s.pool.QueryRow(ctx, `select exists (select 1 from people where email = $1 and not `+lastRequestIsStale+`)`, email).Scan(&recorded)
+	if err == nil && !recorded {
+		err = s.writeRow(ctx, email, lockStaleRequestRow, `
 		with stale as (
 			update people set last_request_at = now() where email = $1 and `+lastRequestIsStale+`
 			returning 1
@@ -58,16 +66,25 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 		insert into people (email, last_request_at)
 		select $1, now() where not exists (select 1 from stale)
 		on conflict (email) do nothing
-	`, email); err != nil {
+	`, email)
+	}
+	if err != nil {
 		return fmt.Errorf("record the person a request names: %w", err)
 	}
 	return nil
 }
 
 // RecordRequest only updates the existing person: sign-in records the person before issuing a cookie.
+// As Record does, it first reads whether there is a request to store, and here a person with no row
+// has none.
 func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
-	if err := s.writeRow(ctx, email, lockStaleRequestRow, `
-		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email); err != nil {
+	var stale bool
+	err := s.pool.QueryRow(ctx, `select exists (select 1 from people where email = $1 and `+lastRequestIsStale+`)`, email).Scan(&stale)
+	if err == nil && stale {
+		err = s.writeRow(ctx, email, lockStaleRequestRow, `
+		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email)
+	}
+	if err != nil {
 		return fmt.Errorf("record the last authenticated request: %w", err)
 	}
 	return nil

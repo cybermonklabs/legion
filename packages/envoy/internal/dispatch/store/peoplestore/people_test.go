@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,47 @@ func TestPgPeopleStoreRecordsLastRequestAtMostHourly(t *testing.T) {
 		}
 		if age == 15*time.Minute && lock != oldLock {
 			t.Errorf("a fresh row took a tuple lock: xmax changed from %s to %s", oldLock, lock)
+		}
+	}
+}
+
+// The server records a request each time it resolves its caller again, and stores one an hour at
+// most, so a request within the hour of the last one costs one plain read: no transaction, no lock
+// wait and no write. Nor does RecordRequest open one for a person with no row, whom it never adds.
+// The pool's own statements are no part of that cost, and how long the machine takes decides whether
+// it sends one: a ping of a connection idle for over a second, and a new connection's setup.
+// Control: Record and RecordRequest that begin with writeRow send its transaction each time.
+func TestPgPeopleStoreRecordsARequestWithinTheHourInOneStatement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	sent := &storetest.SentStatements{}
+	people := NewPgPeopleStore(storetest.SentStore(t, storetest.Open(t), sent).Pool, testSigningKey(), nil)
+	const login = "repeated-request@example.test"
+	if err := people.Record(ctx, login); err != nil {
+		t.Fatal(err)
+	}
+	for _, write := range []struct {
+		name   string
+		record func(context.Context, string) error
+		login  string
+	}{
+		{"Record of a request within the hour", people.Record, login},
+		{"RecordRequest of a request within the hour", people.RecordRequest, login},
+		{"RecordRequest of a person with no row", people.RecordRequest, "nobody@example.test"},
+	} {
+		before := len(sent.Statements())
+		if err := write.record(ctx, write.login); err != nil {
+			t.Fatal(err)
+		}
+		if blind := sent.Blind(); len(blind) > 0 {
+			t.Fatalf("the statement recorder could not read what the store sent: %v", blind)
+		}
+		got := slices.DeleteFunc(sent.Statements()[before:], func(statement storetest.SentStatement) bool {
+			sql := strings.TrimSpace(statement.SQL)
+			return sql == storetest.PoolPing || statement.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery
+		})
+		if len(got) != 1 {
+			t.Errorf("%s sent %d statements, want one: %v", write.name, len(got), got)
 		}
 	}
 }
