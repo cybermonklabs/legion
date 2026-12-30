@@ -197,7 +197,7 @@ FAULTS = {
     ),
     "meanwhile": (
         "nobody says that something which a module read changed while it compiled",
-        [("engine/say.rs", "        News::Nothing => return None,\n", '        News::Nothing => return None,\n        News::Meanwhile(_) if crate::fault("meanwhile") => return None,\n')],
+        [("engine/say.rs", "        News::Nothing => return None,\n", '        News::Nothing => return None,\n        News::Meanwhile { .. } if crate::fault("meanwhile") => return None,\n')],
     ),
     "not-opened": (
         "a run says that something changed at a path where a module could not open what is there",

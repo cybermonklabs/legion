@@ -1,4 +1,5 @@
-//! Why a record is not used: as a kind, by which a program can tell one reason from another, and in words for a reader.
+//! Why a record is not used: as a kind, by which a program can tell one reason from another, and in words for a reader. And what is
+//! known of the change behind that ([`News`]).
 //!
 //! The words can change with any version. Who acts on a reason reads the kind, and what stands beside it.
 
@@ -45,6 +46,33 @@ pub enum NotUsed {
     View,
     /// An output of it can not be put back or used where it is. The gap is one of those that name an output.
     Output(Gap),
+}
+
+/// What is known of the change for which the next run starts a unit that ran in this one: `{"kind": "meanwhile", "question": {"file":
+/// "a"}}` ([`crate::plugin::StartsLater`]).
+///
+/// The reason itself does not say when something changed. `changed` with a file can be one that somebody changed while the unit ran,
+/// one that changed after its end, and one that nobody changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum News {
+    /// Somebody else changed this, which the unit had read, while the unit ran. Nobody knows which of the two it got.
+    Meanwhile {
+        /// The question whose answer changed.
+        question: Question,
+    },
+    /// This changed after the unit had run, or the plug-in answers it otherwise now and nobody knows since when.
+    After {
+        /// The question whose answer changed.
+        question: Question,
+    },
+    /// Nothing that it had read is known to be another one. The reason says what is wrong. The gap `raced` is one of these: the two
+    /// units ran at the same time, and nobody knows whether the other one changed the place before this one looked or after it.
+    Why,
+    /// Nothing shows that somebody changed something, whatever the reason names: the unit changed itself what it had read, which a
+    /// build from nothing has too, or it says "nothing" of a path where it could not open what is there. The engine says no line of
+    /// such a unit.
+    Nothing,
 }
 
 /// What a record may miss: `{"gap": "changed", "question": {"file": "a"}, "why": "…"}`.
@@ -287,6 +315,20 @@ mod tests {
             let mut wanted = wanted;
             wanted["why"] = json!("words");
             assert_eq!(written(&of(kind)), json!({ "excluded": wanted }));
+        }
+    }
+
+    #[test]
+    fn what_is_known_of_a_change_is_one_object_with_its_kind_and_its_question() {
+        let question = || Question::File("a".to_owned());
+        for (news, wanted) in [
+            (News::Meanwhile { question: question() }, json!({"kind": "meanwhile", "question": {"file": "a"}})),
+            (News::After { question: question() }, json!({"kind": "after", "question": {"file": "a"}})),
+            (News::Why, json!({"kind": "why"})),
+            (News::Nothing, json!({"kind": "nothing"})),
+        ] {
+            let text = serde_json::to_value(&news).unwrap();
+            assert_eq!((serde_json::from_value(text.clone()).ok(), text), (Some(news), wanted));
         }
     }
 

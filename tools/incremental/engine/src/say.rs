@@ -4,9 +4,10 @@
 //! not in part, and what a plug-in answered is shown only as the text that the plug-in gave for a reader.
 
 use crate::drive::End;
-use crate::engine::{Later, News};
+use crate::engine::{Later, name};
 use crate::hidden::are_of_two_keys;
 use crate::message::{Answer, Observer, Question, Why};
+use crate::reason::News;
 
 /// Who vouches that a unit is kept rightly.
 pub fn seen(by: Observer) -> &'static str {
@@ -54,8 +55,8 @@ pub fn later(later: &Later, is_last: bool) -> Option<String> {
             let why = because(&later.why);
             format!("it had two starts in this run and gets no third one: {next}, because {why}")
         }
-        News::Meanwhile(name) => format!("{name} changed while it ran: {next}"),
-        News::After(name) => format!("{name} changed after it had run, {once}: {next}"),
+        News::Meanwhile { question } => format!("{} changed while it ran: {next}", name(question)),
+        News::After { question } => format!("{} changed after it had run, {once}: {next}", name(question)),
         News::Why => format!("{}, {once}: {next}", because(&later.why)),
     })
 }

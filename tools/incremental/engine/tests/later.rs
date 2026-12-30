@@ -60,7 +60,7 @@ fn the_plug_in_hears_once_which_units_the_next_run_starts_and_the_engine_says_no
             serde_json::to_value(one).unwrap(),
             json!({"unit": name, "why": {
                 "excluded": {"kind": "incomplete", "gap": "raced", "path": "r/x", "unit": "other", "why": why}
-            }})
+            }, "news": {"kind": "why"}})
         );
         let line = format!(
             "{name}: its record is not used: {why}, and nothing starts twice in one run for that: the next run starts it"
