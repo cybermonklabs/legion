@@ -1096,7 +1096,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &socketCheckEnd{}
-		check := r.WithContext(core.WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)), nil))
+		check := r.WithContext(core.WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.EndsWithItsClient(accesslog.Detached(ctx))), nil))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.

@@ -5,7 +5,6 @@ package routes
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -120,13 +119,13 @@ func (h *Routes) person(w http.ResponseWriter, r *http.Request) (model.Actor, bo
 }
 
 func (h *Routes) actingSession(w http.ResponseWriter, r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
+	acting, session, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return model.Actor{}, false
 	}
-	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
-		h.Kit.ChargeActing(r, named)
+	if session != "" {
+		h.Kit.ChargeActing(r, session)
 	}
 	return acting, true
 }
@@ -170,7 +169,7 @@ func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied
 	switch {
 	case !caller.Credential.IsPerson() || caller.SessionParameter == "":
 		h.Kit.ChargeWriter(r, session, supplied)
-	case caller.SessionParameter == strings.TrimSpace(session):
+	case caller.SessionParameter == session:
 		h.Kit.ChargeWriter(r, session, supplied)
 		h.Kit.ChargeActing(r, caller.SessionParameter)
 	}

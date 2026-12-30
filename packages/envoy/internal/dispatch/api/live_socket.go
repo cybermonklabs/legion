@@ -39,7 +39,7 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 	ctx, cancel := context.WithCancel(ctx)
 	socket := &core.LiveSocket{
 		Conn:       conn,
-		Ctx:        ctx,
+		Ctx:        accesslog.EndsWithItsClient(ctx),
 		Cancel:     cancel,
 		Credential: credential,
 		Queue:      make(chan any, core.LiveSocketQueue),
