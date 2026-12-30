@@ -338,7 +338,8 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	if conversations.Session != session || conversations.CheckSession == nil && !conversations.Every {
 		conversations = s.conversationRead(r, caller, session)
 	}
-	if conversations.NeedsSession(root.IssueKey) {
+	needsSession := conversations.NeedsSession(root.IssueKey)
+	if needsSession {
 		if session == "" {
 			core.WriteError(w, r, apicode.SessionRequired,
 				"a direct conversation is read as a session in it: name yours in ?session=")
@@ -368,6 +369,9 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	if replaced {
 		target, _ := model.ParseRoute(core.MessageTarget(root.Target))
 		read.ReplacedSession = target.ID
+	}
+	if needsSession {
+		accesslog.NoteActingSession(r.Context(), session)
 	}
 	return read, true
 }
