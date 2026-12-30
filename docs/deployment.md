@@ -1046,6 +1046,19 @@ per launch.
 With no setting, the daemon logs once at boot that the deployment leak check is not configured, and
 a pane's `legion gh` with no check named anywhere clears the call with nothing read.
 
+The daemon's `POST /legion/v1/reviews/submit` route runs the same shared check over its final
+review body, footer included, and over each inline comment body before it creates a GitHub review
+(`checkReviewText`, `packages/daemon/internal/api/review_submit.go`). It checks each text as the
+body of a `gh pr review` of the repository the daemon serves now, a configured rename included,
+and checks again on an elapsed retry that creates a review; a replay or a recovery of a review
+already posted makes no GitHub write and runs no check. A refusal answers
+`422 REVIEW_TEXT_REFUSED` and a check that cannot run answers `503 REVIEW_TEXT_CHECK_FAILED`; each
+names `body` or `comments[<index>].body` and makes no GitHub write. The route takes the daemon's
+resolved `leak_check` setting: with it, a check the daemon does not find, or a check of another
+digest, refuses the review; with none, a daemon that resolves no check skips it, as a pane's
+`legion gh` does. The checker's environment holds none of the daemon's credentials. Other daemon
+GitHub writes run no check.
+
 The real gh is a compiled program, so when the first `gh` on the daemon's `PATH` past `bin/`
 is a script (a `gh` wrapper of the box's own, as the devbox's login `PATH` heads with, or asdf's
 shim), boot refuses it, naming it and `LEGION_GH_PATH` (`RefuseScriptGH`): run as the real gh, a
