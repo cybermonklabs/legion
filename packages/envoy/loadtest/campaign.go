@@ -1292,7 +1292,7 @@ func (c *campaign) run(ctx context.Context) error {
 	if err := c.finishJobs(ctx); err != nil {
 		return err
 	}
-	if c.st.Config.MemorySplit != "" {
+	if c.st.Config.MemorySplit != "" || c.st.Config.DryRun {
 		if err := c.reportDue(ctx); err != nil {
 			return err
 		}
@@ -2953,6 +2953,7 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 				}
 			}
 			if (j.State == jobSucceeded || j.State == jobFailed) && !j.Fetched {
+				pending := !runHoldsFile(j, copyRecordFile)
 				if err := c.fetch(ctx, j); err != nil {
 					return err
 				}
@@ -2968,6 +2969,7 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 					if err := c.recordRun(j); err != nil {
 						return err
 					}
+					c.st.ReportDue = c.st.ReportDue || pending || c.st.Config.DryRun && j.Fetched
 					if err := c.save(); err != nil {
 						return err
 					}
@@ -4456,9 +4458,11 @@ func (c *campaign) measure(ctx context.Context, j *campaignJob) error {
 	if _, err := os.Stat(filepath.Join(j.Dir, campaignMeasuredFile)); err != nil {
 		return nil
 	}
-	// Cloud Logging can hold the mark before every chunk of the judge's input, which the next poll reads.
-	if _, err := os.Stat(filepath.Join(j.Dir, judgeInputFile)); err != nil && fetched != nil {
-		return nil
+	// Cloud Logging can hold the mark before every chunk of what a verdict reads, which the next poll reads.
+	for _, name := range []string{judgeInputFile, copyRecordFile} {
+		if !runHoldsFile(j, name) && fetched != nil {
+			return nil
+		}
 	}
 	j.Measured = true
 	c.say("the run %s (%s) ended its measured step; its later steps go on", j.Name, j.what())
@@ -5325,10 +5329,12 @@ func readCampaignDryRunHalf(file, half, shape string, expectedCase shapeCase) (c
 		return out, fmt.Errorf("dry-run %s half, run %s, line shapes-report: %w", half, shape, err)
 	}
 	var run *shapeRun
+	var of shapeResult
 	for _, s := range sum.Shapes {
 		if s.Name != shape || s.Case != expectedCase {
 			continue
 		}
+		of = s
 		for i := range s.Runs {
 			if s.Runs[i].Counted && !s.Runs[i].Void && !s.Runs[i].Late && s.Runs[i].Pending == "" {
 				run = &s.Runs[i]
@@ -5348,6 +5354,9 @@ func readCampaignDryRunHalf(file, half, shape string, expectedCase shapeCase) (c
 	}
 	refuse := func(id, why string) (campaignDegraded, error) {
 		return out, fmt.Errorf("dry-run %s half, run %s (%s), line %s: %s", half, shape, dir, id, why)
+	}
+	if why := of.stepsNotShown(); why != "" {
+		return refuse("planned_records", "the half is not complete: "+why)
 	}
 	if err := checkDryRunInstances(file, sum); err != nil {
 		return refuse("instances-after", err.Error())
@@ -6019,6 +6028,12 @@ func (c *campaign) report(ctx context.Context) (string, error) {
 			if j.Role == campaignRoleShape && j.Judged {
 				args = append(args, "-run", fmt.Sprintf("%s:%s:%s", j.Shape, j.Case, j.Dir))
 				judged[j.Shape] = true
+				if !j.Fetched {
+					args = append(args, "-running", j.Dir)
+				}
+				if c.st.Config.DryRun {
+					args = append(args, "-planned-records", j.Dir+"="+strings.Join(plannedRecords(j), ","))
+				}
 				if j.State == jobFailed && !c.lateAtStart(j) {
 					args = append(args, "-job-ended", j.Dir+"="+cmp.Or(j.Failure, "its Job failed"))
 				}
@@ -7967,7 +7982,8 @@ In order:
      or a version's dry run on -resume takes up a campaign that stopped waiting for it. The dry run
      (-dry-run) needs a check, runs it as above at the head's values where -depth-constant maps
      them, else at its -dry-run-stand-in values (each value's source in its record), gives
-     shapes-report -recall-not-gating, records the check's version and every input it passed in
+     shapes-report -recall-not-gating (with each run's -planned-records, and a last report once
+     every Job has ended), records the check's version and every input it passed in
      dry-run-check.json, which a campaign starts with (-recall-dry-run, refused for any other
      version, a missing input or a check that did not pass; a time other than the dry run's is held
      to the fit rule alone),
