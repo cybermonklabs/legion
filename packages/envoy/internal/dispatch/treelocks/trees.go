@@ -49,6 +49,10 @@ func (t *Trees) Hold(ctx context.Context, issues []string) error {
 	return conflict
 }
 
+// Created tells the trees that the transaction itself made issue. No other transaction can name or
+// change it before the commit, so a check reads it with no lock and it is no late issue.
+func (t *Trees) Created(issue string) { t.read[issue] = struct{}{} }
+
 // Covers says whether the transaction holds each tree that write names, in the mode that write needs.
 // It runs no Walk.
 func (t *Trees) Covers(ctx context.Context, write Write) (bool, error) {

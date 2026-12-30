@@ -471,6 +471,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if trees != nil {
+		trees.Created(key)
+	}
 	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

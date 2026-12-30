@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -36,7 +37,11 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	var dependencies planDependencies
 	var lock func(context.Context, pgx.Tx, core.IssueWriter) error
 	if len(input.Plan.Tasks) != 0 {
-		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter) (err error) {
+		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter) error {
+			imported, err := workflowstore.HasTaskImport(ctx, tx, r.PathValue("key"))
+			if err != nil || imported {
+				return err
+			}
 			dependencies, err = s.lockPlanDependencies(ctx, tx, planLock{
 				caller: writer.CallerProject, plan: workflowstore.ImportedPlan(r.PathValue("key"), input.Plan),
 			})
@@ -69,7 +74,10 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !changed {
 			return answer, changed, err
 		}
-		if dependencies.trees != nil {
+		if lock != nil {
+			if dependencies.trees == nil {
+				return nil, false, fmt.Errorf("the workflow import of %s writes a plan, and its write holds no issue tree", workflow.Issue)
+			}
 			if err := checkImportedTaskPlanDependencies(ctx, tx, writer.CallerProject, workflow, dependencies); err != nil {
 				return nil, false, err
 			}
