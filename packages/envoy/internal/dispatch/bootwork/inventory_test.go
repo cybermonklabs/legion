@@ -31,9 +31,13 @@ const (
 const serverBoot = "runDispatch"
 
 var (
-	fillLoops   = []string{envoyModule + "/internal/dispatch/api.runLeasedFill", envoyModule + "/internal/dispatch/api.runUnleasedFill"}
-	loopRunners = []string{envoyModule + "/internal/dispatch/duty.RunJittered", envoyModule + "/internal/dispatch/duty.RunLeasedOn",
-		envoyModule + "/internal/dispatch/duty.RunLeasedAfterEachPassOn", envoyModule + "/internal/dispatch/duty.RunWoken"}
+	fillLoops   = []string{envoyModule + "/internal/dispatch/api.runLeasedFill"}
+	loopRunners = []string{envoyModule + "/internal/dispatch/duty.RunJittered", envoyModule + "/internal/dispatch/duty.runLeased",
+		envoyModule + "/internal/dispatch/duty.RunLeasedAfterEachPassOn", envoyModule + "/internal/dispatch/duty.RunWoken",
+		envoyModule + "/internal/dispatch/duty.RunWokenFenced"}
+	// jobStarters are the methods of cmd/dispatch's job runner that run the function literal they are
+	// given in a goroutine of its own.
+	jobStarters = []string{"startJob", "startTrackedJob"}
 )
 
 var bootWorks = map[string]string{
@@ -605,7 +609,14 @@ func (startup *startupState) openDatabase() {
 func (startup *startupState) startStoreLoops() {
 	go api.RunPlantedFill(startup.ctx)
 	go api.RunPlantedSweep(startup.ctx)
+	startJob(func() { api.RunPlantedJob(startup.ctx) })
+	startJob(func() { startup.runPlantedJobs() })
+	startJob(func() { api.RepairPlantedKeys(startup.ctx) })
 }
+
+func (startup *startupState) runPlantedJobs() { api.RunPlantedInnerJob(startup.ctx) }
+
+func startJob(job func()) { go job() }
 `,
 		"internal/dispatch/api/planted.go": `package api
 
@@ -633,6 +644,14 @@ func RunPlantedFill(ctx context.Context) { runPlantedFillOn(ctx) }
 
 func runPlantedFillOn(ctx context.Context) { runLeasedFill(ctx, fillLoop{table: "planted_owed"}) }
 
+func RepairPlantedKeys(ctx context.Context) {
+	plantedPool.Exec(ctx, "update public.issues set key = upper(key) where key <> upper(key)")
+}
+
+func RunPlantedJob(ctx context.Context) { RunPlantedSweep(ctx) }
+
+func RunPlantedInnerJob(ctx context.Context) { RunPlantedSweep(ctx) }
+
 func RunPlantedSweep(ctx context.Context) {
 	duty.RunLeased(ctx, func(ctx context.Context) {
 		plantedPool.Exec(ctx, "delete from public.planted_records where due_at < now()")
@@ -644,16 +663,14 @@ type fillLoop struct{ table string }
 func runLeasedFill(ctx context.Context, fill fillLoop) {
 	plantedPool.Exec(ctx, "insert into public.planted_owed (id) values (1)")
 }
-
-func runUnleasedFill(ctx context.Context) {}
 `,
 		"internal/dispatch/duty/duty.go": `package duty
 
 import "context"
 
-func RunLeased(ctx context.Context, pass func(context.Context)) { RunLeasedOn(ctx, pass) }
+func RunLeased(ctx context.Context, pass func(context.Context)) { runLeased(ctx, pass) }
 
-func RunLeasedOn(ctx context.Context, pass func(context.Context)) {
+func runLeased(ctx context.Context, pass func(context.Context)) {
 	for ctx.Err() == nil {
 		pass(ctx)
 	}
@@ -664,6 +681,8 @@ func RunJittered(ctx context.Context) {}
 func RunLeasedAfterEachPassOn(ctx context.Context) {}
 
 func RunWoken(ctx context.Context) {}
+
+func RunWokenFenced(ctx context.Context) {}
 `,
 	} {
 		path = filepath.Join(root, path)
@@ -675,13 +694,15 @@ func RunWoken(ctx context.Context) {}
 		}
 	}
 	problems := strings.Join(inventoryProblems(t, ctx, database.Pool, root), "\n")
-	for _, want := range []string{"openDatabase: api.RepairPlantedTitles", "openDatabase: repair", "startStoreLoops: api.RunPlantedFill", "planted_owed", "planted_records"} {
+	for _, want := range []string{"openDatabase: api.RepairPlantedTitles", "openDatabase: repair", "startStoreLoops: api.RunPlantedFill", "startStoreLoops: api.RepairPlantedKeys", "planted_owed", "planted_records"} {
 		if !strings.Contains(problems, want) {
 			t.Errorf("the inventory does not name %s, which no Work reads and no reason leaves out:\n%s", want, problems)
 		}
 	}
-	if strings.Contains(problems, "RunPlantedSweep") {
-		t.Errorf("the inventory names RunPlantedSweep, a loop the server runs on duty's runner, as boot work:\n%s", problems)
+	for _, loop := range []string{"RunPlantedSweep", "RunPlantedJob", "RunPlantedInnerJob"} {
+		if strings.Contains(problems, loop) {
+			t.Errorf("the inventory names %s, a loop the server runs on duty's runner, as boot work:\n%s", loop, problems)
+		}
 	}
 }
 
@@ -817,6 +838,7 @@ func bootCalls(t *testing.T, root string) map[string]*bootCall {
 	if err != nil {
 		t.Fatalf("UNKNOWN: %v", err)
 	}
+	inJob := jobLines(t, filepath.Join(root, "cmd", "dispatch"))
 	calls := map[string]*bootCall{}
 	for _, c := range found {
 		var fill, loop string
@@ -826,7 +848,7 @@ func bootCalls(t *testing.T, root string) map[string]*bootCall {
 		for _, target := range loopRunners {
 			loop = cmp.Or(loop, c.Reaches[target])
 		}
-		if fill == "" && (c.Effect == "" || c.Started && loop != "") {
+		if fill == "" && (c.Effect == "" || loop != "" && (c.Started || inJob[c.At])) {
 			continue
 		}
 		call := calls[c.Key]
@@ -840,13 +862,70 @@ func bootCalls(t *testing.T, root string) map[string]*bootCall {
 	return calls
 }
 
+// jobLines answers the lines of the boot's package, as a gosource.Call's At names them, that run in
+// a goroutine the job runner starts: those of each function literal a jobStarters method takes, and
+// of each function of the package such a line calls.
+func jobLines(t *testing.T, command string) map[string]bool {
+	t.Helper()
+	fset := token.NewFileSet()
+	files, err := gosource.ParseDir(fset, command, gosource.BuildSelected)
+	if err != nil {
+		t.Fatalf("UNKNOWN: %v", err)
+	}
+	called := func(call *ast.CallExpr) string {
+		switch fun := ast.Unparen(call.Fun).(type) {
+		case *ast.Ident:
+			return fun.Name
+		case *ast.SelectorExpr:
+			return fun.Sel.Name
+		}
+		return ""
+	}
+	bodies := map[string][]ast.Node{}
+	var started []ast.Node
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+				bodies[fn.Name.Name] = append(bodies[fn.Name.Name], fn.Body)
+			}
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok && slices.Contains(jobStarters, called(call)) {
+				for _, arg := range call.Args {
+					if job, ok := arg.(*ast.FuncLit); ok {
+						started = append(started, job.Body)
+					}
+				}
+			}
+			return true
+		})
+	}
+	lines, walked := map[string]bool{}, map[ast.Node]bool{}
+	for len(started) > 0 {
+		body := started[0]
+		started = started[1:]
+		if walked[body] {
+			continue
+		}
+		walked[body] = true
+		ast.Inspect(body, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				at := fset.Position(call.Pos())
+				lines["cmd/dispatch/"+filepath.Base(at.Filename)+":"+strconv.Itoa(at.Line)] = true
+				started = append(started, bodies[called(call)]...)
+			}
+			return true
+		})
+	}
+	return lines
+}
+
 type leasedFill struct{ table, at string }
 
 func leasedFills(t *testing.T) []leasedFill {
 	t.Helper()
 	fset := token.NewFileSet()
-	var fills, cursorCalls []leasedFill
-	leased := 0
+	var fills []leasedFill
 	apiFiles, err := gosource.ParseDir(fset, apiDir, gosource.BuildSelected)
 	if err != nil {
 		t.Fatalf("UNKNOWN: %v", err)
@@ -863,7 +942,7 @@ func leasedFills(t *testing.T) []leasedFill {
 					return true
 				}
 				fun, ok := call.Fun.(*ast.Ident)
-				if !ok || (fun.Name != "runLeasedFill" && fun.Name != "runUnleasedFill") || len(call.Args) == 0 {
+				if !ok || fun.Name != "runLeasedFill" || len(call.Args) == 0 {
 					return true
 				}
 				at := fset.Position(call.Pos()).String()
@@ -871,66 +950,17 @@ func leasedFills(t *testing.T) []leasedFill {
 				if local, ok := last.(*ast.Ident); ok {
 					last = locals[local.Name]
 				}
-				if fun.Name == "runLeasedFill" {
-					leased++
-					table, ok := compositeString(last, "table")
-					if !ok {
-						t.Fatalf("UNKNOWN: %s: a runLeasedFill call whose fillLoop table this test cannot read", at)
-					}
-					fills = append(fills, leasedFill{table, at})
-					return true
+				table, ok := compositeString(last, "table")
+				if !ok {
+					t.Fatalf("UNKNOWN: %s: a runLeasedFill call whose fillLoop table this test cannot read", at)
 				}
-				if name, ok := storePointer(last); ok {
-					cursorCalls = append(cursorCalls, leasedFill{name, at})
-					return true
-				}
-				t.Fatalf("UNKNOWN: %s: a runUnleasedFill call that names no &store.<CursorFill> this test can read", at)
-				return false
+				fills = append(fills, leasedFill{table, at})
+				return true
 			})
 		}
 	}
-	if leased == 0 || len(cursorCalls) == 0 {
-		t.Fatalf("UNKNOWN: %s holds %d runLeasedFill and %d runUnleasedFill calls, so its fills were not all read", apiDir, leased, len(cursorCalls))
-	}
-	cursorFills := map[string]string{}
-	storeFiles, err := gosource.ParseDir(fset, storeDir, gosource.BuildSelected)
-	if err != nil {
-		t.Fatalf("UNKNOWN: %v", err)
-	}
-	for _, file := range storeFiles {
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				value := spec.(*ast.ValueSpec)
-				for i, name := range value.Names {
-					if i >= len(value.Values) {
-						break
-					}
-					literal, ok := value.Values[i].(*ast.CompositeLit)
-					if !ok {
-						continue
-					}
-					if typ, ok := literal.Type.(*ast.Ident); !ok || typ.Name != "CursorFill" {
-						continue
-					}
-					table, ok := compositeString(literal, "table")
-					if !ok {
-						t.Fatalf("UNKNOWN: %s: a CursorFill whose table this test cannot read", fset.Position(literal.Pos()))
-					}
-					cursorFills[name.Name] = table
-				}
-			}
-		}
-	}
-	for _, call := range cursorCalls {
-		table, found := cursorFills[call.table]
-		if !found {
-			t.Fatalf("UNKNOWN: %s hands its loop store.%s, which %s declares as no CursorFill", call.at, call.table, storeDir)
-		}
-		fills = append(fills, leasedFill{table, call.at})
+	if len(fills) == 0 {
+		t.Fatalf("UNKNOWN: %s holds no runLeasedFill call, so its fills were not read", apiDir)
 	}
 	return fills
 }
@@ -965,21 +995,6 @@ func localValues(body *ast.BlockStmt) map[string]ast.Expr {
 		}
 	}
 	return values
-}
-
-func storePointer(expr ast.Expr) (string, bool) {
-	pointer, ok := expr.(*ast.UnaryExpr)
-	if !ok || pointer.Op != token.AND {
-		return "", false
-	}
-	selector, ok := pointer.X.(*ast.SelectorExpr)
-	if !ok {
-		return "", false
-	}
-	if pkg, ok := selector.X.(*ast.Ident); !ok || pkg.Name != "store" {
-		return "", false
-	}
-	return selector.Sel.Name, true
 }
 
 func compositeString(expr ast.Expr, key string) (string, bool) {
