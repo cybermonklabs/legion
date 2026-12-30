@@ -507,7 +507,7 @@ func (h *AckHold) shortenFirstWait(t testing.TB, subjects []string, wait time.Du
 	s := h.store
 	for d, before := range h.durables {
 		config := before
-		config.BackOff = []time.Duration{wait, before.AckWait}
+		config.BackOff = []time.Duration{10 * time.Minute, before.AckWait}
 		if _, err := s.JS.UpdateConsumer(d.stream, &config); err != nil {
 			t.Fatalf("shorten the first acknowledgement wait for %s: %v", d.name, err)
 		}
