@@ -505,7 +505,7 @@ func notes(is marks.Agent, at look, noted marks.Agent) move {
 	return move{name: at.name + ": noted", to: noted, needs: isFit(is), wrong: always(wrong), does: func(t *truth) {
 		t.canBeAnswered, t.isEndTaken = true, t.isEndTaken && noted.IsMarkOver
 		isOfSuspend := is.HasMark(at.mark.ID) || is.State == marks.AgentRunning && cmp.Or(is.MarkID, is.OpenID) == ""
-		if at.mark.Reason != native.MarkEndOperator && !isOfSuspend {
+		if at.mark.Reason == native.MarkEndResumed || at.mark.Reason != native.MarkEndOperator && !isOfSuspend {
 			return
 		}
 		if t.isEnded = true; at.mark.Reason == native.MarkEndOperator {

@@ -3,13 +3,11 @@ package markcheck
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -130,13 +128,14 @@ type wakeTimes struct{ copied, answered, heard, woken spread }
 
 func (w *world) timesOf(sessions []string, wakes []wake) wakeTimes {
 	w.t.Helper()
-	log, err := w.js.Stream(testwait.Context(w.t), logStore)
+	ctx := testwait.Context(w.t)
+	log, err := w.js.Stream(ctx, logStore)
 	require.NoError(w.t, err)
-	mailbox, err := w.js.Stream(testwait.Context(w.t), mailboxStore)
+	mailbox, err := w.js.Stream(ctx, mailboxStore)
 	require.NoError(w.t, err)
 	n := len(sessions)
 	times := wakeTimes{make(spread, n), make(spread, n), make(spread, n), make(spread, n)}
-	w.sideBySide(n, func(ctx context.Context, i int) error {
+	require.NoError(w.t, sideBySide(n, func(i int) error {
 		sent, err := log.GetLastMsgForSubject(ctx, directPrefix+sessions[i])
 		if err != nil {
 			return err
@@ -149,29 +148,11 @@ func (w *world) timesOf(sessions []string, wakes []wake) wakeTimes {
 		times.copied[i], times.answered[i] = copied.Time.Sub(sent.Time), answer.Since.Sub(sent.Time)
 		times.heard[i], times.woken[i] = wakes[i].at.Sub(sent.Time), wakes[i].at.Sub(copied.Time)
 		return err
-	})
+	}))
 	for _, all := range []spread{times.copied, times.answered, times.heard, times.woken} {
 		slices.Sort(all)
 	}
 	return times
-}
-
-// sideBySide does act for each number below n, on 32 of them at once.
-func (w *world) sideBySide(n int, act func(ctx context.Context, i int) error) {
-	w.t.Helper()
-	ctx := testwait.Context(w.t)
-	failures := make([]error, n)
-	slots := make(chan struct{}, 32)
-	var all sync.WaitGroup
-	for i := range n {
-		slots <- struct{}{}
-		all.Go(func() {
-			defer func() { <-slots }()
-			failures[i] = act(ctx, i)
-		})
-	}
-	all.Wait()
-	require.NoError(w.t, errors.Join(failures...))
 }
 
 func machine(dir string) string {

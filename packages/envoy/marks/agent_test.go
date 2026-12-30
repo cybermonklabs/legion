@@ -756,6 +756,19 @@ func TestAnOperatorIsAnsweredAlsoWhereAnEndOfFanoutIsFoundLater(t *testing.T) {
 	require.Empty(t, record.OwedEnds)
 }
 
+func TestAnOperatorIsOwedNothingMoreWhereAnEndOfFanoutIsFoundAfterTheAnswer(t *testing.T) {
+	t.Parallel()
+	for _, state := range []marks.AgentState{marks.AgentStarting, marks.AgentRunning} {
+		answered := marks.Agent{State: state, MarkID: own, MarkStore: here, SuspendedAt: noon, OperatorEndedAt: noon, MarkEndedAs: native.MarkEndOperator, IsMarkOver: true}
+		record, isNew := answered.Notes(endedAs(t, native.MarkEndMoved, own), "")
+		require.True(t, isNew)
+		require.Equal(t, native.MarkEndMoved, record.MarkEndedAs, "%s", state)
+		require.Equal(t, []marks.OwedEnd{{ID: own, As: native.MarkEndMoved}}, record.OwedEnds)
+		record.State = marks.AgentRunning
+		require.True(t, record.Over(own, native.MarkEndMoved).IsOver(), "one end answers fan-out, and no other is owed")
+	}
+}
+
 func TestAnEndThatIsReadIsNoted(t *testing.T) {
 	t.Parallel()
 	moved := func(id string) marks.Found { return endedAs(t, native.MarkEndMoved, id) }

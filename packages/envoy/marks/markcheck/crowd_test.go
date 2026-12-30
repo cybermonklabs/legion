@@ -43,7 +43,23 @@ func (w *world) storeCrowd(n int) *crowd {
 		c.sessions, c.ids = append(c.sessions, fmt.Sprintf("%c%05d", "ab"[i%2], i)), append(c.ids, newID())
 	}
 	w.putsAll(c.stored())
+	w.passesTheLog()
 	return c
+}
+
+// passesTheLog has each slice of fan-out begin at the end of the log, as one does whose former owner has read it.
+func (w *world) passesTheLog() {
+	w.t.Helper()
+	ctx, cancel := w.context()
+	defer cancel()
+	stores, err := present(ctx, w.api)
+	require.NoError(w.t, err)
+	log, err := w.js.Stream(ctx, logStore)
+	require.NoError(w.t, err)
+	for index := range sliceCount {
+		_, err := write(ctx, w.admin, (&slice{index: index}).cursorKey(), cursor{stores.Log, log.CachedInfo().State.LastSeq}, 0)
+		require.NoError(w.t, err)
+	}
 }
 
 func (w *world) startCrowd(n int) *crowd {
@@ -210,13 +226,14 @@ func (c *crowd) stillMarked(sessions []string) int {
 	store, err := markstore.New(c.w.admin, "markcheck", nil)
 	require.NoError(c.w.t, err)
 	var standing atomic.Int64
-	c.w.sideBySide(len(sessions), func(ctx context.Context, i int) error {
+	ctx := testwait.Context(c.w.t)
+	require.NoError(c.w.t, sideBySide(len(sessions), func(i int) error {
 		reading, err := store.Read(ctx, ownerA, sessions[i])
 		if is, _ := reading.Judge(bothOwners); err == nil && is == marks.Stands {
 			standing.Add(1)
 		}
 		return err
-	})
+	}))
 	return int(standing.Load())
 }
 

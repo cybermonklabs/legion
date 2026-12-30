@@ -2767,10 +2767,10 @@ func TestAReaderIsToldOfFromItsThirdStandstillUntilItHasBroughtEverything(t *tes
 		waits []*markstore.Behind
 		told  []uint64
 	}{
-		"it was made again in the same store":        {slices.Concat(from("one", 1, 9, 9), from("one", 2, 2, 9)), []uint64{9, caughtUp}},
-		"it was made again, and names no store":      {slices.Concat(from("one", 1, 9, 9), from("", 2, 2, 9)), []uint64{9, caughtUp}},
-		"its store was made again":                   {slices.Concat(from("one", 1, 9, 9), from("two", 2, 2, 9, 12)), nil},
-		"it stands still in a store that is new too": {slices.Concat(from("one", 1, 9, 9), from("two", 2, 5, 5), from("two", 3, 2, 5)), []uint64{5, caughtUp}},
+		"it was made again in the same store":           {slices.Concat(from("one", 1, 9, 9), from("one", 2, 2, 9)), []uint64{9, caughtUp}},
+		"it was made again, and names no store":         {slices.Concat(from("one", 1, 9, 9), from("", 2, 2, 9)), []uint64{9, caughtUp}},
+		"its store was made again":                      {slices.Concat(from("one", 1, 9, 9), from("two", 2, 2, 9, 12)), nil},
+		"its store was made again, and it stands still": {slices.Concat(from("one", 1, 9, 9), from("two", 2, 5, 5), from("two", 3, 2, 5)), []uint64{5, caughtUp}},
 	} {
 		begins(t, func(r *rig) { r.behind = row.waits }, func(r *rig) {
 			r.after(5 * time.Minute)

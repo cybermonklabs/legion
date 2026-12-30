@@ -13,7 +13,9 @@ module suspended_marks_owner_test {
 
   // P is about to end the first mark. Its successor Q has ended it, set a second one and frozen the agent.
   run endWithoutItsConditionTest = from(late).then(steps("P", 1)).then(asks("Q", "mark"))
-    .then(clears("Q")).then(freezes("Q")).then(steps("P", 1)).then(claims)
+    .then(clears("Q")).then(freezes("Q"))
+    .expect(w.ops.get("P").verdict == "end" and w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
+    .then(steps("P", 1)).then(claims)
     .expect(markedKeepsRole)
   run endJudgedBeforeTheKeyTest = from(late).then(asks("Q", "mark"))
     .then(clears("Q")).then(freezes("Q")).then(steps("P", 2)).then(claims)

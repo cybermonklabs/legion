@@ -13,7 +13,8 @@ module suspended_marks_small {
   // has or will have again.
   pure val OLD = -1
   pure val EARLIER = 1000
-  pure def place(ids: Set[int], id: int): int = ids.filter(i => i > 0 and i <= id).size()
+  // An operator's end without a name keeps its id. It is no missing answer, whose id is 0.
+  pure def place(ids: Set[int], id: int): int = if (id < 0) id else ids.filter(i => i > 0 and i <= id).size()
   // The mark before the present one matters while the servers can still lose the present one.
   pure def before(x: S::World): S::Mark = if (x.losses > 0) S::NO_MARK else S::markBefore(x.oldMarks.get("a"), x.marks.get("a").rev)
   // A mark that was lost without a word matters until its number is given out again and used up.
@@ -178,7 +179,6 @@ module suspended_marks_small {
   // Both are about to write the same mark again after a loss.
   observation bothWriteOneRepair = S::w.records.get("a").open > 0 and Set("suspended", "starting").contains(S::w.records.get("a").st) and
     Set("P", "Q").forall(p => S::w.ops.get(p).at == 2 and S::w.ops.get(p).verdict == "mark")
-  observation frozenBesideAnOldEnd = Set("P", "Q").exists(p => Set("end", "over").contains(S::w.ops.get(p).verdict)) and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
   // A mark is about to go over an operator's end that nobody has saved, on a number that the servers have given out twice.
   observation endAboutToBeLostUnsaved = Set("P", "Q").exists(p => S::w.ops.get(p).verdict == "mark" and S::w.ops.get(p).at == 2 and
     S::isOnAnotherValue(S::w, S::w.ops.get(p)) and S::isUnsaved(S::w, "a"))

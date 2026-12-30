@@ -1306,15 +1306,19 @@ func TestRandomOrders(t *testing.T) {
 	for seed := *fromWorld; seed < *fromWorld+*worlds; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
+			var open []string
 			synctest.Test(t, func(t *testing.T) {
 				if w := lives(t, uint64(seed)); len(w.broken) > 0 {
 					broken.Add(1)
 					t.Errorf("%s\n%s", strings.Join(w.broken, "\n"), strings.Join(w.history[max(0, len(w.history)-120):], "\n"))
-				} else if len(w.undecided) > 0 {
-					undecided.Add(1)
-					t.Skip("neither clean nor broken: " + strings.Join(w.undecided, "; "))
+				} else {
+					open = w.undecided
 				}
 			})
+			if len(open) > 0 {
+				undecided.Add(1)
+				t.Skip("neither clean nor broken: " + strings.Join(open, "; "))
+			}
 		})
 	}
 }

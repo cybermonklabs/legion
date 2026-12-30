@@ -302,17 +302,36 @@ func (s *slice) begins(ctx context.Context, stores fanoutmarks.Stores) error {
 }
 
 func (s *slice) allLists(ctx context.Context) (map[string]listEntry, error) {
-	lists := map[string]listEntry{}
 	subjects, err := bus.ListSubjects(ctx, s.api, logStore, listPrefix+">")
-	for _, subject := range subjects {
-		var entry listEntry
-		session := strings.TrimPrefix(subject, listPrefix)
-		if entry, err = lastList(ctx, s.api, session); err != nil {
-			return nil, err
-		}
-		lists[session] = entry
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]listEntry, len(subjects))
+	err = sideBySide(len(subjects), func(i int) (err error) {
+		entries[i], err = lastList(ctx, s.api, strings.TrimPrefix(subjects[i], listPrefix))
+		return err
+	})
+	lists := map[string]listEntry{}
+	for i, subject := range subjects {
+		lists[strings.TrimPrefix(subject, listPrefix)] = entries[i]
 	}
 	return lists, err
+}
+
+// sideBySide does act for each number below n, on 32 of them at once.
+func sideBySide(n int, act func(i int) error) error {
+	failures := make([]error, n)
+	slots := make(chan struct{}, 32)
+	var all sync.WaitGroup
+	for i := range n {
+		slots <- struct{}{}
+		all.Go(func() {
+			defer func() { <-slots }()
+			failures[i] = act(i)
+		})
+	}
+	all.Wait()
+	return errors.Join(failures...)
 }
 
 func lastList(ctx context.Context, api bus.JetStreamAPI, session string) (entry listEntry, err error) {

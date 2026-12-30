@@ -69,7 +69,9 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   The owner's processes can pause or stop before each of their writes, and the services act in one step each.
   A soft claim is asked for in every state, and each of its reads sees that state.
   Both processes begin acts, in any order, and either can begin one while the other pauses within its own.
-  TLC visits every state that these steps reach, and takes states as one that differ only in what no later step reads.
+  TLC goes through the states that these steps reach, the nearest first, and takes states as one that differ only in what no later step reads.
+  The run passes only once it has seen each of them.
+  Where its time is over before that, it fails with the time-out, and has shown nothing of the states that lie further.
   That merging takes one thing for granted: ids and revisions are compared only for being the same, never as higher or lower.
   Five properties cannot break there, since it lacks the acts that they judge: `workingKeepsRole`, `lateEndHarmless`, `listStays`, `wakesTold` and `othersEndStays`.
 

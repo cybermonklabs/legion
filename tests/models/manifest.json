@@ -2390,11 +2390,6 @@
           "depths": ["deep"]
         },
         {
-          "name": "frozenBesideAnOldEnd",
-          "kind": "witness",
-          "depths": ["deep"]
-        },
-        {
           "name": "frozenAfterTheLoss",
           "kind": "witness"
         },
