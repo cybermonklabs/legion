@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -20,19 +21,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
+func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, dispatchAppID int64, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
 	var nativeWriterApp atomic.Int64
 	dispatchApp := func(ctx context.Context) (int64, error) {
-		if gitHub == nil {
-			return 0, nil
-		}
-		if id := gitHub.AppID(); id != 0 {
-			return id, nil
+		if dispatchAppID != 0 {
+			return dispatchAppID, nil
 		}
 		if id := nativeWriterApp.Load(); id != 0 {
 			return id, nil
 		}
 		id, _, err := gitHub.AppIdentity(ctx)
+		if errors.Is(err, githubapp.ErrNoAppKey) {
+			return 0, nil
+		}
 		if err != nil {
 			return 0, err
 		}
