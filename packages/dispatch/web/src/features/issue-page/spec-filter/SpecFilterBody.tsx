@@ -1113,7 +1113,7 @@ function Statement({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <span className="flex h-5.5 w-5 items-center justify-center max-[761px]:w-4">
+      <span className="flex h-6 w-5 items-center justify-center max-[761px]:w-4">
         <i
           aria-hidden="true"
           className={`block size-[7px] rounded-full ${
