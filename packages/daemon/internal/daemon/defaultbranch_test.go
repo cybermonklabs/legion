@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -304,5 +305,40 @@ func TestDefaultBranchesKeepsAGoodReadThroughAnOverlappingRead(t *testing.T) {
 				t.Fatalf("lookup after the overlapping reads = %+v, %v after %d GitHub reads; want the good read's trunk after %d", got, err, reads, before+2)
 			}
 		})
+	}
+}
+
+func TestDefaultBranchesKeepsAHeldBranchOverAnOlderRead(t *testing.T) {
+	t.Parallel()
+	github := newRepositoryGitHub(t, "main")
+	branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)
+	repo := ghrepo.MustParse("acme/widgets")
+	start := func(branch string) (<-chan string, func()) {
+		t.Helper()
+		started, resume := github.pauseNextRead(t, http.StatusOK, branch, "")
+		answered := make(chan string, 1)
+		go func() {
+			got, err := branches.Fresh(t.Context(), repo)
+			if err != nil {
+				t.Errorf("fresh lookup: %v", err)
+			}
+			answered <- got.DefaultBranch
+		}()
+		testwait.Receive(t, "the fresh request to reach GitHub", started)
+		return answered, resume
+	}
+	older, resumeOlder := start("main")
+	newer, resumeNewer := start("trunk")
+	resumeNewer()
+	if got := testwait.Receive(t, "the newer fresh lookup", newer); got != "trunk" {
+		t.Fatalf("newer fresh lookup = %q; want trunk", got)
+	}
+	branches.hold(repo, ghbranch.Repository{Name: repo, DefaultBranch: "release", ID: 541}, time.Now().Add(time.Hour))
+	resumeOlder()
+	if got := testwait.Receive(t, "the older fresh lookup", older); got != "main" {
+		t.Fatalf("older fresh lookup = %q; want main", got)
+	}
+	if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "release" || github.reads.Load() != 2 {
+		t.Fatalf("lookup during the hold = %+v, %v after %d reads; want the held release after two", got, err, github.reads.Load())
 	}
 }
