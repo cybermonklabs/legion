@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/googleidentity"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -24,21 +24,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"ENVOY_URL": "listener.example:9020"}, "ENVOY_URL")
 	},
 	"ENVOY_SESSION_LIVE_WINDOW": func(t *testing.T) {
-		holder := session.SessionEntry{UpdatedAt: time.Now().Add(-10 * time.Minute).UnixMilli()}
-		if state := resolveWith(t, map[string]string{"ENVOY_SESSION_LIVE_WINDOW": "30m"}).RoleHolderWindows.EntryState(holder); state != session.Live {
+		holder := roleresolution.SessionEntry{UpdatedAt: time.Now().Add(-10 * time.Minute).UnixMilli()}
+		if state := resolveWith(t, map[string]string{"ENVOY_SESSION_LIVE_WINDOW": "30m"}).RoleHolderWindows.EntryState(holder); state != roleresolution.SessionLive {
 			t.Errorf("ENVOY_SESSION_LIVE_WINDOW=30m: a holder that registered 10m ago reads %s, want live", state)
 		}
-		if state := resolveWith(t, nil).RoleHolderWindows.EntryState(holder); state != session.Unresponsive {
+		if state := resolveWith(t, nil).RoleHolderWindows.EntryState(holder); state != roleresolution.SessionUnresponsive {
 			t.Errorf("unset: a holder that registered 10m ago reads %s, want unresponsive on the compiled 5m window", state)
 		}
 		refusedWith(t, map[string]string{"ENVOY_SESSION_LIVE_WINDOW": "0s"}, "ENVOY_SESSION_LIVE_WINDOW")
 	},
 	"ENVOY_SESSION_GONE_HORIZON": func(t *testing.T) {
-		holder := session.SessionEntry{UpdatedAt: time.Now().Add(-90 * time.Minute).UnixMilli()}
-		if state := resolveWith(t, map[string]string{"ENVOY_SESSION_GONE_HORIZON": "3h"}).RoleHolderWindows.EntryState(holder); state != session.Unresponsive {
+		holder := roleresolution.SessionEntry{UpdatedAt: time.Now().Add(-90 * time.Minute).UnixMilli()}
+		if state := resolveWith(t, map[string]string{"ENVOY_SESSION_GONE_HORIZON": "3h"}).RoleHolderWindows.EntryState(holder); state != roleresolution.SessionUnresponsive {
 			t.Errorf("ENVOY_SESSION_GONE_HORIZON=3h: a holder that registered 90m ago reads %s, want unresponsive", state)
 		}
-		if state := resolveWith(t, nil).RoleHolderWindows.EntryState(holder); state != session.Gone {
+		if state := resolveWith(t, nil).RoleHolderWindows.EntryState(holder); state != roleresolution.SessionGone {
 			t.Errorf("unset: a holder that registered 90m ago reads %s, want gone on the compiled 1h horizon", state)
 		}
 		refusedWith(t, map[string]string{"ENVOY_SESSION_GONE_HORIZON": "-1m"}, "ENVOY_SESSION_GONE_HORIZON")
