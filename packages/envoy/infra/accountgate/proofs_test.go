@@ -1,0 +1,118 @@
+package accountgate_test
+
+import (
+	"bytes"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/infra/accountgate"
+	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsproof"
+)
+
+// Before a deploy writes the hub's StatefulSet, both proofs go and all else of the ConfigMap stays. A
+// ConfigMap that is not there holds no proof. A refusal names the ConfigMap and the rights that it needs.
+func TestAccountGateCompareWithdrawsBothProofsOfAHub(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	s.SetProof(natsproof.LayoutKey, "example")
+	s.SetProof(natsproof.ApartKey, "example")
+	s.withdraw()
+	require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
+
+	for _, method := range []string{"GET", "PUT"} {
+		s.SetProof(natsproof.LayoutKey, "example")
+		s.Refuse(method, "configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap, http.StatusForbidden)
+		err := accountgate.Withdraw(testwait.Context(t), s.Kubeconfig, accountgatetest.Namespace, clock.Real())
+		require.ErrorContains(t, err, accountgatetest.Namespace+"/"+natsproof.ProofsConfigMap)
+		require.ErrorContains(t, err, "get and update")
+		s.Refuse(method, "configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap, 0)
+	}
+	s.Delete("configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap)
+	s.withdraw()
+	require.Nil(t, s.Proofs(accountgatetest.Namespace))
+}
+
+// A cluster that does not answer ends the withdrawal at its own limit, with an error that names no address.
+func TestAccountGateCompareWithdrawalEndsWhereTheClusterDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	asked := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	kubeconfig := "apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: " + server.URL + "}\nusers:\n- name: example\n  user: {token: example}\n"
+	now := clocktest.Held()
+	ended := make(chan error, 1)
+	go func() {
+		ended <- accountgate.Withdraw(testwait.Context(t), kubeconfig, accountgatetest.Namespace, now)
+	}()
+	<-asked
+	now.Advance(time.Minute)
+	err := <-ended
+	require.ErrorContains(t, err, "within a minute")
+	require.NotContains(t, err.Error(), server.Listener.Addr().(*net.TCPAddr).IP.String())
+}
+
+func (s *stack) compareAsJob(extra ...string) (code int, stdout, stderr string) {
+	s.t.Helper()
+	args := append([]string{"--namespace", accountgatetest.Namespace, "--statefulset", accountgatetest.StatefulSet, "--service", accountgatetest.Service}, extra...)
+	var out, diagnostic bytes.Buffer
+	code = accountgate.Command(testwait.Context(s.t), args, &out, &diagnostic, s.OpenAsJob)
+	accountgatetest.RequireNoPrivate(s.t, out.String()+diagnostic.String())
+	return code, out.String(), diagnostic.String()
+}
+
+// The Job's command alone passes a right hub, and exits 1 for a server that runs another account. It reads
+// no more than the Job's Role lets it, and signs in to no server.
+func TestAccountGateCompareCommandReadsTheServersAndSignsInNowhere(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	before := s.Connections()
+	code, stdout, stderr := s.compareAsJob()
+	require.Zero(t, code, stderr)
+	require.Empty(t, stderr)
+	require.Contains(t, stdout, s.Digest(text))
+	require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
+
+	s.Give(1, strings.Replace(text, "accounts {\n", "accounts {\n  EXAMPLE_NEW {}\n", 1))
+	code, stdout, stderr = s.compareAsJob()
+	require.Equal(t, 1, code)
+	require.Empty(t, stdout)
+	for line := range strings.Lines(stderr) {
+		require.True(t, strings.HasPrefix(line, "envoy-infra accounts-compare: "), line)
+	}
+	require.Contains(t, stderr, accountgatetest.Members[1])
+	require.Contains(t, stderr, "EXAMPLE_NEW")
+
+	code, _, stderr = s.compareAsJob("--monitor-port", "1", "--timeout", shortLimit.String())
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "did not answer")
+	require.Equal(t, before, s.Connections(), "the connections that the servers have taken")
+}
+
+func TestAccountGateCompareCommandRefusesAnotherCommandLine(t *testing.T) {
+	t.Parallel()
+	named := []string{"--namespace", "a", "--statefulset", "b", "--service", "c"}
+	for _, args := range [][]string{nil, named[:4], append(named, "word"), append(named, "--monitor-port", "0"), append(named, "--monitor-port", "x"), append(named, "--timeout", "0s"), append(named, "--other")} {
+		var stdout, stderr bytes.Buffer
+		require.Equal(t, 2, accountgate.Command(t.Context(), args, &stdout, &stderr, func() (kubernetes.Interface, error) {
+			t.Error("it opened the cluster")
+			return nil, nil
+		}), args)
+		require.Empty(t, stdout.String())
+		require.Contains(t, stderr.String(), "usage: envoy-infra accounts-compare")
+	}
+}

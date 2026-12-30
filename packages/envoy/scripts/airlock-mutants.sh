@@ -31,6 +31,8 @@ NATS_MUTANT_PACKAGES=(
 	infra/barrierread
 	infra/census
 	infra/hubfile
+	infra/accountgate
+	infra/provider
 )
 NATS_DIR="${TMPDIR:-/tmp}/airlock-mutants"
 ORIGINAL="$NATS_DIR/original"
@@ -69,7 +71,8 @@ A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayou
 natslayout/verify, natscensus, natsproof, internal/cipher/natscallout, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
 internal/cipher/projectaccess, internal/cipherclient,
-natscred, internal/bus, infra/core, infra/gcp, infra/barrierread, infra/census or infra/hubfile.
+natscred, internal/bus, infra/core, infra/gcp, infra/barrierread, infra/census, infra/hubfile,
+infra/accountgate or infra/provider.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or

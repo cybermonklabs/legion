@@ -5,11 +5,14 @@ go_library(
     srcs = [
         "accounts.go",
         "census.go",
+        "monitor.go",
     ],
     importpath = "github.com/sjawhar/envoy/natscensus",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/redirects",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -24,6 +27,7 @@ go_test(
         "census_live_test.go",
         "census_test.go",
         "export_test.go",
+        "monitor_live_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":natscensus"],
