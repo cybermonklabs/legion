@@ -33,6 +33,7 @@ type answerHub struct {
 	js       natsgo.JetStreamContext
 	listener *bus.Client
 	waits    time.Duration
+	served   func(testing.TB)
 	streams  map[string]string
 	subjects map[string][]string
 }
@@ -60,11 +61,11 @@ func newAnswerHub(t *testing.T, servers int, logins map[string]natsgrant.Permiss
 		admit(name, grant)
 	}
 	admit("the reading listener", natsgrant.Listener("reading"))
-	hub := &answerHub{streams: map[string]string{}, subjects: map[string][]string{}}
+	hub := &answerHub{served: func(testing.TB) {}, streams: map[string]string{}, subjects: map[string][]string{}}
 	adminURL := ""
 	if servers == 1 {
 		server := testnats.StartGranted(t, users...)
-		hub.uri, adminURL = server.URL(), server.AdminURL
+		hub.uri, adminURL, hub.served = server.URL(), server.AdminURL, server.AwaitServed
 	} else {
 		cluster := testnats.StartGrantedCluster(t, servers, users...)
 		hub.uri, adminURL = cluster.URLs()[0], cluster.URL()
@@ -163,7 +164,16 @@ func (hub *answerHub) forgeries(t *testing.T, publish []string) []forgery {
 				_, err := hub.js.AddConsumer(stream, &natsgo.ConsumerConfig{Durable: consumer, AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: hub.streams[stream]})
 				require.NoError(t, err, "make the pull consumer %s of %s", consumer, stream)
 			},
-			settle: func(t *testing.T) { require.NoError(t, hub.js.DeleteConsumer(stream, consumer)) },
+			settle: func(t *testing.T) {
+				testwait.Until(t, "the pull consumer "+consumer+" of "+stream+" to hand out its message", func() (uint64, bool) {
+					info, err := hub.js.ConsumerInfo(stream, consumer)
+					if err != nil {
+						return 0, false
+					}
+					return info.Delivered.Consumer, info.Delivered.Consumer != 0
+				})
+				require.NoError(t, hub.js.DeleteConsumer(stream, consumer))
+			},
 		})
 	}
 	push := func(stream, subject, name, filter string) {
@@ -178,7 +188,10 @@ func (hub *answerHub) forgeries(t *testing.T, publish []string) []forgery {
 			}
 			testwait.Until(t, "the push consumer "+name+" of "+stream+" to deliver its message on "+subject, func() (uint64, bool) {
 				info, err := hub.js.ConsumerInfo(stream, name)
-				return info.NumPending, err == nil && (info.NumPending == 0 || info.Delivered.Consumer != 0)
+				if err != nil {
+					return 0, false
+				}
+				return info.NumPending, info.NumPending == 0 || info.Delivered.Consumer != 0
 			})
 			require.NoError(t, hub.js.DeleteConsumer(stream, name))
 		}})
@@ -317,6 +330,7 @@ func loginsMakeAListenerReadOpen(t *testing.T, servers int, tries func(forgery) 
 			}
 			require.NoError(t, conn.PublishMsg(&natsgo.Msg{Subject: forged.subject, Reply: forged.reply, Data: []byte(forged.body)}))
 			require.NoError(t, conn.Flush())
+			hub.served(t)
 			if forged.settle != nil {
 				forged.settle(t)
 			}
