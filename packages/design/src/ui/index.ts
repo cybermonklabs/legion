@@ -85,7 +85,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { usePopupLayer } from "./layers";
+export { NOTICE_LAYER, POPUP_IN_MODAL, usePopupLayer } from "./layers";
 export {
   Menu,
   MenuCheckboxItem,
@@ -112,6 +112,7 @@ export {
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
+export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
 export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
 export {
   Popover,
