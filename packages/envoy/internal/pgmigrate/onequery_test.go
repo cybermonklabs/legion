@@ -49,10 +49,11 @@ func TestAMigrationInOneQueryIsMadeWholeOrLeavesNoLock(t *testing.T) {
 	for name, row := range map[string]struct {
 		before, sql, refusal string
 	}{
-		"it is applied and recorded": {"", change + " -- the last line has no end", ""},
-		"a statement takes too long": {"", change + "; select pg_sleep(1);", "statement timeout"},
-		"its own statement fails":    {"", change + "; select 1/0;", "division by zero"},
-		"its record writes no row":   {"create rule none as on insert to example_versions do instead nothing", change, "wrote 0 rows, want 1"},
+		"it is applied and recorded":            {"", change + " -- the last line has no end", ""},
+		"a statement takes too long":            {"", change + "; select pg_sleep(1);", "statement timeout"},
+		"two statements take too long together": {"", change + "; select pg_sleep(0.12); select pg_sleep(0.12);", "statement timeout"},
+		"its own statement fails":               {"", change + "; select 1/0;", "division by zero"},
+		"its record writes no row":              {"create rule none as on insert to example_versions do instead nothing", change, "wrote 0 rows, want 1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -156,20 +157,22 @@ func TestAMigrationInOneQueryNamesTheSessionThatKeepsItWaiting(t *testing.T) {
 	if _, err := observer.Exec(ctx, oneQueryFixture); err != nil {
 		t.Fatal(err)
 	}
-	for lock, statement := range map[string]string{
-		"the table":                    "select from things",
-		"the advisory lock of the run": "select pg_advisory_xact_lock(77)",
+	for lock, row := range map[string]struct{ statement, waited string }{
+		"the table":                    {"select from things", "NOWAIT"},
+		"the advisory lock of the run": {"select pg_advisory_xact_lock(77)", oneQueryLockTimeout.String()},
 	} {
 		held, err := holder.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := held.Exec(ctx, "set local application_name = 'example-holder'; "+statement); err != nil {
+		if _, err := held.Exec(ctx, "set local application_name = 'example-holder'; "+row.statement); err != nil {
 			t.Fatal(err)
 		}
 		err = Locking{Timeout: 100 * time.Millisecond, RetryBudget: time.Millisecond}.ExecOneQuery(ctx, runner, oneQueryLock, oneQueryVersions, oneQueryMigration("alter table things add column seen integer"))
 		if err == nil || !strings.Contains(err.Error(), "example-holder") {
 			t.Errorf("with %s held, ExecOneQuery = %v, want an error that names its holder", lock, err)
+		} else if !strings.Contains(err.Error(), row.waited) || strings.Contains(err.Error(), "lock watch") {
+			t.Errorf("with %s held, ExecOneQuery = %v, want %q for how it waited, and no word of a lock watch, which it does not have", lock, err, row.waited)
 		}
 		if err := held.Rollback(ctx); err != nil {
 			t.Fatal(err)
@@ -206,6 +209,10 @@ func TestTheOneQueryMarkerIsReadOnTheFirstLineAndByNoOtherRunner(t *testing.T) {
 		"non-transactional": {Name: "0001_first.up.sql", NonTransactional: true},
 		"baseline":          {Name: "0001_first.up.sql", Baseline: &Baseline{}},
 		"statement timeout": {Name: "0001_first.up.sql", StatementTimeout: time.Minute},
+		"lock_timeout":      {Name: "0001_first.up.sql", SQL: "SET LOCAL Lock_Timeout = '1min'; select 1"},
+		"statement_timeout": {Name: "0001_first.up.sql", SQL: "select set_config('statement_timeout', '0', true)"},
+		"with commit":       {Name: "0001_first.up.sql", SQL: "select 1; COMMIT; select 2"},
+		"with reset":        {Name: "0001_first.up.sql", SQL: "reset all"},
 	} {
 		if err := (Locking{}).ExecOneQuery(ctx, conn, oneQueryLock, oneQueryVersions, migration); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("ExecOneQuery of a migration that cannot be one query (%s) = %v, want a refusal that says why", name, err)
