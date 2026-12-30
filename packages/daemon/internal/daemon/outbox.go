@@ -485,6 +485,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 }
 
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *record.OutboxRow) error {
+	defer func() { r.log.Info("outbox dbg row finished", "row", row.ID, "kind", row.Kind) }()
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -3021,6 +3022,7 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 }
 
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (runErr error) {
+	r.log.Info("outbox dbg row runs", "row", row.ID, "kind", row.Kind)
 	var releasedOutside bool
 	if r.releaseOutsideForTeam != nil && (payload.Op == "issue_close" || payload.Op == "tree_close") {
 		// A superseded row can settle custody it already closed before the outbox acknowledges it.

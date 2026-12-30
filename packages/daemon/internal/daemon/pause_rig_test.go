@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -499,6 +500,13 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &syncBuffer{}, project: project, built: &built{}}
 	r.o = fakeRuntime(r.rt, r.built)
 	r.o.clock = clock
+	t.Cleanup(func() {
+		for line := range strings.Lines(r.logs.String()) {
+			if strings.Contains(line, "pause") || strings.Contains(line, "\"msg\":\"supervise") || strings.Contains(line, "\"msg\":\"outbox") {
+				os.Stdout.WriteString("DBG " + line)
+			}
+		}
+	})
 	r.o.idleTick = pauseRigTick
 	r.o.orphanSweep = time.Hour
 	r.o.outboxSweep = pauseRigOutboxSweep
