@@ -20,6 +20,14 @@ const meaningVectorOwnerRepairBounds = `set local lock_timeout = '100ms'; set lo
 
 var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vector owner repair transaction statistics unavailable")
 
+// RepairMeaningVectorOwners repairs the copies of the queued owners in meaning_vectors.
+// Do not ask for all stale copies of the owner in each batch: without statistics, and beside many
+// other documents also with them, PostgreSQL answers whether each copy has a source by one lookup
+// for each copy, and for an owner of many thousand windows that takes longer than the batch, so it
+// would never end.
+// Do not let a batch work without the key, or try the key in the statement that deletes: it could
+// read that a source is gone, wait for a writer that restores the source with the same vector, and
+// then delete that vector and its own queue entry.
 func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, nil
