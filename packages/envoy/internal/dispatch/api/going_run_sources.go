@@ -95,6 +95,7 @@ var goingReadSources = map[string]goingReadRows{
 	"/api/v2/artifacts/{id}":                   {kind: sourceDocument, id: "id"},
 	"/api/v2/artifacts/{id}/versions/{number}": {kind: sourceDocument, id: "artifact_id"},
 	"/api/v2/search-results":                   {id: "id"},
+	"/api/v2/references":                       {unheld: true},
 }
 
 var goingFreeText = map[string]bool{"title": true, "name": true, "body": true, "question": true, "snippet": true,
@@ -361,12 +362,7 @@ func (w *changeWork) modelStep(ctx context.Context, note string, frames ...agent
 	if err != nil {
 		return err
 	}
-	w.step++
-	if _, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
-		Kind: agentwire.StepModel, Body: body, Note: note, Frames: frames}); refusal != nil {
-		return refusal
-	}
-	return nil
+	return w.keepStep(ctx, body, note, frames...)
 }
 
 type goingTurn struct {
