@@ -668,13 +668,8 @@ func parseNodeAddress(address string) (nodeKey, bool) {
 	return nodeKey{kind: kind, id: id}, true
 }
 
-// madeByOp is the prefix of an op:N reference: the node op N of the same write created.
 const madeByOp = "op:"
 
-// madeAddress is the address of the node an op:N reference in field names, or address itself when
-// it is no such reference. N counts the write's ops from 1, as a refusal names them, and names only
-// an earlier create, so a reference never waits on an op still to come. kind, when not empty, is the
-// one kind of node the field takes.
 func (b *batch) madeAddress(field, address, kind string) (string, error) {
 	number, ok := strings.CutPrefix(address, madeByOp)
 	if !ok {
