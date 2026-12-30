@@ -51,40 +51,6 @@ func TestPairRejectsUnreadableState(t *testing.T) {
 	}
 }
 
-func TestComparisonRestartsCancelPasses(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	left := Reading{Server: "n0", Start: at, Stores: map[Store]State{{Account: "$G", Name: "KV_busy"}: {First: 1, Last: 10, Messages: 8}}}
-	right := Reading{Server: "n1", Start: at, Stores: map[Store]State{{Account: "$G", Name: "KV_busy"}: {First: 1, Last: 10, Messages: 8}}}
-	var comparison Comparison
-	if unmet := comparison.Observe(at, left, right); len(unmet) != 0 {
-		t.Fatal(unmet)
-	}
-	right.Stores[Store{Account: "$G", Name: "KV_busy"}] = State{First: 2, Last: 11, Messages: 7}
-	if unmet := comparison.Observe(at.Add(time.Second), left, right); len(unmet) != 0 {
-		t.Fatalf("a pass without a restart was lost: %v", unmet)
-	}
-	right.Start = at.Add(time.Second)
-	if unmet := comparison.Observe(at.Add(2*time.Second), left, right); len(unmet) != 1 {
-		t.Fatalf("restart retained pass: %v", unmet)
-	}
-}
-
-func TestComparisonNamesMissingAndUnclassifiedStores(t *testing.T) {
-	t.Parallel()
-	at := time.Now()
-	left := Reading{Server: "n0", Start: at, Stores: map[Store]State{{Account: "$G", Name: "KV_lost"}: {First: 1, Last: 2, Messages: 2}}}
-	right := Reading{Server: "n1", Start: at, Stores: map[Store]State{}}
-	var comparison Comparison
-	if unmet := comparison.Observe(at, left, right); len(unmet) != 1 || unmet[0].Store.Name != "KV_lost" {
-		t.Fatalf("missing store not named: %v", unmet)
-	}
-	right.Stores[Store{Account: "$G", Name: "KV_lost"}] = State{Unreadable: "configuration missing"}
-	if unmet := comparison.Observe(at.Add(time.Minute), left, right); len(unmet) != 1 {
-		t.Fatalf("unclassified store passed: %v", unmet)
-	}
-}
-
 func TestComparisonAtLeastAllowsLowerReference(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -148,6 +114,16 @@ func TestComparisonAtLeastUsesObservedRangesAndRestartFence(t *testing.T) {
 	delete(reference.Stores, store)
 	if unmet := comparison.ObserveAtLeast(at.Add(time.Second), candidate, reference); len(unmet) != 1 {
 		t.Fatalf("missing reference store retained a pass: %v", unmet)
+	}
+	whole := State{First: 1, Last: 20, Messages: 10, Group: "S-1"}
+	candidate.Stores[store], reference.Stores[store] = whole, whole
+	if unmet := comparison.ObserveAtLeast(at.Add(2*time.Second), candidate, reference); len(unmet) != 0 {
+		t.Fatalf("equal figures did not pass: %v", unmet)
+	}
+	candidate.Stores[store] = State{First: 3, Last: 21, Messages: 7, Group: "S-2"}
+	reference.Stores[store] = State{First: 1, Last: 21, Messages: 11, Group: "S-2"}
+	if unmet := comparison.ObserveAtLeast(at.Add(3*time.Second), candidate, reference); len(unmet) != 1 {
+		t.Fatalf("a store that was made again retained a pass: %v", unmet)
 	}
 }
 
@@ -218,6 +194,7 @@ func TestPairJudgesTheLastMinute(t *testing.T) {
 	}
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	whole, hole, headless := State{First: 1, Last: 200, Messages: 100}, State{First: 1, Last: 200, Messages: 80}, State{First: 21, Last: 200, Messages: 80}
+	full := func(last uint64) State { return State{First: 1, Last: last, Messages: last} }
 	aged := func(first, last, messages uint64) State {
 		return State{First: first, Last: last, Messages: messages, MaxAge: time.Hour}
 	}
@@ -243,11 +220,11 @@ func TestPairJudgesTheLastMinute(t *testing.T) {
 		{"a hole at the closest ends more than a minute ago", []reading{
 			{0, aged(1, 100, 90), aged(2, 100, 85)}, {5, aged(1, 110, 95), aged(4, 110, 93)}, {65, aged(5, 120, 97), aged(3, 122, 98)},
 		}, true},
-		{"an hour without a reading", []reading{
-			{0, State{First: 1, Last: 100000, Messages: 100000}, State{First: 1, Last: 90000, Messages: 90000}},
-			{3600, State{First: 1, Last: 280000, Messages: 280000}, State{First: 1, Last: 270000, Messages: 270000}},
-		}, false},
-		{"one of two equally close readings shows a hole", []reading{{0, aged(1, 100, 80), aged(2, 101, 84)}, {60, aged(2, 101, 84), aged(1, 100, 83)}}, true},
+		{"the first of two equally close readings shows a hole", []reading{{0, aged(1, 100, 80), aged(2, 101, 84)}, {60, aged(2, 103, 84), aged(1, 102, 83)}}, true},
+		{"the last of two equally close readings shows a hole", []reading{{0, aged(1, 100, 80), aged(2, 101, 81)}, {60, aged(2, 103, 84), aged(1, 102, 80)}}, true},
+		{"both last sequences went back since both were equal", []reading{{0, full(10), full(10)}, {5, full(3), full(1)}}, false},
+		{"the first server's last sequence went back since both were equal", []reading{{0, full(10), full(10)}, {5, full(3), full(11)}}, false},
+		{"the second server's last sequence went back since both were equal", []reading{{0, full(10), full(10)}, {5, full(11), full(1)}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var pair Pair
@@ -262,29 +239,5 @@ func TestPairJudgesTheLastMinute(t *testing.T) {
 				t.Fatalf("the last minute's readings gave passed=%v, want %v", passed, tc.want)
 			}
 		})
-	}
-}
-
-func TestComparisonRemembersHoleAcrossUnreadableReading(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	store := Store{Account: "$G", Name: "KV_store"}
-	var comparison Comparison
-	for _, step := range []struct {
-		second      int
-		left, right State
-		want        int
-	}{
-		{0, State{First: 1, Last: 100, Messages: 80}, State{First: 1, Last: 100, Messages: 79}, 1},
-		{5, State{First: 1, Last: 100, Messages: 80}, State{Unreadable: "lost block"}, 1},
-		{10, State{First: 1, Last: 100, Messages: 80}, State{First: 2, Last: 103, Messages: 82}, 1},
-		{70, State{First: 2, Last: 105, Messages: 82}, State{First: 1, Last: 104, Messages: 80}, 1},
-		{75, State{First: 2, Last: 105, Messages: 82}, State{First: 2, Last: 105, Messages: 82}, 0},
-	} {
-		left := Reading{Server: "n0", Start: at, Stores: map[Store]State{store: step.left}}
-		right := Reading{Server: "n1", Start: at, Stores: map[Store]State{store: step.right}}
-		if unmet := comparison.Observe(at.Add(time.Duration(step.second)*time.Second), left, right); len(unmet) != step.want {
-			t.Fatalf("a hole was forgotten or never settled: at %ds unmet=%v, want %d", step.second, unmet, step.want)
-		}
 	}
 }

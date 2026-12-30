@@ -175,7 +175,7 @@ func TestAdmissionNeedsHealthRaftAndComparison(t *testing.T) {
 	}
 }
 
-func TestAdmissionLackingServerAndRestart(t *testing.T) {
+func TestAdmissionHoldsWhileAnEntryNamesAPeer(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	evidence := completeEvidence(at)
@@ -187,11 +187,6 @@ func TestAdmissionLackingServerAndRestart(t *testing.T) {
 	delete(evidence.Lacking, "person.n1")
 	if unmet := admission.Observe(at, "n2", []string{"n0", "n1", "n2"}, evidence); len(unmet) != 0 {
 		t.Fatal(unmet)
-	}
-	evidence.Peers[1].Reading.Start = at.Add(time.Second)
-	evidence.Peers[1].Reading.Stores[hubcompare.Store{Account: "$G", Name: "KV_store"}] = hubcompare.State{First: 1, Last: 10, Messages: 7}
-	if unmet := admission.Observe(at.Add(time.Second), "n2", []string{"n0", "n1", "n2"}, evidence); len(unmet) == 0 {
-		t.Fatal("new peer process kept old passes")
 	}
 }
 
@@ -463,19 +458,34 @@ func TestGateAlarmNamesGroupWithoutLeaderAndServerThatStillFills(t *testing.T) {
 func TestGateAlarmShowsFillingThatStoppedAfterItsComparisonPassed(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	filling := func(whole, partial uint64) Evidence {
-		evidence := completeEvidence(at)
-		evidence.Peers[1].Healthy = false
-		for i, last := range []uint64{whole, partial} {
-			evidence.Peers[i].Reading.Stores[hubcompare.Store{Account: "$G", Name: "KV_store"}] = hubcompare.State{First: 1, Last: last, Messages: last}
-		}
-		return evidence
-	}
-	line := alarmLine(t, at, filling(8000, 4000), filling(12000, 8100), filling(20000, 16100))
-	for _, want := range []string{"$G/KV_store: comparison passed", "n0: first=1 last=20000 messages=20000 gap=0", "n1: first=1 last=16100 messages=16100 gap=0"} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("alarm hides the stopped filling, it lacks %q: %s", want, line)
-		}
+	for _, tc := range []struct {
+		name string
+		hold func(*Evidence)
+	}{
+		{"a server's health holds the gate", func(e *Evidence) { e.Peers[1].Healthy = false }},
+		{"an entry holds the gate", func(e *Evidence) {
+			e.Lacking["person.n1"] = `{"since":"2026-12-01T00:00:00Z","server":"n1"}`
+		}},
+		{"another store holds the gate", func(e *Evidence) {
+			e.Peers[0].Reading.Stores[hubcompare.Store{Account: "$G", Name: "KV_other"}] = hubcompare.State{First: 1, Last: 1, Messages: 1}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filling := func(whole, partial uint64) Evidence {
+				evidence := completeEvidence(at)
+				tc.hold(&evidence)
+				for i, last := range []uint64{whole, partial} {
+					evidence.Peers[i].Reading.Stores[hubcompare.Store{Account: "$G", Name: "KV_store"}] = hubcompare.State{First: 1, Last: last, Messages: last}
+				}
+				return evidence
+			}
+			line := alarmLine(t, at, filling(8000, 4000), filling(12000, 8100), filling(20000, 16100))
+			for _, want := range []string{"$G/KV_store: comparison passed", "n0: first=1 last=20000 messages=20000 gap=0", "n1: first=1 last=16100 messages=16100 gap=0"} {
+				if !strings.Contains(line, want) {
+					t.Fatalf("alarm hides the stopped filling, it lacks %q: %s", want, line)
+				}
+			}
+		})
 	}
 }
 
@@ -581,44 +591,5 @@ func TestAdmissionAsksAgainOnceAGroupHasNoLeader(t *testing.T) {
 			}
 			at = at.Add(5 * time.Second)
 		}
-	}
-}
-
-func TestAdmissionTakesAPassAway(t *testing.T) {
-	t.Parallel()
-	const reader = "consumer/$G/KV_store/reader"
-	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	led := func(current bool) hubcompare.Group {
-		return hubcompare.Group{Leader: "n0", Replicas: []hubcompare.Replica{{Name: "n1", Current: current}, {Name: "n2", Offline: true}}}
-	}
-	same, shorter := hubcompare.State{First: 1, Last: 10, Messages: 8}, hubcompare.State{First: 3, Last: 10, Messages: 8}
-	type reading struct {
-		second int
-		store  hubcompare.State
-		group  hubcompare.Group
-		whole  bool
-	}
-	for _, tc := range []struct {
-		name     string
-		readings []reading
-	}{
-		{"a later minute disagrees", []reading{{0, same, led(true), true}, {5, shorter, led(true), true}, {65, shorter, led(true), false}, {70, same, led(true), true}}},
-		{"the group has no leader", []reading{{0, same, led(true), true}, {5, same, hubcompare.Group{Replicas: led(false).Replicas}, false}, {10, same, led(false), false}, {15, same, led(true), true}}},
-		{"the group cannot be read", []reading{{0, same, led(true), true}, {5, same, hubcompare.Group{}, false}, {10, same, led(false), false}, {15, same, led(true), true}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var admission Admission
-			for _, r := range tc.readings {
-				evidence := completeEvidence(at)
-				evidence.Peers[1].Reading.Stores[hubcompare.Store{Account: "$G", Name: "KV_store"}] = r.store
-				for peer := range evidence.Peers {
-					evidence.Peers[peer].Groups[reader] = r.group
-				}
-				unmet := admission.Observe(at.Add(time.Duration(r.second)*time.Second), "n2", []string{"n0", "n1", "n2"}, evidence)
-				if (len(unmet) == 0) != r.whole {
-					t.Fatalf("a pass stayed or did not come back: at %ds unmet=%v, want whole=%v", r.second, unmet, r.whole)
-				}
-			}
-		})
 	}
 }

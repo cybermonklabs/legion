@@ -167,7 +167,8 @@ type Admission struct {
 func (a *Admission) Reset() { a.comparison.Reset(); a.current.Reset() }
 
 // Observe permits an exact temporary permission, or two healthy, whole and current peer disks.
-// It compares the peers' readings also while a lacking-server entry refuses, so no hole goes unseen.
+// It compares the peers' readings also while a lacking-server entry refuses, so no hole goes unseen,
+// and names each store that differs whatever holds the server.
 func (a *Admission) Observe(now time.Time, server string, servers []string, evidence Evidence) []string {
 	if evidence.Permissions.Allows(server, now) {
 		return nil
@@ -216,7 +217,7 @@ func (a *Admission) Observe(now time.Time, server string, servers []string, evid
 	}
 	stores := a.comparison.Observe(now, left.Reading, right.Reading)
 	groups := a.current.Observe(now, evidence.Peers, peers)
-	if len(groups) != 0 {
+	if len(unmet)+len(stores)+len(groups) != 0 {
 		stores = hubcompare.Differing(stores, left.Reading, right.Reading)
 	}
 	return slices.Concat(unmet, hubcompare.UnmetText(stores), groups)

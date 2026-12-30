@@ -55,4 +55,32 @@ func TestMonitorOnRealThreeReplicaStoreAndWatch(t *testing.T) {
 		}
 		return "", true
 	})
+	group := func() (string, bool) {
+		var groups []string
+		for _, server := range cluster.Servers {
+			snapshot, err := monitor.Read(context.Background(), Endpoint{Name: server.Name(), URL: server.MonitorURL()})
+			if err != nil {
+				return err.Error(), false
+			}
+			groups = append(groups, snapshot.Reading.Stores[Store{Account: "$G", Name: "NO_AGE"}].Group)
+		}
+		return groups[0], groups[0] != "" && groups[1] == groups[0] && groups[2] == groups[0]
+	}
+	old := testwait.Until(t, "every server to give one group for the store", group)
+	js := cluster.JetStream(t)
+	info, err := js.StreamInfo("NO_AGE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteStream("NO_AGE"); err != nil {
+		t.Fatal(err)
+	}
+	cluster.AwaitMetaApplied(t)
+	if _, err := js.AddStream(&info.Config); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "every server to give another group for the store that was made again", func() (string, bool) {
+		now, agreed := group()
+		return now, agreed && now != old
+	})
 }

@@ -15,6 +15,7 @@ go_test(
     size = "small",
     srcs = [
         "compare_test.go",
+        "kept_test.go",
         "monitor_live_test.go",
         "monitor_test.go",
     ],

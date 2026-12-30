@@ -40,13 +40,13 @@ func monitorFixture(t *testing.T, name string, health int, jsz string) Endpoint 
 
 func TestMonitorReadsLocalStatesAndSingleReplicaWatch(t *testing.T) {
 	t.Parallel()
-	body := `{"server_id":"n0","streams":1,"consumers":1,"total":1,"meta_cluster":{"leader":"n0","cluster_size":3,"replicas":[{"name":"n1","current":true,"lag":0}],"snapshot":{"pending_entries":0}},"account_details":[{"id":"$G","stream_detail":[{"name":"KV_busy","config":{"num_replicas":3,"max_age":0},"state":{"first_seq":1,"last_seq":10,"messages":8,"consumers":1},"cluster":{"leader":"n0","replicas":[{"name":"n1","current":true,"lag":0}]},"consumer_detail":[{"name":"watch","config":{"num_replicas":1}}]}]}]}`
+	body := `{"server_id":"n0","streams":1,"consumers":1,"total":1,"meta_cluster":{"leader":"n0","cluster_size":3,"replicas":[{"name":"n1","current":true,"lag":0}],"snapshot":{"pending_entries":0}},"account_details":[{"id":"$G","stream_detail":[{"name":"KV_busy","stream_raft_group":"S-1","config":{"num_replicas":3,"max_age":0},"state":{"first_seq":1,"last_seq":10,"messages":8,"consumers":1},"cluster":{"raft_group":"S-1","leader":"n0","replicas":[{"name":"n1","current":true,"lag":0}]},"consumer_detail":[{"name":"watch","config":{"num_replicas":1}}]}]}]}`
 	endpoint := monitorFixture(t, "n0", 200, body)
 	snapshot, err := (Monitor{Client: monitorClient(t)}).Read(context.Background(), endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := snapshot.Reading.Stores[Store{Account: "$G", Name: "KV_busy"}]; got.First != 1 || got.Last != 10 || got.Messages != 8 {
+	if got := snapshot.Reading.Stores[Store{Account: "$G", Name: "KV_busy"}]; got != (State{First: 1, Last: 10, Messages: 8, Group: "S-1"}) {
 		t.Fatalf("wrong local state: %+v", got)
 	}
 	if len(snapshot.Groups) != 2 {
@@ -56,7 +56,7 @@ func TestMonitorReadsLocalStatesAndSingleReplicaWatch(t *testing.T) {
 		t.Fatal("explicit pending_entries=0 lost")
 	}
 	var current Current
-	if unmet := current.Observe(time.Now(), []Snapshot{snapshot, {Reading: Reading{Server: "n1", Start: snapshot.Reading.Start}, Healthy: true, Groups: map[string]Group{"metadata": {Leader: "n0"}, "stream/$G/KV_busy": {Leader: "n0"}}}}, []string{"n0", "n1"}); len(unmet) != 0 {
+	if unmet := current.Observe(time.Now(), []Snapshot{snapshot, {Reading: Reading{Server: "n1", Start: snapshot.Reading.Start}, Healthy: true, Groups: map[string]Group{"metadata": {Leader: "n0"}, "stream/$G/KV_busy": {RaftGroup: "S-1", Leader: "n0"}}}}, []string{"n0", "n1"}); len(unmet) != 0 {
 		t.Fatalf("leader's two-server evidence did not pass: %v", unmet)
 	}
 }
@@ -93,19 +93,28 @@ func TestCurrentRequiresLeaderHealthAndZeroLag(t *testing.T) {
 	}
 }
 
-func TestMonitorNamesUnclassifiedAndMissingState(t *testing.T) {
+func TestMonitorNamesAStoreItCannotRead(t *testing.T) {
 	t.Parallel()
-	for _, store := range []string{
-		`{"name":"lost","state":{"first_seq":1,"last_seq":1,"messages":1}}`,
-		`{"name":"lost","config":{"num_replicas":3,"max_age":0}}`,
+	const config, state, mark = `"config":{"num_replicas":3,"max_age":0}`, `"state":{"first_seq":1,"last_seq":1,"messages":1}`, `"stream_raft_group":"S-1"`
+	for _, tc := range []struct{ store, reason string }{
+		{state + "," + mark, "stream configuration is missing or unclassified"},
+		{config + "," + mark, "local stream state is missing"},
+		{config + "," + state, "stream_raft_group is missing"},
 	} {
-		endpoint := monitorFixture(t, "n0", 200, `{"server_id":"n0","streams":1,"consumers":0,"total":1,"account_details":[{"id":"$G","stream_detail":[`+store+`]}]}`)
-		snapshot, err := (Monitor{Client: monitorClient(t)}).Read(context.Background(), endpoint)
+		endpoint := monitorFixture(t, "n0", 200, `{"server_id":"n0","streams":1,"consumers":0,"total":1,"account_details":[{"id":"$G","stream_detail":[{"name":"left",`+tc.store+`}]}]}`)
+		snapshot, err := (Monitor{Client: monitorClient(t)}).Read(t.Context(), endpoint)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if state := snapshot.Reading.Stores[Store{Account: "$G", Name: "lost"}]; state.Unreadable == "" {
-			t.Fatalf("unclassified store has no reason: %+v", state)
+		for want, other := range map[string]map[Store]State{
+			"store is missing from one server; n0: unavailable (" + tc.reason + "); n1: unavailable":                    {},
+			"first server: " + tc.reason + "; n0: unavailable (" + tc.reason + "); n1: first=1 last=1 messages=1 gap=0": {{Account: "$G", Name: "left"}: {First: 1, Last: 1, Messages: 1, Group: "S-1"}},
+		} {
+			var comparison Comparison
+			unmet := UnmetText(comparison.Observe(snapshot.Reading.Start, snapshot.Reading, Reading{Server: "n1", Start: snapshot.Reading.Start, Stores: other}))
+			if len(unmet) != 1 || unmet[0] != "$G/left: "+want {
+				t.Errorf("reasons = %q, want the store and %q", unmet, want)
+			}
 		}
 	}
 }
@@ -201,6 +210,8 @@ func TestCurrentNamesGroupWithoutLeaderAndServerThatStillFills(t *testing.T) {
 		fewer      = `{"first_seq":1,"last_seq":9,"messages":8}`
 		shorter    = `{"first_seq":1,"last_seq":8,"messages":8}`
 		unreadable = `{}`
+		leftover   = `{"first_seq":1,"last_seq":9,"messages":9,"consumer_count":0}`
+		aged       = `{"first_seq":5,"last_seq":9,"messages":5}`
 		absent     = ""
 		n0Fills    = "no leader although n0 and n2 run; n0 still fills"
 		n2Fills    = "no leader although n0 and n2 run; n2 still fills"
@@ -229,6 +240,8 @@ func TestCurrentNamesGroupWithoutLeaderAndServerThatStillFills(t *testing.T) {
 		{"a count that grows up to the same last number", unled, [2]int{200, 200}, [2]held{{{fewer, whole}, {fewer, whole}}, {{fewer, whole}, {whole, whole}}}, notShown, "still fills"},
 		{"one store cannot be read", unled, [2]int{200, 200}, twice(held{{shorter, unreadable}, {whole, whole}}), notShown, "still fills"},
 		{"one store could not be read before", unled, [2]int{200, 200}, [2]held{{{shorter, unreadable}, {whole, whole}}, {{shorter, whole}, {whole, whole}}}, notShown, "still fills"},
+		{"one server's messages end earlier by its settings", unled, [2]int{200, 200}, twice(held{{aged, whole}, {whole, whole}}), notShown, "still fills"},
+		{"a deleted store left on one server, which gives no group for it", unled, [2]int{200, 200}, twice(held{{whole, leftover}, {whole, absent}}), notShown, "still fills"},
 		{"not yet listed where it fills", [2]string{"", leaderless}, [2]int{503, 200}, twice(held{{whole, absent}, {whole, whole}}), n0Fills, "agreed leader"},
 		{"both answer 503", unled, [2]int{503, 503}, twice(held{{shorter, whole}, {whole, whole}}), n0Fills, "n2 still fills"},
 		{"only behind", [2]string{behind, behind}, [2]int{503, 200}, twice(same), "agreed leader", "no leader"},
@@ -248,8 +261,15 @@ func TestCurrentNamesGroupWithoutLeaderAndServerThatStillFills(t *testing.T) {
 					}
 					var streams []string
 					for store, state := range stores[i] {
+						mark, maxAge := "S-1", time.Duration(0)
+						switch state {
+						case leftover:
+							mark = ""
+						case aged:
+							maxAge = time.Hour
+						}
 						if state != absent {
-							streams = append(streams, fmt.Sprintf(`{"name":%q,"config":{"num_replicas":3,"max_age":0},"state":%s,"cluster":{"leader":"n2","replicas":[{"name":"n0","current":true}]},"consumer_detail":[%s]}`, []string{"MAIN", "KV_keys"}[store], state, []string{readers, ""}[store]))
+							streams = append(streams, fmt.Sprintf(`{"name":%q,"stream_raft_group":%q,"config":{"num_replicas":3,"max_age":%d},"state":%s,"cluster":{"leader":"n2","replicas":[{"name":"n0","current":true}]},"consumer_detail":[%s]}`, []string{"MAIN", "KV_keys"}[store], mark, maxAge, state, []string{readers, ""}[store]))
 						}
 					}
 					body := fmt.Sprintf(`{"server_id":%q,"streams":%d,"consumers":%d,"total":1,"meta_cluster":{"leader":"n2","cluster_size":3,"replicas":[{"name":"n0","current":true}]},"account_details":[{"id":"$G","stream_detail":[%s]}]}`, name, len(streams), count, strings.Join(streams, ","))
@@ -268,38 +288,6 @@ func TestCurrentNamesGroupWithoutLeaderAndServerThatStillFills(t *testing.T) {
 			}
 			if len(reasons) != 1 || !strings.Contains(reasons[0], tc.want) || strings.Contains(reasons[0], tc.unwanted) {
 				t.Fatalf("reader's reason = %q, want %q without %q", reasons, tc.want, tc.unwanted)
-			}
-		})
-	}
-}
-
-func TestCurrentNamesAServerOnlyAfterAReadingWithinTheMinute(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name         string
-		gap, restart time.Duration
-		named        bool
-	}{
-		{"a minute later", time.Minute, 0, true},
-		{"more than a minute later", 61 * time.Second, 0, false},
-		{"after a restart", 5 * time.Second, time.Second, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var current Current
-			for i, named := range []bool{false, tc.named} {
-				var snapshots []Snapshot
-				for peer, last := range []uint64{9, 8} {
-					snapshots = append(snapshots, Snapshot{
-						Reading: Reading{Server: []string{"n0", "n1"}[peer], Start: at.Add(time.Duration(i*peer) * tc.restart), Stores: map[Store]State{{Account: "$G", Name: "MAIN"}: {First: 1, Last: last, Messages: last}}},
-						Healthy: true,
-						Groups:  map[string]Group{"metadata": {Replicas: []Replica{{Name: "n0"}, {Name: "n1"}, {Name: "n2", Offline: true}}}},
-					})
-				}
-				unmet := strings.Join(current.Observe(at.Add(time.Duration(i)*tc.gap), snapshots, []string{"n0", "n1"}), "\n")
-				if strings.Contains(unmet, "n1 still fills") != named || !strings.Contains(unmet, NoLeader) {
-					t.Fatalf("reading %d names the server that still fills or names none: %q, want named=%v", i, unmet, named)
-				}
 			}
 		})
 	}
@@ -338,42 +326,5 @@ func TestMonitorReadAllFencesRestartBetweenPeerReadings(t *testing.T) {
 	_, err := (Monitor{Client: monitorClient(t)}).ReadAll(t.Context(), []Endpoint{{Name: "n0", URL: first.URL}, {Name: "n1", URL: second.URL}})
 	if err == nil || !strings.Contains(err.Error(), "n0 restarted") {
 		t.Fatalf("restart between peer readings was not fenced: %v", err)
-	}
-}
-
-func TestCurrentAsksAgainOnceAGroupHasNoLeader(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	replicas := func(current bool) []Replica {
-		return []Replica{{Name: "n0"}, {Name: "n1", Current: current}, {Name: "n2", Offline: true}}
-	}
-	for _, tc := range []struct {
-		name  string
-		after Group
-	}{
-		{"no leader", Group{Replicas: replicas(false)}},
-		{"status not read", Group{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var current Current
-			for i, step := range []struct {
-				group Group
-				whole bool
-			}{
-				{Group{Leader: "n0", Replicas: replicas(true)}, true},
-				{Group{Leader: "n0", Replicas: replicas(false)}, true},
-				{tc.after, false},
-				{Group{Leader: "n0", Replicas: replicas(false)}, false},
-				{Group{Leader: "n0", Replicas: replicas(true)}, true},
-			} {
-				snapshots := []Snapshot{
-					{Reading: Reading{Server: "n0", Start: at}, Healthy: true, Groups: map[string]Group{"metadata": step.group}},
-					{Reading: Reading{Server: "n1", Start: at}, Healthy: true, Groups: map[string]Group{"metadata": step.group}},
-				}
-				if unmet := current.Observe(at.Add(time.Duration(i)*5*time.Second), snapshots, []string{"n0", "n1"}); (len(unmet) == 0) != step.whole {
-					t.Fatalf("the group kept or lost its pass at reading %d: %v, want whole=%v", i, unmet, step.whole)
-				}
-			}
-		})
 	}
 }

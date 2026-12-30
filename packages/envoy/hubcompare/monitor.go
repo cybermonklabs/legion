@@ -36,9 +36,11 @@ type Replica struct {
 }
 
 // Group holds one replicated group's status, authoritative only on its leader's server.
+// NATS names a new RaftGroup each time a stream or consumer is made, and gives none for the metadata group.
 type Group struct {
-	Leader   string    `json:"leader"`
-	Replicas []Replica `json:"replicas"`
+	RaftGroup string    `json:"raft_group"`
+	Leader    string    `json:"leader"`
+	Replicas  []Replica `json:"replicas"`
 }
 
 // Snapshot binds local states, full health and group evidence to one server process.
@@ -82,6 +84,7 @@ type streamDetail struct {
 		Messages *uint64 `json:"messages"`
 	} `json:"state"`
 	Cluster   *Group           `json:"cluster"`
+	RaftGroup string           `json:"stream_raft_group"`
 	Consumers []consumerDetail `json:"consumer_detail"`
 }
 
@@ -220,7 +223,7 @@ func localSnapshot(identity process, info jsInfo) (Snapshot, error) {
 			if _, duplicate := snapshot.Reading.Stores[store]; duplicate {
 				return Snapshot{}, fmt.Errorf("duplicate store %s in inventory", store)
 			}
-			state := State{}
+			state := State{Group: stream.RaftGroup}
 			if stream.Config == nil || stream.Config.Replicas == nil || stream.Config.MaxAge == nil || *stream.Config.Replicas < 1 || *stream.Config.Replicas > 3 {
 				state.Unreadable = "stream configuration is missing or unclassified"
 			} else if *stream.Config.Replicas != 3 {
@@ -232,6 +235,9 @@ func localSnapshot(identity process, info jsInfo) (Snapshot, error) {
 				state.Unreadable = "local stream state is missing"
 			} else {
 				state.First, state.Last, state.Messages = *stream.State.First, *stream.State.Last, *stream.State.Messages
+			}
+			if state.Unreadable == "" && state.Group == "" {
+				state.Unreadable = "stream_raft_group is missing"
 			}
 			snapshot.Reading.Stores[store] = state
 			groupName := "stream/" + store.String()
@@ -287,127 +293,70 @@ func consumerReplicas(consumer consumerDetail, stream *streamConfig) int {
 // NoLeader is in the reason of each group that has no leader although every required server runs.
 const NoLeader = "no leader although"
 
-// Current retains each group's successful leader reading until a required server restarts,
-// or until the group is read without a leader or cannot be read.
+// Current keeps each group's successful leader reading, and the reading before, for the same server processes.
+// Both end after more than a minute without a reading and where the clock was set back.
 type Current struct {
-	starts   map[string]time.Time
-	passed   map[string]bool
 	at       time.Time
 	readings []Reading
+	passed   map[string]string
 }
 
 // Reset discards every previously observed group pass and reading.
 func (c *Current) Reset() { *c = Current{} }
 
 // Observe requires full health now and a leader's current, online, zero-lag evidence per group.
-// A group without a leader loses its pass and has to show it again: after a minute without one NATS
+// A group keeps its pass only while every server lists the same group and names the same one of them as its
+// leader; a follower that is not current for a while does not end it. After a minute without a leader NATS
 // calls the group healthy, although one server's log can hold the only copy of a confirmed message.
 // The reason of such a group names the server that still fills by what the two servers' stores hold,
 // since the server with every message can fail its full health check too while a group has no leader.
 // The servers are read one after the other, so a server counts as behind only where it has not reached
-// what the other held in the reading before. After more than a minute without a reading none is named.
+// what the other held in the reading before. Without such a reading none is named.
 // NATS lists the replicas also of a group without a leader, so a group without either was not read.
 func (c *Current) Observe(at time.Time, snapshots []Snapshot, servers []string) []string {
-	if c.starts == nil {
-		c.starts = make(map[string]time.Time)
-		c.passed = make(map[string]bool)
-	}
 	var unmet []string
+	var read []Snapshot
 	var readings []Reading
-	running := 0
+	groups := map[string]bool{"metadata": true}
 	for _, server := range servers {
-		found := false
-		for _, snapshot := range snapshots {
-			if snapshot.Reading.Server != server {
-				continue
-			}
-			found = true
-			readings = append(readings, snapshot.Reading)
-			start := snapshot.Reading.Start
-			if old, exists := c.starts[server]; exists && !old.Equal(start) {
-				clear(c.passed)
-			}
-			c.starts[server] = start
-			if !snapshot.Healthy || start.IsZero() {
-				unmet = append(unmet, server+": full healthz or process start is unavailable")
-			}
-		}
-		if found {
-			running++
-		} else {
+		i := slices.IndexFunc(snapshots, func(s Snapshot) bool { return s.Reading.Server == server })
+		if i < 0 {
 			unmet = append(unmet, server+": monitoring is unavailable")
-		}
-	}
-	groups := make(map[string]bool)
-	for _, snapshot := range snapshots {
-		if !slices.Contains(servers, snapshot.Reading.Server) {
 			continue
 		}
-		for name, group := range snapshot.Groups {
+		snapshot := snapshots[i]
+		read, readings = append(read, snapshot), append(readings, snapshot.Reading)
+		for name := range snapshot.Groups {
 			groups[name] = true
-			if group.Leader != snapshot.Reading.Server || !slices.Contains(servers, group.Leader) {
-				continue
-			}
-			whole := true
-			for _, server := range servers {
-				agrees := false
-				for _, other := range snapshots {
-					if other.Reading.Server == server {
-						observed, exists := other.Groups[name]
-						agrees = exists && observed.Leader == group.Leader
-						break
-					}
-				}
-				whole = whole && agrees
-			}
-			for _, server := range servers {
-				if server == group.Leader {
-					continue
-				}
-				found := false
-				for _, replica := range group.Replicas {
-					if replica.Name == server {
-						found = replica.Current && !replica.Offline && replica.Lag == 0
-						break
-					}
-				}
-				whole = whole && found
-			}
-			if whole {
-				c.passed[name] = true
-			}
+		}
+		if !snapshot.Healthy || snapshot.Reading.Start.IsZero() {
+			unmet = append(unmet, server+": full healthz or process start is unavailable")
 		}
 	}
-	filling := ""
-	if at.Sub(c.at) <= time.Minute {
-		filling = serverBehind(c.readings, readings)
+	sameProcess := func(a, b Reading) bool { return a.Server == b.Server && a.Start.Equal(b.Start) }
+	if at.Before(c.at) || at.Sub(c.at) > time.Minute || !slices.EqualFunc(c.readings, readings, sameProcess) {
+		c.Reset()
 	}
-	c.at, c.readings = at, readings
 	noLeader := ": " + NoLeader + " " + strings.Join(servers, " and ") + " run; "
-	if filling != "" {
+	if filling := serverBehind(c.readings, readings); filling != "" {
 		noLeader += filling + " still fills"
 	} else {
 		noLeader += "the stores don't show which server lacks messages: compare the two as the README says before you stop one (README section: Compare the two servers)"
 	}
-	groups["metadata"] = true
+	passed := make(map[string]string)
 	for name := range groups {
-		without, read := leaderless(name, snapshots, servers)
-		if without || !read {
-			delete(c.passed, name)
-		}
+		led, agreed := ledGroup(name, read)
+		before, kept := c.passed[name]
 		switch {
-		case c.passed[name]:
-		case without && read && running == len(servers):
+		case len(read) == len(servers) && agreed && (kept && before == led.RaftGroup || followersCurrent(led, servers)):
+			passed[name] = led.RaftGroup
+		case len(read) == len(servers) && leaderless(name, read):
 			unmet = append(unmet, name+noLeader)
 		default:
 			unmet = append(unmet, name+": agreed leader has not shown both servers current, online and lag 0")
 		}
 	}
-	for name := range c.passed {
-		if !groups[name] {
-			delete(c.passed, name)
-		}
-	}
+	c.at, c.readings, c.passed = at, readings, passed
 	slices.SortFunc(unmet, func(a, b string) int {
 		aReader, bReader := strings.HasPrefix(a, "consumer/"), strings.HasPrefix(b, "consumer/")
 		if aReader != bReader {
@@ -421,21 +370,36 @@ func (c *Current) Observe(at time.Time, snapshots []Snapshot, servers []string) 
 	return unmet
 }
 
-func leaderless(name string, snapshots []Snapshot, servers []string) (without, read bool) {
-	without = true
-	for _, snapshot := range snapshots {
-		group, exists := snapshot.Groups[name]
-		if !exists || !slices.Contains(servers, snapshot.Reading.Server) {
-			continue
+func ledGroup(name string, read []Snapshot) (led Group, agreed bool) {
+	for _, snapshot := range read {
+		if group := snapshot.Groups[name]; group.Leader == snapshot.Reading.Server {
+			led = group
 		}
-		if group.Leader != "" {
-			without = false
-		} else if len(group.Replicas) == 0 {
-			return without, false
-		}
-		read = true
 	}
-	return without, read
+	return led, led.Leader != "" && !slices.ContainsFunc(read, func(s Snapshot) bool {
+		group := s.Groups[name]
+		return group.Leader != led.Leader || group.RaftGroup != led.RaftGroup
+	})
+}
+
+func followersCurrent(led Group, servers []string) bool {
+	return !slices.ContainsFunc(servers, func(server string) bool {
+		return server != led.Leader && !slices.ContainsFunc(led.Replicas, func(r Replica) bool {
+			return r.Name == server && r.Current && !r.Offline && r.Lag == 0
+		})
+	})
+}
+
+func leaderless(name string, read []Snapshot) bool {
+	listed := false
+	for _, snapshot := range read {
+		group, exists := snapshot.Groups[name]
+		if exists && (group.Leader != "" || len(group.Replicas) == 0) {
+			return false
+		}
+		listed = listed || exists
+	}
+	return listed
 }
 
 // UnmetText formats named stores for logs and recovery reports.

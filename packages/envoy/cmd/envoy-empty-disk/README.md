@@ -80,7 +80,8 @@ Readers use `DecodePermissions`.
 Each map entry names one exact server and its expiry.
 A permission admits that server only while its expiry is in the future and no more than one hour ahead.
 An expired permission, an unrelated server, malformed input or an unreadable file grants nothing.
-When a permission file is present or unreadable for a reason other than absence, the command logs the rejected permission's reason and this server's name without logging file contents.
+While the gate waits, each log line gives this server's name and the reason why a permission file was rejected, without the file's contents.
+An absent file has no such reason, and nothing is logged where both peers pass in the first reading.
 Rejection does not replace or weaken the peer checks.
 A recovery writes one server's permission immediately before its empty start, then removes it when the operation ends.
 Where two servers are lost, the person first waits until the survivor names no metadata leader, then stops it and starts it again, as in steps 2 and 3 of the recovery.
@@ -97,6 +98,9 @@ Then neither is restarted.
 While one of the two still fills, the empty server waits, and it joins by itself once that one is whole.
 A person permits the empty server here only where both others are whole and the gate cannot see it, for example where messages end by an age of their own.
 The comparison by content of the store that the alarm names shows whether they are whole.
+Another example is a store that was deleted while one of the two was down and is still on that server's disk.
+The gate can wait on it for good, and its line names the store with `store is missing from one server` or `stream_raft_group is missing`.
+Where `nats stream info <store>` finds no such store, neither server lacks anything by it, and a person can permit the empty server if the line gives no other reason.
 
 The server that still fills counts as lost as well in two cases:
 
@@ -157,14 +161,15 @@ It lists the entries of one projected version, and reads the `..data` link again
 A one-replica watch is not a replicated reader and needs no follower evidence.
 Every required follower must be current, online and at lag zero in its group's leader's own reading.
 A peer restart cancels the accumulated passes.
-A group without a leader, or one whose status cannot be read, loses its pass and has to show it again.
+A group keeps its pass only while both servers list it and name the same leader, and else has to show it again.
+A follower that is not current for a short time does not end the pass.
 NATS can answer 200 on both peers' full `/healthz` again a minute after the leader has gone.
 
 While waiting, the JSON log message is `envoy_empty_disk_waiting`, with `server`, `permission`, `unmet` and `waited` fields.
 After ten minutes, the message is `envoy_empty_disk_alarm`, naming unmet stores and both servers' latest first, last, messages and gap figures, or the unavailable evidence.
-While a server's health or a group is unmet, both messages also name each store whose comparison has passed but whose figures differ in that reading.
+Both messages also name each store whose comparison has passed but whose figures differ in that reading, whatever holds the gate.
 So a server that still fills shows whether it goes on: in the lines of ten minutes, compare how many messages it lacks of each store.
-A store that is not named held the same figures on both servers in that reading, unless the line says that items were omitted.
+A store that is not named held the same figures on both servers in that reading, unless the line says that items were omitted or that the servers could not be read.
 A group without a leader has a text of its own, `<group>: no leader although <server> and <server> run; <server> still fills`.
 The server that still fills is the one that is behind in at least one store while the other is behind in none.
 The gate reads the two servers one after the other, so it compares each with the other's reading before, about five seconds earlier.
@@ -175,7 +180,8 @@ A server is behind in a store in these cases only:
 - The last sequence is the same on both servers in both readings, and it held fewer messages in the reading before than the other holds now.
 
 In every other case the text names none.
-That is also so in a first reading, after a restart, after more than a minute without a reading, where a store cannot be read, and where a store was deleted or made again since the reading before.
+That is also so in a first reading, after a restart, after more than a minute without a reading, and after the clock was set back.
+It is so too where a store cannot be read, where its settings differ between the servers, and where it was deleted or made again since the reading before.
 It then ends with `the stores don't show which server lacks messages: compare the two as the README says before you stop one (README section: Compare the two servers)`.
 Steps 2 to 4 under [Compare the two servers](#compare-the-two-servers) are that comparison.
 The full `/healthz` never decides the name, since the server with every message can fail it too while a group has no leader; an unhealthy server is still a reason to wait.
@@ -191,14 +197,25 @@ Deployment alerts consume this fixed signal and distinguish this init container 
 A store keeps its pass while each later minute agrees, and loses it once one does not.
 The gate opens in the first reading in which both servers are healthy and every store and group has its pass.
 It asks for no second such reading.
-A transient failed monitoring read prevents admission on that read but keeps the readings before it.
-After more than a minute without a reading, each store's comparison begins anew.
-`Current.Observe` retains the leader's replicated-group passes until a required process has a new start, or until the group has no leader or cannot be read.
+
+What the gate remembers from an earlier reading ends when a later reading does not confirm it:
+
+- A store begins anew where a server does not list it, where it cannot be read, where its settings differ, and where its last sequence went back.
+- A group has to show its pass again where the two servers no longer list it and name the same leader.
+- After more than a minute without a reading, and after the clock was set back, both do, and the alarm names no server.
+- A hole that was seen stays through all of these, until a later reading of the same store has equal figures.
+
+A monitoring read that fails as a whole admits nobody, but keeps the readings before it for up to a minute.
+A store is the same one only while both servers give the same `stream_raft_group` for it as before, since NATS gives a new one each time a store is made.
+Nothing that was seen of the old store counts for a new one, a hole included, and the same holds for a reader and its `raft_group`.
+A store for which a server gives no `stream_raft_group` is not known: it holds the gate, and no server is named.
+The time at which a store was created is no such mark, since after a restore it can differ between whole servers.
+
 `Pair.Observe` is the reusable two-server, one-store rule for a recovery that supplies its own monitoring evidence.
 `Comparison.ObserveAtLeast(at, candidate, reference)` is directional for one-disk recovery, by the same readings.
 Once they span a minute, the candidate's highest count must reach the reference's lowest and its lowest first sequence must not exceed the reference's highest.
 Equal figures pass immediately; a damaged reference may have fewer messages or a shorter sequence range.
-There a store keeps its pass: a candidate restart cancels it, and a reference restart clears unfinished ranges only.
+There a store keeps its pass over a pause: a candidate restart, a store that was made again and a reading that is refused cancel it, and a reference restart clears unfinished ranges only.
 The recovery resets every related comparison when either required surviving server restarts.
 Unreadable or unclassified stores are named and do not pass.
 
@@ -208,7 +225,7 @@ Equal figures in one of them pass the store.
 Otherwise they must span a minute, and each figure's ranges must overlap.
 For a store with `max_age` above zero, the reading with the nearest ends must also have a count difference no greater than the differences in the two ends added together.
 Among equally near readings, the smallest count difference is taken.
-A reading with equal ends but different counts holds the store until a later reading has equal figures, also once it is older than a minute.
+A reading with equal ends but different counts holds the store until a later reading has equal figures, also once it is older than a minute and where that reading was refused.
 
 This compares aggregate figures, not message contents.
 The last minute's rule was replayed on production's figures of 29 December, 00:35Z to 20:00Z, with one reading every 30 seconds.
@@ -221,6 +238,11 @@ The hub was whole, so this does not show how a gate waits beside a server that f
 An earlier replay used every reading of its window, and not the last minute alone.
 It measured one false alarm in 2,343 three-minute store windows.
 For planted holes of 10, 100 and 1,000 messages in 213 windows per store, the missed counts were 169/0/0 in `ci_state`, 6/0/0 in `sessions`, 119/29/0 in `webhook_redelivery`, and 100/44/11 in `merge_state`.
-The same replay found all planted holes in ENVOY_NOTIFICATIONS, ENVOY_CI_EVENTS, `dpop_proofs`, `interests`, `known_sessions` and `roles`.
+The same replay found all holes planted in the middle of ENVOY_NOTIFICATIONS, ENVOY_CI_EVENTS, `dpop_proofs`, `interests`, `known_sessions` and `roles`.
+
+A small loss at the old end of a store whose messages end by age is mostly not found, since it looks like messages that ended a little earlier.
+Of 233 runs, a loss of the 10 oldest messages of ENVOY_NOTIFICATIONS passed in 231, of the 100 oldest in 220 and of the 1,000 oldest in 19.
+ENVOY_CI_EVENTS is much the same for 10 and 100.
+
 The servers were scraped at different instants; simultaneous reads were not measured.
 Per-message expiry can remove messages from the middle at different times, so a healthy store with that setting can remain unmet and raise the ten-minute alarm.

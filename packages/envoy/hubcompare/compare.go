@@ -4,6 +4,11 @@
 // that is at least a minute old. Older readings do not count, so a loss that begins late is seen.
 // After more than a minute without a reading a store begins anew, so no pause stretches that minute.
 //
+// What an earlier reading showed ends once a later one does not confirm it. So a store also begins anew
+// after a reading that is refused or that lacks the store on a server, and once its last sequence went back.
+// Only a hole outlives those, until a later reading of the same store has equal figures.
+// A store that was made again is another store, and nothing of the old one counts for it.
+//
 // Symmetric comparisons use first sequence, last sequence, message count and the gap
 // last-first+1-messages. A store passes on its own, keeps its pass while each later minute
 // agrees, and loses it once one does not. One reading in which every store has its pass is enough.
@@ -18,7 +23,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"time"
@@ -34,21 +38,18 @@ type Store struct {
 func (s Store) String() string { return s.Account + "/" + s.Name }
 
 // State is one server's local stream state and the configuration needed to classify it.
+// NATS names a new Group each time a stream is made and gives every server the same one,
+// so states with different groups are of different stores.
 type State struct {
 	First      uint64
 	Last       uint64
 	Messages   uint64
 	MaxAge     time.Duration
+	Group      string
 	Unreadable string
 }
 
 func (s State) figures() ([4]uint64, error) {
-	if s.Unreadable != "" {
-		return [4]uint64{}, errors.New(s.Unreadable)
-	}
-	if s.MaxAge < 0 {
-		return [4]uint64{}, errors.New("negative max_age")
-	}
 	var width uint64
 	if s.First <= s.Last {
 		if s.First == 0 && (s.Last != 0 || s.Messages != 0) {
@@ -66,6 +67,27 @@ func (s State) figures() ([4]uint64, error) {
 	return [4]uint64{s.First, s.Last, s.Messages, width - s.Messages}, nil
 }
 
+func refusal(left, right State) error {
+	for i, state := range []State{left, right} {
+		_, err := state.figures()
+		if state.Unreadable != "" {
+			err = errors.New(state.Unreadable)
+		} else if state.MaxAge < 0 {
+			err = errors.New("negative max_age")
+		}
+		if err != nil {
+			return fmt.Errorf("%s server: %w", [2]string{"first", "second"}[i], err)
+		}
+	}
+	if left.Group != right.Group {
+		return errors.New("the servers hold different stores of this name")
+	}
+	if left.MaxAge != right.MaxAge {
+		return errors.New("max_age differs between servers")
+	}
+	return nil
+}
+
 type observation struct {
 	at      time.Time
 	figures [2][4]uint64
@@ -73,30 +95,50 @@ type observation struct {
 
 type window []observation
 
-func (w *window) take(at time.Time, left, right State) error {
-	a, err := left.figures()
+type evidence struct {
+	group  string
+	window window
+	hole   bool
+	passed bool
+}
+
+func (e *evidence) take(at time.Time, left, right State) error {
+	if left.Group == right.Group && left.Group != "" {
+		if e.group != "" && e.group != left.Group {
+			*e = evidence{}
+		}
+		e.group = left.Group
+	}
+	a, leftErr := left.figures()
+	b, rightErr := right.figures()
+	oneStore := left.Group == right.Group || left.Group == "" || right.Group == ""
+	if oneStore && leftErr == nil && rightErr == nil && a[0] == b[0] && a[1] == b[1] && a[2] != b[2] {
+		e.hole = true
+	}
+	err := refusal(left, right)
+	if err == nil && len(e.window) != 0 {
+		last := e.window[len(e.window)-1]
+		if at.Before(last.at) {
+			err = errors.New("observation time moved backwards")
+		} else if at.Sub(last.at) > time.Minute || a[1] < last.figures[0][1] || b[1] < last.figures[1][1] {
+			e.window = nil
+		}
+	}
 	if err != nil {
-		return fmt.Errorf("first server: %w", err)
+		e.forget()
+		return err
 	}
-	b, err := right.figures()
-	if err != nil {
-		return fmt.Errorf("second server: %w", err)
+	if a == b {
+		e.hole = false
 	}
-	if left.MaxAge != right.MaxAge {
-		return errors.New("max_age differs between servers")
-	}
-	if len(*w) != 0 && at.Before((*w)[len(*w)-1].at) {
-		return errors.New("observation time moved backwards")
-	}
-	if len(*w) != 0 && at.Sub((*w)[len(*w)-1].at) > time.Minute {
-		*w = nil
-	}
-	*w = append(*w, observation{at, [2][4]uint64{a, b}})
-	for len(*w) > 1 && at.Sub((*w)[1].at) >= time.Minute {
-		*w = (*w)[1:]
+	e.window = append(e.window, observation{at, [2][4]uint64{a, b}})
+	for len(e.window) > 1 && at.Sub(e.window[1].at) >= time.Minute {
+		e.window = e.window[1:]
 	}
 	return nil
 }
+
+func (e *evidence) forget() { e.window, e.passed = nil, false }
 
 func (w window) latest() (left, right [4]uint64) {
 	figures := w[len(w)-1].figures
@@ -125,28 +167,17 @@ type rule interface {
 
 // Pair judges one store on two server processes.
 // Its zero value is ready for the first observation; discard it on either process's restart.
-type Pair struct {
-	window window
-	hole   bool
-}
+type Pair struct{ evidence }
 
 // Observe reports whether the last minute's readings, this one included, agree.
 // They do where one of them has equal figures. Otherwise they must span a minute, each figure's ranges
 // must overlap, and for an age-limited store the closest ends must explain the difference in count;
 // among equally close readings the smallest difference counts.
-// A reading with equal ends and another count holds the store until a later one is equal, however old it is.
+// A reading with equal ends and another count holds the store until a later one is equal, however old it is
+// and also where that reading was refused.
 func (p *Pair) Observe(at time.Time, left, right State) (bool, error) {
-	if err := p.window.take(at, left, right); err != nil {
-		p.forget()
+	if err := p.take(at, left, right); err != nil || p.hole {
 		return false, err
-	}
-	if a, b := p.window.latest(); a == b {
-		p.hole = false
-	} else if a[0] == b[0] && a[1] == b[1] {
-		p.hole = true
-	}
-	if p.hole {
-		return false, nil
 	}
 	nearest, difference := uint64(math.MaxUint64), uint64(0)
 	for _, seen := range p.window {
@@ -171,16 +202,10 @@ func (p *Pair) Observe(at time.Time, left, right State) (bool, error) {
 	return true, nil
 }
 
-func (p *Pair) forget() { p.window = nil }
-
-type reach struct {
-	window window
-	passed bool
-}
+type reach struct{ evidence }
 
 func (r *reach) Observe(at time.Time, candidate, reference State) (bool, error) {
-	if err := r.window.take(at, candidate, reference); err != nil {
-		r.forget()
+	if err := r.take(at, candidate, reference); err != nil {
 		return false, err
 	}
 	if a, b := r.window.latest(); a == b {
@@ -192,8 +217,6 @@ func (r *reach) Observe(at time.Time, candidate, reference State) (bool, error) 
 	}
 	return r.passed, nil
 }
-
-func (r *reach) forget() { *r = reach{} }
 
 func distance(a, b uint64) uint64 {
 	if a > b {
@@ -249,7 +272,9 @@ func (c *Comparison) ObserveAtLeast(at time.Time, candidate, reference Reading) 
 
 func (c *Comparison) observe(at time.Time, left, right Reading, atLeast bool) []Unmet {
 	if left.Server == "" || right.Server == "" || left.Server == right.Server || left.Start.IsZero() || right.Start.IsZero() {
-		c.Reset()
+		for _, judge := range c.rules {
+			judge.forget()
+		}
 		return []Unmet{{Reason: "two distinct server identities and process start times are required"}}
 	}
 	servers := [2]string{left.Server, right.Server}
@@ -295,7 +320,11 @@ func (c *Comparison) observe(at time.Time, left, right Reading, atLeast bool) []
 			unmet = append(unmet, Unmet{store, reason + "; " + bothFigures(store, left, right)})
 		}
 	}
-	maps.DeleteFunc(c.rules, func(store Store, _ rule) bool { return !slices.Contains(stores, store) })
+	for store, judge := range c.rules {
+		if !slices.Contains(stores, store) {
+			judge.forget()
+		}
+	}
 	return unmet
 }
 
@@ -317,18 +346,18 @@ func serverBehind(before, now []Reading) string {
 		return ""
 	}
 	for i := range now {
-		if before[i].Server != now[i].Server || !before[i].Start.Equal(now[i].Start) {
-			return ""
-		}
-		for _, is := range now[i].Stores {
-			if _, err := is.figures(); err != nil {
+		for store, is := range now[i].Stores {
+			other, exists := now[1-i].Stores[store]
+			if !exists {
+				other = is
+			}
+			if refusal(is, other) != nil {
 				return ""
 			}
 		}
 		for store, was := range before[i].Stores {
-			_, err := was.figures()
 			is, exists := now[i].Stores[store]
-			if err != nil || !exists || is.Last < was.Last || is.Last == was.Last && is.Messages > was.Messages {
+			if !exists || refusal(was, is) != nil || is.Last < was.Last || is.Last == was.Last && is.Messages > was.Messages {
 				return ""
 			}
 		}
