@@ -4,16 +4,15 @@ import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef 
 import type { IssueDetails } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import { focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import { pageFailedText } from "../../theme/classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
+import { PageField } from "./PageField";
 import { HELP_LINES, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 const ON_PAGE = {
-  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   failure: pageFailedText,
 } as const;
 
@@ -49,7 +48,7 @@ export function IssueFieldForms({
 
 export function formBox(helpId: string, closedId: string | undefined) {
   return {
-    "aria-describedby": closedId === undefined ? helpId : `${helpId} ${closedId}`,
+    describedBy: closedId === undefined ? helpId : `${helpId} ${closedId}`,
     ...heldField(closedId !== undefined),
   };
 }
@@ -161,14 +160,9 @@ function RouteForm({
   };
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
-      {}
-      <label className="sr-only" htmlFor="issue-route" {...pageChrome}>
-        {PROPERTY_LABELS.route}
-      </label>
-      <input
+      <PageField
         {...formBox("issue-route-help", closedId)}
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
-        id="issue-route"
+        label={PROPERTY_LABELS.route}
         onChange={(event) => drafts.writeRoute(event.target.value)}
         placeholder="role:legion-controller-core"
         ref={input}
@@ -229,14 +223,9 @@ function ParentForm({
   };
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
-      {}
-      <label className="sr-only" htmlFor="issue-parent" {...pageChrome}>
-        {PROPERTY_LABELS.parent}
-      </label>
-      <input
+      <PageField
         {...formBox("issue-parent-help", closedId)}
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
-        id="issue-parent"
+        label={PROPERTY_LABELS.parent}
         onChange={(event) => drafts.writeParent(event.target.value)}
         placeholder={`${issue.project}-12`}
         ref={input}
