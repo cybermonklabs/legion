@@ -18,14 +18,16 @@ type turnWatch struct {
 }
 
 // TurnSighting is a transaction that waited for an owner's lock without the owner's turn, or for an
-// advisory lock while its opening ran, or, where InTurn, one that BeginInTurn opened
-// (WatchOwnerLocksForTest). Opener is the function that opened the transaction, as package path, a
-// dot and the function's name.
+// advisory lock while its opening ran, or, where InTurn, one that BeginInTurn opened, or, where
+// Unchecked, one that committed in a step that repeats (KeepPlaceForRepeat) and not through
+// CommitChecked (WatchOwnerLocksForTest). Opener is the function that opened the transaction, as
+// package path, a dot and the function's name.
 type TurnSighting struct {
-	Database string
-	Opener   string
-	What     string
-	InTurn   bool
+	Database  string
+	Opener    string
+	What      string
+	InTurn    bool
+	Unchecked bool
 }
 
 type turnOpening struct {
@@ -37,11 +39,15 @@ var watchedTurns atomic.Pointer[turnWatch]
 
 type watchedTx struct {
 	pgx.Tx
-	forget func()
+	forget    func()
+	unchecked func()
 }
 
 func (t *watchedTx) Commit(ctx context.Context) error {
 	t.forget()
+	if t.unchecked != nil && ctx.Value(commitCheckKey{}) == nil {
+		t.unchecked()
+	}
 	return t.Tx.Commit(ctx)
 }
 
@@ -50,11 +56,19 @@ func (t *watchedTx) Rollback(ctx context.Context) error {
 	return t.Tx.Rollback(ctx)
 }
 
-func (w *turnWatch) opened(tx pgx.Tx) pgx.Tx {
+func (w *turnWatch) opened(ctx context.Context, tx pgx.Tx, options pgx.TxOptions) pgx.Tx {
 	opening, conn := new(turnOpening), tx.Conn().PgConn()
-	opening.opener, opening.test = turnOpener()
+	opening.opener, opening.test = turnOpener(turnFrames)
 	w.openers.Store(conn, opening)
-	return &watchedTx{Tx: tx, forget: func() { w.openers.CompareAndDelete(conn, opening) }}
+	watched := &watchedTx{Tx: tx, forget: func() { w.openers.CompareAndDelete(conn, opening) }}
+	if turnRepeatOf(ctx) == nil || options.AccessMode == pgx.ReadOnly {
+		return watched
+	}
+	if opener, test := turnOpener(stepFrames); !test {
+		database := tx.Conn().Config().Database
+		watched.unchecked = func() { w.report(TurnSighting{Database: database, Opener: opener, Unchecked: true}) }
+	}
+	return watched
 }
 
 func (w *turnWatch) locks(q any, owners []Owner) {
@@ -75,7 +89,7 @@ func (w *turnWatch) waits(q any, sql string) {
 }
 
 func (w *turnWatch) inTurn(database string) {
-	if opener, test := turnOpener(); !test {
+	if opener, test := turnOpener(turnFrames); !test {
 		w.report(TurnSighting{Database: database, Opener: opener, InTurn: true})
 	}
 }
@@ -100,19 +114,20 @@ func (q *turnQueue) holds(t *turn, lock turnLock) bool {
 
 var (
 	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn)$)`)
+	stepFrames  = regexp.MustCompile(turnFrames.String() + `|^internal/dispatch/duty\.`)
 	turnClosure = regexp.MustCompile(`(\.func\d+|\.gowrap\d+|\.\d+|-range\d+|-fm)+$`)
 )
 
 var turnTestCode = regexp.MustCompile(`_test\.go$|test/[^/]+\.go$|/(storetest|apitest)/`)
 
-func turnOpener() (opener string, test bool) {
+func turnOpener(passed *regexp.Regexp) (opener string, test bool) {
 	callers := make([]uintptr, 64)
 	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
 	for {
 		frame, more := frames.Next()
 		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
 		name = turnClosure.ReplaceAllString(name, "")
-		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
+		if test := turnTestCode.MatchString(frame.File); test || ours && !passed.MatchString(name) {
 			return name, test
 		}
 		if !more {

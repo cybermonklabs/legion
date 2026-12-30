@@ -186,13 +186,15 @@ The three share one module, which pins their dependency versions, and one image;
   A real database commit attempt is final, even if its response is lost.
   So the callback keeps nothing of an overtaken attempt in a variable that outlives the attempt.
   The callback holds every refusal and every read that block content decides: the checks of a close, the blocks of a selected plan, and the approval that the source of a taken task needs.
+  Such a judgment runs once for each run of the callback (`docs.JudgeUnderSchema`), so nothing but the callback repeats it.
   No block schema changes what GitHub answers, so a close and a plan selection read GitHub once and share the answers between their repeats.
-  An accepted run report and a merge gate round read GitHub again when they repeat.
+  Each other question of a request to GitHub keeps its first answer, an error included (`core.FirstAnswer`); a merge gate round reads GitHub again when it repeats.
   Background item and document indexes use the same transaction fence for one attempt alone: an overtaken attempt writes nothing, leaves the work owed for the next tick and counts no failure.
   Edit notices and issue task counts compare the schema directly before their commits: an overtaken notice stays due for the next sweep, and an overtaken batch of counts is counted again in its pass.
   A check-state round writes CI expiry, whole-read requests and supersession marks outside its publication fence, each in a lease-fenced transaction of its own.
   CI expiry and whole-read requests record what the CI record holds, and a head write locks the row before the issue's owner.
   Each supersession mark checks its schema directly before committing without making the round final, so an install after that mark still repeats the round before publication.
+  `internal/dispatch/store/storetest/outside_fence.txt` lists the functions that commit outside the fence of a callback; a test fails when it sees one that is missing there.
   The refs package receives the owner's transaction opener, and the outbox receives the API's boundary for its holder transaction that queues an undelivered comment, so neither depends on a document-service package or can move the check ahead of its commit.
   Decision migration work snapshots and zero-work counts name the effective schema; an install invalidates them even if no document edit was needed.
 
@@ -1036,6 +1038,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
   A write that publishes to an open document keeps its turn until the publish is over (`store.HoldTurn`).
+  A step that a block schema install overtakes keeps its place in line between its transactions (`store.KeepPlaceForRepeat`), so no later writer of the process goes before its repeat.
   `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.

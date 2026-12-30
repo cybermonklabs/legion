@@ -2,8 +2,11 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -46,23 +49,29 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 
 var storedVersionSQL = `
 		select v.text, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
-			coalesce(v.declared, 0), s.version, s.row_xmin, v.schema_digest
+			coalesce(v.declared, 0), s.version, s.row_xmin
 		from (` + documentStampSQL + `
 		) s
 		left join lateral (
 			select ` + versions.TextOf("latest") + ` as text, latest.document_token, latest.head_version,
-				latest.doc_update_row, latest.renderer_version, ` + versions.SchemaVersionOf("latest") + ` as declared,
-				` + versions.SchemaDigestOf("latest") + ` as schema_digest
+				latest.doc_update_row, latest.renderer_version, ` + versions.SchemaVersionOf("latest") + ` as declared
 			from artifact_versions latest where latest.artifact_id = $1 order by latest.number desc limit 1
 		) v on true`
+
+// The row of a version does not say which schema its text was made under, so the room's own
+// rendering, which its load made, proves it. A room that this build cannot read has none to compare,
+// so its stored text stands.
+func (r *roomRendering) standsBeside(ctx context.Context, live *crdt.Doc, markdown, token string) bool {
+	read, _, err := r.residentRead(ctx, live, false)
+	if unread := documentSchemaError(err); unread != nil {
+		return errors.Is(unread, ErrDocOutsideSchema) || errors.Is(unread, ErrDocNewerContent)
+	}
+	return read == nil || read.markdown == markdown && read.token == token
+}
 
 func (s *Service) storedText(ctx context.Context, artifactID string) (versions.Stored, string, bool, error) {
 	if _, joined := txFromContext(ctx); joined {
 		return versions.Stored{}, "", false, nil
-	}
-	schema, _ := ctx.Value(pinnedSchemaKey{}).(pmdoc.Schema)
-	if schema == (pmdoc.Schema{}) {
-		schema = pmdoc.ServedSchema()
 	}
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return versions.Stored{}, "", false, err
@@ -74,19 +83,17 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	var markdown, token, row *string
 	var head *int64
 	var renderer *int
-	var schemaDigest *string
 	var declared int
 	var stamp DocumentStamp
 	if err := s.store.Pool.QueryRow(ctx, storedVersionSQL, artifactID).Scan(
-		&markdown, &token, &head, &row, &renderer, &declared, &stamp.Version, &stamp.Row, &schemaDigest,
+		&markdown, &token, &head, &row, &renderer, &declared, &stamp.Version, &stamp.Row,
 	); err != nil {
 		return versions.Stored{}, "", false, fmt.Errorf("read the document's stored version: %w", err)
 	}
-	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil || schemaDigest == nil {
+	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil {
 		return versions.Stored{}, "", false, nil
 	}
-	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row ||
-		!schema.MatchesStoredDigest(*schemaDigest) {
+	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
 		return versions.Stored{}, "", false, nil
 	}
 	rendering := s.renderingOf(live)
@@ -100,10 +107,7 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if cursor := s.cursorOf(live); cursor == nil || cursor.heldThrough() != *head {
 		return versions.Stored{}, "", false, nil
 	}
-	// A version that an earlier release stored names no schema, so the room's own rendering, which its
-	// load made, proves the text.
-	read, _, err := rendering.residentRead(ctx, live, false)
-	if err != nil || read == nil || read.markdown != *markdown || read.token != *token {
+	if declared <= pmdoc.SchemaVersion() && !rendering.standsBeside(ctx, live, *markdown, *token) {
 		return versions.Stored{}, "", false, nil
 	}
 	return versions.Stored{Text: *markdown, RendererVersion: renderer, SchemaVersion: declared}, *token, true, nil

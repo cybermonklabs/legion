@@ -58,6 +58,40 @@ func TestATransactionSchemaRetryRollsBackItsRowsBeforeRetrying(t *testing.T) {
 	}
 }
 
+// A judgment inside an owning step runs once for each run of the step. One with no such step
+// repeats itself.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestTheStepThatOwnsAWriteRepeatsTheJudgmentItRestsOn(t *testing.T) {
+	for _, owned := range []bool{true, false} {
+		useCalloutKindUncreatable(t)
+		steps, judgments := 0, 0
+		var judged pmdoc.Schema
+		step := func(ctx context.Context) (_ struct{}, err error) {
+			steps++
+			_, judged, err = JudgeUnderSchema(ctx, func(pmdoc.Schema) (struct{}, error) {
+				if judgments++; judgments == 1 {
+					return struct{}{}, pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1))
+				}
+				return struct{}{}, nil
+			})
+			return struct{}{}, err
+		}
+		var err error
+		wantSteps := 1
+		if owned {
+			wantSteps = 2
+			_, err = UnderTransactionSchema(t.Context(), step)
+		} else {
+			_, err = step(t.Context())
+		}
+		if err != nil || steps != wantSteps || judgments != 2 || judged != pmdoc.ServedSchema() {
+			t.Errorf("owned by a write %t: %d steps made %d judgments, the last under the served schema %t (%v); want %d steps and 2 judgments",
+				owned, steps, judgments, judged == pmdoc.ServedSchema(), err, wantSteps)
+		}
+	}
+}
+
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestAnInstallDuringABeforeCommitStepRepeatsTheTransaction(t *testing.T) {
 	for _, tc := range []struct {
