@@ -98,7 +98,7 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 		Name: answer.Metadata.Name, Namespace: answer.Metadata.Namespace,
 		Deleting: answer.Metadata.DeletionTimestamp != nil, Phase: answer.Status.Phase,
 		UID: answer.Metadata.UID, Labels: answer.Metadata.Labels,
-		Annotations: answer.Metadata.Annotations,
+		Annotations:       answer.Metadata.Annotations,
 		CreationTimestamp: answer.Metadata.CreationTimestamp, OwnerReferences: answer.Metadata.OwnerReferences,
 	}, nil
 }
@@ -117,6 +117,7 @@ func (a *APIServer) Sandbox(ctx context.Context, namespace, name string) (Sandbo
 			DeletionTimestamp *string           `json:"deletionTimestamp"`
 			Annotations       map[string]string `json:"annotations"`
 			Labels            map[string]string `json:"labels"`
+			OwnerReferences   []OwnerReference  `json:"ownerReferences"`
 		} `json:"metadata"`
 		Spec struct {
 			ManagedBy   string `json:"managedBy"`
@@ -137,7 +138,8 @@ func (a *APIServer) Sandbox(ctx context.Context, namespace, name string) (Sandbo
 		Name: answer.Metadata.Name, Namespace: answer.Metadata.Namespace, UID: answer.Metadata.UID,
 		Deleting: answer.Metadata.DeletionTimestamp != nil, Annotations: answer.Metadata.Annotations,
 		Labels: answer.Metadata.Labels, ManagedBy: answer.Spec.ManagedBy,
-		TemplateLabels: answer.Spec.PodTemplate.Metadata.Labels, TemplateAnnotations: answer.Spec.PodTemplate.Metadata.Annotations,
+		OwnerReferences: answer.Metadata.OwnerReferences,
+		TemplateLabels:  answer.Spec.PodTemplate.Metadata.Labels, TemplateAnnotations: answer.Spec.PodTemplate.Metadata.Annotations,
 	}, nil
 }
 

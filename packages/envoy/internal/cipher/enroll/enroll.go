@@ -63,13 +63,13 @@ func KeyHeld(err error) bool {
 }
 
 type Credential struct {
-	ID       uuid.UUID
-	Operator *string
-	Service  *string
-	Host     string
-	Subject  *string
-	PodUID   string
-	Issuer   *string
+	ID        uuid.UUID
+	Operator  *string
+	Service   *string
+	Host      string
+	Subject   *string
+	PodUID    string
+	Issuer    *string
 	Recipient *podperson.Recipient
 }
 
@@ -86,6 +86,7 @@ type LiveCredential struct {
 	ExpiresAt        time.Time
 	Expired          bool
 	Issuer, Operator *string
+	ManagedRecipient bool
 }
 
 type Enrollment struct {
@@ -221,7 +222,7 @@ type TokenLogin struct {
 	Thumbprint                     string
 	JWK                            json.RawMessage
 	Expires                        time.Time
-	Recipient                     *podperson.Recipient
+	Recipient                      *podperson.Recipient
 }
 
 func (s *Service) IssueTokenLogin(ctx context.Context, login TokenLogin) (uuid.UUID, error) {
@@ -242,7 +243,7 @@ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenL
 	if login.Operator != "" {
 		operator = new(record.CanonicalLogin(login.Operator))
 	}
-	if managed := login.Recipient; managed != nil {
+	if managed := login.Recipient; managed != nil && !managed.IsEngineering() {
 		if err := store.LockPersonAs(ctx, tx, managed.Owner, store.IssuerSubject{Issuer: managed.OwnerIssuer, Subject: managed.OwnerSubject}); err != nil {
 			if errors.Is(err, store.ErrSubjectReplaced) {
 				return uuid.Nil, podperson.ErrManagedPodUnverified
@@ -308,8 +309,10 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 	var recordID, service, subject, issuer, operator *string
 	var dispatchScopes *[]string
 	var expiresAt time.Time
-	err := s.Store.Pool.QueryRow(ctx, `select key_thumbprint, record_id, service, subject, issuer, operator, dispatch_scopes, expires_at from launcher_credentials where id=$1 and revoked_at is null`, lid).
-		Scan(&thumbprint, &recordID, &service, &subject, &issuer, &operator, &dispatchScopes, &expiresAt)
+	var managed bool
+	err := s.Store.Pool.QueryRow(ctx, `select key_thumbprint, record_id, service, subject, issuer, operator, dispatch_scopes, expires_at, managed_recipient is not null
+		from launcher_credentials where id=$1 and revoked_at is null`, lid).
+		Scan(&thumbprint, &recordID, &service, &subject, &issuer, &operator, &dispatchScopes, &expiresAt, &managed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -323,8 +326,11 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 		return thumbprint, true, nil
 	}
 	if subject != nil {
+		if loginOperator(service) == podperson.EngineeringLoginService {
+			return thumbprint, managed && operator == nil, nil
+		}
 		if *service == podperson.LoginService {
-			snapshot := s.Persons.Snapshot(s.issuerName(issuer), *subject, loginOperator(operator))
+			snapshot := s.Persons.SnapshotForRecipient(s.issuerName(issuer), *subject, loginOperator(operator), managed)
 			if err := snapshot.Err(); err != nil {
 				if errors.Is(err, podperson.ErrRosterUnavailable) {
 					return thumbprint, false, err
@@ -363,7 +369,7 @@ func (s *Service) tokenLoginListed(subject, service string, issuer, operator *st
 }
 
 func (s *Service) personPodSnapshot(cred Credential) podperson.RosterSnapshot {
-	return s.Persons.Snapshot(s.issuerName(cred.Issuer), *cred.Subject, *cred.Operator)
+	return s.Persons.SnapshotForRecipient(s.issuerName(cred.Issuer), *cred.Subject, *cred.Operator, cred.Recipient != nil)
 }
 
 func (s *Service) issuerName(url *string) string {
@@ -447,12 +453,19 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 			return Enrollment{}, fmt.Errorf("enroll: the pod's token is of the issuer %q, which the broker's BROKER_K8S_OIDC_ISSUER issuers do not hold, so its enrollment cannot record its issuer", claims.Issuer)
 		}
 		in.Subject, in.issuer = &claims.Subject, &issuer
-		if cred.Recipient != nil || (s.podPersonLogin(cred) && s.Persons.Managed(claims.Issuer, claims.Subject)) {
+		if cred.Recipient != nil {
 			if err := s.checkManagedRecipient(ctx, in.PodToken, claims, cred.Issuer, cred.Subject, cred.Operator, cred.PodUID, cred.Recipient); err != nil {
 				return Enrollment{}, err
 			}
 			in.recipient = cred.Recipient
-			in.SessionID, in.personPod = &cred.Recipient.Session, personPodForSession
+			in.SessionID = &cred.Recipient.Session
+			if cred.Recipient.IsEngineering() {
+				if cred.Operator != nil || len(in.Projects) != 0 || in.Slot != "" {
+					return Enrollment{}, podperson.ErrManagedPodUnverified
+				}
+			} else {
+				in.personPod = personPodForSession
+			}
 		} else if s.podPersonLogin(cred) {
 			sandbox, err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator, *snapshot)
 			if err != nil {
@@ -467,6 +480,8 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 			} else {
 				in.SessionID, in.personPod = &name, personPodForUID
 			}
+		} else if err := s.Persons.RequireOrdinaryPod(ctx, in.PodToken, claims); err != nil {
+			return Enrollment{}, err
 		}
 	}
 	in.Projects = slices.Sorted(slices.Values(in.Projects))
@@ -636,7 +651,7 @@ func (e *sessionHeldError) Error() string { return e.text }
 func (e *sessionHeldError) Unwrap() []error { return []error{ErrSessionHeld, e.held} }
 
 func (s *Service) carryPrincipal(cred Credential, in Enrollment) *string {
-	if in.SessionID == nil || *in.SessionID == "" {
+	if in.SessionID == nil || *in.SessionID == "" || in.recipient.IsEngineering() {
 		return nil
 	}
 	if in.Kind == "pod" && in.Subject != nil && in.personPod != personPodForSession {
@@ -1093,14 +1108,23 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	var podOwner string
 	var podChecked bool
 	var podErr error
+	var managed managedBinding
 	if withToken {
 		var err error
 		if claims, err = s.verifyPodToken(ctx, podToken); err != nil {
 			return Renewal{}, err
 		}
-		if s.Persons.Rostered(claims.Issuer, claims.Subject) && !s.Persons.Managed(claims.Issuer, claims.Subject) {
-			podOwner, podErr = s.Persons.PersonOfPod(ctx, podToken, claims)
+		managed, err = s.readManagedBinding(ctx, id)
+		if err != nil {
+			return Renewal{}, err
+		}
+		if managed.recipient != nil {
+			podErr = s.checkManagedRecipient(ctx, podToken, claims, managed.issuer, managed.subject, managed.operator, managed.uid, managed.recipient)
+		} else if s.Persons.Rostered(claims.Issuer, claims.Subject) {
+			podOwner, podErr = s.Persons.PersonOfOrdinaryPod(ctx, podToken, claims)
 			podChecked = true
+		} else {
+			podErr = s.Persons.RequireOrdinaryPod(ctx, podToken, claims)
 		}
 	}
 	tx, err := s.Store.Pool.Begin(ctx)
@@ -1136,6 +1160,8 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		if claims.PodUID != renewal.RuntimeID || subject == nil || claims.Subject != *subject {
 			return Renewal{}, ErrPodIdentity
 		}
+	case kind == "pod" && recipient.IsEngineering():
+		return Renewal{}, ErrPodTokenRequired
 	case kind == "pod" && s.podPersonLogin(cred):
 		return Renewal{}, fmt.Errorf("%w: a person's pod renews only with its token, which the broker shows the cluster", ErrPodTokenRequired)
 	case kind == "pod":
@@ -1148,19 +1174,27 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		}
 		renewal.WithoutPodToken = true
 	}
-	if s.needsManagedRecipient(kind, cred.Service, issuer, subject, recipient) {
-		if err := s.checkManagedRecipient(oauthstore.WithTx(ctx, tx), podToken, claims, issuer, subject, operator, renewal.RuntimeID, recipient); err != nil {
-			return Renewal{}, err
+	if !sameRecipient(managed.recipient, recipient) {
+		return Renewal{}, podperson.ErrManagedPodUnverified
+	}
+	if recipient != nil {
+		if !s.matchesManagedRecipient(claims, issuer, subject, operator, renewal.RuntimeID, recipient) {
+			return Renewal{}, podperson.ErrManagedPodUnverified
+		}
+		if podErr != nil {
+			return Renewal{}, podErr
 		}
 	} else if kind == "pod" && s.podPersonLogin(cred) {
 		switch {
-		case !podChecked:
+		case !podChecked || (issuer != nil && claims.Issuer != s.issuerName(issuer)):
 			return Renewal{}, fmt.Errorf("%w: the enrollment is a person's pod's, and its account %s is no person's pod's now", ErrOperatorMismatch, claims.Subject)
 		case podErr != nil:
 			return Renewal{}, podErr
 		case operator == nil || podOwner != *operator:
 			return Renewal{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its enrollment acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, podOwner, loginOperator(operator))
 		}
+	} else if kind == "pod" && podErr != nil && (!podChecked || errors.Is(podErr, podperson.ErrManagedPodUnverified)) {
+		return Renewal{}, podErr
 	}
 	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
 	if _, err := tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
@@ -1181,28 +1215,28 @@ func sameRecipient(first, second *podperson.Recipient) bool {
 	return *first == *second
 }
 
-func (s *Service) needsManagedRecipient(kind string, service, issuer, subject *string, held *podperson.Recipient) bool {
-	return held != nil || (kind == "pod" && loginOperator(service) == podperson.LoginService &&
-		s.Persons.Managed(s.issuerName(issuer), loginOperator(subject)))
+type managedBinding struct {
+	uid                       string
+	issuer, subject, operator *string
+	recipient                 *podperson.Recipient
+}
+
+func (s *Service) readManagedBinding(ctx context.Context, enrollmentID string) (managedBinding, error) {
+	var binding managedBinding
+	err := s.Store.Pool.QueryRow(ctx, `select runtime_id, issuer, subject, operator, managed_recipient
+		from enrollments where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at)`, enrollmentID).
+		Scan(&binding.uid, &binding.issuer, &binding.subject, &binding.operator, &binding.recipient)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return managedBinding{}, ErrNotLive
+	}
+	return binding, err
 }
 
 // VerifyRecipient rechecks the worker and launch on a credential delivery under a proved enrollment.
 func (s *Service) VerifyRecipient(ctx context.Context, enrollmentID, token string) (bool, error) {
-	var kind, runtimeID string
-	var service, issuer, subject, operator *string
-	var held *podperson.Recipient
-	err := s.Store.Pool.QueryRow(ctx, `select e.kind, e.runtime_id, c.service, e.issuer, e.subject, e.operator, e.managed_recipient
-		from enrollments e join launcher_credentials c on c.id=e.launcher_credential_id
-		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, enrollmentID).
-		Scan(&kind, &runtimeID, &service, &issuer, &subject, &operator, &held)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrNotLive
-	}
-	if err != nil || !s.needsManagedRecipient(kind, service, issuer, subject, held) {
+	binding, err := s.readManagedBinding(ctx, enrollmentID)
+	if err != nil || binding.recipient == nil {
 		return false, err
-	}
-	if held == nil {
-		return true, podperson.ErrManagedPodUnverified
 	}
 	if token == "" {
 		return true, podperson.ErrManagedPodProofRequired
@@ -1214,16 +1248,20 @@ func (s *Service) VerifyRecipient(ctx context.Context, enrollmentID, token strin
 	if err != nil {
 		return true, podperson.ErrManagedPodUnverified
 	}
-	err = s.checkManagedRecipient(ctx, token, claims, issuer, subject, operator, runtimeID, held)
+	err = s.checkManagedRecipient(ctx, token, claims, binding.issuer, binding.subject, binding.operator, binding.uid, binding.recipient)
 	if errors.Is(err, podperson.ErrPodGone) {
 		return true, podperson.ErrManagedPodUnverified
 	}
 	return true, err
 }
 
+func (s *Service) matchesManagedRecipient(claims identity.PodClaims, issuer, subject, operator *string, uid string, held *podperson.Recipient) bool {
+	return held != nil && claims.Issuer == s.issuerName(issuer) && claims.Subject == loginOperator(subject) &&
+		claims.PodUID == uid && held.PodUID == uid && held.Owner == loginOperator(operator)
+}
+
 func (s *Service) checkManagedRecipient(ctx context.Context, token string, claims identity.PodClaims, issuer, subject, operator *string, uid string, held *podperson.Recipient) error {
-	if token == "" || held == nil || claims.Issuer != s.issuerName(issuer) || claims.Subject != loginOperator(subject) ||
-		claims.PodUID != uid || held.PodUID != uid || held.Owner != loginOperator(operator) {
+	if token == "" || !s.matchesManagedRecipient(claims, issuer, subject, operator, uid, held) {
 		return podperson.ErrManagedPodUnverified
 	}
 	current, err := s.Persons.ManagedRecipient(ctx, token, claims)
@@ -1266,10 +1304,10 @@ func (s *Service) livePersonPodLogin(cred Credential, snapshot *podperson.Roster
 	if !s.PersonPodLogin(cred) || cred.PodUID == "" {
 		return false
 	}
-	if record.CanonicalLogin(s.PodOperators[*cred.Subject]) != "" {
+	if cred.Recipient == nil && record.CanonicalLogin(s.PodOperators[*cred.Subject]) != "" {
 		return s.PersonOf(s.issuerName(cred.Issuer), loginOperator(cred.Service), *cred.Subject, *cred.Operator) == *cred.Operator
 	}
-	if loginOperator(cred.Service) != podperson.LoginService || !s.Persons.Rostered(s.issuerName(cred.Issuer), *cred.Subject) {
+	if loginOperator(cred.Service) != podperson.LoginService {
 		return false
 	}
 	if snapshot == nil {
@@ -1279,9 +1317,12 @@ func (s *Service) livePersonPodLogin(cred Credential, snapshot *podperson.Roster
 	return snapshot.Err() == nil
 }
 
-func (s *Service) loginPerson(service, subject, issuer, operator *string) string {
+func (s *Service) loginPerson(service, subject, issuer, operator *string, managed bool) string {
 	if subject == nil {
 		return ""
+	}
+	if managed {
+		return loginOperator(operator)
 	}
 	return s.PersonOf(s.issuerName(issuer), loginOperator(service), *subject, loginOperator(operator))
 }
@@ -1527,7 +1568,7 @@ func (s *Service) liveCredentials(ctx context.Context, person string, services b
 	}
 	rows, err := s.Store.Pool.Query(ctx, `select c.id, c.host, c.service, c.subject, c.dispatch_scopes,
 			coalesce((select ev.login from credential_request_events ev where ev.record_id = r.id and ev.event = 'approved'), ''),
-			c.created_at, c.expires_at, c.expires_at <= now(), c.issuer, c.operator from launcher_credentials c
+			c.created_at, c.expires_at, c.expires_at <= now(), c.issuer, c.operator, c.managed_recipient is not null from launcher_credentials c
 		left join credential_requests r on r.id = c.record_id and r.kind = 'launcher_credential'
 		where (coalesce(c.subject = any($3::text[]), false)
 				or (c.service = $4 and c.subject is not null)
@@ -1548,7 +1589,7 @@ func (s *Service) liveCredentials(ctx context.Context, person string, services b
 		if s.signInCredential(c.Subject) {
 			continue
 		}
-		switch owner := s.loginPerson(c.Service, c.Subject, c.Issuer, c.Operator); {
+		switch owner := s.loginPerson(c.Service, c.Subject, c.Issuer, c.Operator, c.ManagedRecipient); {
 		case owner != "":
 			if owner != person {
 				continue
@@ -1623,9 +1664,10 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 	var approver, host string
 	var service, subject, issuer, operator *string
 	var revokedAt *time.Time
-	err = tx.QueryRow(ctx, `select coalesce(r.approver, ''), c.service, c.subject, c.issuer, c.operator, c.host, c.revoked_at from launcher_credentials c
+	var managed bool
+	err = tx.QueryRow(ctx, `select coalesce(r.approver, ''), c.service, c.subject, c.issuer, c.operator, c.host, c.revoked_at, c.managed_recipient is not null from launcher_credentials c
 		left join credential_requests r on r.id = c.record_id and r.kind = 'launcher_credential'
-		where c.id = $1 and (r.id is not null or c.subject is not null) for no key update of c`, id).Scan(&approver, &service, &subject, &issuer, &operator, &host, &revokedAt)
+		where c.id = $1 and (r.id is not null or c.subject is not null) for no key update of c`, id).Scan(&approver, &service, &subject, &issuer, &operator, &host, &revokedAt, &managed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNoCredential
 	}
@@ -1636,7 +1678,7 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 		return ErrNoCredential
 	}
 	var svc string
-	if owner := s.loginPerson(service, subject, issuer, operator); owner != "" {
+	if owner := s.loginPerson(service, subject, issuer, operator, managed); owner != "" {
 		approver = owner
 	} else if service != nil {
 		if !services {
@@ -1804,9 +1846,9 @@ func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool
 	var row proof.Enrollment
 	var live bool
 	err := s.Store.Pool.QueryRow(ctx, `select e.thumbprint, e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
-		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects
+		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects, e.managed_recipient is not null
 		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).
-		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects)
+		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects, &row.ManagedRecipient)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return proof.Enrollment{}, false, nil
 	}
@@ -1820,12 +1862,12 @@ func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool
 		issuerName := s.issuerName(row.Issuer)
 		person := record.CanonicalLogin(*row.Operator)
 		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*row.Subject)}
-		if s.PersonOf(issuerName, podperson.LoginService, *row.Subject, *row.Operator) != person {
+		if !row.ManagedRecipient && s.PersonOf(issuerName, podperson.LoginService, *row.Subject, *row.Operator) != person {
 			refusal.Reason = "the settings make its account no person's pod's"
 			return row, false, refusal
 		}
-		if record.CanonicalLogin(s.PodOperators[*row.Subject]) == "" {
-			if err := s.Persons.Snapshot(issuerName, *row.Subject, person).Err(); err != nil {
+		if row.ManagedRecipient || record.CanonicalLogin(s.PodOperators[*row.Subject]) == "" {
+			if err := s.Persons.SnapshotForRecipient(issuerName, *row.Subject, person, row.ManagedRecipient).Err(); err != nil {
 				refusal.Reason, refusal.Stale = err.Error(), errors.Is(err, podperson.ErrRosterUnavailable)
 				return row, false, refusal
 			}

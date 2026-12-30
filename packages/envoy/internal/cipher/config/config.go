@@ -953,6 +953,8 @@ type Config struct {
 	// get of pods in the roster namespaces alone. The broker mints its access token at IAM's
 	// generateAccessToken, as it mints the directory reader's.
 	PersonPodAccount string
+	// BROKER_MANAGED_PERSON_PODS: a JSON object keyed by worker issuer. Its settings govern
+	// verification of protected personal Pods and, on at most one worker, Engineering launches.
 	ManagedPersonPods map[string]podperson.ManagedSettings
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
 	// (BROKER_PERSON_CONTAINERS) and whose people a person's pod acts for
@@ -2151,10 +2153,13 @@ func parseManagedPersonPods(cfg *Config, raw string) error {
 		return nil
 	}
 	const setting = "BROKER_MANAGED_PERSON_PODS"
-	if err := json.Unmarshal([]byte(raw), &cfg.ManagedPersonPods); err != nil || len(cfg.ManagedPersonPods) == 0 {
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if !json.Valid([]byte(raw)) || decoder.Decode(&cfg.ManagedPersonPods) != nil || len(cfg.ManagedPersonPods) == 0 {
 		return fmt.Errorf("%s needs a JSON object keyed by worker issuer", setting)
 	}
 	workloadVersion := regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*/v[0-9]+((alpha|beta)[0-9]+)?$`)
+	engineeringWorker := false
 	for issuer, worker := range cfg.ManagedPersonPods {
 		if holders, err := cfg.Identity.PodEntryIssuers(setting, issuer, issuer); issuer == "" || err != nil || len(holders) != 1 {
 			return fmt.Errorf("%s needs one configured named issuer for each worker", setting)
@@ -2177,6 +2182,17 @@ func parseManagedPersonPods(cfg *Config, raw string) error {
 		}
 		if worker.ManagerAPI != "" && (len(worker.ManagerNamespaces) == 0 || !workloadVersion.MatchString(worker.WorkloadVersion)) {
 			return fmt.Errorf("%s needs manager namespaces and the Workload API version beside a manager API origin", setting)
+		}
+		if role := worker.Engineering; role != nil {
+			if engineeringWorker || worker.API == "" || worker.Audience == "" || !slices.Contains(worker.Namespaces, "engineering") ||
+				!workloadVersion.MatchString(role.LaunchAPI) || role.ReleaseConfig != "engineering-session-launch" ||
+				role.ExchangeAudience == "" || role.ExchangeAudience == worker.Audience || !slices.Contains(cfg.Identity.PodAudiences(), role.ExchangeAudience) {
+				return fmt.Errorf("%s needs one Engineering worker with a launch API, release ConfigMap and distinct broker audiences", setting)
+			}
+			if worker.NamePrefix == "" || worker.ClassAnnotation == "" || worker.OwnerAnnotation == "" || worker.LauncherAnnotation == "" {
+				return fmt.Errorf("%s needs the reserved personal Pod prefix and annotation names on the Engineering worker", setting)
+			}
+			engineeringWorker = true
 		}
 	}
 	return nil

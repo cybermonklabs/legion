@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -861,6 +862,27 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			refusedByCut = true
 			refuseCut(w, why)
 		},
+	}
+	if connection.RequirePodProof {
+		password := info.handledBy
+		if password == "" {
+			password = info.password
+		}
+		reads, end := s.grantReads(r.Context())
+		current, removed, err := s.readConnection(reads, password)
+		if err == nil && !current.RequirePodProof {
+			err = podperson.ErrManagedPodUnverified
+		}
+		if err != nil {
+			valuesRemoved(w, removed)
+			status, code, why := s.grantRefusal(reads, "recipient at handoff", err)
+			end()
+			c := info.callFor(chosen)
+			c.ended = endedOf(err)
+			refuseAs(c, status, code, why)
+			return
+		}
+		end()
 	}
 	// The service's answer, which the proxy carries and does not write: counted served whatever
 	// its status, unless the service could not be reached (badGateway) or the watcher ended the

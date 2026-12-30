@@ -180,7 +180,8 @@ func (r *Reader) VerifyMemberIdentity(ctx context.Context, group, login, subject
 	var refusal *googleRefusal
 	switch {
 	case errors.As(err, &refusal) && refusal.code == http.StatusNotFound:
-		return false, nil
+		members, err := r.list(ctx, group, true)
+		return err == nil && subject != "" && subject == workspaceID && members[login] == subject, err
 	case err != nil:
 		return false, err
 	}
@@ -237,7 +238,7 @@ func (r *Reader) read(ctx context.Context, name string) {
 	r.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.readTimeout, readTimeout))
-	members, err := r.list(ctx, name)
+	members, err := r.list(ctx, name, false)
 	cancel()
 
 	r.mu.Lock()
@@ -256,7 +257,7 @@ func (r *Reader) read(ctx context.Context, name string) {
 	log.Info(ReadMessage, "group", name, "members", kept, "result", "ok")
 }
 
-func (r *Reader) list(ctx context.Context, name string) (map[string]string, error) {
+func (r *Reader) list(ctx context.Context, name string, activeOnly bool) (map[string]string, error) {
 	token, err := r.Source.Token()
 	if err != nil {
 		return nil, err
@@ -277,9 +278,10 @@ func (r *Reader) list(ctx context.Context, name string) (map[string]string, erro
 		}
 		var page struct {
 			Members []struct {
-				ID    string `json:"id"`
-				Email string `json:"email"`
-				Type  string `json:"type"`
+				ID     string `json:"id"`
+				Email  string `json:"email"`
+				Type   string `json:"type"`
+				Status string `json:"status"`
 			} `json:"members"`
 			NextPageToken string `json:"nextPageToken"`
 		}
@@ -289,8 +291,12 @@ func (r *Reader) list(ctx context.Context, name string) (map[string]string, erro
 		for _, m := range page.Members {
 			if m.Type == "USER" && m.Email != "" {
 				login := record.CanonicalLogin(m.Email)
-				if previous, listed := members[login]; !listed || previous == m.ID {
-					members[login] = m.ID
+				id := m.ID
+				if activeOnly && m.Status != "ACTIVE" {
+					id = ""
+				}
+				if previous, listed := members[login]; !listed || previous == id {
+					members[login] = id
 				} else {
 					members[login] = ""
 				}

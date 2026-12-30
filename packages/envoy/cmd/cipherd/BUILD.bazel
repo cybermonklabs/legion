@@ -320,6 +320,7 @@ _CIPHERD_JUDGE_SERVING_S1_TESTS = [
 ]
 
 _MANAGED_PERSON_POD_TESTS = [
+    "TestEngineeringRolePodEnrollment",
     "TestManagedPersonPodNeedsWorkerProtection",
     "TestManagedPersonPodRechecksCredentialDeliveryAndRenewal",
     "TestManagedPersonPodOwnerRequiresCurrentVerifiedSignIn",

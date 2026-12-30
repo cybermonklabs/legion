@@ -1558,13 +1558,12 @@ agent. The deployment must grant:
   server at all: on GKE, `container.clusters.get`, which `roles/container.clusterViewer` holds,
   for example.
 
-A pod of a roster namespace that runs as that namespace's `agent-session` account is a person's
-pod, unless a `BROKER_SERVICE_LOGINS`, `BROKER_SERVICES` or `BROKER_POD_OPERATORS` entry names that
-account: an account one of those settings names is that setting's, whatever its namespace. Every
-other account of a roster namespace is no person's pod's. A person's pod logs in with its own
-projected token, with no `BROKER_SERVICE_LOGINS` entry, under the one login service `person`, which
-no setting may name, and enrols with `agent-secrets enroll --pod` and no `--service`. At the login
-the broker verifies the
+For legacy person enrolment, a pod uses its roster namespace's `agent-session` account.
+An entry in `BROKER_SERVICE_LOGINS`, `BROKER_SERVICES` or `BROKER_POD_OPERATORS` takes precedence
+for this legacy path.
+A person's pod logs in with its own projected token under the `person` login service and enrols
+with `agent-secrets enroll --pod`.
+At login the broker verifies the
 token and asks the cluster about it: it creates a TokenReview of the token, for each audience it
 takes a pod's token for (`BROKER_K8S_OIDC_AUDIENCE` and `BROKER_EXCHANGE_K8S_AUDIENCE`), so the
 token of a deleted pod stops working at once, and it gets the pod the review names, whose UID must
@@ -1597,12 +1596,25 @@ person's pod recorded under that session takes none of its grants, since its gra
 person, and while the first person holds the session's name its enrolment is refused
 `403 SESSION_HELD`.
 
+`BROKER_MANAGED_PERSON_PODS` selects the worker API and namespace for managed recipient checks.
+Cipher verifies the token against the live pod before deciding whether to use the protected
+personal path, an authorized role path, or the existing enrolment.
+A protected personal enrolment pins the verified owner and the current pod and Sandbox.
+An ordinary role enrolment checks the controller-owned launch request, current release generation,
+and the recorded session assignment before it can obtain `GITHUB_READ` at agent tier.
+Cipher checks the current recipient again at delivery and renewal.
+
+Set `AGENT_SECRETS_POD_PROOF_TOKEN_FILE` to the pod's projected broker-audience token when it
+has a separate recorded exchange token at `AGENT_SECRETS_MACHINE_TOKEN_FILE`.
+The client uses the proof file for managed credential requests and proxy connections.
+When the proof setting is absent the client reads the existing Kubernetes machine token file.
+
 Each renewal must carry the pod's token and asks the cluster again, so a deleted pod's enrollment
 lapses one lease later at most. A cluster that does not answer refuses the login, the enrolment or
 the renewal `503 CLUSTER_UNAVAILABLE` with `Retry-After`, deciding nothing; the pod asks again, and
 its enrollment lapses only if the cluster stays silent for a whole lease (`BROKER_LEASE_SECONDS`).
-Every signed call of the enrolled pod, and every decision about its requests, asks the roster again,
-and not the cluster. Each such decision reads the roster group once, and that one reading decides
+Every signed call of a legacy person enrolment, and every decision about its requests, reads the
+roster. Each decision reads the roster group once, and that one reading decides
 it whole, so a reading whose age crosses the two hours while the decision runs never reads as the
 group dropping the person. Once a fresh read of the roster group drops the person, the pod acts for
 nobody, and each of its calls is refused as an enrollment that is not live (`PROOF_INVALID`, or

@@ -747,10 +747,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	written := subjectClaims
 	written.Session, written.Person, written.Service, written.Machine = claims.Session, claims.Person, claims.Service, claims.Actor
 	written.PersonPod = claims.PersonPod
-	written.SandboxUID = ""
-	if claims.PersonPod {
-		written.SandboxUID = claims.SandboxUID
-	}
+	written.SandboxUID = claims.SandboxUID
 	written.Introspectors = p.exchange.introspectorsOf(claims.Principal)
 	written.AccountIssuer, written.AccountSubject, written.CredentialCreatedAt = "", "", 0
 	written.Path, written.PathProblem, written.Programs = "", "", nil

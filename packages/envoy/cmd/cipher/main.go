@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -180,6 +181,9 @@ or termination (SIGTERM) at the value prompt: a shell reports 129, 130, 131 or 1
 `
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == managedAirlockRelayCommand {
+		os.Exit(runManagedAirlockRelay(os.Args[2]))
+	}
 	recordTLSTimeouts()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -1169,11 +1173,19 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	reportLeftOut(stderr, values.GitHubLeftOut)
 
 	var files airlockFiles
+	var terminalRelay bool
 	if values.Airlock != nil {
 		released.proxyUser = airlockCommandUser()
 		if values.Airlock.RequirePodProof {
+			relay := managedAirlockRelay
+			terminalRelay = hasControllingTerminal()
+			if terminalRelay {
+				runtime.LockOSThread()
+				defer runtime.UnlockOSThread()
+				relay = startManagedAirlockRelay
+			}
 			var stop func()
-			released.localProxy, stop, err = managedAirlockRelay(ctx, released, values.Airlock)
+			released.localProxy, stop, err = relay(ctx, released, values.Airlock)
 			if err != nil {
 				fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 				return 1
@@ -1197,7 +1209,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
-	if released.localProxy != "" {
+	if released.localProxy != "" && !terminalRelay {
 		child := exec.CommandContext(ctx, path, command[1:]...)
 		child.Args, child.Env = command, childEnv
 		child.Stdin, child.Stdout, child.Stderr = os.Stdin, stdout, stderr
