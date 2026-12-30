@@ -5,7 +5,7 @@ import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
-import type { BrowserType, Page, Request, Route } from "@playwright/test";
+import type { BrowserType, Locator, Page, Request, Route } from "@playwright/test";
 import { historyProbesOwed, noteWatchedRows, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
@@ -28,6 +28,12 @@ export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
 export type HistoryRead = { status: number; frames: number; earlier: boolean };
 export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
 export type SendMode = "steer" | "aside";
+type ModelList = {
+  readonly current: string | null;
+  readonly leave: () => Promise<void>;
+  readonly offered: readonly string[];
+  readonly pick: (model: string) => Promise<unknown>;
+};
 export type HeldAnswer = {
   readonly stored: Promise<{ status: number; request: Fields; answer: Fields }>;
   readonly stop: () => Promise<void>;
@@ -857,6 +863,29 @@ export class ConversationPage {
     await this.page.getByText("The turn stopped.", { exact: true }).waitFor({ timeout: 15000 });
   }
 
+  async #selectModels(picker: Locator): Promise<ModelList> {
+    return {
+      current: await picker.inputValue(),
+      leave: () => Promise.resolve(),
+      offered: await picker
+        .locator("option:not(:disabled)")
+        .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value)),
+      pick: (model) => picker.selectOption(model),
+    };
+  }
+
+  async #openModels(picker: Locator): Promise<ModelList> {
+    await picker.click({ timeout: 15000 });
+    const list = this.page.getByRole("listbox", { exact: true, name: "Model" });
+    await list.waitFor({ timeout: 15000 });
+    return {
+      current: await picker.getByTestId("agent-session-model").textContent(),
+      leave: () => list.press("Escape"),
+      offered: await list.getByRole("option").allTextContents(),
+      pick: (model) => list.getByRole("option", { exact: true, name: model }).click(),
+    };
+  }
+
   async pickModel(): Promise<boolean> {
     const picker = this.page.getByRole("combobox", { exact: true, name: "Model" });
     const shown = await picker.waitFor({ timeout: 15000 }).then(
@@ -865,29 +894,12 @@ export class ConversationPage {
     );
     this.signal.throwIfAborted();
     if (!shown) return false;
-    const native = await picker.evaluate((node) =>
-      node instanceof HTMLSelectElement
-        ? {
-            current: node.value,
-            offered: Array.from(node.options).flatMap((option) =>
-              option.disabled ? [] : [option.value]
-            ),
-          }
-        : null
-    );
-    const list = this.page.getByRole("listbox", { exact: true, name: "Model" });
-    if (native === null) {
-      await picker.click({ timeout: 15000 });
-      await list.waitFor({ timeout: 15000 });
-    }
-    const { current, offered } = native ?? {
-      current: await picker.getByTestId("agent-session-model").textContent(),
-      offered: await list.getByRole("option").allTextContents(),
-    };
-    const others = offered.filter((model) => model !== current);
+    const isSelect = await picker.evaluate((node) => node instanceof HTMLSelectElement);
+    const list = isSelect ? await this.#selectModels(picker) : await this.#openModels(picker);
+    const others = list.offered.filter((model) => model !== list.current);
     const model = others.find((value) => value.includes("haiku")) ?? others[0];
     if (model === undefined) {
-      if (native === null) await list.press("Escape");
+      await list.leave();
       return false;
     }
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
@@ -900,9 +912,7 @@ export class ConversationPage {
           fields(response.request().postDataJSON()).body === body,
         { timeout: 60000 }
       ),
-      native === null
-        ? list.getByRole("option", { exact: true, name: model }).click()
-        : picker.selectOption(model),
+      list.pick(model),
     ]);
     if (stored.status() !== 201) {
       throw new Error(`The model picker's switch: HTTP ${stored.status()}`);

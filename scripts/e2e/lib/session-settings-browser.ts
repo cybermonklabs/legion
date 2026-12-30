@@ -97,15 +97,17 @@ export class Browser {
     return this.page.evaluate(() => {
       const find = (id: string) => document.querySelector(`[data-testid="${id}"]`);
       const words = (id: string) => find(id)?.textContent?.trim() ?? null;
-      const pickers = [find("agent-model-picker"), find("agent-thinking-picker")];
+      const modelPicker = find("agent-model-picker");
+      const thinkingPicker = find("agent-thinking-picker");
+      const held = (picker: Element | null) => picker?.getAttribute("aria-disabled") === "true";
       return {
         model: words("agent-session-model"),
-        modelPicker: pickers[0] !== null,
+        modelPicker: modelPicker !== null,
         notice: words("agent-settings-notice"),
-        pickersDisabled: pickers.some((picker) => picker?.getAttribute("aria-disabled") === "true"),
+        pickersDisabled: held(modelPicker) || held(thinkingPicker),
         status: words("agent-switch-status"),
         thinking: words("agent-session-thinking"),
-        thinkingPicker: pickers[1] !== null,
+        thinkingPicker: thinkingPicker !== null,
       };
     }, undefined);
   }
@@ -129,12 +131,8 @@ export class Browser {
     return { header, tookMs: Date.now() - from };
   }
 
-  #trigger(name: PickerName): Locator {
-    return this.page.getByRole("combobox", { exact: true, name });
-  }
-
   async #open(name: PickerName): Promise<Locator> {
-    await this.#trigger(name).click();
+    await this.page.getByRole("combobox", { exact: true, name }).click();
     const list = this.page.getByRole("listbox", { exact: true, name });
     await list.waitFor({ timeout: 15_000 });
     return list;
@@ -148,21 +146,24 @@ export class Browser {
     return rows;
   }
 
-  async rowsUntil(
+  async modelsUntil(
     what: string,
     limitMs: number,
-    name: PickerName,
-    wanted: (rows: readonly string[]) => boolean
+    wanted: (models: readonly string[], header: Header) => boolean
   ): Promise<string[]> {
-    let last: string[] = [];
+    let last = "nothing";
     return until(
-      `the ${name} list to offer ${what}`,
+      `the Model list to offer ${what}`,
       limitMs,
       async () => {
-        last = await this.rows(name);
-        return wanted(last) ? last : undefined;
+        const header = await this.header();
+        last = headerText(header);
+        if (!header.modelPicker) return undefined;
+        const models = await this.rows("Model");
+        last = `${last} over [${models.join(", ")}]`;
+        return wanted(models, header) ? models : undefined;
       },
-      () => `[${last.join(", ")}]`
+      () => last
     );
   }
 

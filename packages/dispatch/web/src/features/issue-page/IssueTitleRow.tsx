@@ -125,7 +125,7 @@ export function IssueTitleRow({
   const whole = editing || held;
 
   return (
-    <div className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0">
+    <div className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0 any-pointer-coarse:max-[760px]:-mb-1">
       <h1
         aria-hidden={editing ? true : undefined}
         className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${
