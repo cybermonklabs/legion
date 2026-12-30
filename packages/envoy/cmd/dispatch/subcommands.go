@@ -121,7 +121,7 @@ var subcommands = []subcommand{
 	{name: "issue-records", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{name: "redelivery-handoff", run: redeliveryHandoff},
+	{name: "redelivery-handoff", writesLines: true, run: redeliveryHandoff},
 	{name: "merge-window-tail", run: mergeWindowTail},
 	{name: "versions-repack-check", run: versionsRepackCheck},
 	{name: "settings", run: func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {

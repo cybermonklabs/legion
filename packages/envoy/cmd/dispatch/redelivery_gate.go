@@ -475,10 +475,19 @@ func redeliveryHandoff(ctx context.Context, args []string, env settingValues, st
 		fmt.Fprintf(stderr, "redelivery-handoff: %v\n", err)
 		return 2
 	}
+	if err := refuseBlankFileSettings(env); err != nil {
+		fmt.Fprintf(stderr, "redelivery-handoff: %v\n", err)
+		return 2
+	}
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
 	if databaseURL == "" {
 		fmt.Fprintln(stderr, "redelivery-handoff: DATABASE_URL is required: the lease, the fence and the GitHub rate limits live there")
 		return 2
+	}
+	credential, err := subcommandBusCredential(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "redelivery-handoff: connect NATS: %v\n", err)
+		return 1
 	}
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -491,7 +500,7 @@ func redeliveryHandoff(ctx context.Context, args []string, env settingValues, st
 		fmt.Fprintf(stderr, "redelivery-handoff: load the envoy config: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-redelivery-handoff"))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-redelivery-handoff"), credential)
 	if err != nil {
 		fmt.Fprintf(stderr, "redelivery-handoff: connect NATS: %v\n", err)
 		return 1

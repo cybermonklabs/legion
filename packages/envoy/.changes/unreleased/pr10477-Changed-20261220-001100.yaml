@@ -40,8 +40,7 @@ body: |-
   its first byte: a file that starts with a byte order mark reads `line 1, column 1`, where it read
   `column 3`.
 
-  `redeliver-webhooks` with no GitHub App credentials ends with an error that says so. It stopped on a
-  nil pointer.
+  `envoy-listener redeliver-webhooks` names the GitHub App settings when its credentials are missing.
 
   To go back, revert the merge of #10477.
 time: 2026-12-20T00:11:00Z

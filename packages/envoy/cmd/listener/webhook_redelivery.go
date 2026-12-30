@@ -120,18 +120,15 @@ func webhookRedeliverySetting(getenv func(string) string) (*webhookRedelivery, e
 		hook:     strings.TrimSpace(getenv(webhookRedeliveryHookEnv)),
 		apiBase:  strings.TrimSpace(getenv(webhookRedeliveryAPIBaseEnv)),
 	}
-	if settings.clientID == "" {
-		return nil, fmt.Errorf("%s=on needs %s: the GitHub App's client ID, which its token names as issuer", webhookRedeliveryEnv, webhookRedeliveryClientIDEnv)
-	}
 	key := strings.TrimSpace(getenv(webhookRedeliveryKeyEnv))
 	keyFile := strings.TrimSpace(getenv(webhookRedeliveryKeyFileEnv))
 	switch {
+	case settings.clientID == "" || (key == "" && keyFile == ""):
+		return nil, fmt.Errorf("%s=on needs the GitHub App's client ID in %s and a private key in %s or a key file in %s",
+			webhookRedeliveryEnv, webhookRedeliveryClientIDEnv, webhookRedeliveryKeyEnv, webhookRedeliveryKeyFileEnv)
 	case key != "" && keyFile != "":
 		return nil, fmt.Errorf("%s and %s are both set: the GitHub App's private key comes from one of them, so unset the other",
 			webhookRedeliveryKeyEnv, webhookRedeliveryKeyFileEnv)
-	case key == "" && keyFile == "":
-		return nil, fmt.Errorf("%s=on needs %s, the GitHub App's private key as a PEM or the base64 of one, or %s, the path of a file that holds it",
-			webhookRedeliveryEnv, webhookRedeliveryKeyEnv, webhookRedeliveryKeyFileEnv)
 	}
 	var pem string
 	if key != "" {

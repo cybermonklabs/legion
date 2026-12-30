@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrate/githubratetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -166,9 +166,9 @@ type readingWindow struct {
 	Own   map[string]int `json:"own"`
 }
 
-func readingWindows(t *testing.T, line map[string]any, field string) ([]readingWindow, bool) {
+func readingWindows(t *testing.T, line dispatchlog.Line, field string) ([]readingWindow, bool) {
 	t.Helper()
-	raw, present := line[field]
+	raw, present := line.Attrs[field]
 	if !present {
 		return nil, false
 	}
@@ -192,27 +192,22 @@ func windowResetAt(windows []readingWindow, reset time.Time) (readingWindow, boo
 	return readingWindow{}, false
 }
 
-func lastMinuteLine(t *testing.T, p *dispatchProcess, who string, reset time.Time) map[string]any {
+func lastMinuteLine(t *testing.T, p *dispatchProcess, who string, reset time.Time) dispatchlog.Line {
 	t.Helper()
 	what := fmt.Sprintf("%s's before_reset line of installation 77 in the last minute before %s", who, reset.UTC().Format(time.RFC3339))
-	return testwait.Until(t, what, func() (map[string]any, bool) {
-		for line := range strings.Lines(p.Output.String()) {
-			if !strings.HasSuffix(line, "\n") || !strings.HasPrefix(line, "{") || !strings.Contains(line, `"msg":"`+githubrate.Msg+`"`) {
-				continue
-			}
-			decoded := logtest.JSONLines(t, line)[0]
-			stamp, _ := decoded["time"].(string)
-			at, err := time.Parse(time.RFC3339Nano, stamp)
-			if err == nil && decoded["installation_id"] == twoWindowInstallation && decoded["before_reset"] == true &&
+	return testwait.Until(t, what, func() (dispatchlog.Line, bool) {
+		for _, line := range p.linesMatching(logLine(githubrate.Msg)) {
+			at, err := parseLineTime(line)
+			if err == nil && line.Attrs["installation_id"] == twoWindowInstallation && line.Attrs["before_reset"] == true &&
 				!at.Before(reset.Add(-githubrate.LastMinute)) && at.Before(reset) {
-				return decoded, true
+				return line, true
 			}
 		}
 		if time.Now().After(reset.Add(lastMinuteLate)) {
 			t.Fatalf("%s wrote no before_reset line of installation 77 in the last minute before %s:\n%s",
 				who, reset.UTC().Format(time.RFC3339), p.Output.String())
 		}
-		return nil, false
+		return dispatchlog.Line{}, false
 	})
 }
 
@@ -272,10 +267,10 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 		who string
 		p   *dispatchProcess
 	}{{"A", pair.a}, {"B", pair.b}} {
-		first := serverReading(t, process.p, process.who+"'s first reading of installation 77", func(line map[string]any) bool {
-			return line["installation_id"] == twoWindowInstallation
+		first := serverReading(t, process.p, process.who+"'s first reading of installation 77", func(line dispatchlog.Line) bool {
+			return line.Attrs["installation_id"] == twoWindowInstallation
 		})
-		if first["error"] != nil {
+		if first.Attrs["error"] != nil {
 			t.Fatalf("%s's first reading failed: %v", process.who, first)
 		}
 		windows, present := readingWindows(t, first, "core_windows")
@@ -285,9 +280,9 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 			t.Errorf("%s's first line has core_windows %v (present %t), want X (reset %s, its workflows read) and Y (reset %s, its repository listing): %v",
 				process.who, windows, present, xReset.UTC().Format(time.RFC3339), yReset.UTC().Format(time.RFC3339), first)
 		}
-		if first["core_reset"] != xReset.UTC().Format(time.RFC3339) {
+		if first.Attrs["core_reset"] != xReset.UTC().Format(time.RFC3339) {
 			t.Errorf("%s's first line has core_reset %v, want X's %s, the window its own workflows read named: %v",
-				process.who, first["core_reset"], xReset.UTC().Format(time.RFC3339), first)
+				process.who, first.Attrs["core_reset"], xReset.UTC().Format(time.RFC3339), first)
 		}
 	}
 	github.windows.Set(windowX, githubratetest.RateWindow{Used: twoWindowLimit, Limit: twoWindowLimit, Reset: xReset})
@@ -356,9 +351,12 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 			t.Errorf("%s's line in X's last minute has core_windows %+v, want X (%s) with own.proxy %d and Y (%s) with own.proxy %d: %v",
 				process.who, windows, xReset.UTC().Format(time.RFC3339), process.onX, yReset.UTC().Format(time.RFC3339), process.onY, line)
 		}
-		if own, _ := line["core_own"].(map[string]any); own["proxy"] != float64(process.onX+process.onY) {
+		own, _ := line.Attrs["core_own"].(map[string]any)
+		proxy, _ := own["proxy"].(json.Number)
+		count, err := proxy.Float64()
+		if err != nil || count != float64(process.onX+process.onY) {
 			t.Errorf("%s's line in X's last minute has core_own %v, want proxy %d, the sum over both windows: %v",
-				process.who, line["core_own"], process.onX+process.onY, line)
+				process.who, line.Attrs["core_own"], process.onX+process.onY, line)
 		}
 	}
 

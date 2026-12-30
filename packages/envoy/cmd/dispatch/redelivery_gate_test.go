@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +26,36 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestRedeliveryHandoffRefusesInvalidFileSettingsBeforeOpeningConnections(t *testing.T) {
+	t.Parallel()
+	seedPath := filepath.Join(t.TempDir(), "redelivery-seed")
+	if err := os.WriteFile(seedPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name string
+		seed string
+		want string
+	}{
+		{name: "blank setting", seed: " \t ", want: "is set but empty"},
+		{name: "empty file", seed: seedPath, want: "is empty"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := envGetter(map[string]string{
+				"DATABASE_URL":        ":an invalid URL",
+				"NATS_NKEY_SEED_FILE": row.seed,
+			})
+			var stdout, stderr bytes.Buffer
+			code := runSubcommand(t.Context(), []string{"redelivery-handoff", "--read"}, env, &stdout, &stderr)
+			output := stderr.String()
+			if code == 0 || !strings.Contains(output, "NATS_NKEY_SEED_FILE") || !strings.Contains(output, row.want) ||
+				strings.Contains(output, seedPath) || strings.Contains(output, "open the database") {
+				t.Fatalf("redelivery-handoff: exit %d, stderr %q; want a credential refusal without a file path", code, output)
+			}
+		})
+	}
+}
 
 type gateRun struct {
 	h       *handoff

@@ -264,11 +264,26 @@ func TestRedeliverWebhooksRefusesExplicitlyBlankCredentials(t *testing.T) {
 
 func TestRedeliverWebhooksRequiresAnAppBeforeOpeningConnections(t *testing.T) {
 	t.Parallel()
-	env, webhook := redeliveryCommandEnvironment(t, "nats://127.0.0.1:1")
-	delete(env, webhookRedeliveryClientIDEnv)
-	code, output := tryRedeliveryDryRun(t, env)
-	if code != 1 || !strings.Contains(output, webhookRedeliveryClientIDEnv) || webhook.Listings() != 0 {
-		t.Fatalf("redelivery without an App: exit %d, output %q, GitHub listings %d", code, output, webhook.Listings())
+	for _, row := range []struct {
+		name    string
+		missing []string
+	}{
+		{name: "neither setting", missing: []string{webhookRedeliveryClientIDEnv, webhookRedeliveryKeyEnv}},
+		{name: "client ID alone", missing: []string{webhookRedeliveryKeyEnv}},
+		{name: "private key alone", missing: []string{webhookRedeliveryClientIDEnv}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env, webhook := redeliveryCommandEnvironment(t, "nats://127.0.0.1:1")
+			for _, name := range row.missing {
+				delete(env, name)
+			}
+			code, output := tryRedeliveryDryRun(t, env)
+			if code != 1 || !strings.Contains(output, webhookRedeliveryClientIDEnv) ||
+				!strings.Contains(output, webhookRedeliveryKeyEnv) || !strings.Contains(output, webhookRedeliveryKeyFileEnv) ||
+				webhook.Listings() != 0 {
+				t.Fatalf("redelivery without an App: exit %d, output %q, GitHub listings %d; want the client ID and both key settings", code, output, webhook.Listings())
+			}
+		})
 	}
 }
 
