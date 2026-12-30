@@ -754,14 +754,18 @@ class DecisionTest(unittest.TestCase):
                 self.assertFalse(given.stop)
                 self.assertTrue(given.message.startswith("::warning::UNKNOWN: "), given.message)
 
-    def test_a_masked_exit_code_lets_the_re_run_build_and_says_so(self):
-        # Review round 2 of this pull request: a test's output can register "124" as a mask, and the runner then writes
-        # "***" in its exit line. The exit code is unknown, so the re-run builds, and the verdict says why.
+    def test_a_masked_closing_line_lets_the_re_run_build_and_says_so(self):
+        # Review rounds 2 and 3 of this pull request: a test's output can register a mask such as "124" or "24", and the
+        # runner then writes "***" for it in its closing line. The exit is unknown, so the re-run builds, and the verdict
+        # says why.
         jobs, attempt, _, _ = CASES["exit 124 when the tests ran out of time"]
-        given = gate.decide(jobs, attempt, RUNNER, read_from({1: step_log("***", "[1 / 2] Compiling")}))
-        self.assertFalse(given.stop)
-        self.assertTrue(given.message.startswith("::warning::UNKNOWN: "), given.message)
-        self.assertIn("could not be judged: the runner masked the step's exit code", given.message)
+        exits = [f"##[error]Process completed with exit code {code}." for code in ("***", "1***", "***4", "1***4")]
+        for line in [*exits, "##[error]The action 'Build and test' has timed out after *** minutes."]:
+            with self.subTest(line):
+                given = gate.decide(jobs, attempt, RUNNER, read_from({1: step_log(None, "[1 / 2] Compiling", closing=[line])}))
+                self.assertFalse(given.stop)
+                self.assertTrue(given.message.startswith("::warning::UNKNOWN: "), given.message)
+                self.assertIn("could not be judged: the runner masked part of the step's last line", given.message)
 
     def test_an_error_while_judging_names_its_class_and_prints_no_text_of_the_log(self):
         # Review round 19: no text of the log, which a pull request's tests can write, reaches the output.
