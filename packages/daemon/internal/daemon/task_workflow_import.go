@@ -149,7 +149,8 @@ func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue str
 		return finish()
 	}
 	defer unpin()
-	return machine.ReserveTaskClaim(func(c supervise.Claim) error {
+	return machine.ImportTaskClaim(func(c supervise.Claim) ([]supervise.ImportedDelivery, error) {
+		var bound []supervise.ImportedDelivery
 		for i := range processes {
 			p := &processes[i]
 			if p.Claim != string(c.Token) || !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
@@ -164,11 +165,17 @@ func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue str
 			}
 			ended, err := w.releasedTaskImportEnd(ctx, c, p.Generation)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			p.ReleasedAt = ended
+			if ended != nil && p.DeliveryID != "" {
+				bound = append(bound, supervise.ImportedDelivery{ID: p.DeliveryID, Launch: p.TaskLaunch, Proof: p.TaskLaunchProof})
+			}
 		}
-		return finish()
+		if complete == nil {
+			return nil, nil
+		}
+		return bound, complete()
 	})
 }
 
