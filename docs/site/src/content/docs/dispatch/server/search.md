@@ -230,10 +230,10 @@ The header is for tests, and the server does not check who sends it: another val
 The issues that the query names by key stay first, in their order, and the reranker orders the rest.
 An issue still stands above its own documents.
 Each hit keeps its fused `rank`, so on a reranked page the ranks need not fall from one hit to the next.
-The search statement itself gives the reranker step its input (each hit's kind, owner and document name, and its whole text as the item holds it now), so the step reads nothing of its own.
+The search statement itself gives the reranker step its input (each hit's kind, owner and document name, and its text as the item holds it now), so the step reads nothing of its own.
 An issue's text there is its key, its title and its specification, not its indexed text, which can be older than the issue.
 A comment's text there is the text its reader may see, as in the snippet.
-A plan task's `needs` and `issue` values stay in a document's or an issue's text there, as typed.
+In a document's or an issue's text there, each plan task keeps its words and leaves out its attribute set (its id, its role and its `needs` and `issue` values), for every caller.
 The reads that hide a plan's needs from a caller who cannot read their issues run after the reranker, for the plans on the page alone, so a reranked page sends no read that the same page unreranked would not.
 The step cuts each text at its blank lines into passages of at most 1,600 characters.
 It sends the first 600 characters and the later passage that best matches the query's words, or, when the first passage matches best or no passage matches, the longer of the first 600 characters and the first passage.
