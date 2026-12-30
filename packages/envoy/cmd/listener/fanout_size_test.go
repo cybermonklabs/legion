@@ -50,8 +50,10 @@ func TestRoleForwardFinishedBodyIncludesTheStoredFields(t *testing.T) {
 				return item
 			}
 			forward := func(text string) contracts.Envelope {
-				send := roleSend{item: build(text), holderEpoch: claim.HolderEpoch()}
-				return send.forwarded()
+				send := roleSend{item: build(text)}
+				attempt := send.forwarded()
+				attempt.HolderEpoch = envelopeHolderEpoch(claim.HolderEpoch())
+				return attempt
 			}
 			for _, size := range []int{copyrules.MaxFinishedBody, copyrules.MaxFinishedBody + 1} {
 				text := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, forward(text))) }, size)
