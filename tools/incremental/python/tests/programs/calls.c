@@ -8,6 +8,8 @@
 #include <ftw.h>
 #include <glob.h>
 #include <linux/openat2.h>
+#include <sched.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -237,6 +239,13 @@ int main(int count, char **a) {
     else if (IS("syscall-symlinkat")) r = syscall(SYS_symlinkat, p, here, q);
     else if (IS("syscall-getdents64")) r = entries(p, 1);
     else if (IS("syscall-getpid")) r = syscall(SYS_getpid) == getpid() ? 0 : -1;
+    else if (IS("syscall-clone")) {
+        // As vfork: the child shares the memory and the stack until it ends, and only then the parent goes on.
+        long child = syscall(SYS_clone, CLONE_VM | CLONE_VFORK | SIGCHLD, 0, 0, 0, 0);
+        if (child == 0) syscall(SYS_exit, 3);
+        int status = 0;
+        r = child > 0 && waitpid((pid_t)child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 3 ? 0 : -1;
+    }
     else return 2;
     printf("%ld %d\n", r < 0 ? -1L : 0L, r < 0 ? errno : 0);
     return 0;

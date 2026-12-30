@@ -942,6 +942,15 @@ def test_syscall_with_another_number_goes_through(stage: Stage, programs, tmp_pa
     assert stage.run(programs["calls"], "syscall-getpid", "-", cwd=tmp_path).stdout == "0 0\n"
 
 
+@uses("syscall")
+def test_syscall_clone_of_a_child_that_shares_the_stack_comes_back(
+    stage: Stage, programs, tmp_path: pathlib.Path
+):
+    """The library makes clone from no frame of its own: the child of CLONE_VM | CLONE_VFORK runs on the same stack, so a
+    frame that it overwrote would send the parent elsewhere."""
+    assert stage.run(programs["calls"], "syscall-clone", "-", cwd=tmp_path).stdout == "0 0\n"
+
+
 # Programs: each way to start one hands on the library, and says so.
 
 STARTS = {
