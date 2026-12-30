@@ -175,7 +175,7 @@ func TestForgetSucceedsWhenAPeerDeregistersAfterTheSnapshot(t *testing.T) {
 	listener := api.StartTestHookFanoutForTest(peer, lifetime)
 	t.Cleanup(func() { stop(); listener.Wait() })
 	testwait.Eventually(t, "both test-hook listeners to hold their locks", func() bool {
-		keys, err := core.TestHookFanoutHeldKeysForTest(served.TestHooks, ctx)
+		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 2
 	})
 
@@ -224,7 +224,7 @@ func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
 	listener := api.StartTestHookFanoutForTest(peer, lifetime)
 	t.Cleanup(func() { stop(); listener.Wait() })
 	testwait.Eventually(t, "both test-hook listeners to hold their locks", func() bool {
-		keys, err := core.TestHookFanoutHeldKeysForTest(served.TestHooks, ctx)
+		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 2
 	})
 	const path = "/api/v1/database/_test/forget"
@@ -234,7 +234,7 @@ func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
 	stop()
 	listener.Wait()
 	testwait.Eventually(t, "the peer's test-hook lock to disappear", func() bool {
-		keys, err := core.TestHookFanoutHeldKeysForTest(served.TestHooks, ctx)
+		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 1
 	})
 	if ok := apitest.DispatchRequest(t, peerHTTP, http.MethodGet, "/api/v1/whoami", nil, "alice"); ok.Code != http.StatusOK {

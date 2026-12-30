@@ -65,7 +65,7 @@ func requireAPollAfterTheFirst(t *testing.T, hook string, slow bool) {
 		t.Fatalf("the silent process takes its test-hook lock: held = %t, err = %v", held, err)
 	}
 	testwait.Eventually(t, "the server's listener and the silent process to hold their test-hook locks", func() bool {
-		keys, err := core.TestHookFanoutHeldKeysForTest(served.TestHooks, ctx)
+		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 2
 	})
 
