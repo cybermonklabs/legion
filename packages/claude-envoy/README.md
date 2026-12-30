@@ -89,8 +89,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   turns the call down when the `dispatch` command would find Dispatch on in the directory the call
   runs in, with the environment the `open-asks` hook hands the session's Bash (`DISPATCH_HOST` and
   `ENVOY_CONFIG_FILE`, above), so the person sees no question form in Claude Code and the agent
-  reads one line that tells it to ask with `dispatch ask`; where the command would find Dispatch
-  off, the hook prints nothing and the tool works as before.
+  reads one line that tells it to ask with `dispatch ask`, or in its reply if that says Dispatch
+  is off; where the command would find Dispatch off, the hook prints nothing and the tool works as
+  before.
 - The answers hook leaves an item with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.

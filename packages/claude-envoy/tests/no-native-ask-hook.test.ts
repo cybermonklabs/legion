@@ -71,7 +71,8 @@ test("with Dispatch on, AskUserQuestion is denied with one line that sends the a
     permissionDecision: "deny",
   })
   const reason: string = output.hookSpecificOutput.permissionDecisionReason
-  expect(reason).toContain("`dispatch ask`")
+  expect(reason).toContain("ask the person with `dispatch ask` instead.")
+  expect(reason).toContain("If `dispatch ask` says Dispatch is off, ask the person in your reply.")
   expect(reason).not.toContain("\n")
 })
 

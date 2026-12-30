@@ -360,7 +360,7 @@ async function noNativeAsk(raw: unknown): Promise<void> {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
         permissionDecisionReason:
-          "AskUserQuestion is off because Dispatch is on in this directory: ask the person with `dispatch ask` instead.",
+          "AskUserQuestion is off because Dispatch is on in this directory: ask the person with `dispatch ask` instead. If `dispatch ask` says Dispatch is off, ask the person in your reply.",
       },
     }),
   )
