@@ -92,7 +92,7 @@ ci_bazel_run() {
     # A cancel that comes before timeout started is passed on right after it starts. It is passed on once:
     # `sent++` is one command, so a trap cannot run between its test and its set.
     # The trap stays until this command's status is saved.
-    local said said_pid='' pid='' sent=0 traps
+    local said said_pid='' pid='' sent=0 stopped=0 traps
     traps=$(trap -p INT TERM)
     trap 'ci_bazel_cancelled=1; if [[ -n $pid ]] && ((sent++ == 0)); then ci_bazel_cancel "$pid"; fi' INT TERM
     if [[ -z ${ci_bazel_cancelled-} ]]; then
@@ -112,6 +112,7 @@ ci_bazel_run() {
       if [[ -n ${ci_bazel_cancelled-} ]] && ((sent++ == 0)); then ci_bazel_cancel "$pid"; fi
       while kill -0 "$pid" 2> /dev/null; do wait "$pid" || :; done
       wait "$pid" || ended[0]=$?
+      stopped=$SECONDS
     elif [[ -n $said_pid ]]; then
       ended[0]=1
     else
@@ -137,12 +138,14 @@ ci_bazel_run() {
     fi
     trap - INT TERM
     eval "$traps"
-    # 137 is also the status of a client that something else killed. After the trap passed a cancel to timeout as TERM,
-    # timeout's next signal is KILL, at its own deadline or after the grace, so after a cancel only 124 says that the
-    # budget ran out: timeout gives it when its own deadline came first.
+    # 137 is also the status of a client that something else killed, so it is an expiry only when timeout said KILL and
+    # ended at or after its deadline plus the grace. After its deadline's TERM, timeout sends KILL after the grace. After
+    # the TERM of a cancel that came before the deadline, it sends KILL after the grace or at its deadline, whichever is
+    # first: never after the deadline. The time is read when the shell has reaped timeout, before it waits for
+    # ci_bazel_said, which can wait long to write to a full stderr. A cancel after the deadline does not change an expiry:
+    # the runner's at the step's time limit comes about 10 seconds after the budget ends, which can be before the KILL.
     if [[ $status == 124 ]] ||
-      { [[ $status == 137 && ${ended[1]} != 0 && -z ${ci_bazel_cancelled-} ]] &&
-        (( SECONDS >= ci_bazel_deadline + grace )); }; then
+      { [[ $status == 137 && ${ended[1]} != 0 ]] && (( stopped >= ci_bazel_deadline + grace )); }; then
       expired=1
       # When this marker cannot be written, the step still exits 124, and .exit gets 124 (in place of timeout's 137
       # after its KILL, or of a status write that failed) so that record_phase still reads an expiry. The file is read,

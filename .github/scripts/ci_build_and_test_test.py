@@ -35,6 +35,8 @@ case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/c
 case $status in
   stops-on-term) exec sleep 30 ;;
   ignores-term) trap '' TERM; exec sleep 30 ;;
+  ignores-and-notes-term) trap ': > "$RUNNER_TEMP/$phase.term"' TERM; while :; do sleep 0.1; done ;;
+  stops-2-s-after-term) trap ': > "$RUNNER_TEMP/$phase.term"; sleep 2; exit 8' TERM; sleep 30 & wait; exit 1 ;;
   bazelisk) bash -c 'trap "exit 8" TERM; sleep 30 & wait' & client=$!; trap '' TERM; wait "$client"; exit ;;
   cancels)
     trap 'printf "%s\n" "$phase" >> "$RUNNER_TEMP/interrupted"; kill "$!"; exit 8' INT TERM
@@ -1247,6 +1249,39 @@ class CancelledStepTest(LocalBuildStep):
         for name in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
             self.assertEqual(self.step(name, runner).returncode, 0)
         self.assertEqual(written(runner)["ci-failed-targets"][:3], ("test", "interrupted", 137))
+
+    def test_a_cancel_after_the_budget_ended_keeps_the_expiry(self):
+        """Review round 24: the runner's time limit for the step comes about 10 s after the budget ends, so its SIGINT can
+        reach the shell after timeout's TERM. The budget ended the command first, so the step exits 124 and the record
+        says timed_out, as without the cancel. One client does not stop on TERM, and timeout kills it the grace after its
+        deadline (137). The other is the build after failed tests, which stops 2 s after the TERM (124). Each client notes
+        the TERM, and the cancel comes then."""
+        cases = {
+            "a client that ignores TERM": (
+                dict(deadline=6, interrupt="test.term", LEGION_PACKAGE_TESTS="required", BAZEL_EXIT_test="ignores-and-notes-term"),
+                ["TERM", "KILL"], "ci-failed-targets", ("test", "timed_out", 137)),
+            # The budget ends 3 s after the build starts, so a busy machine cannot spend it before the build.
+            "the build after failed tests": (
+                dict(before='[[ ${ci_bazel_phase:-$1} != build ]] || ci_bazel_deadline=$((SECONDS + 3)); ',
+                     interrupt="build.term", BAZEL_EXIT_test="3", BAZEL_EXIT_build="stops-2-s-after-term"),
+                ["TERM"], "ci-failed-targets-build", ("build", "timed_out", 124)),
+        }
+        with concurrent.futures.ThreadPoolExecutor(len(cases)) as pool:
+            done = {name: pool.submit(self.build_and_test, f"cancelled after the budget ended, {name}", **given)
+                    for name, (given, *_) in cases.items()}
+        for name, (given, signals, record, want) in cases.items():
+            with self.subTest(name):
+                runner, ran = done[name].result()
+                self.assertEqual(ran.returncode, 124, ran.stderr)
+                self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), signals, ran.stderr)
+                command = given["interrupt"].removesuffix(".term")
+                self.assertTrue((runner / f"ci-build-and-test/{command}.expired").exists())
+                if signals[-1] == "KILL":
+                    # The cancel came after the TERM and well before the KILL, which came the grace after the TERM.
+                    self.assertGreater(ran.seconds, 3, ran.stderr)
+                for step in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
+                    self.assertEqual(self.step(step, runner).returncode, 0)
+                self.assertEqual(written(runner)[record][:3], want)
 
 
 if __name__ == "__main__":
