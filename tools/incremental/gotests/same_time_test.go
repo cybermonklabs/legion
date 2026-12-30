@@ -130,19 +130,20 @@ func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t *testing.T) {
 	name := func(r records) string { return slices.Collect(maps.Keys(r))[0] }
 	hour := uint64(time.Now().Add(-time.Hour).UnixMilli())
 	// after gives what runs in the first checkout after an edit of this way, with one run that took way B so many
-	// milliseconds before the oldest of eleven that took way A. The newest and ten others count.
+	// milliseconds before the oldest of ten that took way A. The last ten records count. (A run also writes down what the ten
+	// before it used, and so ten count besides the newest. These here began with no record, and have nothing of others.)
 	after := func(edited string, apart, oldest uint64) []string {
 		t.Helper()
 		files := empty(t, store)
 		all := records{}
-		for i := range uint64(earlierRuns + 1) {
+		for i := range uint64(earlierRuns) {
 			one, _ := a.at(t, oldest+i)
 			maps.Copy(all, one)
 		}
 		one, _ := b.at(t, oldest-apart)
 		maps.Copy(all, one)
-		if len(all) != earlierRuns+2 {
-			t.Fatalf("%d files of records, want %d", len(all), earlierRuns+2)
+		if len(all) != earlierRuns+1 {
+			t.Fatalf("%d files of records, want %d", len(all), earlierRuns+1)
 		}
 		for name, data := range all {
 			if err := os.WriteFile(filepath.Join(files, name), data, 0o644); err != nil {
