@@ -1,0 +1,30 @@
+# nats-path-read-fails-without-its-numbers: a failed read does not say what its pool did.
+# package: ./cmd/cipherd/
+# must fail: TestAPoolWithNoFreeConnectionShowsInEachFailedReadAndInTheMetrics
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -10,7 +10,6 @@
+ 	"github.com/jackc/pgx/v5"
+ 	"github.com/jackc/pgx/v5/pgxpool"
+ 
+-	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/internal/cipher/api"
+ 	"github.com/sjawhar/envoy/internal/cipher/config"
+ 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+@@ -86,14 +85,14 @@
+ }
+ 
+ func (p sessionPaths) reading(ctx context.Context, read natscallout.Read) func(error) error {
+-	counted, ended := p.metrics.Reading(ctx, read), sessionpath.Reading(ctx, clock.Real(), p.pool)
++	counted := p.metrics.Reading(ctx, read)
+ 	return func(err error) error {
+ 		if errors.Is(err, sessionpath.ErrUnknownPath) {
+ 			counted(natscallout.BadRow, nil)
+ 			return err
+ 		}
+ 		counted(natscallout.ReadOK, err)
+-		return ended(err)
++		return err
+ 	}
+ }
+ 
