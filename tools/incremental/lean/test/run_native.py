@@ -50,8 +50,9 @@ project: a header or a library beside the project, which another checkout has as
 runs in the second directory with the same files too. Each native step runs under the recorder, so the script's own
 reads are in its record, and with nothing changed its steps are kept. In `turned` and `put-back`, the link on the way to a
 header or the header itself is changed while the C compiler runs, and changed back before it ends: the object is of the other
-header, so the next run makes it again. The last case: no native step's tool listed a file as read that the recorder did not
-see it read, in any run.
+header, so the next run makes it again. The same holds where the link by which the step starts its C compiler is turned to
+another compiler, which does the compile, and turned back. The last case: no native step's tool listed a file as read that the
+recorder did not see it read, in any run.
 
 In cases 3, 4, 5 and 7 nothing takes a file away, so no unit may be restored there. The modules of `Fast/Deep/` and of
 `Fast/Deep/More/`, some with the `module` header, make native steps that write into a directory and the one above it while
@@ -963,6 +964,16 @@ def turn(to):
     return act
 
 
+def turn_compiler(to):
+    """The link `tool/cc`, by which the step starts its C compiler, leads to that program now. It is another link, in one step."""
+
+    def act(tree):
+        (tree / "tool/next").symlink_to(to)
+        (tree / "tool/next").rename(tree / "tool/cc")
+
+    return act
+
+
 def write(old, new, keeps_time):
     """`native/shim.h` gets another content of the same size, and its old time of change again where `keeps_time` says so."""
 
@@ -979,7 +990,7 @@ def write(old, new, keeps_time):
 
 WRITTEN = [write("n + 3", "n + 4", False), write("n + 4", "n + 3", False)]
 WRITTEN_WITH_TIME = [write("n + 3", "n + 4", True), write("n + 4", "n + 3", True)]
-LOOK, SECOND = '-DLOOK="native/now/shim.h"', '-DSECOND=".lake/build/ir/second.h"'
+LOOK, SECOND, AGAIN = '-DLOOK="native/now/shim.h"', '-DSECOND=".lake/build/ir/second.h"', "-DAGAIN"
 # By project: what somebody does while the C compiler runs and undoes before it ends, the directory in which `E`, which is made
 # before `D`, has a header of its own, and what the compiler does with the header before all that (`reads/cc-slow.c`).
 MEANWHILE = [
@@ -990,6 +1001,8 @@ MEANWHILE = [
     ("put-back", "the same, and its time of change is set back too", WRITTEN_WITH_TIME, "other", None),
     ("put-back", "a header that the compiler gives a second name is changed and changed back", WRITTEN, None, SECOND),
     ("put-back", "the same, and its time of change is set back too", WRITTEN_WITH_TIME, None, SECOND),
+    ("put-back", "the link by which the step starts its C compiler is turned to another compiler, which does the compile, and "
+                 "turned back", [turn_compiler("two"), turn_compiler("one")], None, AGAIN),
 ]
 
 
@@ -998,6 +1011,17 @@ def slow_compiler(builds, does):
     program = builds.work / "cc-slow"
     subprocess.run(["cc", "-O1", *([does] if does else []), "-o", program, HERE / "reads/cc-slow.c"], check=True)
     return str(program)
+
+
+def turned_compilers(builds, tree):
+    """Two C compilers of `reads/cc-slow.c` in `tool/` of `tree`: `one`, and `two`, which makes another object of the same code.
+    The step starts its compiler by the link `tool/cc`, which leads to `one`, and the compile is done by the program that the
+    link leads to then. Gives that link at the path where all build."""
+    (tree / "tool").mkdir()
+    for name, more in (("one", []), ("two", ['-DEXTRA="-fno-function-sections"'])):
+        subprocess.run(["cc", "-O1", AGAIN, *more, "-o", tree / "tool" / name, HERE / "reads/cc-slow.c"], check=True)
+    (tree / "tool/cc").symlink_to("one")
+    return str(builds.tree / "tool/cc")
 
 
 def changed_back(builds, cases, number):
@@ -1010,9 +1034,11 @@ def changed_back(builds, cases, number):
         if other:
             lakefile = builds.work / source / "lakefile.toml"
             lakefile.write_text(lakefile.read_text().replace('"-Inative"', f'"-Inative/{other}"', 1))
+        # the C compiler: two in the tree behind a link that is turned, or one beside the trees for all
+        lean_cc = turned_compilers(builds, builds.work / source) if does == AGAIN else slow_compiler(builds, does)
         for who in (ours, lake):
             shutil.copytree(builds.work / source, builds.work / who, symlinks=True)
-        builds.extra = {"LEAN_CC": slow_compiler(builds, does)}
+        builds.extra = {"LEAN_CC": lean_cc}
         store = str(builds.work / f"{ours}-store")
         command = [str(builds.bin / "leanplug"), "run", "--store", store, "--root", "@TREE@", "--jobs", builds.jobs]
         done, ended = meanwhile(builds, ours, command, builds.logs / f"{number}-meanwhile.log", acts)
@@ -1028,7 +1054,7 @@ def changed_back(builds, cases, number):
         print(f"   {builds.said.get('D:c.o', 'nothing about D:c.o')[:400]}")
         holds = same and ran_again and after.get("D:c.o") == "kept" if saw_other and same is not None else None
         if not saw_other:
-            print("   UNKNOWN: the compile did not read the other header, so this shows nothing")
+            print("   UNKNOWN: the object is not of the other header or compiler, so this shows nothing")
         cases.say(number, f"while the C compiler runs, {title}", holds)
         builds.drop(ours, lake, source)
         builds.extra = {}
