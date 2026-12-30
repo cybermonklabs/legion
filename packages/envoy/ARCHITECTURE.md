@@ -1184,6 +1184,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener writes the entry before the admission: where a newer registration has replaced the entry, the admission must stay as wide as that entry, since an edge gives every frame back while the two differ.
   So no later refusal or failure leaves the access of an earlier token in place, whatever the consumer's filter still matches, unless this listener's copy of the entry still lacks what another replica has just stored; then the session's next registration narrows it.
   If the narrowing itself fails, the registration is answered 503, and the entry keeps the earlier projects until a retry narrows it.
+  While that record cannot be read, a registration that leaves out a private project of the entry is answered 503 until the entry's `UpdatedAt`, which neither that refusal nor a repair of the session's consumer moves, is two hours old, and is then admitted with a warning.
   An entry left with no project reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, the broker-token mark and the projects, refused projects and time of the check its first read found, so a registration admitted since, or a role claim's credential recorded since that differs in one of them, keeps its own token's.
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).

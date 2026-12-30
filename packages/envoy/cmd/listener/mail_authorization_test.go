@@ -697,60 +697,87 @@ func TestALostProjectsRecordWaitsWhileTheKnownStoreIsClosedAndIsNeverDelivered(t
 
 func TestAKnownStoreGoneForGoodRefusesALosingRegistrationOnlyUntilTheEntryEnds(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateRig(t)
 	const sessionID = "ses_authorization_gone_store"
-	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-	requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "INFRA", "PRIV"), sessionID, issueWild), http.StatusOK, "the registration that names PRIV")
-	rig.makePrivate(t, "PRIV")
-	mailAuthorizationKnownStore(t, rig, knownStoreGone)
-	loses := func() *httptest.ResponseRecorder {
-		t.Helper()
-		return rig.subscribe(t, rig.namedToken(sessionID, "INFRA"), sessionID, issueWild)
-	}
-	before := mailAuthorizationState(t, rig, sessionID)
-	for range 2 {
-		answer := loses()
-		requireStatus(t, answer, http.StatusServiceUnavailable, "the registration without PRIV while the entry stands")
-		if answer.Header().Get("Retry-After") != "1" {
-			t.Errorf("the refusal's Retry-After is %q, want 1", answer.Header().Get("Retry-After"))
-		}
-	}
-	if after := mailAuthorizationState(t, rig, sessionID); !reflect.DeepEqual(after, before) {
-		t.Fatalf("the refusals wrote the session, so the server keeps its entry longer: before %+v, after %+v", before, after)
-	}
-	public, _ := rig.storeEvent(t, infraEvent)
-	requireFrames(t, standIn.receive(t, 1), public)
+	for _, row := range []struct {
+		name string
+		ends func(t *testing.T, rig *privateRig, refused func())
+	}{
+		{"the server drops it", func(t *testing.T, rig *privateRig, _ func()) {
+			stream := "KV_" + bus.SessionBucket
+			keep := func(age, duplicates time.Duration) time.Duration {
+				t.Helper()
+				info, err := rig.harness.client.JS().StreamInfo(stream)
+				if err != nil {
+					t.Fatal(err)
+				}
+				config := info.Config
+				config.MaxAge, config.Duplicates = age, duplicates
+				testnats.UpdateStream(t, rig.harness.client.JS(), config)
+				return info.Config.Duplicates
+			}
+			duplicates := keep(100*time.Millisecond, 100*time.Millisecond)
+			testwait.Eventually(t, "the server to drop the session's entry", func() bool {
+				_, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
+				return err == nil && !found
+			})
+			keep(session.BucketMaxAge, duplicates)
+		}},
+		{"a repair wrote it again and its time is two hours old", func(t *testing.T, rig *privateRig, refused func()) {
+			registered := leaderEntry(t, rig, sessionID).UpdatedAt
+			if _, outcome, err := rig.deps.sessions.RewriteUnchanged(testwait.Context(t), sessionID, nil); outcome != session.RewriteLanded || err != nil {
+				t.Fatalf("the repair's write of the entry: outcome %d, %v", outcome, err)
+			}
+			clock := rig.harness.sessionClock
+			clock.StepWall(time.UnixMilli(registered).Add(session.BucketMaxAge - time.Millisecond).Sub(clock.Now()))
+			refused()
+			clock.StepWall(time.Millisecond)
+			requireStatus(t, rig.claimAs(t, rig.namedToken(sessionID, "INFRA"), sessionID, "authorization-lead"), http.StatusServiceUnavailable, "the role claim without PRIV before a registration")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+			requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "INFRA", "PRIV"), sessionID, issueWild), http.StatusOK, "the registration that names PRIV")
+			rig.makePrivate(t, "PRIV")
+			mailAuthorizationKnownStore(t, rig, knownStoreGone)
+			loses := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return rig.subscribe(t, rig.namedToken(sessionID, "INFRA"), sessionID, issueWild)
+			}
+			refused := func() {
+				t.Helper()
+				before := mailAuthorizationState(t, rig, sessionID)
+				for range 2 {
+					answer := loses()
+					requireStatus(t, answer, http.StatusServiceUnavailable, "the registration without PRIV while the entry stands")
+					if answer.Header().Get("Retry-After") != "1" {
+						t.Errorf("the refusal's Retry-After is %q, want 1", answer.Header().Get("Retry-After"))
+					}
+				}
+				if after := mailAuthorizationState(t, rig, sessionID); !reflect.DeepEqual(after, before) {
+					t.Fatalf("the refusals wrote the session, so its entry stands longer: before %+v, after %+v", before, after)
+				}
+			}
+			refused()
+			public, _ := rig.storeEvent(t, infraEvent)
+			requireFrames(t, standIn.receive(t, 1), public)
 
-	stream := "KV_" + bus.SessionBucket
-	keep := func(age, duplicates time.Duration) time.Duration {
-		t.Helper()
-		info, err := rig.harness.client.JS().StreamInfo(stream)
-		if err != nil {
-			t.Fatal(err)
-		}
-		config := info.Config
-		config.MaxAge, config.Duplicates = age, duplicates
-		testnats.UpdateStream(t, rig.harness.client.JS(), config)
-		return info.Config.Duplicates
-	}
-	duplicates := keep(100*time.Millisecond, 100*time.Millisecond)
-	testwait.Eventually(t, "the server to drop the session's entry", func() bool {
-		_, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
-		return err == nil && !found
-	})
-	keep(session.BucketMaxAge, duplicates)
+			row.ends(t, rig, refused)
 
-	answer := loses()
-	requireStatus(t, answer, http.StatusOK, "the registration without PRIV once the entry has ended")
-	if !strings.Contains(answer.Body.String(), knownBucketNotOpenWarning) {
-		t.Errorf("the registration's answer has no warning of the closed store: %s", answer.Body.String())
+			answer := loses()
+			requireStatus(t, answer, http.StatusOK, "the registration without PRIV once the entry has ended")
+			if !strings.Contains(answer.Body.String(), knownBucketNotOpenWarning) {
+				t.Errorf("the registration's answer has no warning of the closed store: %s", answer.Body.String())
+			}
+			if entry := leaderEntry(t, rig, sessionID); !slices.Equal(entry.Projects, []string{"INFRA"}) {
+				t.Fatalf("the session's entry names %v, want [INFRA]", entry.Projects)
+			}
+			rig.storeEvent(t, privEvent)
+			marker, _ := rig.storeEvent(t, infraEvent)
+			standIn.noneBefore(t, marker)
+		})
 	}
-	if entry := leaderEntry(t, rig, sessionID); !slices.Equal(entry.Projects, []string{"INFRA"}) {
-		t.Fatalf("the session's entry names %v, want [INFRA]", entry.Projects)
-	}
-	rig.storeEvent(t, privEvent)
-	marker, _ := rig.storeEvent(t, infraEvent)
-	standIn.noneBefore(t, marker)
 }
 
 func TestAHiddenSenderHasTheSameBareStampAsAnUnknownSender(t *testing.T) {

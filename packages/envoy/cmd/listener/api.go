@@ -3536,7 +3536,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		var released []string
 		if errors.Is(err, session.ErrKnownSessionsUnavailable) && hold != nil && hold.private != nil {
-			if err = admittedWithoutKnownSessions(ctx, d, hold.private, body.SessionID); err != nil {
+			if err = registrationAdmittedWithoutKnownSessions(ctx, d, hold.private, body.SessionID); err != nil {
 				refuseUnproven(err)
 				return
 			}
