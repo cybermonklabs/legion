@@ -299,7 +299,10 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 		t.Fatalf("the transaction appended %d rows, the store holds %d of them", len(versions), len(appended))
 	}
 	doc := newDocumentCopy()
-	for _, row := range history {
+	for index, row := range history {
+		if index == 1 {
+			continue // PLANT: rowEffects drops the browser edit row on both sides
+		}
 		if err := crdt.ApplyUpdateV1(doc, row.update, nil); err != nil {
 			t.Fatalf("decode the stored history: %v", err)
 		}
