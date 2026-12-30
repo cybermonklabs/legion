@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,9 +71,13 @@ func newFallbackWorldTraced(t *testing.T, options testserver.TestServerOptions, 
 
 type firstReadAhead struct {
 	*storetest.StatementRecorder
-	by    time.Duration
-	moved atomic.Bool
-	ahead atomic.Int64
+	by     time.Duration
+	beside func()
+	search atomic.Pointer[pgx.Conn]
+	reads  atomic.Int64
+	ahead  atomic.Int64
+	mu     sync.Mutex
+	limits []int64
 }
 
 func (d *firstReadAhead) clock() clock.Clock {
@@ -80,17 +85,56 @@ func (d *firstReadAhead) clock() clock.Clock {
 }
 
 func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, searchBM25ReadMark) && d.moved.CompareAndSwap(false, true) {
-		d.ahead.Add(int64(d.by))
+	if strings.Contains(data.SQL, searchBM25ReadMark) {
+		if d.search.CompareAndSwap(nil, conn) {
+			d.ahead.Add(int64(d.by))
+		}
+		if d.search.Load() == conn {
+			d.reads.Add(1)
+		}
 	}
-	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
+	ctx = d.StatementRecorder.TraceQueryStart(ctx, conn, data)
+	if limit, sets := statementTimeoutOf(data.SQL); sets && d.betweenReads(conn) {
+		d.mu.Lock()
+		d.limits = append(d.limits, limit)
+		d.mu.Unlock()
+		d.beside()
+	}
+	return ctx
+}
+
+func (d *firstReadAhead) betweenReads(conn *pgx.Conn) bool {
+	return d.search.Load() == conn && d.reads.Load() == 1
+}
+
+func (d *firstReadAhead) limitsBetweenReads() []int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.limits)
+}
+
+func statementTimeoutOf(sql string) (milliseconds int64, sets bool) {
+	const setting = "set local statement_timeout = "
+	at := strings.LastIndex(sql, setting)
+	if at < 0 {
+		return 0, false
+	}
+	milliseconds, err := strconv.ParseInt(strings.TrimSpace(sql[at+len(setting):]), 10, 64)
+	return milliseconds, err == nil
+}
+
+func anotherConnectionsTimeout(t *testing.T, w *fallbackWorld) func() {
+	return func() {
+		if _, err := w.database.Pool.Exec(context.Background(), "set local statement_timeout = 7"); err != nil {
+			t.Errorf("set another connection's statement timeout beside the search: %v", err)
+		}
+	}
 }
 
 type fallbackSearch struct {
-	answer  displaymodel.SearchResponse
-	record  testserver.StoredSearchRecord
-	reads   int
-	between []string
+	answer displaymodel.SearchResponse
+	record testserver.StoredSearchRecord
+	reads  int
 }
 
 func (w *fallbackWorld) Search(t *testing.T, query url.Values) fallbackSearch {
@@ -102,33 +146,12 @@ func (w *fallbackWorld) Search(t *testing.T, query url.Values) fallbackSearch {
 	for _, statement := range searchStatementsSince(w.recorder, mark) {
 		if strings.Contains(statement, searchBM25ReadMark) {
 			search.reads++
-		} else if search.reads == 1 {
-			search.between = append(search.between, statement)
 		}
 	}
 	api.ServerDetachedForTest(w.served).Wait()
 	search.answer = apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 	search.record = oneSearchRecord(t, w.database, "id = $1::uuid", id)
 	return search
-}
-
-func secondReadTimeout(t *testing.T, search fallbackSearch) int64 {
-	t.Helper()
-	const setting = "set local statement_timeout = "
-	var settings []int64
-	for _, statement := range search.between {
-		if at := strings.Index(statement, setting); at >= 0 {
-			milliseconds, err := strconv.ParseInt(strings.TrimSpace(statement[at+len(setting):]), 10, 64)
-			if err != nil {
-				t.Fatalf("the search ran %q between its two reads, which sets no number of milliseconds", statement)
-			}
-			settings = append(settings, milliseconds)
-		}
-	}
-	if len(settings) != 1 {
-		t.Fatalf("the search set the statement timeout to %v ms between its two reads (of %q), want it set once", settings, search.between)
-	}
-	return settings[0]
 }
 
 func requireRecordedAsAnswered(t *testing.T, what string, search fallbackSearch) {
@@ -257,16 +280,16 @@ func TestABroadenedReadHasAllOfWhatTheFirstReadLeft(t *testing.T) {
 	ahead := &firstReadAhead{StatementRecorder: recorder}
 	w := newFallbackWorldTraced(t, testserver.TestServerOptions{Tracer: ahead, Clock: ahead.clock()}, recorder)
 	bound := api.ServerStatementBoundForTest(w.served)
-	ahead.by = bound / 4
+	ahead.by, ahead.beside = bound/4, anotherConnectionsTimeout(t, w)
 	search := w.Search(t, apitest.Keywords(fallbackParagraph(fallbackAbsentPhrase)))
 	if search.reads != 2 || !search.answer.Query.Broadened {
 		t.Fatalf("the search made %d bm25 reads and answered broadened %t, want 2 and true", search.reads, search.answer.Query.Broadened)
 	}
 	most := (bound - ahead.by).Milliseconds()
 	least := most - (3 * time.Second).Milliseconds()
-	if timeout := secondReadTimeout(t, search); timeout < least || timeout > most {
-		t.Fatalf("the second read's timeout is %d ms, want all that the first read left of the %s bound, with the server's clock %s ahead at the first read: between %d and %d ms",
-			timeout, bound, ahead.by, least, most)
+	if limits := ahead.limitsBetweenReads(); len(limits) != 1 || limits[0] < least || limits[0] > most {
+		t.Fatalf("between its two reads the search set the statement timeout to %v ms, want it set once, to all that the first read left of the %s bound, with the server's clock %s ahead at the first read: between %d and %d ms",
+			limits, bound, ahead.by, least, most)
 	}
 }
 
@@ -338,20 +361,13 @@ type slowBroadenedSearch struct {
 	countTakes              time.Duration
 	countSleeps, readSleeps string
 	started                 time.Time
-	timeout, counted        atomic.Int64
-	countedAfter            atomic.Int64
+	counted, countedAfter   atomic.Int64
 }
 
 const broadenedReadSleeps = "dispatch_test.broadened_read_sleeps"
 
 func (d *slowBroadenedSearch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	const setting = "set local statement_timeout = "
-	if at := strings.LastIndex(data.SQL, setting); at >= 0 {
-		if milliseconds, err := strconv.ParseInt(strings.TrimSpace(data.SQL[at+len(setting):]), 10, 64); err == nil {
-			d.timeout.Store(milliseconds)
-		}
-	}
-	if d.moved.Load() && strings.Contains(data.SQL, searchBM25ReadMark) {
+	if d.betweenReads(conn) && strings.Contains(data.SQL, searchBM25ReadMark) {
 		_, _ = conn.PgConn().Exec(ctx, "set local "+broadenedReadSleeps+" = '"+d.readSleeps+"'").ReadAll()
 	}
 	return d.firstReadAhead.TraceQueryStart(ctx, conn, data)
@@ -360,8 +376,8 @@ func (d *slowBroadenedSearch) TraceQueryStart(ctx context.Context, conn *pgx.Con
 func (d *slowBroadenedSearch) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	const count = "select count(*) from ("
 	for _, queued := range data.Batch.QueuedQueries {
-		if d.moved.Load() && strings.HasPrefix(queued.SQL, count) {
-			if d.counted.CompareAndSwap(0, d.timeout.Load()) {
+		if d.betweenReads(conn) && strings.HasPrefix(queued.SQL, count) {
+			if limits := d.limitsBetweenReads(); len(limits) > 0 && d.counted.CompareAndSwap(0, limits[len(limits)-1]) {
 				d.countedAfter.Store(time.Since(d.started).Milliseconds())
 				d.ahead.Add(int64(d.countTakes))
 			}
@@ -405,6 +421,7 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 				options := testserver.TestServerOptions{Tracer: slow, Clock: slow.clock()}
 				options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{}}
 				w := newFallbackWorldTraced(t, options, recorder)
+				slow.beside = anotherConnectionsTimeout(t, w)
 				(*api.ServerSearchFallbackBudgetForTest(w.served)) = time.Nanosecond
 				slowBroadenedRead(t, w)
 				apitest.DrainSearchItems(t, t.Context(), w.database)
