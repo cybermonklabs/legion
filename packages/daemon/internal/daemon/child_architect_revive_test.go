@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Role) bool {
@@ -68,6 +69,9 @@ func TestAFailedChildArchitectKeepsItsRetryWhileItsTreeLingers(t *testing.T) {
 	rig := newTaskNativeChildArchitectRig(t)
 	clock := &childArchitectRetryClock{microClock()}
 	rig.sup.deps.Clock = clock
+	rig.sup.deps.ChildArchitectRetryHolds = func(ctx context.Context, c supervise.Claim, generation uint64) error {
+		return childArchitectRetryHolds(ctx, rig.sup.store, c, generation)
+	}
 	machine := admitChildForArchitectRetry(rig)
 	before, calls := failChildArchitect(rig, machine, clock.Now())
 	due := clock.Now().Add(time.Hour)
@@ -79,6 +83,9 @@ func TestAFailedChildArchitectKeepsItsRetryWhileItsTreeLingers(t *testing.T) {
 	generation := readIssue(t, rig.pool, doorChild).Generation
 
 	closeRigRoot(rig, doorRoot, "root", "U")
+	if err := childArchitectRetryHolds(rig.ctx, rig.sup.store, machine.Claim(), generation); !wait.OnlyRoutine(err) {
+		t.Errorf("the final launch check during the root's linger answered %v, want a retryable wait", err)
+	}
 	drainChildArchitectRetry(rig, clock, due.Add(-time.Minute))
 	wantNoChildArchitectLaunch(rig, before.Token, calls)
 	if got := machine.Claim(); got.State != supervise.StateFailed {

@@ -3278,15 +3278,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 			first := !found && childArchitectFirstStart(issue, payload)
-			root, waitsFor, err := r.startRoot(ctx, issue, first)
+			retry := payload.RetryFailedLaunch != nil
+			root, waitsFor, err := r.startRoot(ctx, issue, first || retry)
 			if err != nil {
 				return err
 			}
-			if payload.RetryFailedLaunch != nil && (root == nil || record.Stopped(*root) || root.StoppedBy != "") {
+			if retry && (root == nil || root.StoppedBy != "" || waitsFor == "" && record.Stopped(*root)) {
 				return nil
 			}
 			if waitsFor != "" {
-				return wait.Routine(wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor))
+				return wait.Routine(wait.Errorf("the start of %s's own architect waits for %s", issue.Key, waitsFor))
 			}
 			if root != nil && root.Lingers() {
 				r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
@@ -4021,12 +4022,12 @@ func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, e
 	return root, nil
 }
 
-func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, string, error) {
+func (r *outbox) startRoot(ctx context.Context, issue record.Issue, waitForTree bool) (*record.Issue, string, error) {
 	var root *record.Issue
 	waitsFor := ""
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil || !first {
+		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil || !waitForTree {
 			return err
 		}
 		waits := root.Lingers()

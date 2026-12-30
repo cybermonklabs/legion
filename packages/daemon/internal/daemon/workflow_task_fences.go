@@ -24,8 +24,14 @@ func childArchitectRetryHolds(ctx context.Context, st *store.Store, c supervise.
 			return false, err
 		}
 		root, err := records.Issue(ctx, tx, child.Tree)
-		if err != nil || root == nil || record.Stopped(*root) || root.StoppedBy != "" {
+		if err != nil || root == nil || root.StoppedBy != "" {
 			return false, err
+		}
+		if root.Lingers() {
+			return false, wait.Routine(wait.Errorf("the child architect's retry waits for the tree of %s to run again", root.Key))
+		}
+		if record.Stopped(*root) {
+			return false, nil
 		}
 		run, err := records.RoleRun(ctx, tx, c.Token, *child, claim.RoleArchitect)
 		return workflow.ActingStop(run, *root) == 0, err
