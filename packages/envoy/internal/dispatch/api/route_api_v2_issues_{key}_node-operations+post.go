@@ -7,11 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph},
+		Method:     http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Write the issue's requirement and check nodes, the spec its conversation produces: {actor?, ops}, " +
 			"1 to 100 ops applied in order in one transaction, so a refused op writes nothing. An op is " +

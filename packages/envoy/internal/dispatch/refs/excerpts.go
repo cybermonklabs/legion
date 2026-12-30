@@ -97,6 +97,10 @@ func (r ExcerptRecord) Whole() ExcerptRecord {
 // rows are still as ExcerptsMoved read them. A document with a row in reference_excerpt_owed gets
 // the whole record, since that one also settles the row.
 func (r ExcerptRecord) Queue(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, r.queue)
+}
+
+func (r ExcerptRecord) queue(b *store.WriteBatch) {
 	if r.whole {
 		QueueRecordExcerpts(b, r.fromID, r.version, r.excerpts)
 		return
@@ -193,7 +197,21 @@ const recordDifferingExcerptsStatement = `
 	select $1::text::uuid, $2 from document where unchecked
 	` + raiseFreshness
 
+// ExcerptsMoved is, of the mentions held, those whose served excerpt a version of the document moves, with the record that
+// writes them. It reads as the tables' owner: the save writes every link of the version, so one whose target its writer
+// may not see owes its new excerpt too.
 func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, ExcerptRecord, error) {
+	var moved []Target
+	var record ExcerptRecord
+	err := store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		var err error
+		moved, record, err = excerptsMoved(ctx, q, fromID, version, held, excerpts)
+		return err
+	})
+	return moved, record, err
+}
+
+func excerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, ExcerptRecord, error) {
 	type storedExcerpt struct {
 		version     *int
 		block, text *string
@@ -447,30 +465,34 @@ func NextExcerptRetryAt(ctx context.Context, q store.Queryer, at *time.Time) (wa
 }
 
 func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
-	b.Queue("owe the reference excerpts of "+fromID, `
-		with owed as (
-			insert into reference_excerpt_owed as o (artifact_id, version) values ($1::text::uuid, $2)
-			on conflict (artifact_id) do update set version = excluded.version where o.version < excluded.version
-		)
-		select pg_notify('dispatch_excerpts_owed', '')
-		where `+documentHoldsMention("$1")+`
-	`, fromID, version)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.Queue("owe the reference excerpts of "+fromID, `
+			with owed as (
+				insert into reference_excerpt_owed as o (artifact_id, version) values ($1::text::uuid, $2)
+				on conflict (artifact_id) do update set version = excluded.version where o.version < excluded.version
+			)
+			select pg_notify('dispatch_excerpts_owed', '')
+			where `+documentHoldsMention("$1")+`
+		`, fromID, version)
+	})
 }
 
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	b.QueueLockWait("lock the reference excerpts of "+fromID, `
-		select 1 from refs where from_kind = 'artifact' and from_id = $1
-		order by to_kind, to_id
-		for no key update
-	`, fromID)
-	b.Queue("mark the reference excerpts of "+fromID+" owed", `
-		with owed as (
-			update refs set excerpt_version = null
-			where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
-		)
-		select pg_notify('dispatch_excerpts_owed', '')
-		where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
-	`, fromID)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.QueueLockWait("lock the reference excerpts of "+fromID, `
+			select 1 from refs where from_kind = 'artifact' and from_id = $1
+			order by to_kind, to_id
+			for no key update
+		`, fromID)
+		b.Queue("mark the reference excerpts of "+fromID+" owed", `
+			with owed as (
+				update refs set excerpt_version = null
+				where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
+			)
+			select pg_notify('dispatch_excerpts_owed', '')
+			where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
+		`, fromID)
+	})
 }
 
 const staleExcerptsBatch = 100
