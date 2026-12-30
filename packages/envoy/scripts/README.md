@@ -1132,7 +1132,12 @@ Replacements whose targets are module versions remain in the copied workspace.
 The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
 `-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
 A nats-server that `go.mod` replaces with a module version, as Envoy's does with its fork, is
-hooked as that version. It reads go's JSON with `jq`. Nothing else of nats-server
+hooked as that version. It reads go's JSON with `jq`. Besides the hooks, one change of
+nats-server's own order is in 2.10.29's patch: `setSystemAccount` stores the system account before
+it starts the Raft send queue, whose goroutine reads that account to register its client. In the
+released 2.10.29 a goroutine that reads first registers with no account, and every Raft message the
+member sends goes nowhere, so no other member hears it; 2.15.4 hands the queue its account. So the
+2.10.29 tests cover the order of its writes, not its start. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
@@ -1143,9 +1148,9 @@ on each copy but the candidate's keeps a new group from electing its first leade
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
 across both steps, so no purge runs between them there), and `system.account` (2.10.29 alone: a
-start with its system account made and its Raft send queue started, before it stores the account
-the queue's goroutine reads, which reports `sendq.registered` with the account it registered its
-client with; a hold at the first until the second starts a member whose Raft messages go nowhere);
+start with its system account stored and its Raft send queue started, whose goroutine reads that
+account and reports `sendq.registered` with the account it registered its client with; a hold at the
+first until the second has the goroutine read while the start waits, and it still finds the account);
 `hooks.go` says where each one is. A server's shutdown, and its lame duck, report `server.shutdown`
 before they stop anything and `server.down` once the shutdown has waited for its goroutines: the
 hook releases every hold on that server at the first and parks none of its goroutines until the
@@ -1238,6 +1243,7 @@ candidate's group but the candidate's, so the candidate answers its info with no
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
+Its `GO_TEST_TIMEOUT` is 55 s, inside Bazel's 60 s: `testwait` keeps a quarter of it, so a wait that stalls gives up about 41 s after its test's process starts and names itself before Bazel stops the target.
 Every forced-order target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass; it takes a skip only of a test that the target's `FORCED_ORDER_MAY_SKIP` names.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
@@ -1371,7 +1377,7 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`,
-`internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`,
+`internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/cipherclient`,
 `natscred`, `internal/bus`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
 Its header names each package whose tests must fail, each followed by its tests:
 

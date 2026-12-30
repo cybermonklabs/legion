@@ -1,0 +1,31 @@
+//go:build testhooks
+
+package core
+
+import "sync"
+
+func (s *Server) shutAllLiveSockets(code int, reason string) {
+	for _, socket := range s.LiveSockets.all() {
+		socket.Shut.shutWith(code, reason)
+	}
+}
+
+type LiveSocketShut struct {
+	ch     chan struct{}
+	once   sync.Once
+	code   int
+	reason string
+}
+
+func (shut *LiveSocketShut) Open() { shut.ch = make(chan struct{}) }
+
+func (shut *LiveSocketShut) shutWith(code int, reason string) {
+	shut.once.Do(func() {
+		shut.code, shut.reason = code, reason
+		close(shut.ch)
+	})
+}
+
+func (shut *LiveSocketShut) asked() <-chan struct{} { return shut.ch }
+
+func (shut *LiveSocketShut) codeAndReason() (int, string) { return shut.code, shut.reason }
