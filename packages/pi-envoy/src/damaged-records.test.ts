@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import type { HostRecord } from "@legion/envoy-client/host/records";
+import type { HostRecord, Unavailable } from "@legion/envoy-client/host/records";
+import { recordsOutage } from "@legion/envoy-client/host/records-outage";
 import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { until } from "@legion/test-fixtures/wait";
@@ -61,6 +62,37 @@ test.each([
     expect(damaged.rows).toHaveLength(journal.rows.length);
   }
 );
+
+test("a broken record in the conversation's journal is told without the way out that removes a file of records", async () => {
+  const journal = new ConfirmedJournal();
+  const binding = { sessionId: journal.sessionId, journalId: journal.journalId };
+  const record = {
+    format: 1,
+    required: true,
+    ...binding,
+    id: "position-broken",
+    recordedAt: 1,
+    kind: "relay-position",
+    payload: { consumer: "consumer" },
+  };
+  journal.append("custom", { customType: HOST_RECORD_ENTRY, data: { records: [record] } });
+  const read = await storeOver(journal).read(binding);
+  if (read.kind !== "unavailable") throw new Error("the broken record was read");
+
+  const told = (answer: Unavailable) => {
+    const lines: string[] = [];
+    const outage = recordsOutage({
+      show: (line) => lines.push(line),
+      stopping: () => false,
+      now: () => 120_000,
+    });
+    outage.openRefused(answer, "the journal", 0);
+    return lines;
+  };
+  const { reason } = read;
+  expect(told(read)).toEqual(told({ kind: "unavailable", reason }));
+  expect(told(read)).not.toEqual(told({ kind: "unavailable", reason, damaged: true }));
+});
 
 test("a card that Oh My Pi drops during its save does not count as saved, though a later line is still the last", async () => {
   const journal = new ConfirmedJournal();

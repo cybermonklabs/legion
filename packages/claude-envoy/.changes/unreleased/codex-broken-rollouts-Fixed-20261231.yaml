@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A Codex session no longer waits without end where two rollouts of its thread name each other: outside a
+  pod it goes on after a minute, as for each other source that cannot be read. A fork takes mail again
+  where the first row of the rollout behind it is no header, or names a negative place. The refusal for
+  a rollout of the running thread names its file, and one damaged rollout is logged once where
+  `CODEX_HOME` lies behind a link.
+time: 2026-12-31T09:30:00Z
+custom:
+  Issue: INFRA-8612

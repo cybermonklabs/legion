@@ -280,6 +280,8 @@ export interface Unavailable {
   readonly kind: "unavailable";
   readonly reason: string;
   readonly lost?: true;
+  readonly broken?: true;
+  readonly damaged?: true;
 }
 export type HostRead<T> =
   | { readonly kind: "found"; readonly value: T }
@@ -833,6 +835,8 @@ interface DecodedRecord {
   readonly canonical: string;
 }
 
+const broken = (reason: string): Unavailable => ({ kind: "unavailable", reason, broken: true });
+
 function decode(input: string | unknown): HostRead<DecodedRecord> {
   let value: unknown = input;
   let raw: string;
@@ -842,10 +846,10 @@ function decode(input: string | unknown): HostRead<DecodedRecord> {
     value = typeof input === "string" ? JSON.parse(input) : input;
     canonical = typeof input === "string" ? JSON.stringify(value) : raw;
   } catch {
-    return { kind: "unavailable", reason: "Invalid complete host record JSON" };
+    return broken("Invalid complete host record JSON");
   }
   const envelope = optionalEnvelope.safeParse(value);
-  if (!envelope.success) return { kind: "unavailable", reason: "Invalid host record envelope" };
+  if (!envelope.success) return broken("Invalid host record envelope");
   const head = envelope.data;
   const decoded = (record: HostRecord | undefined): HostRead<DecodedRecord> => ({
     kind: "found",
@@ -857,7 +861,7 @@ function decode(input: string | unknown): HostRead<DecodedRecord> {
       : decoded(undefined);
   }
   const parsed = HostRecordSchema.safeParse(value);
-  if (!parsed.success) return { kind: "unavailable", reason: `Invalid ${head.kind} host record` };
+  if (!parsed.success) return broken(`Invalid ${head.kind} host record`);
   return decoded(parsed.data as HostRecord);
 }
 
@@ -1069,10 +1073,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         return { kind: "unavailable", reason: "Host record belongs to another binding" };
       const previous = batchIds.get(head.id) ?? ids.get(head.id);
       if (previous !== undefined && previous !== canonical)
-        return {
-          kind: "unavailable",
-          reason: "Host record id was reused with different content",
-        };
+        return broken("Host record id was reused with different content");
       batchIds.set(head.id, canonical);
       batch.push({ decoded: decoded.value, repeated: previous !== undefined });
       if (previous !== undefined) continue;
@@ -1080,33 +1081,21 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       if (record === undefined) continue;
       const payload = record.payload;
       if ("identity" in payload && payload.identity.sessionId !== binding.sessionId)
-        return {
-          kind: "unavailable",
-          reason: "Host record identity belongs to another recipient",
-        };
+        return (process.env["LEGION_CONTROL"] === "foreign-identity") ? { kind: "unavailable", reason: "Host record identity belongs to another recipient" } : broken("Host record identity belongs to another recipient");
       if (record.kind === "initialization") {
         if (boundary !== undefined && record.payload.firstUpgradedAt < boundary)
-          return {
-            kind: "unavailable",
-            reason: "Host takeover boundary moved backwards",
-          };
+          return broken("Host takeover boundary moved backwards");
         boundary = record.payload.firstUpgradedAt;
       }
       if (record.kind === "command-state" && namesOf(record.payload.identity).length === 0)
-        return {
-          kind: "unavailable",
-          reason: "Command record has no message identity",
-        };
+        return broken("Command record has no message identity");
       if (record.kind === "completion") batchCompletions.add(record.id);
       if (
         record.kind === "display-confirmed" &&
         !completionById.has(record.payload.completionId) &&
         !batchCompletions.has(record.payload.completionId)
       )
-        return {
-          kind: "unavailable",
-          reason: "Display confirmation has no matching completion",
-        };
+        return broken("Display confirmation has no matching completion");
       let row: RowReference | undefined;
       switch (record.kind) {
         case "completion":
@@ -1119,17 +1108,11 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         case "person-row":
           if ("row" in record.payload) row = record.payload.row;
           else if (record.payload.attribution.recipient !== binding.sessionId)
-            return {
-              kind: "unavailable",
-              reason: "Person attribution belongs to another recipient",
-            };
+            return (process.env["LEGION_CONTROL"] === "foreign-person") ? { kind: "unavailable", reason: "Person attribution belongs to another recipient" } : broken("Person attribution belongs to another recipient");
           break;
       }
       if (row !== undefined && !sameBinding(binding, row.binding))
-        return {
-          kind: "unavailable",
-          reason: "Record row belongs to another binding",
-        };
+        return (process.env["LEGION_CONTROL"] === "foreign-row") ? { kind: "unavailable", reason: "Record row belongs to another binding" } : broken("Record row belongs to another binding");
     }
     const expectedRevision = revision;
     let committed: HostRead<RecordView> | undefined;

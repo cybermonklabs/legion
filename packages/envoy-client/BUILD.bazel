@@ -679,3 +679,45 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_foreign_identity",
+    size = "small",
+    srcs = ["src/host/records-projection.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/records-projection.test.ts", "-t", "'is broken where its message does'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "foreign-identity"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_foreign_person",
+    size = "small",
+    srcs = ["src/host/records-projection.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/records-projection.test.ts", "-t", "'is broken where its person.s row does'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "foreign-person"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_foreign_row",
+    size = "small",
+    srcs = ["src/host/records-projection.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/records-projection.test.ts", "-t", "'is broken where its line does'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "foreign-row"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
