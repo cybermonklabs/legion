@@ -1691,7 +1691,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.deps.Store.Pool.InSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
@@ -1721,10 +1721,6 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page), read.billingOwner && !read.steps, "")
-}
-
-func (s *server) inReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
-	return s.deps.Store.Pool.InSnapshot(ctx, read)
 }
 
 const plainReadWorkMem = "32MB"
@@ -1987,7 +1983,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 
 	var through int64
 	var complete bool
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.deps.Store.Pool.InSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {

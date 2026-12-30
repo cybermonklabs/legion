@@ -118,16 +118,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A source's question-map scope, revisions, body and copy sources share one read-only repeatable-read snapshot, so a concurrent edit cannot pair a new validator with an older answer.
   For `GET /api/v1/references/questions`, opening statements share the transaction's begin round trip, and copy-source reads share its commit round trip; without pending copies, the transaction commits separately.
-  A `store.ReadSnapshot` judges every opening, middle and closing batch before sending it, with the same Read-only statement and row-connection refusals as `store.Pool.Snapshot`.
-  A streamed issue list retains its connection until its final display trees are shaped, then releases it before writing the last block; a page releases its connection before shaping its display trees.
-  `GET /api/v2/asks?source=` uses `store.Pool.Snapshot`.
+  `GET /api/v2/asks?source=` reads its question map in a `store.Pool.Snapshot`, with a begin and a commit of its own.
   A direct document map without pending copies uses one statement and no explicit map transaction.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.
-
-- Document loads and compaction read through checked connections of their separate pools, without the shared pool's nested-acquire guard.
-  Their single reads refuse raw row connections, and a raw room-lock loan cannot contaminate a later judged read.
-  Compaction cleanup uses a fresh background transaction state, with no request commit steps.
-  Document-load and compaction idle bounds are armed in the same message as BEGIN.
 
 - Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
   A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.
@@ -187,6 +180,8 @@ The three share one module, which pins their dependency versions, and one image;
   The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.
   A transaction lock passes on at the commit, so a writer's versions are in flight on its room's cursor across the commit, and a decision under the document's lock waits until every recording lands or drops; each recording keeps the cursor that received it, including one transferred from a load.
   A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
+
+- Compaction reads the document in a Snapshot and holds no room lock while it folds.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

@@ -85,7 +85,7 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 	const limit = 5
 	keys := fixture.keys[:limit]
 	most := limit
-	if err := fixture.server.inReadSnapshot(t.Context(), func(tx pgx.Tx) error {
+	if err := fixture.server.deps.Store.Pool.InSnapshot(t.Context(), func(tx pgx.Tx) error {
 		run, batch := newIssueRun(keys), &pgx.Batch{}
 		run.queue(batch)
 		err := tx.SendBatch(t.Context(), batch).Close()

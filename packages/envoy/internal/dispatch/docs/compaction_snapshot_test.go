@@ -41,19 +41,15 @@ func TestCompactionForgetsOnlyAfterItsRoomLockWithoutRequestCommitSteps(t *testi
 	if _, err := holder.Exec(t.Context(), "lock table doc_compaction_owed in access share mode"); err != nil {
 		t.Fatal(err)
 	}
-	config := database.Pool.Config()
-	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-	raw, err := pgxpool.NewWithConfig(t.Context(), config)
+	impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	})
+	pool, err := impatient.Pool.Compaction()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(raw.Close)
 	var backend uint32
-	if err := raw.QueryRow(t.Context(), "select pg_backend_pid()").Scan(&backend); err != nil {
-		t.Fatal(err)
-	}
-	pool, err := store.Separate(raw, nil)
-	if err != nil {
+	if err := pool.QueryRow(t.Context(), "select pg_backend_pid()").Scan(&backend); err != nil {
 		t.Fatal(err)
 	}
 	type result struct {

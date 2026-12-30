@@ -191,7 +191,7 @@ func queryOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (
 	rows, err := conn.Query(ctx, sql, args...)
 	if err != nil {
 		conn.Release()
-		return rows, err
+		return failedRows(err), err
 	}
 	return &heldRows{trackedRows{Rows: rows, release: conn.Release}}, nil
 }
@@ -457,8 +457,9 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // second connection from the shared pool is exactly what deadlocks it (poolguard.ErrNestedAcquire), so
 // the loads have their own, opened on demand and closed with this pool: one per store, not one
 // per caller who wants to read a document.
-func (p *Pool) Rooms() (*pgxpool.Pool, error) {
-	return p.separate(&p.rooms, roomsPool, nil)
+func (p *Pool) Rooms() (SeparatePool, error) {
+	pool, err := p.separate(&p.rooms, roomsPool, nil)
+	return SeparatePool{pool: pool}, err
 }
 
 // RoomAppends is where a document room stores its browser updates: a batch of one room's queued
@@ -1507,8 +1508,9 @@ const compactionPoolSize = 2
 // on the rooms pool its read would queue a room's load behind a log it is folding; on a pool of
 // its own it takes neither. Like the rooms pool it is outside the nested-acquire guard, because a
 // separate pool cannot close the cycle the guard prevents.
-func (p *Pool) Compaction() (*pgxpool.Pool, error) {
-	return p.separate(&p.compaction, compactionPool, nil)
+func (p *Pool) Compaction() (SeparatePool, error) {
+	pool, err := p.separate(&p.compaction, compactionPool, nil)
+	return SeparatePool{pool: pool}, err
 }
 
 // compactionApplicationName is how a connection of the compaction pool (Pool.Compaction) names

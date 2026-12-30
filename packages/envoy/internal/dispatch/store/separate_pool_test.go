@@ -16,17 +16,17 @@ import (
 func separateTestPool(t *testing.T, database *Store, kind poolKind) SeparatePool {
 	t.Helper()
 	database.Pool.poolSizes[kind] = 1
-	var raw *pgxpool.Pool
+	var pool SeparatePool
 	var err error
 	if kind == roomsPool {
-		raw, err = database.Pool.Rooms()
+		pool, err = database.Pool.Rooms()
 	} else {
-		raw, err = database.Pool.Compaction()
+		pool, err = database.Pool.Compaction()
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	return SeparatePool{pool: raw}
+	return pool
 }
 
 func TestASeparatePoolSnapshotNeverRunsWhatItsRawBorrowerPrepared(t *testing.T) {
@@ -193,6 +193,16 @@ func TestASeparatePoolReadNeverHandsOutItsConnection(t *testing.T) {
 	scanner.refused = false
 	if err := pool.QueryRow(ctx, "select 1").Scan(scanner); err != nil || !scanner.refused {
 		t.Errorf("QueryRow scanner got %v, refused=%t", err, scanner.refused)
+	}
+	failed, err := pool.Query(ctx, "select $1::int")
+	if err == nil {
+		t.Fatal("a statement without its argument was sent")
+	}
+	if failed.Conn() != nil {
+		t.Error("the rows of a failed send handed out their connection")
+	}
+	if failed.Err() == nil {
+		t.Error("the rows of a failed send hold no error")
 	}
 	var control *TransactionControlError
 	if err := pool.QueryRow(ctx, "commit").Scan(); !errors.As(err, &control) {

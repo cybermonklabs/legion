@@ -496,7 +496,7 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	steps, billingOwner := slices.Contains(filters.Include, "steps"), slices.Contains(filters.Include, "billing_owner_email")
 	var page laterIssuePage
 	if steps {
-		err = s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+		err = s.deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
 			if ctx, viewer, err = issueListSnapshotViewer(r, tx); err != nil {
 				return err

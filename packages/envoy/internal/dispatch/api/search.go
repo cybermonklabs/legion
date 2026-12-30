@@ -977,7 +977,7 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+		tx, err := s.deps.Store.Pool.Snapshot(ctx)
 		if err != nil {
 			return nil, err
 		}

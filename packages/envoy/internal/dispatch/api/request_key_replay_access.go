@@ -291,7 +291,7 @@ func (s *server) heldAnswerNow(r *http.Request, held heldRequestKey) (now heldRe
 	if !ok {
 		return held, false, errNoAdmittedCaller
 	}
-	err = s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err = s.deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		readable, err := readableKeptNames(ctx, tx, caller, places)
 		if err != nil {
 			return err

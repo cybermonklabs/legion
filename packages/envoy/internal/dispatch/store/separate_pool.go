@@ -14,11 +14,11 @@ import (
 // the pool itself is.
 type SeparatePool struct{ pool *pgxpool.Pool }
 
-// Separate is the SeparatePool of a pool that opened, and passes on the error of one that did not:
-// Separate(pool.Rooms()).
-func Separate(pool *pgxpool.Pool, err error) (SeparatePool, error) {
-	return SeparatePool{pool: pool}, err
-}
+// Config returns a copy of the separate pool's configuration.
+func (s SeparatePool) Config() *pgxpool.Config { return s.pool.Config() }
+
+// Stat returns the separate pool's current statistics.
+func (s SeparatePool) Stat() *pgxpool.Stat { return s.pool.Stat() }
 
 func (s SeparatePool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if _, err := admittedClass(sql, args); err != nil {

@@ -494,7 +494,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 func readKeyedListing(ctx context.Context, s *server, statement string, arguments []any, page *issuePage) ([]displaymodel.IssueSummary, int, error) {
 	var issues []displaymodel.IssueSummary
 	total := 0
-	err := s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		keys, err := readIssueKeys(ctx, tx, statement, arguments...)
 		if err != nil {
 			return err

@@ -25,7 +25,7 @@ func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases, in
 }
 
 func (s *Service) compactionSweepPass(ctx context.Context) {
-	pool, err := store.Separate(s.store.Pool.Compaction())
+	pool, err := s.store.Pool.Compaction()
 	if err != nil {
 		s.log().Error("dispatch: document compaction sweep", "error", err)
 		return

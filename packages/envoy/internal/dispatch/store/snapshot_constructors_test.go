@@ -18,7 +18,7 @@ func TestASnapshotOnASeparatePoolKeepsItsBoundsAndRefusals(t *testing.T) {
 		config.ConnConfig.RuntimeParams[idleTransactionSetting] = "400"
 	})
 	for _, idle := range []time.Duration{0, time.Minute} {
-		rooms, err := Separate(database.Pool.Rooms())
+		rooms, err := database.Pool.Rooms()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,9 +88,14 @@ func TestADedicatedSnapshotConnectionOwnsItsJudgedStatements(t *testing.T) {
 
 func TestInSnapshotCommitsAndCleansUpBothCallbackResults(t *testing.T) {
 	t.Parallel()
-	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.MaxConns = 1 })
+	trips := &sentTrips{}
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		config.ConnConfig.Tracer = trips
+	})
 	refused := errors.New("the read's own error")
 	for _, answer := range []error{nil, refused} {
+		trips.take()
 		err := database.Pool.InSnapshot(t.Context(), func(tx pgx.Tx) error {
 			var one int
 			if err := tx.QueryRow(t.Context(), "select 1").Scan(&one); err != nil {
@@ -100,6 +105,14 @@ func TestInSnapshotCommitsAndCleansUpBothCallbackResults(t *testing.T) {
 		})
 		if !errors.Is(err, answer) {
 			t.Errorf("callback answered %v, got %v", answer, err)
+		}
+		sent := trips.take()
+		end := "query: commit"
+		if answer != nil {
+			end = "query: rollback"
+		}
+		if len(sent) == 0 || sent[len(sent)-1] != end {
+			t.Errorf("callback answered %v and sent %q, want it to end with %q", answer, sent, end)
 		}
 		if acquired := database.Pool.Stat().AcquiredConns(); acquired != 0 {
 			t.Fatalf("callback kept %d connections", acquired)

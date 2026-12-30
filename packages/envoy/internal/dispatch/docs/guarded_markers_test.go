@@ -917,7 +917,7 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 		{"readCompaction", func(t *testing.T, p *PgVersioned, r string) []byte {
 			appendUpdates(t, p, r, emptyUpdateV1)
 			ageUpdatesThrough(t, p.store, r, everyVersion, time.Hour)
-			pool, err := store.Separate(p.store.Pool.Compaction())
+			pool, err := p.store.Pool.Compaction()
 			if err != nil {
 				t.Fatal(err)
 			}
