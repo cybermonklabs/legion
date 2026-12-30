@@ -209,7 +209,8 @@ func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo stri
 // RecordProjectRepository reads repo from GitHub as the branch pass does, when a project's write
 // names it as the default repository: it records the repository's default branch and, for each
 // project that names repo, GitHub's id of it, so a project's id is recorded at its setup. Where it
-// fails, it stores no wait, so the next branch pass tries the repository again.
+// fails, it stores no wait and leaves the one of an earlier pass, so the next branch pass tries the
+// repository again unless that wait still runs.
 func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string) error {
 	_, err := recordRepositoryFromGitHub(githubrate.WithCaller(ctx, "repository_branches"), pool, broker, client, repo)
 	return err
