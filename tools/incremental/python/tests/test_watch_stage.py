@@ -2583,7 +2583,7 @@ def test_that_a_directory_is_there_which_it_made_is_no_find(
     assert (record["own_changed"], record["own_seen"], record["links"]) == (["out/"], [], [])
 
 
-LISTS: dict[str, tuple[str, list[str] | None]] = {
+HAD: dict[str, tuple[str, list[str] | None]] = {
     "none": ("", []),
     "that directory": ("os.listdir('data/given')", ["data/given"]),
     "one below it": ("next(os.scandir('data/given/more'))", ["data/given/more"]),
@@ -2599,7 +2599,7 @@ LISTS: dict[str, tuple[str, list[str] | None]] = {
 }
 
 
-@pytest.mark.parametrize("case", LISTS)
+@pytest.mark.parametrize("case", HAD)
 def test_which_names_it_had_is_said_where_it_adds_one_to_what_it_declared(
     case: str, root: pathlib.Path, stage: Finish
 ) -> None:
@@ -2614,7 +2614,7 @@ def test_which_names_it_had_is_said_where_it_adds_one_to_what_it_declared(
     )
     host = types.ModuleType("host")
     exec(code, vars(host))
-    line, lists = LISTS[case]
+    line, lists = HAD[case]
 
     def work() -> None:
         pathlib.Path("data/given/before.txt").touch()
@@ -2624,6 +2624,84 @@ def test_which_names_it_had_is_said_where_it_adds_one_to_what_it_declared(
     files, dirs = ["data/given/more/one.txt"], ["data/given", "data/given/more"]
     record = stage(work, files=files, dirs=dirs)
     assert record["own_lists"] == lists
+
+
+# What happens in `data`, where `old` was before the stage began, and whether it is said.
+BEFORE_ITS_OWN = {
+    "the host's list": ("host.lists('data'); add('data/own')", False),
+    "its own list": ("os.listdir('data'); add('data/own')", False),
+    "a list read to its end": ("[*os.scandir('data')]; add('data/own')", False),
+    "and it takes that away": (
+        "os.listdir('data'); add('data/own'); os.remove('data/own')",
+        False,
+    ),
+    "another one takes the old one away": (
+        "host.lists('data'); add('data/own'); others(os.remove, 'data/old')",
+        True,
+    ),
+    "another one puts a directory in its place": (
+        "os.listdir('data'); add('data/own')\n"
+        "others(os.remove, 'data/old'); others(os.mkdir, 'data/old')",
+        True,
+    ),
+    "another one was there at the list": (
+        "others(add, 'data/x'); os.listdir('data'); others(os.remove, 'data/x'); add('data/own')",
+        True,
+    ),
+    "and the time of the directory was put back, as an archive does": (
+        "others(add, 'data/x'); os.listdir('data'); others(os.remove, 'data/x')\n"
+        "others(lambda path: os.utime(path, (1, 1)), 'data'); add('data/own')",
+        True,
+    ),
+    "a list after it": (
+        "os.listdir('data'); add('data/own'); others(add, 'data/x')\n"
+        "os.listdir('data'); others(os.remove, 'data/x')",
+        True,
+    ),
+    "the host's list after it": (
+        "host.lists('data'); add('data/own'); others(add, 'data/x')\n"
+        "host.lists('data'); others(os.remove, 'data/x')",
+        True,
+    ),
+    "a list that is read after it": (
+        "names = os.scandir('data'); add('data/own'); others(add, 'data/x')\n"
+        "[*names]; others(os.remove, 'data/x')",
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", BEFORE_ITS_OWN)
+def test_names_that_it_had_before_its_own_change_are_said_where_others_changed_some(
+    case: str, root: pathlib.Path, stage: Finish
+) -> None:
+    def add(path: str) -> None:
+        pathlib.Path(path).touch()
+
+    def others(does: Callable[[str], object], path: str) -> None:
+        with _hooks.quiet():
+            does(path)
+
+    (root / "data").mkdir()
+    (root / "data/old").touch()
+    time.sleep(0.05)  # older than the stage by more than a tick of the clock
+    code = "import os\ndef lists(path): return os.listdir(path)"
+    host = types.ModuleType("host")
+    exec(compile(code, str(root / "host/a.py"), "exec"), vars(host))
+    lines, is_said = BEFORE_ITS_OWN[case]
+    names = {"os": os, "host": host, "add": add, "others": others}
+    record = stage(lambda: exec(lines, names), files=["data/old"], dirs=["data"])
+    assert record["own_lists"] == (["data"] if is_said else [])
+
+
+def test_the_names_of_a_large_directory_that_it_had_are_compared_too(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_stage, "_LARGE_DIRECTORY", 0)
+    (root / "data").mkdir()
+    time.sleep(0.05)
+    record = stage(lambda: (os.listdir("data"), pathlib.Path("data/own").touch()), dirs=["data"])
+    assert record["own_lists"] == []
 
 
 def test_which_names_it_had_is_not_said_where_it_adds_none(

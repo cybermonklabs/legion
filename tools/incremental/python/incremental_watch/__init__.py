@@ -82,6 +82,10 @@ Nothing names these:
 - a module that is added to an archive on `sys.path`, and the archive from which the host itself
   imports the project: `code.zip`;
 - what a load read before another one began in another thread, as there is one load at a time;
+- what a process used that was forked while the project loads:
+  `multiprocessing.get_context("fork").Pool(1).map(os.path.getsize, ["words.txt"])` in a module;
+- what a started program asks of the C library by a handle of its own:
+  `ctypes.CDLL("libc.so.6").access(b"words.txt", 0)` in a script. In the stage itself it is heard;
 - which library read a file, where a function of the host called it for the project:
   `asked_by_libraries` has it only where the project, or a library that the project called, did.
   Not tried: a pickled object of a library that itself reads and keeps a file while it is unpickled;
