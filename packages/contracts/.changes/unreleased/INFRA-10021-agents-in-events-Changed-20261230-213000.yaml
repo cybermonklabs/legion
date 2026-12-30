@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The payload type of `subscription.remove_requested` and `subscription.removed` has an optional `session_id`, because Dispatch leaves it out for a reader who may not see that agent. `claimHolds` answers by the `holder_state` of the issue read for each holder that is not a person, so a claim whose holder reads as the system actor `dispatch` counts as lapsed where the state is `gone`.
+time: 2026-12-30T21:30:00Z
+custom:
+  Issue: INFRA-10021

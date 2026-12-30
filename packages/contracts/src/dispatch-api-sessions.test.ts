@@ -146,3 +146,13 @@ test("subscription.removed payload schemas preserve reported when present and al
   expect(tolerantFalse.reported).toBe(false);
   expect(SubscriptionRemovedEventPayloadSchema.parse(base).reported).toBeUndefined();
 });
+
+test("the payload schemas of the subscription events allow an event that names no session", () => {
+  const unnamed = {
+    by: { kind: "user" as const, id: "alice" },
+    topics: ["notifications.dispatch.issue.DSP-1.>"],
+    pending: true,
+  };
+  expect(WrittenSubscriptionRemovedEventPayloadSchema.parse(unnamed)).toEqual(unnamed);
+  expect(SubscriptionRemovedEventPayloadSchema.parse(unnamed)).toEqual(unnamed);
+});

@@ -29,10 +29,62 @@ const JUDGED = [
   ...named(["issue.closed", "issue.created", "issue.updated"], "claim.actor"),
 ];
 
-const NOT_JUDGED = [
-  ...named(COMMENT_EVENTS, "ask_sessions", "author", "deleted_by", "resolved_by"),
-  ...named(MESSAGE_EVENTS, "author", "deleted_by", "deliveries[].requested_by"),
+const ASK_EVENTS = [
+  "ask.anchor_refreshed",
+  "ask.answered",
+  "ask.asked_of",
+  "ask.edited",
+  "ask.handed_back",
+  "ask.opened",
+  "ask.resolved",
 ];
+
+const FOLLOWER_EVENTS = [
+  "ask.follower_added",
+  "ask.follower_removed",
+  "thread.follower_added",
+  "thread.follower_removed",
+];
+
+const AS_STORED: Readonly<Record<string, readonly string[]>> = {
+  "who wrote, decided or asked": [
+    ...named(ASK_EVENTS, "answer.act.session", "approval.approved.by", "author"),
+    ...named(ASK_EVENTS, "last_reply.author", "resolution.actor"),
+    ...named(["ask.answered"], "previous_answer.act.session"),
+    ...named(["ask.edited"], "edited_by", "rewrite.asked_by"),
+    ...named(["block.invalid", "block.repaired"], "disturbed_by"),
+    ...named(COMMENT_EVENTS, "author", "deleted_by", "reply_block.deleted_by", "resolved_by"),
+    ...named(MESSAGE_EVENTS, "author", "deleted_by", "reply_block.deleted_by"),
+    ...named(MESSAGE_EVENTS, "deliveries[].requested_by"),
+    ...named(FOLLOWER_EVENTS, "by"),
+    ...named(["subscription.remove_requested", "subscription.removed"], "by"),
+    ...named(["issue.closed", "issue.created", "issue.updated"], "created_by"),
+    ...named(["controller.feed"], "write.actor"),
+    ...named(["deploy.written"], "recorded_by.act.session", "recorded_by.origin.session_title"),
+    ...named(["document.retired"], "superseded_approval.approved_by"),
+    ...named(["settings.architecture_source.updated"], "source.created_by"),
+    ...named(["settings.repo_project.updated"], "mapping.created_by"),
+    ...named(["settings.spec_source.updated"], "source.created_by"),
+  ],
+  "who follows a conversation": [
+    ...named(COMMENT_EVENTS, "ask_sessions"),
+    ...named(FOLLOWER_EVENTS, "session_id"),
+  ],
+  "who works for a project or on an issue": [
+    ...named(["issue.role_holders_changed"], "holders[].session", "previous_holders[].session"),
+    ...named(["project.controller_changed"], "previous_session", "session"),
+    ...named(["step.recorded"], "session"),
+  ],
+  "an agent whose event goes only to those who may see it": named(
+    ["user_agent_state.updated"],
+    "session_id"
+  ),
+  "a member of the answer to a write, which no event has": named(
+    ["project.created", "project.updated"],
+    "write_recipients.items[].attempts[].session_id",
+    "write_recipients.items[].session_id"
+  ),
+};
 
 function eventsType(): { readonly checker: ts.TypeChecker; readonly event: ts.Type } {
   const entry = path.join(import.meta.dir, "dispatch-api-events.ts");
@@ -61,10 +113,22 @@ function agentPaths(): string[] {
     if (property === undefined) throw new Error(`an event has no ${name}`);
     return checker.getTypeOfSymbol(property);
   };
+  const isActor = (type: ts.Type): boolean => {
+    const kind = checker.getPropertyOfType(checker.getNonNullableType(type), "kind");
+    if (kind === undefined) return false;
+    const kinds = checker.getTypeOfSymbol(kind);
+    return (kinds.isUnion() ? kinds.types : [kinds]).some(
+      (literal) => literal.isStringLiteral() && literal.value === "session"
+    );
+  };
   const found = new Set<string>();
   const walk = (type: ts.Type, at: string, above: readonly ts.Type[]): void => {
     if (above.includes(type)) return;
     const within = [...above, type];
+    if (isActor(type)) {
+      found.add(at);
+      return;
+    }
     if (type.isUnion()) {
       for (const part of type.types) walk(part, at, within);
       return;
@@ -74,13 +138,6 @@ function agentPaths(): string[] {
       for (const item of checker.getTypeArguments(type as ts.TypeReference)) {
         walk(item, `${at}[]`, within);
       }
-      return;
-    }
-    const kind = checker.getPropertyOfType(type, "kind");
-    const kinds = kind === undefined ? undefined : checker.getTypeOfSymbol(kind);
-    const literals = kinds === undefined ? [] : kinds.isUnion() ? kinds.types : [kinds];
-    if (literals.some((literal) => literal.isStringLiteral() && literal.value === "session")) {
-      found.add(at);
       return;
     }
     for (const property of checker.getPropertiesOfType(type)) {
@@ -106,6 +163,6 @@ function agentPaths(): string[] {
   return [...found].sort();
 }
 
-test("each path of an event to an agent is judged for its reader or left with its reason", () => {
-  expect(agentPaths()).toEqual([...JUDGED, ...NOT_JUDGED].sort());
-}, 60_000);
+test("each path of an event to an agent is judged for its reader, or goes out as stored for a known reason", () => {
+  expect(agentPaths()).toEqual([...JUDGED, ...Object.values(AS_STORED).flat()].sort());
+});
