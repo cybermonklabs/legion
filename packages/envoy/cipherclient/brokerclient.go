@@ -51,6 +51,9 @@ const (
 	IdentityMetadata              = internal.IdentityMetadata
 	IdentityPool                  = internal.IdentityPool
 	IdentityGitHubActions         = internal.IdentityGitHubActions
+	IdentityDeviceLogin           = internal.IdentityDeviceLogin
+	IdentityPane                  = internal.IdentityPane
+	DeviceLoginFileVar            = internal.DeviceLoginFileVar
 )
 
 const (

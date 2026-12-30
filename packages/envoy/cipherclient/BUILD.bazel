@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "cipherclient",
-    srcs = ["brokerclient.go"],
+    srcs = [
+        "brokerclient.go",
+        "credential.go",
+    ],
     importpath = "github.com/sjawhar/envoy/cipherclient",
     visibility = ["//visibility:public"],
     deps = [

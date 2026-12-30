@@ -179,7 +179,8 @@ func (e *RefusedError) PodSessionUnregistered() bool {
 
 func IsFinalRefusal(err error) bool {
 	var refused *RefusedError
-	return (errors.As(err, &refused) && refused.Permanent()) || errors.Is(err, ErrSignInEnded)
+	return (errors.As(err, &refused) && refused.Permanent()) || errors.Is(err, ErrSignInEnded) ||
+		errors.Is(err, ErrDeviceLoginEnded) || errors.Is(err, ErrDeviceLoginReplaced)
 }
 
 type UnavailableError struct {

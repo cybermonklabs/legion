@@ -30,6 +30,21 @@ const (
 	DeviceLoginFileVar = "AGENT_SECRETS_DEVICE_LOGIN_FILE"
 )
 
+// ErrDeviceLoginEnded means the broker no longer honours the device login, so no later trade of it succeeds.
+var ErrDeviceLoginEnded = errors.New("the device login has ended")
+
+// ErrDeviceLoginReplaced means the device-login file holds another login than the one this process traded.
+var ErrDeviceLoginReplaced = errors.New("the device-login file holds another login")
+
+type deviceLoginOver struct {
+	text string
+	kind error
+}
+
+func (e *deviceLoginOver) Error() string { return e.text }
+
+func (e *deviceLoginOver) Unwrap() error { return e.kind }
+
 // DeviceLoginIdentity is this machine's device login, kept in the file DeviceLoginFile names.
 type DeviceLoginIdentity struct {
 	path   string
@@ -149,7 +164,7 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 			return errors.New("could not compute the device login key's thumbprint")
 		}
 		if current != thumbprint {
-			return fmt.Errorf("%s holds another login than the one this process started with, since %s ran again; start a new session to trade the new one: the secrets broker keeps a session's name for the principal that wrote under it, and each Dispatch sign-in is a principal of its own, as is each person's machine login, so this session started again is refused, except where a machine login replaced the same person's machine login, which this process cannot tell, since the login file names no person", deviceLoginFileNamed, deviceLoginCommand)
+			return &deviceLoginOver{kind: ErrDeviceLoginReplaced, text: fmt.Sprintf("%s holds another login than the one this process started with, since %s ran again; start a new session to trade the new one: the secrets broker keeps a session's name for the principal that wrote under it, and each Dispatch sign-in is a principal of its own, as is each person's machine login, so this session started again is refused, except where a machine login replaced the same person's machine login, which this process cannot tell, since the login file names no person", deviceLoginFileNamed, deviceLoginCommand)}
 		}
 		original := login
 		least := leastAccessLifeMs(leastLife, login.accessLifeSeconds)
@@ -283,7 +298,7 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 	if response.StatusCode != http.StatusOK {
 		code := deviceLoginString(fields["error"])
 		if code == "invalid_grant" && (response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnauthorized) {
-			return deviceLoginRecord{}, fmt.Errorf("the secrets broker no longer honours %s: it was revoked or ran out; run: %s", d.Describe(), deviceLoginCommandFor(login.dispatchScopes))
+			return deviceLoginRecord{}, &deviceLoginOver{kind: ErrDeviceLoginEnded, text: fmt.Sprintf("the secrets broker no longer honours %s: it was revoked or ran out; run: %s", d.Describe(), deviceLoginCommandFor(login.dispatchScopes))}
 		}
 		if response.StatusCode/100 == 4 && code != "" {
 			var description string

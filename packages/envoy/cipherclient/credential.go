@@ -20,6 +20,17 @@ type SessionCredential = internal.SessionCredential
 // ErrNoBrokerRoute means the environment names no broker or no identity to trade.
 var ErrNoBrokerRoute = internal.ErrNoBrokerRoute
 
+// ErrDeviceLoginEnded means the broker no longer honours this machine's device login: it was
+// revoked, ran out, or its refresh token was spent again after the broker replaced it.
+var ErrDeviceLoginEnded = internal.ErrDeviceLoginEnded
+
+// ErrDeviceLoginReplaced means the device-login file now holds another login than the one this
+// process traded, so this process needs a new session to trade it.
+var ErrDeviceLoginReplaced = internal.ErrDeviceLoginReplaced
+
+// IsFinalRefusal reports whether a trade failed in a way no retry cures.
+func IsFinalRefusal(err error) bool { return internal.IsFinalRefusal(err) }
+
 // BrokerRoute checks whether the environment names the broker and the identity to trade,
 // or names the token-file identity. When no route is configured, it wraps ErrNoBrokerRoute.
 func BrokerRoute(getenv func(string) string) error { return internal.BrokerRoute(getenv) }
