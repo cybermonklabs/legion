@@ -1075,10 +1075,10 @@ The relay's first receipt for a sequence at or below its stream's H counts in `e
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing; a copy whose first answer comes while no client entry of the message is open is a new delivery, which counts a receipt only where the relay counted none for that message ("Outcomes", `refused`, above).
 In one case a later receipt in the same relay counts again: the server lost the session's consumer, and a registration made it again from a start below messages that the relay had completed and a floor had passed, because it had no resume point or because the session's resume record lowered its start.
 The relay has forgotten those messages by then, and its boundary stays where it was, because no create of the relay's own made that consumer.
-So each of them comes again and counts `received` and `done` a second time.
+So each of them comes again and counts a receipt and `done` a second time: the receipt is `received` above the boundary, and a hand-over receipt at or below it.
 `PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back, as its last update answered.
-It classifies copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`.
-Neither a boundary nor a prior-delivered position from another stream classifies a new stream's messages.
+It classifies copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`, and after a restart that found its stream replaced, so does one at or below the old consumer's position.
+No boundary from another stream classifies a new stream's messages, and no other prior-delivered position does.
 A consumer is created by the stream's name, so a restart that creates one reads the stream's identity again after the create.
 Where that read fails, or finds another stream than the start names or none, the restart starts no pull and is retried (`bus.UnconfirmedCreateError`), as it is where a consumer it adopted could not be given its filter, so messages of a stream made again between the restart's plan and its create are not counted under the old stream's identity, where a done sequence would fold them and hold back their role receipts.
 The read is a check and no binding: it says nothing of a stream made again after it was answered.
