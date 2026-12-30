@@ -5,6 +5,8 @@ body: |-
   put it on the page.
   It compares the embedded texts with up to two parallel workers of PostgreSQL.
   A search that names a project its reader may not see compares no embedded text.
+  A search whose time runs out before it sends a read is recorded as timed out, and no longer as
+  failed.
 time: 2026-12-29T07:00:00Z
 custom:
   Issue: INFRA-7377

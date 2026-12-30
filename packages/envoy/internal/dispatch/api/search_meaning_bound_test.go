@@ -516,17 +516,21 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 	safeHorizon(t, served)
 	cut := databaseCut(t, base)
 	fillTextVersionsPast(t, base, cut)
-	requireEnded := func(ctx context.Context, target string) {
+	requireEnded := func(target string, at *asof.Cut) {
 		t.Helper()
+		ctx := t.Context()
+		if at != nil {
+			ctx, target = asof.WithCut(ctx, *at), withAsOf(t, target, *at)
+		}
 		path, query, _ := strings.Cut(target, "?")
 		requireSearchTimedOut(t, searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), path, query)), served.searchSpan(ctx), issue.Key)
 	}
 	plain, phrase := url.Values{"q": {"quillmotor gearbox"}}.Encode(), url.Values{"q": {`"quillmotor gearbox"`}}.Encode()
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
-		requireEnded(t.Context(), path+phrase)
-		requireEnded(asof.WithCut(t.Context(), cut), withAsOf(t, path+plain, cut))
+		requireEnded(path+phrase, nil)
+		requireEnded(path+plain, &cut)
 		served.beforeSearchAskStates = func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.QueryCanceled} }
-		requireEnded(t.Context(), path+plain)
+		requireEnded(path+plain, nil)
 		served.beforeSearchAskStates = nil
 	}
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
@@ -554,7 +558,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		create view public.search_text_versions_fill as
 			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
-		requireEnded(asof.WithCut(t.Context(), cut), withAsOf(t, path+plain, cut))
+		requireEnded(path+plain, &cut)
 	}
 }
 
