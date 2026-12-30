@@ -120,7 +120,8 @@ func requireNoneOf(t *testing.T, what, body string, secrets ...string) {
 }
 
 // TestASessionAnswersAMessageThatItsPersonMayNotRead holds the three writes to the credential that proves the
-// receiving session, and every read to the rule of the session's person.
+// receiving session, and every read to the rule of the session's person. The session reads the reply that it wrote, and
+// its person does not: another person used the session, so its words can come from what that person let it read.
 func TestASessionAnswersAMessageThatItsPersonMayNotRead(t *testing.T) {
 	t.Parallel()
 	rig := newReceiverRig(t)
@@ -210,22 +211,27 @@ func TestASessionAnswersAMessageThatItsPersonMayNotRead(t *testing.T) {
 			}
 			for _, path := range []string{"/api/" + version + "/messages/" + reply, events} {
 				body := awaitHorizonRead(t, rig.database, path, func() string {
-					response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
-					requireTaken(t, "bob reads "+path, response, http.StatusOK)
+					response := rig.send(t, bobAsShared, http.MethodGet, path, nil)
+					requireTaken(t, "the receiving session reads "+path, response, http.StatusOK)
 					return response.Body.String()
 				}, func(body string) bool { return strings.Contains(body, `"id":"`+reply+`"`) }, func(body string) string { return body })
-				requireNoneOf(t, "bob's "+path, body, words, asked, failing)
+				requireNoneOf(t, "the receiving session's "+path, body, words, asked, failing)
 			}
-			conversation := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/agents/"+sharedReceiver+"/messages", nil, "bob")
-			requireTaken(t, "bob reads the session's conversation", conversation, http.StatusOK)
-			requireNoneOf(t, "bob's conversation with the session", conversation.Body.String(), words, asked)
+			requireAnsweredAsMissing(t, "bob's read of the reply that the session wrote in his name", reply, func(message string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/messages/"+message, nil, "bob")
+			})
+			for _, path := range []string{events, "/api/" + version + "/agents/" + sharedReceiver + "/messages"} {
+				read := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
+				requireTaken(t, "bob reads "+path, read, http.StatusOK)
+				requireNoneOf(t, "bob's "+path, read.Body.String(), words, asked, failing, reply, receiverReply)
+			}
 		})
 	}
 }
 
 // TestAReplysNodeNamesNoMessageThatItsReaderMayNotRead reads the node of a reply in a direct conversation: it names the
-// message that it answers as its parent, to a reader of that message alone. An address names a message by its id, and
-// the issue in it is not compared.
+// message that it answers as its parent, to a reader of that message and not to the session that wrote the reply and may
+// not read the message. An address names a message by its id, and the issue in it is not compared.
 func TestAReplysNodeNamesNoMessageThatItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	rig := newReceiverRig(t)
@@ -234,17 +240,16 @@ func TestAReplysNodeNamesNoMessageThatItsReaderMayNotRead(t *testing.T) {
 	reply := createdID(t, sendAsReceiver(t, rig, bobAsShared, sharedReceiver, "", "v1", asked, receiverCalls("v1")["reply"]))
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/references?to=dispatch://" + issue + "/message/" + reply
-		read := func(login string) string {
+		read := func(reader string, response *httptest.ResponseRecorder) string {
 			t.Helper()
-			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
-			requireTaken(t, login+" reads "+path, response, http.StatusOK)
+			requireTaken(t, reader+" reads "+path, response, http.StatusOK)
 			if !strings.Contains(response.Body.String(), reply) {
-				t.Fatalf("%s's %s lacks the reply %s: %s", login, path, reply, response.Body)
+				t.Fatalf("what %s reads at %s lacks the reply %s: %s", reader, path, reply, response.Body)
 			}
 			return response.Body.String()
 		}
-		requireNoneOf(t, "bob's "+path, read("bob"), asked)
-		if sender := read(brokerTestPerson); !strings.Contains(sender, asked) {
+		requireNoneOf(t, "the receiving session's "+path, read("the receiving session", rig.send(t, bobAsShared, http.MethodGet, path, nil)), asked)
+		if sender := read("the sender", rig.asPerson(t, http.MethodGet, path, nil)); !strings.Contains(sender, asked) {
 			t.Errorf("the sender's %s does not name the message %s that the reply answers: %s", path, asked, sender)
 		}
 	}

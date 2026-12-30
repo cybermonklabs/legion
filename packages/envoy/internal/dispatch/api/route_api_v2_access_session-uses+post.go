@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:       scopeDeployment, ProjectOf: projectPathNone,
 		Resource: "session-uses", Kind: kindCollection,
 		Refusals:     []apicode.Refusal{undeclaredKeyRefusal, accessAccountRefusal},
-		NoRequestKey: true, NoSession: true, NoCommand: "program-only:session-uses",
+		NoRequestKey: true, NoSession: true, NoWriteRecipients: true, NoCommand: "program-only:session-uses",
 	}
 })
 

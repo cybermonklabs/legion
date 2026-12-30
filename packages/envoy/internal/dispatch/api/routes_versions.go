@@ -234,6 +234,7 @@ type routeRow struct {
 	BodyLimit             routeBodyLimit
 	RefusesClosedOwner    bool
 	NoRequestKey          bool
+	NoWriteRecipients     bool
 	NoSession             bool
 	AuthorizeRequestKey   func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
