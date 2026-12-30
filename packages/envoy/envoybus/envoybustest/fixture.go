@@ -44,6 +44,8 @@ func AnsweredOnTheWallClock(t testing.TB, options ...ConnectOption) []ConnectOpt
 	return bustest.AnsweredOnTheWallClock(t, options...)
 }
 
+type NoBatches = bustest.NoBatches
+
 func Close(t testing.TB, client *Client) {
 	t.Helper()
 	bustest.Close(t, client)

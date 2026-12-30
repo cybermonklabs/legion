@@ -171,44 +171,50 @@ func writeEnrollment(dir, id string) error {
 func (s *shim) startRenewerWith(enrollmentID string, a *AgentSecrets, env []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.renewing {
+	if s.enrollment == enrollmentID {
 		return
 	}
-	s.renewing = true
+	if s.endRenewal != nil {
+		s.endRenewal()
+	}
+	renewal, end := context.WithCancel(s.loop)
+	s.enrollment, s.endRenewal = enrollmentID, end
 	s.renewers.Add(1)
+	go s.renew(renewal, a, enrollmentID, env)
+}
+
+func (s *shim) renew(ctx context.Context, a *AgentSecrets, enrollmentID string, env []string) {
+	defer s.renewers.Done()
 	args := []string{shimwire.AgentSecretsRenew}
 	if a.TokenFile != "" {
 		args = append(args, "--pod-token-file", a.TokenFile)
 	}
-	go func() {
-		defer s.renewers.Done()
-		for s.loop.Err() == nil {
-			cmd := exec.CommandContext(s.loop, a.Binary, args...)
-			tail := &lastLineWriter{}
-			cmd.Env = env
-			cmd.Stdout = os.Stderr
-			cmd.Stderr = io.MultiWriter(os.Stderr, tail)
-			pid, err := s.children.Start(cmd)
-			if err != nil {
-				s.log.Printf("[worker-shim] agent-secrets: renewer could not start: %v; retrying in %s", err, renewRestartDelay)
-			} else {
-				s.log.Printf("[worker-shim] agent-secrets: renewer started (pid %d)", pid)
-				err := cmd.Wait()
-				s.children.Done(pid)
-				if s.loop.Err() != nil {
-					return
-				}
-				if procgroup.Ended(err).ExitedWith(permanentRenewExitCode) {
-					s.log.Printf("[worker-shim] agent-secrets: renewer permanently refused for enrollment %s (exit %d): %q; not restarting", enrollmentID, permanentRenewExitCode, tail.Last())
-					return
-				}
-				s.log.Printf("[worker-shim] agent-secrets: renewer exited (%v); restarting in %s", err, renewRestartDelay)
-			}
-			select {
-			case <-s.clock.After(renewRestartDelay):
-			case <-s.loop.Done():
+	for ctx.Err() == nil {
+		cmd := exec.CommandContext(ctx, a.Binary, args...)
+		tail := &lastLineWriter{}
+		cmd.Env = env
+		cmd.Stdout = os.Stderr
+		cmd.Stderr = io.MultiWriter(os.Stderr, tail)
+		pid, err := s.children.Start(cmd)
+		if err != nil {
+			s.log.Printf("[worker-shim] agent-secrets: renewer could not start: %v; retrying in %s", err, renewRestartDelay)
+		} else {
+			s.log.Printf("[worker-shim] agent-secrets: renewer started (pid %d) for enrollment %s", pid, enrollmentID)
+			err := cmd.Wait()
+			s.children.Done(pid)
+			if ctx.Err() != nil {
 				return
 			}
+			if procgroup.Ended(err).ExitedWith(permanentRenewExitCode) {
+				s.log.Printf("[worker-shim] agent-secrets: renewer permanently refused for enrollment %s (exit %d): %q; not restarting", enrollmentID, permanentRenewExitCode, tail.Last())
+				return
+			}
+			s.log.Printf("[worker-shim] agent-secrets: renewer exited (%v); restarting in %s", err, renewRestartDelay)
 		}
-	}()
+		select {
+		case <-s.clock.After(renewRestartDelay):
+		case <-ctx.Done():
+			return
+		}
+	}
 }

@@ -4,6 +4,7 @@ import * as path from "node:path";
 import {
   call,
   newestMessage,
+  pluginCall,
   type Request,
   toolResultsIn,
 } from "@legion/pi-shared/test/omp-harness";
@@ -41,6 +42,7 @@ export async function directReply(
             ...(parkedWorker ? ["  agentIdleTtlMs: 100"] : []),
             "tools:",
             "  xdev: false",
+            "  commands: false",
           ],
         }
       : {}),
@@ -62,9 +64,8 @@ export async function directReply(
   const parentTurn = workerThread
     ? (turn: Turn) => conversation(turn.request).includes(parentPrompt)
     : (turn: Turn) => !childTurn(turn);
-  const tool = (name: string, args: Record<string, unknown> = {}) =>
-    call("write", { path: `xd://${name}`, content: JSON.stringify(args) });
-  const sessionTool = workerThread ? call : tool;
+  const sessionTool = (turn: Turn, name: string, args: Record<string, unknown> = {}) =>
+    pluginCall(turn.request, name, args);
 
   await peer.command({ type: "prompt", message: "Wait for an Envoy question." });
   const waiting = await peer.nextTurn("the peer's first model request");
@@ -129,7 +130,7 @@ export async function directReply(
       (turn) => childTurn(turn) && JSON.stringify(turn.request.body.tools ?? []).includes('"write"')
     );
   }
-  child.reply([sessionTool("envoy_whoami", {})]);
+  child.reply([sessionTool(child, "envoy_whoami")]);
   const identified = await session.nextTurn("the worker reads its Envoy address", childTurn);
   const whoami = toolResultsIn(identified.request).at(-1);
   if (whoami === undefined || whoami.is_error) {
@@ -137,7 +138,7 @@ export async function directReply(
   }
   const identity = z.object({ session_id: z.string().min(1) }).parse(JSON.parse(whoami.text));
   identified.reply([
-    sessionTool("envoy_send", {
+    sessionTool(identified, "envoy_send", {
       session_id: peer.sid,
       message: question,
       expects_reply: "required",
@@ -198,7 +199,9 @@ export async function directReply(
       (await Bun.file(marker).exists()) ? true : undefined
     );
   }
-  received.reply([tool(envoy.reply_with.tool, { ...envoy.reply_with.args, message: answer })]);
+  received.reply([
+    sessionTool(received, envoy.reply_with.tool, { ...envoy.reply_with.args, message: answer }),
+  ]);
   const answered = await peer.nextTurn("the peer reads the reply confirmation");
   const inbound = peer.agentSends.find((event) => event.payload === answer);
   if (inbound === undefined) throw new Error(newestMessage(answered.request.body));
@@ -253,7 +256,7 @@ export async function directReply(
 
   const parent = await session.nextTurn("the parent sees the task result", parentTurn);
   expect(conversation(parent.request)).not.toContain(answer);
-  parent.reply([sessionTool("envoy_inbox", {})]);
+  parent.reply([sessionTool(parent, "envoy_inbox")]);
   const inbox = await session.nextTurn("the parent reads its Envoy inbox", parentTurn);
   const parentInbox = toolResultsIn(inbox.request).at(-1);
   expect(parentInbox?.is_error).toBe(false);

@@ -1,5 +1,6 @@
 /** @stack real the pane and the pills are drawn from the to-do frame a session publishes, which the
- *  live relay carries, and only a laid-out page can lose the line a person reads as its width moves */
+ *  live relay carries, a subagent's transcript is read through the history route, and only a laid-out
+ *  page can lose the line a person reads as its width moves or another view takes its place */
 
 import AxeBuilder from "@axe-core/playwright";
 
@@ -15,7 +16,7 @@ import {
   visitAgents,
 } from "./agent-workspace";
 import { listedSession, setLiveSessions } from "./agents";
-import { publishAgentStreamFrame } from "./api";
+import { publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
 import { frontLiveView } from "./live-views";
 import { expectRunsPast } from "./scroll-box-stops";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -673,14 +674,302 @@ test("on a phone Tab from the subagents pill goes into an open list that holds t
       .toBe(true);
     const scrolled = () => list.evaluate((box) => box.scrollTop);
     const end = await list.evaluate((box) => box.scrollHeight - box.clientHeight);
+    await list.evaluate((box) => {
+      box.dataset["scrollEnded"] = "no";
+      box.addEventListener("scrollend", () => {
+        if (box.scrollTop === 0) box.dataset["scrollEnded"] = "yes";
+      });
+    });
     await page.keyboard.press("Home");
     await expect
       .poll(scrolled, { message: "Home does not scroll the open list to its top" })
       .toBe(0);
+    await expect(
+      list,
+      "the scroll to the top of the open list has not ended, so a key pressed now can be lost in it"
+    ).toHaveAttribute("data-scroll-ended", "yes");
     await page.keyboard.press("End");
     await expect
       .poll(scrolled, { message: "End does not scroll the open list to its end" })
       .toBeGreaterThanOrEqual(end - 1);
+  } finally {
+    await context.close();
+  }
+});
+
+const CHILD_CURSOR = "child.AAAAAAAAAAAAAAAAAAAAAA";
+const LONG_SESSION = "The importer that reads each file in turn and keeps its header row";
+const LONG_CHILD_TITLE = "Map every route the relay passes a history page through, with its checks";
+const LONG_AGENT = "reviewer-with-a-long-agent-name";
+
+async function outside(view: Locator, box: Locator): Promise<string[]> {
+  const inner = await box.elementHandle();
+  return view.evaluate((edge, inner) => {
+    const { left, right } = edge.getBoundingClientRect();
+    return [inner, ...inner.querySelectorAll("*")].flatMap((each) => {
+      const drawn = each.getBoundingClientRect();
+      return drawn.width > 0 && (drawn.left < left - 0.5 || drawn.right > right + 0.5)
+        ? [`${each.tagName.toLowerCase()} "${each.textContent?.slice(0, 30) ?? ""}"`]
+        : [];
+    });
+  }, inner);
+}
+
+function childSaid(id: string, role: "assistant" | "user", text: string, at: number) {
+  return {
+    kind: "message" as const,
+    message: { at, id, parts: [{ text, type: "text" as const }], role, streaming: false },
+    seq: 1,
+    v: 1 as const,
+  };
+}
+
+async function publishScout(
+  sessionId: string,
+  { agent = "task", ended = false, long = false, title = "Map the relay" } = {}
+): Promise<void> {
+  const started = Date.now() - 60_000;
+  await publishAgentStreamFrame(sessionId, {
+    kind: "subagents",
+    seq: 3,
+    subagents: [
+      {
+        agent,
+        id: "Scout",
+        startedAt: started,
+        title,
+        transcriptCursor: CHILD_CURSOR,
+        ...(ended
+          ? { endedAt: started + 60_000, state: "completed" as const }
+          : { state: "running" as const }),
+      },
+    ],
+    v: 1,
+  });
+  await publishAgentStreamHistory(sessionId, CHILD_CURSOR, [
+    childSaid("u-child", "user", "Map the relay", 2_000),
+    childSaid("a-child", "assistant", "The relay passes pages through.", 3_000),
+    ...(long ? [childSaid("a-child-long", "assistant", PARAGRAPHS.join("\n\n"), 4_000)] : []),
+  ]);
+}
+
+async function stillScrolled(thread: Locator): Promise<void> {
+  let last = Number.NaN;
+  await expect
+    .poll(async () => {
+      const now = await thread.evaluate((box) => box.scrollTop);
+      const same = now === last;
+      last = now;
+      return same;
+    })
+    .toBe(true);
+}
+
+async function openScout(view: Locator, from: Locator, title = "Map the relay"): Promise<Locator> {
+  await from.getByRole("button", { name: title }).click();
+  const child = view.getByRole("region", { name: `Transcript of ${title}` });
+  await expect(child.getByText("The relay passes pages through.")).toBeVisible();
+  await expect(view.getByTestId("agent-read-only")).toContainText(
+    `Read-only: ${title}'s own session`
+  );
+  await expect(view.getByTestId("agent-thread")).toBeHidden();
+  await expect(view.getByRole("textbox")).toHaveCount(0);
+  return child;
+}
+
+// SLOW(>=2s): a live view opened on a long turn and a subagent's transcript opened and left four ways
+test("a subagent's transcript opens from its row in the pane, and Back, Escape, the browser's Back, and Back after the pane closed each return to the paragraph being read, and closing the pane keeps the subagent's own", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 1_440 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    const thread = view.getByTestId("agent-thread");
+    await expectLongTurn(view);
+    await publishScout(agent.id, { long: true });
+    const pane = view.getByRole("complementary", { name: "Activity" });
+    await expect(pane.getByTestId("agent-subagent")).toHaveCount(1);
+    await readAcrossAGap(page, view);
+    const reading = await middleParagraph(thread);
+
+    const child = await openScout(view, pane);
+    await expect(child.getByTestId("agent-subagent-bar")).toContainText("task · running");
+    await expect(view.getByTestId("agent-read-only")).toContainText("Esc goes back");
+    await child.getByRole("button", { name: /^Back to / }).click();
+    await expect(child).toHaveCount(0);
+    await expect(view.getByRole("textbox")).toBeVisible();
+    await expectInPlace(thread, reading);
+
+    await openScout(view, pane);
+    await page.keyboard.press("Escape");
+    await expect(child).toHaveCount(0);
+    await expectInPlace(thread, reading);
+
+    await openScout(view, pane);
+    await page.goBack();
+    await expect(child).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`/agents/${agent.id}/live`));
+    await expectInPlace(thread, reading);
+
+    await openScout(view, pane);
+    const childThread = child.getByTestId("agent-subagent-thread");
+    await childThread.hover();
+    await page.mouse.wheel(0, await childThread.evaluate((box) => -box.scrollTop / 2));
+    await expect(child.getByText("Paragraph 59.")).not.toBeInViewport();
+    await stillScrolled(childThread);
+    const childReading = await middleParagraph(childThread);
+    await view.getByTestId("agent-activity-toggle").click();
+    await expect(pane).toHaveCount(0);
+    await expectInPlace(childThread, childReading);
+    await child.getByRole("button", { name: /^Back to / }).click();
+    await expect(child).toHaveCount(0);
+    await expectInPlace(thread, reading);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a live view opened at 390 px on a long turn and a subagent's transcript opened from its pill
+test("at 390 px a subagent's transcript opens from the Subagents list and Back returns to the paragraph being read", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await setLiveSessions([listedSession(agent.id, LONG_SESSION)]);
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    const thread = view.getByTestId("agent-thread");
+    await expectLongTurn(view);
+    await publishScout(agent.id, { agent: LONG_AGENT, title: LONG_CHILD_TITLE });
+    const pill = view.getByRole("button", { name: "1 subagent · 1 running", exact: true });
+    await expect(pill).toBeVisible();
+    await readAcrossAGap(page, view);
+    const reading = await middleParagraph(thread);
+
+    await pill.click();
+    const child = await openScout(
+      view,
+      page.getByRole("dialog", { name: "Subagents" }),
+      LONG_CHILD_TITLE
+    );
+    await expect(view.getByTestId("agent-read-only")).not.toContainText("Esc");
+    expect(await outside(view, child.getByTestId("agent-subagent-bar")), "the bar").toEqual([]);
+    expect(await outside(view, view.getByTestId("agent-read-only")), "the read-only line").toEqual(
+      []
+    );
+    expect(
+      await child
+        .getByTestId("agent-subagent-thread")
+        .evaluate((box) => box.scrollWidth - box.clientWidth),
+      "the transcript scrolls sideways by"
+    ).toBe(0);
+    await publishAgentStreamFrame(agent.id, { kind: "subagents", seq: 4, subagents: [], v: 1 });
+    await expect(child.getByTestId("agent-subagent-bar")).toContainText(
+      "No longer in the session's list"
+    );
+    expect(
+      await outside(view, child.getByTestId("agent-subagent-bar")),
+      "the bar, unlisted"
+    ).toEqual([]);
+    await child.getByRole("button", { name: /^Back to / }).click();
+    await expect(child).toHaveCount(0);
+    await expectInPlace(thread, reading);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a live view opened at 390 px, the only subagent dropped from the list, and its transcript opened
+test("at 390 px a Subagents list open when the only subagent leaves keeps its row as a button, and the transcript opened from it says that it left", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    await expectLongTurn(view);
+    await publishScout(agent.id, { ended: true });
+    const pills = view.getByTestId("agent-activity-pills");
+    await pills.getByRole("button", { name: "1 subagent · 0 running", exact: true }).click();
+    const list = page.getByRole("dialog", { name: "Subagents" });
+    await expect(list.getByTestId("agent-subagent")).toHaveCount(1);
+
+    await publishAgentStreamFrame(agent.id, { kind: "subagents", seq: 4, subagents: [], v: 1 });
+    await publishAgentStreamFrame(agent.id, {
+      entries: [{ content: "Read the relay's tests", status: "in_progress" }],
+      kind: "plan",
+      seq: 5,
+      v: 1,
+    });
+    await expect(pills, "the plan frame that follows the empty list").toContainText("0/1 done");
+    await expect(list.getByTestId("agent-subagent"), "kept rows").toHaveCount(1);
+    await expect(list.getByRole("button", { name: "Map the relay" }), "buttons").toHaveCount(1);
+
+    const child = await openScout(view, list);
+    await expect(child.getByTestId("agent-subagent-bar")).toContainText(
+      "task · done 1m · No longer in the session's list"
+    );
+    await child.getByRole("button", { name: /^Back to / }).click();
+    await expect(child).toHaveCount(0);
+    await expect(view.getByRole("textbox")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two live views opened side by side, each on a long turn, and a transcript opened in one
+test("a subagent's transcript opened in one of two views leaves the other view as it was, and its own view comes back to the paragraph being read", async ({
+  browser,
+}) => {
+  const [left, right] = await seedWorkspaceAgents(2);
+  if (left === undefined || right === undefined) throw new Error("two agents were not seeded");
+  for (const { id } of [left, right]) await publishLongTurn(id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 2_600 });
+    await page.goto(liveAddress(left, right));
+    const views = (["left", "right"] as const).map((side) => sidePane(page, side));
+    for (const view of views) await expectLongTurn(view);
+    for (const { id } of [left, right]) await publishScout(id);
+    const readings: Reading[] = [];
+    for (const view of views) {
+      await expect(view.getByRole("complementary", { name: "Activity" })).toBeVisible();
+      await readAcrossAGap(page, view);
+      readings.push(await middleParagraph(view.getByTestId("agent-thread")));
+    }
+    const [first, second] = views;
+    const [firstReading, secondReading] = readings;
+    if (first === undefined || second === undefined) throw new Error("two views are not drawn");
+    if (firstReading === undefined || secondReading === undefined) {
+      throw new Error("two readings were not taken");
+    }
+
+    const child = await openScout(first, first.getByRole("complementary", { name: "Activity" }));
+    await expect(second.getByRole("region", { name: /^Transcript of/ })).toHaveCount(0);
+    await expect(second.getByRole("textbox")).toBeVisible();
+    await expectInPlace(second.getByTestId("agent-thread"), secondReading);
+
+    await child.getByRole("button", { name: /^Back to / }).click();
+    await expect(child).toHaveCount(0);
+    await expectInPlace(first.getByTestId("agent-thread"), firstReading);
+    await expectInPlace(second.getByTestId("agent-thread"), secondReading);
   } finally {
     await context.close();
   }
