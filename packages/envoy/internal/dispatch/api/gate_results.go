@@ -145,13 +145,14 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 			return mergebot.IssueResults{}, err
 		}
 	}
-	var pullHeads map[string]bool
-	if known {
-		if pullHeads, err = g.pullHeadsOf(ctx, row); err != nil {
+	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+	if len(results.NoBranchNoResult) > 0 {
+		pullHeads, err := g.pullHeadsOf(ctx, row)
+		if err != nil {
 			return mergebot.IssueResults{}, err
 		}
+		results.NoBranchNoResult = withoutNewestFailures(atHead, results.NoBranchNoResult, pullHeads)
 	}
-	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, pullHeads)
 	results.Failing = append(results.Failing, taskResult.failing...)
 	results.MissingEvidence, results.EvidenceHead = taskResult.missing, taskResult.evidenceHead
 	for _, u := range unread {
@@ -420,7 +421,7 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
-func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool, pullHeads map[string]bool) (mergebot.IssueResults, []core.GateUnread) {
+func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool) (mergebot.IssueResults, []core.GateUnread) {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
 	var unread []core.GateUnread
@@ -448,12 +449,19 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}
 			if interim && readable && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
-				(check.CI == nil || check.CI.Case == core.CiCaseAbsent && ciOKAbsent[check.BlockID]) && !newestResultFailed(check, pullHeads) {
+				(check.CI == nil || check.CI.Case == core.CiCaseAbsent && ciOKAbsent[check.BlockID]) {
 				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
 			}
 		}
 	}
 	return results, unread
+}
+
+func withoutNewestFailures(checks []displaymodel.CheckBlock, waived []string, pullHeads map[string]bool) []string {
+	return slices.DeleteFunc(slices.Clone(waived), func(id string) bool {
+		at := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == id })
+		return at >= 0 && newestResultFailed(checks[at], pullHeads)
+	})
 }
 
 func newestResultFailed(check displaymodel.CheckBlock, pullHeads map[string]bool) bool {
