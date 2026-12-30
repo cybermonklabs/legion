@@ -65,6 +65,10 @@ func TestRecallPreparedFilesBindBothIdentities(t *testing.T) {
 	if err := checkProof(proof, v); err == nil {
 		t.Fatal("accepted the campaign map hash as the ordered content version")
 	}
+	proof.SetupStop = "graphs"
+	if err := checkProof(proof, v); err == nil || !strings.Contains(err.Error(), "not ready (graphs)") || strings.Contains(err.Error(), "pass indexes") {
+		t.Fatalf("the proof of a dry run stopped on its graphs was answered with %v, want it refused by what was not ready alone", err)
+	}
 	moved := append([]string{}, inputs...)
 	moved[0] = filepath.Join(t.TempDir(), filepath.Base(inputs[0]))
 	testRecallWrite(t, moved[0], []byte("different sibling content\n"), 0o600)
@@ -86,6 +90,7 @@ func testRecallWrite(t *testing.T, path string, data []byte, mode os.FileMode) {
 const testPrivateRecallLauncher = `#!/usr/bin/env bash
 set -u
 if [ "$SCENARIO" = early-refusal ]; then echo 'REFUSED|input|CB_RECALL_FROZEN_AT'; exit 3; fi
+if [ "$SCENARIO" = graphs-stop ]; then printf 'STOPPED|not_ready|graphs\nE|wall_seconds|1|exit|4|version|%s\n' "$VERSION"; exit 4; fi
 mkdir -m 700 "$CB_RECALL_OUT" || exit 2
 printf '{"kind":"identity","value":{"head":"%s","main":"%s","version":"%s","hashes":%s,"binary_sha256":"%s"}}\n' "$CB_RECALL_HEAD_SHA" "$CB_RECALL_MAIN_SHA" "$VERSION" "$HASHES" "$CB_RECALL_BINARY_SHA256" >"$CB_RECALL_OUT/evidence.jsonl"
 printf 'PRIVATE_CANARY_STDOUT\n'
@@ -203,7 +208,7 @@ printf '{"schema":"fake-confirmation"}\n' >"`+filepath.Join(private, "outcome", 
 
 func TestRecallPreparedPodLifecycle(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"success", "miss", "invalid", "no_proof", "early-refusal", "readiness-stop", "cancel", "deadline", "pod-loss", "prestart-cancel"} {
+	for _, scenario := range []string{"success", "miss", "invalid", "no_proof", "early-refusal", "graphs-stop", "readiness-stop", "cancel", "deadline", "pod-loss", "prestart-cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			pod := startTestRecallPod(t, scenario, "")
@@ -243,12 +248,20 @@ func TestRecallPreparedPodLifecycle(t *testing.T) {
 			}
 			evidence := filepath.Join(private, "output", "evidence.jsonl")
 			_, statErr := os.Stat(evidence)
-			if scenario == "early-refusal" || scenario == "pod-loss" || scenario == "prestart-cancel" {
+			if scenario == "early-refusal" || scenario == "graphs-stop" || scenario == "pod-loss" || scenario == "prestart-cancel" {
 				if !os.IsNotExist(statErr) {
 					t.Fatal("fabricated early evidence")
 				}
 			} else if statErr != nil {
 				t.Fatal("lost produced private evidence")
+			}
+			if scenario == "graphs-stop" {
+				for dry, want := range map[string]string{"": shapeRecallNoResult, "yes": shapeRecallSetupStop} {
+					rec := testRecallOutcome(t, output.String(), cmd.ProcessState.ExitCode(), dry, pod.env, pod.version)
+					if rec.Outcome != want || rec.NotReady != "graphs" || rec.Verdict != nil || len(rec.Unparsed) != 0 {
+						t.Errorf("dry %q: the check stopped on its graphs was recorded %+v, want %s, not ready graphs and no verdict", dry, rec, want)
+					}
+				}
 			}
 			if scenario == "prestart-cancel" {
 				code, err := os.ReadFile(filepath.Join(private, "outcome", "exit"))
@@ -315,6 +328,7 @@ type testRecallReadForm struct {
 type testRecallOutcomeRecord struct {
 	Outcome   string               `json:"outcome"`
 	Reason    string               `json:"reason"`
+	NotReady  string               `json:"not_ready"`
 	Verdict   *string              `json:"verdict"`
 	Limit     *testRecallLimit     `json:"limit"`
 	ReadForms []testRecallReadForm `json:"read_forms"`
