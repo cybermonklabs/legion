@@ -21,6 +21,11 @@ ALONE = [
 # with those files, so an edit there runs this test again, not outbox_test.
 EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 
+# The test that starts the built auth service, role service and listener. Its part alone has them as
+# data, so no other part of outbox_test builds them.
+# keep
+ROLE_ONCE = ["TestARoleMessageArrivesOnce"]
+
 go_library(
     name = "outbox",
     srcs = [
@@ -153,6 +158,9 @@ go_test(
         "role_forward_late_test.go",
         "role_keep_test.go",
         "role_kept_again_test.go",
+        "role_once_dispatch_test.go",
+        "role_once_programs_test.go",
+        "role_once_test.go",
         "role_service_ends_test.go",
         "role_test.go",
         "role_undelivered_comment_test.go",
@@ -170,11 +178,12 @@ go_test(
         "window_test.go",
         "write_recipients_test.go",
     ],
-    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
-    # of the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs.
+    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, the reader of the
+    # contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs, and the test on built programs
+    # (ROLE_ONCE), which outbox_role_once_test runs.
     args = [
         "-test.skip",
-        anchored(ALONE + EXPECTS_REPLY),
+        anchored(ALONE + EXPECTS_REPLY + ROLE_ONCE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
@@ -191,10 +200,14 @@ go_test(
     # outbox_alone_test, and outbox_expects_reply_test reuses the shards' compiled binary.
     shards = 2,  # keep
     deps = [
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asks",
@@ -219,19 +232,24 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natscred",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
@@ -265,7 +283,7 @@ go_test_part(
 
 # The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only
 # this test reads: the API modules of packages/contracts/src. The test opens no database, so the
-# part starts no Postgres: with DISPATCH_TEST_DATABASE_URL unset, TestMain's storetest.Main makes
+# part starts no Postgres: with DISPATCH_TEST_DATABASE_URL unset, TestMain's storetest.Run makes
 # nothing before the tests.
 # keep
 go_test_part(
@@ -279,4 +297,36 @@ go_test_part(
     data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
     services = [],
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "outbox_role_once_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(ROLE_ONCE),
+    ],
+    data = [
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/role-service",
+    ],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath %s)" % label,
+            }],
+            "command": command,
+        }
+        for command, label in {
+            "broker": "//packages/envoy/cmd/cipherd",
+            "envoy-listener": "//packages/envoy/cmd/listener",
+            "envoy-role-service": "//packages/envoy/cmd/role-service",
+        }.items()
+    ])},
 )
