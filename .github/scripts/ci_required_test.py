@@ -345,7 +345,8 @@ class RequiredTest(RequiredFixture):
         (self.root / 'scripts/BUILD').unlink()
         removed = self.commit()
         self.comparison(root)
-        self.assertIn(f'The change removes the package of {target}', self.select(removed, root, fails=True).stderr)
+        removes = f'The change removes the package of //scripts:broker_role_inputs_test, {target}\n'
+        self.assertIn(removes, self.select(removed, root, fails=True).stderr)
 
     def test_broker_check_follows_each_runtime_input(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
@@ -408,7 +409,7 @@ class RequiredTest(RequiredFixture):
                 head = self.commit()
                 with self.subTest(path=path):
                     inputs = selector['changed_inputs'](base, head)
-                    self.assertEqual(tests, selector['related_targets'](inputs[1], inputs[6], inputs[-1]))
+                    self.assertEqual(tests, selector['related_targets'](inputs[1], inputs[6], inputs[-1], False))
                 base = head
 
     def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
@@ -796,6 +797,7 @@ go_test rule //{root}/api/tests/issues:issue_key_census_test
         rules = {package: [['go_test', 'own_test', []]] for package in packages.values()}
         rules[census] = [['go_test', 'own_test', []], ['go_test', 'issue_key_census_test', []],
                          ['sh_test', 'other_small_test', []]]
+        rules['scripts'] = [['sh_test', 'broker_role_inputs_test', []], ['sh_test', 'dispatch_broker_role_test', []]]
         for path, package in packages.items():
             self.write(package + '/BUILD.bazel')
             self.write(path)
@@ -1000,7 +1002,8 @@ go_test rule //{root}/api/tests/issues:issue_key_census_test
         self.base = self.commit()
         self.write('scripts/BUILD.bazel', 'without ' + dropped)
         head = self.commit()
-        rows = f'source file //scripts:BUILD.bazel\nbun_test rule //scripts:{kept}\n'
+        rows = (f'source file //scripts:BUILD.bazel\nbun_test rule //scripts:{kept}\n'
+                'sh_test rule //scripts:broker_role_inputs_test\n')
         self.comparison(rows + f'bun_test rule {target}\n')
         self.results(rows, path='present')
         result = self.select(head, rows, fails=True)
@@ -1566,14 +1569,15 @@ sh_test rule //pkg/new:moved
     def test_known_failure_and_previously_manual_tests_are_not_protected(self):
         self.write('scripts/BUILD', 'changed')
         head = self.commit()
-        build = 'source file //scripts:BUILD\n'
+        broker = '//scripts:broker_role_inputs_test'
+        build = f'source file //scripts:BUILD\nsh_test rule {broker}\n'
         rows = build + 'sh_test rule //scripts:known_failure\nsh_test rule //scripts:manual\n'
         tags = {'//scripts:manual': ['manual']}
         self.comparison(rows, tags)
         result = self.select(head, rows, tags=tags)
-        self.assertEqual('', result.stdout)
+        self.assertEqual(broker + '\n', result.stdout)
         self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
-        self.assertEqual('', self.select(head, build).stdout)
+        self.assertEqual(broker + '\n', self.select(head, build).stdout)
 
     def test_only_the_base_can_grant_an_exact_label_exception(self):
         path = '.github/scripts/ci-required.py'
