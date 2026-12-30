@@ -228,7 +228,7 @@ func TestAReadOfAnAsksPastNamesTheEventThatDoesNotDecode(t *testing.T) {
 		t.Fatalf("insert an ask event that does not decode: %v", err)
 	}
 	_, history := askHistories(t.Context(), tx, []string{"a-1"})
-	_, prior := asks.BeforeRemovalUnchecked(t.Context(), tx, "a-1")
+	_, _, prior := asks.BeforeRemovalUnchecked(t.Context(), tx, "a-1")
 	for read, err := range map[string]error{"the histories of copied asks": history, "the ask before its block's removal": prior} {
 		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("event %d (ask.opened)", event)) {
 			t.Errorf("%s: %v, want an error that names event %d and its type", read, err, event)
