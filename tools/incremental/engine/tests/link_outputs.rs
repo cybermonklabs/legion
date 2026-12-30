@@ -142,6 +142,30 @@ fn a_link_by_a_whole_path_into_the_project_does_not_lead_into_another_checkout()
     assert!(ran_for(&ends[2], &Question::Place(String::new())), "{ends:?}");
 }
 
+/// `u` reads `a.txt`, which its plug-in named before, and makes `b.txt`, a link to it. While it runs, somebody else changes `a.txt` and
+/// changes it back. The engine looks at what the link leads to when `u` ended, and that says nothing of what `u` read.
+#[test]
+fn what_a_link_leads_to_at_the_end_does_not_say_what_its_unit_read() {
+    let scratch = Scratch::new();
+    scratch.write("a.txt", "one");
+    sleep(Duration::from_millis(60));
+    let run = |name: &str| {
+        scratch.write("a.txt", "two");
+        sleep(Duration::from_millis(60));
+        scratch.write("a.txt", "one");
+        link(&scratch, "a.txt", "b.txt");
+        made(name, &[], &["b.txt"])
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(_) => value(serde_json::json!({"asks": [file("a.txt")]})),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    scratch.drive(&mut plugin);
+    let ends = again(&scratch, &mut plugin);
+    assert!(ran_without(&ends["u"], "incomplete/changed", "changed while it ran"), "{ends:?}");
+}
+
 /// `u` makes `b.txt`, a link to `a.txt`, which no unit makes. Once `a.txt` is gone the link leads nowhere: `u` runs, and fails
 /// as for any output that is not there, as a run from nothing does.
 #[test]
