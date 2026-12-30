@@ -48,7 +48,7 @@ export function decideCopy(where: Whereabouts, asked: AskedSession): CopyAnswer 
     case "shown":
       return where
     case "nowhere":
-      return { kind: "give", wasGiven: where.wasGiven }
+      return where.wasGiven ? { kind: "wait" } : { kind: "give", wasGiven: false }
     case "not known":
       return { kind: "wait" }
     case "in our inbox": {
