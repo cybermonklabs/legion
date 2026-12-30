@@ -43,7 +43,7 @@ def plan(packages):
             (dispatch and ('' in packages or touches(INFRA) or API in packages))):
         if '' in packages and PROGRAMS + '/listener' in packages:
             return ['tools', 'other']
-        return []
+        return ['tools', 'other'] if {PROGRAMS + '/listener', CLIENT, BUS} <= packages else []
     parts = []
     if WEB in packages:
         parts.extend(['layout', 'web'])
