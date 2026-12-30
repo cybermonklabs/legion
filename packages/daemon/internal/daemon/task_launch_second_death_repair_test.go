@@ -365,8 +365,8 @@ func TestANativeTaskRelaunchesAfterItsRecoveryReplacementIsStoppedBeforeItBinds(
 			"want the generation %d that write took, no process and no runtime call",
 			c.Generation, c.Locator, f.starts()-starts, f.writes.wrote)
 	}
-	if !errors.Is(err, runtime.ErrProjectReleased) {
-		t.Fatalf("launch three stopped while its launch write is in flight: %v, want %v", err, runtime.ErrProjectReleased)
+	if !errors.Is(err, errTaskLaunchHeld) || errors.Is(err, runtime.ErrProjectReleased) {
+		t.Fatalf("launch three stopped while its launch write is in flight: %v, want the issue stop's own error, not %v", err, runtime.ErrProjectReleased)
 	}
 	reserved := f.latest()
 	if reserved.Launch != 3 || reserved.ProcessGeneration != 0 || reserved.ProcessLocator != nil || reserved.Session != "" ||
