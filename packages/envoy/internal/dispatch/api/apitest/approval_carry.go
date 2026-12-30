@@ -3,7 +3,9 @@
 package apitest
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -13,6 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type CarriedAsk struct {
@@ -235,6 +240,39 @@ func RequireNoAnswerAttributes(t *testing.T, what, markdown string) {
 }
 
 var AskServerAttribute = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|copied_from|copied_from_document)="[^"]*"`)
+
+func SetLiveBlockAttributes(t *testing.T, documents *docs.Service, artifactID, blockID string, attributes map[string]any) {
+	t.Helper()
+	peer := ConnectBrowserPeer(t, documents, artifactID)
+	testcleanup.Add(t, peer.Close)
+	peer.Edit(t, func(tree *pmdoc.Node) error {
+		var block *pmdoc.Node
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if node.ID() == blockID {
+				block = node
+			}
+			return block == nil
+		})
+		if block == nil {
+			return fmt.Errorf("the live document holds no block %q", blockID)
+		}
+		for name, value := range attributes {
+			block.Attrs.Block[name] = value
+		}
+		return nil
+	})
+	peer.Barrier(t)
+}
+
+func StoreAsTheLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update artifact_versions set markdown = $2
+		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+	`, artifactID, markdown); err != nil {
+		t.Fatalf("store the text as the latest version: %v", err)
+	}
+}
 
 func SettledVersion(t *testing.T, handler http.Handler, documents *docs.Service, artifactID string, number int) {
 	t.Helper()
