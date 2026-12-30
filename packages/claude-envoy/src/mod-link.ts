@@ -8,7 +8,9 @@ import {
   type ServerResponse,
 } from "node:http"
 import { dirname } from "node:path"
+import { z } from "zod"
 import {
+  MOD_APPEND_DOORS,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_POLL_HOLD_MS,
@@ -16,6 +18,7 @@ import {
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  MOD_ROUTE_ROW_ATTRIBUTION,
   MOD_SOCKET_PATH_MAX_BYTES,
   MOD_STATUS_TAKEN,
   MOD_URL_BASE,
@@ -29,6 +32,8 @@ import {
   type ModRequestsBody,
   type ModResult,
   type ModResultValue,
+  type ModRowAttribution,
+  type ModRowAttributionAnswer,
   resolveModSocketPath,
 } from "../hooks/mod-protocol"
 import { shorterInterval } from "./shorter-interval"
@@ -36,6 +41,9 @@ import { shorterInterval } from "./shorter-interval"
 const MOD_REQUEST_TIMEOUT_MS = 30_000
 
 const MOD_PROBE_TIMEOUT_MS = 1_000
+
+const TURN_END_MS = 1_000
+const TURN_END_HOLD_MS = 50
 
 const MOD_EVENT_BUFFER = 2_048
 
@@ -46,6 +54,8 @@ export const MOD_POLL_HOLD_VARIABLE = "CLAUDE_ENVOY_MOD_POLL_HOLD_MS"
 export class ModRequestUnansweredError extends Error {
   override readonly name = "ModRequestUnansweredError"
 }
+
+export class ModRequestLateError extends ModRequestUnansweredError {}
 
 export class ModRequestNotSentError extends Error {
   override readonly name = "ModRequestNotSentError"
@@ -70,6 +80,7 @@ export interface ModLinkOptions {
   readonly sessionId: string
   readonly env: Readonly<Record<string, string | undefined>>
   readonly warn?: (text: string) => void
+  readonly attribute?: (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
 }
 
 interface HeldPoll {
@@ -159,6 +170,24 @@ function readResults(body: unknown): readonly ModResult[] | undefined {
       "ok" in result &&
       typeof result.ok === "boolean",
   )
+}
+
+const token = z.string().min(1)
+const uuid = z.string().min(1)
+const RowAttributionSchema = z.discriminatedUnion("phase", [
+  z.object({ token, door: z.literal("note"), phase: z.literal("before-write") }),
+  z.object({ token, door: z.literal("note"), phase: z.literal("after-write"), uuid }),
+  z.object({
+    token,
+    uuid,
+    door: z.enum(MOD_APPEND_DOORS),
+    submitted: z.boolean(),
+    phase: z.literal("before-next"),
+  }),
+])
+
+function readRowAttribution(body: unknown): ModRowAttribution | undefined {
+  return RowAttributionSchema.safeParse(body).data
 }
 
 function createEventStream(limit: number): ModEventStream {
@@ -269,6 +298,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   let instance: string | undefined
   let reportedSessionId: string | undefined
   let lastPollAt = 0
+  let turnEndedAt = Number.NEGATIVE_INFINITY
   let closed = false
 
   const isConnected = (): boolean =>
@@ -292,6 +322,15 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     held.delete(poll)
     clearTimeout(poll.timer)
     poll.answer(queued.splice(0, queued.length))
+  }
+
+  const turnEnded = (): void => {
+    turnEndedAt = Date.now()
+    for (const poll of held) {
+      clearTimeout(poll.timer)
+      poll.answer([])
+    }
+    held.clear()
   }
 
   const answerJson = (response: ServerResponse, status: number, body: unknown): void => {
@@ -323,7 +362,10 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     }
     if (
       incoming.method !== "POST" ||
-      (route !== MOD_ROUTE_EVENTS && route !== MOD_ROUTE_RESULTS && route !== MOD_ROUTE_REQUESTS)
+      (route !== MOD_ROUTE_EVENTS &&
+        route !== MOD_ROUTE_RESULTS &&
+        route !== MOD_ROUTE_REQUESTS &&
+        route !== MOD_ROUTE_ROW_ATTRIBUTION)
     ) {
       answerJson(response, 404, { error: `no route ${incoming.method ?? ""} ${route ?? ""}` })
       return
@@ -350,6 +392,17 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       answerJson(response, 400, { error: "the body is not JSON" })
       return
     }
+    if (route === MOD_ROUTE_ROW_ATTRIBUTION) {
+      heard()
+      const row = readRowAttribution(body)
+      if (row === undefined) {
+        answerJson(response, 400, { error: "the body names no row" })
+        return
+      }
+      const answer = (await options.attribute?.(row)) ?? { saved: false }
+      answerJson(response, 200, answer satisfies ModRowAttributionAnswer)
+      return
+    }
     if (route === MOD_ROUTE_EVENTS) {
       heard()
       const events = readEvents(body)
@@ -359,6 +412,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       }
       for (const event of events) {
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
+        if (event.kind === "turn-complete") turnEnded()
         stream.push(event)
       }
       answerJson(response, 200, { ok: true } satisfies ModAckBody)
@@ -388,12 +442,16 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       } satisfies ModRequestsBody)
       return
     }
+    const afterTurn = Date.now() - turnEndedAt < TURN_END_MS
     const poll: HeldPoll = {
       answer: (requests) => answerJson(response, 200, { requests } satisfies ModRequestsBody),
-      timer: setTimeout(() => {
-        held.delete(poll)
-        answerJson(response, 200, { requests: [] } satisfies ModRequestsBody)
-      }, holdMs),
+      timer: setTimeout(
+        () => {
+          held.delete(poll)
+          answerJson(response, 200, { requests: [] } satisfies ModRequestsBody)
+        },
+        afterTurn ? Math.min(holdMs, TURN_END_HOLD_MS) : holdMs,
+      ),
     }
     poll.timer.unref()
     held.add(poll)
@@ -471,7 +529,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
             ? new ModRequestNotSentError(
                 `the mod request ${call} was not sent before its ${timeoutMs} ms timeout`,
               )
-            : new ModRequestUnansweredError(
+            : new ModRequestLateError(
                 `the mod did not answer ${call} within ${timeoutMs} ms`,
               ),
         )

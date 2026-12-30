@@ -1,9 +1,12 @@
 import { expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
+import type { Unavailable } from "./records";
 import { recordsOutage } from "./records-outage";
 
 const PLACE = "/state/records.jsonl";
 const DOWN = { kind: "unavailable", reason: "the disk is full" } as const;
+const DAMAGED = { ...DOWN, damaged: true } as const;
+const LOST = { ...DOWN, lost: true } as const;
 const MINUTE = 60_000;
 
 function tellerOnClock() {
@@ -18,9 +21,9 @@ function tellerOnClock() {
   return {
     outage,
     told,
-    refusedAt(ms: number, askedAt?: number): number {
+    refusedAt(ms: number, askedAt?: number, answer: Unavailable = DOWN): number {
       clock = ms;
-      outage.refused(DOWN, PLACE, askedAt);
+      outage.refused(answer, PLACE, askedAt);
       return told.length;
     },
     openRefusedAt(ms: number): number {
@@ -34,11 +37,44 @@ function tellerOnClock() {
       outage.waits(message.promise);
       return message;
     },
-    stop() {
-      isStopping = true;
+    stop(stopping = true) {
+      isStopping = stopping;
     },
   };
 }
+
+test("what to do about an outage is told again once it changes, and not while it stays the same", () => {
+  const teller = tellerOnClock();
+  teller.messageAt(0);
+  teller.refusedAt(0);
+  expect(teller.refusedAt(MINUTE + 1, undefined, DAMAGED)).toBe(1);
+  expect(teller.refusedAt(2 * MINUTE, undefined, DAMAGED)).toBe(1);
+  expect(teller.refusedAt(3 * MINUTE, undefined, LOST)).toBe(2);
+  expect(teller.refusedAt(4 * MINUTE)).toBe(2);
+  expect(teller.refusedAt(5 * MINUTE, undefined, LOST)).toBe(2);
+});
+
+test.each([
+  ["of a damaged file says to repair or remove it, and what a removal loses", true],
+  ["of another refusal names no file to remove", false],
+])("the notice %s", (_, isDamaged) => {
+  const told: string[] = [];
+  let clock = 0;
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => false,
+    removalLoses: "the list of threads",
+    now: () => clock,
+  });
+  const answer = isDamaged ? DAMAGED : DOWN;
+  outage.openRefused(answer, PLACE);
+  clock = MINUTE + 1;
+  outage.openRefused(answer, PLACE);
+  expect(told).toEqual([expect.stringContaining(PLACE)]);
+  expect(told[0]?.includes("Repair it, or remove it")).toBe(isDamaged);
+  expect(told[0]?.includes("A removal loses")).toBe(isDamaged);
+  expect(told[0]?.includes("It also loses the list of threads.")).toBe(isDamaged);
+});
 
 test("an outage is told once a message has waited more than a minute in it, and never without one", () => {
   const teller = tellerOnClock();
@@ -82,7 +118,7 @@ test("a start that fails for more than a minute is told without a message", () =
   expect(teller.openRefusedAt(9 * MINUTE)).toBe(1);
 });
 
-test("a session that stops is told neither of an outage nor of its end", () => {
+test("a session that is not open is told neither of an outage nor of its end, and of the end once it is open again", () => {
   const early = tellerOnClock();
   early.openRefusedAt(0);
   early.stop();
@@ -93,6 +129,10 @@ test("a session that stops is told neither of an outage nor of its end", () => {
   late.stop();
   late.outage.answered();
   expect(late.told).toHaveLength(1);
+  late.stop(false);
+  late.outage.answered();
+  expect(late.told).toHaveLength(2);
+  expect(late.told[1]).toContain("Envoy inbound restored");
 });
 
 test.each([4_000, 5_000])(
@@ -107,17 +147,9 @@ test.each([4_000, 5_000])(
 );
 
 test("a successful open restores an outage after its failed opening runtime closed", () => {
-  const told: string[] = [];
-  let now = 0;
-  const outage = recordsOutage({
-    show: (text) => told.push(text),
-    stopping: () => false,
-    now: () => now,
-  });
-  outage.openRefused(DOWN, PLACE, 0);
-  now = MINUTE + 1;
-  outage.openRefused(DOWN, PLACE, 0);
-  expect(told).toHaveLength(1);
+  const { openRefusedAt, outage, told } = tellerOnClock();
+  openRefusedAt(0);
+  expect(openRefusedAt(MINUTE + 1)).toBe(1);
   outage.close();
   outage.answered();
   expect(told).toHaveLength(2);

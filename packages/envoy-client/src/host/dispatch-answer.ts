@@ -1,12 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
 import {
+  answeredByOlderBuild,
   DISPATCH_WRITE_RETRY,
   type DispatchClientOptions,
-  DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
-  isNoRoute,
+  DispatchWriteUnsettledError,
   refusedForGood,
   signInNotAccepted,
   writeOutcomeUnknown,
@@ -40,6 +40,7 @@ interface DispatchAnswerSend {
   readonly signal: AbortSignal;
   readonly tell: (notice: AnswerNotice) => Promise<void> | void;
   readonly log?: ((line: string) => void) | undefined;
+  readonly mayBeStored?: boolean | undefined;
 }
 
 export type DispatchAnswerEnd =
@@ -47,7 +48,7 @@ export type DispatchAnswerEnd =
   | { readonly kind: "refused"; readonly error: DispatchServiceError };
 
 function waitCause(error: unknown): AnswerWaitCause | undefined {
-  if (isNoRoute(error) || error instanceof DispatchNoRouteError) return { kind: "older-build" };
+  if (answeredByOlderBuild(error)) return { kind: "older-build" };
   return signInNotAccepted(error) ? { kind: "sign-in", error: messageFor(error) } : undefined;
 }
 
@@ -58,11 +59,15 @@ export async function sendDispatchAnswer({
   signal,
   tell,
   log,
+  mayBeStored,
 }: DispatchAnswerSend): Promise<DispatchAnswerEnd> {
   let wait = FIRST_WAIT_MS;
   let waitingSince: number | undefined;
   let waitTold = false;
-  let unsettled: unknown;
+  let unsettled: unknown =
+    mayBeStored === true
+      ? new DispatchWriteUnsettledError(new Error("an earlier process sent it"), 1, result.key)
+      : undefined;
   const { target } = delivery.replyFields;
   const answer = `${delivery.resource} ${delivery.id}`;
   const attempt = `${target === undefined ? answer : `${answer}:${target}`}:${delivery.attempt}`;
