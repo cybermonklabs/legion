@@ -1620,7 +1620,7 @@ LOCK_READ_TRIES=3
 LOCK_READ_RETRY_SECONDS=2
 RUNNER_STOP_GRACE_SECONDS=120
 RUNNER_RUN_SLACK_SECONDS=2700
-SEED_EMBED_DRAIN_SECONDS=3600
+SEED_EMBED_DRAIN_SECONDS=7200
 RUNNER_WORK_SPARE_BYTES=$((1 << 30))
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
@@ -4438,7 +4438,7 @@ copy_detached() {
 
 seed_finish_script() {
   # shellcheck disable=SC2016 # $f is the runner's sh variable
-  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 15m -skip-tree-fill\n' "$1" "$COPY_DSN_ENV_PREFIX"
+  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 30m -skip-tree-fill\n' "$1" "$COPY_DSN_ENV_PREFIX"
 }
 
 copy_once() {
@@ -7308,14 +7308,14 @@ seed_run() {
   [ ! -f "$RUN_DIR/seed.json" ] || die "run $RUN is seeded already ($RUN_DIR/seed.json)"
   ! db_exists dispatch_seed || die "the copy's Postgres already holds the template database dispatch_seed"
   ensure_daemons
-  local started t0 rc drain_args=() finish_wait=2400
+  local started t0 rc drain_args=() finish_wait=4200
   started=$(utc_now) t0=$EPOCHREALTIME
   pg_log_start "$RUN_DIR/stage-logs/postgres-seed.log"
   wait_dispatch_healthy
   put_loadgen
   if [ -n "${OPT[stub-embed-documents-latency]:-}" ]; then
     stub_embed_up seed seed
-    drain_args=(-embed-drain "${SEED_EMBED_DRAIN_SECONDS}s") finish_wait=$((2400 + SEED_EMBED_DRAIN_SECONDS))
+    drain_args=(-embed-drain "${SEED_EMBED_DRAIN_SECONDS}s") finish_wait=$((4200 + SEED_EMBED_DRAIN_SECONDS))
   else
     note "seed: no stub embedder's flags, so no embedder runs and the template keeps each seeded text pending in its embedding queue"
   fi
@@ -7330,7 +7330,7 @@ seed_run() {
   rc=$(runner_wait seed-refs 5400)
   [ "$rc" = 0 ] || die "loadgen seed-refs ended with $rc; see $RUN_DIR/logs/seed-refs.log"
   endpoints seed-finish
-  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 15m ${drain_args[@]+"${drain_args[@]}"}
+  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 30m ${drain_args[@]+"${drain_args[@]}"}
   rc=$(runner_wait seed-finish "$finish_wait")
   [ "$rc" = 0 ] || die "loadgen seed-finish ended with $rc: $(tail -n 1 "$RUN_DIR/logs/seed-finish.log" 2>/dev/null) (see $RUN_DIR/logs/seed-finish.log)"
   pg_stage_log seed "$started"

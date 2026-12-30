@@ -8134,7 +8134,7 @@ rename_at=$(grep -n -m1 'alter database dispatch rename to dispatch_seed' "$fake
 { [ -n "$stub_at" ] && [ -n "$roll_at" ] && [ -n "$seed_at" ] && [ -n "$fin_at" ] && [ -n "$rename_at" ] &&
   ((stub_at < roll_at && roll_at < seed_at && seed_at < fin_at && fin_at < rename_at)); } ||
   fail "the order is not the stub embedder, Dispatch's roll to it, the seed, seed-finish, the template (kubectl.log lines: stub ${stub_at:-none}, roll ${roll_at:-none}, seed ${seed_at:-none}, seed-finish ${fin_at:-none}, template ${rename_at:-none})"
-grep '^seed-finish ' "$fake/runner-starts" | grep -qF -- ' -timeout 15m -embed-drain 3600s' ||
+grep '^seed-finish ' "$fake/runner-starts" | grep -qF -- ' -timeout 30m -embed-drain 7200s' ||
   fail "the seed's seed-finish does not wait up to 1 h for the embedding queue to drain: $(grep '^seed-finish ' "$fake/runner-starts")"
 ! grep -q '^stub-embed-ts ' "$fake/runner-starts" || fail "replay-mix started a second stub embedder beside the seed's"
 grep -qF "replay-mix ts: the copy's Dispatch embeds through the run's running stub embedder (runner job stub-embed-seed)" "$tmp/out" ||
