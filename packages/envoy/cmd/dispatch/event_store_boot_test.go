@@ -302,6 +302,7 @@ func TestDispatchBootsWhileItsEventStoreRefuses(t *testing.T) {
 	failedLine := logLine(telemetry.FailedLine).at("ERROR")
 	third.awaitLoggedLine(t, failedLine)
 	requireAPIAnswers(t, third, "step 5")
+	third.awaitLinesQueuedSoFar(t)
 	if failed := third.linesMatching(failedLine); len(failed) != 1 {
 		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, rawLines(failed))
 	}
