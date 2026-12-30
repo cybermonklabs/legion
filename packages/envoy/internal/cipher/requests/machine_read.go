@@ -439,7 +439,7 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 		// The session's own rows are read before Dispatch is asked, so that nothing stands between
 		// Dispatch's answers and the rule that decides on them: projectFacts answers facts younger
 		// than projectaccess.CacheTTL as it returns (atDecision), and they are decided on then.
-		own, err := m.requester(ctx, m.Store.Pool, *enr, projectFacts{})
+		own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(*enr), *enr, projectFacts{}, set, names)
 		if err != nil {
 			return releaseReads{}, err
 		}
@@ -1554,7 +1554,7 @@ func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (p
 	set := m.Policy.Get()
 	// The session's own rows first, so nothing stands between Dispatch's answers and the
 	// evaluation that decides on them (projectFacts, atDecision).
-	own, err := m.requester(ctx, m.Store.Pool, enr, projectFacts{})
+	own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(enr), enr, projectFacts{}, set, []string{name})
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
@@ -2277,7 +2277,7 @@ candidates:
 		recheck := rulesVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || personPodGrant(enr)
 		var requester policy.Requester
 		if recheck {
-			if requester, err = m.requesterFor(ctx, tx, principal, enr, facts); err != nil {
+			if requester, err = m.requesterForNames(ctx, tx, principal, enr, facts, set, sorted); err != nil {
 				return "", err
 			}
 			// Create read Dispatch's project answers before this transaction: past their bound
@@ -2419,9 +2419,9 @@ func checkReplaced(ctx context.Context, q rowQuerier, enrollmentID, replaces str
 // Create is exempt from the age bound alone). It then takes the request's locks: the names'
 // (lockPendingNames), then the live enrollment's (lockLiveEnrollment). For a successor request it
 // then reads, on that transaction alone, whether replaces is still a live grant of the caller's
-// own (ErrReplacedGrantUnknown where it is not). For every request it then looks for a grant of
-// the same session that the earlier reuse read missed, such as an approval while a profile check
-// was running. It releases its locks before checking the candidate's chain.
+// own (ErrReplacedGrantUnknown where it is not). For a request that can reuse a grant it then
+// looks for a grant of the same session that the earlier reuse read missed, such as an approval
+// while a profile check was running. It releases its locks before checking the candidate's chain.
 func (m *Machine) lockForInsert(ctx context.Context, set *policy.Set, scope requestScope, sorted []string, lifetime *int, named bool, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch) (*fencedTx, error) {
 	tx, err := m.beginFenced(ctx, set, false)
 	if err != nil {
@@ -2450,6 +2450,9 @@ func lockedForInsert(ctx context.Context, tx pgx.Tx, scope requestScope, sorted 
 		if _, _, err := replacedGrant(ctx, tx, enrollmentID, replaces); err != nil {
 			return false, err
 		}
+	}
+	if scope.freshGrant {
+		return true, nil
 	}
 	query, args := scope.grantLookup(lifetime, named, replaces)
 	matches, err := matchingRequests(ctx, tx, query, sorted, args...)
