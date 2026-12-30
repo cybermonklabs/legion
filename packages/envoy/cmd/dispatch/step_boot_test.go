@@ -57,7 +57,7 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	row := undoneReleasePass[readiness.PassVersionCountsFill]
+	row := releasePassFixtureFor(t, readiness.PassVersionCountsFill)
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
@@ -102,7 +102,7 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("migrate sent ClickHouse %d requests, want none", n)
 	}
-	row := undoneReleasePass[readiness.PassVersionCountsFill]
+	row := releasePassFixtureFor(t, readiness.PassVersionCountsFill)
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)

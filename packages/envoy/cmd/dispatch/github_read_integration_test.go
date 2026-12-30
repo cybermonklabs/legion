@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 const (
@@ -64,6 +65,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 		{name: "refresh renews with the current projected token", rotate: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			var brokerCalls, releases, gitHubCalls atomic.Int32
 			podToken := comparisonPodToken("example-reader")
 			rotatedPodToken := comparisonPodTokenWithSignature("example-reader", "rotated fixture signature")
@@ -194,8 +196,9 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 				}
 			}))
 			defer broker.Close()
+			brokerURL := broker.URL
 			if row.outage {
-				broker.Close()
+				brokerURL = "http://" + testport.Refused(t)
 			}
 			github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gitHubCalls.Add(1)
@@ -228,7 +231,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
 				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
 				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
-				"DISPATCH_AGENT_SECRETS_URL":                broker.URL,
+				"DISPATCH_AGENT_SECRETS_URL":                brokerURL,
 				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": tokenFile,
 				"DISPATCH_GITHUB_API_BASE":                  github.URL,
 			})

@@ -42,6 +42,7 @@ const (
 	versionCountsReleasePass
 	personAnswersReleasePass
 	workflowStepOrderReleasePass
+	workflowTaskAttemptKeysReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
@@ -91,6 +92,12 @@ var releasePasses = [...]releasePass{
 		Name: readiness.PassWorkflowStepOrderFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return env.Database.FillWorkflowStepOrder(ctx)
+		},
+	},
+	workflowTaskAttemptKeysReleasePass: {
+		Name: readiness.PassWorkflowTaskAttemptKeysFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return env.Database.FillWorkflowTaskAttemptKeys(ctx)
 		},
 	},
 	parentStatusReleasePass: {
