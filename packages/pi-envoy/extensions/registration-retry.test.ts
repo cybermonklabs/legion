@@ -911,7 +911,7 @@ describe("envoy OMP extension", () => {
                   .map(({ atMs, accepted }) => ({ atMs, accepted }))
               ).toEqual([{ atMs: 2_000, accepted: false }]);
               expect(await subscribed).toMatchObject({
-                details: { added: [], registrationError: expect.any(String) },
+                details: { added: [], registration_error: expect.any(String) },
               });
               const next = received.filter(({ sessionID }) => sessionID === B);
               expect(next.length).toBeGreaterThan(0);
@@ -964,8 +964,8 @@ describe("envoy OMP extension", () => {
               expect(await subscribed).toMatchObject({
                 details:
                   reason === "stay"
-                    ? { added: [], refused: [topic] }
-                    : { added: [], registrationError: expect.any(String) },
+                    ? { added: [], refused: [{ topic, reason: "topic_not_in_project" }] }
+                    : { added: [], registration_error: expect.any(String) },
               });
               if (reason !== "stay") {
                 const next = received.filter(({ sessionID }) => sessionID === B);
@@ -1007,7 +1007,7 @@ describe("envoy OMP extension", () => {
                 details:
                   answer === "accept"
                     ? { added: [topic] }
-                    : { added: [topic], registrationError: expect.any(String) },
+                    : { added: [topic], registration_error: expect.any(String) },
               });
               const later = received.filter(({ atMs }) => atMs >= 2_000);
               expect(later.length).toBeGreaterThan(0);
@@ -1673,7 +1673,10 @@ describe("envoy OMP extension", () => {
           expect({
             refused: answered.details.refused,
             notices: session.notices(FIRST),
-          }).toEqual({ refused: [FIRST], notices: 1 });
+          }).toEqual({
+            refused: [{ topic: FIRST, reason: "topic_not_in_project" }],
+            notices: 1,
+          });
         })
       )
     );
@@ -1762,7 +1765,7 @@ describe("envoy OMP extension", () => {
           await session.tool("envoy_unsubscribe", { topics: [FIRST] });
           expect({
             added: answered.details.added,
-            failed: answered.details.registrationError,
+            failed: answered.details.registration_error,
             unsubscribed: session.unsubscribed.includes(FIRST),
           }).toEqual({ added: [FIRST], failed: undefined, unsubscribed: true });
         })
@@ -1779,7 +1782,7 @@ describe("envoy OMP extension", () => {
           await session.tool("envoy_unsubscribe", { topics: [FIRST] });
           expect({
             added: answered.details.added,
-            failed: typeof answered.details.registrationError,
+            failed: typeof answered.details.registration_error,
             unsubscribed: session.unsubscribed.includes(FIRST),
           }).toEqual({ added: [FIRST], failed: "string", unsubscribed: true });
         })

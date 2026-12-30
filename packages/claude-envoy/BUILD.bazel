@@ -293,6 +293,7 @@ _CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
 _CODEX_HANDOFF_BOUNDARY_TEST = "tests/codex-role-handoff-boundary.test.ts"
 
 _CODEX_PARTITIONS = {
+    "bun_test_codex_follow_answers": "tests/codex-follow-answers.test.ts",
     "bun_test_codex_native_relay": "tests/codex-native-relay-recovery.test.ts",
     "bun_test_codex_native_relay_fallback_recovery": "tests/codex-native-relay-fallback-recovery.test.ts",
     "bun_test_codex_native_relay_wait_recovery": "tests/codex-native-relay-wait-recovery.test.ts",
