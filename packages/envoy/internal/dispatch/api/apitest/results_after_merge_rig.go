@@ -1,0 +1,257 @@
+//go:build testhooks
+
+package apitest
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const AfterMergeProject = "ACME"
+
+type AfterMergeGitHub struct {
+	Mu                sync.Mutex
+	Carries           map[string][]string
+	Holds             map[string][]string
+	Heads             map[string]string
+	Tags              map[string]string
+	failing           []string
+	Pulls             map[int]map[string]any
+	PullStatus        map[int]int
+	Compares          map[string]int
+	PullReads         map[int]int
+	BeforeExactBranch func()
+}
+
+func (g *AfterMergeGitHub) Carry(branch string, commits ...string) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	g.Carries[branch] = append(g.Carries[branch], commits...)
+}
+
+func (g *AfterMergeGitHub) ShadowBranchWithTag(name, branchHead, tagHead string) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	g.Heads[name], g.Tags[name] = branchHead, tagHead
+}
+
+func (g *AfterMergeGitHub) ExactBranch(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	g.Mu.Lock()
+	head := g.branchHead(branch)
+	before := g.BeforeExactBranch
+	g.Mu.Unlock()
+	if before != nil {
+		before()
+	}
+	if head == "" {
+		http.NotFound(w, r)
+		return
+	}
+	fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+branch, head)
+}
+
+// branchHead is called with the fixture lock held.
+func (g *AfterMergeGitHub) branchHead(branch string) string {
+	if head := g.Heads[branch]; head != "" {
+		return head
+	}
+	if commits := g.Carries[branch]; len(commits) > 0 {
+		return commits[len(commits)-1]
+	}
+	return ""
+}
+
+func (g *AfterMergeGitHub) Hold(merge string, commits ...string) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	for _, commit := range commits {
+		g.Holds[commit] = append(g.Holds[commit], merge)
+	}
+}
+
+func (g *AfterMergeGitHub) Fail(commit string) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	g.failing = append(g.failing, commit)
+}
+
+func (g *AfterMergeGitHub) SetPull(number int, pull map[string]any, status int) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	g.Pulls[number] = pull
+	if status != 0 {
+		g.PullStatus[number] = status
+	}
+}
+
+func (g *AfterMergeGitHub) ComparesOf(base, head string) int {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	return g.Compares[base+"..."+head]
+}
+
+func (g *AfterMergeGitHub) PullReadsOf(number int) int {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	return g.PullReads[number]
+}
+
+func (g *AfterMergeGitHub) Compare(w http.ResponseWriter, r *http.Request) {
+	base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
+	g.Mu.Lock()
+	g.Compares[base+"..."+head]++
+	if tag := g.Tags[base]; tag != "" {
+		base = tag
+	}
+	failing := slices.Contains(g.failing, base) || slices.Contains(g.failing, head)
+	carried, branch := g.Carries[base]
+	behind := slices.Contains(carried, head)
+	if !branch {
+		behind = slices.Contains(g.Holds[base], head)
+		for branch := range g.Carries {
+			if base == g.branchHead(branch) {
+				behind = behind || slices.Contains(g.Carries[branch], head)
+			}
+		}
+	}
+	g.Mu.Unlock()
+	switch {
+	case failing:
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+	case behind:
+		fmt.Fprint(w, `{"status":"behind"}`)
+	default:
+		fmt.Fprint(w, `{"status":"diverged"}`)
+	}
+}
+
+func (g *AfterMergeGitHub) Pull(w http.ResponseWriter, r *http.Request) {
+	number, err := strconv.Atoi(r.PathValue("number"))
+	if err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	g.Mu.Lock()
+	g.PullReads[number]++
+	pull, held := g.Pulls[number]
+	status := g.PullStatus[number]
+	g.Mu.Unlock()
+	switch {
+	case status != 0:
+		w.WriteHeader(status)
+		fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+		return
+	case !held:
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+		return
+	}
+	answer := map[string]any{"updated_at": time.Now().UTC().Format(time.RFC3339Nano)}
+	for name, value := range pull {
+		answer[name] = value
+	}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(body)
+}
+
+func AfterMergePull(issue string, number int, head, headRef, base, merge, mergedAt string) map[string]any {
+	const repo = "acme/widgets"
+	repositoryID, pullID := TestPullIDs(repo, number)
+	repository := map[string]any{"id": repositoryID, "full_name": repo}
+	var mergeCommit any
+	if merge != "" {
+		mergeCommit = merge
+	}
+	return map[string]any{
+		"id": pullID, "number": number, "title": issue + ": the work", "body": "",
+		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
+		"user":     map[string]any{"login": "alice"}, "labels": []any{},
+		"state": "closed", "merged": true, "merged_at": mergedAt, "merge_commit_sha": mergeCommit,
+		"created_at": "2026-11-20T09:00:00Z",
+		"head":       map[string]any{"ref": headRef, "sha": head, "repo": repository},
+		"base":       map[string]any{"ref": base, "repo": repository},
+	}
+}
+
+const AfterMergeReadToken = "test-after-merge-installation"
+
+type AfterMergeStands struct {
+	Answer  string   `json:"answer"`
+	Reason  string   `json:"reason"`
+	Roles   []string `json:"roles"`
+	Results []string `json:"results"`
+	Commit  string   `json:"commit"`
+}
+
+type AfterMergeBasis struct {
+	Kind        string `json:"kind"`
+	Repo        string `json:"repo"`
+	Branch      string `json:"branch"`
+	MergeCommit string `json:"merge_commit"`
+}
+
+type afterMergeResult struct {
+	ID           string `json:"id"`
+	CommitStands *struct {
+		Answer string           `json:"answer"`
+		Reason string           `json:"reason"`
+		Repo   string           `json:"repo"`
+		Basis  *AfterMergeBasis `json:"basis"`
+	} `json:"commit_stands"`
+}
+
+type AfterMergeCheck struct {
+	ComparedWith    []AfterMergeBasis  `json:"compared_with"`
+	ComparedNothing string             `json:"compared_nothing"`
+	PassStands      AfterMergeStands   `json:"pass_stands"`
+	Results         []afterMergeResult `json:"results"`
+}
+
+func (c AfterMergeCheck) Result(t *testing.T, id string) afterMergeResult {
+	t.Helper()
+	for _, result := range c.Results {
+		if result.ID == id {
+			if result.CommitStands == nil {
+				t.Fatalf("the result %s carries no commit_stands", id)
+			}
+			return result
+		}
+	}
+	t.Fatalf("the check holds no result %s: %+v", id, c.Results)
+	return afterMergeResult{}
+}
+
+func ReadAfterMerge(t *testing.T, handler http.Handler, issue string) map[string]AfterMergeCheck {
+	t.Helper()
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
+	}
+	var read struct {
+		Checks []struct {
+			BlockID string `json:"block_id"`
+			AfterMergeCheck
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+		t.Fatalf("decode the results of %s: %v", issue, err)
+	}
+	checks := map[string]AfterMergeCheck{}
+	for _, check := range read.Checks {
+		checks[check.BlockID] = check.AfterMergeCheck
+	}
+	return checks
+}

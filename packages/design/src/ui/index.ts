@@ -148,6 +148,7 @@ export {
   SelectValue,
   type SelectValueProps,
 } from "./Select";
+export { SortButton, type SortButtonProps, type SortDirection } from "./SortButton";
 export { Switch, type SwitchProps } from "./Switch";
 export {
   Tab,
