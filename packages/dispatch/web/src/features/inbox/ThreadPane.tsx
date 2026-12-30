@@ -10,7 +10,7 @@ import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
-import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
+import { type DocumentAtBlock, DocumentPane, KeptPaneFocus, PaneFrame } from "./PaneDocument";
 import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
 import {
@@ -203,50 +203,54 @@ export function AskThreadPane({
   );
   if (decision) {
     return (
-      <ThreadDocumentBody
-        anchoredThread={undefined}
-        around={(document, at) => (
-          <AskCard
-            approvalState={<ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
-            ask={thread.document === undefined ? ask : { ...ask, document: thread.document }}
-            documentPanel={document}
-            documentLoading={!at.ready}
-            head={{
-              ...head,
-              actions: {
-                ...head.actions,
-                onShowInDocument: at.ready && at.showsDocument ? at.skipToBlock : undefined,
-              },
-            }}
-            initialThread={read.data}
-            key={ask.id}
-            markRead
-            threadOn={threadOwner(thread)}
-            unread={unreadWrites(thread, read.data?.replies ?? [])}
-            variant="full"
-          />
-        )}
-        askHead={head}
-        artifactId={ask.block_artifact.id}
-        blockId={ask.block_id}
-        body="ask"
-        frame={frame}
-        hostedBlockId={ask.block_id}
-        issueKey={ask.issue_key}
-        loadingName={thread.document?.name ?? "the document"}
-        thread={thread}
-      />
+      <KeptPaneFocus item={thread.thread_id}>
+        <ThreadDocumentBody
+          anchoredThread={undefined}
+          around={(document, at) => (
+            <AskCard
+              approvalState={<ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
+              ask={thread.document === undefined ? ask : { ...ask, document: thread.document }}
+              documentPanel={document}
+              documentLoading={!at.ready}
+              head={{
+                ...head,
+                actions: {
+                  ...head.actions,
+                  onShowInDocument: at.ready && at.showsDocument ? at.skipToBlock : undefined,
+                },
+              }}
+              initialThread={read.data}
+              key={ask.id}
+              markRead
+              threadOn={threadOwner(thread)}
+              unread={unreadWrites(thread, read.data?.replies ?? [])}
+              variant="full"
+            />
+          )}
+          askHead={head}
+          artifactId={ask.block_artifact.id}
+          blockId={ask.block_id}
+          body="ask"
+          frame={frame}
+          hostedBlockId={ask.block_id}
+          issueKey={ask.issue_key}
+          loadingName={thread.document?.name ?? "the document"}
+          thread={thread}
+        />
+      </KeptPaneFocus>
     );
   }
   return (
-    <ThreadBodyPane
-      askHead={head}
-      body="ask"
-      carded={ask !== undefined}
-      frame={frame}
-      quote={false}
-      thread={thread}
-    />
+    <KeptPaneFocus item={thread.thread_id}>
+      <ThreadBodyPane
+        askHead={head}
+        body="ask"
+        carded={ask !== undefined}
+        frame={frame}
+        quote={false}
+        thread={thread}
+      />
+    </KeptPaneFocus>
   );
 }
 

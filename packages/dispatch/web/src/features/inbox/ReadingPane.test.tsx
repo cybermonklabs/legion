@@ -16,6 +16,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { ApiError, api } from "../../api/client";
@@ -28,6 +29,7 @@ import type {
   ArtifactVersionText,
   Ask,
   AskAnchorArtifact,
+  AskRead,
   AskSnooze,
   Comment,
   DisplayTree,
@@ -530,6 +532,7 @@ test("Approve hands the focus on once its write lands", async () => {
 test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
   const { opened, runtime, view } = renderPane({
     ask: decisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
     seed: (client) => seedDocument(client, document()),
   });
 
@@ -3152,6 +3155,108 @@ test("an ask's thread whose later read fails keeps the card and the box the read
     getAsk.mockRestore();
   }
 });
+
+for (const { ask, name } of [
+  { ask: issueAsk({ id: "ask-a" }), name: "a question" },
+  { ask: decisionAsk({ id: "ask-a" }), name: "a decision" },
+]) {
+  for (const from of ["the scroller", "the head's issue link", "nothing in the pane"] as const) {
+    test(`the read of ${name}'s thread lands with the focus on ${from}: the pane keeps a focus it held, scrolls nothing and takes none it did not hold`, async () => {
+      const read = Promise.withResolvers<AskRead>();
+      const getAsk = spyOn(api, "getAsk").mockImplementation(() => read.promise);
+      const { view } = renderThread(askThread(ask));
+      const scrolls: WatchedScroll[] = [];
+      const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+      const focus = spyOn(HTMLElement.prototype, "focus");
+      try {
+        const opening = screen.getByTestId("inbox-pane-scroller");
+        if (from !== "nothing in the pane") {
+          const held =
+            from === "the scroller"
+              ? opening
+              : within(opening).getByRole("link", { name: /^CORE-1/ });
+          act(() => held.focus());
+          expect(held).toHaveFocus();
+        }
+        focus.mockClear();
+        await act(async () => {
+          read.resolve({ ask, ...ask.thread });
+          await read.promise;
+        });
+        await waitFor(() =>
+          expect(view.container.querySelector('[data-ask-card="ask-a"]')).not.toBeNull()
+        );
+        await afterFrameAndTasks();
+        expect(opening).not.toBeInTheDocument();
+        if (from === "nothing in the pane") {
+          expect(globalThis.document.body).toHaveFocus();
+          expect(focus).not.toHaveBeenCalled();
+        } else {
+          expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+          expect(focus).toHaveBeenCalled();
+          expect(focus.mock.calls.every(([options]) => options?.preventScroll === true)).toBe(true);
+        }
+        expect(scrolls).toEqual([]);
+      } finally {
+        focus.mockRestore();
+        stopWatching();
+        view.unmount();
+        getAsk.mockRestore();
+      }
+    });
+  }
+}
+
+for (const { draw, name } of [
+  { draw: () => renderPane({ ask: decisionAsk() }), name: "a decision" },
+  {
+    draw: () =>
+      renderThread(askThread(decisionAsk()), {
+        seed: (client) => {
+          const ask = decisionAsk();
+          client.setQueryData(["ask-thread", ask.id], { ask, ...ask.thread });
+        },
+      }),
+    name: "a decision's thread",
+  },
+  {
+    draw: () =>
+      renderThread(
+        threadRow({
+          anchor: anchor(),
+          issue: { key: "CORE-1", title: "Fix the thing" },
+        })
+      ),
+    name: "a comment's thread",
+  },
+]) {
+  test(`${name} whose document cannot be read keeps the focus on the pane's scroller, and scrolls nothing`, async () => {
+    const reading = Promise.withResolvers<never>();
+    getArtifact.mockImplementation(() => reading.promise);
+    const getComment = mockCommentThreadReads([]);
+    const { view } = draw();
+    const focus = spyOn(HTMLElement.prototype, "focus");
+    try {
+      await waitFor(() => expect(getArtifact).toHaveBeenCalled());
+      expect(view.container.querySelector("[data-inbox-document-loading]")).not.toBeNull();
+      act(() => screen.getByTestId("inbox-pane-scroller").focus());
+      focus.mockClear();
+      await act(async () => {
+        reading.reject(new Error("DOCUMENT_UNLOADABLE"));
+        await reading.promise.catch(() => {});
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-inbox-document-loading]")).toBeNull()
+      );
+      expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+      expect(focus.mock.calls.every(([options]) => options?.preventScroll === true)).toBe(true);
+    } finally {
+      focus.mockRestore();
+      view.unmount();
+      getComment.mockRestore();
+    }
+  });
+}
 
 test("a comment thread in a document opens that document at its block", async () => {
   const getComment = mockCommentThreadReads([]);

@@ -135,7 +135,7 @@ function approvalFoot({
   );
 }
 
-function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
+function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   return (
     <AskCard
       approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
@@ -150,11 +150,7 @@ function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 }
 
 function CardBody(flow: PaneFlowProps): ReactNode {
-  return (
-    <PaneFrame head={null}>
-      <QuestionCard {...flow} />
-    </PaneFrame>
-  );
+  return <PaneFrame head={null}>{questionCard(flow)}</PaneFrame>;
 }
 
 const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
@@ -654,7 +650,7 @@ function DecisionBody({
       }}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} viewer={viewer} />}
+      fallback={questionCard({ ask, onAnswered, viewer })}
       hostedBlockId={blockId}
       issueKey={ask.issue_key}
       item={ask.id}

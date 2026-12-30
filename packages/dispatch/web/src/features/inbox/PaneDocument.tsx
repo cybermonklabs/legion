@@ -1,6 +1,7 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Component,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -12,7 +13,7 @@ import {
 
 import { artifactQueryOptions, issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
-import { ARM_ON_PRESS } from "../../components/focus-place";
+import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
@@ -27,6 +28,7 @@ import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
+import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -127,6 +129,35 @@ export function PaneFrame({
       <PaneScrollContext value={pane}>{children}</PaneScrollContext>
     </section>
   );
+}
+
+interface PaneFocusProps {
+  readonly children: ReactNode;
+  readonly item: string;
+}
+
+interface PaneFocus {
+  readonly around: ParentNode;
+  readonly scroller: Element;
+}
+
+export class KeptPaneFocus extends Component<PaneFocusProps, object, PaneFocus | null> {
+  getSnapshotBeforeUpdate(before: Readonly<PaneFocusProps>): PaneFocus | null {
+    const scroller = document.activeElement?.closest(PANE_SCROLLER_SELECTOR);
+    const around = scroller?.closest("#inbox-pane")?.parentNode;
+    if (scroller == null || around == null || before.item !== this.props.item) return null;
+    return { around, scroller };
+  }
+
+  componentDidUpdate(_before: PaneFocusProps, _state: object, held: PaneFocus | null): void {
+    if (held === null || held.scroller.isConnected || !focusLost()) return;
+    const scroller = held.around.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
+    if (scroller !== null) focusNoScroll(scroller);
+  }
+
+  render(): ReactNode {
+    return this.props.children;
+  }
 }
 
 export interface DocumentAtBlock {
@@ -421,7 +452,7 @@ export function DocumentPane({
       scroller={document.scroller}
       sectionBar={document.sectionBar}
     >
-      {body()}
+      <KeptPaneFocus item={item}>{body()}</KeptPaneFocus>
     </PaneFrame>
   );
 }
