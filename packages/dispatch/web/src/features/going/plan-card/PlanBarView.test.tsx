@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
@@ -7,6 +7,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   box,
   flush,
+  focusOn,
   give,
   openBar,
   planSeen,
@@ -289,13 +290,13 @@ test("Enter on a row's tick follows the same rule: it brings in rows until every
   const place = placePlan([140, 140, 140, 140, 140]);
   try {
     await planSeen(bar, rowsOf(5));
-    ticks()[0]?.focus();
+    await focusOn(ticks()[0]);
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
     expect(runView().scrollTop).toBe(330);
     runView().scrollTop = 450;
     await tick(600, 100);
-    ticks()[0]?.focus();
+    await focusOn(ticks()[0]);
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
   } finally {
@@ -310,7 +311,7 @@ test("a row 2 px taller than the room above the foot still counts as seen whole,
   try {
     await planSeen(bar, rowsOf(3));
     for (let press = 0; press < 6 && enterHint() !== "Enter to approve"; press += 1) {
-      box().focus();
+      await focusOn(box());
       await enter(bar);
       await tick(600, 100);
     }
@@ -331,16 +332,16 @@ test("Enter on the focused Approve button follows the same rule as Enter in the 
   try {
     await planSeen(bar, rowsOf(5));
     expect(enterHint()).toBe("Enter to see the rest of the plan");
-    approveControl().focus();
+    await focusOn(approveControl());
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
     expect(runView().scrollTop).toBe(330);
-    approveControl().focus();
+    await focusOn(approveControl());
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
     expect(runView().scrollTop).toBe(630);
     await tick(600, 100);
-    approveControl().focus();
+    await focusOn(approveControl());
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
   } finally {
@@ -360,13 +361,122 @@ test("with words in the box, Enter on a tick or on the Approve button approves n
     expect(enterHint()).toBe("Enter to send");
     const sent = runsStarted(bar).length;
     for (const target of [ticks()[0], approveControl()]) {
-      target?.focus();
+      await focusOn(target);
       await enter(bar);
       expect(writes(bar, "PUT", REVIEW)).toEqual([]);
       expect(runsStarted(bar)).toHaveLength(sent);
       expect(document.activeElement).toBe(box());
       expect(box().value).toBe("also set DEMO-30 to P2");
     }
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+function enterMark(): Element | null {
+  return approveControl().querySelector("[data-enter-key]");
+}
+
+function titleBox(): HTMLElement {
+  return within(runView()).getByRole("textbox", { name: "Title of the new issue in row 2" });
+}
+
+function hintLine(): string | undefined {
+  for (let at: Element | null = box(); at !== null; at = at.parentElement) {
+    const next = at.nextElementSibling;
+    if (next?.tagName === "P") return next.textContent ?? "";
+  }
+  return undefined;
+}
+
+test("with Reject focused the hint says that Enter rejects, not that it approves, and Approve shows no Enter mark", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140], 700);
+  try {
+    await planSeen(bar, rowsOf(3));
+    expect(enterHint()).toBe("Enter to approve");
+    expect(enterMark()).not.toBeNull();
+    const reject = screen.getByRole("button", { name: "Reject" });
+    await focusOn(reject);
+    expect(enterHint()).toBe("Enter to reject");
+    expect(enterMark()).toBeNull();
+    await focusOn(box());
+    expect(enterHint()).toBe("Enter to approve");
+    expect(enterMark()).not.toBeNull();
+    await focusOn(reject);
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([expect.objectContaining({ decision: "reject" })]);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("with words in the box, a focused tick, title box or Approve says that Enter goes back to the words, and Enter does only that", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140], 700);
+  try {
+    await planSeen(bar);
+    await bar.user.click(box());
+    await bar.user.paste("also set DEMO-30 to P2");
+    expect(enterHint()).toBe("Enter to send");
+    const sent = runsStarted(bar).length;
+    for (const target of [ticks()[0], titleBox(), approveControl()]) {
+      await focusOn(target);
+      expect(enterHint()).toBe("Enter to go back to your words");
+      expect(enterMark()).toBeNull();
+      await enter(bar);
+      expect(document.activeElement).toBe(box());
+      expect(enterHint()).toBe("Enter to send");
+      expect(runsStarted(bar)).toHaveLength(sent);
+      expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    }
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("Approve shows the Enter mark only while Enter would approve", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140, 140, 140]);
+  try {
+    await planSeen(bar, rowsOf(5));
+    expect(enterHint()).toBe("Enter to see the rest of the plan");
+    expect(enterMark()).toBeNull();
+    await enter(bar);
+    await enter(bar);
+    await tick(600, 100);
+    expect(enterHint()).toBe("Enter to approve");
+    expect(enterMark()).not.toBeNull();
+    await bar.user.type(box(), "also DEMO-30");
+    expect(enterHint()).toBe("Enter to send");
+    expect(enterMark()).toBeNull();
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("Enter in a title box finishes the edit and puts the focus in the box, and the next Enter approves", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140], 700);
+  try {
+    await planSeen(bar);
+    await bar.user.clear(titleBox());
+    await bar.user.type(titleBox(), "Parse every footnote");
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    expect(document.activeElement).toBe(box());
+    expect(enterHint()).toBe("Enter to approve");
+    await focusOn(titleBox());
+    expect(hintLine()).toBe("Enter to finish the title");
+    expect(enterMark()).toBeNull();
+    await focusOn(box());
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+    expect(JSON.stringify(writes(bar, "PUT", REVIEW))).toContain("Parse every footnote");
   } finally {
     place.restore();
     bar.restore();
@@ -386,7 +496,7 @@ test("after ArrowUp to the last row and a jump to the end, Enter brings in the f
   const place = placePlan([140, 140, 140, 140, 140]);
   try {
     await planSeen(bar, rowsOf(5));
-    box().focus();
+    await focusOn(box());
     await bar.user.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(ticks().at(-1) ?? null);
     await scrollTo(450);
@@ -475,7 +585,7 @@ test("a row that Dispatch changes counts as not yet in view again, and the perso
     await tick(700, 100);
     expect(runView().scrollTop).toBe(0);
     expect(enterHint()).toBe("Enter to see the rest of the plan");
-    box().focus();
+    await focusOn(box());
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
     expect(runView().scrollTop).toBe(630);
@@ -495,14 +605,14 @@ test("Enter with Ctrl, Cmd or Alt in the empty box, or with Shift on a tick, nei
       "{Meta>}{Enter}{/Meta}",
       "{Alt>}{Enter}{/Alt}",
     ]) {
-      box().focus();
+      await focusOn(box());
       await enter(bar, keys);
     }
-    ticks()[0]?.focus();
+    await focusOn(ticks()[0]);
     await enter(bar, "{Shift>}{Enter}{/Shift}");
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
     expect(runView().scrollTop).toBe(0);
-    box().focus();
+    await focusOn(box());
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
   } finally {
@@ -540,7 +650,7 @@ test("with no row ticked the hint says that no change is ticked instead of namin
         (line) => line.textContent === "No change is ticked."
       )
     ).toBe(true);
-    box().focus();
+    await focusOn(box());
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
     const first = ticks()[0];
@@ -643,7 +753,7 @@ function approveButton(): HTMLElement | null {
 }
 
 async function tryToApprove(bar: ReturnType<typeof openBar>): Promise<void> {
-  box().focus();
+  await focusOn(box());
   await enter(bar);
   const button = approveButton();
   if (button !== null) {
@@ -681,7 +791,7 @@ test("when the plan's read fails Enter reads it again instead of approving, and 
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
     expect(bar.reads.length).toBeGreaterThan(reads);
     bar.readFault.current = undefined;
-    box().focus();
+    await focusOn(box());
     await enter(bar);
     await tick(700, 100);
     expect(enterHint()).toBe("Enter to approve");
@@ -692,14 +802,14 @@ test("when the plan's read fails Enter reads it again instead of approving, and 
   }
 });
 
-test("while a read of the plan is still out, Enter and Approve approve nothing and the hint offers no approval", async () => {
+test("while a read of the plan is still out, Enter and Approve approve nothing and the hint says that Dispatch reads the plan again", async () => {
   const bar = openBar();
   const slow = Promise.withResolvers<void>();
   try {
     await planSeen(bar);
     bar.readHold.current = slow.promise;
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
-    expect(enterHint()).toBeUndefined();
+    expect(hintLine()).toBe("Dispatch is reading the plan again.");
     expect(runView().textContent).toContain("Dispatch is reading the plan again.");
     expect(runView().textContent).not.toContain("Read the plan first.");
     await tryToApprove(bar);
@@ -708,7 +818,7 @@ test("while a read of the plan is still out, Enter and Approve approve nothing a
     await act(async () => slow.resolve());
     await flush();
     expect(enterHint()).toBe("Enter to approve");
-    box().focus();
+    await focusOn(box());
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
   } finally {

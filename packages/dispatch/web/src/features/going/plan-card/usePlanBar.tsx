@@ -19,6 +19,7 @@ import type { EndAction } from "../run-states";
 import {
   type KeptRun,
   PLAN_TICK_ATTRIBUTE,
+  READING_AGAIN,
   type RunModel,
   type RunPhase,
   type RunViewProps,
@@ -320,6 +321,9 @@ function planEnter(state: PlanState): PlanEnter {
   if (state.lost && !state.gone && !state.busy) {
     return { act: "read", hint: { enter: true, words: "to read the plan again" } };
   }
+  if (state.reading && !state.gone && !state.busy) {
+    return { act: "none", hint: { enter: false, words: state.held ?? READING_AGAIN } };
+  }
   if (!planReady(state)) return { act: "none", hint: QUIET };
   if (state.read !== "all")
     return { act: "see", hint: { enter: true, words: READ_ON[state.read] } };
@@ -327,6 +331,45 @@ function planEnter(state: PlanState): PlanEnter {
   return state.readable
     ? { act: "approve", hint: { enter: true, words: "to approve" } }
     : { act: "none", hint: QUIET };
+}
+
+type Focus = "approve" | "box" | "other" | "reject" | "tick" | "title";
+
+function focusOf(target: EventTarget | null, view: HTMLElement | null, box: Element | null): Focus {
+  if (!(target instanceof HTMLElement) || target === box || target === document.body) return "box";
+  if (view === null || !view.contains(target)) return "other";
+  if (target.hasAttribute(PLAN_TICK_ATTRIBUTE)) return "tick";
+  if (target.hasAttribute("data-plan-approve")) return "approve";
+  if (target.hasAttribute("data-plan-reject")) return "reject";
+  return target instanceof HTMLInputElement ? "title" : "other";
+}
+
+const BACK_TO_WORDS: BarHint = { enter: true, words: "to go back to your words" };
+
+const FINISH_TITLE: BarHint = { enter: true, words: "to finish the title" };
+
+const REJECT_HINT: BarHint = { enter: true, words: "to reject" };
+
+function focusHint(
+  focus: Focus,
+  words: boolean,
+  plan: PlanEnter | undefined,
+  rejects: boolean
+): BarHint {
+  switch (focus) {
+    case "box":
+      return words || plan === undefined ? SEND_HINT : plan.hint;
+    case "approve":
+    case "tick":
+      if (plan === undefined) return QUIET;
+      return words ? BACK_TO_WORDS : plan.hint;
+    case "title":
+      return words ? BACK_TO_WORDS : FINISH_TITLE;
+    case "reject":
+      return rejects ? REJECT_HINT : QUIET;
+    case "other":
+      return QUIET;
+  }
 }
 
 interface Marks {
@@ -456,6 +499,10 @@ export function restingModel(
     edits: live.edits,
     ended: live.ended,
     enter: live.approve,
+    enterApproves:
+      live.readable &&
+      local.busy === undefined &&
+      approveHeld(plan?.rows ?? [], live.ticks, live.edits) === undefined,
     failure: undefined,
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
@@ -573,6 +620,24 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   useEffect(() => {
     if (id !== undefined) keepDraft(id, draft);
   }, [draft, id]);
+  const [focus, setFocus] = useState<Focus>("box");
+  const runShown = shown !== undefined;
+  useEffect(() => {
+    if (!runShown) return;
+    const look = (target: EventTarget | null) =>
+      setFocus(focusOf(target, viewRef.current, input.inputRef.current));
+    const into = (event: FocusEvent) => look(event.target);
+    const away = (event: FocusEvent) => {
+      if (event.relatedTarget === null) look(null);
+    };
+    look(document.activeElement);
+    document.addEventListener("focusin", into);
+    document.addEventListener("focusout", away);
+    return () => {
+      document.removeEventListener("focusin", into);
+      document.removeEventListener("focusout", away);
+    };
+  }, [input.inputRef, runShown]);
   const planKey =
     id === undefined || plan === undefined ? undefined : `${id}:${plan.plan}:${plan.version}`;
   useLayoutEffect(() => {
@@ -1157,6 +1222,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     lostWords === undefined
       ? notKept
       : [lostWords, notKept].filter((one) => one !== undefined).join(" ");
+  const typedWords = draft.trim() !== "";
+  const onPlan = phase === "review" ? planEnter(stateOf(read, drawn)) : undefined;
+  const hint = focusHint(
+    focus,
+    typedWords,
+    onPlan,
+    shownPhase === "review" && local.busy === undefined
+  );
   const model: RunModel = {
     approve: approveDrawn,
     asker: input.login,
@@ -1168,6 +1241,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     edits: live.edits,
     ended,
     enter: enterOnPlan,
+    enterApproves:
+      !typedWords &&
+      onPlan?.act === "approve" &&
+      (focus === "box" || focus === "tick" || focus === "approve"),
     failure: shownFailure,
     hint: waits
       ? phase === "landing"
@@ -1232,10 +1309,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   return {
     head: { issue: shown.context.issue === "" ? undefined : shown.context.issue, title: asked },
     box: {
-      hint:
-        draft.trim() !== "" || phase !== "review"
-          ? SEND_HINT
-          : planEnter(stateOf(read, drawn)).hint,
+      hint,
       label: shownPhase === "question" ? "Answer, or say what to change" : "Say what to change",
       onChange: setDraft,
       placeholder: shownPhase === "question" ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,

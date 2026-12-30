@@ -95,6 +95,7 @@ export interface RunModel {
   readonly edits: RowEdits;
   readonly ended: boolean;
   readonly enter: () => void;
+  readonly enterApproves: boolean;
   readonly failure:
     | { readonly action: RunAction | undefined; readonly own: boolean; readonly text: string }
     | undefined;
@@ -127,6 +128,8 @@ export interface RunModel {
 }
 
 export const PLAN_TICK_ATTRIBUTE = "data-plan-tick";
+
+export const READING_AGAIN = "Dispatch is reading the plan again.";
 
 const LEFT_OUT = /^Left out:/u;
 
@@ -691,7 +694,7 @@ function PlanFoot({
         <>
           <Button
             data-plan-approve=""
-            enterKey
+            enterKey={model.enterApproves}
             onClick={model.approve}
             pending={busy && model.busy === "approve"}
             refused={
@@ -701,7 +704,7 @@ function PlanFoot({
                   (model.readable
                     ? undefined
                     : model.reading
-                      ? "Dispatch is reading the plan again."
+                      ? READING_AGAIN
                       : "Read the plan first."))
             }
             variant="primary"
@@ -709,6 +712,7 @@ function PlanFoot({
             {words}
           </Button>
           <Button
+            data-plan-reject=""
             onClick={model.reject}
             pending={model.busy === "reject"}
             refused={busy && model.busy !== "reject" ? "Dispatch is answering." : undefined}
@@ -808,7 +812,9 @@ export function PlanList({
     ) {
       event.preventDefault();
       const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-      if (plain && !event.repeat) model.enter();
+      if (!plain || event.repeat) return;
+      if (event.target instanceof HTMLInputElement) model.toBox();
+      else model.enter();
     }
   };
   const { asked, made } = madeCounts(rows);
