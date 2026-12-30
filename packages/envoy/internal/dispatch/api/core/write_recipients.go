@@ -273,6 +273,7 @@ func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) (seen []int64
 	if access.SeesEveryRow(viewer) {
 		return ids, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	err = s.ReadIssueWritePreflight(ctx, func(q Queryer) error {
 		rows, err := q.Query(ctx, `select e.id
 			from unnest($1::bigint[]) with ordinality written(id, position) join events e on e.id = written.id

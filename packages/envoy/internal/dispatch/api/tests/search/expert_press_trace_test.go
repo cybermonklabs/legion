@@ -92,8 +92,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       20,
 		expertPressBlockAnswerChange: 24 + coldLoadStatements,
 		expertPressAskReply:          14,
-		meInboxCookieList:            10 + 2*snapshotViewerRoundTrips,
-		meInboxCookieListNoTrees:     10 + 2*snapshotViewerRoundTrips,
+		meInboxCookieList:            9 + 2*snapshotViewerRoundTrips,
+		meInboxCookieListNoTrees:     9 + 2*snapshotViewerRoundTrips,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
