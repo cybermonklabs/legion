@@ -92,8 +92,6 @@ type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
 
-var MisnamedAbsentPanicsForTest = &misnamedAbsentPanics
-
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
 }
@@ -111,6 +109,8 @@ var OpenAPIEmitterRecipientAnswerForTest = (*openAPIEmitter).recipientAnswer
 func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { return v.reflector }
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
+
+var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
 
@@ -131,6 +131,8 @@ type ReadWritesForTest = readWrites
 type ReferenceRowV2ForTest = referenceRowV2
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
+
+var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 
 var RequestKeyExpiredForTest = requestKeyExpired
 
@@ -202,6 +204,8 @@ var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
 
+var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
+
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
 var ServerThroughLayersForTest = (*server).throughLayers
@@ -214,6 +218,8 @@ var ServerViewerAtForTest = (*server).ViewerAt
 
 func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) { return v.whoami }
 
+var ServerWithinGoingRunForTest = (*server).withinGoingRun
+
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 
 const SessionAnswersOldestForTest = sessionAnswersOldest
@@ -221,6 +227,8 @@ const SessionAnswersOldestForTest = sessionAnswersOldest
 var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
+
+var SweepRequestInvocationsForTest = sweepRequestInvocations
 
 var TakeFilePickerUploadForTest = takeFilePickerUpload
 

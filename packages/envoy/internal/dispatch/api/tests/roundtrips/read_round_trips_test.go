@@ -61,10 +61,11 @@ var (
 )
 
 var (
-	approvalGateStage   = apitest.ReadStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
-	readDocumentStage   = apitest.ReadStage{"artifactByIDStatement"}
-	readCommentStage    = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
-	commentAbsenceStage = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
+	approvalGateStage      = apitest.ReadStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
+	readDocumentStage      = apitest.ReadStage{"artifactByIDStatement"}
+	readCommentStage       = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
+	readCommentBlocksStage = apitest.ReadStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
+	commentAbsenceStage    = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
 var roundTripRoutes = []roundTripRoute{
@@ -95,7 +96,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, apitest.InboxRoute, "project=RDOC", inboxStages()},
 	{http.MethodGet, apitest.V1CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
 	{http.MethodGet, apitest.V2CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
-	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, readCommentStage, apitest.ReadReplySides, {"itemBlockRowsQueries(comment)"}, {"refs.loadCommentNodes"}, {"refs.BlockEmbeddingStatesQuery"}, {apitest.CommitRead}})},
+	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), apitest.ReadReplySides, {apitest.CommitRead}})},
 }
 
 func (r roundTripRoute) missingRootStages() []apitest.ReadStage {
