@@ -407,13 +407,14 @@ func TestARoleWakeHeldForTheUnreadListGoesOnceOrIsGivenUpAtItsBound(t *testing.T
 				requireUnsentWakes(t, rig.harness, map[string]int64{unsentListUnread: 1})
 				return
 			}
-			last := start.Add(heldWakeMax - time.Second)
+			last := start.Add(heldWakeMax - reportRetry)
 			reportClock.Set(last)
-			reportClock.AwaitArmedAt(t, "the last try before the bound to end", last.Add(2*reportRetry))
+			past := last.Add(2 * reportRetry)
+			reportClock.AwaitArmedAt(t, "the last try before the bound to end", past)
 			requireUnsentWakes(t, rig.harness, map[string]int64{unsentListUnread: 1})
-			reportClock.Set(start.Add(heldWakeMax))
+			reportClock.Set(past)
 			awaitNoWakeInFlight(t, reporter)
-			requireWakesOn(t, "at the bound", everyWakeOf(t, rig.harness.client, wakeKindRole, role))
+			requireWakesOn(t, "at the first try past the bound", everyWakeOf(t, rig.harness.client, wakeKindRole, role))
 			requireUnsentWakes(t, rig.harness, map[string]int64{unsentListUnread: 1, unsentGivenUp: 1})
 		})
 	}
