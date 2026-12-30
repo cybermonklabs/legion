@@ -500,7 +500,6 @@ var Order = []string{
 	ProjectArtifacts.Name,
 	AgentArtifacts.Name,
 	PullRequestLinkRead.Name,
-	OwnerLockGate.Name,
 	OwnerArtifact.Name,
 	OwnerIssue.Name,
 	OwnerProject.Name,
