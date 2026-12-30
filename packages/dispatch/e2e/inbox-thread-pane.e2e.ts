@@ -22,6 +22,7 @@ import {
   putAgentState,
 } from "./api";
 import { inboxPane } from "./inbox-pane";
+import { inboxAt, restingColumn } from "./inbox-pane-scroll";
 import { seedOpenPage } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -61,27 +62,30 @@ async function expectKeptRead(page: Page, id: string, rowId: string): Promise<vo
 const SECTION_HEADING = "Replay window";
 const ANCHORED_LINE = "The mirror replays the ledger on a cold start, window by window.";
 const ANCHOR_QUOTE = "replays the ledger";
+const RUNBOOK_NOTES = Array.from({ length: 30 }, (_, index) => [
+  `Runbook note ${index + 1}: the ledger and the mirror each keep a clock of their own.`,
+  "",
+]).flat();
+const WINDOW_NOTES = Array.from({ length: 20 }, (_, index) => [
+  `Window note ${index + 1}: the replay budget is three attempts per lease.`,
+  "",
+]).flat();
 const documentContent = [
   "# Mirror runbook",
   "",
-  ...Array.from({ length: 30 }, (_, index) => [
-    `Runbook note ${index + 1}: the ledger and the mirror each keep a clock of their own.`,
-    "",
-  ]).flat(),
+  ...RUNBOOK_NOTES,
   `## ${SECTION_HEADING}`,
   "",
   ANCHORED_LINE,
   "",
-  ...Array.from({ length: 20 }, (_, index) => [
-    `Window note ${index + 1}: the replay budget is three attempts per lease.`,
-    "",
-  ]).flat(),
+  ...WINDOW_NOTES,
 ].join("\n");
+const ANCHORED_REPLY = "One hour, then it gives up.";
 
-async function seedAnchoredThread() {
+async function seedAnchoredThread(content = documentContent) {
   await createProject({ key: "CORE", name: "Core" });
   const document = await createProjectDocument("CORE", {
-    content: documentContent,
+    content,
     name: "mirror-runbook.md",
   });
   const root = await createArtifactComment(document.artifact.id, {
@@ -94,7 +98,7 @@ async function seedAnchoredThread() {
   expect(blockId).toBeTruthy();
   await createArtifactComment(
     document.artifact.id,
-    { body: "One hour, then it gives up.", reply_to: root.id },
+    { body: ANCHORED_REPLY, reply_to: root.id },
     asSession()
   );
   return { artifactId: document.artifact.id, blockId, markId, root };
@@ -226,7 +230,7 @@ test("an anchored thread's reply box stands in the column's held foot and sends 
     const pane = inboxPane(page);
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchored.locator("[data-inbox-thread-body]")).toBeVisible();
-    await expect(anchored).toContainText("One hour, then it gives up.");
+    await expect(anchored).toContainText(ANCHORED_REPLY);
     const foot = pane.locator("[data-held-foot]");
     const box = foot.getByRole("textbox", { name: "Reply" });
     await expect(box).toBeVisible();
@@ -249,6 +253,95 @@ test("an anchored thread's reply box stands in the column's held foot and sends 
     await expect(send).toBeFocused();
   } finally {
     await alice.close();
+  }
+});
+
+async function openAtHeldRead(page: Page, threadId: string) {
+  const read = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname === `/api/v1/comments/${threadId}`,
+    async (route) => {
+      await read.promise;
+      await route.fallback();
+    }
+  );
+  await holdReadMarks(page);
+  await page.goto(inboxAt(replyRowId(threadId)));
+  const pane = inboxPane(page);
+  await expect(pane.getByRole("status", { name: "Opening the thread" })).toBeVisible();
+  return { pane, read };
+}
+
+test("a drag over the words above an anchored thread, held while the thread's read lands, selects the words it passes", async ({
+  browser,
+}) => {
+  const { root } = await seedAnchoredThread(
+    ["# Mirror runbook", "", ...RUNBOOK_NOTES, ANCHORED_LINE, "", ...WINDOW_NOTES].join("\n")
+  );
+  const words = "the ledger and the mirror";
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const { pane, read } = await openAtHeldRead(page, root.id);
+    const { top } = await restingColumn(page);
+    const line = await pane.getByText("Runbook note 30:").evaluate((block, wanted) => {
+      const text = block.firstChild;
+      const from = (text?.textContent ?? "").indexOf(wanted);
+      if (text === null || from < 0) throw new Error(`the last note does not say ${wanted}`);
+      const range = document.createRange();
+      range.setStart(text, from);
+      range.setEnd(text, from + wanted.length);
+      const { height, left, right, top } = range.getBoundingClientRect();
+      return { left: left + 1, right: right - 1, y: top + height / 2 };
+    }, words);
+    await page.mouse.move(line.left, line.y);
+    await page.mouse.down();
+    await page.mouse.move((line.left + line.right) / 2, line.y, { steps: 4 });
+
+    read.resolve();
+    await expect(pane.getByText(ANCHORED_REPLY)).toHaveCount(1);
+    await expect(pane.getByRole("textbox", { name: "Reply" })).toBeVisible();
+    expect((await restingColumn(page)).top, "the column stands where the drag began").toBe(top);
+
+    await page.mouse.move(line.right, line.y, { steps: 4 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(words);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one thread in a document, opened at four sizes, three of them with a finger.
+test("the column of an anchored thread is as high while the thread is read as over its reply box", async ({
+  browser,
+}) => {
+  const { root } = await seedAnchoredThread();
+  for (const { hasTouch, height, width } of [
+    { hasTouch: false, height: 900, width: 1440 },
+    { hasTouch: true, height: 1024, width: 1366 },
+    { hasTouch: true, height: 768, width: 1024 },
+    { hasTouch: true, height: 844, width: 390 },
+  ]) {
+    const alice = await asUser(browser, "alice", { hasTouch });
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height, width });
+      const { pane, read } = await openAtHeldRead(page, root.id);
+      const column = pane.getByTestId("inbox-pane-scroller");
+      const reading = (await column.boundingBox())?.height;
+      read.resolve();
+      await expect(pane.getByRole("textbox", { name: "Reply" })).toBeVisible();
+      expect
+        .soft(
+          reading,
+          `at ${width} px with a ${hasTouch ? "finger" : "mouse"}, the column while the thread is read`
+        )
+        .toBe((await column.boundingBox())?.height);
+    } finally {
+      await alice.close();
+    }
   }
 });
 

@@ -430,6 +430,8 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
   );
 }
 
+const REPLY_BOX_ROOM = "h-36 touch-floor:h-38";
+
 function ThreadTurns({
   composer,
   opening,
@@ -501,6 +503,7 @@ function ThreadTurns({
     <ThreadEarlierReplies folded={folded} key={`earlier-replies:${threadId}`} turnView={turnView} />
   );
   const inFlow = held ? null : composer;
+  const awaitsReplyBox = columnThread && opening?.failed === false && root.deleted === null;
   return (
     <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
       {framed && thread.kind !== "ask" && (replies.length > 0 || thread.reply.id !== threadId) ? (
@@ -517,7 +520,11 @@ function ThreadTurns({
         <div className={framed ? "space-y-4" : "space-y-2"}>{shown.map(turnView)}</div>
       )}
       {composerFirst ? fold : inFlow}
-      {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
+      {held && (composer !== null || awaitsReplyBox) ? (
+        <HeldFoot held>
+          {composer ?? <div aria-hidden="true" className={REPLY_BOX_ROOM} />}
+        </HeldFoot>
+      ) : null}
     </div>
   );
 }
