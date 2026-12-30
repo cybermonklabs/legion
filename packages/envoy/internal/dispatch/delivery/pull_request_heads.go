@@ -386,14 +386,16 @@ func markHeadNotStored(err error) error {
 // A superseded read certifies nothing. The transaction creates no head row: it applies to an
 // existing head and all delivery spellings, and marks proof and immutable ids only on the rows its
 // guarded statements returned. With no head it computes the qualified delivery verdict itself.
-// An existing head supplies its entire identity tuple, including missing ids. Unknown legacy
-// credit is recovered only from matching current payload metadata and immutable history, not
-// from an older envelope's text. A body-cut event leaves its head incomplete while delivery stores
-// the history's keys. A complete write of a merged head from a list that may be cut (a
-// results write, the read-through of a recorded result: PullRequestHead.cutList) takes, under the
-// lock, the issue the keys a whole read stored at its head and base after its own read name, where
-// there are such keys, so it does not replace the issue a whole read gave the row. It takes them
-// only after the check of its own read against Dispatch (below) finds the issue that read chose
+// An existing merged head supplies its entire identity tuple, including missing ids. An existing
+// open or closed head becomes merged in that transaction; an answer that contradicts one of its
+// ids is refused before (identifiedPullRequest). Unknown legacy credit is recovered only from
+// matching current payload metadata and immutable history, not from an older envelope's text. A
+// body-cut event leaves its head incomplete while delivery stores the history's keys. A complete
+// write of a merged head from a list that may be cut (a results write, the read-through of a
+// recorded result: PullRequestHead.cutList) takes, under the lock, the issue the keys a whole read
+// stored at its head and base after its own read name, where there are such keys, so it does not
+// replace the issue a whole read gave the row. It takes them only after the check of its own read
+// against Dispatch (below) finds the issue that read chose
 // unchanged: a link change since the read leaves the row unread, whatever the keys name. A
 // parent's pull request read under the fork's row is not judged so: keys stored under the fork
 // are the fork's own pull request's of the number. Nor is a pull request GitHub answers under
@@ -448,7 +450,7 @@ func markHeadNotStored(err error) error {
 // A write that clears checked_at to ask for another read (leaveHeadUnread, LeaveClosedHeadsUnread)
 // marks the row with the next number of the sequence pull_request_unread_marks, on a row that is
 // unread already too. A write that carries no read, such as an incomplete envelope's, leaves the
-// row unread and takes no number. A read of GitHub
+// row unread and takes no number, unless it clears or keeps a cut list's credit. A read of GitHub
 // takes the sequence's newest number before it asks (unreadMarksMade), and its write leaves unread
 // a row that holds a higher one (headLaidRules), as its stamp does (MarkPullRequestHeadChecked and
 // applyFailedHistory): GitHub can have answered before the change that the mark tells of.

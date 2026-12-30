@@ -802,8 +802,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The intake's head write, the reconcile's refresh, backfill and partial completion, and a merge's completion read the comparison of the base and the head once and file its commit keys under a version that no parser version equals.
   Those keys then decide the pull request at its merged head and base branch: only a read that shows the pull request merged, in the row's own repository, at that head and base, with its last commit at the head, files keys under that version, and a merged pull request's head and base no longer move.
   Intake completion, partial completion and backfill apply one verified read in a fenced transaction under the existing repository and head locks.
-  It creates no head row: without a head it computes the qualified delivery verdict; an existing head with absent or mismatched immutable IDs leaves the application not applied and the head due for an authenticated refresh, without borrowing delivery identity.
-  A stored open head is due for that refresh too when GitHub answers its pull request merged, while a stored closed head, which no pass refreshes, stays as it is and its delivery row takes the verified inputs with the head's complete credit, or with the verdict of its own history where the head's credit is incomplete.
+  It creates no head row: without a head it computes the qualified delivery verdict; an existing merged head with absent or mismatched immutable IDs leaves the application not applied and the head due for an authenticated refresh, without borrowing delivery identity.
+  A stored open or closed head becomes merged in that transaction, with the credit of the whole history, because a merge is final on GitHub.
   The captured head version and listed delivery versions must still match; proof and the verified payload's repository, pull-request and held-repository IDs attach only to delivery rows the guarded statements returned.
   A read captures the newest unread-mark sequence value before its first GitHub request and carries it through accepted history and permanent refusal; neither a head upsert nor a refusal stamp consumes a later mark.
   A history reused from a pass's memo keeps the value of the read that produced it, while stored commit keys taken after a fresh metadata read use that metadata read's value.
@@ -816,9 +816,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A history read's response under another repository name must first match every positive stored repository or pull-request ID under every head spelling; a missing ID is ignored.
   With no stored ID, the recorded repository ID decides next, then every delivery row's merge commit or both creation and merge times, or every stored head commit when no delivery row exists.
-  A response under the row's own name needs no stored ID, but with no head row it is refused where a delivery row's merge commit and merge time both differ from the response's, because another repository can have taken the name.
+  A response under the row's own name needs no stored ID, but another repository can have taken the name.
+  So a stored open or closed head refuses a response whose repository or pull-request ID contradicts its own, before the history is read.
+  With no head row, a response under any name is refused where a delivery row's merge commit and merge time both differ from the response's.
   A parent's pull request held through a fork uses the fork's recorded repository ID and its stored head commit, never the fork's own delivery row with the same number.
-  A contradiction refuses that history read; an unidentified delivery stays on its existing retry delay.
+  A contradiction refuses that history read; an unidentified delivery stays on its existing retry delay, and one whose open or closed head contradicts the response waits so until an event or a refresh writes that head.
   A refused long-head read certifies no history, but its ordinary head write can store the answer's IDs, so that refusal does not promise to last beyond the pass.
 
 - An accepted head write separately certifies direct, cut-list or whole-history credit at the identity, head, base and credit its guarded statement returned, after its input and key writes; any statement naming its credit, attribution inputs or coordinates invalidates that certificate, including an older build's same-value write.
@@ -845,7 +847,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A weaker verdict, or one that lacks a repository ID, leaves the credit and its certificate, files the whole keys and leaves the row unread, so the next read of the current text decides it without another comparison.
   An older event that read no commits, such as one whose body was cut or that names no head repository, leaves the row unread too, so an older write clears the credit only where its read of the commits failed.
   An older event whose read of the commits failed leaves a credited row unread, but not a row that waits for a repository ID.
-  An older backfill or merge completion that replaces the cut-list credit leaves the delivery row's inputs stale, while an answer older than a head that already holds whole-history credit stores its text as fresh.
+  An older backfill or merge completion that replaces the cut-list credit leaves the delivery row's inputs stale, while an answer older than a head that already holds whole-history credit stores its text as fresh where it names that head's own issue.
+  Where it names another, a long history is not applied and a short one is stored stale.
 
 - While a repository ID is unknown, certified cut-list credit is kept by no read of GitHub as new as the row, and by no event as new that carries the repository's ID and the pull request's: an issue that the recorded IDs hold replaces it, and otherwise both rows credit nobody and the head row is incomplete, stamped read, and keeps the cut certificate as the sign that it waits.
   An event that carries neither ID keeps the credit of a row that stores them, as it keeps any credit that it cannot identify.

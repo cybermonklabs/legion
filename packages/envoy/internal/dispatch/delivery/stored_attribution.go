@@ -565,9 +565,9 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 				return headWritten{}, nil
 			}
 		}
-		if held.found && held.state != "closed" {
+		if held.state == "merged" {
 			_, due := read.legacyRecovery(held, false)
-			moved := held.state != "merged" || held.head != read.at.sha || held.base != read.at.base
+			moved := held.head != read.at.sha || held.base != read.at.base
 			if held.ids.repositoryID <= 0 || held.ids.pullID <= 0 || !samePullIdentity(held.ids, read.ids) || moved || due {
 				if _, err := tx.Exec(ctx, leaveHeadUnread, held.repo, read.number); err != nil {
 					return headWritten{}, err
@@ -613,7 +613,7 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 	inputs.HeadRepo = &headRepo
 	credit := deliveryCredit{issue: attributed.issueKey}
 	written := headWritten{repo: read.repo, credit: held}
-	if !held.found || held.state == "closed" && !held.complete {
+	if !held.found {
 		var before *string
 		for _, row := range read.deliveries {
 			if row.Attribution != nil {
@@ -629,11 +629,7 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 		}
 		return written, credit, inputs, nil
 	}
-	if held.state == "closed" {
-		credit.issue = held.issue
-		return written, credit, inputs, nil
-	}
-	if held.origin != creditWhole || !held.complete || !sameText(held.issue, attributed.issueKey) {
+	if held.state != "merged" || held.origin != creditWhole || !held.complete || !sameText(held.issue, attributed.issueKey) {
 		now := time.Now()
 		attributed.history, attributed.commits, attributed.messages = read, &read.keys, read.messages
 		head := headRow(held.repo, "", *read.payload, attributed, &now)
@@ -648,7 +644,7 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 		if written.due {
 			return written, credit, inputs, errHistoryHeadDue
 		}
-		if written.overtaken || !written.applied && read.long {
+		if written.overtaken || !written.applied && (read.long || held.state != "merged") {
 			return headWritten{}, credit, inputs, errWholeReadNotApplied
 		}
 		if written.applied {

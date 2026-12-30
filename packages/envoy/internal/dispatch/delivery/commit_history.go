@@ -391,13 +391,22 @@ func identifiedPullRequest(ctx context.Context, db store.Queryer, repo string, n
 	if err != nil {
 		return headCredit{}, nil, err
 	}
-	if identified && !prior.found {
+	switch {
+	case !identified || prior.state == "merged":
+	case prior.found:
+		identified = !prior.ids.contradicts(heldIdentity(repo, repo, payload))
+	default:
 		identified = !slices.ContainsFunc(deliveries, func(row DeliveryPullRequest) bool { return anotherMerge(row, payload) })
 	}
 	if !identified {
 		return headCredit{}, nil, fmt.Errorf("%w: GitHub did not return the merged delivery pull %s#%d", errHistoryUnidentified, repo, number)
 	}
 	return prior, deliveries, nil
+}
+
+func (p pullIdentity) contradicts(other pullIdentity) bool {
+	differ := func(left, right int64) bool { return left > 0 && right > 0 && left != right }
+	return differ(p.repositoryID, other.repositoryID) || differ(p.pullID, other.pullID)
 }
 
 func samePullIdentity(left, right pullIdentity) bool {

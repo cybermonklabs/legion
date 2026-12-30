@@ -3673,25 +3673,30 @@ func TestTheTextOfAnOlderWholeReadDecidesNoCredit(t *testing.T) {
 		seedProjectRepositoryID(t, r.ctx, r.pool, "GDGT", gadgetsRepo, testRepositoryID(gadgetsRepo))
 		wantSettled(t, r, r.issues.bystander)
 	})
-	t.Run("only a current event whose commit list fails leaves a waiting row unread", func(t *testing.T) {
-		t.Parallel()
-		r := newWholeHistoryRig(t, 22641, true)
-		r.h.history = pullRequest300(r.h.number, "", "").history
-		r.h.body = follows(r.issues.bystander)
-		r.storeCutCredit(t)
-		r.loseRepositoryID(t, "GDGT", true)
-		r.readThrough(t, events.NewBroker())
-		r.wantWaitingForID(t, "after the read-through without the id")
-		r.h.fail = failing("list", 1, http.StatusBadGateway)
-		listed := r.calls.list.Load()
-		late(t, r, "late", "", func(map[string]string) {})
-		if r.calls.list.Load() == listed {
-			t.Fatal("the late event asked for no commit list")
-		}
-		r.wantWaitingForID(t, "after a late event whose commit list failed")
-		r.labeled(t, "current", "2026-11-28T13:00:00Z")
-		r.wantHeadState(t, "after a current event whose commit list failed", storedHeadState{offered: true, base: wholeHistoryBase, origin: creditCut})
-	})
+	for _, tc := range []struct{ name, updated string }{
+		{name: "an event of the row's own second"},
+		{name: "a newer event", updated: "2026-11-28T13:00:00Z"},
+	} {
+		t.Run(tc.name+" leaves a waiting row unread where its commit list fails, and a late one does not", func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22641, true)
+			r.h.history = pullRequest300(r.h.number, "", "").history
+			r.h.body = follows(r.issues.bystander)
+			r.storeCutCredit(t)
+			r.loseRepositoryID(t, "GDGT", true)
+			r.readThrough(t, events.NewBroker())
+			r.wantWaitingForID(t, "after the read-through without the id")
+			r.h.fail = failing("list", 1, http.StatusBadGateway)
+			listed := r.calls.list.Load()
+			late(t, r, "late", "", func(map[string]string) {})
+			if r.calls.list.Load() == listed {
+				t.Fatal("the late event asked for no commit list")
+			}
+			r.wantWaitingForID(t, "after a late event whose commit list failed")
+			r.labeled(t, "current", cmp.Or(tc.updated, r.h.updatedAt()))
+			r.wantHeadState(t, "after a current event whose commit list failed", storedHeadState{offered: true, base: wholeHistoryBase, origin: creditCut})
+		})
+	}
 	t.Run("a waiting row takes no credit from stored keys", func(t *testing.T) {
 		t.Parallel()
 		r := newWholeHistoryRig(t, 22641, true)

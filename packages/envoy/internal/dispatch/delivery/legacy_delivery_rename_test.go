@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -497,49 +498,144 @@ func TestADeliveryWithNoHeadWaitsWhileItsNameAnswersAnotherMerge(t *testing.T) {
 	}
 }
 
+func (r *renamedDelivery) storeUnmergedHead(state string, incomplete bool) {
+	r.t.Helper()
+	if incomplete {
+		now := time.Now()
+		if err := UpsertPullRequestHead(r.ctx, r.pool, nil, PullRequestHead{
+			Repo: gadgetsRepo, Number: r.number, HeadSHA: firstSourceHead(r.number), HeadRef: r.pull.branch, BaseRef: "main",
+			State: state, AttributionSource: string(sourceNone), CheckedAt: &now,
+		}); err != nil {
+			r.t.Fatalf("store the %s head of #%d: %v", state, r.number, err)
+		}
+	} else {
+		r.pull.merged, r.facts["state"] = false, state
+		r.refresh(r.number)
+		r.pull.merged, r.pull.updated = true, "2026-11-28T13:00:00Z"
+		delete(r.facts, "state")
+	}
+	r.headed = true
+	r.wantHead("the setup", state, !incomplete)
+}
+
+func (r *renamedDelivery) wantHead(step, state string, complete bool) {
+	r.t.Helper()
+	stands := readHead(r.t, r.ctx, r.pool, gadgetsRepo, r.number).State
+	if read := headReadOf(r.t, r.ctx, r.pool, gadgetsRepo, r.number); stands != state || read.complete != complete || !read.read {
+		r.t.Errorf("after %s #%d's head is %s, complete %t, read %t; want %s, complete %t, read true", step, r.number, stands, read.complete, read.read, state, complete)
+	}
+}
+
+var unmergedHeads = []struct {
+	name, state string
+	incomplete  bool
+}{
+	{name: "an open head", state: "open"},
+	{name: "a closed head", state: "closed"},
+	{name: "a closed head whose read was incomplete", state: "closed", incomplete: true},
+}
+
 func TestADeliveryWhoseHeadMissedTheMergeIsSettled(t *testing.T) {
 	t.Parallel()
 	const number = 2400
-	for _, tc := range []struct {
-		name, state string
-		incomplete  bool
-	}{
-		{name: "an open head", state: "open"},
-		{name: "a closed head", state: "closed"},
-		{name: "a closed head whose read was incomplete", state: "closed", incomplete: true},
-	} {
+	for _, tc := range unmergedHeads {
 		for _, partial := range []bool{true, false} {
-			t.Run(tc.name+", partial "+strconv.FormatBool(partial), func(t *testing.T) {
+			for _, relabeled := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, partial %t, a later label names another issue %t", tc.name, partial, relabeled), func(t *testing.T) {
+					t.Parallel()
+					r := serveRenamedPull(t, number)
+					r.storeUnmergedHead(tc.state, tc.incomplete)
+					r.storeDelivery(partial, "")
+					pass, mergeCommit := r.backfill, ""
+					if partial {
+						pass, mergeCommit = r.complete, firstSourceMerge(number)
+					}
+					pass()
+					r.wantHead("the pass", "merged", true)
+					r.wantSettled(mergeCommit)
+					r.pull.updated = "2026-11-28T14:00:00Z"
+					if relabeled {
+						r.pull.title = r.issues.bystander + ": the work"
+					}
+					intake := newIntake(tuningFor(t), nil, r.pool, deliveryTestLeases(t, r.pool), r.fake.newTestClient(), r.broker, nil, NewAttributor())
+					if _, err := intake.handlePullRequestEnvelope(r.ctx, nil, firstSourceEnvelope(t, number, "labeled", *r.pull)); err != nil {
+						t.Fatalf("handle the label of #%d: %v", number, err)
+					}
+					if !relabeled {
+						r.moved("the label", number, "", r.issues.own, sourceCommitMessage, map[string]int{r.issues.own: 1})
+						return
+					}
+					r.moved("the label", number, r.issues.own, r.issues.bystander, sourceTitleBody, map[string]int{r.issues.own: 2, r.issues.bystander: 1})
+					r.credited(number, "the label", r.issues.bystander)
+				})
+			}
+		}
+	}
+}
+
+func TestADeliveryWaitsWhileItsUnmergedHeadIsNewerThanTheAnswer(t *testing.T) {
+	t.Parallel()
+	const number, newer = 2402, "2026-11-28T14:00:00Z"
+	for _, tc := range unmergedHeads {
+		for _, partial := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, partial %t", tc.name, partial), func(t *testing.T) {
 				t.Parallel()
 				r := serveRenamedPull(t, number)
-				if tc.incomplete {
-					now := time.Now()
-					if err := UpsertPullRequestHead(r.ctx, r.pool, nil, PullRequestHead{
-						Repo: gadgetsRepo, Number: number, HeadSHA: firstSourceHead(number), HeadRef: r.pull.branch, BaseRef: "main",
-						State: tc.state, AttributionSource: string(sourceNone), CheckedAt: &now,
-					}); err != nil {
-						t.Fatalf("store the %s head of #%d: %v", tc.state, number, err)
-					}
-				} else {
-					r.pull.merged, r.facts["state"] = false, tc.state
-					r.refresh(number)
-					r.pull.merged, r.pull.updated, r.headed = true, "2026-11-28T13:00:00Z", true
-					delete(r.facts, "state")
-				}
-				if head := readHead(t, r.ctx, r.pool, gadgetsRepo, number); head.State != tc.state {
-					t.Fatalf("#%d's stored head is %s before the pass, want %s", number, head.State, tc.state)
-				}
+				r.storeUnmergedHead(tc.state, tc.incomplete)
+				r.setHead("event_at = $3::timestamptz", newer)
 				r.storeDelivery(partial, "")
 				pass, mergeCommit := r.backfill, ""
 				if partial {
 					pass, mergeCommit = r.complete, firstSourceMerge(number)
 				}
 				pass()
-				r.heads()
+				r.wantHead("the older answer", tc.state, !tc.incomplete)
+				if got, want := r.row(), (renamedRow{partial: partial}); !reflect.DeepEqual(got, want) {
+					t.Errorf("after the older answer #%d's delivery row is %+v, want %+v", number, got, want)
+				}
+				r.pull.updated = newer
 				pass()
-				r.stored()
+				r.wantHead("the current answer", "merged", true)
 				r.wantSettled(mergeCommit)
 			})
+		}
+	}
+}
+
+func TestADeliveryWhoseUnmergedHeadIsAnotherPullRequestWaits(t *testing.T) {
+	t.Parallel()
+	const number = 2401
+	for _, tc := range unmergedHeads {
+		for _, ids := range []struct{ name, set string }{
+			{"every id", "pull_repository_id = 1, pull_request_id = 1"},
+			{"the repository id alone", "pull_repository_id = 1, pull_request_id = null"},
+			{"the pull request id alone", "pull_repository_id = null, pull_request_id = 1"},
+		} {
+			for _, partial := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, %s, partial %t", tc.name, ids.name, partial), func(t *testing.T) {
+					t.Parallel()
+					r := serveRenamedPull(t, number)
+					r.storeUnmergedHead(tc.state, tc.incomplete)
+					r.setHead(ids.set)
+					r.storeDelivery(partial, "")
+					stored, moves := readHead(t, r.ctx, r.pool, gadgetsRepo, number), r.moves()
+					r.refusedUntil(partial, "", func() {
+						if head := readHead(t, r.ctx, r.pool, gadgetsRepo, number); !reflect.DeepEqual(head, stored) {
+							t.Errorf("the refused answers left #%d's head %+v, want %+v", number, head, stored)
+						}
+						if got := r.moves(); !sameCounts(got, moves) {
+							t.Errorf("the refused answers left %v attribution events, want %v", got, moves)
+						}
+						r.holdAnsweredIDs()
+					})
+					mergeCommit := ""
+					if partial {
+						mergeCommit = firstSourceMerge(number)
+					}
+					r.wantHead("the accepted answer", "merged", true)
+					r.wantSettled(mergeCommit)
+				})
+			}
 		}
 	}
 }
