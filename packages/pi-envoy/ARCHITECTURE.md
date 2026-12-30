@@ -240,12 +240,13 @@ claude-envoy is the same design for Claude Code.
 
 - A page of a subagent's record says what the session says of itself, and what the record brings besides (`subagent` in `src/transcript-sources.ts`), since the page goes out as the session's.
   The record's header decides: a parent that is the session, or that the session names already, brings nothing, and any other parent is followed as a session's own is.
+  A page of a record that the store does not have yet, and a page of a session that has no file, says `incomplete`, also where the session says `none`: without a header, or a file to compare its parent with, nothing shows what the record brings.
   The session's id stands in no such list, and the session's own statement takes nothing over from a subagent, whose result reaches it as a message.
   Every subagent's record has a `session_init` and is named for the agent, so neither counts against the record itself, and both still count against a parent behind it.
   Oh My Pi copies a consulted session (`seance`) whole into the record, and the header names it twice: by its id as `parentSession` and by its path as `seanceSource`.
   A record that moves to a file of its own can get the session as its `parentSession` and keeps `seanceSource`, so where the two differ the page says `incomplete` and names the consulted session.
   The statement belongs to the read that gave the page its rows and is made when the page is, so a record that is replaced in between never puts its statement on the old rows.
-  The files behind a record are read once for as long as the record is held, since a consulted session can be long.
+  The files behind a record are read once for as long as the record is held, since a consulted session can be long, and again when the session's id or its file changes, since the record's parent is compared with both.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
