@@ -667,7 +667,7 @@ func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing 
 
 func (p SearchParameters) pageStatements() *searchStatements {
 	statements := p.statements()
-	if p.Versions == nil && p.listsWordsFirst() && !p.rerank {
+	if p.Versions == nil && p.listsWordsFirst() {
 		return statements.exactNumber
 	}
 	return statements
@@ -1634,7 +1634,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 func (s *Server) searchMayRerank(parameters SearchParameters) bool {
 	reranking := s.Deps.SearchReranking
 	return reranking.Client != nil && (parameters.RerankAsked || reranking.EverySearch) && !parameters.KeywordsOnly &&
-		parameters.Versions == nil && parameters.Offset < SearchRerankDepth
+		parameters.Versions == nil && parameters.Offset < SearchRerankDepth && !parameters.listsWordsFirst()
 }
 
 func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters SearchParameters, embedding *queryEmbedding) (searchPage, error) {

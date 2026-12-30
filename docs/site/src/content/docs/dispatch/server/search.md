@@ -252,6 +252,7 @@ The call ends at its timeout or 5 seconds before the search's own deadline, whic
 If the reranker fails, answers no result or is out of time, the page keeps the fused order and the answer sets `rerank_fallback`, which says nothing about the meaning half (`degraded`).
 Keyword-only searches, past-time searches and pages from hit 51 on are never reranked.
 Nor is a search whose every word is a key written with its hyphen, in any case, of a project its caller can read, such as `SAIL-1` or `SAIL-1, SAIL-2`, since it lists the named issues and then what references them: it has no `rerank` step in its record and no `rerank_fallback`.
+Nor is a search of a bare run ID, one number of at least 10 digits with no kind named, since it lists the items that hold that number first; with a kind named, it keeps the fused order and can be reranked.
 A word such as `SAIL 1`, `sail1`, `sha256` or `phase 2` is no key, and neither is `SHA-256` where no project `SHA` exists or `PRIV-1` for a caller who cannot read `PRIV`: a project hidden from the caller reads as one that does not exist.
 The statement that reads the search's query tests the keys' projects, and only for a search that could be reranked and whose every word has a key's form, so the test adds no statement.
 Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.

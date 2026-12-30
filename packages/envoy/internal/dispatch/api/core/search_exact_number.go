@@ -132,7 +132,7 @@ func readSearchExactNumberCandidates(ctx context.Context, tx pgx.Tx, statement s
 }
 
 func querySearchPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, statement string, arguments []any, statementLimit time.Duration) (pgx.Rows, error) {
-	if parameters.Versions != nil || !parameters.listsWordsFirst() || parameters.rerank {
+	if parameters.Versions != nil || !parameters.listsWordsFirst() {
 		return tx.Query(ctx, statement, arguments...)
 	}
 	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, statementLimit); err != nil {

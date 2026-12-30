@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type rerankForTest func(context.Context, string, []rerank.Input) ([]int, error)
@@ -728,4 +729,82 @@ func TestAKeyOfAProjectHiddenFromItsCallerIsRerankedAsAKeyOfNoProject(t *testing
 				apitest.BrokerTestProject, query, results, stepped, calls)
 		}
 	}
+}
+
+type rerankedOrderRow struct {
+	name     string
+	query    url.Values
+	reranked bool
+}
+
+func requireExactOrdersKept(t *testing.T, handler http.Handler, database *store.Store, served *api.ServerForTest, rows []rerankedOrderRow) {
+	t.Helper()
+	calls := 0
+	reranking := core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		calls++
+		return reverseRerank(ctx, q, inputs)
+	})}
+	read := func(t *testing.T, query url.Values) ([]string, bool) {
+		t.Helper()
+		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search/results?"+query.Encode(), "alice", "rerank-exact-rule-test"))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%v: the search answered %d %s", query, response.Code, response.Body.String())
+		}
+		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+		api.ServerDetachedForTest(served).Wait()
+		record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
+		ids := make([]string, 0, len(answer.Results))
+		for _, result := range answer.Results {
+			ids = append(ids, result.ID)
+		}
+		return ids, slices.Contains(searchStepNames(record.Steps), "rerank")
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{}
+			fused, _ := read(t, row.query)
+			if len(fused) == 0 {
+				t.Fatalf("%v answered no results, so its order shows nothing", row.query)
+			}
+			api.ServerDepsForTest(served).SearchReranking = reranking
+			calls = 0
+			got, stepped := read(t, row.query)
+			if (calls == 1) != row.reranked || calls > 1 || stepped != row.reranked || slices.Equal(got, fused) == row.reranked {
+				t.Errorf("%v with the reranker asked answered %q after %d reranker calls, with a rerank step %t; without the reranker it answered %q; want a rerank %t",
+					row.query, got, calls, stepped, fused, row.reranked)
+			}
+		})
+	}
+}
+
+func TestABareRunIDIsNotReranked(t *testing.T) {
+	t.Parallel()
+	const runID, prose = "4815162342", "run 4815162342 passed"
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{runID: apitest.QueryVector(), prose: apitest.QueryVector()}}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	host := apitest.CreateInteractionIssue(t, handler, "RUNID", "Harbour logbook", "Daily entries.").Key
+	holders := seedSearchMessages(t, database, host, 30)
+	if written, err := database.Pool.Exec(t.Context(), `update messages set body = 'Run ' || $2 || ' passed at the quay.' where id::text = any($1::text[])`,
+		holders, runID); err != nil || written.RowsAffected() != int64(len(holders)) {
+		t.Fatalf("write the run ID into %d messages: %v, %d rows", len(holders), err, written.RowsAffected())
+	}
+	apitest.ProcessAllPending(t, database, embedder)
+	requireExactOrdersKept(t, handler, database, served, []rerankedOrderRow{
+		{"a bare run ID", url.Values{"q": {runID}}, false},
+		{"its second page", url.Values{"q": {runID}, "offset": {"20"}}, false},
+		{"a bare run ID among named kinds", url.Values{"q": {runID}, "kind": {"message"}}, true},
+		{"a run ID in prose", url.Values{"q": {prose}}, true},
+	})
+}
+
+func TestAnIssueSearchForOneKeyIsNotReranked(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	named := apitest.CreateInteractionIssue(t, handler, "QUAY", "Harbour crane inspection", "Inspect the crane.").Key
+	apitest.CreateInteractionIssue(t, handler, "WHARF", "Repeat the crane work of "+named, "The crane work of "+named+" again.")
+	apitest.CreateInteractionIssue(t, handler, "PIER", "Paint the crane after "+named, "Paint the crane once "+named+" ends.")
+	requireExactOrdersKept(t, handler, database, served, []rerankedOrderRow{
+		{"one key among issues", issuesAlone(named), false},
+		{"the key and a word among issues", issuesAlone(named + " crane"), true},
+	})
 }
