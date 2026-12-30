@@ -208,8 +208,6 @@ var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
 
-var ServerReadEventRowsForTest = (*server).ReadEventRows
-
 var ServerReadEventsForTest = (*server).ReadEvents
 
 var ServerReadPressTimeForTest = (*server).readPressTime

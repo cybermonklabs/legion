@@ -93,7 +93,7 @@ func (s *server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 		err = errors.New("view.kind " + strconv.Quote(kind) + " takes no resume")
 	}
 	if err != nil {
-		socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame's resume: "+err.Error()))
+		socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame's resume: "+core.JSONFaultText(err)))
 		return
 	}
 	held := socket.Subs[sub]
