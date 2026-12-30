@@ -942,12 +942,28 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 		}
 		engine = read
 	}
-	read, ran, err := readBM25As(ctx, tx, parameters, engine, deadline)
+	var err error
+	if parameters.matched, err = countAuthorFirst(ctx, tx, parameters, engine, deadline); err != nil {
+		return searchBM25Read{}, err
+	}
+	read, ran, err := readBM25As(ctx, tx, parameters, engine)
 	if err != nil {
 		return read, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
-		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, deadline.Sub(boundClock.Now())/2); err != nil {
+		left := deadline.Sub(boundClock.Now())
+		half := left / 2
+		bound := half
+		if parameters.countsAuthorFirst() {
+			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
+				return searchBM25Read{path: read.path}, err
+			}
+			if parameters.matched, err = countAuthorFirst(ctx, tx, parameters, broadened, deadline); err != nil {
+				return searchBM25Read{path: read.path}, err
+			}
+			bound = min(half, deadline.Sub(boundClock.Now()))
+		}
+		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, bound, half); err != nil {
 			return read, err
 		}
 	}
@@ -962,13 +978,13 @@ const searchBM25BroadenedSavepoint = "search_broadened_read"
 
 const searchBroadenedReadEndedLine = "dispatch search: broadened read ended at its bound"
 
-func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters SearchParameters, broadened searchEngine, first searchBM25Read, bound time.Duration) (searchBM25Read, error) {
+func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters SearchParameters, broadened searchEngine, first searchBM25Read, bound, half time.Duration) (searchBM25Read, error) {
 	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
 		return searchBM25Read{path: first.path}, err
 	}
-	read, _, err := readBM25As(ctx, tx, parameters, broadened, parameters.boundClock().Now().Add(bound))
+	read, _, err := readBM25As(ctx, tx, parameters, broadened)
 	if err != nil {
-		if !SearchStatementEnded(err) || ctx.Err() != nil {
+		if !SearchStatementEnded(err) || ctx.Err() != nil || bound < half {
 			return read, err
 		}
 		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
@@ -988,10 +1004,7 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 	return read, nil
 }
 
-func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (read searchBM25Read, ran bool, err error) {
-	if parameters.matched, err = countAuthorFirst(ctx, tx, parameters, engine, deadline); err != nil {
-		return searchBM25Read{}, false, err
-	}
+func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine) (read searchBM25Read, ran bool, err error) {
 	path, statement, names, err := parameters.candidateRead(ctx, tx, engine)
 	if err != nil {
 		return searchBM25Read{}, false, err

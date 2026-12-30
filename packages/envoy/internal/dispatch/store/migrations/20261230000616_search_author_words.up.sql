@@ -1,6 +1,6 @@
 -- search_author_words answers the ctids of the rows of search_items of one kind and one author that
 -- hold any of `words`. It is a function for its settings: the BM25 read that calls it
--- (api.searchBM25AuthorFirst) turns bitmap scans off, and only a bitmap scan meets the author's index
+-- (core.searchBM25AuthorFirst) turns bitmap scans off, and only a bitmap scan meets the author's index
 -- (store.SearchAuthorIndex) with the words' GIN index. It turns plain index scans off, because for a
 -- word that most items hold the planner takes one through the author's index, which reads all of the
 -- author's items also where the author hardly uses the word. It has no limit of its own, because the
