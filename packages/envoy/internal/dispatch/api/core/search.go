@@ -1759,9 +1759,21 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 	}
 	parameters.noteShape(ctx, shape)
+	var vector []float32
+	var waited, collected bool
+	var embedErr error
+	collect := func() ([]float32, error) {
+		if !collected {
+			collected = true
+			vector, waited, embedErr = embedding.collect(deadline.Add(-searchEmbedWaitReserve))
+		}
+		return vector, embedErr
+	}
 	var words rankedWords
 	var beside *nearestBeside
 	var page *plannedRead
+	var held heldNearest
+	var parts []string
 	var wordsEnded, pagePlanned, pageStarted time.Duration
 	pagePlannedBy := "the first"
 	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
@@ -1776,6 +1788,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
 		wordsEnded = time.Since(beside.started)
+		if held, parts, err = beside.readParts(ctx, tx, parameters, collect, identity, deadline); err != nil && embedErr == nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+		}
 		if page, err = beside.planPage(ctx, tx, parameters, identity); err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
@@ -1794,7 +1809,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	degraded := ""
 	var arguments []any
-	vector, waited, err := embedding.collect(deadline.Add(-searchEmbedWaitReserve))
+	_, err = collect()
 	meaning := err == nil
 	if !meaning {
 		slog.Warn(searchEmbeddingUnavailableLine, "error", err)
@@ -1832,11 +1847,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		pageStarted = time.Since(beside.started)
 		defer func() {
 			slog.InfoContext(ctx, "dispatch search: two connections at a past time", "text", parameters.Text, "words_ended", wordsEnded.String(),
-				"documents_ended", read.at.documents.String(), "nearest_planned", read.at.planned.String(), "embedding_ended", read.at.embedding.String(),
-				"nearest_ended", read.at.nearest.String(), "page_planned", pagePlanned.String(), "page_planned_by", pagePlannedBy,
+				"documents_ended", read.at.documents.String(), "nearest_first", strings.Join(parts, "; "), "nearest_second", strings.Join(read.at.parts, "; "),
+				"page_planned", pagePlanned.String(), "page_planned_by", pagePlannedBy,
 				"page_started", pageStarted.String(), "page_ended", time.Since(beside.started).String())
 		}()
-		rows, err = page.runWithin(ctx, left, words.encoded(), read.held)
+		rows, err = page.runWithin(ctx, left, words.encoded(), json.RawMessage(held.with(read.held)))
 	} else if parameters.Versions != nil {
 		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
 	} else {

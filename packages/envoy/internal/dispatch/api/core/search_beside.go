@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -34,9 +36,20 @@ func searchNearestKinds(kinds SearchKinds) []string {
 	return named
 }
 
-func searchAsOfNearestQuery(versions store.TextVersions, scope meaningProjectScope, kinds SearchKinds) string {
+// searchNearestParts shares the kinds with a nearest read between two statements: the messages, which
+// read more than all the others together, and the others.
+func searchNearestParts(kinds SearchKinds) [][]string {
+	named := searchNearestKinds(kinds)
+	messages := slices.Index(named, SearchIndexedKinds[searchMessageKind])
+	if messages < 0 || len(named) == 1 {
+		return [][]string{named}
+	}
+	return [][]string{{named[messages]}, slices.Delete(slices.Clone(named), messages, messages+1)}
+}
+
+func searchAsOfNearestQuery(versions store.TextVersions, scope meaningProjectScope, kinds SearchKinds, part []string) string {
 	var parts []string
-	for _, kind := range searchNearestKinds(kinds) {
+	for _, kind := range part {
 		parts = append(parts, `
          '`+kind+`', (select coalesce(json_agg(n), '[]') from (select * from meaning_`+kind+` found(`+searchNearestColumns+`)) n)`)
 	}
@@ -59,11 +72,14 @@ func searchAsOfNearestHeldQuery(versions store.TextVersions, kinds SearchKinds) 
 		searchAsOfMeaningPage(searchAsOfLiteral(versions), true, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
-// nearestBeside reads, on a connection of its own, the documents that hold the words and the texts
-// nearest to the query's vector, while the search's first connection reads the words of every other
-// kind. The page's statement needs all of them. The connection that ends first plans it while the
-// other still reads, and runs it.
+// nearestBeside reads, on a connection of its own, the documents that hold the words, while the
+// search's first connection reads the words of every other kind. Each connection that has done so
+// takes the next part of the read of the texts nearest to the query's vector. The page's statement
+// needs all of them. The connection that finds no part left plans it while the other still reads,
+// and runs it.
 type nearestBeside struct {
+	parts       [][]string
+	partsTaken  atomic.Int32
 	pagePlanned atomic.Bool
 	started     time.Time
 	cancel      context.CancelFunc
@@ -73,15 +89,69 @@ type nearestBeside struct {
 
 type nearestRead struct {
 	documents rankedWords
-	held      json.RawMessage
+	held      heldNearest
 	tx        pgx.Tx
 	page      *plannedRead
 	err       error
 	at        nearestTimes
 }
 
+var errNoSearchVector = errors.New("no vector came for the search's text")
+
+// heldNearest is what the parts of the nearest read gave: a JSON object with an array for each kind.
+type heldNearest json.RawMessage
+
+func (h heldNearest) with(other heldNearest) heldNearest {
+	if len(h) == 0 {
+		return other
+	}
+	if len(other) == 0 {
+		return h
+	}
+	return slices.Concat(h[:len(h)-1], heldNearest(","), other[1:])
+}
+
 // nearestTimes is when each part of the second connection's work ended, from the start of the read.
-type nearestTimes struct{ documents, planned, embedding, nearest, pagePlanned time.Duration }
+type nearestTimes struct {
+	documents, pagePlanned time.Duration
+	parts                  []string
+}
+
+// readParts reads on tx each part of the nearest read that the other connection has not taken. It
+// plans a part while the query's vector is still on its way, and reads none if vectorOf gives no vector.
+func (b *nearestBeside) readParts(ctx context.Context, tx pgx.Tx, parameters SearchParameters, vectorOf func() ([]float32, error), identity string, deadline time.Time) (held heldNearest, times []string, err error) {
+	scope := meaningEveryProject
+	if parameters.Project != "" {
+		scope = meaningOneProject
+	}
+	for {
+		at := int(b.partsTaken.Add(1)) - 1
+		if at >= len(b.parts) {
+			return held, times, nil
+		}
+		nearest, err := planAhead(ctx, tx, searchAsOfNearestQuery(*parameters.Versions, scope, parameters.Kinds, b.parts[at]),
+			searchMeaningQueryArguments(ctx, parameters, nil, identity), searchVectorParam)
+		if err != nil {
+			return nil, times, err
+		}
+		planned := time.Since(b.started)
+		vector, err := vectorOf()
+		if err != nil {
+			return nil, times, err
+		}
+		embedded := time.Since(b.started)
+		rows, err := nearest.runWithin(ctx, deadline.Sub(parameters.boundClock().Now()), embed.Literal(vector))
+		if err != nil {
+			return nil, times, err
+		}
+		part, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[json.RawMessage])
+		if err != nil {
+			return nil, times, err
+		}
+		held = held.with(heldNearest(part))
+		times = append(times, fmt.Sprintf("%s planned %s started %s ended %s", strings.Join(b.parts[at], "+"), planned, embedded, time.Since(b.started)))
+	}
+}
 
 // planPage plans the page's statement on tx, unless the other connection has planned it or does.
 func (b *nearestBeside) planPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters, identity string) (*plannedRead, error) {
@@ -99,7 +169,7 @@ func (s *Server) readNearestBeside(ctx, apart context.Context, tx pgx.Tx, parame
 	if err := tx.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
 		return nil, err
 	}
-	beside := &nearestBeside{started: time.Now(), read: make(chan nearestRead, 1)}
+	beside := &nearestBeside{started: time.Now(), read: make(chan nearestRead, 1), parts: searchNearestParts(parameters.Kinds)}
 	apart, beside.cancel = context.WithCancel(apart)
 	go func() {
 		read := s.readNearest(apart, beside, snapshot, parameters, embedding, identity, deadline)
@@ -132,36 +202,20 @@ func (s *Server) readNearest(ctx context.Context, beside *nearestBeside, snapsho
 		}
 	}
 	read.at.documents = time.Since(beside.started)
-	scope := meaningEveryProject
-	if parameters.Project != "" {
-		scope = meaningOneProject
-	}
-	nearest, err := planAhead(ctx, tx, searchAsOfNearestQuery(*parameters.Versions, scope, parameters.Kinds),
-		searchMeaningQueryArguments(ctx, parameters, nil, identity), searchVectorParam)
-	if err != nil {
-		read.err = err
+	read.held, read.at.parts, read.err = beside.readParts(ctx, tx, parameters, func() ([]float32, error) {
+		select {
+		case <-embedding.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if embedding.err != nil || embedding.panicked != nil {
+			return nil, errNoSearchVector
+		}
+		return embedding.vector, nil
+	}, identity, deadline)
+	if read.err != nil {
 		return read
 	}
-	read.at.planned = time.Since(beside.started)
-	select {
-	case <-embedding.done:
-		read.at.embedding = time.Since(beside.started)
-	case <-ctx.Done():
-		read.err = ctx.Err()
-		return read
-	}
-	if embedding.err != nil || embedding.panicked != nil {
-		return read
-	}
-	rows, err := nearest.runWithin(ctx, deadline.Sub(parameters.boundClock().Now()), embed.Literal(embedding.vector))
-	if err != nil {
-		read.err = err
-		return read
-	}
-	if read.held, read.err = pgx.CollectExactlyOneRow(rows, pgx.RowTo[json.RawMessage]); read.err != nil {
-		return read
-	}
-	read.at.nearest = time.Since(beside.started)
 	read.page, read.err = beside.planPage(ctx, tx, parameters, identity)
 	read.at.pagePlanned = time.Since(beside.started)
 	return read
