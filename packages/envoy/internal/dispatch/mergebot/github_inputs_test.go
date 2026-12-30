@@ -60,6 +60,15 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "own_check_missing_unpinned",
+			want: true,
+		},
+		{
+			name: "own_check_unpinned_beside_its_own_failure",
+			runs: []mergewindow.GitHubCheckEvidence{{Name: "merge-bot", App: mergewindow.MergeBotApp, Run: 26, State: "COMPLETED", Conclusion: "FAILURE"}},
+			want: true,
+		},
+		{
 			name: "own_name_wrong_app",
 			pins: []int64{foreignApp},
 			runs: []mergewindow.GitHubCheckEvidence{{Name: "merge-bot", App: foreignApp, Run: 25, State: "COMPLETED", Conclusion: "FAILURE"}},
