@@ -41,10 +41,10 @@ func NewCommandWitness(t *testing.T) CommandWitness {
 
 func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
 	t.Helper()
-	return newCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
+	return NewCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
 }
 
-func newCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandWitness {
+func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandWitness {
 	t.Helper()
 	db := options.Store
 	people := peoplestore.NewPgPeopleStore(db.Pool, apitest.TestSigningKey, nil)

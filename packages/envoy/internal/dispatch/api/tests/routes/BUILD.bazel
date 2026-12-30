@@ -144,6 +144,7 @@ go_test(
         "snapshot_grants_questions_test.go",
         "snapshot_grants_search_test.go",
         "snapshot_grants_test.go",
+        "stream_caller_test.go",
         "v1_ask_bytes_test.go",
         "v1_if_none_match_test.go",
         "v1_member_bytes_test.go",

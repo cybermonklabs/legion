@@ -1,11 +1,28 @@
 kind: Fixed
 body: |-
   A write whose body arrives late, and an event stream, no longer go on after the credential that opened them ended.
-  A write whose body ends after a sign-out, a token's revoke or its expiry is refused as the credential's next request is, on `/api/v1` and `/api/v2`, uploads and repeats under an `Idempotency-Key` included: it writes nothing and claims no key.
-  So is a write on the broker token of a person's pod whose session moved to another Sandbox before the body ended.
-  Before, a client that held a body open could write under a revoked credential for as long as it held it.
-  A write's body asks for its credential again only where bytes come a second or more after it last asked, so a fast write costs no more than it did, and a slow upload under a live credential is still stored.
-  The event streams of a definition, a Rewrite, an answer and a command run end once their caller no longer resolves, with no `end` event, also between two frames of one read.
-  The RUM forward and the completion of a GitHub account link judge their person after the request's body, and the link again before it is recorded; a link refused there has GitHub revoke the token it gave, also where the link's own time is up.
-  `DELETE /api/v1/projects/{key}/legion/daemon`, and its `/api/v2` route, no longer delete the setting when the request's body cannot be read.
+  A write that reads a body is refused when that body ends after a sign-out, or after its token was revoked or expired.
+  It gets the answer that the credential's next request gets, writes nothing and claims no key.
+  So the refusal of a named invocation's step has no `steps` then.
+  This holds on `/api/v1` and `/api/v2`, for uploads too, and for repeats under an `Idempotency-Key`.
+  A person's unsubscribe from an issue or a document reads no body, so it writes before a body can end late.
+  It also holds for a write on the broker token of a person's pod whose session moved to another Sandbox before the body ended.
+  Before, a client could write under a revoked credential for as long as it held a body open.
+  A write's body asks for its credential again only where bytes come a second or more after it last asked.
+  So a fast write costs no more than it did, and a slow upload under a live credential is still stored.
+  The event streams of a definition, a Rewrite, an answer and a command run end once their caller no longer resolves.
+  They send no `end` event then, and they can end between two frames of one read.
+  A definition's stream then asks for no new attempt of a stopped run, and it also ends while an attempt it asked for waits to start.
+  That attempt can still start, up to five seconds after it was asked for.
+  An answer's stream also checks its sources before each saved frame, so a withdrawal during one frame stops the later text.
+  The RUM forward and the completion of a GitHub account link judge their person after the request's body.
+  The completion judges its person again before it records the link.
+  When it refuses the link there, GitHub revokes the token it gave, also where the link's own time is up.
+  `DELETE /api/v1/projects/{key}/legion/daemon`, and its `/api/v2` route, no longer delete the setting when they read the request's body and the read fails.
+  A person's request that states the length of its body still deletes, because Dispatch does not read that body.
+  A write that waits on GitHub or an archive checks its credential again before its first storing write takes a connection, if the last credential resolution was more than one second ago.
+  It writes nothing when the credential ended during that wait. The check runs outside the transaction, adds its resolution to the request's one auth-time observation, and excludes the wait.
+  A document socket whose credential expires during its managed-plan read is refused with that credential's 401.
+  A keyed write that is refused after a GitHub rate limit no longer keeps its key.
+  Before, a repeat was told that the write had landed, though nothing was stored.
 time: 2026-12-28T05:30:00Z

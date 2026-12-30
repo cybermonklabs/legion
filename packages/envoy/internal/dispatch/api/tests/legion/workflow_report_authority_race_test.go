@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -33,6 +34,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// TestTaskReportRechecksThePresentedCredentialAfterPullIdentityRead ends the worker's token while
+// GitHub holds the report's answer. The refused report is the second step of a named invocation, and
+// its answer is still the one that a new request of the token gets, which names no step.
+//
+// Control: a recheck whose refusal is written as the handler's own names the first step.
 func TestTaskReportRechecksThePresentedCredentialAfterPullIdentityRead(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -119,12 +125,22 @@ func TestTaskReportRechecksThePresentedCredentialAfterPullIdentityRead(t *testin
 				t.Fatalf("the wrong-session or stale-launch control made %d provider reads", calls)
 			}
 
+			invoked := func(request *http.Request) *http.Request {
+				if tc.revoke {
+					request.Header.Set("Dispatch-Invocation-Id", "a-note-and-a-report")
+					request.Header.Set("Dispatch-Invocation-Digest", strings.Repeat("a", 64))
+				}
+				return request
+			}
+			note := invoked(f.RequestFor(t, http.MethodPost, "/comments", worker, map[string]any{"body": "The report follows."}))
+			note.Header.Set(contracts.IdempotencyKeyHeader, "note")
+			apitest.WantStatus(t, "the worker's note before its report", f.Serve(note), http.StatusCreated)
 			before := f.Snapshot(t)
 			beforeEvents := f.EventCount(t, f.Issue.Key, report.Event)
 			key := uuid.NewString()
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			request := f.ReportRequest(t, attempt, worker, submission, key).WithContext(ctx)
+			request := invoked(f.ReportRequest(t, attempt, worker, submission, key)).WithContext(ctx)
 			presented, ok := ciphertoken.Presented(request)
 			if !ok || presented != worker.Token {
 				t.Fatal("the held report did not present the minted worker credential")
@@ -194,12 +210,15 @@ func TestTaskReportRechecksThePresentedCredentialAfterPullIdentityRead(t *testin
 				t.Fatalf("GitHub received %d pull identity reads, want one", calls)
 			}
 			receipts := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2::uuid`, f.Issue.Key, attempt)
-			acceptances := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_report_acceptances where request_key = $1`, key)
+			acceptances := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_report_acceptances where right(request_key, length($1)) = $1`, key)
 			newEvents := f.EventCount(t, f.Issue.Key, report.Event) - beforeEvents
 			if tc.revoke {
 				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer)
 				if answer.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
 					t.Errorf("in-flight report must refuse the revoked worker credential: got %d %s, want 401 BROKER_TOKEN_NOT_ACTIVE", answer.Code, answer.Body.String())
+				}
+				if answer.Body.String() != fresh.Body.String() {
+					t.Errorf("the in-flight report was refused with %s, want what the token's fresh request got: %s", answer.Body, fresh.Body)
 				}
 				if receipts != 0 || acceptances != 0 || newEvents != 0 {
 					t.Errorf("revoked report left %d receipts, %d keyed acceptances and %d acceptance events, want zero of each", receipts, acceptances, newEvents)

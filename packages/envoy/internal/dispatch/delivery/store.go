@@ -63,7 +63,7 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 	if excludedRepos == nil {
 		excludedRepos = []string{}
 	}
-	return ScanSettings(pool.QueryRow(ctx, `
+	return ScanSettings(pool.WriteQueryRow(ctx, `
 		with cleared as (delete from delivery_reconcile_progress)
 		insert into delivery_settings (
 			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,

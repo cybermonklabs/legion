@@ -71,6 +71,9 @@ func (socket planDocumentSocket) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	reader := ctx.Value(documentSocketReaderKey{}).(documentSocketReader)
 	if room := r.PathValue("room"); !reader.caller.ReadOnly && apiform.CanonicalUUID(room) {
 		protected, err := managedPlanRoom(ctx, socket.server.Deps.Store.Pool, room)
+		if socket.server.refusedBySocketCheck(w, r) {
+			return
+		}
 		if err != nil {
 			socket.server.WriteHandlerError(w, r, err)
 			return

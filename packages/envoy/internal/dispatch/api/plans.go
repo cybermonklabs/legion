@@ -369,7 +369,6 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, waiting, eligibility)
 		return
 	}
-	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
 	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
 	}, record, eligibility...)
@@ -461,9 +460,6 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 	core.WriteJSON(w, http.StatusOK, record)
 }
 
-// refuseLegacyPlanWrite runs under the issue owner lock, before a positional plan is written. Once the
-// issue's plan task holds custody or the issue selects a task plan, no positional plan is written,
-// selected or not.
 func (s *server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, project string, actor *model.Actor) error {
 	managed, err := core.RunsTaskWorkflow(r.Context(), tx, issue)
 	if err != nil || !managed {
@@ -472,8 +468,6 @@ func (s *server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, projec
 	return s.refusePositionalPlan(r, issue, project, actor)
 }
 
-// refusePositionalPlan refuses a positional plan for an issue whose task workflow selects its plan.
-// The issue's proven daemon sent plan input that cannot apply; any other writer selects no task plan.
 func (s *server) refusePositionalPlan(r *http.Request, issue, project string, actor *model.Actor) error {
 	writer, err := s.RequestWriter(r, actor)
 	if err != nil || !writer.ProvesProjectDaemon(project) {
@@ -482,7 +476,6 @@ func (s *server) refusePositionalPlan(r *http.Request, issue, project string, ac
 	return core.Errorf(apicode.PlanInput, "a positional plan cannot replace the selected task workflow of %s", issue)
 }
 
-// planSelection is one plan write that syncSelectedPlan checks after PutPlan stored it.
 type planSelection struct {
 	issue, project string
 	actor          *model.Actor
@@ -495,12 +488,6 @@ type planSelection struct {
 	pullReads      taskPullReads
 }
 
-// syncSelectedPlan runs under the issue owner lock. It checks the plan that would
-// actually be selected, so a positional write cannot hide task custody or receipts.
-// For a selected task plan it then guards the removed tasks, binds the planned pull
-// requests, syncs the task slots, appends the eligibility events, ends the approvals
-// the change ends and owes check states for a changed graph. It answers the selected
-// plan, or nil when the write selected none, and the eligibility events it appended.
 func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
 	ctx := r.Context()
 	if !write.taskForm && !write.previous.TaskForm() {
@@ -618,8 +605,6 @@ func samePlanTaskStructure(left, right []workflowstore.PlanTask) bool {
 	})
 }
 
-// heldAttestForms answers tasks with each empty attestation list in the form its held task has.
-// Storage omits an empty attestation list, so both forms name no targets.
 func heldAttestForms(held, tasks []workflowstore.PlanTask) []workflowstore.PlanTask {
 	if len(held) != len(tasks) {
 		return tasks
@@ -762,7 +747,6 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 	if held.ProductionCheckRole != "" {
 		productionRole = &held.ProductionCheckRole
 	}
-	// A queued launch still needs to confirm against the original slot revision.
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
 		Document: document, Tasks: tasks, Group: held.Group,

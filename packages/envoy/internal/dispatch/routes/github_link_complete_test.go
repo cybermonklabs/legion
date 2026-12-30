@@ -17,6 +17,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -416,6 +417,9 @@ func TestAGitHubLinkWhoseSignInEndsBeforeItIsRecordedIsNot(t *testing.T) {
 				}
 			})
 			requireCodedRefusal(t, "the completion", completed, http.StatusUnauthorized, "NO_IDENTITY")
+			if named := completed.Header().Values(callerheadertest.Header); len(named) != 0 {
+				t.Errorf("the completion's refusal names the caller %v, want none once the sign-in ended", named)
+			}
 			if linked, err := rig.connections.Get(t.Context(), linkPrincipal); err != nil || linked.State == "connected" {
 				t.Errorf("the account after the refused completion: %+v, %v, want it not linked", linked, err)
 			}

@@ -174,8 +174,9 @@ type DepsInput struct {
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
 	// runs (pglisten.Hub).
 	Notices *pglisten.Hub
-	// CredentialCheck replaces how often the document and live sockets, and a write's late body,
-	// resolve their caller again (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
+	// CredentialCheck replaces how often document and live sockets resolve their caller again,
+	// and how old a write's resolution may be after a late body, GitHub read or archive check
+	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, in dispatchd-test).
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
@@ -716,6 +717,9 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	if route.Method != http.MethodGet {
+		handler = s.trackWriteCredential(handler)
+	}
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)
 	}
@@ -808,6 +812,9 @@ func routeLayerTable() []routeLayer {
 		{applies: core.ApiRoute.Decoded, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.readV2Upload(mustV2Decoder(route), next)
 		}, judge: (*server).judgeV2Upload},
+		{applies: routeWrites, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.withWriteCredentialCheck(next)
+		}, judge: (*server).judgesNothing},
 		{applies: core.KeyedMethod, wrap: (*server).keyedWrites, judge: (*server).judgesNothing},
 		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
 		// approval request is refused before the layer looks its key up, claims it or replays what
@@ -949,7 +956,9 @@ func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 	if ended == nil {
 		return false
 	}
-	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+	refusal := socketCheckRefusal(ended)
+	core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
+	s.WriteAuthenticationError(w, r, refusal)
 	return true
 }
 

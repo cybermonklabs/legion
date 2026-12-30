@@ -25,12 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-var unmarkedGates = []string{
+var UnmarkedGates = []string{
 	"select 1 from project_controllers where",
 	asks.FactsStatement,
 	"select coalesce(a.project_key, '') from",
 	"select generation from user_sessions where",
-	"select refresh_token, now() - confirmed_at",
+	"select refresh_token, clock_timestamp() - confirmed_at",
 	"select access_token from github_connections",
 	"coalesce(github_login, '')",
 	"left join github_reader_proofs",
@@ -57,15 +57,11 @@ var unmarkedGates = []string{
 	"select p.key, p.proven_sessions, coalesce(h.role, '')",
 }
 
-func isGateRead(sql string) bool {
-	return apitest.AccessMark.MatchString(sql) ||
-		slices.ContainsFunc(unmarkedGates, func(part string) bool { return strings.Contains(sql, part) })
-}
-
 type GateReads struct {
 	mu       sync.Mutex
 	Timed    map[string]bool
 	Untimed  map[string]string
+	words    []string
 	timer    *core.AuthTimeForTest
 	answered string
 }
@@ -96,7 +92,8 @@ func (g *GateReads) Read(ctx context.Context, sql string) {
 	g.mu.Lock()
 	g.timer = timed
 	g.mu.Unlock()
-	if !isGateRead(sql) {
+	words := slices.DeleteFunc(slices.Clone(UnmarkedGates), func(part string) bool { return !strings.Contains(sql, part) })
+	if len(words) == 0 && !apitest.AccessMark.MatchString(sql) {
 		return
 	}
 	core.AuthTimeMuForTest(timed).Lock()
@@ -108,6 +105,7 @@ func (g *GateReads) Read(ctx context.Context, sql string) {
 	sender := apitest.StatementSender()
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.words = append(g.words, words...)
 	if open {
 		g.Timed[sender] = true
 	} else {
@@ -115,12 +113,12 @@ func (g *GateReads) Read(ctx context.Context, sql string) {
 	}
 }
 
-func (g *GateReads) Taken() (timed map[string]bool, untimed map[string]string, answered string) {
+func (g *GateReads) Taken() (timed map[string]bool, untimed map[string]string, words []string, answered string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	timed, untimed, answered = g.Timed, g.Untimed, g.answered
-	g.Timed, g.Untimed, g.timer, g.answered = map[string]bool{}, map[string]string{}, nil, ""
-	return timed, untimed, answered
+	timed, untimed, words, answered = g.Timed, g.Untimed, g.words, g.answered
+	g.Timed, g.Untimed, g.words, g.timer, g.answered = map[string]bool{}, map[string]string{}, nil, nil, ""
+	return timed, untimed, words, answered
 }
 
 type watchedAnswer struct {
@@ -158,6 +156,11 @@ func (w *watchedAnswer) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
+func (w *watchedAnswer) WriteJSON(status int, body any) {
+	w.Begin()
+	core.WriteJSON(w.ResponseWriter, status, body)
+}
+
 func (w *watchedAnswer) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (g *GateReads) watched(by string, handler http.HandlerFunc) http.HandlerFunc {
@@ -188,7 +191,7 @@ func (g *GateReads) Inside(served *api.ServerForTest, asked *http.Request, gate 
 }
 
 func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
-	w := newCookieCommandWitnessOn(t, TestServerOptions{Store: storetest.TracedStore(t, storetest.Open(t), gates), Metrics: metrics.New(), Serve: gates.Serve})
+	w := NewCookieCommandWitnessOn(t, TestServerOptions{Store: storetest.TracedStore(t, storetest.Open(t), gates), Metrics: metrics.New(), Serve: gates.Serve})
 	CreateTestIssue(t, w.Bob, "HIDE", "Out of alice's sight")
 	apitest.SeedExec(t, w.Db, "another person's project made private", `update projects set owner = $1, visibility = 'private' where key = 'HIDE'`, apitest.CommandWitnessBob)
 	issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")

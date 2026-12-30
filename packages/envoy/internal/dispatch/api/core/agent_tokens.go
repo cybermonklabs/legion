@@ -176,7 +176,7 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	return token, true, nil
 }
 
-// tokenExpiresHeader names, on each answer to a request a personal token makes, that token's
+// TokenExpiresHeader names, on each answer to a request a personal token makes, that token's
 // expires_at as an RFC 3339 time in UTC with every fractional digit it has: the text the token
 // lists answer for it (model.AgentToken.ExpiresAt). It is GitHub's answer,
 // GitHub-Authentication-Token-Expiration, which a script reads to warn as the date nears: the
@@ -185,7 +185,7 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 // other credential carries it.
 const TokenExpiresHeader = "Dispatch-Token-Expires"
 
-// setTokenExpiryHeader sets tokenExpiresHeader on w where the caller r carries resolved to a
+// SetTokenExpiryHeader sets TokenExpiresHeader on w where the caller r carries resolved to a
 // personal token (model.Credential.TokenExpiresAt), and answers the value it set. It sets nothing
 // and answers "" for every other request: one that presents no personal token, and one whose token
 // did not resolve (revoked, expired or unknown), for which resolvedCredential answers nil. Each
@@ -201,7 +201,7 @@ func SetTokenExpiryHeader(w http.ResponseWriter, r *http.Request) string {
 	return expires
 }
 
-// nameTokenExpiry is setTokenExpiryHeader for a mount behind which r may upgrade to a socket: the
+// nameTokenExpiry is SetTokenExpiryHeader for a mount behind which r may upgrade to a socket: the
 // writer it answers writes the header into that socket's 101 too (docs.WithUpgradeHeader).
 func nameTokenExpiry(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
 	expires := SetTokenExpiryHeader(w, r)

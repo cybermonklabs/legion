@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
-// proposeByToken proposes a rename in a run that a personal token started, so the run's credential is
-// that token and only the check of the reviewer's own sign-in reads a session.
 func (w CommandWitness) ProposeByToken(t *testing.T) (string, goingplan.Plan, agentwire.Client) {
 	t.Helper()
 	issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")

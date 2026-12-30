@@ -232,6 +232,12 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	var credentialRefusal *WriteCredentialRefusal
+	if errors.As(err, &credentialRefusal) {
+		ForgetEndedCaller(r.Context(), w.Header(), credentialRefusal.Err)
+		s.WriteAuthenticationError(w, r, credentialRefusal.Err)
+		return
+	}
 	err = s.uploadRefusal(err)
 	if value := refusedLongValue(r, err); value != nil {
 		WriteError(w, r, value.Code, value.Name+" is too long to store")
@@ -239,7 +245,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {

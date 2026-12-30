@@ -26,6 +26,9 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 		timed.Start()
 		timed.Name(core.CredentialBrokerToken, nil, r)
 		actor, human, err := s.BrokerTokenActor(r)
+		if err == nil {
+			s.CredentialResolved(r)
+		}
 		timed.Stop()
 		if err == nil {
 			core.HoldCaller(r.Context(), actor, human)
@@ -59,6 +62,7 @@ func (s *server) callerResolvesAgain(r *http.Request) error {
 	if _, _, err := s.Deps.BrokerTokens.LiveKeptUntil(r.Context(), r); err != nil {
 		return s.VerifyRefusal(r.Context(), err)
 	}
+	s.CredentialResolved(r)
 	return nil
 }
 

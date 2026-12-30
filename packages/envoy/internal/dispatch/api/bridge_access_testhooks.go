@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -55,12 +54,9 @@ var RefuseRetractionOfUncoveredCheckForTest = refuseRetractionOfUncoveredCheck
 
 var RefuseUncoveredCheckForTest = refuseUncoveredCheck
 
-var RegisterAuthSecondsForTest = registerAuthSeconds
-
 var RouteFactsOfForTest = routeFactsOf
 
-func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
-func ServerBetweenPersonPageReadsForTest(v *server) *func()  { return &v.BetweenPersonPageReads }
+func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
 var ServerChangeIssueStatusForTest = (*server).changeIssueStatus
 

@@ -60,6 +60,10 @@ var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
 
+type GoingMutationKeyForTest = goingMutationKey
+
+type GoingRouteMutationForTest = GoingRouteMutation
+
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var IsUniqueViolationForTest = IsUniqueViolation

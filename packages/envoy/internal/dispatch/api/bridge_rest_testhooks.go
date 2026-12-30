@@ -203,6 +203,8 @@ var OpenAPIDocumentForForTest = openAPIDocumentFor
 
 var PathObjectOfForTest = pathObjectOf
 
+const PendingDefinitionForTest = pendingDefinition
+
 type PendingMessageDeliveryFieldsForTest struct {
 	Resolved ResolvedMention
 }
@@ -306,6 +308,8 @@ var ServerJudgeSightForTest = (*server).judgeSight
 
 var ServerKeyLeaseForTest = (*server).keyLease
 
+var ServerLateBodyAskForTest = (*server).lateBodyAsk
+
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
 var ServerQueueForUnknownSessionForTest = (*server).queueForUnknownSession
@@ -342,7 +346,13 @@ var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
 
+var ServerTrackWriteCredentialForTest = (*server).trackWriteCredential
+
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
+
+var ServerWithResolvedCallerForTest = (*server).WithResolvedCaller
+
+var ServerWithWriteCredentialCheckForTest = (*server).withWriteCredentialCheck
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 

@@ -348,6 +348,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 func (r *router) requireLinkPerson(w http.ResponseWriter, req *http.Request) (string, auth.Principal, bool) {
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
+		core.ForgetEndedCaller(req.Context(), w.Header(), err)
 		identity.WriteError(w, err)
 		return "", auth.Principal{}, false
 	}

@@ -2220,6 +2220,13 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 
 func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	options = effectiveTransactionOptions(options)
+	var committed func()
+	if options.AccessMode != pgx.ReadOnly {
+		var err error
+		if committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
 	source, _ := ctx.Value(transactionViewerSourceKey{}).(TransactionViewerSource)
 	if p.request != nil {
 		carried, _ := ctx.Value(scopeKey{}).(*scope)
@@ -2231,7 +2238,7 @@ func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 				return nil, ErrNoTransactionViewer
 			}
 			if source != nil {
-				return p.begin(ctx, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, options, source)
+				return p.begin(ctx, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, options, source, committed)
 			}
 		}
 	}
@@ -2242,7 +2249,7 @@ func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	if settings == nil {
 		source = nil
 	}
-	return target.begin(ctx, settings, options, source)
+	return target.begin(ctx, settings, options, source, committed)
 }
 
 var closedViewer, _ = Prepare(Viewer{})
@@ -2263,7 +2270,7 @@ func effectiveTransactionOptions(options pgx.TxOptions) pgx.TxOptions {
 	return options
 }
 
-func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
+func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	tx, releaseConn, err := beginBounded(ctx, p.pgxFor(ctx), options, settings)
 	if err != nil {
 		return nil, err
@@ -2283,8 +2290,8 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 	if options.AccessMode == pgx.ReadOnly {
 		waits = nil
 	}
-	if poolguard.Tracked(ctx) || beforeCommit != nil || accesslog.RouteOf(ctx) != "" || releaseConn != nil || waits != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, releaseConn: releaseConn, request: waits}
+	if poolguard.Tracked(ctx) || beforeCommit != nil || committed != nil || accesslog.RouteOf(ctx) != "" || releaseConn != nil || waits != nil {
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, committed: committed, releaseConn: releaseConn, request: waits}
 	}
 	if source != nil {
 		viewerContext, viewer, err := source(ctx, tx, options)
@@ -2464,6 +2471,7 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 // WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
 // It leaves the fence's step (WithFenceStep) too.
 func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	ctx = WithBeforeWrite(ctx, nil)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
 
@@ -2504,6 +2512,7 @@ type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	committed    func()
 	releaseConn  func()
 	request      *turnRequest
 	ended        bool
@@ -2527,6 +2536,9 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	err := Commit(ctx, t.Tx)
 	if t.request != nil && !storedNothing(err) {
 		t.request.noteCommit()
+	}
+	if err == nil && t.committed != nil {
+		t.committed()
 	}
 	return err
 }

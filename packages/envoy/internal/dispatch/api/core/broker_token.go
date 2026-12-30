@@ -62,6 +62,7 @@ func (s *Server) CallerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		return s.BrokerTokenCheck(r)
 	}
+	defer accesslog.KeepCaller(r.Context())()
 	_, _, err := s.OptionalActor(WithoutResolvedCaller(r))
 	return err
 }
