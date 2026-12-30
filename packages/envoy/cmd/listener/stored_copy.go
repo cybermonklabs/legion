@@ -218,12 +218,9 @@ type keyedRepeat struct {
 
 var errKeyedLookupFailed = errors.New("the keyed send lookup failed")
 
-func readKeyedCopy(ctx context.Context, reader copyReader, item contracts.Envelope, seq uint64) (*keyedRepeat, error) {
-	if seq == 0 {
-		return nil, fmt.Errorf("%w: the stream's duplicate verdict on %s named no sequence", errStoredCopyUnread, item.Topic)
-	}
+func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Envelope, seq uint64) (*keyedRepeat, error) {
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, agentSubjectSession(item.Topic))
-	stored, err := reader.StoredCopyAt(ctx, seq)
+	stored, err := readStoredAt(ctx, reader, ">", seq)
 	form, _ := contracts.PerSessionFormOf(stored.Subject)
 	onDispatchForm := form.Kind == contracts.PerSessionFormDispatch && form.Session == sessionNamedBy(item.Topic)
 	if err == nil && stored.Subject != item.Topic && !onDispatchForm && !isLegionHandoffSubject(stored.Subject) {

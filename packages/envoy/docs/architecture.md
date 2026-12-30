@@ -1365,7 +1365,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   One that gets no answer in 10 s holds back every later read at this gate until the listener's next presence cycle, since the server can still be at work on it.
   The presence observer's exact reads do not pass this gate (`bus.Client.ReadSequencePresence`): they go out one after the other once the cycle's walk has ended, so one of them can be open beside the walk's last reads.
   Dispatch makes the same reads, and nothing there opens the gate again after a read that got no answer.
-  The read of a copy that a send or a keep is told of passes no gate either (`bus.Client.StoredCopyAt`): a caller waits for its answer, so a walk's read that got none must not hold it back, and it is asked again each second.
+  The read of a copy that an unkeyed send or a keep is told of passes no gate either (`bus.Client.StoredCopyAt`): a caller waits for its answer, so a walk's read that got none must not hold it back, and it is asked again each second.
+  A keyed send's read of the copy its key stored passes no gate either: it reads the next message on any subject from that sequence (`readKeyedCopy`, `bus.Client.NextStoredMessage`), so a copy that the leader lists and cannot read is named for the target session in the read's ERROR and counted under `writer="listener_session"`.
   A registration makes no such read, so it never waits for the walk.
   All it has for the notice is 1 s (`knownRecordWriteBound`): where that runs out, the registration is answered without what the record holds, one WARN says so, and the session's next registration asks again.
 
