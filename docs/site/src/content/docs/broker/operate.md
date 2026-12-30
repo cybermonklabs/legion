@@ -285,6 +285,7 @@ It is no row of the broker's [session-use record](#session-use-record-and-recove
 It gives no authority. The answer's other members alone say whom the token acts for and what it may do.
 The member is optional: a token that names no session has none, and neither does an answer from a broker built before the member.
 The shared verifier of Dispatch and the listener treats a missing `session_use`, or one that does not match the rest of the answer, as an unknown use, and does not refuse the token for it.
+Where the answer holds `issued_projects`, the verifier compares the use's `projects` with that list, because the answer's own `projects` can have lost one of them since.
 
 For many tokens, the same callers can use `POST /v1/oauth/introspect/batch` with `{"tokens":[...]}`.
 The route streams at most 50,000 strings under a 32 MiB body bound.

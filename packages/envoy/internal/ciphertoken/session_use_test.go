@@ -65,6 +65,8 @@ func TestACallerKeepsTheUseAsTheBrokerWroteIt(t *testing.T) {
 	consented := person
 	consented.ProjectScope, consented.Scope = ciphertoken.ProjectScopeConsented, oauthwire.ScopePerson
 	consented.SignIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
+	lost := liveToken(caller.jkt, time.Hour)
+	lost.IssuedProjects, lost.Projects = lost.Projects, []string{}
 	for _, row := range []struct {
 		name   string
 		answer ciphertoken.Introspection
@@ -79,6 +81,7 @@ func TestACallerKeepsTheUseAsTheBrokerWroteIt(t *testing.T) {
 		{"absent person", serviceToken(caller.jkt, time.Hour), func(use *oauthwire.SessionUse) { use.Person = nil }},
 		{"person in capitals", spelled, func(*oauthwire.SessionUse) {}},
 		{"consented sign-in", consented, func(*oauthwire.SessionUse) {}},
+		{"a project that the person lost", lost, func(use *oauthwire.SessionUse) { use.Projects = &lost.IssuedProjects }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			token := strings.ReplaceAll(row.name, " ", "-")
