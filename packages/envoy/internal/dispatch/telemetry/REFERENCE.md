@@ -1678,7 +1678,9 @@ On the volume test's store (ClickHouse 26.8 capped at 1.6 GiB, on a shared 8-CPU
 
 **Since migration `20261227063100_stage_visits_check_steps_bounded`, `events.stage_visits` and `events.stage_visits_public` hold no array of an issue's check results for each of its visits.** `stage_visits` sorts the results once to give each visit the results that joined it, once to make the check runs, and once, with the visits' ends, for each of `next_check` and `public_next_check`; `stage_visits_public` sorts them once for its `next_check`. One product is left: to find the visit a result joins, `stage_visits` reads four fields of every visit (start, end, stage, session) at each result. `TestACheckHeavyIssuesVisitsReadInMemoryThatFollowsTheirSum` reads an issue of 300 visits and 3,000 results as the refresh does under 384 MiB: the refresh's `SELECT` peaked at 215 MiB, and at 4.6 GiB before that migration.
 
-**Since migration `20261227063300_stage_visits_phase_session_end`, a launch whose `Stage started` comment the farm runner posted late starts its visit at the launch** (`events.stage_visits`, "A late post of a launch"). In production, 874 VLX launches from 2026-12-18 05:45Z to 2026-12-21 09:40Z were posted that way between 09:46:53Z and 09:48:39Z on 2026-12-21, up to 76 hours late, on 221 issues; 850 of those visits stayed open, because the hand-offs that should have ended them came before the late post. The stored rows of those issues hold the old visits until the refresh computes them again, so after Dispatch applies the migration an agent runs this once (221 issues, one refresh):
+**Since migration `20261227063300_stage_visits_phase_session_end`, a launch whose `Stage started` comment the farm runner posted late starts its visit at the launch** (`events.stage_visits`, "A late post of a launch"). In production, 874 VLX launches from 2026-12-18 05:45Z to 2026-12-21 09:40Z were posted that way between 09:46:53Z and 09:48:39Z on 2026-12-21, up to 76 hours late, on 221 issues; 850 of those visits stayed open, because the hand-offs that should have ended them came before the late post. The stored rows of those issues hold the old visits until the refresh computes them again, and the migration alone computes none of them again.
+
+**Both marks of this migration are held: do not run either statement below on a deployment's event store.** Under the present cursor, concurrent work and the batch of 250 issues can leave stored rows stale, so neither insert followed by a refresh is known to compute those issues again, however few they are. A reviewed repair of the refresh's cursor decides how they are computed again. Each statement stays on this page as the record of which issues its rule changes, and as the text its test runs: its `SELECT` identifies those issues and is no instruction to write. This statement finds the issues of the late posts:
 
 ```sql
 INSERT INTO events.timeline_changes (project, issue_key)
@@ -1689,7 +1691,7 @@ WHERE type = 'comment.created' AND startsWith(body, 'Stage started: ')
 
 It is done when none of those issues has a stored row older than the insert: `SELECT count() FROM events.issue_timeline_rows FINAL WHERE computed_at < '<the insert's time>' AND (project, issue_key) IN (<the same SELECT>)` reads 0.
 
-**Since the same migration, `20261227063300_stage_visits_phase_session_end`, a phase visit is the earlier visit of each session whose hand-off joined it** (`events.stage_visits`, "A session's earlier visit"). Before it, a session's hand-off after such a phase visit started a visit at the session's first record, inside the phase visit (VLX-5145 and VLX-5153, row 63's class G2). After Dispatch applies the migration, an agent runs this once; it marks the issues whose stored visits hold a visit with no session of its own that holds a session, which takes in every issue the rule changes:
+**Since the same migration, `20261227063300_stage_visits_phase_session_end`, a phase visit is the earlier visit of each session whose hand-off joined it** (`events.stage_visits`, "A session's earlier visit"). Before it, a session's hand-off after such a phase visit started a visit at the session's first record, inside the phase visit (VLX-5145 and VLX-5153, row 63's class G2). This statement, held as above, finds the issues whose stored visits hold a visit with no session of its own that holds a session, which takes in every issue the rule changes:
 
 ```sql
 INSERT INTO events.timeline_changes (project, issue_key)
@@ -1698,7 +1700,7 @@ ARRAY JOIN visits AS v
 WHERE v.session = '' AND notEmpty(v.sessions);
 ```
 
-It is done when none of those issues has a stored row older than the insert, read as above. `TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh` runs this statement and that read as this page writes them, and `TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh` the statement above.
+It is done when none of those issues has a stored row older than the insert, read as above. `TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh` runs this statement and that read as this page writes them, on the test's own store, and `TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh` the statement above.
 
 `legion_dispatch_reader` reads each view and table; `legion_reader` reads each view through its `_public` view, which keeps the rows of projects marked public.
 
