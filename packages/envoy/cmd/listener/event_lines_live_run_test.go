@@ -207,9 +207,14 @@ func newLinesRun(t *testing.T) *linesRun {
 }
 
 type apiErrorKind struct {
-	family string
-	code   int
+	family       string
+	code         int
+	presenceInfo bool
 }
+
+const presenceInfoSubject = "$JS.API.STREAM.INFO.KV_" + native.PresenceBucket
+
+var presenceInfoCallers = []string{"leaderPage", "StopIf"}
 
 type apiErrorAnswer struct {
 	apiErrorKind
@@ -262,7 +267,7 @@ func watchAPIErrors(t *testing.T, uri string) *apiErrorAnswers {
 			} `json:"error"`
 		}
 		if json.Unmarshal([]byte(audit.Response), &answer) == nil && answer.Error != nil {
-			w.answers = append(w.answers, apiErrorAnswer{apiErrorKind: apiErrorKind{family: apiFamily(audit.Subject), code: answer.Error.Code},
+			w.answers = append(w.answers, apiErrorAnswer{apiErrorKind: apiErrorKind{family: apiFamily(audit.Subject), code: answer.Error.Code, presenceInfo: audit.Subject == presenceInfoSubject},
 				subject: audit.Subject, client: audit.Client.Name, at: audit.Time})
 		}
 	}); err != nil {
@@ -366,7 +371,7 @@ func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMa
 		if !isListenerClient(answer.client) {
 			continue
 		}
-		if stream, kv := strings.CutPrefix(answer.subject, "$JS.API.STREAM.INFO."); kv && strings.HasPrefix(stream, "KV_") && stream != "KV_"+native.PresenceBucket {
+		if stream, kv := strings.CutPrefix(answer.subject, "$JS.API.STREAM.INFO."); kv && strings.HasPrefix(stream, "KV_") && !answer.presenceInfo {
 			kvOut[answer.apiErrorKind] = append(kvOut[answer.apiErrorKind], kvAnswer{at: answer.at, stream: stream})
 			continue
 		}
@@ -381,12 +386,13 @@ func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMa
 	byKind := map[apiErrorKind][]written{}
 	for _, line := range lines {
 		family, _ := line["family"].(string)
+		caller, _ := line["caller"].(string)
 		stamp, _ := line["time"].(string)
 		at, err := time.Parse(time.RFC3339Nano, stamp)
 		if err != nil {
 			t.Fatalf("the API-error line %v has no time: %v", line, err)
 		}
-		kind := apiErrorKind{family: family, code: int(number(line, "code"))}
+		kind := apiErrorKind{family: family, code: int(number(line, "code")), presenceInfo: family == "STREAM.INFO" && slices.Contains(presenceInfoCallers, caller)}
 		byKind[kind] = append(byKind[kind], written{at: at, line: line})
 	}
 	for kind, ws := range byKind {
