@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In a Claude Code terminal, a status line of Envoy that waits behind another write no longer appears in
+  the next session after a `/resume` or a `/clear`. The plugin's log says that the line was not shown.
+time: 2026-12-31T09:10:00Z
+custom:
+  Issue: INFRA-8612
