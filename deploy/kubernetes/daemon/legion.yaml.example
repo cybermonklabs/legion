@@ -481,7 +481,8 @@ runtime:
     #                                  # would otherwise give a rise up and that agent grew by floor_percent or
     #                                  # more. After a kill it waits for the processes it killed to exit, at most
     #                                  # wait_seconds (1 to 60), and it reads every interval_milliseconds (50 to
-    #                                  # 5000). controller_pod is the same guard in the controller's pod
+    #                                  # 5000), and less often far below act_percent, up to 1 second apart.
+    #                                  # controller_pod is the same guard in the controller's pod
     #                                  # (controller: daemon), which acts at 85 and waits at most 1 second after
     #                                  # a kill. Issue pods act at 75, below every kill point read in gVisor
     #                                  # issue pods (85.24% to 89.65% of the limit or above); a project with
