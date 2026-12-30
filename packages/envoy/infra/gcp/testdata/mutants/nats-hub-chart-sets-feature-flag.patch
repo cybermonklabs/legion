@@ -5,12 +5,12 @@
 # must fail: TestProductionRenderSetsNoFeatureFlag/clustered-hub-with-tailnet-identity
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
-@@ -415,7 +415,7 @@
- 			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
- 		},
- 		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
--		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
-+		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf), "feature_flags": pulumi.Map{"js_ack_fc_v2": pulumi.Bool(true)}},
+@@ -336,7 +336,7 @@
+ 		"cluster":   clusteredHubCluster(s),
+ 		"jetstream": jetstream,
+ 		"monitor":   pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+-		"merge":     pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
++		"merge":     pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf), "feature_flags": pulumi.Map{"js_ack_fc_v2": pulumi.Bool(true)}},
  	}
  	if websocket != nil {
  		config["websocket"] = websocket
