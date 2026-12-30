@@ -49,7 +49,10 @@ test.each([
   ["HTML blocks in list items", fill("- <div>\n")],
   ["footnotes above blank lines", `${fill("[^a]: ")}${fill("\n")}`],
   ["footnotes above a line inside them all", `${fill("[^a]:")}${INSIDE}`],
-  ["footnotes with a space in the label above a line inside them all", `${fill("[^a b]:")}${INSIDE}`],
+  [
+    "footnotes with a space in the label above a line inside them all",
+    `${fill("[^a b]:")}${INSIDE}`,
+  ],
   ["footnotes in quotes above a line inside them all", `${fill("> [^a]:")}${INSIDE}`],
   ["footnotes in list items above a line inside them all", `${fill("- [^a]:")}${INSIDE}`],
   ["footnotes above quoted lines", `${fill("[^a]:")}\n${fill(">\n")}`],
@@ -65,7 +68,10 @@ test.each([
     "named attributes on one block's opener",
     `:::note{${grow(LONG, (index) => `a${index}="b" `)}}\n`,
   ],
-  ["names written alone on one block's opener", `:::note{${grow(LONG, (index) => `a${index} `)}}\n`],
+  [
+    "names written alone on one block's opener",
+    `:::note{${grow(LONG, (index) => `a${index} `)}}\n`,
+  ],
   ["one long id on a block's opener", `:::note{#${fill("a")}}\n`],
   ["backtick runs of growing width", grow(4 * LONG, (width) => `${"`".repeat(width)} `)],
 ] as const)("%s are read in one pass", (_name, text) => {
