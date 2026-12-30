@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -187,6 +188,7 @@ func (o *turnObserver) inMemory(call *turnCall) bool {
 type turnProcess struct {
 	application string
 	handler     http.Handler
+	served      *api.ServerForTest
 	documents   *docs.Service
 	store       *store.Store
 	seen        *store.Store
@@ -204,14 +206,14 @@ func newTurnProcess(t *testing.T, database *store.Store, application string, con
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: pooled, Settle: time.Hour, DocumentTestHooks: true})
+	handler, _, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: pooled, Settle: time.Hour, DocumentTestHooks: true})
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's documents are a %T, want a *docs.Service", deps.Docs)
 	}
 	registry := metrics.New()
 	return &turnProcess{
-		application: application, handler: handler, documents: documents,
+		application: application, handler: handler, served: served, documents: documents,
 		store: pooled, seen: database, observer: observer,
 		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
 	}

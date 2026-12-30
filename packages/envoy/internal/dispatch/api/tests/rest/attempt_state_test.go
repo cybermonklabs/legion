@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,6 +48,54 @@ func refuseOneCommit(t *testing.T, served *api.ServerForTest, target string, bet
 		}
 		request := ran[refused].RequestID
 		return slices.DeleteFunc(ran, func(attempt core.WriteAttemptTraceForTest) bool { return attempt.RequestID != request })
+	}
+}
+
+func TestAWriteThatRunsAgainIntoAFullQueueIsToldToTryAgain(t *testing.T) {
+	t.Parallel()
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	(*api.ServerConflictHookForTest(process.served)) = &core.WriteConflictHookForTest{}
+	limits := process.store.Pool.TurnLimits()
+	limits.Requests = 1
+	process.store.Pool.SetTurnLimitsForTest(limits)
+	turnProject(t, process.handler, "TEST")
+	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
+	write := turnComment(busy, "the comment that runs again")
+	write.key = "runs-again-into-a-full-queue"
+	refused, next := make(chan struct{}), make(chan struct{})
+	runAgain := sync.OnceFunc(func() { close(next) })
+	attempts := refuseOneCommit(t, process.served, http.MethodPost+" "+write.target, func() {
+		close(refused)
+		<-next
+	})
+	again := process.send(t, write)
+	testcleanup.Add(t, runAgain)
+	testwait.Receive(t, "Postgres to refuse the commit of the first run", refused)
+
+	holder := process.sendHeld(t, turnComment(busy, "the comment that holds the issue"))
+	behind := process.sendAll(t, turnRequests(2, func(i int) turnRequest { return turnComment(busy, fmt.Sprintf("comment %d", i)) }))
+	testwait.Until(t, "one comment to fill the queue and the other to be refused (where each stood)", func() (turnCount, bool) {
+		count := process.count(t, behind)
+		return count, count.Answered == 1 && count.InMemory == 1
+	})
+	waiting := slices.DeleteFunc(behind, (*turnCall).answered)
+	runAgain()
+	testwait.Receive(t, "the second run to be refused", again.done)
+	body := again.response.Body
+	if code := apitest.RefusalCode(body.Bytes()); again.response.Code != http.StatusTooManyRequests || code != "EDIT_QUEUE_FULL" || !strings.Contains(body.String(), "issue "+busy) {
+		t.Errorf("%s answered %s, want 429 EDIT_QUEUE_FULL with a text that names issue %s", again.name, again.answer(), busy)
+	}
+	if ran := attempts(); len(ran) != 2 || ran[1].Status != http.StatusTooManyRequests {
+		t.Errorf("%s ran as %+v, want two runs, the second refused with 429", again.name, ran)
+	}
+	if stored := apitest.CommentsNamed(t, process.seen, busy, again.name); stored != 0 {
+		t.Errorf("the refused comment is stored %d times", stored)
+	}
+	holder.holds.release()
+	requireTurnsSucceed(t, append(waiting, holder)...)
+	requireTurnsSucceed(t, process.send(t, write))
+	if stored := apitest.CommentsNamed(t, process.seen, busy, again.name); stored != 1 {
+		t.Errorf("the comment sent again is stored %d times, want once", stored)
 	}
 }
 
