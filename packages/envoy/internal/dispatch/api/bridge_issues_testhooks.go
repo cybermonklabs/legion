@@ -345,8 +345,6 @@ func ServerCloseConfirmingForTest(v *server) *func(ctx context.Context, key stri
 	return &v.CloseConfirming
 }
 
-var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
-
 var ServerAskUsesForTest = (*server).AskUses
 
 var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
