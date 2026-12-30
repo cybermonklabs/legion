@@ -4,12 +4,15 @@ package gcp_test
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +36,8 @@ const (
 	kindNamespace = "envoy"
 	kindHubName   = "envoy-nats"
 	kindShared    = "envoy-nats-config"
+	kindListener  = "nats.internal.example"
+	kindTLSSecret = "nats-websocket-tls"
 	kindRoll      = 6 * time.Minute
 	kubeletSync   = 100 * time.Second
 )
@@ -253,6 +258,43 @@ func (h *kindHub) killContainer(t *testing.T, i int, before kindServer) {
 	})
 }
 
+func kindCertificate(t *testing.T) (map[string][]byte, *tls.Config) {
+	t.Helper()
+	dir := t.TempDir()
+	certificate := gcp.WriteFrontDoorCert(t, dir, "tls", kindListener, time.Now().Add(24*time.Hour))
+	key, err := os.ReadFile(filepath.Join(dir, "tls.key"))
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM([]byte(certificate)))
+	return map[string][]byte{"tls.crt": []byte(certificate), "tls.key": key}, &tls.Config{RootCAs: roots, ServerName: kindListener, MinVersion: tls.VersionTLS12}
+}
+
+func (h *kindHub) presents(t *testing.T, i int, only *tls.Config) error {
+	t.Helper()
+	forward := exec.CommandContext(t.Context(), "kubectl", "--kubeconfig", h.kubeconfig, "--namespace", kindNamespace,
+		"port-forward", "--address", "127.0.0.1", fmt.Sprintf("pod/%s-%d", kindHubName, i), ":8080")
+	output, err := forward.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := forward.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		_ = forward.Process.Kill()
+		_ = forward.Wait()
+	}()
+	var port int
+	if _, err := fmt.Fscanf(output, "Forwarding from 127.0.0.1:%d", &port); err != nil {
+		return fmt.Errorf("kubectl port-forward: %w", err)
+	}
+	conn, err := tls.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port), only)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
 // TestHubFileOnKubernetes takes one hub of three servers through the first file with accounts and the ones
 // after it, on a real Kubernetes. scripts/e2e/hub-file-restart-kind.sh makes the cluster and runs it.
 func TestHubFileOnKubernetes(t *testing.T) {
@@ -388,6 +430,42 @@ func TestHubFileOnKubernetes(t *testing.T) {
 		h.deploy(t, "b", 0, dropped(fileB()))
 		h.servers(t, "b", "b", "b")
 		require.NotContains(t, h.shared(t), "auth.conf")
+	})
+
+	step("a renewed certificate reaches each server by the reloader", func(t *testing.T) {
+		first, onlyFirst := kindCertificate(t)
+		renewed, onlyRenewed := kindCertificate(t)
+		secrets := h.client.CoreV1().Secrets(kindNamespace)
+		held, err := secrets.Create(t.Context(), &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: kindTLSSecret}, Type: corev1.SecretTypeTLS, Data: first,
+		}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		args := fileB()
+		args.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: kindListener, TLSSecretName: kindTLSSecret}
+		h.deploy(t, "listener", 0, dropped(args))
+		before := h.servers(t, "listener", "listener", "listener")
+		present := func(what string, only *tls.Config) {
+			for i := range before {
+				testwait.WithinPolling(t, kindRoll, 2*time.Second, fmt.Sprintf("server %d to present %s", i, what), func() bool {
+					err := h.presents(t, i, only)
+					if err != nil {
+						t.Logf("not yet: server %d: %v", i, err)
+					}
+					return err == nil
+				})
+			}
+		}
+		present("the first certificate", onlyFirst)
+		held.Data = renewed
+		_, err = secrets.Update(t.Context(), held, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		present("the renewed certificate", onlyRenewed)
+		after := h.servers(t, "listener", "listener", "listener")
+		for i := range after {
+			require.NotEqual(t, before[i].Loaded, after[i].Loaded, "server %d reloads for it", i)
+			after[i].Loaded = before[i].Loaded
+		}
+		require.Equal(t, before, after, "no server restarts for it, and each keeps its file and its accounts")
 	})
 
 	step("the way back to a file without accounts", func(t *testing.T) {

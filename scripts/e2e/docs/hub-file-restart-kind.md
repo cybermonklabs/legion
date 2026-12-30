@@ -30,6 +30,7 @@ The first roll is the first change of the StatefulSet since its creation.
 | the way back from the middle of a later roll | only the server that had the new file restarts |
 | a held roll is let go | the held servers restart with the new file, and the server that has it does not |
 | back to a file whose object is gone, and forward again | each by an ordinary deploy |
+| a renewed certificate reaches each server by the reloader | the Secret of the WebSocket listener gets another certificate; each server then presents it, and none restarts |
 | the way back to a file without accounts | `<release>-config` has the file again, and each server runs it |
 | a new hub that began with accounts goes back before anything updates it | the preview and the update pass, where the provider still creates and previews under two field managers |
 
