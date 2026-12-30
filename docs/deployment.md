@@ -80,7 +80,7 @@ Set Cipher's `BROKER_TMUX_LAUNCHER_THUMBPRINT` to that fingerprint before launch
 Each pane signs in for its active step, and an operator must relaunch existing panes to give them the route.
 Once a session is ready, requests sent to Cipher fail with a Cipher error during an outage.
 The relay sends GitHub API request bodies larger than 1 MiB and requests to download destinations directly.
-With a live session, the relay uses the pane's owner credentials when Cipher declines before contacting GitHub because the request names no account or identifies a repository only by node ID or numeric ID.
+With a live session, the relay uses the pane's owner credentials when Cipher declines before contacting GitHub because the request names no owner and repository in its REST path or GraphQL fields, or identifies a repository by node ID or numeric ID.
 
 ## The `legion-implementer` and `legion-reviewer` Apps
 

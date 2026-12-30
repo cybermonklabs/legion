@@ -630,7 +630,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Until a worker's first Cipher GitHub session is ready, its managed `gh` calls use the owner credential its launch provisioned, as with the setting `false`.
   Once a session is ready, requests sent to Cipher fail with a Cipher error during an outage.
   The relay sends GitHub API request bodies larger than 1 MiB and requests to download destinations directly.
-  With a live session, the relay uses the provisioned owner credential when Cipher declines before contacting GitHub because the request names no account or identifies a repository only by node ID or numeric ID.
+  With a live session, the relay uses the provisioned owner credential when Cipher declines before contacting GitHub because the request names no owner and repository in its REST path or GraphQL fields, or identifies a repository by node ID or numeric ID.
 
 - For an off-cluster daemon, put a ServiceAccount token in `token_file`.
   Use a dedicated ServiceAccount that no running daemon uses and that `BROKER_SERVICE_LOGINS` lists for the service `launcher_service` names.
