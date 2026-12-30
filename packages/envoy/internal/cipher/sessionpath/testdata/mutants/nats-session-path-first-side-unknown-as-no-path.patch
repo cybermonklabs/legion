@@ -1,0 +1,15 @@
+# nats-session-path-first-side-unknown-as-no-path: a listener's word takes a path that this release does not know for none.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAListenersWordStoresNothingOverAnotherPathOrOneThatIsNotKnown/moved-to-a-word-of-a-later-release
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -219,6 +219,9 @@
+ 			return Standing{}, err
+ 		}
+ 		path, err := now.path()
++		if errors.Is(err, ErrUnknownPath) {
++			path, err = "", nil
++		}
+ 		if err != nil {
+ 			return Standing{}, err
+ 		}
