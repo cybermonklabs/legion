@@ -5,8 +5,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { onFakeClock } from "../../__tests__/fake-clock";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
-import { ApiError, api } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -244,36 +247,91 @@ function PaneWithActions({ thread }: { readonly thread: MyReplyThreadRow }): Rea
   return <ThreadPane thread={thread} turnActions={actions} />;
 }
 
-test("a suggestion whose text the pane cannot place in its document shows its replacement in the root turn beside Accept", async () => {
-  const client = seeded(ANCHORED, { closed_at: null });
-  const thread: MyReplyThreadRow = {
-    anchor: ANCHORED.anchor ?? undefined,
-    issue: { key: ISSUE, title: "Mirror catch-up" },
-    kind: "comment",
-    priority_from: null,
-    read_through: ROOT.created_at,
-    ref: `/issues/${ISSUE}/comments/${ROOT.id}`,
-    reply: {
-      author: ROOT.author,
-      created_at: ROOT.created_at,
-      first_line: "Mirror 1",
-      id: ROOT.id,
-      kind: "root",
-    },
-    resolved_priority: null,
-    subject: "Mirror 1",
-    thread_id: ROOT.id,
-    unread: false,
-    unread_count: 0,
-    version: 1,
-  };
-  render(
+const PANE_THREAD: MyReplyThreadRow = {
+  anchor: ANCHORED.anchor ?? undefined,
+  issue: { key: ISSUE, title: "Mirror catch-up" },
+  kind: "comment",
+  priority_from: null,
+  read_through: ROOT.created_at,
+  ref: `/issues/${ISSUE}/comments/${ROOT.id}`,
+  reply: {
+    author: ROOT.author,
+    created_at: ROOT.created_at,
+    first_line: "Mirror 1",
+    id: ROOT.id,
+    kind: "root",
+  },
+  resolved_priority: null,
+  subject: "Mirror 1",
+  thread_id: ROOT.id,
+  unread: false,
+  unread_count: 0,
+  version: 1,
+};
+
+function drawPane(client: DispatchQueryClient) {
+  return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <PaneWithActions thread={thread} />
+        <PaneWithActions thread={PANE_THREAD} />
       </QueryClientProvider>
     </MemoryRouter>
   );
+}
+
+const DECIDED_WORDS = "This suggestion was already decided.";
+const REJECTED: Comment = {
+  ...ANCHORED,
+  resolved: true,
+  suggestion: { accepted: false, replace_with: "Mirror 2" },
+};
+
+test("an Accept refused in the Threads tab because the suggestion was already decided says so, offers nothing to decide, and reads the comment again", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ANCHORED, { closed_at: null });
+  const reread = Promise.withResolvers<CommentRead>();
+  const read = spyOn(api, "getComment").mockReturnValue(reread.promise);
+  const accept = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  drawPane(client);
+  await user.click(await screen.findByRole("button", { name: "Accept suggestion" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(DECIDED_WORDS);
+  for (const name of ["Accept suggestion", "Reject suggestion", "Resolve", "Retry"]) {
+    expect(screen.queryByRole("button", { name }), name).toBeNull();
+  }
+  expect(read).toHaveBeenCalledTimes(1);
+  await act(async () => reread.resolve({ ...READ, comment: REJECTED }));
+  expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+  expect(accept).toHaveBeenCalledTimes(1);
+});
+
+test("a read that shows what a stopped Accept left open takes its line away, and a focus on its Retry goes to the turn", async () => {
+  const client = seeded(ANCHORED, { closed_at: null });
+  const reread = Promise.withResolvers<CommentRead>();
+  const read = spyOn(api, "getComment").mockReturnValue(reread.promise);
+  spyOn(api, "acceptComment").mockRejectedValue(
+    new NetworkError(`/api/v1/comments/${ROOT.id}/accept`, new TypeError("Failed to fetch"))
+  );
+  drawPane(client);
+  const accept = await screen.findByRole("button", { name: "Accept suggestion" });
+  const turn = accept.closest<HTMLElement>("[data-inbox-thread-turn]");
+  await onFakeClock(async () => {
+    await userOnFakeClock().click(accept);
+    await stopTheLateWrite(client);
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent("may have been saved");
+  const retry = screen.getByRole("button", { name: "Retry" });
+  act(() => retry.focus());
+  expect(read).toHaveBeenCalledTimes(1);
+  await act(async () => reread.resolve({ ...READ, comment: REJECTED }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(turn).toHaveFocus();
+});
+
+test("a suggestion whose text the pane cannot place in its document shows its replacement in the root turn beside Accept", async () => {
+  const client = seeded(ANCHORED, { closed_at: null });
+  drawPane(client);
   const accept = await screen.findByRole("button", { name: "Accept suggestion" });
   const root = accept.closest<HTMLElement>("[data-inbox-thread-turn]");
   if (root === null) throw new Error("Accept stands in no turn");
