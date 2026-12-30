@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
@@ -233,6 +234,116 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 			t.Fatalf("%s refusal: %d %s, want 403", row.name, response.Code, response.Body)
 		}
 		noDisclosure(response)
+	}
+	if stored := testserver.ReadThreadComment(t, rig.Handler, other.ID); stored.Body != "Bob's comment stays." {
+		t.Fatalf("refused delete changed Bob's comment: %+v", stored)
+	}
+}
+
+// TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn: a keyed /api/v2 write in the
+// problem form, here a copy of DELETE /api/v2/comments/{id}, refused under an invocation after a
+// committed step, carries that step under invocation_steps, since a problem's steps member is the
+// steps of a refused write of several (dispatchwire.ProblemStep). So does a refusal the route stored
+// in the plain form, with that step under steps, once the invocation replays it in the problem form,
+// and it carries invocation_steps once. Each answer holds to the route's document, rendered with the
+// copy in it, as the guard of every problem-form route holds them (HeldV2Report), and differs from
+// the refusal sent outside an invocation by that member alone.
+func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.RuleProject}, Settle: time.Hour})
+	apitest.CreateTestProject(t, rig.Handler, apitest.RuleProject)
+	rules := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps}
+	issue := rules.File(t, "Problem-form invocation refusal", "in_progress", "")
+	other := apitest.CreateThreadComment(t, rig.Handler, issue, map[string]any{"body": "Bob's comment stays."}, "bob")
+	routes := api.ServerRoutesForTest(rig.Served)
+	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodDelete && route.Pattern == "/api/v2/comments/{id}"
+	})
+	if index < 0 {
+		t.Fatal("the route table holds no DELETE /api/v2/comments/{id}")
+	}
+	route := routes[index]
+	route.RefusalForm = core.RefusalProblem
+	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{route}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract, err := testserver.TourContractOf("https://dispatch.test/problem-invocation-refusal.json", rendered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
+	probe := func(request *http.Request) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		return response
+	}
+	digest := strings.Repeat("a", 64)
+	invoke := func(serve func(*http.Request) *httptest.ResponseRecorder, request *http.Request, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request.Header.Set("Dispatch-Invocation-Id", "problem-invocation")
+		request.Header.Set("Dispatch-Invocation-Digest", digest)
+		request.Header.Set("Idempotency-Key", key)
+		return serve(request)
+	}
+	person := func(method, path string, body any) *http.Request {
+		return apitest.WithPerson(apitest.BrokerRequest(t, method, path, body, "", ""), "alice")
+	}
+	target := "/api/v2/comments/" + other.ID
+
+	baseline := probe(person(http.MethodDelete, target, nil))
+	if code, _ := testserver.RefusalOf(t, baseline); baseline.Code != http.StatusForbidden || code != "NOT_AUTHOR" ||
+		baseline.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		t.Fatalf("the problem-form copy outside an invocation: %d %s %s, want a 403 NOT_AUTHOR problem", baseline.Code, baseline.Header().Get("Content-Type"), baseline.Body)
+	}
+	written := invoke(rig.Serve, person(http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Earlier durable note."}), `"z-note"`)
+	if written.Code != http.StatusCreated {
+		t.Fatalf("earlier durable write: %d %s", written.Code, written.Body)
+	}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	refused := invoke(probe, person(http.MethodDelete, target, nil), "problem-refusal")
+	again := invoke(probe, person(http.MethodDelete, target, nil), `"problem-refusal"`)
+	stored := invoke(rig.Serve, person(http.MethodDelete, target, nil), "plain-refusal")
+	if steps := apitest.DecodeBody[map[string]json.RawMessage](t, stored)["steps"]; stored.Code != http.StatusForbidden ||
+		stored.Header().Get("Content-Type") != "application/json" || string(steps) != `[{"key":"z-note","state":"answered","status":201}]` {
+		t.Fatalf("the plain route's refusal under the invocation: %d %s %s, want a plain 403 whose steps name z-note", stored.Code, stored.Header().Get("Content-Type"), stored.Body)
+	}
+	restated := invoke(probe, person(http.MethodDelete, target, nil), `"plain-refusal"`)
+	want := apitest.DecodeBody[map[string]any](t, baseline)
+	for name, response := range map[string]*httptest.ResponseRecorder{
+		"the first answer": refused, "the keyed replay": again, "the plain refusal replayed in the problem form": restated,
+	} {
+		if response != refused && !apitest.Replayed(response) {
+			t.Errorf("%s was not replayed: %d %s", name, response.Code, response.Body)
+		}
+		if response.Code != http.StatusForbidden || response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+			t.Errorf("%s: %d %s, want a 403 problem", name, response.Code, response.Header().Get("Content-Type"))
+		}
+		raw := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+		if got := string(raw["invocation_steps"]); got != `[{"key":"z-note","state":"answered","status":201}]` ||
+			strings.Count(response.Body.String(), `"invocation_steps":`) != 1 {
+			t.Errorf("%s's invocation_steps = %s, want the committed z-note step once: %s", name, got, response.Body)
+		}
+		if steps, held := raw["steps"]; held {
+			t.Errorf("%s carries the problem's own steps member %s: %s", name, steps, response.Body)
+		}
+		members := apitest.DecodeBody[map[string]any](t, response)
+		delete(members, "invocation_steps")
+		if !reflect.DeepEqual(members, want) {
+			t.Errorf("%s's members but invocation_steps = %v, want the refusal outside an invocation %v", name, members, want)
+		}
+	}
+	if length := refused.Header().Get("Content-Length"); length != fmt.Sprint(refused.Body.Len()) {
+		t.Errorf("the first answer's Content-Length = %q for %d bytes", length, refused.Body.Len())
+	}
+	held := testserver.TakeHeldV2RefusalsOf(route.Method, route.Pattern)
+	if len(held) < 2 {
+		t.Fatalf("the guard held %d distinct bodies of the problem-form copy, want the refusal outside an invocation and those inside it", len(held))
+	}
+	report, failed := testserver.HeldV2Report(held, func() (*testserver.TourContract, error) { return contract, nil })
+	if failed {
+		t.Errorf("a refusal of the problem-form copy holds to no schema its document declares:\n%s", report)
 	}
 	if stored := testserver.ReadThreadComment(t, rig.Handler, other.ID); stored.Body != "Bob's comment stays." {
 		t.Fatalf("refused delete changed Bob's comment: %+v", stored)

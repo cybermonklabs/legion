@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -732,9 +733,9 @@ func (run *issueStateRun) publish(ctx context.Context, planned *issueStatePlan) 
 		s.StoreBodyDisplayTrees(ctx, key, bodies...)
 	}
 	for _, sweep := range planned.sweeps {
-		withdrawn := make([]model.Ask, 0, len(sweep.Withdrawn))
+		withdrawn := make([]asks.Ask, 0, len(sweep.Withdrawn))
 		for _, id := range sweep.Withdrawn {
-			withdrawn = append(withdrawn, model.Ask{ID: id})
+			withdrawn = append(withdrawn, asks.Ask{ID: id})
 		}
 		s.SweepClosedIssueAsks(run.outliving, sweep.Issue, withdrawn, sweep.Actor)
 	}

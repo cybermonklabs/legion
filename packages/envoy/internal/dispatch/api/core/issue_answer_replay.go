@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -43,12 +44,12 @@ func ProjectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) (
 	return links(reply, func(key string) bool { return hidden[key] })
 }
 
-func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte) ([]byte, error) {
-	kept, err := withoutKeptIssueEligibility(ctx, body)
+func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
+	body, err := withoutKeptIssueEligibility(ctx, body)
 	if err != nil {
 		return nil, err
 	}
-	return ProjectKeptIssueKeys(ctx, q, named, status, kept)
+	return ProjectKeptIssueKeys(ctx, q, named, status, body, kept)
 }
 
 func withoutKeptIssueEligibility(ctx context.Context, body []byte) ([]byte, error) {
@@ -106,7 +107,7 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 	return contracts.EncodeInStoredOrder(stored, members)
 }
 
-func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte) ([]byte, error) {
+func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) {
 		return body, nil
@@ -114,7 +115,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 	refused := status >= http.StatusBadRequest
 	if refused {
 		var err error
-		if body, err = withoutWaitedIssueNotFound(ctx, q, body); err != nil {
+		if body, err = withoutWaitedIssueNotFound(ctx, q, body, kept); err != nil {
 			return nil, err
 		}
 	}
@@ -124,7 +125,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 	if _, err := (keptIssueSight{hides: records, leavesOut: func(key string) bool {
 		looksBelow = true
 		return records(key)
-	}}).project(body, refused); err != nil {
+	}, kept: kept}).project(body, refused); err != nil {
 		return nil, err
 	}
 	if len(keys) == 0 {
@@ -143,14 +144,14 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 	hides := func(key string) bool { return err != nil || hidden[key] || refused && below[key] }
 	return keptIssueSight{hides: hides, leavesOut: func(key string) bool {
 		return key != named && (hides(key) || below[key])
-	}}.project(body, refused)
+	}, kept: kept}.project(body, refused)
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
 	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+blockedByMember+"|"+needsMember+")", ".*") + ")$")
 
-func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte) ([]byte, error) {
-	details, err := readKeptRefusalDetails(body)
+func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte, kept apirefusal.Form) ([]byte, error) {
+	details, err := readKeptRefusalDetails(body, kept)
 	if err != nil || !waitedIssueNotFound.MatchString(details.reason) {
 		return body, err
 	}
@@ -161,7 +162,7 @@ func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byt
 	} else if !misses {
 		return body, nil
 	}
-	return withoutReason(body)
+	return withoutReason(body, kept)
 }
 
 func answersIssue(shape RouteShape) bool {
@@ -174,6 +175,7 @@ func answersIssue(shape RouteShape) bool {
 
 type keptIssueSight struct {
 	hides, leavesOut func(key string) bool
+	kept             apirefusal.Form
 }
 
 func (sight keptIssueSight) project(body []byte, refused bool) ([]byte, error) {
@@ -248,7 +250,7 @@ func (sight keptIssueSight) changes(value []byte) ([]byte, error) {
 }
 
 func (sight keptIssueSight) refusal(body []byte) ([]byte, error) {
-	details, err := readKeptRefusalDetails(body)
+	details, err := readKeptRefusalDetails(body, sight.kept)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +259,7 @@ func (sight keptIssueSight) refusal(body []byte) ([]byte, error) {
 		return body, nil
 	}
 	if !details.listsIssues() {
-		return withoutReason(body)
+		return withoutReason(body, sight.kept)
 	}
 	issues, reason, err := details.project(sight.hides)
 	if err != nil {
@@ -283,17 +285,23 @@ func replaceMember(object []byte, name string, rewrite func(member []byte) ([]by
 	return slices.Concat(object[:start], member, object[end:]), nil
 }
 
-func withoutReason(body []byte) ([]byte, error) {
+func withoutReason(body []byte, kept apirefusal.Form) ([]byte, error) {
 	var refusal struct {
-		Code    string          `json:"code"`
-		Error   string          `json:"error"`
-		Changed json.RawMessage `json:"changed,omitempty"`
-		Steps   json.RawMessage `json:"steps,omitempty"`
+		Code            string          `json:"code"`
+		Error           string          `json:"error"`
+		Changed         json.RawMessage `json:"changed,omitempty"`
+		Steps           json.RawMessage `json:"steps,omitempty"`
+		InvocationSteps json.RawMessage `json:"invocation_steps,omitempty"`
 	}
 	if err := json.Unmarshal(body, &refusal); err != nil {
 		return nil, fmt.Errorf("decode a kept issue refusal: %w", err)
 	}
 	refusal.Error = keptRefusalText
+	if kept == apirefusal.V2Problem {
+		refusal.Steps = nil
+	} else {
+		refusal.InvocationSteps = nil
+	}
 	return json.Marshal(refusal)
 }
 
@@ -318,7 +326,7 @@ func (details keptRefusalDetails) listsIssues() bool {
 	return details.code == apicode.ParentStatusConflict.Name() || details.code == apicode.ForeignChildOpen.Name()
 }
 
-func readKeptRefusalDetails(body []byte) (keptRefusalDetails, error) {
+func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetails, error) {
 	var wire struct {
 		Code, Error string
 		Issues      []json.RawMessage
@@ -331,7 +339,7 @@ func readKeptRefusalDetails(body []byte) (keptRefusalDetails, error) {
 		return keptRefusalDetails{}, fmt.Errorf("decode the members of a kept issue refusal: %w", err)
 	}
 	delete(members, "changed")
-	delete(members, "steps")
+	delete(members, apirefusal.InvocationStepsMember(kept))
 	details := keptRefusalDetails{
 		code: wire.Code, reason: wire.Error, issues: make([]keptRefusalIssue, 0, len(wire.Issues)), named: issueKeysIn(members),
 	}
