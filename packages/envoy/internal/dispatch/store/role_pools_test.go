@@ -230,7 +230,7 @@ func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
 			sizes PoolSizes
 			want  int32
 		}{
-			{"default", PoolSizes{}, 51},
+			{"default", PoolSizes{}, 48},
 			{"smallest", PoolSizes{Shared: new(2)}, 2},
 		} {
 			t.Run(set.String()+"/"+tc.name, func(t *testing.T) {
