@@ -97,6 +97,9 @@ func NewReceiptStream(identity ProcessIdentity, log *slog.Logger, now func() tim
 }
 
 func (s *ReceiptStream) emit(r Receipt) {
+	if s.closed {
+		return
+	}
 	s.sequence++
 	r.Schema, r.ProcessIdentity, r.Sequence = ReceiptSchema, s.identity, s.sequence
 	if r.At.IsZero() {
@@ -137,9 +140,7 @@ func (s *ReceiptStream) emit(r Receipt) {
 func (s *ReceiptStream) Checkpoint() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed {
-		s.emit(Receipt{Kind: "checkpoint", Open: &s.open})
-	}
+	s.emit(Receipt{Kind: "checkpoint", Open: &s.open})
 }
 
 func (s *ReceiptStream) Run(ctx context.Context) {
@@ -158,10 +159,8 @@ func (s *ReceiptStream) Run(ctx context.Context) {
 func (s *ReceiptStream) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed {
-		s.emit(Receipt{Kind: "close", Open: &s.open})
-		s.closed = true
-	}
+	s.emit(Receipt{Kind: "close", Open: &s.open})
+	s.closed = true
 }
 
 func (c *Counter) SetReceiptStream(stream *ReceiptStream) {

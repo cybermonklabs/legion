@@ -123,6 +123,7 @@ go_test(
         "block_ref_target_bound_test.go",
         "block_stale_links_test.go",
         "block_text_reads_test.go",
+        "block_text_store_test.go",
         "blocks_test.go",
         "caused_lock_steps_test.go",
         "changed_by_run_edges_test.go",
