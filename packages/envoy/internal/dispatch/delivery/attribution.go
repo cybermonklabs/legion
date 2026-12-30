@@ -86,7 +86,10 @@ import (
 // read of its own, so a verdict reached before both are known says nothing about the stored issue,
 // and applying it would take the issue from a merged pull request that no later event restores.
 // The issue is only kept, never given: a pull request credited to nobody stays so until its ids
-// hold an issue. The rule a head write stores follows from the issue the row ends with
+// hold an issue. The one credit not kept is a merged pull request's certified cut-list credit under
+// the read's own ids (creditCut), which GitHub's 250-commit list may have given to the wrong issue:
+// an issue that the known ids hold replaces it, and where none does the write clears it and is
+// incomplete. The rule a head write stores follows from the issue the row ends with
 // (PullRequestHead.attributionRules), since a write that did not read every source keeps the row's.
 // A row that keeps an issue this way stores attributionRuleUnidentified. A row that ends with no
 // issue and that an id recorded later could credit stores attributionRuleUncredited: it names an
@@ -568,7 +571,7 @@ func spellingOrder(column, anchor string) string {
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
 				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at,
-					h.head_sha, h.base_ref, h.pull_request_id, h.pull_repository_id, h.held_repository_id
+					h.head_sha, h.base_ref, h.pull_request_id, h.pull_repository_id, h.held_repository_id, h.credit_origin
 				from pull_request_heads h
 				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
 				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1
