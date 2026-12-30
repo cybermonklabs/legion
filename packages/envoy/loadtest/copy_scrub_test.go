@@ -53,7 +53,8 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	t.Parallel()
 	database := openPersonAnswersSchema(t)
 	ctx := context.Background()
-	handler := newCopyTestServer(t, database)
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
 
 	const (
 		marker      = "PrivateSentinel7159Alpha"
@@ -152,6 +153,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyTestPost(t, handler, "/api/v1/artifacts/"+privArtID+"/approval-requests", fmt.Sprintf(`{"summary":"Approve %s"}`, marker))
+	stopBeforePlanting(t, ctx, database, stop)
 
 	origVec := make([]float32, stubEmbedDimension)
 	origVec[0] = 1.0
