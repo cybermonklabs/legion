@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -74,7 +75,7 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "s1", alice) }},
 		{"KeepAskBlockInStep", func() error {
 			block, answer := "ask-1", model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
-			return service.KeepAskBlockInStep(unjoined, model.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
+			return service.KeepAskBlockInStep(unjoined, asks.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
 		}},
 		{"SetAskBlockText", func() error {
 			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice, nil)
@@ -916,7 +917,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)
 	closer := model.Actor{Kind: "user", ID: "carol"}
-	withdrawn := []model.Ask{withdrawnAsk(blockAskOn(t, service, artifactID, "region"), closer)}
+	withdrawn := []asks.Ask{withdrawnAsk(blockAskOn(t, service, artifactID, "region"), closer)}
 
 	settled := liveWritesOf(t, service, artifactID)
 	writeIssueAskStates(t, service, withdrawn, closer, false)
@@ -935,7 +936,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-				_, err := rewriteLive(doc, nil, func(*pmdoc.Node) bool { return false })
+				_, err := rewriteLive(doc, func(*pmdoc.Node) bool { return false })
 				return err
 			})
 		}},

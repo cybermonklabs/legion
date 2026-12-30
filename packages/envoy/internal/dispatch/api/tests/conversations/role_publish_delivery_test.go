@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 )
 
 func messageReceipt(t *testing.T, database *store.Store, messageID string) (state, session, title string) {
@@ -68,7 +68,7 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 	for i, want := range []struct{ kind, id string }{{kind: "message", id: message.ID}, {kind: "comment", id: comment.ID}} {
 		got := published[i]
 		post, _ := got["dispatch_post"].(map[string]any)
-		if got["topic"] != contracts.RoleSubject("TEST", apitest.HandedOffRole) || got["keep"] != true || post["kind"] != want.kind || post["id"] != want.id {
+		if got["topic"] != subjectnamestest.RoleTopic(apitest.HandedOffRole) || got["keep"] != true || post["kind"] != want.kind || post["id"] != want.id {
 			t.Fatalf("publish %d = %#v, want it on the role's topic, kept, naming the %s %s", i, got, want.kind, want.id)
 		}
 	}
@@ -105,6 +105,10 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 	}{
 		{
 			name: "the listener kept it for the role (its 202)", role: apitest.UnstartedRole,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+		},
+		{
+			name: "the listener kept it for a role of another project than the issue", role: "legion-infra-infra-7347-reviewer",
 			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
 		},
 		{
@@ -188,7 +192,7 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			}
 			for i, want := range wants {
 				got := published[i]
-				if got["topic"] != contracts.RoleSubject("TEST", tc.role) || got["keep"] != true || got["source"] != "dispatch" ||
+				if got["topic"] != subjectnamestest.RoleTopic(tc.role) || got["keep"] != true || got["source"] != "dispatch" ||
 					got["idempotency_key"] != want.key || got["expects_reply"] != want.expectsReply {
 					t.Fatalf("publish %d = %#v, want it on the role's topic, kept, from dispatch, under %q expecting %q",
 						i, got, want.key, want.expectsReply)

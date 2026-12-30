@@ -70,7 +70,9 @@ import (
 // the backend the request's statement queued on has left active in pg_stat_activity, so the cancel
 // lands after the statement has ended: in one the references read's closure ends at its own 2 s
 // bound, and in the other a read of the caller's issue state (GET /api/v1/me/state) returns its
-// result once the test lets its lock go. Each requires that exactly one cancel was held. The
+// result once the test lets its lock go. Each requires that exactly one cancel was held. A cancel
+// let go within the bound keeps its statement's connection; the row of a write whose next statement
+// meets a closed connection holds its cancel past the bound, where the connection closes. The
 // issue-state read is held behind a REINDEX of its table's primary key, which its statement waits
 // on when it is planned, at its execution: a lock on the table would hold it at its preparation on
 // a connection that has not prepared it, the preparation would then end on its own, and pgx would
@@ -119,6 +121,76 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		answer := rig.requireClosedByItsClient(t, "lock table issues in access exclusive mode", http.MethodGet, "/api/v1/issues", list)
 		requireAnsweredInternalError(t, answer)
 	})
+
+	for _, kind := range []string{"comment", "message"} {
+		t.Run("a "+kind+" follower's session-owner read", func(t *testing.T) {
+			t.Parallel()
+			rig := newClientCloseRig(t, testserver.TestServerOptions{})
+			apitest.CreateTestProject(t, rig.handler, "TEST")
+			issue := apitest.TitleIssue(t, rig.handler, "A follower waiting for its session's owner")
+			var id string
+			status := http.StatusNoContent
+			if kind == "comment" {
+				id = apitest.CreateReferenceAPIComment(t, rig.handler, issue.Key, "A thread to follow.").ID
+			} else {
+				id = apitest.CreateIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "A message, not a comment thread."}, "alice").ID
+				status = http.StatusNotFound
+			}
+			token := apitest.MintPersonalToken(t, rig.handler, "alice", "thread follower", []string{model.ScopePerson})
+			const lock, route = "lock table session_owners in access exclusive mode", "/api/v1/comments/{id}/followers/{session_id}"
+			target := "/api/v1/comments/" + id + "/followers/session-followed"
+			follow := func(ctx context.Context) *http.Request {
+				request := httptest.NewRequestWithContext(ctx, http.MethodPut, target, nil)
+				request.Header.Set("Authorization", "Bearer "+token.Token)
+				return request
+			}
+
+			from := rig.logged.Len()
+			_, answered := rig.send(follow(t.Context()))
+			live := testwait.Receive(t, "the follower write before the hold to answer", answered)
+			if live.Code != status {
+				t.Fatalf("the live %s follower write answered %d %s, want %d", kind, live.Code, live.Body.String(), status)
+			}
+			requireRouteStatus(t, rig.logged.String()[from:], http.MethodPut, route, status)
+			if faults := apitest.ErrorLinesIn(rig.logged.String()[from:]); len(faults) != 0 {
+				t.Fatalf("the live %s follower write wrote level=ERROR lines:\n%s", kind, strings.Join(faults, "\n"))
+			}
+
+			from = rig.logged.Len()
+			requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodPut, route, follow))
+			if !strings.Contains(rig.logged.String()[from:], apitest.ClosedByClientLine) {
+				t.Errorf("the %s follower write its client closed logged no client-closed classification:\n%s", kind, rig.logged.String()[from:])
+			}
+
+			holder := rig.hold(t, lock)
+			from = rig.logged.Len()
+			client, closeClient := context.WithCancel(t.Context())
+			defer closeClient()
+			held, answered := rig.send(follow(client))
+			backend := queuedRequestBackend(t, holder, http.MethodPut, route, held, answered)
+			var cancelled bool
+			if err := holder.QueryRow(t.Context(), "select pg_cancel_backend($1)", int64(backend)).Scan(&cancelled); err != nil || !cancelled {
+				t.Fatalf("cancel the live session-owner read on backend %d: cancelled %t, %v", backend, cancelled, err)
+			}
+			answer := testwait.Receive(t, "the follower write whose live owner read was cancelled to answer", answered)
+			rig.release(t, holder)
+			requireAnsweredInternalError(t, answer)
+			if err := client.Err(); err != nil {
+				t.Fatalf("the database-cancelled follower write's client ended: %v", err)
+			}
+			written := rig.logged.String()[from:]
+			requireRouteStatus(t, written, http.MethodPut, route, http.StatusInternalServerError)
+			if strings.Contains(written, apitest.ClosedByClientLine) {
+				t.Errorf("the %s follower write with a live client was classified as client-closed:\n%s", kind, written)
+			}
+			if !slices.ContainsFunc(apitest.ErrorLinesIn(written), func(line string) bool {
+				return strings.Contains(line, `msg="dispatch: API handler failed"`) &&
+					strings.Contains(line, "sqlstate=57014") && strings.Contains(line, "followerWriter")
+			}) {
+				t.Errorf("the %s follower write with a live client logged no session-owner 57014 error:\n%s", kind, written)
+			}
+		})
+	}
 
 	t.Run("the references read's closure", func(t *testing.T) {
 		t.Parallel()
@@ -279,7 +351,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		state := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodGet, route, nil, "alice").WithContext(ctx)
 		}
-		answer := rig.requireClosedPastAHeldCancel(t, "reindex index user_issue_state_pkey", http.MethodGet, route, state, true)
+		answer := rig.requireClosedPastAHeldCancel(t, "reindex index user_issue_state_pkey", http.MethodGet, route, state, true, takenWithinTheBound)
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the statement that finished during its cancel's flight answered %d %s, want 200 with its state", answer.Code, answer.Body.String())
 		}
@@ -289,7 +361,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		}
 	})
 
-	t.Run("a write whose next statement meets the connection the abort closed", func(t *testing.T) {
+	t.Run("a write whose next statement meets the connection the abort closed at its bound", func(t *testing.T) {
 		t.Parallel()
 		rig := newHeldCancelRig(t, testserver.TestServerOptions{})
 		const route = "/api/v1/me/agents/{session_id}/state"
@@ -297,7 +369,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			return apitest.NewDispatchRequest(t, http.MethodPut, "/api/v1/me/agents/closed-session/state", map[string]any{"pinned": true}, "alice").WithContext(ctx)
 		}
 		answer := rig.requireClosedPastAHeldCancel(t, fmt.Sprintf("select pg_advisory_xact_lock(%d, hashtext('alice'))", core.PersonMarksLockNamespaceForTest),
-			http.MethodPut, route, pin, true)
+			http.MethodPut, route, pin, true, heldPastTheBound)
 		if answer.Code != http.StatusInternalServerError {
 			t.Errorf("the write whose pin statement met the closed connection answered %d %s, want 500: its connection takes no statement after the abort", answer.Code, answer.Body.String())
 		}
@@ -328,7 +400,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			request.Header.Set(contracts.IdempotencyKeyHeader, "closed-picker-upload")
 			return request
 		}
-		answer := rig.requireClosedPastAHeldCancel(t, "reindex index request_keys_pkey", http.MethodPost, route, upload, true)
+		answer := rig.requireClosedPastAHeldCancel(t, "reindex index request_keys_pkey", http.MethodPost, route, upload, true, takenWithinTheBound)
 		if answer.Code != http.StatusCreated {
 			t.Fatalf("the detached upload answered %d %s, want 201 with its committed version", answer.Code, answer.Body.String())
 		}
@@ -420,7 +492,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 			if got := apitest.SameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
 				t.Fatalf("%s: the excerpt's tree is\n\t%s\nwant\n\t%s", name, got, want)
 			}
-			var tree apitest.DrawnNode
+			var tree apitest.SnippetNode
 			if err := json.Unmarshal(excerpt.TextTree, &tree); err != nil {
 				t.Fatalf("%s: decode the excerpt's tree: %v", name, err)
 			}
@@ -457,7 +529,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 			return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice").WithContext(ctx)
 		}
 		requireAnsweredInternalError(t, rig.requireClosedPastAHeldCancel(t, "lock table block_refs in access exclusive mode",
-			http.MethodGet, "/api/v1/issues/{key}/references", read, false))
+			http.MethodGet, "/api/v1/issues/{key}/references", read, false, takenWithinTheBound))
 	})
 }
 
@@ -519,6 +591,99 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each read waits behind a lock while the client closes its socket. The first subscription of a
+// server starts the event relay, whose own reads run on past their client, so the live socket's row
+// subscribes once before its own read waits.
+//
+// Control: a live socket's context without its mark (accesslog.EndsWithItsClient in liveSocket)
+// closes the connection of the subscription's read, and a check's context without it
+// (whileCallerResolves) closes that of the project read.
+func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
+	t.Parallel()
+	type socket struct {
+		database         *store.Store
+		table, statement string
+		read, leave      func()
+	}
+	for _, row := range []struct {
+		name string
+		open func(t *testing.T) socket
+	}{
+		{"a live socket's subscription", func(t *testing.T) socket {
+			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
+			client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+			rig.Sockets(t, 1)
+			testserver.SubscribeEvents(t, client, "relay", nil)
+			return socket{
+				database: rig.Database, table: "events", statement: "$2::bigint is null",
+				read: func() { testserver.SendEventsSubscribe(t, client, "events", nil) },
+				leave: func() {
+					if err := client.Conn.Close(); err != nil {
+						t.Fatalf("leave the live socket: %v", err)
+					}
+				},
+			}
+		}},
+		{"a document socket's read of its project", func(t *testing.T) socket {
+			opened := time.Now()
+			fake := clocktest.New(opened)
+			rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: time.Hour})
+			(*api.ServerSocketCheckBoundForTest(rig.Served)) = time.Hour
+			server := httptest.NewServer(rig.Handler)
+			testcleanup.Add(t, server.Close)
+			peer := apitest.OpenRigRoom(t, server, rig.Public.Document, apitest.AsUser(apitest.BrokerTestPerson), apitest.BrokerTestPerson)
+			return socket{
+				database: rig.Database, table: "artifacts", statement: "with current_viewer as materialized",
+				read: func() {
+					due := opened.Add(api.RoomReadIntervalForTest)
+					apitest.AwaitArmedAt(t, fake, "the socket's first read of its project", due)
+					fake.Set(due)
+				},
+				leave: peer.Close,
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opened := row.open(t)
+			apitest.HoldLock(t, opened.database, "lock table "+opened.table+" in access exclusive mode")
+			opened.read()
+			waiting := testwait.Until(t, "one read of the socket to wait on "+opened.table, func() ([]int64, bool) {
+				pids := backendsOf(t, opened.database, `wait_event_type = 'Lock' and strpos(query, $1) > 0`, opened.statement)
+				return pids, len(pids) == 1
+			})
+			opened.leave()
+			type outcome struct{ Kept, Closed bool }
+			ended := testwait.Until(t, "the waiting read's connection to go back to the pool or to close", func() (outcome, bool) {
+				var got outcome
+				for _, conn := range opened.database.Pool.AcquireAllIdle(context.Background()) {
+					got.Kept = got.Kept || int64(conn.Conn().PgConn().PID()) == waiting[0]
+					conn.Release()
+				}
+				got.Closed = len(backendsOf(t, opened.database, `pid = $1`, waiting[0])) == 0
+				return got, got.Kept || got.Closed
+			})
+			if !ended.Kept {
+				t.Fatalf("the client left the socket while %s waited, and that read's connection closed, want it kept", row.name)
+			}
+		})
+	}
+}
+
+func backendsOf(t *testing.T, database *store.Store, where string, arg any) []int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select pid::bigint from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid() and `+where, arg)
+	if err != nil {
+		t.Fatalf("read the server's sessions: %v", err)
+	}
+	pids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the server's sessions: %v", err)
+	}
+	return pids
 }
 
 type clientCloseRig struct {
@@ -706,7 +871,14 @@ func (rig *clientCloseRig) requireClosedByItsClient(t *testing.T, lock, method, 
 	return answer
 }
 
-func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, method, route string, request func(context.Context) *http.Request, lockGoes bool) *httptest.ResponseRecorder {
+type heldCancelFate int
+
+const (
+	takenWithinTheBound heldCancelFate = iota
+	heldPastTheBound
+)
+
+func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, method, route string, request func(context.Context) *http.Request, lockGoes bool, fate heldCancelFate) *httptest.ResponseRecorder {
 	t.Helper()
 	holder := rig.hold(t, lock)
 	from := rig.logged.Len()
@@ -730,6 +902,9 @@ func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, meth
 			held := rig.cancels.held.Load()
 			return fmt.Sprintf("%q with %d cancels held", state, held), state != "active" || held > 1
 		})
+		if fate == heldPastTheBound {
+			testwait.Span(t, store.AbortedStatementBound+100*time.Millisecond, "the hold ignores the cancel's own deadline, so nothing the test reads shows the abort bound passing while the cancel is held")
+		}
 		rig.cancels.letGo()
 	})
 	if !lockGoes {
@@ -742,18 +917,28 @@ func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, meth
 	if held := rig.cancels.held.Load(); held != 1 {
 		t.Errorf("%s %s, closed by its client mid-statement, sent %d cancels a second after its answer, want only the server's one: a later write on the connection it did not keep sent another", method, route, held)
 	}
-	testwait.Until(t, fmt.Sprintf("backend %d, whose connection the abort did not keep, to leave pg_stat_activity", closed), func() (bool, bool) {
+	present := func() bool {
 		var present bool
 		if err := rig.database.Pool.QueryRow(context.Background(), `select exists (select from pg_stat_activity where pid = $1)`, closed).Scan(&present); err != nil {
 			t.Fatalf("read backend %d: %v", closed, err)
 		}
-		return present, !present
-	})
+		return present
+	}
+	refused, why := context.Canceled, "the ended request refused"
+	if fate == heldPastTheBound {
+		refused, why = pgconn.ErrConnClosed, "the closed connection refused"
+		testwait.Until(t, fmt.Sprintf("backend %d, whose connection the abort did not keep, to leave pg_stat_activity", closed), func() (bool, bool) {
+			here := present()
+			return here, !here
+		})
+	} else if !present() {
+		t.Errorf("backend %d has left a second after its request's answer, want its connection kept: its statement ended and the server took its cancel within the bound", closed)
+	}
 	requireClosedLine(t, rig.logged.String()[from:], method, route)
 	if lockGoes {
 		for _, err := range held.endedWith() {
-			if !errors.Is(err, pgconn.ErrConnClosed) {
-				t.Errorf("a statement of the request whose statement finished during its cancel's flight ended with %v, want none to fail but a later one the closed connection refused (pgconn.ErrConnClosed)", err)
+			if !errors.Is(err, refused) {
+				t.Errorf("a statement of the request whose statement finished during its cancel's flight ended with %v, want none to fail but a later one that %s (%v)", err, why, refused)
 			}
 		}
 		wantBytes := fmt.Sprintf(" bytes=%d ", answer.Body.Len())
@@ -771,6 +956,16 @@ func (rig *clientCloseRig) closeOnceQueued(t *testing.T, holder pgx.Tx, method, 
 	client, closeClient := context.WithCancel(context.Background())
 	defer closeClient()
 	held, answered := rig.send(request(client))
+	queued := queuedRequestBackend(t, holder, method, route, held, answered)
+	closeClient()
+	if closed != nil {
+		closed(queued, answered)
+	}
+	return testwait.Receive(t, "the request its client closed to answer", answered), held
+}
+
+func queuedRequestBackend(t *testing.T, holder pgx.Tx, method, route string, held *heldRequest, answered <-chan *httptest.ResponseRecorder) uint32 {
+	t.Helper()
 	var queued uint32
 	testwait.Until(t, "a statement of the request to queue behind the held lock", func() (string, bool) {
 		select {
@@ -791,11 +986,7 @@ func (rig *clientCloseRig) closeOnceQueued(t *testing.T, holder pgx.Tx, method, 
 		}
 		return fmt.Sprintf("none of the request's backends %v queued", backends), false
 	})
-	closeClient()
-	if closed != nil {
-		closed(queued, answered)
-	}
-	return testwait.Receive(t, "the request its client closed to answer", answered), held
+	return queued
 }
 
 func requireClosedLine(t *testing.T, written, method, route string) {

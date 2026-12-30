@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,7 +54,7 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	rig := newRoleRig(t)
 	const role, holder = "window-holder", "ses_window_outbox_holder"
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	roleTopic, holderSubject := roleTopicOf(role), contracts.LegacyAgentSubject(holder)
+	roleTopic, holderSubject := subjectnamestest.RoleTopic(role), contracts.LegacyAgentSubject(holder)
 
 	relay := testnats.Connect(t, rig.url)
 	if _, err := relay.Subscribe(relaywire.DeliverSubject(holder), func(msg *natsgo.Msg) {

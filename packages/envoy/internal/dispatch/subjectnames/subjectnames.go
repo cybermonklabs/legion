@@ -16,8 +16,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// RoleTopic builds the topic from the role's own claim, never an event's project.
-// A name whose claim is refused stays unchanged.
+// RoleTopic is the topic that Dispatch sends to role on, under the role's own project and never the
+// event's. Each sender takes it from here, so that all of them write one form. A name that is no
+// role claim stays in the old form, which names no project.
 func RoleTopic(role string) string {
 	claim, err := contracts.RoleClaimOf(role)
 	if err != nil {
