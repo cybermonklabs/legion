@@ -1487,6 +1487,13 @@ func (b *liveDispatch) fillLocked(key string, seq int64, build func(id int64) (j
 		b.filled[key] = map[int64]liveFilledEvent{}
 	}
 	b.filled[key][seq] = liveFilledEvent{id: id, raw: raw}
+	if b.events == nil {
+		b.events = map[string]map[int64]json.RawMessage{}
+	}
+	if b.events[key] == nil {
+		b.events[key] = map[int64]json.RawMessage{}
+	}
+	b.events[key][id] = raw
 	return raw, nil
 }
 
