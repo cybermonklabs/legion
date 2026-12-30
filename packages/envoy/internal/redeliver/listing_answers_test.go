@@ -471,16 +471,13 @@ func TestAnOKAnswerGitHubListsLateIsReadBackToTheRequest(t *testing.T) {
 
 type afterFirstPage struct {
 	redeliver.GitHub
-	status githubapp.DeliveryStatus
-	once   sync.Once
-	then   func()
+	once sync.Once
+	then func()
 }
 
-func (g *afterFirstPage) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
-	page, err := g.GitHub.DeliveryPage(ctx, status, link)
-	if status == g.status {
-		g.once.Do(g.then)
-	}
+func (g *afterFirstPage) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+	page, err := g.GitHub.DeliveryPage(ctx, link)
+	g.once.Do(g.then)
 	return page, err
 }
 
@@ -517,7 +514,7 @@ func TestARequestMadeDuringASweepsReadIsNotSettledByIt(t *testing.T) {
 	h.clock.Advance(time.Minute)
 
 	first := h.sweeper()
-	first.GitHub = &afterFirstPage{GitHub: h.client, status: "", then: func() {
+	first.GitHub = &afterFirstPage{GitHub: h.client, then: func() {
 		h.clock.Advance(5 * time.Second)
 		h.sweepAndDie(true)
 		h.clock.Advance(claimDeadline + time.Second)
@@ -556,7 +553,7 @@ func TestTheTimeOfTheFirstMixedGETDeterminesWhichRequestsCanBeMarkedUnanswered(t
 	h.clock.Advance(5 * time.Second)
 
 	slow := h.sweeper()
-	slow.GitHub = &afterFirstPage{GitHub: h.client, status: "", then: func() {
+	slow.GitHub = &afterFirstPage{GitHub: h.client, then: func() {
 		h.clock.Advance(40 * time.Second)
 	}}
 	report, err := slow.Sweep(context.Background())
@@ -634,14 +631,12 @@ type okReads struct {
 	oldest time.Time
 }
 
-func (g *okReads) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
-	page, err := g.GitHub.DeliveryPage(ctx, status, link)
-	if status == githubapp.Successes || status == "" {
-		g.pages++
-		for _, attempt := range page.Attempts {
-			if g.oldest.IsZero() || attempt.DeliveredAt.Before(g.oldest) {
-				g.oldest = attempt.DeliveredAt
-			}
+func (g *okReads) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+	page, err := g.GitHub.DeliveryPage(ctx, link)
+	g.pages++
+	for _, attempt := range page.Attempts {
+		if g.oldest.IsZero() || attempt.DeliveredAt.Before(g.oldest) {
+			g.oldest = attempt.DeliveredAt
 		}
 	}
 	return page, err
@@ -755,64 +750,20 @@ func TestAnUnfinishedMixedListingResumesBeforeAnUnansweredRetry(t *testing.T) {
 	}
 }
 
-// A mixed head can resume both previous failure-listing progress and previous success-listing progress. The link supplies its old status filter.
-func TestSavedFilteredContinuationsKeepTheirExactLinks(t *testing.T) {
+func TestTheSweepIgnoresAnAnswersCheckpoint(t *testing.T) {
 	t.Parallel()
-	for _, status := range []githubapp.DeliveryStatus{githubapp.Failures, githubapp.Successes} {
-		t.Run(string(status), func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t)
-			now := h.clock.Now()
-			h.sweep()
-			failed := h.fail("guid-on-legacy-link", http.StatusBadGateway, 10*time.Minute)
-			if status == githubapp.Successes {
-				recordListingControlSuccess(t, h, failed, now.Add(-9*time.Minute))
-				seedListingControlRecord(t, h, failed, now, map[string]any{
-					"attempts": 1, "awaiting": now.Add(-9 * time.Minute), "last_attempt_at": now.Add(-9 * time.Minute), "next_attempt_at": now,
-				})
-				h.deliverEvenly(100, "workflow_job", now.Add(-8*time.Minute), now.Add(-7*time.Minute))
-			} else {
-				h.failClosedEvenly(100, "guid-filtered-fill", now.Add(-8*time.Minute), now.Add(-7*time.Minute))
-			}
-			page, err := h.client.DeliveryPage(t.Context(), status, "")
-			if err != nil || page.Next == "" {
-				t.Fatalf("seeding the legacy %s continuation returned %q and %v", status, page.Next, err)
-			}
-			owed := []map[string]any{{"next": page.Next, "bound": now.Add(-15 * time.Minute)}}
-			if status == githubapp.Successes {
-				putListingControlState(t, h, "answers", map[string]any{"top": now, "owed": owed})
-			} else {
-				putListingControlState(t, h, "listing", map[string]any{"at": now, "owed": owed})
-			}
-			reads := &listingLinks{GitHub: h.client}
-			before := len(h.requests())
-			report := h.sweepWith(reads)
-			if !report.Complete || !slices.Equal(reads.links, []string{"", page.Next}) || !slices.Equal(reads.statuses, []githubapp.DeliveryStatus{"", status}) {
-				t.Fatalf("report %+v, links %q and statuses %q, want a mixed head then the exact saved %s continuation %q", report, reads.links, reads.statuses, status, page.Next)
-			}
-			posts, wantOutcome := h.requests()[before:], redeliver.Redelivered
-			wantPosts := []int64{failed.ID}
-			if status == githubapp.Successes {
-				wantPosts, wantOutcome = nil, redeliver.Delivered
-				h.requireDelivered("the legacy success continuation", failed.GUID)
-			}
-			if !slices.Equal(posts, wantPosts) || outcome(report, failed.GUID) != wantOutcome {
-				t.Fatalf("the legacy %s continuation sent POSTs %v and decided %q, want %v and %q", status, posts, outcome(report, failed.GUID), wantPosts, wantOutcome)
-			}
-		})
+	h := newHarness(t)
+	h.sweep()
+	failed := h.fail("guid-unanswered-in-mixed-list", http.StatusBadGateway, time.Second)
+	if _, err := h.state.Put("answers", []byte(`{`)); err != nil {
+		t.Fatal(err)
 	}
-}
-
-type listingLinks struct {
-	redeliver.GitHub
-	links    []string
-	statuses []githubapp.DeliveryStatus
-}
-
-func (r *listingLinks) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
-	r.links = append(r.links, link)
-	r.statuses = append(r.statuses, status)
-	return r.GitHub.DeliveryPage(ctx, status, link)
+	before := h.webhook.Listings()
+	report, err := h.sweeper().Sweep(t.Context())
+	if err != nil || !report.Complete || h.webhook.Listings()-before != 1 {
+		t.Fatalf("ordinary listing returned complete=%t error=%v and sent %d GETs, want one complete mixed listing", report.Complete, err, h.webhook.Listings()-before)
+	}
+	h.requireAskedFor("the mixed listing", failed)
 }
 
 // A delivery whose claim runs out between the sweep's read of its index and its decision awaits the
@@ -853,7 +804,7 @@ func TestADeliveryWhoseClaimRunsOutDuringTheReadIsReadBackToTheClaim(t *testing.
 
 	h.clock.Set(start.Add(65 * time.Second))
 	first := h.sweeper()
-	first.GitHub = &afterFirstPage{GitHub: h.client, status: "", then: func() {
+	first.GitHub = &afterFirstPage{GitHub: h.client, then: func() {
 		h.clock.Advance(26 * time.Second)
 	}}
 	if _, err := first.Sweep(context.Background()); err != nil {
@@ -978,7 +929,7 @@ func TestARequestThatIsNotSentLeavesTheRecordAwaitingItsAnswer(t *testing.T) {
 		t.Parallel()
 		requestNotSent(t, func(h *harness) *redeliver.Sweeper {
 			stopped := h.sweeper()
-			stopped.GitHub = &afterFirstPage{GitHub: h.client, status: "", then: func() {
+			stopped.GitHub = &afterFirstPage{GitHub: h.client, then: func() {
 				h.putHold(h.clock.Now().Add(time.Minute))
 			}}
 			return stopped
@@ -991,7 +942,7 @@ func TestARequestThatIsNotSentLeavesTheRecordAwaitingItsAnswer(t *testing.T) {
 			stopped := h.sweeper()
 			stopped.Gate = true
 			open := h.writeGate(h.clock.Now().Add(time.Hour), 0)
-			stopped.GitHub = &afterFirstPage{GitHub: h.client, status: "", then: func() {
+			stopped.GitHub = &afterFirstPage{GitHub: h.client, then: func() {
 				closed = h.writeGate(time.Time{}, open)
 			}}
 			return stopped
@@ -1129,8 +1080,8 @@ func TestTheNextMixedHeadFindsAnAnswerListedOnAnAlreadyReadPage(t *testing.T) {
 
 type noTimeoutAnswer struct{ redeliver.GitHub }
 
-func (g *noTimeoutAnswer) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
-	page, err := g.GitHub.DeliveryPage(ctx, status, link)
+func (g *noTimeoutAnswer) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+	page, err := g.GitHub.DeliveryPage(ctx, link)
 	page.Attempts = slices.DeleteFunc(page.Attempts, func(a githubapp.Delivery) bool {
 		return a.Redelivery && a.StatusCode == 0
 	})
@@ -1142,8 +1093,8 @@ type listedRedelivery struct {
 	id int64
 }
 
-func (g *listedRedelivery) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
-	page, err := g.GitHub.DeliveryPage(ctx, status, link)
+func (g *listedRedelivery) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+	page, err := g.GitHub.DeliveryPage(ctx, link)
 	for i := range page.Attempts {
 		if page.Attempts[i].ID == g.id {
 			page.Attempts[i].Redelivery = true

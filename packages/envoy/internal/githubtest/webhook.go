@@ -335,19 +335,9 @@ func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 		}
 		perPage = min(parsed, 100)
 	}
-	status := query.Get("status")
-	if status != "" && status != "success" && status != "failure" {
-		http.Error(rw, "bad status", http.StatusUnprocessableEntity)
+	if query.Has("status") {
+		http.Error(rw, "unsupported status filter", http.StatusUnprocessableEntity)
 		return
-	}
-	matches := func(row Delivery) bool {
-		switch status {
-		case "success":
-			return row.StatusCode >= 200 && row.StatusCode <= 399
-		case "failure":
-			return row.StatusCode >= 400 && row.StatusCode <= 599
-		}
-		return true
 	}
 	w.mu.Lock()
 	from := len(w.log) - 1
@@ -359,7 +349,7 @@ func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		position, found := w.positions[id]
-		if !found || !matches(w.log[position]) {
+		if !found {
 			position = -1
 		}
 		from = position
@@ -367,21 +357,17 @@ func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 	page := make([]Delivery, 0, perPage)
 	var next *Delivery
 	for i := from; i >= 0; i-- {
-		if row := w.log[i]; matches(row) {
-			if len(page) == perPage {
-				next = &row
-				break
-			}
-			page = append(page, row)
+		row := w.log[i]
+		if len(page) == perPage {
+			next = &row
+			break
 		}
+		page = append(page, row)
 	}
 	w.mu.Unlock()
 
 	if next != nil {
 		link := url.Values{"per_page": {strconv.Itoa(perPage)}, "cursor": {"v1_" + strconv.FormatInt(next.ID, 10)}}
-		if status != "" {
-			link.Set("status", status)
-		}
 		rw.Header().Set("Link", fmt.Sprintf(`<%s/app/hook/deliveries?%s>; rel="next"`, w.server.URL, link.Encode()))
 	}
 	rw.Header().Set("Content-Type", "application/json")

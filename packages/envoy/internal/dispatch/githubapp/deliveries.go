@@ -43,36 +43,14 @@ const deliveriesPath = "/app/hook/deliveries"
 
 const deliveriesPerPage = 100
 
-// ErrPageLink is a page link DeliveryPage does not follow: one it cannot parse, one that names
-// anything but the deliveries listing at the client's own API origin, one that names no cursor, or
-// one whose status filter GitHub does not take.
+// ErrPageLink is a page link outside this API's mixed delivery listing or missing its cursor.
 var ErrPageLink = errors.New("not a link to this API's webhook delivery listing")
 
-// DeliveryStatus is the listing's status filter, GitHub's status query parameter: Failures,
-// Successes, or the zero value for every attempt whatever its status.
-type DeliveryStatus string
-
-const (
-	// Failures lists the attempts whose status code is from 400 to 599 (GitHub's status=failure).
-	// GitHub documents no status code for an attempt that got no HTTP answer, and such an attempt
-	// is in neither listing.
-	Failures DeliveryStatus = "failure"
-	// Successes lists the attempts whose status code is from 200 to 399 (GitHub's status=success).
-	Successes DeliveryStatus = "success"
-)
-
-// DeliveryPage reads one page of up to 100 attempts the App webhook made, newest first, of status
-// (DeliveryStatus). It reads the first page when link is empty, and otherwise the page at the
-// cursor link names, as an earlier page's Next gave it, in the listing that link names: its status
-// filter is the link's own, and status is not read. A caller may have kept the link since, and the
-// page is read with the App's JWT, so a link that names anything but the deliveries listing at the
-// client's API origin, names no cursor, or names a status filter GitHub does not take is refused as
-// ErrPageLink before any request. The request is never the link itself: it is the listing's own
-// path with the link's cursor and status filter, as every listing reads the page a Link names. Next
-// is that request for the cursor of the next page GitHub's Link names. GitHub keeps three days of
-// attempts. A rate-limited answer is a *RateLimitError, and any other answer but 200 a
-// *StatusError, so a caller tells GitHub's refusal of a link from a failure of the network.
-func (c *Client) DeliveryPage(ctx context.Context, status DeliveryStatus, link string) (DeliveryPage, error) {
+// DeliveryPage reads up to 100 attempts, newest first, from the App's mixed webhook listing.
+// The mixed listing includes successful attempts and failures without an HTTP response.
+// An empty link starts at the first page. A continuation must name this client's API origin,
+// the delivery listing path and an unfiltered cursor. Only the cursor is copied to the request.
+func (c *Client) DeliveryPage(ctx context.Context, link string) (DeliveryPage, error) {
 	if c == nil {
 		return DeliveryPage{}, ErrNoAppKey
 	}
@@ -81,15 +59,11 @@ func (c *Client) DeliveryPage(ctx context.Context, status DeliveryStatus, link s
 		return DeliveryPage{}, err
 	}
 	if link != "" {
-		cursor, linked, err := c.deliveriesCursor(link)
+		cursor, err := c.deliveriesCursor(link)
 		if err != nil {
 			return DeliveryPage{}, err
 		}
 		q.Set("cursor", cursor)
-		status = linked
-	}
-	if status != "" {
-		q.Set("status", string(status))
 	}
 	target.RawQuery = q.Encode()
 	jwt, err := c.appJWT()
@@ -122,22 +96,20 @@ func (c *Client) DeliveryPage(ctx context.Context, status DeliveryStatus, link s
 	return page, nil
 }
 
-func (c *Client) deliveriesCursor(link string) (string, DeliveryStatus, error) {
+func (c *Client) deliveriesCursor(link string) (string, error) {
 	parsed, err := url.Parse(link)
 	if err != nil || !c.isAPIOrigin(parsed) || parsed.Path != strings.TrimSuffix(c.apiOrigin.Path, "/")+deliveriesPath {
-		return "", "", fmt.Errorf("%w: %q", ErrPageLink, ShownBody(link))
+		return "", fmt.Errorf("%w: %q", ErrPageLink, ShownBody(link))
 	}
 	query := parsed.Query()
 	cursor := query.Get("cursor")
 	if cursor == "" {
-		return "", "", fmt.Errorf("%w: %q names no cursor", ErrPageLink, ShownBody(link))
+		return "", fmt.Errorf("%w: %q names no cursor", ErrPageLink, ShownBody(link))
 	}
-	switch status := DeliveryStatus(query.Get("status")); status {
-	case "", Failures, Successes:
-		return cursor, status, nil
-	default:
-		return "", "", fmt.Errorf("%w: %q names a status filter GitHub does not take", ErrPageLink, ShownBody(link))
+	if query.Has("status") {
+		return "", fmt.Errorf("%w: %q names a status filter", ErrPageLink, ShownBody(link))
 	}
+	return cursor, nil
 }
 
 // ErrNoDelivery is GitHub's 404 for a redelivery request: it no longer has the delivery (GitHub

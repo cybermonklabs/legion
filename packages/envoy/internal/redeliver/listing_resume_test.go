@@ -695,7 +695,7 @@ func TestAnOlderFirstSweepRequestsTheNewestAttemptOfADelivery(t *testing.T) {
 	now := h.clock.Now()
 	old := h.deliverAt("guid-repeat", "workflow_run", http.StatusServiceUnavailable, now.Add(-time.Hour))
 	h.failClosedEvenly(100, "guid-closed-filler", now.Add(-50*time.Minute), now.Add(-40*time.Minute))
-	page, err := h.client.DeliveryPage(t.Context(), githubapp.Failures, "")
+	page, err := h.client.DeliveryPage(t.Context(), "")
 	if err != nil || page.Next == "" {
 		t.Fatalf("read a link to the older attempts: %q (%v)", page.Next, err)
 	}
@@ -784,13 +784,13 @@ type diesListing struct {
 	link  *string
 }
 
-func (d diesListing) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
+func (d diesListing) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
 	*d.calls++
 	if *d.calls == d.at {
 		*d.link = link
 		runtime.Goexit()
 	}
-	return d.GitHub.DeliveryPage(ctx, status, link)
+	return d.GitHub.DeliveryPage(ctx, link)
 }
 
 func TestASweepThatDiesPartWayKeepsTheFailuresItDiscovered(t *testing.T) {
@@ -930,7 +930,7 @@ type generatedListing struct {
 	peak        uint64
 }
 
-func (g *generatedListing) DeliveryPage(_ context.Context, _ githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
+func (g *generatedListing) DeliveryPage(_ context.Context, link string) (githubapp.DeliveryPage, error) {
 	start := 0
 	if link != "" {
 		start, _ = strconv.Atoi(link)

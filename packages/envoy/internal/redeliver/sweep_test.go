@@ -862,7 +862,7 @@ type pausedListing struct {
 	entered, release chan struct{}
 }
 
-func (p pausedListing) DeliveryPage(context.Context, githubapp.DeliveryStatus, string) (githubapp.DeliveryPage, error) {
+func (p pausedListing) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
 	close(p.entered)
 	<-p.release
 	return githubapp.DeliveryPage{}, nil
@@ -2148,7 +2148,7 @@ type listingGitHub struct {
 	requests atomic.Int64
 }
 
-func (g *listingGitHub) DeliveryPage(context.Context, githubapp.DeliveryStatus, string) (githubapp.DeliveryPage, error) {
+func (g *listingGitHub) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
 	return githubapp.DeliveryPage{Attempts: g.listed}, nil
 }
 

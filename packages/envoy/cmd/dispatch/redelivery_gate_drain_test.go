@@ -45,7 +45,7 @@ type slowListing struct {
 	delay time.Duration
 }
 
-func (s slowListing) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
+func (s slowListing) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
 	timer := time.NewTimer(s.delay)
 	defer timer.Stop()
 	select {
@@ -53,7 +53,7 @@ func (s slowListing) DeliveryPage(ctx context.Context, status githubapp.Delivery
 		return githubapp.DeliveryPage{}, ctx.Err()
 	case <-timer.C:
 	}
-	return s.GitHub.DeliveryPage(ctx, status, link)
+	return s.GitHub.DeliveryPage(ctx, link)
 }
 
 // A hand-back waits out a request the listener sent on a read of the gate that began before the

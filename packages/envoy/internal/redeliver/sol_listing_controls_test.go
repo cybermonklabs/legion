@@ -89,7 +89,7 @@ func TestScheduledListingKeepsCompletedOlderCursorWhileLiveClaimBlocksHead(t *te
 	}
 	h.fail(claimed.GUID, http.StatusInternalServerError, time.Second)
 
-	page, err := h.client.DeliveryPage(t.Context(), "", "")
+	page, err := h.client.DeliveryPage(t.Context(), "")
 	if err != nil {
 		t.Fatalf("get first listing page to seed a continuation: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestScheduledListingSendsIndexedRetryWithTwentyNinePercentRemaining(t *test
 	var previous githubapp.RateHeaders
 	ctx := githubapp.WithRequestObserver(t.Context(), func(answer githubapp.RequestAnswer) { previous = answer.Rate })
 	for range alreadyCharged {
-		if _, err := h.client.DeliveryPage(ctx, "", ""); err != nil {
+		if _, err := h.client.DeliveryPage(ctx, ""); err != nil {
 			t.Fatalf("spend the other callers' share of the App budget: %v", err)
 		}
 	}

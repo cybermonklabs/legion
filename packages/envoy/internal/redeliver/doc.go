@@ -39,27 +39,24 @@
 // gave, at least a minute doubled for every limit met with no hour of quiet before it, up to 64
 // minutes. That hold is kept in the sweep's bucket (hold.go), so every sweep of the hook obeys it,
 // whichever process runs it, by its own clock; a sweep that finishes clear of it clears it, and a
-// sweep that reaches the floor of the App's budget (20% of the limit, appBudgetFloorPercent)
-// pauses until GitHub resets it. The scheduled listener and continuous operator also check
-// Dispatch's current PostgreSQL holds before sending, and report any App refusal and each sweep's
-// GitHub read attempt there. Dispatch carries the bucket hold to and from the earlier sweep's
-// PostgreSQL record for hand-back. A carry keeps the later deadline and the later strike.
+// sweep that reaches the floor of the App's budget (20% of the limit)
+// pauses until GitHub resets it. Before a GitHub request, Dispatch can hold the listener and
+// continuous operator for a duration measured on the sweep's clock. A refused admission stops the
+// pass. App limits reported by GitHub are sent to Dispatch and kept owed until acknowledged.
+// A hand-back carries the bucket hold between the sweep and Dispatch's PostgreSQL hold record.
 //
 // The running sweep reads the mixed listing to the previous sweep's start less cursorOverlap.
 // A first sweep without a cursor reads the 72 hours GitHub keeps. Each returned page holds at most
-// 100 attempts, so the cost of the listing follows the volume in that window. The sweep keeps one
-// page and a bounded queue of deliveries. It indexes each newly discovered failure before it
-// advances past that page, so the next sweep can find it after a stop. An OK attempt for an open
-// record closes it.
+// 100 attempts, so the cost of the listing follows the volume in that window. The sweep indexes
+// each newly discovered failure before advancing past its page. If the listing shows that a
+// failed delivery also succeeded, the sweep stores a closed record without sending a request.
 //
-// The sweep reads at most defaultListingPages pages, paced Sweeper.ListingPace apart. While it
-// owes an older stretch, the sweep shares its page budget across the current head and
-// the saved continuation. It can save an independently completed stretch while the head remains
-// unfinished.
-// It reserves room in the App's budget for due requests, and a failed listing page does not
-// prevent requests it can safely make from discoveries or the index. Before requesting, it sorts
-// live pull requests and workflow runs by the time of their first failure, oldest first. For other
-// events it handles new failures, then due retries, then queued backlog. Expiries need no request.
+// A sweep with a page cap shares it between the newest attempts and the oldest unfinished
+// stretch. It can save progress on one stretch while another remains unfinished.
+// It reserves App budget for due requests and can use that budget after GitHub refuses a page.
+// It asks for other events before CI results, and asks last for failures with status 422.
+// Within each group, deliveries never asked for come first. It handles those CI results newest
+// first while they have more than 24 hours left, and handles the other deliveries oldest first.
 //
 // A sweep whose cursor names a judged attempt measures how late GitHub logs failed attempts
 // (lateness.go), with no request more than it sends anyway: every attempt down to the end of its
@@ -161,12 +158,11 @@
 // whose last request's answer no sweep has read holds awaiting, and the one awaiting its read-back
 // holds unanswered too. The golden also holds the index entry each record names, each open record's
 // and the undone claim's, the cursor with its judged attempt and its measured mark, the back-fill
-// marker, the listing progress the rate-limited sweep left, the start of the last read of OK
-// attempts, and the hold that sweep's rate limit struck. The test checks that the bucket holds
+// marker, the unfinished listing and the rate-limit hold. The test checks that the bucket holds
 // every entry a record names. A change of a member's name, type or default, or of a key or the key
 // layout, fails the test until the same change rewrites the golden (-args -update).
 //
-// The App hook's state is ten kinds of key, all under the bucket's 72-hour TTL (retention in
+// The App hook keeps its state under the bucket's 72-hour TTL (retention in
 // sweep.go, which OpenState gives the bucket), so a key nothing writes again expires 72 hours after
 // its last write. A named hook (Sweeper.Hook) keeps the same keys, each behind its hook and a dot
 // (Sweeper.key):
@@ -200,19 +196,15 @@
 //   - listing (progressKey): a running sweep's unfinished listing (listingProgress): at, the start
 //     of the sweep that last read the newest attempts; judged, left out when zero, the id of the
 //     newest attempt that sweep judged; and owed, newest first, at most four stretches (maxOwed),
-//     each a page link (next), the time it ends at (bound) and, left out when zero, the id of the
-//     judged attempt no newer than which it ends (judged), the judged attempt of the head the
-//     stretch is the rest of (stretch). The optional older_first is true if the next sweep should
-//     start at the oldest owed page. Each stretch is read from its own page, the oldest first;
-//     a sweep that ends its listing whole deletes the progress when it writes the cursor.
+//     each with a page link (next) and its time bound (bound). The optional judged ID is
+//     checkpoint metadata. The time bound ends the stretch. The optional older_first marks an
+//     older stretch's turn when the page budget cannot be shared. A complete sweep writes the
+//     cursor and deletes the listing progress.
 //   - hold (holdKey): the sweep's rate-limit hold (hold): until, the time before which no sweep
-//     sends GitHub a request; strikes, the limits met in the current run of them; and struck_at,
-//     the last of those. A sweep that finishes clear of it deletes it.
-//   - answers (answersKey): a legacy separate answer-listing checkpoint. The sweep takes unfinished
-//     page links into the ordinary listing checkpoint before removing this key. It follows the
-//     status filter in each saved link.
-//   - since: the progress older builds kept for the operator's sweeps given a window of their own,
-//     which a bucket may still hold until its TTL; no sweep reads or writes it.
+//     sends GitHub a request; strikes, the limits met in the current run of them; struck_at,
+//     the last of those; and dispatch, any App limit deadlines Dispatch has yet to acknowledge.
+//     A sweep that finishes clear of the hold deletes it.
+//   - since (sinceProgressKey): the listing progress of an operator's sweep over a fixed window.
 //   - gate (gateKey): the gate (GateState) that Dispatch, not a sweep, writes while it holds the earlier Dispatch sweep's lease (cmd/dispatch, redelivery_gate.go): until, zero once closed, and holder; a sweep with Sweeper.Gate sends GitHub a request only while until is more than gateSendBound ahead.
 //   - lease (leaseKey): the hook's lease among its sweepers (lease): holder, the Sweeper.Holder of
 //     the sweeper that holds it, and until, when it lapses on that sweeper's clock, which a holder
@@ -258,9 +250,8 @@
 //   - The steps of Sweeper.decide. For each delivery, in this order: a closed record is closed and
 //     left as it is; a record under a live claim is claimed-elsewhere; a void claim is cleared and
 //     awaits the answer to the request its sweeper may have sent; the newest failed attempt the
-//     delivery is decided from becomes the record's seen when newer; a delivery GitHub logged OK is
-//     written delivered when it has a record; one whose first failed attempt (first_delivered_at,
-//     or the oldest listed, firstDeliveredAt) is 72 hours (retention) old or older is written
+//     delivery is decided from becomes the record's seen when newer. A listed successful delivery
+//     closes its record. A failed delivery whose first attempt is at least 72 hours old is
 //     expired (expire); a record awaiting an answer (awaitingSince) stops awaiting when the newest
 //     failed attempt is newer than the attempt its last request named; one marked unanswered whose
 //     next request is still ahead is waiting. A covered mixed listing that finds no answer before

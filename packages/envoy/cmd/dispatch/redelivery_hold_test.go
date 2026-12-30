@@ -218,7 +218,7 @@ func (h *handoff) limitApp(wait time.Duration) {
 	h.t.Helper()
 	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {strconv.Itoa(int(wait.Seconds()))}})
 	defer h.webhook.Limit(http.MethodGet, 0, nil)
-	if _, err := h.app.DeliveryPage(h.t.Context(), githubapp.Failures, ""); err == nil {
+	if _, err := h.app.DeliveryPage(h.t.Context(), ""); err == nil {
 		h.t.Fatal("Dispatch's App client met no limit")
 	} else if _, limited := githubapp.AsRateLimit(err); !limited {
 		h.t.Fatalf("Dispatch's App client: %v, want GitHub's limit", err)

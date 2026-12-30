@@ -23,10 +23,11 @@ const strikeReset = time.Hour
 const HoldBackoff = time.Minute
 
 type hold struct {
-	Until    time.Time            `json:"until"`
-	Strikes  int                  `json:"strikes"`
-	StruckAt time.Time            `json:"struck_at"`
-	Owed     map[string]time.Time `json:"owed,omitempty"`
+	Until    time.Time                      `json:"until"`
+	Strikes  int                            `json:"strikes"`
+	StruckAt time.Time                      `json:"struck_at"`
+	Owed     map[string]time.Time           `json:"owed,omitempty"`
+	Dispatch map[githubrate.Cause]time.Time `json:"dispatch,omitempty"`
 }
 
 func (h hold) struck(now time.Time, wait, backoff time.Duration) hold {
@@ -34,11 +35,9 @@ func (h hold) struck(now time.Time, wait, backoff time.Duration) hold {
 	if h.StruckAt.IsZero() || now.Sub(h.Until) > strikeReset {
 		strikes = 0
 	}
-	next := hold{Until: now.Add(max(wait, backoff<<min(strikes, 6))), Strikes: strikes + 1, StruckAt: now, Owed: h.Owed}
-	if h.Until.After(next.Until) {
-		next.Until = h.Until
-	}
-	return next
+	h.Until = later(h.Until, now.Add(max(wait, backoff<<min(strikes, 6))))
+	h.Strikes, h.StruckAt = strikes+1, now
+	return h
 }
 
 func (h hold) owing(guid string, at time.Time) hold {
@@ -122,6 +121,11 @@ func (s *Sweeper) limitHeld(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if s.Dispatch != nil {
+		if err := s.forwardAppHolds(ctx, current.Dispatch); err != nil {
+			return err
+		}
+	}
 	if s.now().Before(current.Until) {
 		return &heldLimit{until: current.Until}
 	}
@@ -129,12 +133,16 @@ func (s *Sweeper) limitHeld(ctx context.Context) error {
 		return err
 	}
 	if s.Dispatch != nil {
+		if s.now().Before(s.dispatchHeldUntil) {
+			return &heldLimit{until: s.dispatchHeldUntil}
+		}
 		answer, err := s.Dispatch.RequestDispatchRedelivery(ctx, bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryAdmit, Hook: s.Hook})
 		if err != nil {
 			return err
 		}
-		if s.now().Before(answer.Until) {
-			return &heldLimit{until: answer.Until}
+		if answer.Held {
+			s.dispatchHeldUntil = s.now().Add(answer.Wait)
+			return &heldLimit{until: s.dispatchHeldUntil}
 		}
 		return s.redeliveryGate(ctx)
 	}
@@ -265,28 +273,80 @@ func (s *Sweeper) reportStruck(report *Report, limited *githubapp.RateLimitError
 }
 
 func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError, guid string) hold {
+	primary, appLimited := limited.AppRESTLimit()
+	forward := s.Dispatch != nil && appLimited
+	cause := githubrate.CauseSecondaryLimit
+	if primary {
+		cause = githubrate.CausePrimaryLimit
+	}
 	now := s.now()
 	strikeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strikeWriteBound)
 	defer cancel()
 	next, err := s.strikeHold(strikeCtx, func(current hold) (hold, bool) {
-		return current.struck(now, limited.Wait, s.holdBackoff()).paying(guid), true
+		next := current.struck(now, limited.Wait, s.holdBackoff()).paying(guid)
+		if forward && limited.Until.After(next.Dispatch[cause]) {
+			if next.Dispatch == nil {
+				next.Dispatch = make(map[githubrate.Cause]time.Time)
+			}
+			next.Dispatch[cause] = limited.Until
+		}
+		return next, true
 	})
 	if err != nil {
 		next = hold{}.struck(now, limited.Wait, s.holdBackoff())
+		if forward && limited.Until.After(s.unstoredAppHolds[cause]) {
+			if s.unstoredAppHolds == nil {
+				s.unstoredAppHolds = make(map[githubrate.Cause]time.Time)
+			}
+			s.unstoredAppHolds[cause] = limited.Until
+		}
 		s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes",
 			append(s.hookAttrs(), "until", next.Until.Format(time.RFC3339), "error", bucketErr(err))...)
 	} else {
 		s.reportHold(next, now, githubrate.CauseOwnBackoff, next.Strikes)
 	}
-	if primary, ok := limited.AppRESTLimit(); s.Dispatch != nil && ok {
-		_, err := s.Dispatch.RequestDispatchRedelivery(strikeCtx, bus.DispatchRedeliveryRequest{
-			Operation: bus.RedeliveryHold, Hook: s.Hook, Until: limited.Until, Primary: primary,
-		})
-		if err != nil {
+	if forward {
+		if err := s.forwardAppHolds(context.WithoutCancel(ctx), next.Dispatch); err != nil {
 			s.Logger.Error("webhook redelivery App hold not recorded in Dispatch", append(s.hookAttrs(), "error", err)...)
 		}
 	}
 	return next
+}
+
+const appHoldForwardBound = 3 * time.Second
+
+func (s *Sweeper) forwardAppHolds(ctx context.Context, stored map[githubrate.Cause]time.Time) error {
+	for _, cause := range []githubrate.Cause{githubrate.CausePrimaryLimit, githubrate.CauseSecondaryLimit} {
+		until := later(stored[cause], s.unstoredAppHolds[cause])
+		if until.IsZero() {
+			continue
+		}
+		forwardCtx, cancel := context.WithTimeout(ctx, appHoldForwardBound)
+		_, err := s.Dispatch.RequestDispatchRedelivery(forwardCtx, bus.DispatchRedeliveryRequest{
+			Operation: bus.RedeliveryHold, Hook: s.Hook, Until: until, Primary: cause == githubrate.CausePrimaryLimit,
+		})
+		cancel()
+		if err != nil {
+			return fmt.Errorf("forward the App's rate limit to Dispatch: %w", err)
+		}
+		delete(s.unstoredAppHolds, cause)
+		if stored[cause].IsZero() {
+			continue
+		}
+		clearCtx, cancel := context.WithTimeout(ctx, strikeWriteBound)
+		_, err = s.strikeHold(clearCtx, func(current hold) (hold, bool) {
+			if kept := current.Dispatch[cause]; kept.IsZero() || kept.After(until) {
+				return current, false
+			}
+			delete(current.Dispatch, cause)
+			return current, true
+		})
+		cancel()
+		if err != nil {
+			return fmt.Errorf("clear the acknowledged App hold: %w", bucketErr(err))
+		}
+	}
+	return nil
 }
 
 func (s *Sweeper) reportHold(next hold, now time.Time, cause githubrate.Cause, struck int) {
@@ -346,7 +406,7 @@ func SettleOwed(ctx context.Context, kv bus.KeyValue, hook string) (Hold, error)
 	if err != nil {
 		return Hold{}, fmt.Errorf("settle the requests the redelivery hold owes: %w", bucketErr(err))
 	}
-	return Hold(kept), nil
+	return kept.portable(), nil
 }
 
 func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)) (hold, error) {
@@ -392,7 +452,7 @@ func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)
 }
 
 func (h hold) empty() bool {
-	return h.Until.IsZero() && h.Strikes == 0 && h.StruckAt.IsZero() && len(h.Owed) == 0
+	return h.Until.IsZero() && h.Strikes == 0 && h.StruckAt.IsZero() && len(h.Owed) == 0 && len(h.Dispatch) == 0
 }
 
 const stateWriteTries = 5
@@ -434,7 +494,7 @@ func holdUntil(until time.Time) func(hold) (hold, bool) {
 func (s *Sweeper) clearHold(ctx context.Context, start hold) {
 	current, revision, err := readLeaderState[hold](ctx, s.state.KeyValue, s.key(holdKey), "hold")
 	if err == nil && (revision == 0 || current.empty() || !current.Until.Equal(start.Until) || !current.StruckAt.Equal(start.StruckAt) ||
-		current.Strikes != start.Strikes || len(current.Owed) > 0) {
+		current.Strikes != start.Strikes || len(current.Owed) > 0 || len(current.Dispatch) > 0) {
 		return
 	}
 	if err == nil {
@@ -459,6 +519,10 @@ type Hold struct {
 	Owed     map[string]time.Time
 }
 
+func (h hold) portable() Hold {
+	return Hold{Until: h.Until, Strikes: h.Strikes, StruckAt: h.StruckAt, Owed: h.Owed}
+}
+
 // CarryHold carries from's Until, Strikes and StruckAt into hook's hold in kv (hold.carried) and
 // answers the hold kv keeps after it, and whether the carry wrote it. The hold is read from the
 // leader of the bucket's stream and written by compare-and-set within ctx, read again at a conflict
@@ -468,19 +532,18 @@ type Hold struct {
 // whose run of strikes still counts.
 func CarryHold(ctx context.Context, kv bus.KeyValue, hook string, from Hold) (Hold, bool, error) {
 	wrote := false
-	from.Owed = nil
 	kept, err := (&Sweeper{Hook: hook, state: bucket{KeyValue: kv}}).strikeHold(ctx, func(current hold) (hold, bool) {
-		next, changed := current.carried(hold(from))
+		next, changed := current.carried(from)
 		wrote = changed
 		return next, changed
 	})
 	if err != nil {
 		return Hold{}, false, fmt.Errorf("carry the redelivery hold: %w", bucketErr(err))
 	}
-	return Hold(kept), wrote, nil
+	return kept.portable(), wrote, nil
 }
 
-func (h hold) carried(from hold) (hold, bool) {
+func (h hold) carried(from Hold) (hold, bool) {
 	next := h
 	if from.Until.After(next.Until) {
 		next.Until = from.Until

@@ -116,8 +116,8 @@ type keyFileGitHub struct {
 	file *appKeyFile
 }
 
-func (g keyFileGitHub) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
-	return g.file.client.Load().DeliveryPage(ctx, status, link)
+func (g keyFileGitHub) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+	return g.file.client.Load().DeliveryPage(ctx, link)
 }
 
 func (g keyFileGitHub) Redeliver(ctx context.Context, deliveryID int64) error {

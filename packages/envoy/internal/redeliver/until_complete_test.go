@@ -24,6 +24,51 @@ func runUntilComplete(t *testing.T, sweeper *redeliver.Sweeper) (<-chan error, c
 	return done, cancel
 }
 
+func TestContinuousSweepCanTakeOverAfterAScheduledPassHitsTheCap(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	first := h.fail("guid-first", http.StatusServiceUnavailable, 3*time.Minute)
+	second := h.fail("guid-second", http.StatusServiceUnavailable, 2*time.Minute)
+	third := h.fail("guid-third", http.StatusServiceUnavailable, time.Minute)
+	scheduled := h.holding("listener")
+	scheduled.MaxRequests, scheduled.Pace = 1, time.Second
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	scheduledDone := make(chan struct{})
+	go func() {
+		defer close(scheduledDone)
+		scheduled.Run(ctx, redeliver.Interval)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "scheduled sweep to exit", scheduledDone)
+	}()
+	start := h.clock.Now()
+	h.clock.AwaitArmedAt(t, "scheduled sweep after the first POST", start.Add(time.Second))
+	operatorDone, stopOperator := runUntilComplete(t, h.holding("operator"))
+	defer stopOperator()
+	h.clock.AwaitArmedAt(t, "operator waiting for the scheduled lease", start.Add(5*time.Second))
+	h.clock.Advance(time.Second)
+	secondPOST := start.Add(2 * time.Second)
+	resume := h.clock.Now().Add(10 * time.Second)
+	armed := h.clock.AwaitArmedWhere(t, "scheduled holder resting or pacing its second POST", func(armed []time.Time) bool {
+		return slices.ContainsFunc(armed, func(at time.Time) bool {
+			return at.Equal(secondPOST) || !at.Before(resume)
+		})
+	})
+	if slices.ContainsFunc(armed, secondPOST.Equal) {
+		t.Fatalf("scheduled sweeper sent POSTs %v before giving the waiting operator its lease", h.requests())
+	}
+	if !slices.ContainsFunc(armed, resume.Equal) {
+		t.Fatalf("the scheduled sweeper armed %v, want a short lease handoff ending at %s", armed, resume)
+	}
+	h.clock.Advance(4 * time.Second)
+	if err := testwait.Receive(t, "operator taking over after the capped pass", operatorDone); err != nil {
+		t.Fatal(err)
+	}
+	h.requireAskedFor("one capped scheduled pass and the operator", first, second, third)
+}
+
 func TestContinuousSweepKeepsTheHookLeaseBetweenCappedPasses(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

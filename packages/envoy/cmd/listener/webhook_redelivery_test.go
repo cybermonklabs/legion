@@ -333,8 +333,8 @@ func signedBy(token string, keys ...*rsa.PrivateKey) int {
 func listThrough(t *testing.T, gh redeliver.GitHub, github *signingGitHub) string {
 	t.Helper()
 	before := len(github.Tokens())
-	if _, err := gh.DeliveryPage(context.Background(), "failure", ""); err != nil {
-		t.Fatalf("list the App webhook's failed deliveries: %v", err)
+	if _, err := gh.DeliveryPage(context.Background(), ""); err != nil {
+		t.Fatalf("list the App webhook's deliveries: %v", err)
 	}
 	tokens := github.Tokens()
 	if len(tokens) != before+1 {
@@ -618,7 +618,7 @@ func TestWebhookRedeliveryKeyFileSwapIsSafeUnderConcurrentRequests(t *testing.T)
 	for range workers {
 		wg.Go(func() {
 			for range each {
-				if _, err := sweeper.GitHub.DeliveryPage(context.Background(), "failure", ""); err != nil {
+				if _, err := sweeper.GitHub.DeliveryPage(context.Background(), ""); err != nil {
 					failures <- err
 				}
 			}
@@ -680,7 +680,7 @@ func TestWebhookRedeliveryRequestReadsNoKeyFileBetweenTheGateAndTheSend(t *testi
 		name string
 		send func()
 	}{
-		{"a listing request", func() { _, _ = gh.DeliveryPage(context.Background(), "failure", "") }},
+		{"a listing request", func() { _, _ = gh.DeliveryPage(context.Background(), "") }},
 		{"a redelivery request", func() { _ = gh.Redeliver(context.Background(), 7) }},
 	} {
 		sent := make(chan struct{})

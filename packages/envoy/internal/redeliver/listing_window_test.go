@@ -479,8 +479,8 @@ func TestABacklogIsReadUnderACapABurstInTheHeadWouldFill(t *testing.T) {
 		newest = append(newest, last)
 	}
 	h.cappedSweep(3)
-	h.requireAskedFor("the sweep the cap cut", newest[3], newest[2], newest[1])
+	h.requireAskedFor("the sweep the cap cut", newest[1], newest[2], newest[3])
 	h.clock.Advance(redeliver.Interval)
 	h.cappedSweep(3)
-	h.requireAskedFor("the sweep after the cut", newest[3], newest[2], newest[1], newest[0])
+	h.requireAskedFor("the sweep after the cut", newest[1], newest[2], newest[3], newest[0])
 }

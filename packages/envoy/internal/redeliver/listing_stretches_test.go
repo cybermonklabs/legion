@@ -161,7 +161,7 @@ func TestABurstLargerThanTheCapEndsInACompleteSweep(t *testing.T) {
 			if complete == 0 || complete > within {
 				t.Errorf("checkpoint complete-by-bound: the first complete sweep is sweep %d, want one by sweep %d (0: none by sweep %d)", complete, within, within+4)
 			}
-			h.requireAskedFor("checkpoint asked-once", newest...)
+			h.requireAskedFor("checkpoint asked-once", newest[2], newest[1], newest[0], newest[3])
 		})
 	}
 }
@@ -261,7 +261,7 @@ func TestAFailureLoggedLateIntoPagesASweepReadIsAskedForOnce(t *testing.T) {
 	sweeper := h.sweeper()
 	sweeper.MaxListingPages = 3
 	runSweep(t, sweeper)
-	h.requireAskedFor("checkpoint setup", newest[:3]...)
+	h.requireAskedFor("checkpoint setup", newest[2], newest[1], newest[0])
 	late := h.webhook.RecordListedBelow(newest[1], githubtest.Attempt{GUID: "guid-logged-late", Event: "pull_request_review", Payload: []byte(`{}`)},
 		"submitted", 7, http.StatusBadGateway, newest[1].DeliveredAt.Add(-100*time.Millisecond))
 
@@ -278,15 +278,11 @@ func TestAFailureLoggedLateIntoPagesASweepReadIsAskedForOnce(t *testing.T) {
 	if counts[late.ID] != 1 {
 		t.Fatalf("checkpoint late-failure-asked-once: GitHub was asked for %v, want the failure logged late, %d, once", h.requests(), late.ID)
 	}
-	h.requireAskedFor("checkpoint asked-once", append(newest[:4:4], late)...)
+	h.requireAskedFor("checkpoint asked-once", newest[2], newest[1], newest[0], newest[3], late)
 }
 
-// The listing's progress keeps at most four stretches however long the failures outrun the cap:
-// each sweep whose head the backlog's share cuts short adds the head's unread pages, and past four
-// the two oldest are kept as one. Here sweeps are capped at two pages, and before each of ten
-// sweeps GitHub logs 250 failures over the interval, the oldest of an open delivery and the rest of
-// one an earlier sweep closed; then the traffic stops, uncapped sweeps reach a complete sweep, and
-// GitHub is asked for each open delivery once.
+// Under sustained load the listing keeps at most four stretches and retains the furthest
+// continuation. When the load stops, the sweep finishes and requests each open delivery once.
 func TestTheListingKeepsAtMostFourStretches(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

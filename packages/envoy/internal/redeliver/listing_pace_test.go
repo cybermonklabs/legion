@@ -23,9 +23,9 @@ type timedListing struct {
 	at    []time.Time
 }
 
-func (g *timedListing) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
+func (g *timedListing) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
 	g.at = append(g.at, g.clock.Now())
-	return g.GitHub.DeliveryPage(ctx, status, link)
+	return g.GitHub.DeliveryPage(ctx, link)
 }
 
 // A sweep's page cap bounds how many listing requests it sends but not how fast, and GitHub's

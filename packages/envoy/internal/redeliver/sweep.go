@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
@@ -25,9 +26,8 @@ const (
 	Interval = 2 * time.Minute
 	// Lookback is the age past which the index's marker sends a sweep back to read every record
 	// of its hook (indexFresh, backfillIndex), and the age past which a running sweep's cursor
-	// less cursorOverlap makes it warn that it is resuming after a gap (Sweep). It does not bound
-	// the listing: a running sweep lists back to the newest attempt the sweep before judged less
-	// listingLookback.
+	// less cursorOverlap makes it warn that it is resuming after a gap (Sweep). The listing follows
+	// the previous sweep's start less cursorOverlap and any saved continuation's time bound.
 	//
 	// Its value, maxBackoff and three sweep intervals, holds the whole-bucket read to one sweep in a
 	// little over an hour for as long as the back-fills land (indexKey). An index entry due later
@@ -52,7 +52,7 @@ const (
 )
 
 type GitHub interface {
-	DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error)
+	DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error)
 	Redeliver(ctx context.Context, deliveryID int64) error
 }
 
@@ -245,6 +245,8 @@ type Sweeper struct {
 	budgetUnknownSaid atomic.Bool
 	gatedSince        time.Time
 	leaseSaid         string
+	dispatchHeldUntil time.Time
+	unstoredAppHolds  map[githubrate.Cause]time.Time
 }
 
 const gateWarnAfter = 5 * time.Minute
@@ -257,22 +259,23 @@ var jittered = func(interval time.Duration) time.Duration {
 	return interval - rand.N(interval/10)
 }
 
-// Run requests failed webhook redeliveries at startup and then waits jittered(interval) after each
-// sweep, until ctx ends. Each sweep logs the counts of failed attempts, deliveries and outcomes. A
-// sweeper with a Holder sweeps only while it holds the hook's lease (leased), and a pass it finds
-// another's lease on sends GitHub nothing and logs nothing but the line that says who holds it,
-// once each time that holder changes. A holder whose ctx ends releases the lease as it returns
-// (releaseLease), so another sweeper takes it at its next sweep. Every redelivery is still claimed
-// by a compare-and-set on the delivery's record, so a sweeper with no Holder beside another asks
-// GitHub for no delivery twice.
+// Run requests failed webhook redeliveries at startup and then waits between passes.
+// A configured holder marks its lease idle between passes so an operator can take over.
+// A capped pass leaves time for the operator's lease check before the holder resumes.
 func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 	c := s.clock()
 	for {
-		if report, err := s.sweepAndReport(ctx, false); err == nil && report.Capped && !report.LeaseLost && !report.Gated && ctx.Err() == nil {
+		report, err := s.sweepAndReport(ctx, false)
+		capped := err == nil && report.Capped && !report.LeaseLost && !report.Gated
+		if s.Holder == "" && capped && ctx.Err() == nil {
 			continue
 		}
 		s.markLeaseIdle(ctx)
-		timer := c.NewTimer(jittered(interval))
+		wait := 2 * leaseRetry
+		if !capped {
+			wait = jittered(interval)
+		}
+		timer := c.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -418,10 +421,6 @@ func (s *Sweeper) sweep(ctx context.Context, takeIdle bool) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	heldAnswers, err := s.readAnswersProgress()
-	if err != nil {
-		return Report{}, err
-	}
 	head := segment{bound: floor, head: true}
 	switch {
 	case held.held():
@@ -474,8 +473,9 @@ func (s *Sweeper) sweep(ctx context.Context, takeIdle bool) (Report, error) {
 	for _, open := range unlisted {
 		run.due[open.guid] = true
 	}
-	limited, listErr := run.readListing(head, unlisted, heldAnswers)
+	limited, listErr := run.readListing(head, unlisted)
 	if limited {
+		run.report.Complete = false
 		run.stopShort(cursor, cursorRevision)
 		return run.report, listErr
 	}
@@ -574,8 +574,11 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 	first := firstDeliveredAt(current, candidate.first)
 	if delivered {
 		decision.Outcome = Delivered
-		if revision != 0 && !dryRun {
+		if !dryRun {
 			next := current
+			if revision == 0 {
+				next.Delivery = newest
+			}
 			next.Delivered = true
 			next.FirstDeliveredAt = first
 			_, written, err := s.writeRecord(guid, &next, revision, now)
@@ -597,6 +600,10 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 				return decision, false, err
 			}
 		}
+		return decision, false, nil
+	}
+	if answers.pending && !candidate.listed && current.Attempts > 0 && now.Before(first.Add(retention-Interval)) {
+		decision.held = true
 		return decision, false, nil
 	}
 	answeredFailed := decision.unseen && newest.ID > current.Delivery.ID
@@ -719,6 +726,7 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 			return decision, true, nil
 		}
 		decision.Outcome = RequestRefused
+		githubreads.NoteFailure(ctx, err)
 		recorded := s.recordOutcome(guid, answered, claim.ClaimedAt, claimRevision, now, decision)
 		s.Logger.Warn("webhook redelivery request refused", append(s.attrs(decision), "error", err.Error())...)
 		return decision, true, recorded

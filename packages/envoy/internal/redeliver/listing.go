@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 const progressKey = "listing"
@@ -44,9 +45,9 @@ const maxOwed = 4
 func keepOwed(owed []stretch) []stretch {
 	kept := make([]stretch, 0, len(owed))
 	for _, next := range owed {
-		key, _ := listingPageKey(next.Next)
+		key := listingPageKey(next.Next)
 		if i := slices.IndexFunc(kept, func(k stretch) bool {
-			current, _ := listingPageKey(k.Next)
+			current := listingPageKey(k.Next)
 			return current == key
 		}); i >= 0 {
 			kept[i] = merge(kept[i], next)
@@ -55,22 +56,9 @@ func keepOwed(owed []stretch) []stretch {
 		kept = append(kept, next)
 	}
 	for len(kept) > maxOwed {
-		merged := false
-		for i := len(kept) - 3; i >= 0 && !merged; i-- {
-			_, status := listingPageKey(kept[i].Next)
-			for j := i + 1; j < len(kept); j++ {
-				if _, other := listingPageKey(kept[j].Next); status != other {
-					continue
-				}
-				kept[i] = merge(kept[i], kept[j])
-				kept = slices.Delete(kept, j, j+1)
-				merged = true
-				break
-			}
-		}
-		if !merged {
-			break
-		}
+		i := len(kept) - 3
+		kept[i] = merge(kept[i], kept[i+1])
+		kept = slices.Delete(kept, i+1, i+2)
 	}
 	return kept
 }
@@ -97,7 +85,7 @@ type segment struct {
 }
 
 func (s segment) ends(attempt githubapp.Delivery) bool {
-	return attempt.DeliveredAt.Before(s.bound) && (s.judged == 0 || attempt.ID <= s.judged)
+	return attempt.DeliveredAt.Before(s.bound)
 }
 
 func (s segment) owedFrom(next string) stretch {
@@ -122,6 +110,7 @@ type deliveryCandidate struct {
 	below   *lateAttempt
 	asked   bool
 	ready   bool
+	listed  bool
 }
 
 func retryDeadline(attempt githubapp.Delivery, first time.Time) (time.Time, bool) {
@@ -313,8 +302,9 @@ func (r *sweepRun) atPageCap() bool {
 }
 
 func (r *sweepRun) atBacklogShare(seg segment) bool {
-	return !r.manual && seg.head && len(r.owed) > 0 && r.s.MaxListingPages > 0 &&
-		r.report.ListingRequests >= max(1, r.s.MaxListingPages/2)
+	pages := r.s.MaxListingPages
+	return !r.manual && seg.head && len(r.owed) > 0 && pages > 0 &&
+		r.report.ListingRequests >= pages-pages/2
 }
 
 func (r *sweepRun) resume(held listingProgress) {
@@ -333,9 +323,8 @@ func later(a, b time.Time) time.Time {
 	return b
 }
 
-func (r *sweepRun) readListing(head segment, due []openRecord, heldAnswers answersProgress) (bool, error) {
+func (r *sweepRun) readListing(head segment, due []openRecord) (bool, error) {
 	r.awaiting = r.awaited(due)
-	r.takeUpAnswers(heldAnswers, head.bound)
 	defer func() {
 		pending := len(r.owed) > 0 || !r.headOwed.Bound.IsZero()
 		if pending {
@@ -349,7 +338,7 @@ func (r *sweepRun) readListing(head segment, due []openRecord, heldAnswers answe
 		}
 	}()
 	last := len(r.owed) - 1
-	if r.progress.OlderFirst && last >= 0 {
+	if r.progress.OlderFirst && last >= 0 && r.s.MaxListingPages <= 1 {
 		if limited, err := r.readOwedAt(last); limited || err != nil {
 			return limited, err
 		}
@@ -376,9 +365,9 @@ func (r *sweepRun) readListing(head segment, due []openRecord, heldAnswers answe
 		}
 		if !r.headOwed.Bound.IsZero() && !r.atPageCap() && !r.budgetHalted() && !r.discoveryCapped() {
 			head := r.headOwed
-			r.owed = append(r.owed, head)
+			r.owed = slices.Insert(r.owed, 0, head)
 			r.headOwed = stretch{}
-			return r.read(segment{from: head.Next, bound: head.Bound, owed: len(r.owed) - 1, judged: head.Judged})
+			return r.read(segment{from: head.Next, bound: head.Bound, owed: 0})
 		}
 	} else {
 		for i := 0; i < len(r.owed); {
@@ -405,7 +394,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	fallback := seg.stored && link != ""
 	visited := make(map[string]bool)
 	for {
-		key, status := listingPageKey(link)
+		key := listingPageKey(link)
 		if visited[key] {
 			return false, r.listingFailed(seg, errors.New("the webhook delivery listing repeated a page link"))
 		}
@@ -432,18 +421,15 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 				if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
 					return true, nil
 				}
-				return false, r.listingFailed(seg, err)
+				return true, r.listingFailed(seg, err)
 			}
 			if !seg.head && !r.oldestStarted {
 				r.oldestStarted = true
 				r.progress.OlderFirst = !r.progress.OlderFirst
 			}
 			r.report.ListingRequests++
-			if status == githubapp.Successes {
-				r.report.AnswerRequests++
-			}
 			started := r.s.now()
-			page, err := r.s.GitHub.DeliveryPage(r.ctx, status, link)
+			page, err := r.s.GitHub.DeliveryPage(r.ctx, link)
 			if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
 				return true, nil
 			}
@@ -502,17 +488,16 @@ type listingPageRead struct {
 	finished bool
 }
 
-func listingPageKey(link string) (string, githubapp.DeliveryStatus) {
+func listingPageKey(link string) string {
 	page, err := url.Parse(link)
 	if err != nil {
-		return link, ""
+		return link
 	}
 	q := page.Query()
-	status := githubapp.DeliveryStatus(q.Get("status"))
-	if cursor := q.Get("cursor"); cursor != "" {
-		page.RawQuery = url.Values{"cursor": {cursor}, "status": {string(status)}}.Encode()
+	if cursor := q.Get("cursor"); cursor != "" && !q.Has("status") {
+		page.RawQuery = url.Values{"cursor": {cursor}}.Encode()
 	}
-	return page.String(), status
+	return page.String()
 }
 
 func (r *sweepRun) readPage(key string, read listingPageRead, seen bool, seg segment) (reached, finished, limited bool, err error) {
@@ -539,7 +524,9 @@ func (r *sweepRun) readPage(key string, read listingPageRead, seen bool, seg seg
 }
 
 func (r *sweepRun) listingFailed(seg segment, err error) error {
-	return fmt.Errorf("list webhook deliveries since %s: %w", seg.bound.Format(time.RFC3339), err)
+	err = fmt.Errorf("list webhook deliveries since %s: %w", seg.bound.Format(time.RFC3339), err)
+	githubreads.NoteFailure(r.ctx, err)
+	return err
 }
 
 func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reached, finished, limited bool, err error) {
@@ -570,7 +557,7 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		} else {
 			failed[guid] = len(failures)
 			failures = append(failures, deliveryCandidate{
-				attempt: attempt, first: attempt.DeliveredAt, below: seg.late.below(attempt),
+				attempt: attempt, first: attempt.DeliveredAt, below: seg.late.below(attempt), listed: true,
 			})
 		}
 	}
@@ -685,6 +672,9 @@ func (r *sweepRun) enqueue(candidate deliveryCandidate) {
 		if candidate.attempt.DeliveredAt.After(queued.attempt.DeliveredAt) ||
 			(candidate.attempt.DeliveredAt.Equal(queued.attempt.DeliveredAt) && candidate.attempt.ID > queued.attempt.ID) {
 			queued.attempt, queued.below = candidate.attempt, candidate.below
+			queued.listed = candidate.listed
+		} else if queued.attempt.ID == candidate.attempt.ID {
+			queued.listed = queued.listed || candidate.listed
 		}
 		queued.asked = queued.asked || candidate.asked
 		if candidate.ready && !queued.ready && !r.due[guid] {
@@ -880,7 +870,7 @@ func (r *sweepRun) readOwed() (limited bool, err error) {
 
 func (r *sweepRun) readOwedAt(i int) (bool, error) {
 	owed := r.owed[i]
-	return r.read(segment{from: owed.Next, bound: later(owed.Bound, r.now.Add(-retention)), stored: true, owed: i, judged: owed.Judged})
+	return r.read(segment{from: owed.Next, bound: later(owed.Bound, r.now.Add(-retention)), stored: true, owed: i})
 }
 
 func (r *sweepRun) keepProgress() {

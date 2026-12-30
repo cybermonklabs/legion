@@ -53,8 +53,8 @@ type arrivingDuring struct {
 	arrive func()
 }
 
-func (g *arrivingDuring) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
-	page, err := g.GitHub.DeliveryPage(ctx, status, link)
+func (g *arrivingDuring) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+	page, err := g.GitHub.DeliveryPage(ctx, link)
 	if g.arrive != nil {
 		g.arrive()
 		g.arrive = nil
@@ -233,19 +233,15 @@ func TestAHeadThatReadsNothingKeepsTheCursorsJudgedAttempt(t *testing.T) {
 	}
 }
 
-// A stretch an earlier sweep owed whose page this sweep cannot read is read instead from the head's
-// last page down to the stretch's own end, judged attempt included: an attempt GitHub lists above
-// that attempt is read whatever its time. Here the stretch names a page GitHub refuses, ends four
-// minutes back and names an attempt six minutes back, and a failure five minutes back, listed above
-// that attempt, lies past the head's end by time.
-func TestAStretchThatCannotBeTakenUpKeepsItsJudgedAttempt(t *testing.T) {
+func TestAStretchThatCannotBeTakenUpKeepsItsTimeBound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.sweep()
 	h.clock.Advance(redeliver.Interval)
 	now := h.clock.Now()
 	earlier := h.deliverAt("guid-earlier", "check_run", http.StatusOK, now.Add(-6*time.Minute))
-	failed := h.deliverAt("guid-after-earlier", "check_run", http.StatusServiceUnavailable, now.Add(-5*time.Minute))
+	h.deliverAt("guid-below-owed-bound", "check_run", http.StatusServiceUnavailable, now.Add(-5*time.Minute))
+	failed := h.deliverAt("guid-inside-owed-bound", "check_run", http.StatusServiceUnavailable, now.Add(-210*time.Second))
 	h.putProgress(map[string]any{"at": now.Add(-time.Minute), "owed": []map[string]any{{
 		"next":   h.webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_gone",
 		"bound":  now.Add(-4 * time.Minute),
@@ -254,28 +250,24 @@ func TestAStretchThatCannotBeTakenUpKeepsItsJudgedAttempt(t *testing.T) {
 
 	report := h.sweep()
 	h.requireAskedFor("the sweep that gave up the stretch", failed)
-	if !report.Complete {
-		t.Fatalf("the sweep is not complete: %+v", report)
+	if !report.Complete || report.ListingRequests != 2 {
+		t.Fatalf("the sweep returned %+v, want a complete listing after one head GET and one refused continuation GET", report)
 	}
 	if got := h.logs.count("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead"); got != 1 {
 		t.Fatalf("the sweep said %d times that it gave up the listing, want once:\n%s", got, h.logs)
 	}
 }
 
-// Two stretches sweeps cut short in turn left owed are read as one, down past the end of each:
-// below the older bound, and no newer by id than the older judged attempt of the two. Here the newer
-// stretch ends four minutes back and names an attempt eight minutes back, the older one ends five
-// minutes back and names an attempt ten minutes back, and a failure nine minutes back lies between
-// the two attempts, so only the older judged attempt reads it.
-func TestTwoStretchesOwedAreReadDownToTheOlderJudgedAttempt(t *testing.T) {
+func TestTwoStretchesOwedAreReadDownToTheOlderTimeBound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.sweep()
 	h.clock.Advance(redeliver.Interval)
 	now := h.clock.Now()
 	older := h.deliverAt("guid-older-judged", "check_run", http.StatusOK, now.Add(-10*time.Minute))
-	failed := h.deliverAt("guid-between", "check_run", http.StatusServiceUnavailable, now.Add(-9*time.Minute))
+	h.deliverAt("guid-below-both-bounds", "check_run", http.StatusServiceUnavailable, now.Add(-9*time.Minute))
 	newer := h.deliverAt("guid-newer-judged", "check_run", http.StatusOK, now.Add(-8*time.Minute))
+	failed := h.deliverAt("guid-inside-older-bound", "check_run", http.StatusServiceUnavailable, now.Add(-270*time.Second))
 	h.putProgress(map[string]any{"at": now.Add(-time.Minute), "owed": []map[string]any{
 		{"next": "", "bound": now.Add(-4 * time.Minute), "judged": newer.ID},
 		{"next": "", "bound": now.Add(-5 * time.Minute), "judged": older.ID},
@@ -283,8 +275,8 @@ func TestTwoStretchesOwedAreReadDownToTheOlderJudgedAttempt(t *testing.T) {
 
 	report := h.sweep()
 	h.requireAskedFor("the sweep that took up both stretches", failed)
-	if !report.Complete || !report.Resumed {
-		t.Fatalf("the sweep that took up both stretches is complete=%t and resumed=%t, want both: %+v", report.Complete, report.Resumed, report)
+	if !report.Complete || !report.Resumed || report.ListingRequests != 1 {
+		t.Fatalf("the sweep that took up both stretches returned %+v, want complete and resumed after one GET", report)
 	}
 }
 
@@ -293,12 +285,12 @@ type listingNothingOnce struct {
 	empty bool
 }
 
-func (g *listingNothingOnce) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
+func (g *listingNothingOnce) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
 	if g.empty {
 		g.empty = false
 		return githubapp.DeliveryPage{}, nil
 	}
-	return g.GitHub.DeliveryPage(ctx, status, link)
+	return g.GitHub.DeliveryPage(ctx, link)
 }
 
 // An empty page leaves the judged metadata intact. The following pass still recovers failures inside its ordinary overlap.
