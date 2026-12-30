@@ -120,7 +120,10 @@ func (w *world) step(s Step) {
 	case "moment":
 		w.stores.moments[s.Name] = w.stores.snapshot()
 	case "restore":
-		w.stores.restore(s.Store, s.To, s.Identity == "new")
+		w.stores.restore(s.Store, s.To, s.Identity == "new", s.Identity == "unnoticed")
+		if s.Store == "log" || s.Store == "lists" {
+			w.losesTheLog()
+		}
 	case "stop", "end":
 		if w.stopping || w.ending {
 			w.say("the host has stopped the program already")
@@ -149,7 +152,12 @@ func (w *world) step(s Step) {
 			topics = slices.DeleteFunc(slices.Clone(list.topics), func(topic string) bool { return slices.Contains(gone, topic) })
 			rights = cmp.Or(s.Rights, list.rights)
 		}
-		w.stores.take(rights, append(topics, w.data.topics(s.Follow)...), w.stores.list == nil)
+		for _, topic := range w.data.topics(s.Follow) {
+			if !slices.Contains(topics, topic) {
+				topics = append(topics, topic)
+			}
+		}
+		w.stores.take(rights, topics, w.stores.list == nil)
 		for _, topic := range w.data.topics(slices.Concat(s.Follow, s.Unfollow)) {
 			delete(w.stores.list.takenOff, topic)
 		}
@@ -157,7 +165,7 @@ func (w *world) step(s Step) {
 			w.stores.list.others, w.stores.lacked[""] = true, w.stores.list.ListSeq
 		}
 	case "host_has":
-		w.host.ListWasAsked, w.host.notKnown = s.Mark, s.NotKnown
+		w.host.ListWasAsked, w.host.notKnown = s.Mark || w.out != nil && w.host.ListWasAsked, s.NotKnown
 		if s.NoList {
 			w.host.List = nil
 		}
@@ -186,7 +194,7 @@ func (w *world) step(s Step) {
 			w.sendLive(c, false)
 		}
 	case "later":
-		w.stores.laterUntil = time.Now().Add(s.For.d())
+		w.stores.laterUntil, w.stores.laterWait = time.Now().Add(s.For.d()), cmp.Or(s.Within.d(), w.data.World.LaterWait.d())
 	case "other_receipt":
 		m := w.message(s.Message)
 		for _, c := range w.stores.box.copies {
@@ -200,9 +208,12 @@ func (w *world) step(s Step) {
 		if l := w.stores.list; l != nil {
 			w.stores.take(l.rights, slices.DeleteFunc(slices.Clone(l.topics), func(x string) bool { return x == topic }), false)
 			w.stores.list.takenOff[topic] = native.SessionTopicReasonPrivateProject
+			w.stores.movedIn = slices.DeleteFunc(slices.Clone(w.stores.movedIn), func(x string) bool { return x == topic })
 		}
 	case "unknown":
 		w.unknownUntil = time.Now().Add(s.For.d())
+	case "changes_find_no_list":
+		w.changesFindNone = time.Now().Add(s.For.d())
 	case "mail_no_list":
 		w.noListUntil = time.Now().Add(s.For.d())
 	case "ask":
@@ -211,6 +222,16 @@ func (w *world) step(s Step) {
 		w.listWaitsUntil = time.Now().Add(s.For.d())
 	case "place_stays":
 		w.stores.placeStays = time.Now().Add(s.For.d())
+	case "mail_says_more":
+		w.stores.saysMore = time.Now().Add(s.For.d())
+	case "mail_names_none":
+		w.stores.namesNone = time.Now().Add(s.For.d())
+	case "servers_differ":
+		w.stores.differ = time.Now().Add(s.For.d())
+	case "answers_late":
+		w.lateUntil, w.lateFor = time.Now().Add(s.For.d()), s.Within.d()
+	case "moved_in":
+		w.stores.movedIn = w.data.topics([]string{s.Topic})
 	case "mail_waits":
 		w.mailWaitsUntil = time.Now().Add(s.For.d())
 	case "long_wait":
@@ -269,7 +290,7 @@ func (w *world) stored(s Step, kind, project string) {
 		m.topic, m.project = w.data.World.Topics[s.Topic].Topic, w.data.World.Topics[s.Topic].Project
 	}
 	switch kind {
-	case kindSlow, kindOffLate:
+	case kindSlow, kindOffLate, kindNeverLate:
 		m.hostTakes = s.HostTakes.d()
 	case kindNeverReady:
 		m.readyAfter = s.HostTakes.d()

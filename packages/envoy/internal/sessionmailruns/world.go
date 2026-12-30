@@ -71,10 +71,12 @@ type Outside struct {
 }
 
 const (
-	sessionID    = "01a2a80a-e8ad-7241-9081-1218b905fe01"
-	otherSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
-	mostCalls    = 6000
-	mostLines    = 40_000
+	sessionID = "01a2a80a-e8ad-7241-9081-1218b905fe01"
+	// anotherSession is a session whose mailbox a page can name beside the own one.
+	anotherSession = "01a2a80a-e8ad-7241-9081-1218b905fe02"
+	otherSession   = "01a2a80a-e8ad-7241-9081-1218b905fdad"
+	mostCalls      = 2500
+	mostLines      = 40_000
 )
 
 type world struct {
@@ -101,21 +103,24 @@ type world struct {
 	busyUntil time.Time
 	requests  map[string]string
 
-	out                                                                  *Outside
-	processes                                                            int
-	stopping                                                             bool
-	ending                                                               bool
-	up                                                                   bool
-	conn                                                                 int
-	rights                                                               string
-	connRights                                                           string
-	liveWorks                                                            bool
-	slowUntil                                                            time.Time
-	savesSlowUntil                                                       time.Time
-	savesTake                                                            time.Duration
-	slowFor                                                              time.Duration
-	awayUntil, unknownUntil, noListUntil, mailWaitsUntil, listWaitsUntil time.Time
-	longWait                                                             bool
+	out       *Outside
+	processes int
+	stopping  bool
+	ending    bool
+	up        bool
+	// tellsRights is set while the library is being told of new rights: a call that crosses that word states the old ones.
+	tellsRights                                                                           bool
+	conn                                                                                  int
+	rights                                                                                string
+	connRights                                                                            string
+	liveWorks                                                                             bool
+	slowUntil                                                                             time.Time
+	savesSlowUntil                                                                        time.Time
+	savesTake                                                                             time.Duration
+	slowFor, lateFor                                                                      time.Duration
+	lateUntil                                                                             time.Time
+	awayUntil, unknownUntil, changesFindNone, noListUntil, mailWaitsUntil, listWaitsUntil time.Time
+	longWait                                                                              bool
 
 	running
 	judge
@@ -151,12 +156,20 @@ type at struct {
 	due           string
 	deaf, waitsNo bool
 	written       bool
+	// named says that the call names a mailbox, and reaches that it names a number with reach.
+	named, reaches bool
 }
 
 func (a *at) can(fault string) bool {
 	switch {
 	case a.deaf:
 		return false
+	case fault == "page_below_reach":
+		return a.reaches
+	case fault == "page_of_other_mailbox", fault == "other_mailbox_of_its_own":
+		return a.named
+	case fault == "other_mailbox_unasked":
+		return !a.named
 	case kindOf(a.call) != callGive:
 		return true
 	case fault == "host_waits":
@@ -254,12 +267,15 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	}
 	w.requests[c.requestID] = c.String()
 	f := w.fault(verb)
-	c.name = f.call
+	c.name, f.named, f.reaches = f.call, c.mailbox().box != "", c.mail != nil && c.mail.Reach > 0
 	w.judgeCall(c)
 	served := w.data.World.ServeAfter.d()
 	rest := w.data.World.AnswerAfter.d() - served
 	if time.Now().Before(w.slowUntil) {
 		served, rest = w.slowFor/2, w.slowFor/2
+	}
+	if time.Now().Before(w.lateUntil) && verb != callHeartbeat {
+		rest = w.lateFor
 	}
 	stands := func() bool { return o == w.out && conn == w.conn && w.up }
 	if !stands() || time.Now().Before(w.awayUntil) {
@@ -325,8 +341,16 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 		reply(w.unavailable(c, 10*time.Millisecond), served+rest)
 	case "mail_part_unreadable":
 		reply(w.badMailPart(c), served+rest)
-	case "page_says_more", "page_without_own":
-		reply(w.badPage(c, f.due == "page_says_more"), served+rest)
+	case "page_says_more", "page_says_more_of_another", "page_without_own":
+		reply(w.badPage(c, f.due), served+rest)
+	case "page_below_reach":
+		serve(served, func(raw []byte) { reply(w.pageBelowReach(c, raw), rest) })
+	case "page_of_other_mailbox":
+		serve(served, func(raw []byte) { reply(w.pageOfOther(raw), rest) })
+	case "other_mailbox_unasked":
+		reply(w.namesMailbox(c, w.stores.box.id), served+rest)
+	case "other_mailbox_of_its_own":
+		reply(w.namesMailbox(c, c.mailbox().box), served+rest)
 	case "answer_malformed":
 		reply(malformed(c), served+rest)
 	case "two_answers":
@@ -348,7 +372,7 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 }
 
 func (w *world) sendLive(c *stored, old bool) {
-	if w.stores.list == nil && c.message.topic != "" {
+	if w.stores.list == nil && c.message.topic != "" || c.listSeq == 0 {
 		return
 	}
 	m, o, conn := c.message, w.out, w.conn
@@ -435,7 +459,7 @@ func (w *world) connect(o *Outside) {
 
 func (w *world) setRights(rights string) {
 	w.mu.Lock()
-	w.rights = rights
+	w.rights, w.up, w.tellsRights = rights, false, w.out != nil
 	client, o := w.client, w.out
 	w.judgeRights()
 	w.mu.Unlock()
@@ -443,6 +467,9 @@ func (w *world) setRights(rights string) {
 		return
 	}
 	client.Rights(rights)
+	w.mu.Lock()
+	w.tellsRights = false
+	w.mu.Unlock()
 	w.later(w.data.World.ReconnectAfter.d(), func() { w.connect(o) })
 }
 

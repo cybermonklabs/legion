@@ -18,8 +18,33 @@ type seconds float64
 
 func (s seconds) d() time.Duration { return time.Duration(float64(s) * float64(time.Second)) }
 
-// Runs is the shared file.
+// Tries says what a library does with the pages of the older tries of one read. It takes all of its reads alike.
+type Tries int
+
+const (
+	// NewestTryAlone drops the page of an older try.
+	NewestTryAlone Tries = iota
+	// FirstPageEndsTheRead takes the first page of any try, and drops those of the others.
+	FirstPageEndsTheRead
+	// EachPageCounts takes each page by what it brings, and none takes back what another one has brought.
+	EachPageCounts
+)
+
+// Form is what the list leaves to a library, and what the adapter says of its own.
+type Form struct {
+	Tries Tries
+	// HearsLate takes the answer to a call also after its 5 seconds, until the next try goes.
+	HearsLate bool
+	// WaitsForThePage stays with its mailbox until a page names another one, also where a live copy has named it.
+	WaitsForThePage bool
+	// DropsForASignIn drops a page that comes while a sign-in is owed for more than the names of replaced sessions, and reads
+	// once more after it.
+	DropsForASignIn bool
+}
+
+// Runs is the shared file. Form is the library's own, and stands in no file.
 type Runs struct {
+	Form  Form `json:"-"`
 	World struct {
 		AnswerAfter    seconds             `json:"answer_after"`
 		ServeAfter     seconds             `json:"serve_after"`
@@ -58,6 +83,7 @@ type Topic struct {
 	Later     bool     `json:"later"`
 	LeavesOut []string `json:"leaves_out"`
 	Size      int      `json:"size"`
+	Own       bool     `json:"own"`
 }
 
 // Script is what happens from outside, in order. New says that the session starts for the first time.
@@ -162,6 +188,7 @@ const (
 	kindOffOnce     = "off_once"
 	kindOffLate     = "off_late"
 	kindNever       = "never"
+	kindNeverLate   = "never_late"
 	kindNeverReady  = "never_ready"
 	kindNewer       = "newer"
 	kindNewerLast   = "newer_by_the_largest_number"
@@ -190,7 +217,9 @@ var (
 		"request_lost": calls5, "request_late": calls5, "request_twice": calls5,
 		"answer_lost": calls5, "answer_late": calls5, "answer_unreadable": calls5, "answer_unavailable": calls5,
 		"answer_malformed": calls5, "answer_slow": calls5, "answer_unavailable_short": calls5, "mail_part_unreadable": {callHeartbeat},
-		"page_says_more": {native.SessionCallVerbMail}, "page_without_own": {native.SessionCallVerbMail}, "host_stops": {callGive}, "host_ends": {callGive}, "two_answers": calls5, "two_answers_other_first": calls5,
+		"page_says_more": {native.SessionCallVerbMail}, "page_says_more_of_another": {native.SessionCallVerbMail}, "page_without_own": {native.SessionCallVerbMail}, "page_below_reach": {native.SessionCallVerbMail}, "page_of_other_mailbox": {native.SessionCallVerbMail},
+		"other_mailbox_unasked": {native.SessionCallVerbMail}, "other_mailbox_of_its_own": {native.SessionCallVerbMail, native.SessionCallVerbReceipt, native.SessionCallVerbRefuse},
+		"host_stops": {callGive}, "host_ends": {callGive}, "two_answers": calls5, "two_answers_other_first": calls5,
 		"connection_breaks": calls5, "crash_before_answer": calls5, "crash_after_answer": calls5,
 		"live_lost": {callLive}, "live_late": {callLive}, "live_twice": {callLive},
 		"save_waits": {callSave, callWhole}, "save_fails": {callSave}, "save_fails_long": {callSave},
@@ -199,7 +228,7 @@ var (
 	}
 	stepNames = []string{
 		"start", "store", "live", "rights", "break", "moment", "restore", "crash", "stop", "end", "follow", "unfollow",
-		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "place_stays", "list_waits", "ask", "long_wait", "slow", "slow_saves", "note_gap", "host_forgets",
+		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "changes_find_no_list", "mail_waits", "mail_says_more", "mail_names_none", "answers_late", "servers_differ", "moved_in", "place_stays", "list_waits", "ask", "long_wait", "slow", "slow_saves", "note_gap", "host_forgets",
 	}
 )
 

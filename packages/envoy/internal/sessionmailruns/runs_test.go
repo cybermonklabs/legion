@@ -26,11 +26,18 @@ func shared(t *testing.T) *runs.Runs {
 
 func play(t *testing.T, all *runs.Runs, run runs.Run) runs.Outcome {
 	t.Helper()
-	name := ""
+	name := *way
 	if *givesUp {
 		name = givesUpTheOpenList
 	}
-	return runs.Play(t, all, run, 20*time.Second, newSample(name, bend{}))
+	return playAs(t, all, run, name)
+}
+
+func playAs(t *testing.T, all *runs.Runs, run runs.Run, name string) runs.Outcome {
+	t.Helper()
+	as := *all
+	as.Form = (&sample{flaw: name}).form()
+	return runs.Play(t, &as, run, 20*time.Second, newSample(name, bend{}))
 }
 
 func TestTheRightClientHoldsInEachScript(t *testing.T) {
@@ -46,6 +53,8 @@ func TestTheRightClientHoldsInEachScript(t *testing.T) {
 }
 
 var givesUp = flag.Bool("gives-up", false, "play the right client that gives an open list up for a sign-in, and not the one that lets it end")
+
+var way = flag.String("way", "", "play this other right client, by its name in the flaws")
 
 var every = flag.Bool("every", false, "play each fault at each call, and not a share of them")
 
@@ -71,16 +80,28 @@ func TestTheRightClientHoldsInItsShareOfTheRuns(t *testing.T) {
 	}
 }
 
-func TestTheOtherRightWaysHoldWhereALogChanges(t *testing.T) {
-	all := *shared(t)
-	names := []string{"a list is open when another log is named", "the log is lost behind an open list", "the log comes back older", "a call hears first of another log"}
-	all.Scripts = slices.DeleteFunc(all.Scripts, func(s runs.Script) bool { return !slices.Contains(names, s.Name) })
-	if len(all.Scripts) != len(names) {
-		t.Fatalf("%d scripts of %q", len(all.Scripts), names)
-	}
-	for _, way := range []string{givesUpTheOpenList, signsInBeforeItSaves} {
+func TestTheOtherRightWaysHold(t *testing.T) {
+	logs := []string{"a list is open when another log is named", "the log is lost behind an open list", "the log comes back older", "a call hears first of another log"}
+	crossing := []string{"two pages of one read cross", "a full row over a new connection"}
+	for way, names := range map[string][]string{
+		givesUpTheOpenList:             logs,
+		signsInBeforeItSaves:           logs,
+		dropsPagesForASignIn:           logs,
+		takesTheFirstPageOfARead:       crossing,
+		takesEachPageOfARead:           crossing,
+		hearsLateAnswers:               {"two pages of one read cross", "one after the other", "the service is slow for a minute"},
+		waitsForThePage:                {"the mailbox comes back older", "the mailbox comes back while a refusal has no answer", "the mailbox comes back while a page is on its way", "an open message comes back under two numbers", "a late copy leads back to the old mailbox"},
+		keepsItsListWhenRightsComeBack: {"the rights come back within a second"},
+		refusesUnderADroppedNumber:     {"a second copy comes while its refusal is out", "two servers differ, and a refusal names the mailbox"},
+		settlesARefusalOnce:            {"a second copy comes while its refusal is out", "the mailbox comes back while a refusal has no answer"},
+	} {
+		all := *shared(t)
+		all.Scripts = slices.DeleteFunc(all.Scripts, func(s runs.Script) bool { return !slices.Contains(names, s.Name) })
+		if len(all.Scripts) != len(names) {
+			t.Fatalf("%d scripts of %q", len(all.Scripts), names)
+		}
 		plays := func(run runs.Run) runs.Outcome {
-			return runs.Play(t, &all, run, 20*time.Second, newSample(way, bend{}))
+			return playAs(t, &all, run, way)
 		}
 		for _, run := range all.Single(func(s runs.Script) runs.Outcome { return plays(runs.Run{Script: s}) }) {
 			t.Run(way+"/"+run.String(), func(t *testing.T) {

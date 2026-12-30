@@ -120,6 +120,8 @@ type hostRecord struct {
 	changes   int
 	failUntil time.Time
 	asked     map[string]int
+	toldOff   map[string]string
+	toldMoves map[string]bool
 }
 
 func (h *hostRecord) saved() Saved {
@@ -174,9 +176,20 @@ func (h *hostRecord) save(news News) {
 		if off.Reason != changedElsewhere {
 			h.Changes = slices.DeleteFunc(h.Changes, func(c Change) bool { return c.Topic == off.Topic && !c.Ends && c.WasFollowed })
 			gone = append(gone, off.Topic)
+			if h.toldOff == nil {
+				h.toldOff = map[string]string{}
+			}
+			h.toldOff[off.Topic] = off.Reason
+			delete(h.toldMoves, off.Topic)
 		}
 	}
 	for _, on := range news.TakenOn {
+		if on.Reason == "move" {
+			if h.toldMoves == nil {
+				h.toldMoves = map[string]bool{}
+			}
+			h.toldMoves[on.Topic] = true
+		}
 		for i := range h.Changes {
 			if h.Changes[i].Topic == on.Topic {
 				h.Changes[i].WasFollowed = false
@@ -300,8 +313,10 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	if c.at.due == "host_not_given" || c.at.due == "host_stops" || c.at.due == "host_ends" || c.at.due == "host_waits" && !c.stale {
 		w.takes(c.at)
 	}
+	highest := w.highest
 	w.judgeGiven(c, item)
 	if c.at.due == "host_not_given" {
+		w.highest = highest
 		w.say("the host does not get %s", c.name)
 		w.judgeAnswered(c, NotNow)
 		return false, ""
@@ -352,7 +367,7 @@ func (w *world) decide(o *Outside, c *hostCall) {
 	switch {
 	case c.stale, h.asked[c.name] < offs && !known, c.at.due == "host_not_now":
 		a = NotNow
-	case c.message != nil && c.unread == nil && c.message.kind == kindNever:
+	case c.message != nil && c.unread == nil && (c.message.kind == kindNever || c.message.kind == kindNeverLate || c.message.isInAnotherMode() && !known):
 		a = Never
 	}
 	if a == NotNow {

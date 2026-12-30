@@ -91,18 +91,29 @@ type stores struct {
 	view        uint64
 	ids         map[string]int
 	losses      map[string]time.Time
+	refusedOnce map[string]bool
 	moments     map[string]stores
 	laterUntil  time.Time
-	lacked      map[string]uint64
-	deferred    map[string]time.Time
-	kept        time.Duration
+	laterWait   time.Duration
+	unnoticed   bool
+	saysMore    time.Time
+	namesNone   time.Time
+	// differ is until when a second server stays with boxBefore, the mailbox before the present one.
+	differ    time.Time
+	boxBefore string
+	movedIn   []string
+	lacked    map[string]uint64
+	deferred  map[string]time.Time
+	kept      time.Duration
+	first     native.SessionPlace
 }
 
 func newStores(world *Runs, session string) *stores {
-	s := &stores{world: world, session: session, kept: keptFor, ids: map[string]int{}, losses: map[string]time.Time{}, moments: map[string]stores{}, lacked: map[string]uint64{}, deferred: map[string]time.Time{}}
+	s := &stores{world: world, session: session, kept: keptFor, ids: map[string]int{}, losses: map[string]time.Time{}, refusedOnce: map[string]bool{}, moments: map[string]stores{}, lacked: map[string]uint64{}, deferred: map[string]time.Time{}}
 	s.log = logStore{id: s.newID("l"), last: world.World.FirstLog}
 	s.box = mailbox{id: s.newID("m"), last: world.World.FirstNumber}
 	s.record = record{mailboxID: s.box.id, logID: s.log.id, place: native.SessionPlace{Seq: world.World.FirstNumber, LogID: s.log.id, LogSeq: world.World.FirstLog}}
+	s.first = s.record.place
 	s.highestList = world.World.FirstLog
 	return s
 }
@@ -157,7 +168,11 @@ func (s *stores) place(seq uint64) native.SessionPlace {
 	if seq == s.record.place.Seq {
 		return s.record.place
 	}
-	at := native.SessionPlace{Seq: seq, LogID: s.record.place.LogID, LogSeq: s.record.place.LogSeq}
+	at := s.record.place
+	if at.Seq < s.first.Seq {
+		at = s.first
+	}
+	at.Seq = seq
 	for i := range s.box.copies {
 		if c := &s.box.copies[i]; c.seq <= seq && !c.gap {
 			at.LogID, at.LogSeq = c.logID, c.logSeq
@@ -196,6 +211,11 @@ func (s *stores) noteLosses() {
 		if place.Seq == 0 && s.record.place.Seq == s.world.World.FirstNumber {
 			place = s.record.place
 		}
+		for i := range s.box.copies {
+			if c := &s.box.copies[i]; c.seq <= place.Seq {
+				c.passed = true
+			}
+		}
 		s.record.place = place
 	}
 	if s.record.logID != s.log.id {
@@ -213,6 +233,7 @@ func (s *stores) take(rights string, topics []string, start bool) {
 		l.id = s.newID("s")
 	}
 	for _, topic := range topics {
+		delete(l.takenOff, topic)
 		if out := s.world.how(topic).LeavesOut; len(out) > 0 {
 			l.leavesOut[topic] = out
 		}
@@ -242,12 +263,15 @@ func (s stores) snapshot() stores {
 	return s
 }
 
-func (s *stores) restore(store, moment string, fresh bool) {
+func (s *stores) restore(store, moment string, fresh, unnoticed bool) {
 	then := s.moments[moment].snapshot()
 	s.losses[store] = time.Now()
 	switch store {
 	case "mailboxes":
-		then.box.id = s.newID("m")
+		if fresh || then.box.id == s.box.id {
+			then.box.id = s.newID("m")
+		}
+		s.boxBefore = s.box.id
 		s.box, s.view = then.box, 0
 	case "log":
 		if fresh {
@@ -265,8 +289,14 @@ func (s *stores) restore(store, moment string, fresh bool) {
 		s.record.asksReplaces = true
 		s.noteGap(time.Now().Add(-keptFor), 0, true)
 	case "lists":
+		s.unnoticed = unnoticed
 		s.list, s.ownEnd, s.lacked = then.list, then.ownEnd, map[string]uint64{}
 		maps.Copy(s.lacked, then.lacked)
+		if s.list != nil && s.list.LogID != s.log.id {
+			l := *s.list
+			l.SessionListBase = native.SessionListBase{LogID: s.log.id, ListSeq: s.next()}
+			s.list, s.highestList = &l, l.ListSeq
+		}
 		if s.list != nil {
 			s.fanOutList = s.list.ListSeq
 		}
