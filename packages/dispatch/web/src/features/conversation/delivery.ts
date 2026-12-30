@@ -188,10 +188,14 @@ export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPa
 }
 
 export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
-  const safe = `Retry won't deliver it twice ${unlessRestarted}`;
-  if (surface === "mention" || cause == null || !POSSIBLY_DELIVERED_CAUSES.includes(cause)) {
-    return `${safe}.`;
+  const possiblyDelivered = cause != null && POSSIBLY_DELIVERED_CAUSES.includes(cause);
+  if (surface === "mention") {
+    return possiblyDelivered
+      ? "Retry sends it again, so the session can get it twice."
+      : "Retry sends it again.";
   }
+  const safe = `Retry won't deliver it twice ${unlessRestarted}`;
+  if (!possiblyDelivered) return `${safe}.`;
   return `${safe}; sending in a different mode delivers it again.`;
 }
 

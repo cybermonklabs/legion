@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,6 +15,20 @@ const frameEnd = "end"
 const framePlan = "plan"
 const frameRow = "row"
 
+var workerFrames = []string{"reply", "text", "call", "block"}
+
+var serverFrames = []string{framePlan, frameRow, frameEnd}
+
+// WorkerFrame is true where name is one of the event names a worker may write.
+func WorkerFrame(name string) bool {
+	return slices.Contains(workerFrames, name)
+}
+
+// KnownFrame is true where name is one of the event names Dispatch keeps for a run.
+func KnownFrame(name string) bool {
+	return WorkerFrame(name) || slices.Contains(serverFrames, name)
+}
+
 // Frame is an event and its stored sequence. Writers supply Name and Data; the store assigns Sequence.
 type Frame struct {
 	Sequence int64
@@ -22,11 +36,17 @@ type Frame struct {
 	Data     []byte
 }
 
+// WordsThroughout says whether the frame holds nothing but what Dispatch said, as a reply or the label of
+// a read does. A plan, row or end frame holds numbers and states beside its words.
+func (f Frame) WordsThroughout() bool {
+	return f.Name != framePlan && f.Name != frameRow && f.Name != frameEnd
+}
+
 // Withheld is what is left of the frame for a reader who may not see something that its words name. A
-// plan, row or end frame keeps its numbers and states and loses its reason. Any other frame is words
-// throughout, so nothing of it is left and ok is false.
+// plan, row or end frame keeps its numbers and states and loses its reason. Of a frame that is words
+// throughout nothing is left, and ok is false.
 func (f Frame) Withheld() (left Frame, ok bool, err error) {
-	if f.Name != framePlan && f.Name != frameRow && f.Name != frameEnd {
+	if f.WordsThroughout() {
 		return Frame{}, false, nil
 	}
 	var held map[string]json.RawMessage
@@ -80,11 +100,11 @@ func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64
 
 func validateWorkerFrames(frames []Frame) error {
 	for _, frame := range frames {
-		if frame.Name == framePlan || frame.Name == frameRow {
+		if slices.Contains(serverFrames, frame.Name) {
 			return fmt.Errorf("worker frame %q is reserved for what the server stores", frame.Name)
 		}
-		if frame.Name == "" || frame.Name == frameEnd || strings.ContainsAny(frame.Name, "\r\n") || !json.Valid(frame.Data) {
-			return fmt.Errorf("invalid worker frame %q: it must have a non-terminal name and JSON data", frame.Name)
+		if !WorkerFrame(frame.Name) || !json.Valid(frame.Data) {
+			return fmt.Errorf("invalid worker frame %q: it must have a name Dispatch knows and JSON data", frame.Name)
 		}
 	}
 	return nil

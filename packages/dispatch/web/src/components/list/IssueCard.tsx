@@ -3,6 +3,7 @@ import { type CSSProperties, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueSummary } from "../../api/types";
+import { PlannedChanges } from "../../features/going/page/Planned";
 import { issuePriority } from "../../features/issue/issue-priority";
 import { ProgressChips } from "../../features/issue/ProgressChips";
 import { UnreachableRouteMarker } from "../../features/issue/RouteReach";
@@ -83,6 +84,7 @@ export function IssueCard({
           {issue.title}
         </span>
       </Link>
+      <PlannedChanges item={issue.key} />
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {unread ? <UnreadDot /> : null}
         <PriorityControl

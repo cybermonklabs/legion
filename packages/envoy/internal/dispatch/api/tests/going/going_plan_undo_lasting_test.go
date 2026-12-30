@@ -1,0 +1,128 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+)
+
+func undoLineOf(t *testing.T, undone goingplan.Undo, row int) goingplan.UndoLine {
+	t.Helper()
+	at := slices.IndexFunc(undone.Lines, func(line goingplan.UndoLine) bool { return line.Row == row })
+	if at < 0 {
+		t.Fatalf("the undo has no line for change %d: %+v", row+1, undone)
+	}
+	return undone.Lines[at]
+}
+
+func requireUndoField(t *testing.T, line goingplan.UndoLine, field string, ok bool, message string) {
+	t.Helper()
+	if len(line.Fields) != 1 || line.Fields[0].Field != field || line.Fields[0].OK != ok || line.Fields[0].Message != message {
+		t.Fatalf("change %d undid %+v, want %s ok=%t %q", line.Row+1, line.Fields, field, ok, message)
+	}
+}
+
+func TestUndoKeepsAChangeWhoseReversalIsRefusedForGoodAndUndoesTheOlderOnes(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	blocked := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	blocker, renamed := w.FileIssue(t, "Harbour work"), w.FileIssue(t, "Pier work")
+	apitest.RequireCommandStatus(t, "make the ferry work wait on the harbour work", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
+		"/api/v2/issues/"+blocked, map[string]any{"needs_add": []string{blocker}}, ""), http.StatusOK)
+	path := w.CarryOutAll(t, "rename the pier work and let the ferry work stop waiting",
+		apitest.E4Rename(t, renamed, "Renamed pier work"),
+		agentwire.PlanChange{Tool: "dispatch_issue_blocker_remove", Arguments: apitest.CommandJSON(t, map[string]any{"issue": blocked, "blocked_by": []string{blocker}})})
+	apitest.RequireCommandStatus(t, "Bob makes the harbour work wait on the ferry work", apitest.DispatchRequest(t, w.Bob, http.MethodPatch,
+		"/api/v2/issues/"+blocker, map[string]any{"needs_add": []string{blocked}}, ""), http.StatusOK)
+
+	const cycle = "kept; putting the blocker back would make issues wait on each other in a loop"
+	for _, press := range []string{"first", "second"} {
+		undone := w.Undo(t, path, http.StatusOK)
+		requireUndoField(t, undoLineOf(t, undone, 1), "blocked_by", false, cycle)
+		requireUndoField(t, undoLineOf(t, undone, 0), "title", true, "reversed")
+		apitest.E4IssueTitle(t, w.Alice, renamed, "", "Pier work")
+		var waits bool
+		if err := w.Db.Pool.QueryRow(t.Context(), `select exists (select from issue_links
+			where issue_key = $1 and target_key = $2 and kind = 'blocked_by')`, blocked, blocker).Scan(&waits); err != nil || waits {
+			t.Fatalf("after the %s Undo the ferry work waits on the harbour work again (%v)", press, err)
+		}
+	}
+}
+
+func TestUndoKeepsAStatusThatOnlyTheIssuesArchitectMayPutBack(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	renamed := w.FileIssue(t, "Pier work")
+	apitest.RequireCommandStatus(t, "move the ferry work to testing", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
+		"/api/v2/issues/"+issue, map[string]any{"status": "testing"}, ""), http.StatusOK)
+	apitest.RequireCommandStatus(t, "give the ferry work to Legion", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
+		"/api/v2/issues/"+issue, map[string]any{"labels_add": []string{"legion"}}, ""), http.StatusOK)
+	path := w.CarryOutAll(t, "rename the pier work and move the ferry work back to todo",
+		apitest.E4Rename(t, renamed, "Renamed pier work"),
+		agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue, "status": "todo"})})
+
+	words := "kept; Dispatch refused to reverse it: " + issue + " stays todo: only the issue architect's proven session can move it to testing."
+	for range 2 {
+		undone := w.Undo(t, path, http.StatusOK)
+		requireUndoField(t, undoLineOf(t, undone, 1), "status", false, words)
+		requireUndoField(t, undoLineOf(t, undone, 0), "title", true, "reversed")
+		apitest.E4IssueTitle(t, w.Alice, renamed, "", "Pier work")
+	}
+}
+
+func TestUndoTriesAgainAReversalWhoseRefusalPassesByItselfAndKeepsOneThatLasts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		code   apicode.Code
+		status int
+	}{
+		{"a contended rank", apicode.RankContended, http.StatusInternalServerError},
+		{"a contended parent", apicode.ParentContended, http.StatusInternalServerError},
+		{"a full edit queue", apicode.EditQueueFull, http.StatusInternalServerError},
+		{"an ended sign-in", apicode.NoIdentity, http.StatusConflict},
+		{"a plan that changed", apicode.GoingPlanChanged, http.StatusConflict},
+		{"a run that has not ended", apicode.GoingRunNotEnded, http.StatusConflict},
+		{"a fault of the server", apicode.InternalError, http.StatusInternalServerError},
+		{"a refusal that lasts", apicode.ParentStatusConflict, http.StatusOK},
+	} {
+		t.Run(strings.ReplaceAll(tc.name, " ", "_"), func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			path := w.CarryOutAll(t, "rename the ferry work", apitest.E4Rename(t, issue, "Renamed ferry work"))
+			routes := (*api.ServerGoingWritesForTest(w.Server))
+			w.AnswerWritesTo(issue, tc.code.Status(), core.ErrorBodyForTest{Code: tc.code.Name(), Error: "the write was refused"})
+			if tc.status == http.StatusOK {
+				for _, key := range []string{"first-undo", "second-undo"} {
+					requireUndoField(t, undoLineOf(t, w.UndoKeyed(t, path, key, http.StatusOK), 0), "title", false,
+						"kept; Dispatch refused to reverse it: the write was refused")
+					(*api.ServerGoingWritesForTest(w.Server)) = routes
+					apitest.E4IssueTitle(t, w.Alice, issue, "", "Renamed ferry work")
+				}
+				return
+			}
+			w.UndoKeyed(t, path, "first-undo", tc.status)
+			apitest.E4IssueTitle(t, w.Alice, issue, "", "Renamed ferry work")
+			(*api.ServerGoingWritesForTest(w.Server)) = routes
+			again := "first-undo"
+			if tc.status == http.StatusConflict {
+				again = "second-undo"
+			}
+			requireUndoField(t, undoLineOf(t, w.UndoKeyed(t, path, again, http.StatusOK), 0), "title", true, "reversed")
+			apitest.E4IssueTitle(t, w.Alice, issue, "", "Original ferry work")
+		})
+	}
+}

@@ -3,6 +3,9 @@
     "answer": {
       "$ref": "#/components/schemas/GoingAnswerCapability"
     },
+    "can_answer": {
+      "type": "boolean"
+    },
     "can_change": {
       "type": "boolean"
     },
@@ -13,7 +16,8 @@
   "required": [
     "model_configured",
     "answer",
-    "can_change"
+    "can_change",
+    "can_answer"
   ],
   "type": "object"
 }

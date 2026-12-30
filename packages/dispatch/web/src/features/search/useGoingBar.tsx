@@ -11,9 +11,10 @@ import {
   withFrame,
 } from "../going/card/useGoingAnswer";
 import { goingBounds } from "../going/going-store";
+import type { RunContext } from "../going/plan-card/run-api";
 
 export interface CardInput {
-  readonly context: { path: string; project: string; issue: string; block: string };
+  readonly context: RunContext;
   readonly words: string;
 }
 

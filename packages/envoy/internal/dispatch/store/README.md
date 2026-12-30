@@ -15,15 +15,8 @@ The `ALTER TABLE` that adds them takes ACCESS EXCLUSIVE, so a session that holds
 `readSchemaVersion` casts `max(version)` to `bigint` because a connection that prepared the read before the column was widened would otherwise fail it with `cached plan must not change result type`.
 `/healthz` reports `schema_version` as the highest applied version (`max(version)`), not proof that every lower version has applied.
 
-The apply-order test's `gitfs.Read` batches missing blobs in a partial clone with `git diff-tree`, which ignores `diff.orderFile`; an unreadable order file can make the porcelain `git diff` fail.
-To run that test by hand over other commits, set `DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` under `go test`; the head must hold no `.census.sql` file.
-A pull request that leaves a table empty after the test's seed adds an entry to `applyOrderSeedValues` in `apply_order_test.go`, for the table or column that the failure names.
-
-A failure on the schemas says nothing about the rows, because that test compares rows only where the schemas agree.
-A failure that names no pair clears no pair: a third migration, or a later write to a differing table, can keep the replay of a guilty pair from reproducing the whole set's difference.
-The replay of a pair can show a clock difference in a column that a later migration drops or rewrites, because the test reads each column of a table that the finished databases hold as it reads it there.
-Keep the sequence number of a graph fact in the comparison unless its predicate's history holds only schema values with no source event: a finding's sequence number orders it within its lens.
-`baseline prove` compares graph facts by the same rule, `dbcompare.GraphFactPosition`: an insert that selects its facts with no `order by` numbers them in the order in which it reads the rows, and an upgraded database can hold the same rows in another order than a new one.
+`baseline prove` compares graph facts by `dbcompare.GraphFactPosition`: an insert that selects its facts with no `order by` numbers them in the order in which it reads the rows, and an upgraded database can hold the same rows in another order than a new one.
+It keeps the sequence number of a graph fact in the comparison unless its predicate's history holds only schema values with no source event: a finding's sequence number orders it within its lens.
 
 The digests in `testdata/older_migration_bodies.txt` are `migrationBodyChecksum` of each file that `testdata/older_migrations.txt` lists, at commit `8e961beb11c11a026ebb7451afc514909a70033c`; never refresh one to make a changed migration pass.
 
@@ -59,8 +52,10 @@ That command exits 1 for a recorded version that its image has no file of, as af
 
 ## Migration guardrails
 
-A reviewed statement-local exception to a Squawk finding uses Squawk's `-- squawk-ignore <rule>` comment on the line of the finding or the line before it.
-The exception for a removal, a rename or a change of type also names a release ([Rolling releases](#rolling-releases)).
+The required `ci` job uses Squawk to check new, non-baseline Envoy migrations in `migrations/` directories outside `testdata/`.
+A reviewed statement-local exception in a new migration uses Squawk's `-- squawk-ignore <rule>` comment on the line of the finding or the line before it.
+An exception in a new migration that removes, renames or changes a type also names a release ([Rolling releases](#rolling-releases)).
+The [Squawk driver](../../../scripts/squawk-migrations.sh) applies its historical exceptions to the linter's input by file, checksum, line and rule, leaving each migration's bytes intact.
 
 The migration-lock test's held list (`heldRelations`) names tables that long reads hold: add one that a long read comes to hold, if a migration in `testdata/older_migrations.txt` creates it.
 
@@ -68,13 +63,27 @@ The migration-lock test permits ACCESS EXCLUSIVE on the `graph_edges` view becau
 That test passes over an ordinary migration only when the older release held an identity that it accepts and the same body, because a replaces line alone also accepts rewritten SQL, whose locks the test must check.
 It digests the body itself: `pgmigrate.WithoutComments` and `pgmigrate.Statements` read a dollar-quoted string as SQL and can erase a changed literal in it.
 PostgreSQL ends a `--` comment at a carriage return too, so the digest treats what follows one as SQL.
-PostgreSQL checks a deferred constraint at commit, after the apply-order test's seed has released its savepoints, so a seed that such a constraint refuses loses the whole table and not one row.
 
 `go run` exits 1 whenever the program it runs fails, so under `go run` the pre-merge check `edited-migrations` reports its exit 2, a check it could not make, as 1.
 
-Keep a landed Dispatch migration's statements and `-- pgmigrate:` directive lines unchanged; a replaces line accepts an existing schema and cannot supply a changed statement's effects.
+A migration that has run on a deployed database is not changed; a later migration corrects it.
+Before that, or where it fails on a deployed database, an edit with its `replaces` line is allowed, and its author says what a database keeps that ran the first text.
+The author writes it in the header of the edited file, and the reviewer asks for a later migration that clears it where it matters.
+An edit that repairs a failed concurrent index build keeps the line `-- pgmigrate:non-transactional`, the index's name and its table; otherwise the failed build's invalid index stays.
+A run that was killed can leave a finished index that no version records, and an edit does not replace it: the author looks at the table's indexes first, and where it stands, a later migration corrects it.
+That migration builds the index under another name and then drops the old one, or drops the old one first, because the runner skips or refuses a build whose index name is taken; with `concurrently`, each step is a file of its own.
+The statements of a baseline, and of a file that it covers, are not edited.
+An edit leaves `earlierTexts` as it is, so the version table names the first text as applied, whichever text ran.
+Squawk reads added files only, so the reviewer looks at the locks of an edited one.
+`/healthz` names the commit that production runs, and `git cat-file -e <commit>:<path of the file>` tells whether that commit holds the file.
+If it does, the migration has run, unless it is a deferred index whose build failed.
+If it does not, the migration has not run, unless a later release was rolled back or ran only a part of its migrations; `schema_version` does not always show that, since a file that merged late runs first and leaves the number as it was.
+[`envoy-dispatch versions`](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations), run with an image that holds the file, settles both: a migration that it does not list as pending has run, and the log of a failed run names the one that failed.
+The author puts the answer in the pull request.
+The author runs `envoy-dispatch versions` before an edit is accepted, because a commit without the file does not show that the migration has not run: `envoy-dispatch migrate` applies the migrations first, and where a later step of it fails, the old build goes on serving.
+
 A concurrent index build must say `IF NOT EXISTS`, because its version is recorded after it: where that record failed, the next run of the migrations builds again and must pass over the valid index.
-For a rename, or an edit of a comment outside a `$$` body, keep existing replaces lines in order and append the previous file's identity, below every `-- pgmigrate:` line, because a database may have recorded or applied any of those texts.
+For a rename or an edit, keep existing replaces lines in order and append the previous file's identity, below every `-- pgmigrate:` line, because a database may have recorded or applied any of those texts.
 After a duplicate version, keep the version that merged first because a database may already record it; rename the other file under the set's naming rule.
 An editor swap file in `migrations` is embedded, since `all:` takes names that begin with a dot or an underscore, and stops the binary from booting: remove it and rebuild the binary.
 Keep symlinks out of `migrations`: `go build`, which makes the released image, embeds none, so that image never runs the migration, while a Bazel build follows one and embeds its target's text.
@@ -104,7 +113,7 @@ Read its header first, since a down file can delete data for good, and run it on
 
 **A SQL function runs wherever a trigger calls it, not only for the table in its name.**
 Before you say what a migration that replaces a function costs, search the migrations for the function's callers, up to the triggers and their tables.
-Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/issue_components_test.go` does.
+Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/tests/issues/issue_components_test.go` does.
 `comment_list_mark_scope`, for one, runs for the writes of asks, messages and documents and for some writes of graph nodes (`graph_nodes_scope_marks_*`) too, and twice for each document inserted (the trigger `artifacts_scope_marks`).
 
 **A rollback run by hand is one transaction.**
@@ -156,7 +165,7 @@ With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each 
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
 The newest baseline, `20261223055711`, rewrites `meaning_vectors_fill` too.
 
-The files the baseline names stay in the set, and the edit rule holds them and the baseline as any landed file.
+The files the baseline names stay in the set, and neither their statements nor the baseline's are edited (above, "Migration guardrails").
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
 `baseline_prove_test` runs in the full suite.
 For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
@@ -292,6 +301,9 @@ The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_
 A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there unless it grants them itself where the role exists, as `20261223090100_event_recipients` does, or a later migration grants them.
 A deployed database also keeps a column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and test the grant on a database that holds the column.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
+A rollback that runs the down file of `20261223070200` or `20261223070300` must also delete two `schema_migrations` rows.
+One is the file's own, or the next deploy skips that migration and the columns stay gone.
+The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
@@ -378,8 +390,40 @@ A boot, or with the migrate step on the migrate run, waits where it finds the bu
 Keep `client_connection_check_interval = 0` and `client_min_messages = error` on that build's session: a backend that detects its departed client by polling or sending a notice aborts before commit.
 A concurrent build's SHARE UPDATE EXCLUSIVE lock permits ordinary reads and writes but delays vacuum, `ANALYZE`, other builds and conflicting DDL.
 
+**An index whose definition changes keeps its name.**
+A search of this release or the one before reads an index by its name and reads around a name it finds missing, so the builder makes the new index as `<name>_next` while the old one serves, and swaps the names in one transaction.
+The drop of the old index runs under `store.SearchIndexLockKey`, because a `DROP INDEX CONCURRENTLY` that queues behind another process's build of the table ends that build with "deadlock detected" ([Retired indexes](#retired-indexes)).
+Between the new `bm25` index's build and the swap's commit two valid `bm25` indexes stand on one column, and pg_textsearch refuses a read whose planner chose the other one (SQLSTATE 42809).
+Keep `fastupdate` off on `search_items_search`, because a search would read its pending list, and a batch of the worker would pay to empty it.
+
 A bm25 index keeps the `text_config` literal it was built with, so a change to `search_items_bm25_config()` reaches an index only when the builder builds it again.
 After changing the parser, configuration or dictionaries, stop every server, drop each BM25 index, then start the servers: the builder runs at a server's start, and a server that has once found every index built does not look again.
+
+**Joins of the bm25 indexes' segments.**
+A write that finds an index's list of new entries full writes them out as a segment (a spill), and pg_textsearch then joins several segments into one.
+By its default, which these indexes keep, the write that spills makes that join itself.
+The write holds the search items lock meanwhile, so nothing else is written to `search_items` until the join ends, and the role's default `statement_timeout` ends a long join unfinished.
+
+The job `search index compaction` (`api.RunSearchIndexCompaction`), in the processes whose roles include `worker`, makes joins in transactions of their own (`store.CompactSearchIndex`).
+A write that spills while a step of the job runs or waits on that index passes over its own join.
+So the job makes joins inside writes rarer, and does not end them: a write can still spill and join before a step is there.
+
+Each process reads every few seconds how many segments each index has.
+After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
+
+One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
+PostgreSQL ends the session of a step that sits idle inside its transaction for 30 seconds (`store.SearchIndexStepIdleTimeout`), so a frozen process keeps the lease no longer than that.
+`pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
+Add nothing to a step's transaction that writes a row, because the reads that wait for each open writer of events pass over a session with that name and that lease (`textVersionsOpenWritersQuery`).
+
+A step of more than five seconds logs `dispatch: joined segments of a search index`, with its time and the index's segments at each level before and after it.
+A step that is cut off logs a warning, and its join starts again from the beginning.
+After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
+A step that fails otherwise logs an ERROR line, and the process goes on with the other indexes.
+
+A `VACUUM` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`).
+Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
+Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
 
 **BM25 word counts.**
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
@@ -388,14 +432,50 @@ The fill (`Store.FillBM25CountsWhen`) holds a batch's items `FOR SHARE` in a sta
 **Search word counts.**
 The three facts that these counts rest on are in [`packages/envoy/ARCHITECTURE.md`](../../../ARCHITECTURE.md).
 `search_word_counts_add` changes them with `merge`, because an `insert … on conflict` cannot carry a negative change: PostgreSQL checks the proposed row's `check (items >= 0)` before it finds the conflict.
+A statement that finds no count wrong fetches the count of each word it changes by the primary key, at most twice, and no other count (migration `20261227223138_search_word_counts_by_key`), also in a session that planned its statements while the table was almost empty, as during a recount of a large project.
 A worker's statement that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
 The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
+Read the list itself from `search_word_projects`, because a later relist makes the newest such line stale.
+A `relists` above 0 says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
+`envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
+No line says that a count is too high: before a release that reads the counts for the first time, and after a restore or a repair by hand, run this query, which answers one row for each count that differs from its rows in a project off the list, and recount each project it names:
+
+```sql
+begin transaction isolation level repeatable read, read only;
+set local statement_timeout = '15min';
+with rows as (
+  select s.project_key, s.search from search_items s
+   where s.project_key is not null and length(s.search) > 0
+     and not exists (select from search_word_projects p where p.project_key = s.project_key and p.listed)
+), owed as (
+  select project_key, '' as word, count(*) as items from rows group by project_key
+  union all
+  select r.project_key, w.word, count(*) from rows r cross join lateral unnest(tsvector_to_array(r.search)) w (word)
+   group by r.project_key, w.word
+), kept as (
+  select project_key, '' as word, items from search_word_projects where not listed and items <> 0
+  union all
+  select c.project_key, c.word, c.items from search_word_counts c left join search_word_projects p using (project_key) where p.listed is not true
+)
+select project_key, word, o.items as rows_hold, k.items as kept
+  from owed o full join kept k using (project_key, word)
+ where o.items is distinct from k.items;
+commit;
+```
 
 The `public.issues` fillfactor reserves space for same-page updates: measured 336–352 B heap tuples leave room for about four more versions in the page's target free space.
 It guarantees no page's free space and repacks no existing page, so an update on a packed page can still move the row and add `issues_search` GIN entries even with an unchanged vector.
 An index expression or predicate's columns count as indexed columns when deciding whether an update can be HOT, except a BRIN index's.
 
 The queue worker and a search's own drain must each take the same exclusive transaction advisory lock before they read source rows, so a write from an older read cannot overwrite a newer result.
+The worker makes each item's vector from the item's own text and reads no `search` column, so a later release can drop those columns; `document_search` still names the version of a document that search reads.
+A document's name and slug stay out of its vector, because with them the vector can pass the 1,048,575 bytes PostgreSQL allows where the text's alone does not, and `search_vector` would then keep at most the first half of the text.
+
+**How long the keyword index took to answer a write** is read from two log lines, `dispatch: committed a searchable write` and `dispatch: the keyword index took a write`, each stamped once its commit returned.
+Pair a write with the first taken line of its item whose `read_at` is after the write's `committed_at`, and where there is none, once `search_items_queue` holds no row of the item, with the last whose own `committed_at` is; the lag is the difference of the two `committed_at`.
+An item edited again after a batch read its text pairs with a later batch, though the first one commits after the edit, so this rule can read a lag too long and never too short.
+A write from outside the store's pools, such as the release before's during a roll, logs no committed line.
+
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.

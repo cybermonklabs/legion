@@ -171,12 +171,25 @@ func (w *seedWriter) writePeopleAndProjects(ctx context.Context) error {
 			return fmt.Errorf("person %s: %w", person.Login, err)
 		}
 	}
+	creator, err := w.actorJSON(w.creator())
+	if err != nil {
+		return err
+	}
 	for _, project := range w.seed.Projects {
+		visibility := cmp.Or(project.Visibility, ProjectPublic)
 		if _, err := w.tx.Exec(ctx, `
-			insert into projects (key, name, default_assignee, next_number, created_at, last_seq)
-			values ($1, $2, $3, 1, $4, 0)
-		`, project.Key, project.Name, w.creator(), w.earliest()); err != nil {
+			insert into projects (key, name, default_assignee, next_number, created_at, last_seq, owner, visibility)
+			values ($1, $2, $3, 1, $4, 0, $5, $6)
+		`, project.Key, project.Name, w.creator(), w.earliest(), nullable(project.Owner), visibility); err != nil {
 			return fmt.Errorf("project %s: %w", project.Key, err)
+		}
+		for _, member := range project.Members {
+			if _, err := w.tx.Exec(ctx, `
+				insert into project_access (project_key, principal_kind, principal, added_by, added_at)
+				values ($1, 'person', $2, $3::jsonb, $4)
+			`, project.Key, member, creator, w.earliest()); err != nil {
+				return fmt.Errorf("the access of %s to project %s: %w", member, project.Key, err)
+			}
 		}
 	}
 	return nil
@@ -353,8 +366,8 @@ func (w *seedWriter) writeArtifacts(ctx context.Context) error {
 			issueKey, project = &artifact.Owner, key
 		}
 		kind := "doc"
-		if artifact.Kind == ArtifactFile {
-			kind = "file"
+		if artifact.Kind != ArtifactDocument {
+			kind = artifact.Kind
 		}
 		if _, err := w.tx.Exec(ctx, `
 			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
@@ -362,7 +375,7 @@ func (w *seedWriter) writeArtifacts(ctx context.Context) error {
 		`, id, issueKey, project, artifact.Slug, artifact.Name, kind, creator, artifact.CreatedAt); err != nil {
 			return fmt.Errorf("%s/%s: %w", artifact.Owner, artifact.Slug, err)
 		}
-		if artifact.Kind == ArtifactFile {
+		if artifact.Kind != ArtifactDocument {
 			sum := sha256.Sum256([]byte(artifact.Body))
 			if _, err := w.tx.Exec(ctx, `
 				insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors, named, created_at)

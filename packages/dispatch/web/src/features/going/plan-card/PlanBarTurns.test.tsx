@@ -963,3 +963,131 @@ test("a run stopped at a limit after making a change offers Continue, and keeps 
     bar.restore();
   }
 });
+
+async function firstStoppedBeforeItStarted(fails = false): Promise<{
+  readonly bar: ReturnType<typeof openBar>;
+  readonly release: () => void;
+}> {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    await held.promise;
+    if (fails)
+      throw new ApiError(500, { code: "SERVER", error: "Dispatch could not start the change" });
+    return starts(body);
+  });
+  await typeWords(bar, ASKED);
+  await bar.user.keyboard("{Enter}");
+  await flush();
+  await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+  await flush();
+  return { bar, release: () => held.resolve() };
+}
+
+test("words typed after a stopped first request carry on from the run the server made", async () => {
+  const { bar, release } = await firstStoppedBeforeItStarted();
+  try {
+    release();
+    await flush();
+    await tick(300, 50);
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await tick(300, 50);
+    const posts = writes(bar, "POST", "/api/v2/going-runs");
+    expect(Reflect.get(posts[posts.length - 1] as object, "continues")).toBe("run-1");
+    expect(runView().querySelector("[data-plan-carried]")).toBeNull();
+    const asking = runView().textContent ?? "";
+    expect(asking).toContain(ASKED);
+    expect(asking).toContain("set DEMO-16 to P2 as well");
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("words typed after a stop whose request never made a run say the earlier turn is not carried", async () => {
+  const { bar, release } = await firstStoppedBeforeItStarted(true);
+  try {
+    release();
+    await flush();
+    await tick(300, 50);
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await tick(300, 50);
+    const posts = writes(bar, "POST", "/api/v2/going-runs");
+    expect(Reflect.get(posts[posts.length - 1] as object, "continues")).toBeUndefined();
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
+      "Not carried: the earlier turns of this conversation. Dispatch reads only what you say here."
+    );
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("Try again after a lost follow-up sends the body the first request sent", async () => {
+  const { bar, release } = await firstStoppedBeforeItStarted();
+  try {
+    release();
+    await flush();
+    await tick(300, 50);
+    const starts = bar.answers.get("POST /api/v2/going-runs");
+    if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+    let lost = 0;
+    bar.answers.set("POST /api/v2/going-runs", (body: unknown) => {
+      lost += 1;
+      if (lost === 1) throw new TypeError("Failed to fetch");
+      return starts(body);
+    });
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await tick(300, 50);
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    await tick(300, 50);
+    const posts = bar.sent.filter(
+      (one) => one.method === "POST" && one.path === "/api/v2/going-runs"
+    );
+    const last = posts[posts.length - 1];
+    const before = posts[posts.length - 2];
+    expect(last?.key).toBe(before?.key);
+    expect(Reflect.get(last?.body as object, "continues")).toBe(
+      Reflect.get(before?.body as object, "continues")
+    );
+    expect(Reflect.get(last?.body as object, "continues")).toBe("run-1");
+    expect(runView().querySelector("[data-plan-carried]")).toBeNull();
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("Try again on a follow-up that carries nothing says the earlier turns are not carried", async () => {
+  const { bar, release } = await firstStoppedBeforeItStarted(true);
+  try {
+    release();
+    await flush();
+    await tick(300, 50);
+    bar.answers.set("POST /api/v2/going-runs", () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await tick(300, 50);
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    await tick(300, 50);
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
+      "Not carried: the earlier turns of this conversation. Dispatch reads only what you say here."
+    );
+  } finally {
+    release();
+    bar.restore();
+  }
+});

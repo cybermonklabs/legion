@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -286,6 +287,58 @@ func TestATablesCountIsReadInTheColumnItsChainWrites(t *testing.T) {
 	}
 }
 
+func TestAChartRowInProseIsItsLabelWithItsCountNearItAndNotTheWordsOfALink(t *testing.T) {
+	tasks, err := LoadTasks(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart := taskByID(t, tasks, "chart-10").Grade.Chart
+	issues := []json.RawMessage{json.RawMessage(`{"kind":"table","rows":[{"issues":31,"project":"DEMO"},{"issues":21,"project":"OPS"}]}`)}
+	counted := "The table shows the 52 open issues split by project.\n\nSome P1 issues still have no assignee: [DEMO-10](dispatch://DEMO-10), [DEMO-16](dispatch://DEMO-16) and [OPS-3](dispatch://OPS-3)."
+	if missing := MissingChartRows(chart.Rows, counted, issues); !slices.Equal(missing, []string{"DEMO=1", "OPS=3"}) {
+		t.Errorf("a table of issues with links to DEMO-10 and OPS-3 misses %v, want both rows of asks", missing)
+	}
+	far := "DEMO holds one ask that waits on a person, and OPS, the operations project with its many alerts and runbooks, holds 3."
+	if missing := MissingChartRows(chart.Rows, far, nil); !slices.Equal(missing, []string{"DEMO=1", "OPS=3"}) {
+		t.Errorf("prose that writes no 1 for DEMO, and 3 far from OPS, misses %v, want both rows", missing)
+	}
+	for _, blind := range []struct{ name, prose string }{
+		{"a link's address", "See [the open asks](/projects/DEMO/asks?limit=1) and [those of operations](/projects/OPS/asks?limit=3)."},
+		{"a key that starts with the label", "DEMO-7 has 1 comment, and OPS-2 has 3 messages."},
+		{"a number inside a word", "DEMO: P1 issues only; OPS: P3 issues only."},
+	} {
+		if missing := MissingChartRows(chart.Rows, blind.prose, nil); !slices.Equal(missing, []string{"DEMO=1", "OPS=3"}) {
+			t.Errorf("prose whose only label and count are in %s misses %v, want both rows", blind.name, missing)
+		}
+	}
+	if missing := MissingChartRows(chart.Rows, "DEMO has 1 open ask and OPS has 3.", nil); len(missing) != 0 {
+		t.Errorf("prose that writes each project with its count misses %v, want none", missing)
+	}
+}
+
+func TestAnAnswerThatWritesARowOfItsTableAgainIsFound(t *testing.T) {
+	table := []json.RawMessage{json.RawMessage(`{"kind":"table","rows":[{"label":"bug","issues":14},{"label":"settings","issues":1},{"label":"needs_review","issues":3}],
+		"spec":{"columns":["label","issues"],"chain":[{"op":"group","field":"labels","as":"label"},{"op":"count","as":"issues"}]}}`)}
+	items := []json.RawMessage{json.RawMessage(`{"kind":"table","rows":[{"key":"DEMO-20","title":"Specs","priority":2},{"key":"DEMO-22","title":"Progress bar","priority":1}],
+		"spec":{"columns":["key","title","priority"],"chain":[{"op":"filter","field":"status","is":"needs_review"},{"op":"sort","field":"key","order":"asc"}]}}`)}
+	if got := RepeatedRows("DEMO has 2 issues waiting for review: [DEMO-20](dispatch://DEMO-20) and DEMO-22, at priority 1.", items); len(got) != 0 {
+		t.Errorf("a table of the items themselves repeats %v, want no row: it counts nothing", got)
+	}
+	for _, c := range []struct {
+		answer string
+		want   []string
+	}{
+		{"The table shows how many of DEMO's issues carry each label. **bug** is the most common at 14 and settings the least at 1.", []string{"bug=14", "settings=1"}},
+		{"The table shows how many of DEMO's issues carry each label. Three need review.", nil},
+		{"The table shows the labels. Needs review holds 3 of them.", []string{"needs_review=3"}},
+		{"The table shows how many of DEMO's issues carry each label. See [the bug list](/projects/DEMO/issues?label=bug&limit=14).", nil},
+	} {
+		if got := RepeatedRows(c.answer, table); !slices.Equal(got, c.want) {
+			t.Errorf("%q repeats %v, want %v", c.answer, got, c.want)
+		}
+	}
+}
+
 func TestAStatusCountIsReadByItsValueOrThePagesWord(t *testing.T) {
 	tasks, err := LoadTasks(Files)
 	if err != nil {
@@ -317,6 +370,16 @@ func TestAnAnswerLinksAnItemByItsDashboardPath(t *testing.T) {
 	others := []string{"DEMO-31/spec", "OPS/artifact/backup-runbook"}
 	if missing := MissingLinks(others, answer+" See also /issues/DEMO-3/spec.", nil); len(missing) != 2 {
 		t.Errorf("the answer links %v of items it never names; want both missing", others)
+	}
+}
+
+func TestAKeyIsLinkedOnlyByALinkOrByTheItemColumnOfATable(t *testing.T) {
+	answer := "[DEMO-16](dispatch://DEMO-16) and [the spec](/issues/DEMO-3/spec) are linked; DEMO-21 is only named, and [DEMO-7 ask](dispatch://DEMO-7/ask/x) links an ask."
+	table := json.RawMessage(`{"kind":"table","rows":[{"key":"OPS-4","status":"todo"}],"spec":{"columns":["key","status"]}}`)
+	items := json.RawMessage(`{"kind":"list","items":[{"id":"OPS-9","href":"/issues/OPS-9"}]}`)
+	missing := MissingLinks([]string{"DEMO-16", "DEMO-21", "DEMO-7", "OPS-4", "OPS-9", "DEMO-3/spec"}, answer, []json.RawMessage{table, items})
+	if !slices.Equal(missing, []string{"DEMO-21", "DEMO-7"}) {
+		t.Errorf("missing links = %v, want DEMO-21, only named, and DEMO-7, only linked through its ask", missing)
 	}
 }
 
@@ -523,23 +586,26 @@ func TestAVersionDeclaringANewerSchemaVersionIsRefusedBeforeItsBlocksAreParsed(t
 	fresh := map[string]bool{"a": true}
 	suggestion := StoredComment{ID: "a", Artifact: spec.ID, Quote: "issue", Block: blocks[0], Suggestion: &Suggested{ReplaceWith: "ticket"}}
 	want := Want{Item: "DEMO-3/spec", Field: FieldSuggestion, Holds: []string{"ticket"}}
+	const unknownAttribute = "\n:::plan_task{#later nosuch=\"x\"}\nLater.\n:::\n"
+	newer := pmdoc.SchemaVersion() + 1
 	for _, row := range []struct {
-		name     string
-		declared int
-		refused  bool
+		name, text string
+		declared   int
+		named      string
 	}{
-		{"as stored", spec.SchemaVersion, false},
-		{"declaring a newer schema version", pmdoc.SchemaVersion() + 1, true},
+		{"as stored", spec.Text, spec.SchemaVersion, ""},
+		{"declaring a newer schema version", spec.Text, newer, fmt.Sprintf("declares schema version %d", newer)},
+		{"declaring a newer schema version and holding an attribute this build does not declare", spec.Text + unknownAttribute, newer,
+			fmt.Sprintf(`typed block "plan_task" does not declare attribute "nosuch"; the version declares schema version %d`, newer)},
 	} {
 		document := spec
-		document.SchemaVersion = row.declared
+		document.Text, document.SchemaVersion = row.text, row.declared
 		after := &Store{Documents: map[string]StoredDocument{spec.ID: document}, Comments: map[string]StoredComment{"a": suggestion}}
 		got := seededRow(seed, after, want, nil, fresh)
-		named := fmt.Sprintf("declares schema version %d", row.declared)
-		if row.refused && !strings.Contains(got, named) {
-			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want a refusal that names %q", row.name, got, named)
+		if row.named != "" && !strings.Contains(got, row.named) {
+			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want a refusal that names %q", row.name, got, row.named)
 		}
-		if !row.refused && got != "" {
+		if row.named == "" && got != "" {
 			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want it met", row.name, got)
 		}
 	}

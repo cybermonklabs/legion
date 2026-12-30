@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar reads a long thread from its newest end. A thread longer than one page is read again by its offset, so the answer holds the newest comments, messages, asks or events, and it says how many older ones are not below. The bar also no longer reads a picture or a file that is no text file by its name or is larger than 512 KiB: it says which file it did not read and why, and for a text longer than 12,000 characters it says how long the text is and that it read the first part."
+time: 2026-12-29T08:33:11Z
+custom:
+  Issue: INFRA-1588

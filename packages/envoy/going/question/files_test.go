@@ -1,0 +1,54 @@
+package question
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func filesRun(written ...string) *fakeRun {
+	run := ferryRun(written...)
+	run.reads["/api/v2/issues/FERRY-7/artifacts"] = `{"items":[
+		{"id":"a1","issue_key":"FERRY-7","project":"FERRY","slug":"spec","name":"spec","kind":"doc","primary":true,"latest_version":1},
+		{"id":"a2","issue_key":"FERRY-7","project":"FERRY","slug":"deck","name":"deck.png","kind":"image","primary":false,"latest_version":1,"latest_version_size":240000},
+		{"id":"a3","issue_key":"FERRY-7","project":"FERRY","slug":"lag","name":"lag-report.csv","kind":"file","primary":false,"latest_version":1,"latest_version_size":1160000},
+		{"id":"a4","issue_key":"FERRY-7","project":"FERRY","slug":"notes","name":"notes.csv","kind":"file","primary":false,"latest_version":1,"latest_version_size":40}
+	],"total":4}`
+	run.reads["/api/v2/artifacts/a1?include=text"] = `{"id":"a1","issue_key":"FERRY-7","project":"FERRY","slug":"spec","name":"spec","kind":"doc","primary":true,"markdown":"The winter timetable."}`
+	run.reads["/api/v2/artifacts/a2/versions/1"] = "\x89PNG\r\n\x1a\n\x00\x00the picture bytes"
+	run.reads["/api/v2/artifacts/a3/versions/1"] = strings.Repeat("lag,1\n", 100)
+	run.reads["/api/v2/artifacts/a4/versions/1"] = "day,sailings\nmonday,3\n"
+	return run
+}
+
+func TestAPictureAndALargeFileAreNotReadAsTextAndTheAnswerSaysSo(t *testing.T) {
+	run := filesRun("[FERRY-7](1) holds a spec and three files.")
+	run.yes = map[string]bool{aspectDocument: true}
+	ask(t, run, "what do the documents of FERRY-7 hold")
+	facts := factsOf(run)
+	for _, want := range []string{"is a picture, so Dispatch did not read it as text", "1160000 bytes", "The winter timetable.", "day,sailings"} {
+		if !strings.Contains(facts, want) {
+			t.Errorf("the items given to the writer do not hold %q:\n%s", want, facts)
+		}
+	}
+	for _, frame := range run.frames {
+		if frame.name == FrameStep && (strings.Contains(frame.data, "deck.png") || strings.Contains(frame.data, "lag-report.csv")) {
+			t.Errorf("the picture or the large file was read: %s", frame.data)
+		}
+	}
+	if strings.Contains(facts, "PNG") || strings.Contains(facts, "lag,1") {
+		t.Errorf("the bytes of a picture or of a large file reached the writer:\n%s", facts)
+	}
+}
+
+func TestALongDocumentIsCutAndTheAnswerSaysHowLongItIs(t *testing.T) {
+	run := filesRun("[FERRY-7](1) holds a long spec.")
+	run.reads["/api/v2/artifacts/a1?include=text"] = fmt.Sprintf(`{"id":"a1","issue_key":"FERRY-7","project":"FERRY","slug":"spec","name":"spec","kind":"doc","primary":true,"markdown":%q}`,
+		strings.Repeat("the winter timetable. ", 1000))
+	run.yes = map[string]bool{aspectDocument: true}
+	ask(t, run, "what does the spec of FERRY-7 say")
+	facts := factsOf(run)
+	if !strings.Contains(facts, "22000 characters") || !strings.Contains(facts, fmt.Sprintf("read its first %d", documentChars)) {
+		t.Errorf("the items do not say how long the spec is and how much was read:\n%s", facts)
+	}
+}

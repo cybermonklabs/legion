@@ -16,6 +16,9 @@
     "needs_you": {
       "type": "integer"
     },
+    "plans_waiting": {
+      "type": "integer"
+    },
     "threads_unread": {
       "type": "integer"
     }
@@ -23,6 +26,7 @@
   "required": [
     "asks_waiting",
     "threads_unread",
+    "plans_waiting",
     "needs_you",
     "by_type"
   ],

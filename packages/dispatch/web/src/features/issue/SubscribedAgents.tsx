@@ -79,7 +79,9 @@ export function SubscribedAgents({
             <span title={tooltips ? subscriber.session_id : undefined}>
               <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
             </span>
-            <Timestamp at={new Date(subscriber.last_seen).toISOString()} />
+            {subscriber.last_seen === 0 ? null : (
+              <Timestamp at={new Date(subscriber.last_seen).toISOString()} />
+            )}
             {subscriber.removable ? null : page === null ? (
               <span className="text-xs italic">via {subscriber.via}</span>
             ) : (

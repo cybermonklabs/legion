@@ -1,0 +1,746 @@
+package question
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
+)
+
+const (
+	pickStatus    = "status"
+	pickAssignee  = "assignee"
+	pickLabel     = "label"
+	pickWhen      = "when"
+	pickSpan      = "span"
+	pickGroup     = "group"
+	pickShape     = "shape"
+	pickItems     = "items"
+	pickAgent     = "agent"
+	pickWaitingOn = "waiting_on"
+	priorityAsk   = "priority:"
+	listedMax     = 50
+	childrenRead  = 250
+	everSince     = "1970-01-01T00:00:00Z"
+	countColumn   = "issues"
+	asksColumn    = "asks"
+	openAsks      = "open asks"
+	monthsBack    = 12
+)
+
+const (
+	shapeList   = "list"
+	shapeNumber = "number"
+	shapeTable  = "table"
+	shapeChart  = "chart"
+)
+
+var statuses = []string{"triage", "backlog", "icebox", "todo", "in_progress", "testing", "needs_review", "retro", "done"}
+
+type grouping struct {
+	field, per, words string
+	time              bool
+}
+
+var groupings = map[string]grouping{
+	"status":         {field: "status", words: "by status"},
+	"priority":       {field: "priority", words: "by priority"},
+	"assignee":       {field: "assignee", words: "by assignee"},
+	"label":          {field: "labels", words: "by label"},
+	"project":        {field: "project", words: "by project"},
+	"parent":         {field: "parent", words: "by parent"},
+	"claim":          {field: "claim.actor.origin.session_title", words: "by claim holder"},
+	"closed_week":    {field: "closed_at", per: going.PerWeek, words: "closed per week", time: true},
+	"created_week":   {field: "created_at", per: going.PerWeek, words: "created per week", time: true},
+	"closed_month":   {field: "closed_at", per: going.PerMonth, words: "closed per month", time: true},
+	"created_month":  {field: "created_at", per: going.PerMonth, words: "created per month", time: true},
+	"closed_day":     {field: "closed_at", per: going.PerDay, words: "closed per day", time: true},
+	"created_day":    {field: "created_at", per: going.PerDay, words: "created per day", time: true},
+	"ask_state":      {field: "state", words: "by state"},
+	"ask_waiting_on": {field: "waiting_on_person", words: "by the person they wait on"},
+}
+
+type span struct {
+	since, before time.Time
+	words, title  string
+}
+
+func (a *answer) wantsListing(targets []string) bool {
+	look := a.look
+	switch {
+	case look.askListing || look.listing:
+		return true
+	case look.children && len(targets) == 1 && (look.chart || look.table || look.count):
+		return true
+	case len(targets) == 0 && (look.chart || look.table || look.count):
+		return true
+	}
+	return false
+}
+
+func (a *answer) spans() map[string]span {
+	now := a.request.Now.UTC()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	monday := day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7))
+	first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	january := time.Date(now.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
+	spans := map[string]span{
+		"none":       {words: ""},
+		"today":      {since: day, before: day.AddDate(0, 0, 1), words: "today"},
+		"yesterday":  {since: day.AddDate(0, 0, -1), before: day, words: "yesterday"},
+		"this_week":  {since: monday, before: day.AddDate(0, 0, 1), words: "this week"},
+		"last_week":  {since: monday.AddDate(0, 0, -7), before: monday, words: "last week"},
+		"this_month": {since: first, before: day.AddDate(0, 0, 1), words: "this month"},
+		"last_month": {since: first.AddDate(0, -1, 0), before: first, words: "last month"},
+		"this_year":  {since: january, before: day.AddDate(0, 0, 1), words: "this year"},
+		"last_year":  {since: january.AddDate(-1, 0, 0), before: january, words: "last year"},
+	}
+	for _, weeks := range []int{2, 4, 6, 8, 12} {
+		spans[fmt.Sprintf("last_%d_weeks", weeks)] = span{since: monday.AddDate(0, 0, -7*(weeks-1)), before: day.AddDate(0, 0, 1),
+			words: fmt.Sprintf("in the last %d weeks", weeks)}
+	}
+	for back := range monthsBack {
+		start := first.AddDate(0, -back, 0)
+		spans[start.Format("2006-01")] = span{since: start, before: start.AddDate(0, 1, 0), words: "in " + start.Format("January 2006")}
+	}
+	a.namedSpans(spans)
+	return spans
+}
+
+func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]agentloop.Question {
+	questions := map[string]agentloop.Question{}
+	shapes := map[string]string{
+		shapeList:   "a list of the items themselves",
+		shapeNumber: "one number, such as how many there are",
+		shapeTable:  "a table of counts or of items",
+		shapeChart:  "a chart, a graph or a plot",
+	}
+	questions[pickShape] = choice(shapes, "Which shape of answer does `request` ask for? Choose chart only when it says chart, graph or plot, and table when it says table or breakdown.")
+	groups := map[string]string{"none": "no grouping: one list or one number"}
+	allowed := []string{"status", "priority", "assignee", "label", "project", "parent", "claim", "closed_week", "created_week", "closed_month", "created_month", "closed_day", "created_day"}
+	if asks {
+		allowed = []string{"project", "ask_state", "ask_waiting_on"}
+	}
+	for _, id := range allowed {
+		groups[id] = groupings[id].words
+	}
+	questions[pickGroup] = choice(groups, "How does `request` ask to group the items it counts or charts, such as per project, by status, by assignee or per week? Choose none when it groups nothing.")
+	questions[pickItems] = noul("Does `request` ask for the issues or asks themselves, so that the answer names each one? It does when it asks which they are, what is left, or for a list, and when it only describes them, as in open bugs in OPS or children that aren't done yet. Answer no when it asks how many there are, or how they split into groups, such as per project or by status.")
+	spans := a.spans()
+	spanWords := map[string]string{}
+	for id, s := range spans {
+		spanWords[id] = s.words
+		if id == "none" {
+			spanWords[id] = "no time span"
+		}
+	}
+	questions[pickSpan] = choice(spanWords, "Which time span does `request` limit the items to, by when they were closed or made? Today is %s. Choose none when it names no span.", a.request.Now.UTC().Format("Monday 2 January 2006"))
+	if asks {
+		questions[pickStatus] = choice(map[string]string{"any": "every ask, answered or not", "open": "only open asks", "answered": "only answered or closed asks"},
+			"Which asks does `request` ask about?")
+		questions[pickWaitingOn] = choice(a.askWaiters(rows), "Which one person does `request` limit the asks to, by the person each ask waits on? `you` in the state is the person who asks, so mine, my asks and waiting on me mean that person. Choose any when it names none, or when it groups by that person. Choose other only when it names a person who is none of the choices.")
+		return questions
+	}
+	states := map[string]string{"any": "every issue, the closed ones included", "open": "only open issues, of any status but done", "done": "only closed or done issues"}
+	for _, status := range statuses {
+		if _, held := states[status]; !held {
+			states[status] = "only issues in status " + statusWords(status)
+		}
+	}
+	questions[pickStatus] = choice(states, "Which issues does `request` limit to by status? Choose any when it limits none, as in all statuses or every issue, and when it asks whether they are closed or done.")
+	for priority := range 4 {
+		questions[fmt.Sprintf("%sP%d", priorityAsk, priority)] = noul("Does `request` limit the issues to some priorities, and is P%d one of them?", priority)
+	}
+	people := map[string]string{"any": "no limit by assignee", "nobody": "only issues with no assignee",
+		pickOther: "only issues assigned to a person the request names who is none of these choices"}
+	for _, address := range a.namedAddresses() {
+		people[address] = "only issues assigned to " + address
+	}
+	labels := map[string]string{"any": "no limit by label", pickOther: "only issues with a label the request names that is none of these choices"}
+	for _, row := range rows {
+		if person, isText := row["assignee"].(string); isText && person != "" {
+			people[person] = "only issues assigned to " + person
+		}
+		if held, isList := row["labels"].([]any); isList {
+			for _, label := range held {
+				if text, isText := label.(string); isText {
+					labels[text] = "only issues labelled " + text
+				}
+			}
+		}
+	}
+	if a.me != "" {
+		people[a.me] = "only issues assigned to " + a.person() + ", the person who asks"
+	}
+	questions[pickAssignee] = choice(people, "Which assignee does `request` limit the issues to? `you` in the state is the person who asks, so mine, my issues and assigned to me mean that person. Choose any when it names none, or when it groups by person. Choose other only when it names a person who is none of the choices.")
+	questions[pickAgent] = choice(a.agentFilters(rows), "Which one agent session does `request` limit the issues to, by the session their events route to or the session that holds their claim? When it says this agent, the session is the one of `page`. Choose any when it names no agent session. Choose other only when it names an agent session that is none of the choices.")
+	questions[pickLabel] = choice(labels, "Which one label does `request` limit the issues to, by name or by a word of the same stem, such as bugs for bug or alerts for alert? Choose any when it names none, or when it groups by label. A priority such as P0, a status such as in progress, and a project or a person are no labels. Choose other only when it speaks of a label or a tag that is none of the choices, whatever it groups by.")
+	questions[pickWhen] = choice(map[string]string{"closed": "when they were closed", "created": "when they were made"},
+		"Which time does `request` count or limit the issues by, when they were closed or when they were made? Choose closed when it says closed, done or finished.")
+	return questions
+}
+
+type listing struct {
+	shape, group string
+	items        bool
+	chain        going.Chain
+	title        string
+	steps        []int
+	rows         []map[string]any
+	asks         bool
+	scope        string
+	parent       string
+	described    []string
+	unmatched    []string
+	query        url.Values
+	countable    bool
+	source       listed
+}
+
+func (a *answer) list(ctx context.Context, targets []string) error {
+	a.listed = true
+	asks := a.look.listsAsks()
+	byParent := a.look.children && len(targets) == 1 && !asks
+	if !byParent && !a.sayScope() {
+		return nil
+	}
+	scope := a.scope()
+	var source listed
+	var err error
+	parent := ""
+	switch {
+	case byParent:
+		parent = targets[0]
+		source, err = a.listChildren(ctx, parent)
+	case asks:
+		source, err = a.listAll(ctx, "asks", scope)
+	default:
+		source, err = a.listAll(ctx, "issues", scope)
+	}
+	if err != nil || len(source.steps) == 0 {
+		return err
+	}
+	questions := a.listingQuestions(source.rows, asks)
+	state, err := json.Marshal(a.state())
+	if err != nil {
+		return err
+	}
+	found, err := a.run.Decide(ctx, state, questions)
+	if err != nil {
+		return err
+	}
+	if missed := misanswered(questions, found); missed != "" {
+		return fmt.Errorf("question: the decision model answered no %s", missed)
+	}
+	l := a.shapeListing(decisions(found), asks, scope, parent)
+	if len(l.unmatched) > 0 {
+		a.sayUnmatched(l, source)
+		return nil
+	}
+	if asks && decisions(found).pick(pickStatus) == "open" {
+		if source, err = a.listAll(ctx, openAsks, scope); err != nil || len(source.steps) == 0 {
+			return err
+		}
+	}
+	if parent == "" {
+		a.sayPart(source)
+	}
+	l.steps, l.rows, l.source = source.steps, source.rows, source
+	return a.show(ctx, l)
+}
+
+func (a *answer) sayUnmatched(l listing, source listed) {
+	noun := l.noun()
+	limit := strings.Join(l.unmatched, " and ")
+	part := ""
+	if !source.whole {
+		part = fmt.Sprintf(" These are not all %d of them, so say that others may fit.", source.total)
+	}
+	a.facts = append(a.facts, fmt.Sprintf("The question limits the %s to %s it names, and none of the %d %s that Dispatch read fits that name.%s Say so in a few words, give no number for it, and never answer for the %s without that limit.",
+		noun, limit, len(source.rows), source.of, part, noun))
+}
+
+func (l listing) noun() string {
+	if l.asks {
+		return asksColumn
+	}
+	return countColumn
+}
+
+func (a *answer) listChildren(ctx context.Context, parent string) (listed, error) {
+	out := listed{of: "sub-issues of " + parent}
+	read, found, err := a.get(ctx, "Read the sub-issues of "+parent, "/api/v2/issues?"+query(map[string]string{"parent": parent, "limit": strconv.Itoa(childrenRead)}), nil)
+	if err != nil || !found {
+		return out, err
+	}
+	var body struct {
+		Items []map[string]any `json:"items"`
+		Total int              `json:"total"`
+	}
+	if err := decode(read.Body, &body); err != nil {
+		return out, err
+	}
+	out.rows, out.steps, out.total, out.whole = body.Items, []int{read.Step}, body.Total, len(body.Items) >= body.Total
+	return out, nil
+}
+
+func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) listing {
+	l := listing{shape: found.pick(pickShape), group: found.pick(pickGroup), items: found.yes(pickItems), asks: asks, scope: scope, parent: parent,
+		query: url.Values{}, countable: true}
+	if groupings[l.group].field != "" {
+		l.items = found[pickItems].Noul > sure
+	}
+	if scope != "" {
+		l.query.Set("project", scope)
+	}
+	if parent != "" {
+		l.query.Set("parent", parent)
+	}
+	if a.look.chart {
+		l.shape = shapeChart
+	}
+	var words []string
+	filter := func(t going.Transform, said string) {
+		l.chain = append(l.chain, t)
+		if said != "" {
+			words = append(words, said)
+		}
+	}
+	noun := "issues"
+	if asks {
+		noun = "asks"
+		l.query.Set("state", "all")
+		switch state := found.pick(pickStatus); state {
+		case "open":
+			filter(going.Transform{Op: going.TransformFilter, Field: "state", Is: new(going.Operand("open"))}, "open")
+			l.query.Set("state", "open")
+		case "answered":
+			filter(going.Transform{Op: going.TransformFilter, Field: "state", In: []going.Operand{"answered", "resolved"}}, "answered")
+			filter(going.Transform{Op: going.TransformFilter, Field: "resolution.kind", IsNot: new(going.Operand("retracted"))}, "")
+			l.countable = false
+		}
+		switch person := found.pick(pickWaitingOn); person {
+		case "", "any":
+		case pickOther:
+			l.unmatched = append(l.unmatched, "the person the asks wait on")
+		default:
+			filter(going.Transform{Op: going.TransformFilter, Field: "waiting_on_person", Is: new(going.Operand(person))}, "")
+			l.countable = false
+			noun += " that wait on " + person
+		}
+	} else {
+		switch status := found.pick(pickStatus); status {
+		case "any", "":
+		case "open":
+			filter(going.Transform{Op: going.TransformFilter, Field: "closed_at", Present: new(false)}, "open")
+			l.query.Set("open", "true")
+		case "done":
+			filter(going.Transform{Op: going.TransformFilter, Field: "closed_at", Present: new(true)}, "closed")
+			l.query.Set("closed_from", everSince)
+		default:
+			filter(going.Transform{Op: going.TransformFilter, Field: "status", Is: new(going.Operand(status))}, statusWords(status))
+			l.query.Set("status", status)
+		}
+		var priorities []going.Operand
+		var named []string
+		for priority := range 4 {
+			if found.yes(fmt.Sprintf("%sP%d", priorityAsk, priority)) {
+				priorities = append(priorities, going.Operand(fmt.Sprint(priority)))
+				named = append(named, fmt.Sprintf("P%d", priority))
+			}
+		}
+		if len(priorities) > 0 && len(priorities) < 4 {
+			filter(going.Transform{Op: going.TransformFilter, Field: "priority", In: priorities}, strings.Join(named, " and "))
+			for _, priority := range priorities {
+				l.query.Add("priority", string(priority))
+			}
+		}
+		switch label := found.pick(pickLabel); label {
+		case "", "any":
+		case pickOther:
+			l.unmatched = append(l.unmatched, "the label")
+		default:
+			filter(going.Transform{Op: going.TransformFilter, Field: "labels", Has: new(going.Operand(label))}, "")
+			l.query.Set("label", label)
+			noun = label + " issues"
+		}
+		switch person := found.pick(pickAssignee); person {
+		case "", "any":
+		case "nobody":
+			filter(going.Transform{Op: going.TransformFilter, Field: "assignee", Present: new(false)}, "")
+			l.countable = false
+			noun += " with no assignee"
+		case pickOther:
+			l.unmatched = append(l.unmatched, "the assignee")
+		default:
+			filter(going.Transform{Op: going.TransformFilter, Field: "assignee", Is: new(going.Operand(person))}, "")
+			l.countable = false
+			noun += " assigned to " + person
+		}
+		if found.pick(pickAgent) == pickOther {
+			l.unmatched = append(l.unmatched, "the agent session")
+		}
+		if by, session, held := strings.Cut(found.pick(pickAgent), ":"); held {
+			switch by {
+			case "route":
+				filter(going.Transform{Op: going.TransformFilter, Field: "route", Is: new(going.Operand(sessionRoute + session))}, "")
+				l.countable = false
+				noun += " routed to " + a.sessionTitle(session)
+			case "claim":
+				filter(going.Transform{Op: going.TransformFilter, Field: "claim.actor.id", Is: new(going.Operand(session))}, "")
+				l.countable = false
+				noun += " claimed by " + a.sessionTitle(session)
+			}
+		}
+	}
+	timeField := "created_at"
+	if found.pick(pickWhen) == "closed" {
+		timeField = "closed_at"
+	}
+	group, grouped := groupings[l.group]
+	if grouped && group.time {
+		timeField = group.field
+	}
+	if s, held := a.spans()[found.pick(pickSpan)]; held && s.words != "" {
+		filter(going.Transform{Op: going.TransformFilter, Field: timeField, Since: s.since.Format(time.DateOnly)}, "")
+		filter(going.Transform{Op: going.TransformFilter, Field: timeField, Before: s.before.Format(time.DateOnly)}, "")
+		verb := "made"
+		if timeField == "closed_at" {
+			verb = "closed"
+			words = slices.DeleteFunc(words, func(said string) bool { return said == "closed" })
+			l.query.Set("closed_from", s.since.Format(time.RFC3339))
+			l.query.Set("closed_to", s.before.Format(time.RFC3339))
+		} else {
+			l.countable = false
+		}
+		noun += " " + verb + " " + cmp.Or(s.title, withoutYear(s.words))
+	} else if a.namesTime() {
+		a.facts = append(a.facts, "The question names a time, and Dispatch could not hold the items to it. The items below are of every time. Say which time the answer covers, and never say that Dispatch holds nothing about the time asked for.")
+	}
+	subject := strings.TrimSpace(strings.Join(append(words, noun), " "))
+	titled := subject
+	switch {
+	case parent != "":
+		subject += " under " + parent
+		titled = strings.Replace(titled, "issues", "sub-issues", 1)
+	case scope != "":
+		subject += " of " + scope
+		titled += " of " + scope
+	}
+	l.described = append(l.described, subject)
+	if grouped {
+		if group.time {
+			l.chain = append(l.chain, going.Transform{Op: going.TransformFilter, Field: group.field, Present: new(true)})
+		}
+		if l.group == "parent" {
+			l.chain = append(l.chain, going.Transform{Op: going.TransformFilter, Field: "parent", Present: new(true)})
+		}
+		column := countColumn
+		if asks {
+			column = asksColumn
+		}
+		l.chain = append(l.chain, going.Transform{Op: going.TransformGroup, Field: group.field, Per: group.per, As: groupColumn(l.group, group)},
+			going.Transform{Op: going.TransformCount, As: column})
+		if group.time {
+			l.chain = append(l.chain, going.Transform{Op: going.TransformSort, Field: groupColumn(l.group, group), Order: "asc"})
+		} else {
+			l.chain = append(l.chain, going.Transform{Op: going.TransformSort, Field: column, Order: "desc"})
+		}
+		said := group.words
+		if strings.Contains(titled, "closed ") {
+			said = strings.TrimPrefix(group.words, "closed ")
+		}
+		titled += " " + said
+	}
+	l.title = sentenceCase(numberless(titled))
+	return l
+}
+
+func groupColumn(id string, group grouping) string {
+	switch {
+	case group.per != "":
+		return group.per
+	case id == "claim":
+		return "claim"
+	case id == "label":
+		return "label"
+	}
+	return group.field
+}
+
+var standaloneDigit = regexp.MustCompile(`(^|[^\p{L}\p{N}_])\p{Nd}`)
+
+func numberless(words string) string {
+	return strings.Join(slices.DeleteFunc(strings.Fields(words), standaloneDigit.MatchString), " ")
+}
+
+func withoutYear(words string) string {
+	fields := strings.Fields(words)
+	if len(fields) > 0 && len(fields[len(fields)-1]) == 4 && strings.Trim(fields[len(fields)-1], "0123456789") == "" {
+		fields = fields[:len(fields)-1]
+	}
+	kept := fields[:0]
+	for _, field := range fields {
+		if strings.Trim(field, "0123456789") != "" {
+			kept = append(kept, field)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+func sentenceCase(words string) string {
+	if words == "" {
+		return words
+	}
+	return strings.ToUpper(words[:1]) + words[1:]
+}
+
+func (a *answer) show(ctx context.Context, l listing) error {
+	refs := make([]going.StepRef, 0, len(l.steps))
+	for _, step := range l.steps {
+		refs = append(refs, going.StepRef{Step: step, Call: 1})
+	}
+	grouped := l.group != "" && l.group != "none" && groupings[l.group].field != ""
+	matched, err := l.filters().Run(l.rows)
+	if err != nil {
+		return err
+	}
+	itemsAsked := l.items && l.shape != shapeChart
+	if group := groupings[l.group]; grouped && l.shape != shapeChart && (itemsAsked || l.oneGroup()) {
+		grouped, l.chain = false, l.filters()
+		l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
+	}
+	noun := l.noun()
+	if err := a.countFact(ctx, l, len(matched)); err != nil {
+		return err
+	}
+	a.citeRows(matched, l.asks)
+	switch {
+	case grouped:
+		kind := going.BlockTable
+		if l.shape == shapeChart {
+			kind = going.BlockChart
+		}
+		groups, err := l.chain.Run(l.rows)
+		if err != nil {
+			return err
+		}
+		return a.draw(ctx, going.RunBlock{Kind: kind, Title: l.title, Steps: refs, Chain: l.chain}, len(groups))
+	case !itemsAsked && (l.shape == shapeNumber || a.look.count && l.shape != shapeTable && l.shape != shapeChart):
+		if !l.source.whole {
+			return nil
+		}
+		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformCount, As: noun})
+		return a.draw(ctx, going.RunBlock{Kind: going.BlockMetric, Title: l.title, Steps: refs, Chain: chain, Field: noun, Label: sentenceCase(noun)}, 1)
+	case (itemsAsked || l.shape == shapeTable) && len(matched) > 0 && !l.asks:
+		if len(matched) > listedMax {
+			a.facts = append(a.facts, fmt.Sprintf("The table lists the first %d of them by key, and %d more are not in it.", listedMax, len(matched)-listedMax))
+		}
+		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: append(slices.Clone(l.chain),
+			going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), Columns: []string{"key", "title", "status", "assignee", "priority"}}, len(matched))
+	}
+	return nil
+}
+
+// countFact says how many items the answer is about. It gives a number only when the server
+// counted it: the list read was whole, or a count read of the same filters answers it.
+func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
+	if l.source.whole {
+		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", l.described[0], matched))
+		return nil
+	}
+	if l.countable {
+		base, label := "/api/v2/issues", "Count the "+l.described[0]
+		if l.asks {
+			base = "/api/v2/asks"
+		}
+		total, counted, err := a.count(ctx, base, label, l.query)
+		if err != nil {
+			return err
+		}
+		if counted {
+			a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count. The items and any block below are the %d rows Dispatch read, not all of them.",
+				l.described[0], total, matched))
+			return nil
+		}
+	}
+	if matched == 0 {
+		a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which are not all of them, and found no %s among them. The others were not read: say so, and never say that there are none.",
+			len(l.rows), l.noun(), l.described[0]))
+		return nil
+	}
+	a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which is not all of them, and it could not count them all. Say that the answer is of these %d, and give no number for all of them.",
+		matched, l.described[0], matched))
+	return nil
+}
+
+func (a *answer) askWaiters(rows []map[string]any) map[string]string {
+	waiters := map[string]string{"any": "no limit by the person an ask waits on",
+		pickOther: "only asks that wait on a person the request names who is none of these choices"}
+	for _, address := range a.namedAddresses() {
+		waiters[address] = "only asks that wait on " + address
+	}
+	for _, row := range rows {
+		if person, isText := row["waiting_on_person"].(string); isText && person != "" {
+			waiters[person] = "only asks that wait on " + person
+		}
+	}
+	if a.me != "" {
+		waiters[a.me] = "only asks that wait on " + a.person() + ", the person who asks"
+	}
+	return waiters
+}
+
+var mailAddress = regexp.MustCompile(`[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+`)
+
+func (a *answer) namedAddresses() []string {
+	return mailAddress.FindAllString(strings.ToLower(a.request.Words), -1)
+}
+
+const sessionRoute = "session:"
+
+func (a *answer) agentFilters(rows []map[string]any) map[string]string {
+	filters := map[string]string{"any": "no limit by agent session",
+		pickOther: "only issues of an agent session the request names that is none of these choices"}
+	for _, row := range rows {
+		var issue issueRead
+		if remarshal(row, &issue) != nil {
+			continue
+		}
+		if issue.Route != nil && strings.HasPrefix(*issue.Route, sessionRoute) {
+			session := strings.TrimPrefix(*issue.Route, sessionRoute)
+			filters["route:"+session] = "only issues whose events route to " + a.sessionNamed(session)
+		}
+		if claim := issue.Claim; claim != nil && claim.Actor.Kind == "session" {
+			if claim.Actor.Origin != nil && claim.Actor.Origin.SessionTitle != "" {
+				a.claimTitles[claim.Actor.ID] = claim.Actor.Origin.SessionTitle
+			}
+			filters["claim:"+claim.Actor.ID] = "only issues whose claim " + a.sessionNamed(claim.Actor.ID) + " holds"
+		}
+	}
+	return filters
+}
+
+func (a *answer) sessionTitle(session string) string {
+	for _, row := range a.roster {
+		if row.SessionID == session && strings.TrimSpace(row.Title) != "" {
+			return row.Title
+		}
+	}
+	if title := a.claimTitles[session]; title != "" {
+		return title
+	}
+	for _, issue := range a.issues {
+		if claim := issue.Claim; claim != nil && claim.Actor.ID == session && claim.Actor.Origin != nil && claim.Actor.Origin.SessionTitle != "" {
+			return claim.Actor.Origin.SessionTitle
+		}
+	}
+	return "the agent session " + session
+}
+
+func (a *answer) sessionNamed(session string) string {
+	if title := a.sessionTitle(session); title != "the agent session "+session {
+		return fmt.Sprintf("the agent session %q (%s)", title, session)
+	}
+	return "the agent session " + session
+}
+
+func (l listing) oneGroup() bool {
+	groups, err := l.chain.Run(l.rows)
+	return err == nil && len(groups) == 1
+}
+
+func (l listing) filters() going.Chain {
+	return slices.DeleteFunc(slices.Clone(l.chain), func(t going.Transform) bool { return t.Op != going.TransformFilter })
+}
+
+func (a *answer) citeRows(rows []map[string]any, asks bool) {
+	for at, row := range rows {
+		if at == listedMax {
+			a.facts = append(a.facts, fmt.Sprintf("Only the first %d of them are among the items below.", listedMax))
+			return
+		}
+		if asks {
+			var ask askRead
+			if remarshal(row, &ask) == nil && ask.IssueKey != nil {
+				a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + *ask.IssueKey, Href: "dispatch://" + *ask.IssueKey + "/ask/" + ask.ID},
+					cut(ask.whole(*ask.IssueKey, a.request.Now), itemChars))
+			}
+			continue
+		}
+		var issue issueRead
+		if remarshal(row, &issue) == nil && issue.Key != "" {
+			line := issue.line()
+			if issue.Claim != nil {
+				line += " · claim held by " + issue.Claim.Actor.named()
+			}
+			if issue.Route != nil && *issue.Route != "" {
+				line += " · events route to " + a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))
+			}
+			if issue.ClosedAt != nil {
+				line += " · closed " + when(*issue.ClosedAt, a.request.Now)
+			}
+			a.citeIssue(issue, line)
+		}
+	}
+}
+
+func (a *answer) draw(ctx context.Context, block going.RunBlock, rows int) error {
+	drawn, err := a.run.Draw(ctx, block)
+	if err != nil {
+		var refused BlockRefusal
+		if asRefusal(err, &refused) {
+			a.facts = append(a.facts, "Dispatch could not draw the "+blockWords(block.Kind)+", so give the answer in words.")
+			return nil
+		}
+		return err
+	}
+	if rows > len(drawn.Rows) && block.Kind != going.BlockMetric {
+		a.facts = append(a.facts, fmt.Sprintf("The %s holds %d of the %d rows the reads make, and the %d others are not drawn in it: say so.",
+			blockWords(block.Kind), len(drawn.Rows), rows, rows-len(drawn.Rows)))
+	}
+	a.blocks = append(a.blocks, drawn)
+	a.shaped = true
+	return nil
+}
+
+func blockWords(kind string) string {
+	if kind == going.BlockMetric {
+		return "number"
+	}
+	return kind
+}
+
+func rowsText(rows []map[string]any, now time.Time) string {
+	lines := make([]string, 0, len(rows))
+	for _, row := range rows {
+		parts := make([]string, 0, len(row))
+		for _, name := range slices.Sorted(maps.Keys(row)) {
+			value := fmt.Sprint(row[name])
+			if text, isText := row[name].(string); isText {
+				value = when(text, now)
+			}
+			parts = append(parts, name+" "+value)
+		}
+		lines = append(lines, strings.Join(parts, ", "))
+	}
+	return strings.Join(lines, "\n")
+}
+
+var timeWords = regexp.MustCompile(`(?i)\b(yesterday|today|tomorrow|quarter|fortnight|ago|since|before|between|until|recent|recently|lately|earlier|latest|newest|oldest|q[1-4])\b`)
+
+// namesTime says whether the person's words name a time, so that an answer that holds the items
+// to no time says so.
+func (a *answer) namesTime() bool {
+	return len(namedDays(a.request.Words, a.request.Now.UTC())) > 0 || timeWords.MatchString(a.request.Words)
+}

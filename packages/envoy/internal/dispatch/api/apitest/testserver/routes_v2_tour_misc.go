@@ -1,0 +1,490 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func init() { addTourSteps("misc", miscTourSteps) }
+
+func miscTourSteps() []TourStep {
+	alice := TourPerson("alice")
+	asAlice := func(query url.Values) func(*testing.T, *RouteTour) TourRequest {
+		return func(*testing.T, *RouteTour) TourRequest { return TourRequest{Query: query, As: alice} }
+	}
+	window := func() (string, string) {
+		return time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	}
+	return []TourStep{
+		{
+			Method: http.MethodGet, Pattern: "/agents", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"limit": {"5"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/pods", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {apitest.TourRecipient}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {apitest.TourRecipient}, "role": {"tour-role"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				from, to := window()
+				return TourRequest{
+					Path:  map[string]string{"session_id": apitest.TourRecipient},
+					Query: url.Values{"from": {from}, "to": {to}, "max_chars": {"1000"}, "limit": {"10"}},
+					As:    alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
+				tour.AgentStream.SetHistory(apitest.PlannerSessionID, "probe", agentstream.Frame(apitest.AgentHistoryEmptyPage))
+				return TourRequest{
+					Path: map[string]string{"session_id": apitest.PlannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/unsubscribe-requests", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				caller := NewBrokerCaller(t)
+				token := "unsub-tour-get-" + uuid.NewString()
+				answer := apitest.LiveNamedToken(caller.Jkt)
+				answer.Session = "ses-unsub-tour-" + uuid.NewString()[:8]
+				tour.BrokerSays(token, answer)
+				user := model.Actor{Kind: "user", ID: "alice"}
+				SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
+					"session_id": answer.Session, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(issue.Key) + ".>"},
+				}, time.Time{})
+				return TourRequest{
+					Path: map[string]string{"session_id": answer.Session},
+					As:   TourCaller{Token: token, Broker: caller},
+				}
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Status: http.StatusNoContent,
+			Missing: []TourMissing{{Param: "event_id", Value: "dispatch-999999999", Code: apicode.UnsubscribeRequestNotFound}},
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				caller := NewBrokerCaller(t)
+				token := "unsub-tour-put-" + uuid.NewString()
+				answer := apitest.LiveNamedToken(caller.Jkt)
+				answer.Session = "ses-unsub-report-" + uuid.NewString()[:8]
+				tour.BrokerSays(token, answer)
+				user := model.Actor{Kind: "user", ID: "alice"}
+				req := SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
+					"session_id": answer.Session, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(issue.Key) + ".>"},
+				}, time.Time{})
+				return TourRequest{
+					Path: map[string]string{"session_id": answer.Session, "event_id": events.EnvelopeEventID(req.ID)},
+					As:   TourCaller{Token: token, Broker: caller},
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/known-sessions", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {apitest.TourRecipient, "session-nobody-recorded"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/block-links", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				spec := "dispatch://" + tour.Issue(t).Key + "/spec"
+				return TourRequest{Query: url.Values{"from": {spec}, "to": {spec}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/reference-targets", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := "dispatch://" + tour.Issue(t).Key
+				return TourRequest{Query: url.Values{"ref": {issue, "dispatch://NOPE-1"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/block-schema", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/openapi", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-results", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"q": {"toured issue"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-results", Name: "narrowed to two kinds", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"q": {"toured issue"}, "kind": {"issue", "document"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-results", Name: "several projects within a window", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				from, to := window()
+				return TourRequest{Query: url.Values{
+					"q": {"toured issue"}, "project": {tour.Project(t), tour.Project(t)}, "from": {from}, "to": {to},
+				}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				search, hit := tour.searchRecord(t)
+				return TourRequest{
+					Path: map[string]string{"id": search},
+					Body: map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1},
+					As:   alice,
+				}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.SearchRecordNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-records", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.searchRecord(t)
+				from, to := window()
+				return TourRequest{Query: url.Values{"from": {from}, "to": {to}, "real_callers": {"true"}, "limit": {"10"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-records", Name: "the newest page below a position", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.searchRecord(t)
+				before := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				from, to := window()
+				return TourRequest{Query: url.Values{"from": {from}, "to": {to}, "before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/nodes", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.Comment(t, tour.Issue(t))
+				return TourRequest{Query: url.Values{"person": {"alice"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-coverage", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/legion/admission-blocks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				project := tour.Project(t)
+				apitest.NameLegionDaemon(t, tour.Handler, project, "http://legion-tour.example:13370")
+				apitest.SeedLegionObservation(t, tour.Database, project, legion.AdmissionKey, legion.FieldAdmission, `{"cap":2}`,
+					time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC))
+				return TourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				first, second := tour.Project(t), tour.Project(t)
+				lower := apitest.SeedLegionIssue(t, tour.Database, first, 1, "Issue lower on the board", "b", nil, "")
+				higher := apitest.SeedLegionIssue(t, tour.Database, second, 1, "Issue higher on the board", "a", nil, "")
+				return TourRequest{Body: api.DeliveryRankOrderRequestForTest{Issues: []string{lower, higher}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-actions", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-actions", Name: "a page of it", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"limit": {"2"}, "offset": {"1"}}),
+		},
+		{
+			Method: http.MethodPost, Pattern: "/going-lines", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/going-requests", Status: http.StatusCreated,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-requests/{id}/stream", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.goingRequest(t)}, As: alice}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/going-requests/{id}/cancellation", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.goingRequest(t)}, Body: map[string]string{"reason": "stopped"}, As: alice}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-conversations", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.goingRun(t)
+				return TourRequest{As: TourBearer(tour.PersonToken)}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-conversations/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: TourBearer(tour.PersonToken)}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,
+			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]string{"words": "Which way does the tour go?"}, As: TourBearer(tour.PersonToken)}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-runs/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: TourBearer(tour.PersonToken)}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-runs/{id}/plan", Status: http.StatusNotFound,
+			Name: "the owner's run has no plan",
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				request := TourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: TourBearer(tour.PersonToken)}
+				request.Body = map[string]string{"state": "stopped"}
+				stop := tour.Send(t, tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"), request, "")
+				if stop.Code != http.StatusOK {
+					t.Fatalf("end tour run: status=%d body=%s", stop.Code, stop.Body)
+				}
+				request.Body = nil
+				return request
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Status: http.StatusOK,
+			SetupIsolated: CommandTourRun(false),
+			Missing:       []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/reversal", Status: http.StatusOK,
+			SetupIsolated: CommandTourRun(true),
+			Missing:       []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-runs/{id}/events", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				request := TourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: TourBearer(tour.PersonToken)}
+				request.Body = map[string]string{"state": "stopped"}
+				stop := tour.Send(t, tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"), request, "")
+				if stop.Code != http.StatusOK {
+					t.Fatalf("end tour run: status=%d body=%s", stop.Code, stop.Body)
+				}
+				request.Body = nil
+				return request
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Path: map[string]string{"id": tour.goingRun(t)},
+					Body: map[string]string{"state": "stopped"},
+					As:   TourBearer(tour.PersonToken),
+				}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/limit-set", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
+			Method: http.MethodPost, Pattern: "/deploys", Status: http.StatusCreated,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{
+					"repo": "acme/widgets", "program": "tour-" + uuid.NewString()[:8], "commit": apitest.TourDeployCommit,
+				}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/deploys", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"repo": {"acme/widgets"}, "limit": {"5"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/users", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"limit": {"5"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/dashboard-builds", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/source-maps/{file}", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"file": apitest.TourSourceMap}, As: alice}
+			},
+			Missing: []TourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				key := ReceivingRequestKey(t, tour.Served, "tour-")
+				return TourRequest{Path: map[string]string{"key": key}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/markdown-round-trips", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"markdown": "1. one\n1. two\n"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				SetDefaultRepository(t, tour.Handler, project, "acme/widgets")
+				return TourRequest{Query: url.Values{
+					"issue": {issue.Key}, "owner": {"acme"}, "repo": {"widgets"}, "number": {"17"},
+					"sha": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				apitest.EndedCIPass(t, tour.Database, uuid.NewString(), time.Minute, "complete")
+				return TourRequest{Query: url.Values{"limit": {"5"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/covered-repositories", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				apitest.SeedExec(t, tour.Database, "a merged head of the tour", `
+					insert into pull_request_heads (repo, number, head_sha, state)
+					values ('acme/toured', 1, '0123456789abcdef0123456789abcdef01234567', 'merged')
+					on conflict do nothing
+				`)
+				caller := NewBrokerCaller(t)
+				token := "a-tour-token-for-a-service-" + uuid.NewString()
+				tour.BrokerSays(token, apitest.PersonlessAccountToken(caller.Jkt))
+				return TourRequest{Query: url.Values{"limit": {"5"}}, As: TourCaller{Token: token, Broker: caller}}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Path: map[string]string{"key": tour.Project(t)},
+					As:   TourBearer(tour.ServiceTokens.MintAs(t, apitest.ProjectRepositoryReader)),
+				}
+			},
+			Missing: []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				apitest.CreateTestProject(t, tour.Handler, apitest.TourExclusionProject)
+				caller := NewBrokerCaller(t)
+				token := "a-tour-roster-token-" + uuid.NewString()
+				answer := apitest.ReadOnlyToken(caller.Jkt)
+				answer.Service, answer.Session = apitest.TourExclusionService, apitest.TourExclusionService
+				tour.BrokerTokens.Says(token, answer)
+				return TourRequest{Path: map[string]string{"key": apitest.TourExclusionProject}, As: TourCaller{Token: token, Broker: caller}}
+			},
+			Missing: []TourMissing{{Param: "key", Value: "NOROSTER", Code: apicode.ProjectNotFound}},
+		},
+	}
+}
+
+func (tour *RouteTour) goingRequest(t *testing.T) string {
+	t.Helper()
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/going-requests",
+		map[string]any{"words": "Where does the tour end?"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("ask a question: %d %s", created.Code, created.Body.String())
+	}
+	AwaitBackgroundWrites(t, tour.Served)
+	return apitest.DecodeBody[api.GoingRequestForTest](t, created).ID
+}
+
+func (tour *RouteTour) goingRun(t *testing.T) string {
+	t.Helper()
+	created := tour.Send(t, tour.RequireMounted(t, http.MethodPost, "/going-runs"), TourRequest{
+		Body: map[string]string{"words": "Where does the tour end?"},
+		As:   TourBearer(tour.PersonToken),
+	}, "")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create tour run: %d %s", created.Code, created.Body.String())
+	}
+	return apitest.DecodeBody[struct{ ID string }](t, created).ID
+}
+
+func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
+	return func(t *testing.T) (*RouteTour, TourRequest) {
+		t.Helper()
+		w := NewCommandWitness(t)
+		issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tour title")
+		path, client := w.Propose(t, "Rename the issue on the tour", apitest.E4Rename(t, issue, "Approved tour title"))
+		plan := w.ReadPlan(t, path)
+		ticked := true
+		request := TourRequest{
+			Path: map[string]string{"id": plan.Run},
+			As:   TourCaller{Cookie: w.AliceCookie},
+			Body: api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+				Rows: []goingplan.Tick{{Row: 0, Tick: &ticked}}},
+		}
+		if ended {
+			approved := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true})
+			apitest.RequireCommandStatus(t, "approve the tour's plan before reversal", approved, http.StatusOK)
+			apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+			request.Body = nil
+		}
+		return &RouteTour{Handler: w.Handler, Database: w.Db, Served: w.Server, Routes: tourRouteIndex(w.Server)}, request
+	}
+}
+
+func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
+	t.Helper()
+	tour.Issue(t)
+	response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())
+	}
+	answer := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+	if answer.SearchID == "" || len(answer.Items) == 0 {
+		t.Fatalf("the search of the toured issues answered search_id %q and %d hits, want an id and a hit", answer.SearchID, len(answer.Items))
+	}
+	AwaitBackgroundWrites(t, tour.Served)
+	return answer.SearchID, answer.Items[0]
+}
