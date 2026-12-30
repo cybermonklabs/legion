@@ -83,24 +83,26 @@ while IFS=$'\t' read -r object ref; do
   [[ $candidate =~ $semver ]] || continue
   tag_objects[$candidate]=$object
 done <<< "$remote_tags"
-package_parent=${package%/*}
-package_leaf=${package##*/}
-if ! git rev-parse --verify "HEAD:$package" >/dev/null 2>&1; then
-  if ! parent_entries=$(git ls-tree --name-only "HEAD:$package_parent" 2>/dev/null); then
-    printf 'release-plan.sh: cannot read tree at HEAD:%s; refusing to guess whether %s exists\n' "$package_parent" "$package" >&2
-    exit 1
+if ! $previous_only; then
+  package_parent=${package%/*}
+  package_leaf=${package##*/}
+  if ! git rev-parse --verify "HEAD:$package" >/dev/null 2>&1; then
+    if ! parent_entries=$(git ls-tree --name-only "HEAD:$package_parent" 2>/dev/null); then
+      printf 'release-plan.sh: cannot read tree at HEAD:%s; refusing to guess whether %s exists\n' "$package_parent" "$package" >&2
+      exit 1
+    fi
+    if printf '%s\n' "$parent_entries" | grep -qxF "$package_leaf"; then
+      printf 'release-plan.sh: HEAD:%s is listed but unreadable; tree may be corrupt\n' "$package" >&2
+      exit 1
+    fi
+    if (( ${#tag_objects[@]} )); then
+      printf 'release-plan.sh: %s is missing but %s* tags exist; this package was released before\n' "$package" "$prefix" >&2
+      exit 1
+    fi
+    printf 'release-plan.sh: %s does not exist at HEAD; skipping plan\n' "$package" >&2
+    previous=0.0.0
+    skip_release false
   fi
-  if printf '%s\n' "$parent_entries" | grep -qxF "$package_leaf"; then
-    printf 'release-plan.sh: HEAD:%s is listed but unreadable; tree may be corrupt\n' "$package" >&2
-    exit 1
-  fi
-  if (( ${#tag_objects[@]} )); then
-    printf 'release-plan.sh: %s is missing but %s* tags exist; this package was released before\n' "$package" "$prefix" >&2
-    exit 1
-  fi
-  printf 'release-plan.sh: %s does not exist at HEAD; skipping plan\n' "$package" >&2
-  previous=0.0.0
-  skip_release false
 fi
 versions=$(printf '%s\n' "${!tag_objects[@]}" | sort -rV)
 base='' previous=0.0.0 reservation='' highest_merged='' shipped=false

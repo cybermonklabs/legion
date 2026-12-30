@@ -327,9 +327,9 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
     # Create isolated copy via tar with pipefail.
     subprocess.run(
         ["bash", "-o", "pipefail", "-c",
-         "tar -cf - --hard-dereference"
+         "tar -cf -"
          " --exclude=.git --exclude=node_modules"
-         ' -C "$1" . | tar -xf - -C "$2"',
+         ' -C "$1" . | tar -xf - --no-delay-directory-restore -C "$2"',
          "_", str(work), str(isolated)],
         check=True, capture_output=True)
 
@@ -943,9 +943,9 @@ class PackContentControlTest(unittest.TestCase):
         cls._installed.mkdir()
         subprocess.run(
             ["bash", "-o", "pipefail", "-c",
-             "tar -cf - --hard-dereference"
+             "tar -cf -"
              " --exclude=.git --exclude=node_modules"
-             ' -C "$1" . | tar -xf - -C "$2"',
+             ' -C "$1" . | tar -xf - --no-delay-directory-restore -C "$2"',
              "_", str(work), str(cls._installed)],
             check=True, capture_output=True)
         subprocess.run(
@@ -1094,9 +1094,9 @@ class PackContentControlTest(unittest.TestCase):
         source_only.mkdir()
         subprocess.run(
             ["bash", "-o", "pipefail", "-c",
-             "tar -cf - --hard-dereference"
+             "tar -cf -"
              " --exclude=.git --exclude=node_modules"
-             ' -C "$1" . | tar -xf - -C "$2"',
+             ' -C "$1" . | tar -xf - --no-delay-directory-restore -C "$2"',
              "_", str(work), str(source_only)],
             check=True, capture_output=True)
         for pb in source_only.glob(

@@ -109,8 +109,8 @@ if [[ "$package_dir" = /* ]]; then
   cp -a "$package_dir/." "$isolated/"
   iso_pkg="$isolated"
 else
-  tar -cf - --hard-dereference --exclude='.git' --exclude='node_modules' -C "$source_root" . \
-    | tar -xf - -C "$isolated"
+  tar -cf - --exclude='.git' --exclude='node_modules' -C "$source_root" . \
+    | tar -xf - --no-delay-directory-restore -C "$isolated"
   (cd "$isolated" && bun install --frozen-lockfile --ignore-scripts) >&2
   iso_pkg="$isolated/$package_dir"
 fi
