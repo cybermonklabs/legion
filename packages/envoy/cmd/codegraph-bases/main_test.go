@@ -51,10 +51,14 @@ func TestPrepareRefusesEngineEntryOriginsBeforeRefresh(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	prepare := func(t *testing.T, origin string) (int32, error) {
+	prepare := func(t *testing.T, origin string, config ...string) (int32, error) {
 		t.Helper()
 		checkout := t.TempDir()
-		for _, args := range [][]string{{"init", "--quiet"}, {"remote", "add", "origin", origin}} {
+		commands := [][]string{{"init", "--quiet"}, {"remote", "add", "origin", origin}}
+		if len(config) != 0 {
+			commands = append(commands, append([]string{"config"}, config...))
+		}
+		for _, args := range commands {
 			cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", checkout}, args...)...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("git %v: %v: %s", args, err, out)
@@ -80,6 +84,19 @@ func TestPrepareRefusesEngineEntryOriginsBeforeRefresh(t *testing.T) {
 			t.Fatalf("prepare for ordinary unlisted origin: err=%v, bucket requests=%d, want one source-list read", err, reads)
 		}
 	})
+	const ordinaryURL = "https://mirror.lock/owner/widget.git"
+	const reservedURL = "https://build.lock/owner/widget.git"
+	for _, tc := range []struct{ name, configured, effective string }{
+		{"configured-origin", ordinaryURL, reservedURL},
+		{"effective-origin", reservedURL, ordinaryURL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, err := prepare(t, tc.configured, "url."+tc.effective+".insteadOf", tc.configured)
+			if err == nil || err.Error() != "unlisted: mirror.lock/owner/widget" || reads != 1 {
+				t.Fatalf("prepare with Git rewriting %q to %q: err=%v, bucket requests=%d, want one source-list read for mirror.lock/owner/widget", tc.configured, tc.effective, err, reads)
+			}
+		})
+	}
 	t.Run("scp", func(t *testing.T) {
 		reads, err := prepare(t, "git@build.lock:owner/widget.git")
 		if err == nil || !strings.Contains(err.Error(), `reserved repository host "build.lock"`) || reads != 0 {
