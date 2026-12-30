@@ -269,13 +269,13 @@ func TestEventsBesideTheTurns(t *testing.T) {
 		`{"sessionUpdate":"compaction_update","compactionId":"k2","status":"completed"}`,
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-user (event)
+user (event compaction)
   text: Compaction:
   text: We fixed the test.
-user (event)
+user (event notice)
   text: Warning:
   text: Low disk.⏎2 GiB left.
-user (event)
+user (event compaction)
   text: Compaction:
   text: The earlier conversation was shortened.`)
 }

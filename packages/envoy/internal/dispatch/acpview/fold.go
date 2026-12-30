@@ -75,6 +75,7 @@ type row struct {
 	size       int
 	before     int
 	user       bool
+	event      string
 	message    string
 	deliveryID string
 	author     *shownAuthor
@@ -166,7 +167,7 @@ func (f *fold) add(l line) {
 		f.compaction(l)
 	case "notice":
 		heading := map[string]string{"warning": "Warning:", "error": "Error:"}[u.Severity]
-		f.event(l, "", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
+		f.event(l, "", "notice", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
 	case "_message_state":
 		f.messageState(l)
 	case legionacp.UpdateTurnStarted:
@@ -325,7 +326,7 @@ func (f *fold) messageState(l line) {
 	r.touch(l)
 }
 
-func (f *fold) event(l line, key, heading, body string) *row {
+func (f *fold) event(l line, key, kind, heading, body string) *row {
 	if body == "" {
 		return nil
 	}
@@ -333,7 +334,7 @@ func (f *fold) event(l line, key, heading, body string) *row {
 	if r == nil {
 		f.closeReply(l)
 		r = f.newRow(l, eventPrefix)
-		r.user = true
+		r.user, r.event = true, kind
 		if key != "" {
 			f.events[key] = r
 		}
@@ -359,7 +360,7 @@ func (f *fold) compaction(l line) {
 	case known == nil || known.parts[1].text.String() == compacting:
 		body = "The earlier conversation was shortened."
 	}
-	f.event(l, key, "Compaction:", body)
+	f.event(l, key, "compaction", "Compaction:", body)
 }
 
 func (f *fold) sessionMessage(l line) {
@@ -374,7 +375,7 @@ func (f *fold) sessionMessage(l line) {
 	} else if kid := f.kid(other); kid != nil && kid.title != "" {
 		name = kid.title
 	}
-	f.event(l, "message:"+u.MessageID, heading+name+":", wordsOf(readBlocks(u.Content)))
+	f.event(l, "message:"+u.MessageID, "", heading+name+":", wordsOf(readBlocks(u.Content)))
 }
 
 func (f *fold) replyChunk(l line, kind string) {

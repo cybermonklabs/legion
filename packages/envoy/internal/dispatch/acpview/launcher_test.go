@@ -402,6 +402,7 @@ type shownFrame struct {
 		Role      string `json:"role"`
 		At        int64  `json:"at"`
 		Tie       string `json:"historyTie"`
+		EventKind string `json:"eventKind"`
 		Streaming bool   `json:"streaming"`
 		Delivery  string `json:"dispatchMessageId"`
 		Author    struct {
@@ -511,7 +512,7 @@ func (s *screen) text() string {
 			fmt.Fprintf(&out, " (%s)", strings.TrimSpace(m.State.Name+" "+m.State.Reason))
 		}
 		if strings.HasPrefix(m.ID, "e:") {
-			out.WriteString(" (event)")
+			fmt.Fprintf(&out, " (%s)", strings.TrimSpace("event "+m.EventKind))
 		}
 		if m.Streaming {
 			out.WriteString(" (streaming)")
