@@ -115,6 +115,8 @@ var (
 	// repositories of private projects. The route's caller rule (callerServiceAlone) decides it
 	// in front of every layer that reads the request.
 	CallerProvesNoService = Condition{"caller proves no service"}
+	// ServiceAccountOffRoute is a verified projected account presented to a route without a grant for it.
+	ServiceAccountOffRoute = Condition{"the route does not admit this service account"}
 )
 
 var (

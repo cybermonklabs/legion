@@ -23,11 +23,7 @@
 ["TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument"]	300
 ["TestADismissThatWaitedForAnOwnReplyNamesItsDismissal"]	300
 ["TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal"]	300
-["TestADocumentSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong"]	300
-["TestADocumentSocketBehindIAPOpensOnlyForAPersonWhoReadsTheProject"]	300
-["TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires"]	300
 ["TestADocumentSocketReadsItsProjectOncePerRoomReadInterval"]	300
-["TestADocumentSocketWhoseAssertionExpiredGetsNoRoomUpdateAfterItsEnd"]	300
 ["TestAFullReadCarriesACursorAtTheHorizon"]	300
 ["TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
 ["TestAHiddenCheckAWriteNamesAnswersAsAMissingOne"]	300
@@ -46,8 +42,6 @@
 ["TestAKeyedTokenMintKeepsNoPlaintextAndMintsOnce"]	300
 ["TestAListReadsLineNamesItsWaitForTheListenersSessions"]	300
 ["TestALiveBrokerTokenWithASoundProofIsAccepted"]	300
-["TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong"]	300
-["TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires"]	300
 ["TestALiveSocketWhoseUpgradeReadOutlastsACheckStillOpens"]	300
 ["TestAMachineLoginsOwnTokenIsRefusedAndNeverFilledInFromTheBody"]	300
 ["TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument"]	300
@@ -194,9 +188,7 @@
 ["TestRejectionLogOmitsTheTokensUnverifiedClaims"]	300
 ["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]	300
 ["TestRevokingAReadOnlyPersonalTokenEndsIt"]	300
-["TestServiceTokenActorCarriesVerifiedSubject"]	300
 ["TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken"]	300
-["TestServiceTokenWhoamiNamesTheSubject"]	300
 ["TestSessionAnswersAtACutIgnoreUnreadablePendingPublication"]	300
 ["TestSessionAnswersAtACutRequiresPublicationByTheCut"]	300
 ["TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens"]	300

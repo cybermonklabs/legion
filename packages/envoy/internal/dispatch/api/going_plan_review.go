@@ -63,7 +63,7 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 		return "", nil, false
 	}
 	if signIn.Kind == core.GoingGrantSignIn {
-		if err := s.GoingSignInStands(ctx, pool, signIn, true, core.CurrentGoingMembership); err != nil {
+		if err := s.GoingSignInStands(ctx, pool, signIn, true, core.CurrentGoingHold, core.CurrentGoingMembership); err != nil {
 			var ended core.GoingGrantEnded
 			if errors.As(err, &ended) {
 				core.WriteError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")

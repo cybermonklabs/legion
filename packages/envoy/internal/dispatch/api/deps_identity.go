@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
 type IdentityDepsInput struct {
@@ -18,6 +19,8 @@ type IdentityDepsInput struct {
 	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
+	Standing              identity.StandingReader
+	People                core.PeopleLocks
 }
 
 func newIdentityDeps(input IdentityDepsInput) core.IdentityDeps {
@@ -25,5 +28,8 @@ func newIdentityDeps(input IdentityDepsInput) core.IdentityDeps {
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
 		agentSecretsClient = cipher.New(url, input.AgentSecretsTokenFile)
 	}
-	return core.IdentityDeps{OIDC: input.OIDC, BrokerTokens: input.BrokerTokens, AgentSecrets: agentSecretsClient}
+	return core.IdentityDeps{
+		OIDC: input.OIDC, BrokerTokens: input.BrokerTokens, AgentSecrets: agentSecretsClient,
+		Standing: input.Standing, People: input.People,
+	}
 }

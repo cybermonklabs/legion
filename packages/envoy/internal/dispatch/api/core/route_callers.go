@@ -156,7 +156,7 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			Message: "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories"}
 	case CallerServiceAloneForAPI:
 		return CallerKindFacts{Name: "callerServiceAlone", Auth: "any", code: apicode.ServiceCallerRequired,
-			Message: "only a verified service-account token, or the broker token of an account entry that names no person and no project, reads the covered repositories",
+			Message: "only the broker token of an account entry that names no person and no project reads the covered repositories",
 			Refuses: func(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool { return !provesServiceAlone(actor) }}
 	case CallerSubscriptionRemoverForAPI:
 		return CallerKindFacts{Name: "callerSubscriptionRemover", Auth: "any", code: apicode.OAuthScopeRequired, Path: "session_id",

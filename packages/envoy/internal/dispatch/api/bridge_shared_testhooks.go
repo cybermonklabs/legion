@@ -1054,3 +1054,5 @@ var WithStepActorForTest = withStepActor
 var WriteNodeStateForTest = writeNodeState
 
 var WriteRequestFieldsForTest = writeRequestFields
+
+var RunMaintenancePassForTest = runMaintenancePass

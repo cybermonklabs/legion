@@ -402,7 +402,7 @@ func (s *Server) renewGoingApproval(ctx context.Context, run string, plan int, l
 	if err != nil || approval.Kind != GoingGrantSignIn {
 		return err
 	}
-	return s.GoingSignInStands(ctx, pool, approval, true, refreshGoingMembership)
+	return s.GoingSignInStands(ctx, pool, approval, true, refreshedGoingHold, confirmGoingMembership)
 }
 
 func readGoingApproval(ctx context.Context, q Queryer, run string, plan int, login string, pendingRow *int) (GoingGrant, error) {

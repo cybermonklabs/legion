@@ -10,12 +10,16 @@ GO_LIST = ["TestTheGrantPackagesLinkNoNatsServer"]
 # keep
 POSTGRES = [
     "TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget",
+    "TestAJoiningSessionKeepsTheQuestionsCutoffEarlyOrLateInItsSecond",
     "TestAMissingHoldRowFailsClosed",
     "TestAPostgresOutageRefusesOnlyWhileItLasts",
     "TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken",
     "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
     "TestTheServerEndsALoginOnTheOldPathInTime",
 ]
+
+# keep
+POSTGRES_HOLD_EXPIRY = ["TestAnInFlightHoldAnswerBoundsTheNATSSession"]
 
 # keep
 CLUSTER = [
@@ -262,7 +266,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN),
+        anchored(GO_LIST + POSTGRES + POSTGRES_HOLD_EXPIRY + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]),
@@ -789,6 +793,19 @@ go_test_part(
     args = [
         "-test.run",
         anchored(POSTGRES),
+    ],
+    race = "on",
+    services = ["postgres"],
+)
+
+# keep
+go_test_part(
+    name = "natscallout_postgres_hold_expiry_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES_HOLD_EXPIRY),
     ],
     race = "on",
     services = ["postgres"],

@@ -10,7 +10,8 @@ import (
 
 const projectRepositoriesPattern = "/access/projects/{key}/repositories"
 
-var ErrServiceTokenOffItsRoute = Errorf(apicode.Unauthorized, "invalid bearer token")
+var ServiceTokenOffRouteRefusal = apicode.Refusal{Condition: apicode.ServiceAccountOffRoute, Code: apicode.Unauthorized}
+var ErrServiceTokenOffItsRoute = Errorf(ServiceTokenOffRouteRefusal.Code, "invalid bearer token")
 
 // ServiceSubject identifies a verified service account by subject and issuer name. The issuer
 // name is empty for one bare issuer URL. Both fields must match, since two trusted clusters can
@@ -31,9 +32,8 @@ const (
 )
 
 type serviceSubjectList struct {
-	entries       []ServiceSubject
-	stores        PrivacyStores
-	HeldWhenEmpty bool `json:"-" dispatch:"private"`
+	entries []ServiceSubject
+	stores  PrivacyStores
 }
 
 type serviceSubjectLists [serviceListCount]serviceSubjectList
@@ -42,21 +42,20 @@ func (s *Server) ServiceSubjectLists() serviceSubjectLists {
 	return serviceSubjectLists{
 		serviceListProjectRepositoryReaders: {entries: s.Deps.ProjectRepositoryReaders},
 		serviceListAccessAccounts:           {entries: s.Deps.AccessAccounts},
-		serviceListPrivacyStores:            {stores: s.Deps.PrivacyStores, HeldWhenEmpty: true},
+		serviceListPrivacyStores:            {stores: s.Deps.PrivacyStores},
 		serviceListSessionMoveConsumers:     {entries: s.Deps.SessionMoveConsumers},
 	}
 }
 
-func (lists *serviceSubjectLists) AnySubject() bool {
-	return slices.ContainsFunc(lists[:], func(list serviceSubjectList) bool { return len(list.entries) > 0 || len(list.stores) > 0 })
+func servesServiceToken(served ServiceList) bool {
+	return served == serviceListProjectRepositoryReaders || served == serviceListAccessAccounts
 }
 
-func servesServiceToken(served ServiceList, lists serviceSubjectLists, issuer, subject string) bool {
-	list := lists[served]
-	if !lists.AnySubject() && !list.HeldWhenEmpty {
-		return issuer == ""
+func (s *Server) listsServiceToken(served ServiceList, issuer, subject string) bool {
+	if served != serviceListSessionMoveConsumers && served != serviceListPrivacyStores {
+		return false
 	}
-	return list.Names(ServiceSubject{Issuer: issuer, Subject: subject})
+	return s.ServiceSubjectLists()[served].Names(ServiceSubject{Issuer: issuer, Subject: subject})
 }
 
 func (list serviceSubjectList) Names(subject ServiceSubject) bool {

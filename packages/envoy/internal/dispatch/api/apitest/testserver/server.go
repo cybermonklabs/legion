@@ -189,6 +189,7 @@ type TestServerOptions struct {
 	apitest.GithubTestOptions
 	apitest.DocsTestOptions
 	identityTestOptions
+	Standing identity.StandingReader
 	agentsTestOptions
 	postsTestOptions
 	goingTestOptions
@@ -309,6 +310,8 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	postsInput := postsTestInput(options.postsTestOptions)
 	identityInput := identityTestInput(t, options.identityTestOptions, brokerTokens)
+	identityInput.Standing = options.Standing
+	identityInput.People = peoplestore.NewPgPeopleStore(database.Pool, apitest.TestSigningKey, nil)
 	graphInput := graphTestInput(options.GraphTestOptions)
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                  database,

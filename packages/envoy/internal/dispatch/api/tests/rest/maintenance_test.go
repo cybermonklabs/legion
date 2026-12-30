@@ -33,7 +33,7 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 		pool := storetest.Traced(t, process.Pool, &recorders[i], nil)
 		leases := apitest.SweepLeases(t, process)
 		apitest.RunSweep(t, func(ctx context.Context) {
-			api.RunMaintenanceSweepOnForTest(ctx, timing, pool, api.MaintenanceSweepInterval, leases)
+			api.RunMaintenanceSweepOnForTest(ctx, timing, pool, api.MaintenanceSweepInterval, leases, nil)
 		})
 	}
 

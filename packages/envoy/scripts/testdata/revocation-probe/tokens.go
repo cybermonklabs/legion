@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -92,7 +93,6 @@ type tokensWorld struct {
 	o          options
 	rep        *report
 	iss        *issuer
-	dispatch   *dispatchStand
 	candidate  *broker
 	baseline   *broker
 	clockFile  string
@@ -117,6 +117,9 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 	if err != nil {
 		return err
 	}
+	// The stand answers lee not held with no deadline, as Dispatch's person route leaves
+	// not_held_until unset, and every other person not held with a deadline.
+	dispatch.setNoDeadline(lee)
 	dispatchTokenFile, err := writeSecret(o.dir, "dispatch-access-token", dispatch.token)
 	if err != nil {
 		return err
@@ -143,13 +146,10 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 		"BROKER_SERVICES="+serviceName+"="+servicePodAccount,
 		"BROKER_POD_OPERATORS="+ada+"="+adaOperatorAccount,
 	)
-	// The candidate asks the Dispatch stand-in about holds, and serves a not-held answer only with
-	// a deadline, as an IAP deployment's broker does: the stand puts one on every answer but the
-	// one person it is told to answer without, whom the gate then holds uncheckable.
+	// The candidate asks the Dispatch stand-in about holds.
 	candidateSettings := append(append([]string{}, shared...),
 		"BROKER_PROJECT_ACCESS_URL="+dispatch.url,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+dispatchTokenFile,
-		"BROKER_HOLD_REQUIRES_DEADLINE=true",
 	)
 	stack, err := handshake(ctx, o, map[string][]string{"candidate": candidateSettings, "baseline": shared})
 	if err != nil {
@@ -160,7 +160,7 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 		return err
 	}
 	w := &tokensWorld{
-		o: o, rep: rep, iss: iss, dispatch: dispatch,
+		o: o, rep: rep, iss: iss,
 		candidate: newBroker(stack.Brokers["candidate"]), baseline: newBroker(stack.Brokers["baseline"]),
 		clockFile: stack.ClockFile, apiToken: iss.mint(apiAccount, brokerAudience, ""), key: key,
 		adaUID: newPodUID("ada-worker"), leeUID: newPodUID("lee-worker"), jobUID: newPodUID("job"),
@@ -179,15 +179,10 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 	if err := w.candidate.register(ctx, iss.mint(leePodAccount, brokerAudience, w.leeUID), w.leeSession, registrar); err != nil {
 		return err
 	}
-	// lee's token is exchanged while Dispatch still answers lee with a deadline, and from then on
-	// Dispatch answers lee not held with no deadline: the batch's uncheckable hold, read once the
-	// gate's cache of the earlier answer (projectaccess.CacheTTL, 30 s) has lapsed.
 	leeToken, err := w.candidate.exchange(ctx, key, exchangeForm(iss.mint(leePodAccount, exchangeAudience, w.leeUID), w.leeSession), "")
 	if err != nil {
 		return fmt.Errorf("lee's exchange: %w", err)
 	}
-	dispatch.setNoDeadline(lee)
-	leeUndeadlinedFrom := time.Now()
 
 	staged, stagedAt := w.stageKey(ctx)
 	// The edge rows run seconds after the stack came up, before any row enrolls a pod or opens a
@@ -204,7 +199,6 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 	w.exhaustedRow(ctx)
 	w.cacheExpiryRow(ctx)
 	w.bucketRows(ctx)
-	pause(ctx, time.Until(leeUndeadlinedFrom.Add(31*time.Second)))
 	w.batchRows(ctx, leeToken)
 	w.wholeQueryRow(ctx)
 	if staged != "" {
@@ -1566,7 +1560,7 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 
 func (w *tokensWorld) batchRows(ctx context.Context, leeToken string) {
 	b := w.candidate
-	expected := "one 200 with one item per position in order: ada's live answer, the revoked token's and the unknown string's inactive answers, ada's answer again at the duplicate, 503 HOLD_UNCHECKABLE at lee's (Dispatch answers lee not held with no deadline, which this broker requires: BROKER_HOLD_REQUIRES_DEADLINE) and the job's live answer, each item one of answer or error, and no token echoed; the scalar route answers lee's token 503 HOLD_UNCHECKABLE too"
+	expected := "one 200 with one item per position in order: ada's live answer, not held, with a not_held_until still ahead, the revoked token's and the unknown string's inactive answers, the same answer as ada's at the duplicate, lee's live answer, not held and with no not_held_until key (the stand answers lee not held with no deadline), and the job's live answer, each item one of answer or error, and no token echoed; the scalar route answers lee's token 200 the same way"
 	adaLive, err := w.adaToken(ctx)
 	revoked := ""
 	if err == nil {
@@ -1614,46 +1608,66 @@ func (w *tokensWorld) batchRows(ctx context.Context, leeToken string) {
 		}
 		live := func(i int) bool { a := answerAt(i); return a != nil && a.Active }
 		inactive := func(i int) bool { a := answerAt(i); return a != nil && !a.Active }
-		hold := errorAt(4)
-		uncheckable := hold != nil && hold.Status == http.StatusServiceUnavailable && hold.Code == "HOLD_UNCHECKABLE"
-		// The scalar route's answer for lee's token on the same stack: the hold path both routes
-		// share (oauth.HoldAnswer) must give it the same 503, so a batch that admits lee while
-		// the scalar route refuses lee is the batch path's defect, and a scalar that admits lee
-		// too is a stack that put lee behind no hold check.
+		served := func(a *oauthwire.Introspection) bool {
+			return a != nil && a.Active && !a.Held && a.NotHeldUntil == 0 && a.Session == w.leeSession
+		}
+		// lee's answer on each route, the batch item and the scalar route on the same stack, is
+		// checked against what the stand's answer makes it; the observation says whether one route
+		// or both differ.
 		scalarStatus, scalarAnswer, scalarGot, scalarErr := b.introspect(ctx, leeToken, w.apiToken)
 		scalar := fmt.Sprintf("%d %s", scalarStatus, scalarGot.code())
 		if scalarStatus == http.StatusOK {
-			scalar = fmt.Sprintf("200 active=%t not_held_until=%d", scalarAnswer.Active, scalarAnswer.NotHeldUntil)
+			scalar = fmt.Sprintf("200 active=%t held=%t not_held_until=%d", scalarAnswer.Active, scalarAnswer.Held, scalarAnswer.NotHeldUntil)
 		}
-		scalarUncheckable := scalarErr == nil && scalarStatus == http.StatusServiceUnavailable && scalarGot.code() == "HOLD_UNCHECKABLE"
+		// The typed field reads 0 for an omitted key, an explicit 0 and null alike; the wire leaves
+		// the key out of a not-held answer with no deadline, so each route's raw answer is read too.
+		scalarHasKey := true
+		var scalarRaw map[string]any
+		if json.Unmarshal(scalarGot.body, &scalarRaw) == nil && scalarRaw != nil {
+			_, scalarHasKey = scalarRaw["not_held_until"]
+		}
+		batchHasKey := true
+		var raw struct {
+			Results []struct {
+				Answer map[string]any `json:"answer"`
+			} `json:"results"`
+		}
+		if json.Unmarshal(got.body, &raw) == nil && len(raw.Results) > 4 && raw.Results[4].Answer != nil {
+			_, batchHasKey = raw.Results[4].Answer["not_held_until"]
+		}
+		leeServed := served(answerAt(4)) && errorAt(4) == nil && !batchHasKey
+		scalarServed := scalarErr == nil && scalarStatus == http.StatusOK && served(&scalarAnswer) && !scalarHasKey
 		verdict := ""
 		switch {
-		case scalarUncheckable && !uncheckable:
-			verdict = "; the scalar route refuses lee HOLD_UNCHECKABLE and the batch does not: the batch path's defect"
-		case !scalarUncheckable && !uncheckable:
-			verdict = "; neither route refuses lee HOLD_UNCHECKABLE: the stack put lee behind no uncheckable hold"
+		case scalarServed && !leeServed:
+			verdict = "; the scalar route serves lee and the batch does not: the batch path's defect"
+		case leeServed && !scalarServed:
+			verdict = "; the batch serves lee and the scalar route does not: the scalar path's defect"
+		case !scalarServed && !leeServed:
+			verdict = "; neither route returned lee's expected answer: the stack did not serve Dispatch's not-held answer with no deadline"
 		}
 		service := answerAt(5)
 		described := make([]string, len(items))
 		for i, item := range items {
 			switch {
 			case item.Answer != nil:
-				described[i] = fmt.Sprintf("answer active=%t not_held_until=%d", item.Answer.Active, item.Answer.NotHeldUntil)
+				described[i] = fmt.Sprintf("answer active=%t held=%t not_held_until=%d", item.Answer.Active, item.Answer.Held, item.Answer.NotHeldUntil)
 			case item.Error != nil:
 				described[i] = fmt.Sprintf("error %d %s", item.Error.Status, item.Error.Code)
 			}
 		}
+		first, again := answerAt(0), answerAt(3)
+		same := first != nil && again != nil && reflect.DeepEqual(*first, *again)
+		adaServed := live(0) && first.Session == w.adaSession && !first.Held && first.NotHeldUntil > time.Now().Unix()
 		w.rep.check("tokens.batch.mixed",
-			err == nil && got.status == http.StatusOK && one && !echoed && live(0) && answerAt(0).Session == w.adaSession &&
-				inactive(1) && inactive(2) && uncheckable && scalarUncheckable && service != nil && service.Active && service.Person == "" && service.Service != "",
+			err == nil && got.status == http.StatusOK && one && !echoed && adaServed && same &&
+				inactive(1) && inactive(2) && leeServed && scalarServed && service != nil && service.Active && service.Person == "" && service.Service != "",
 			expected, fmt.Sprintf("HTTP %d, %d items for %d positions: [%s]; a token echoed: %t %s; lee's token on the scalar route: %s %s%s",
 				got.status, len(items), len(positions), strings.Join(described, "; "), echoed, errText(err), scalar, errText(scalarErr), verdict),
 			map[string]any{"items": described, "lee_scalar": scalar})
-		first, again := answerAt(0), answerAt(3)
-		same := first != nil && again != nil && again.Active && again.Session == first.Session && again.Person == first.Person && again.ExpiresAt == first.ExpiresAt
-		w.rep.check("tokens.batch.duplicates", same,
-			"a token named twice is answered at each of its positions, the same answer",
-			fmt.Sprintf("positions 0 and 3 name one token; the same answer at both: %t", same), nil)
+		w.rep.check("tokens.batch.duplicates", err == nil && got.status == http.StatusOK && adaServed && same && errorAt(0) == nil && errorAt(3) == nil,
+			"a token named twice is answered at each of its positions with the same answer: ada's live answer, not held, with a not_held_until still ahead",
+			fmt.Sprintf("positions 0 and 3 name ada's token; ada's answer live, not held, with a not_held_until still ahead: %t; the same answer at both: %t", adaServed, same), nil)
 	}
 
 	oversize := make([]string, oauthwire.MaxIntrospectionBatchTokens+1)

@@ -77,6 +77,7 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		Account:           ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile),
 		Origins:           proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins),
 		Replay:            dpopreplay.NewDPoPProofs(database.Pool),
+		HoldTimingScale:   boot.HoldTimingScale,
 		Address:           auth.ForwardedAddress,
 		ServesReadOnly:    true,
 		ServesResults:     true,

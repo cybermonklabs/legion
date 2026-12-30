@@ -404,7 +404,7 @@ func storedFormatCallerCache(t *testing.T, recorded any, current storedFormatAns
 		t.Fatalf("decode recorded headers: %v", err)
 	}
 	vary := header.Values("Vary")
-	for _, name := range []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"} {
+	for _, name := range []string{"Authorization", "Cookie", "X-Dispatch-User"} {
 		found := false
 		for _, line := range vary {
 			for member := range strings.SplitSeq(line, ",") {

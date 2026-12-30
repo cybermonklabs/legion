@@ -65,7 +65,7 @@ const webkitPhoneRows = [
   /the Inbox count is the same badge in the phone top bar and the drawer/,
   /on a phone the issue page a recording answers draws in WebKit on an iPhone/,
 ];
-const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
+const signInSpecs = /\/(signin|refused-sign-in)\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const dashboardCrossBuildExclusion = new RegExp(
   `(?:^|[ /])${crossBuildSpec.replaceAll(".", "\\.")} (?!.*${sameBuildStoreTitle.source})`

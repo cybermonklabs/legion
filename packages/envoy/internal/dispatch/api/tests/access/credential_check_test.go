@@ -1082,8 +1082,8 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(check), keptEnd, check, client.Open, "the broker token's live socket")
 		transport.FailWith(io.ErrUnexpectedEOF)
 		fake.Set(keptEnd)
-		if closed := client.CloseError(t); closed.Code != contracts.LiveSocketMaxAgeClose {
-			t.Fatalf("unreachable broker closed with %d %q, want %d", closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose)
+		if closed := client.CloseError(t); closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != "credential expired" {
+			t.Fatalf("unreachable broker closed with %d %q, want %d %q", closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose, "credential expired")
 		}
 	})
 

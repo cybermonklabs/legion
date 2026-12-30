@@ -350,7 +350,7 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases)
+		api.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases, nil)
 	}()
 	defer func() {
 		stop()

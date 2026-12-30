@@ -130,7 +130,7 @@ func replacedSessions(form url.Values) []string {
 // whatever the token was told, and why the hub gives the session's program no mail with this token
 // now (oauthwire.Introspection.StoredPath, StoredPathPlace, PathProblem, PathInstall and ListDiffers).
 func (p *Provider) IntrospectStoredPathAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, func(error) {}, true)
+	return p.introspectAs(ctx, token, reader, func(error) {}, true, false)
 }
 
 func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspection) oauthwire.Introspection {

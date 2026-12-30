@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -357,10 +358,12 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		registry := metrics.New()
 		shares, charged := apitest.NewObservedShares(registry, fake)
 		issuer := apitest.NewServiceTokenIssuer(t)
-		handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		options := testserver.TestServerOptions{
 			Store: apitest.FlooredStore(t), Clock: fake, Metrics: registry, Shares: shares,
 			Oidc: issuer.DiscoveredVerifier(t),
-		})
+		}
+		options.AccessAccounts = []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}}
+		handler, _, _, _ := testserver.NewRegisteredTestServer(t, options)
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
 		const jtiA, jtiB = "11111111-aaaa-4333-8444-555555555555", "22222222-bbbb-4333-8444-555555555555"
@@ -372,7 +375,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		tokA, tokB := mintWithJTI(jtiA), mintWithJTI(jtiB)
 		svcReq := func(jwt string) func() *http.Request {
 			return func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=alice@example.com", nil)
 				req.Header.Set("Authorization", "Bearer "+jwt)
 				return req
 			}

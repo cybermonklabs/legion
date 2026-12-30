@@ -259,7 +259,7 @@ else
   fi
   (cd "$dispatch_dir" &&
     env -u PLAYWRIGHT_BASE_URL -u DISPATCH_E2E_REUSE_SERVERS -u DISPATCH_E2E_PROCESSES \
-      -u DISPATCH_E2E_SIGNIN -u DISPATCH_E2E_IDENTITY -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B "${stack[@]}" \
+      -u DISPATCH_E2E_SIGNIN -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B "${stack[@]}" \
       bash e2e/acceptance/with-harness.sh bash "$self" --in-stack "$work") >&2
   [[ -s $work/a.json ]] || stopped="the stack did not come up, or ended before its readings"
 fi

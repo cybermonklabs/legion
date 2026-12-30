@@ -38,7 +38,7 @@ func (rig *LegionStatusRig) requireP0Answer(t *testing.T, credential apitest.P0C
 	t.Helper()
 	switch credential.P0 {
 	case apitest.P0RefusedFirst:
-		apitest.RequireRefused(t, response, http.StatusForbidden, credential.Code)
+		apitest.RequireRefused(t, response, credential.Status, credential.Code)
 		apitest.RequireP0IssueKept(t, rig.Database, key, before)
 	case apitest.P0Refused:
 		apitest.RequireP0Refusal(t, response)
@@ -67,7 +67,7 @@ func p0Create(prefix string) p0IssueWrite {
 		})
 		switch credential.P0 {
 		case apitest.P0RefusedFirst:
-			apitest.RequireRefused(t, response, http.StatusForbidden, credential.Code)
+			apitest.RequireRefused(t, response, credential.Status, credential.Code)
 			RequireNoIssueTitled(t, rig.BrokerTokenRig, title)
 		case apitest.P0Refused:
 			apitest.RequireP0Refusal(t, response)

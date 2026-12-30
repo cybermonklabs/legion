@@ -29,8 +29,10 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	flow.tokenRequests = append(flow.tokenRequests, clientAuthentication(r))
 	c, delay := flow.tokenClock, flow.tokenDelay
+	person := flow.refreshPerson(r.PostForm)
+	personDelay := flow.refreshDelays[person]
 	i.mu.Unlock()
-	if !wait(r, c, delay) {
+	if !wait(r, c, delay) || !wait(r, clock.Real(), personDelay) {
 		return
 	}
 	i.mu.Lock()
@@ -68,6 +70,12 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		default:
 			tokenError(w, failure.status, failure.code)
 		}
+		return
+	}
+	if status := flow.refreshFailures[person]; status != 0 {
+		flow.refreshes++
+		i.mu.Unlock()
+		http.Error(w, http.StatusText(status), status)
 		return
 	}
 	bodyClock, bodyDelay := flow.tokenBodyClock, flow.tokenBodyDelay
@@ -118,7 +126,7 @@ func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, in
 		}
 		if !flow.omitRefresh {
 			refresh = randomValue()
-			flow.grants[refresh] = &refreshGrant{clientID: clientID, claims: maps.Clone(grant.claims)}
+			flow.grants[refresh] = &refreshGrant{clientID: clientID, claims: maps.Clone(grant.claims), email: emailOf(grant.claims)}
 		}
 	case "refresh_token":
 		flow.refreshes++
@@ -143,7 +151,7 @@ func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, in
 		claims = maps.Clone(grant.claims)
 		if !flow.omitRefresh {
 			refresh = randomValue()
-			flow.grants[refresh] = &refreshGrant{clientID: clientID, claims: maps.Clone(grant.claims)}
+			flow.grants[refresh] = &refreshGrant{clientID: clientID, claims: maps.Clone(grant.claims), email: emailOf(grant.claims)}
 		}
 	default:
 		return nil, http.StatusBadRequest, "unsupported_grant_type"
@@ -170,6 +178,22 @@ func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, in
 		body["refresh_token"] = refresh
 	}
 	return body, http.StatusOK, ""
+}
+
+func (f *codeFlow) refreshPerson(form url.Values) string {
+	if form.Get("grant_type") != "refresh_token" {
+		return ""
+	}
+	grant, ok := f.grants[form.Get("refresh_token")]
+	if !ok || grant.email == "" {
+		return ""
+	}
+	return personKey(grant.email)
+}
+
+func emailOf(claims map[string]any) string {
+	email, _ := claims["email"].(string)
+	return email
 }
 
 func writeTokenGrant(w http.ResponseWriter, r *http.Request, body map[string]any, c clock.Clock, delay time.Duration) {

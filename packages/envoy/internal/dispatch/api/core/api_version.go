@@ -35,7 +35,7 @@ func ContextAPIVersion(ctx context.Context) ApiVersion {
 	return ApiV1
 }
 
-func mountedRoute(ctx context.Context) (*ApiRoute, bool) {
+func MountedRoute(ctx context.Context) (*ApiRoute, bool) {
 	served, ok := ctx.Value(MountKey{}).(*Mount)
 	if !ok || served.Route == nil {
 		return nil, false
@@ -49,3 +49,5 @@ func RouteName(ctx context.Context) string {
 	}
 	return ""
 }
+
+var mountedRoute = MountedRoute

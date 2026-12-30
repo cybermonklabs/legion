@@ -98,6 +98,10 @@ var (
 			brokerScopeNotConsentableRefusal, brokerScopesOnDenialRefusal, brokerScopesRequiredRefusal,
 			brokerServiceLogsInWithTokenRefusal,
 		},
+		Mapped: []core.BrokerMappedRefusal{
+			{Status: http.StatusForbidden, Name: "MEMBERSHIP_HELD", Code: apicode.MembershipHeld},
+			{Status: http.StatusServiceUnavailable, Name: "HOLD_UNCHECKABLE", Code: apicode.IdentityUnavailable},
+		},
 		Missing: credentialRequestMissingRefusal,
 	}
 	brokerDismissalCall = core.BrokerCall{
@@ -192,6 +196,11 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	browser := core.BrokerApproverAtBrowser(r)
 	var standing json.RawMessage
 	if input.Code != nil {
+		early, ok := s.checkCredentialDecision(w, r, actor)
+		if !ok {
+			return
+		}
+		early.stop()
 		record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
 		if err != nil {
 			s.writeBrokerLookupError(w, r, err)
@@ -209,11 +218,19 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+	write, ok := s.checkCredentialDecision(w, r, actor)
+	if !ok {
+		return
+	}
+	defer write.stop()
 	decide := client.Deny
 	if input.State == "approved" {
 		decide = client.Approve
 	}
-	decided, err := decide(r.Context(), id, cipher.Decision{Approver: login, Code: input.Code}, browser)
+	decided, err := decide(write.ctx, id, cipher.Decision{Approver: login, Code: input.Code}, browser)
+	if s.refuseDecisionDeadline(w, r, write, err) {
+		return
+	}
 	if err != nil {
 		var brokerErr *cipher.Error
 		if standing != nil && errors.As(err, &brokerErr) &&

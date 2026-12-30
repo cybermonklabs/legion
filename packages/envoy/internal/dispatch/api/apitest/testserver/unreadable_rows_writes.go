@@ -141,11 +141,23 @@ func (s *UnreadableRowSender) CheckPair(t *testing.T, caller apitest.UnreadableR
 	asking := CapabilityRig{Check: s.Rig.BrokerTokenRig}
 	class := apitest.CredentialClass{Name: caller.Name, Request: caller.Request}
 	what := caller.Name + ", the capability check of " + tool + " for " + write.Route
-	hidden := asking.Ask(t, class, tool, map[string]string{target: row.Id}, policy)
-	absent := asking.Ask(t, class, tool, map[string]string{target: s.Missing}, policy)
+	check := func(id string) apitest.Checked {
+		targets := map[string]string{target: id}
+		if caller.OffRoute {
+			return asking.Send(t, class, apitest.CapabilityRequest(class, tool, targets, policy), nil)
+		}
+		return asking.Ask(t, class, tool, targets, policy)
+	}
+	hidden, absent := check(row.Id), check(s.Missing)
 	if want := strings.ReplaceAll(absent.Response.Body.String(), s.Missing, row.Id); hidden.Response.Body.String() != want {
 		t.Errorf("%s: the row %s the caller may not read answers %s, and an id no row holds %s, want one answer but for the id",
 			what, row.Id, strings.TrimSpace(hidden.Response.Body.String()), strings.TrimSpace(absent.Response.Body.String()))
+	}
+	if caller.OffRoute {
+		for _, checked := range []apitest.Checked{hidden, absent} {
+			apitest.RequireRefused(t, checked.Response, http.StatusUnauthorized, "UNAUTHORIZED")
+		}
+		return
 	}
 	if caller.Names == "" && !caller.Delegated {
 		for _, answered := range []apitest.Checked{hidden, absent} {

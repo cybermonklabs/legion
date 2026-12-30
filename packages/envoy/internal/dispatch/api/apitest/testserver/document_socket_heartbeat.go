@@ -102,6 +102,9 @@ func NewDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
+	if config.ServiceAccounts {
+		deps.AccessAccounts = []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}}
+	}
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()

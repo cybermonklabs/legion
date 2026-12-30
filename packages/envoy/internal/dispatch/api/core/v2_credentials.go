@@ -54,7 +54,14 @@ var brokerAccountRefusals = []brokerAccountRefusal{
 type BrokerCall struct {
 	Routes   []string
 	Refusals []apicode.Refusal
+	Mapped   []BrokerMappedRefusal
 	Missing  apicode.Refusal
+}
+
+type BrokerMappedRefusal struct {
+	Status int
+	Name   string
+	Code   apicode.Code
 }
 
 const brokerNotFoundCode = "NOT_FOUND"
@@ -62,6 +69,11 @@ const brokerNotFoundCode = "NOT_FOUND"
 func (call BrokerCall) code(status int, name string) (code apicode.Code, declared bool) {
 	if status == http.StatusNotFound && name == brokerNotFoundCode && !call.Missing.Code.IsZero() {
 		return call.Missing.Code, true
+	}
+	for _, refusal := range call.Mapped {
+		if refusal.Status == status && refusal.Name == name {
+			return refusal.Code, true
+		}
 	}
 	for _, refusal := range call.Refusals {
 		if refusal.Code.Name() == name && refusal.Code.Status() == status {

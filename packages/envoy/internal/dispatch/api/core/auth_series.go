@@ -16,7 +16,6 @@ type authCredential string
 
 const (
 	authCookie        authCredential = "cookie"
-	authIAP           authCredential = "iap"
 	authHeader        authCredential = "header"
 	authPersonalToken authCredential = "personal_token"
 	authBrokerToken   authCredential = "broker_token"
@@ -65,7 +64,7 @@ func (t *AuthTime) Stop() {
 	t.mu.Unlock()
 }
 
-func (t *AuthTime) Name(presented credentialKind, signIn identity.Identity, r *http.Request) {
+func (t *AuthTime) Name(presented CredentialKind, signIn identity.Identity, r *http.Request) {
 	if t == nil {
 		return
 	}
@@ -91,7 +90,7 @@ func (t *AuthTime) Observe() {
 	t.Seconds.Observe(spent.Seconds(), [2]string{"credential", string(credential)})
 }
 
-func authCredentialOf(presented credentialKind, signIn identity.Identity, r *http.Request) authCredential {
+func authCredentialOf(presented CredentialKind, signIn identity.Identity, r *http.Request) authCredential {
 	switch presented {
 	case CredentialSignIn:
 		return signInCredential(signIn, r)
@@ -103,7 +102,7 @@ func authCredentialOf(presented credentialKind, signIn identity.Identity, r *htt
 		return authSharedToken
 	case CredentialServiceToken:
 		return authServiceToken
-	case credentialPersonalToken:
+	case CredentialPersonalToken:
 		return authPersonalToken
 	}
 	return ""
@@ -113,8 +112,6 @@ func signInCredential(signIn identity.Identity, r *http.Request) authCredential 
 	switch signIn.(type) {
 	case nil, identity.NoBrowserIdentity:
 		return authNone
-	case identity.IAPIdentity:
-		return presentedAs(identity.HasIAPAssertion(r), authIAP)
 	case identity.HeaderIdentity:
 		return presentedAs(strings.TrimSpace(r.Header.Get(identity.UserHeader)) != "", authHeader)
 	}

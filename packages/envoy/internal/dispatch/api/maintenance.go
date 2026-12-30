@@ -89,16 +89,23 @@ const maintenanceLease = "suggestion-outcomes"
 
 const DeliveryResumeLease = "delivery-resume"
 
-func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases)
+func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases, checkMembership func(context.Context)) {
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, checkMembership)
 }
 
-func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases) {
+func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases, checkMembership func(context.Context)) {
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		pass, stop := withSweepCutoff(ctx, c, interval)
-		defer stop()
-		maintenancePass(pass, pool)
+		runMaintenancePass(ctx, c, pool, interval, checkMembership)
 	})
+}
+
+func runMaintenancePass(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, checkMembership func(context.Context)) {
+	pass, stop := withSweepCutoff(ctx, c, interval)
+	defer stop()
+	maintenancePass(pass, pool)
+	if checkMembership != nil && ctx.Err() == nil {
+		checkMembership(ctx)
+	}
 }
 
 func maintenancePass(ctx context.Context, pool *store.Pool) {

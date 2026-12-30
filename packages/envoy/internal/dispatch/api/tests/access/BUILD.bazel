@@ -36,7 +36,6 @@ go_test(
         "design_gate_changes_hooks_test.go",
         "document_socket_heartbeat_test.go",
         "handler_errors_test.go",
-        "iap_socket_test.go",
         "identity_cache_test.go",
         "main_test.go",
         "me_inbox_test.go",

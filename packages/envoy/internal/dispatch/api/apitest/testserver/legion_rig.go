@@ -60,16 +60,17 @@ func NewLegionStatusRigOn(t *testing.T, serving TestServerOptions) *LegionStatus
 		{Name: "a project's broker token", Send: broker("a-project-token", apitest.LiveNamedToken(caller.Jkt))},
 		{Name: "a job's named broker token", Send: broker("a-job-named-token", apitest.LiveJobNamedToken(caller.Jkt))},
 		{Name: "a job's public broker token", Send: broker("a-job-public-token", apitest.LiveJobPublicToken(caller.Jkt))},
-		{Name: "a pod's Kubernetes token", Send: bearer(issuer.MintMethod(t, apitest.ServiceTokenAudience), apitest.SessionActor())},
+		{Name: "a pod's Kubernetes token", Verdict: apitest.LegionRefusedFirst, Status: http.StatusUnauthorized, Code: "UNAUTHORIZED",
+			Send: bearer(issuer.MintMethod(t, apitest.ServiceTokenAudience), apitest.SessionActor())},
 		{Name: apitest.LegionBrowserSignIn, Send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, rig.Handler, method, path, body, apitest.BrokerTestPerson)
 		}},
 		{Name: "a personal token holding person", Send: bearer(PersonalTokenHolding(t, rig.Database, model.ScopePerson), apitest.SessionActor())},
 		{Name: apitest.LegionPersonScopedToken, Send: broker("a-person-scoped-token", personScoped)},
 		{Name: apitest.LegionDaemonToken, Send: broker("the-daemon-token", LiveDaemonToken(caller.Jkt))},
-		{Name: "a read-only broker token", Verdict: apitest.LegionRefusedFirst, Code: contracts.DispatchReadOnlyToken,
+		{Name: "a read-only broker token", Verdict: apitest.LegionRefusedFirst, Status: http.StatusForbidden, Code: contracts.DispatchReadOnlyToken,
 			Send: broker("a-read-only-token", apitest.ReadOnlyToken(caller.Jkt))},
-		{Name: "the broker token of a machine nobody signed in on", Verdict: apitest.LegionRefusedFirst, Code: contracts.DispatchSignInRequired,
+		{Name: "the broker token of a machine nobody signed in on", Verdict: apitest.LegionRefusedFirst, Status: http.StatusForbidden, Code: contracts.DispatchSignInRequired,
 			Send: broker("a-service-token", apitest.ServiceOnlyToken(caller.Jkt))},
 	}
 	return rig

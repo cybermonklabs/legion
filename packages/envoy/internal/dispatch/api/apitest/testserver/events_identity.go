@@ -30,6 +30,13 @@ import (
 
 func NewDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake) *apitest.DocumentSocketRig {
 	t.Helper()
+	rig, _ := NewDocumentSocketRigWithServer(t, check, fake)
+	return rig
+}
+
+// NewDocumentSocketRigWithServer also returns the server whose heartbeat checks the rig runs.
+func NewDocumentSocketRigWithServer(t *testing.T, check time.Duration, fake *clocktest.Fake) (*apitest.DocumentSocketRig, *api.ServerForTest) {
+	t.Helper()
 	ctx := context.Background()
 	rig := &apitest.DocumentSocketRig{Pool: oidctest.New(t), Email: "alice@d.example"}
 	const redirect = "https://dispatch.example/auth/callback"
@@ -115,5 +122,5 @@ func NewDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fak
 	rig.ArtifactID = apitest.DecodeBody[struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created).PrimaryArtifactID
-	return rig
+	return rig, served
 }

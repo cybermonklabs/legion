@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -110,7 +111,7 @@ func TestADocumentSocketOpenedByItsCookieClosesOnceTheCookieEnds(t *testing.T) {
 	rig := testserver.NewDocumentSocketTokenRig(t, check, fake)
 	rig.CreateSpec(t)
 	peer := rig.OpenDocument(t, rig.ArtifactID, true, nil)
-	next := apitest.ResolvedThrough(t, fake, fake.Now().Add(check), 4, check, rig.Logins)
+	next := testserver.ResolvedThrough(t, rig.Served, fake, fake.Now().Add(check), 4, check, rig.Logins)
 	peer.Barrier(t)
 	if err := rig.Sessions.RevokeSessions(t.Context(), apitest.DocumentSocketPerson); err != nil {
 		t.Fatal(err)
@@ -251,7 +252,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	peer.Mu.Unlock()
 	peer.Barrier(t)
 
-	apitest.DriveHeartbeats(t, fake, at.Add(heartbeat), 2, heartbeat, 1)
+	testserver.DriveHeartbeats(t, rig.Served, fake, at.Add(heartbeat), 2, heartbeat, 1)
 	select {
 	case <-conn.Ended:
 		t.Fatalf("the socket whose admission outlasted a heartbeat ended after its first heartbeat, want it open")
@@ -385,7 +386,7 @@ func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {
 	}
 	asked := rig.Broker.Count()
 
-	apitest.DriveHeartbeats(t, fake, opened.Add(heartbeat), 3, heartbeat, 2)
+	testserver.DriveHeartbeats(t, rig.Served, fake, opened.Add(heartbeat), 3, heartbeat, 2)
 	if again := rig.Broker.Count() - asked; again < 3 {
 		t.Fatalf("over three checks the sockets asked the broker %d times, want at least once a check: the row does not hold the bucket against the check's own introspections", again)
 	}
@@ -424,4 +425,41 @@ func TestADocumentSocketClosesOnASchemaSwitchWhateverAdmittedIt(t *testing.T) {
 			t.Errorf("%s closed with %d on the schema switch, want %d", socket.name, code, contracts.DocumentSchemaCloseCode)
 		}
 	}
+}
+
+func TestDrivingAHeartbeatWaitsForItsDelayedResolution(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		fake := clocktest.New(time.Now())
+		const heartbeat = time.Second
+		served := &api.ServerForTest{Server: &core.Server{Deps: core.Deps{Clock: fake, CredentialCheck: heartbeat}}}
+		entered, reply := make(chan struct{}), make(chan struct{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		handler := api.ServerWhileCallerResolvesForTest(served, func(*http.Request) error {
+			close(entered)
+			<-reply
+			return nil
+		}, nil, func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		})
+		go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/ws/live", nil))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			testserver.DriveHeartbeats(t, served, fake, fake.Now().Add(heartbeat), 1, heartbeat, 1)
+		}()
+		<-entered
+		testwait.Idle(t, time.Second, "outlast testwait's 10 ms arm check on the bubble clock while the reply is blocked")
+		select {
+		case <-done:
+			t.Error("heartbeat driver returned while the caller's resolution was still waiting for its reply")
+		default:
+		}
+		close(reply)
+		<-done
+		if got := api.ServerHeartbeatChecksForTest(served).Load(); got != 1 {
+			t.Errorf("completed heartbeat checks = %d, want 1", got)
+		}
+	})
 }

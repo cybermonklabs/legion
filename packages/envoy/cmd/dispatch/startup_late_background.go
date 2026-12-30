@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -37,13 +40,10 @@ func (state *startupState) startLateBackgroundLoops() {
 			Workflow:     factsWorkflow,
 		})
 	})
-	maintenanceInterval := api.MaintenanceSweepInterval
-	if boot.MaintenanceSweepInterval > 0 {
-		maintenanceInterval = boot.MaintenanceSweepInterval
-	}
+	maintenanceInterval := boot.maintenanceSweepInterval()
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
 	runner.startJob(jobMaintenanceSweep, func() {
-		api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
+		api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep], state.membershipPass())
 	})
 	runner.startJob(jobDeliveryResume, func() {
 		api.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.SettleDeliveries)
@@ -60,6 +60,23 @@ func (state *startupState) startLateBackgroundLoops() {
 	if runner.recordJob(jobHorizonObserver) {
 		background.StartHorizonObserver()
 	}
+}
+
+func (boot bootConfig) maintenanceSweepInterval() time.Duration {
+	if boot.MaintenanceSweepInterval > 0 {
+		return boot.MaintenanceSweepInterval
+	}
+	return boot.maintenanceSweepTimingScale.Duration(api.MaintenanceSweepInterval)
+}
+
+func (state *startupState) membershipPass() func(context.Context) {
+	cookie, ok := state.requestIdentity.(identity.CookieIdentity)
+	if !ok || cookie.Membership == nil || !cookie.Membership.Holds() {
+		return nil
+	}
+	deps := state.appCtx.APIDeps()
+	pass := identity.MembershipPass{People: state.people, Membership: cookie.Membership, Outliving: api.PassOutlivingAsk(&deps)}
+	return func(ctx context.Context) { pass.Run(ctx) }
 }
 
 func (state *startupState) startEventStoreMigrations() {

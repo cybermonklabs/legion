@@ -75,12 +75,12 @@ func (s *server) brokerTokenLiveFrom(r *http.Request, kept *core.BrokerSocketKep
 	checkCtx, cancel := s.Clock().WithDeadline(r.Context(), from.Add(window))
 	defer cancel()
 
-	_, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
+	caller, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
 	if err == nil {
 		if kept != nil {
 			kept.Set(nextKept)
 		}
-		return nil
+		return s.BrokerTokenHold(checkCtx, caller)
 	}
 	if errors.Is(err, ciphertoken.ErrBrokerUnreachable) && errors.Is(checkCtx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
 		return errCheckPastBound

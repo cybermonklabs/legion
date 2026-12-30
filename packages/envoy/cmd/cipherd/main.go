@@ -403,7 +403,7 @@ func main() {
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
-		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry, RequireDeadline: cfg.HoldRequiresDeadline})
+		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry})
 		exchangeConfig.Hold = holdGate
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
 	} else {
@@ -1787,7 +1787,7 @@ func logIntrospectors(cfg config.Config) {
 func natsIntrospect(provider *oauth.Provider, metrics *natscallout.Metrics) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		reading := metrics.Reading(ctx, natscallout.ReadToken)
-		return provider.IntrospectReading(ctx, token, config.NATSAuthReader(), func(err error) {
+		return provider.IntrospectForNATS(ctx, token, config.NATSAuthReader(), func(err error) {
 			if errors.Is(err, oauth.ErrStoredClaimMalformed) {
 				reading(natscallout.BadRow, nil)
 				return

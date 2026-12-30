@@ -47,12 +47,23 @@ func (r DomainRule) BootLog(issuer, clientID string) {
 	slog.Info("dispatch: signing people in with Google for a Workspace domain", "issuer", redact.URL(issuer), "client_id", clientID, "domain", r.Domain)
 }
 
-func (r DomainRule) EndLog(email, reason string) {
-	slog.Warn("dispatch: sign-in ended: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
+func (r DomainRule) EndLog(email string, mode auth.EndMode, reason string) {
+	switch mode {
+	case auth.EndHold:
+		slog.Warn("dispatch: sign-in ended, and the person's personal tokens and broker credentials are refused until they sign in again: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
+	case auth.EndKeep:
+		slog.Warn("dispatch: sign-in ended, and the refresh token kept for membership checks", "email", email, "reason", reason)
+	default:
+		slog.Warn("dispatch: sign-in ended: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
+	}
 }
 
 func (r DomainRule) CanRefresh(stored string) bool {
 	return stored != ""
+}
+
+func (r DomainRule) Holds() bool {
+	return true
 }
 
 func (r DomainRule) ConfirmSubject(claims oidc.Claims, stored string) error {
@@ -73,10 +84,12 @@ func (r DomainRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, 
 	return nil
 }
 
-func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error {
-	return people.SignInSubject(ctx, email, subject, refreshToken, name)
+func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk) error {
+	_, err := people.SignInSubject(ctx, email, subject, refreshToken, name, hostedDomain, outlives)
+	return err
 }
 
-func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
-	return people.SignInSubjectPrincipal(ctx, email, subject, refreshToken, name, principal)
+func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal auth.Principal) (string, error) {
+	run, _, err := people.SignInSubjectPrincipal(ctx, email, subject, refreshToken, name, hostedDomain, outlives, principal)
+	return run, err
 }

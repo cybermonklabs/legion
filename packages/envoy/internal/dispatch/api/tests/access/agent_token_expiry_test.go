@@ -300,11 +300,11 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 
 	lock, err := database.Pool.Begin(context.Background())
 	if err != nil {
-		t.Fatalf("begin the row lock: %v", err)
+		t.Fatalf("begin the lookup lock: %v", err)
 	}
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(context.Background(), `select 1 from `+kind.table+` where id = $1 for update`, minted.ID); err != nil {
-		t.Fatalf("lock the token's row: %v", err)
+	if _, err := lock.Exec(context.Background(), `lock table `+kind.table+` in access exclusive mode`); err != nil {
+		t.Fatalf("lock the token's table: %v", err)
 	}
 	whoami := func() <-chan *httptest.ResponseRecorder {
 		answer := make(chan *httptest.ResponseRecorder, 1)
@@ -314,12 +314,12 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 		return answer
 	}
 	answers := []<-chan *httptest.ResponseRecorder{whoami()}
-	apitest.WaitUntil(t, "the first request's write of the token's use to wait on the row lock", func() bool { return apitest.LockWaiters(t, database) > 0 })
+	apitest.WaitUntil(t, "the first request's token lookup to wait on the table lock", func() bool { return apitest.LockWaiters(t, database) > 0 })
 	fake.Advance(left + time.Second)
 	answers = append(answers, whoami())
 	apitest.WaitUntil(t, "both requests to wait on the first one's lookup", func() bool { return requestsWaitingOnATokenFlight() == 2 })
 	if err := lock.Rollback(context.Background()); err != nil {
-		t.Fatalf("let the row lock go: %v", err)
+		t.Fatalf("let the lookup lock go: %v", err)
 	}
 	for n, answer := range answers {
 		response := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer)
@@ -386,15 +386,16 @@ func lookupsWaitingForAConnection() int {
 
 // A request whose token's expiry comes while both of its lookups run late is refused 401
 // TOKEN_EXPIRED, not 500: on a store whose now() stands still (databaseClockAt), a transaction
-// holds the row of a token whose use is due, so the request's lookup reads the token live and its
-// write of the token's use waits. The identity cache's clock moves identity.IdentityCacheTTL, and
-// a second transaction asks for the whole table, which queues it behind the first and the waiting
-// write. Once the first lets the row go, the write commits and the lookup answers the token live
-// but as old as an entry may stand, so the request looks it up once more
+// holds the whole table, so the request's lookup of a live token waits. The identity cache's clock
+// moves identity.IdentityCacheTTL, and a second transaction asks for the whole table, which queues
+// it behind the first and the waiting lookup. Once the first commits, the lookup answers the token
+// live but as old as an entry may stand, so the request looks it up once more
 // (identity.Cache.JoinToken), and that lookup queues behind the second transaction. It moves the
 // token's expires_at to 2 seconds after the database's clock, the cache's clock moves
 // IdentityCacheTTL again, and it commits: the lookup answers late and live again, with an
 // ExpiresBy the cache's clock has passed, so the request is refused as any past its expiry is.
+// The lookup records no use (TokenUse.Record writes it after the hold check), so a lock on the
+// table, not on the use write, is what holds the first lookup.
 //
 // Control: JoinToken counting a token whose ExpiresBy the cache has reached as admitting answers
 // identity.ErrStaleAnswer, and the request 500.
@@ -408,12 +409,19 @@ func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T)
 	kind := tokenKinds[0]
 	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "expires during two late lookups", kind.scopes, nil)
 
-	releaseRow := apitest.HoldLock(t, database, `select 1 from `+kind.table+` where id = $1 for update`, minted.ID)
+	first, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that locks the table for the first lookup: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = first.Rollback(context.Background()) })
+	if _, err := first.Exec(ctx, `lock table `+kind.table+` in access exclusive mode`); err != nil {
+		t.Fatalf("lock the whole table for the first lookup: %v", err)
+	}
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answer <- apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, minted.Token)
 	}()
-	apitest.WaitForLockWait(t, database, "update "+kind.table+" set last_used_at%", answer)
+	apitest.WaitForLockWait(t, database, "%from "+kind.table+"%where token_hash%", answer)
 	fake.Advance(identity.IdentityCacheTTL)
 
 	table, err := database.Pool.Begin(ctx)
@@ -427,7 +435,9 @@ func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T)
 		locked <- err
 	}()
 	apitest.WaitForLockWait(t, database, "lock table "+kind.table+"%", answer)
-	releaseRow()
+	if err := first.Commit(ctx); err != nil {
+		t.Fatalf("commit the transaction that locks the table for the first lookup: %v", err)
+	}
 	if err := testwait.Receive(t, "the lock of the whole table", locked); err != nil {
 		t.Fatalf("lock the whole table: %v", err)
 	}

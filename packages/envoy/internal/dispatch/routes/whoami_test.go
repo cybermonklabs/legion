@@ -35,8 +35,9 @@ import (
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
 //
-// The tests that read GET /auth/whoami's event_head off a real event log open a database of their
-// own (storetest.Open); the rest of this package's tests hold none.
+// The tests that read GET /auth/whoami's event_head off a real event log, and the others that
+// need a database, open one of their own (storetest.Open); the rest of this package's tests hold
+// none.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))

@@ -137,12 +137,12 @@ func TestDispatchRefusesAnEntranceItHasNoOriginFor(t *testing.T) {
 			a := dispatchEntranceArgs()
 			a.LoadBalancerSourceRanges = []string{"35.191.0.0/16", "0.0.0.0/0"}
 			return a
-		}, `loadBalancerSourceRanges[1] "0.0.0.0/0" admits every address to 8766, past the load balancer and IAP alike`},
+		}, `loadBalancerSourceRanges[1] "0.0.0.0/0" admits every address to 8766, past the load balancer: name the load balancer's own ranges`},
 		{"the whole IPv6 space", "loadBalancerSourceRanges", func() *gcp.DispatchArgs {
 			a := dispatchEntranceArgs()
 			a.LoadBalancerSourceRanges = []string{"::/0"}
 			return a
-		}, `loadBalancerSourceRanges[0] "::/0" admits every address to 8766, past the load balancer and IAP alike`},
+		}, `loadBalancerSourceRanges[0] "::/0" admits every address to 8766, past the load balancer: name the load balancer's own ranges`},
 		{"an issuer with an empty query", "oidcIssuer", func() *gcp.DispatchArgs {
 			a := dispatchEntranceArgs()
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, dispatchOidcIssuer+"?"

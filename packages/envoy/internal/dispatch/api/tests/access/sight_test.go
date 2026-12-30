@@ -191,6 +191,81 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Run("no project private", func(t *testing.T) { walk(t, false) })
 }
 
+func TestRestrictedMemberGetsTheLandedSightRefusals(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewSightFixture(t)
+	for _, target := range []string{
+		"/api/v2/projects/HIDDEN/exclusion-roster",
+		"/api/v1/agents/missing-session/messages?limit=bad",
+		"/api/v2/agents/missing-session/messages",
+		"/api/v1/me/replies?limit=bad",
+		"/api/v2/me/threads",
+		"/api/v2/asks",
+	} {
+		t.Run(target, func(t *testing.T) {
+			got := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightRestricted)
+			if got.Code != http.StatusForbidden || apitest.GateRefusalOf(got).Code != apicode.RestrictedMember.Name() {
+				t.Fatalf("restricted caller got %d %s; want 403 RESTRICTED_MEMBER before the handler reads", got.Code, got.Body)
+			}
+		})
+	}
+}
+
+func TestRestrictedMemberCannotProbeAsksWaitingOnLogin(t *testing.T) {
+	t.Parallel()
+	const (
+		restricted = "carol@example.com"
+		signedIn   = "bob@example.com"
+		unknown    = "nobody-signed-in@example.com"
+	)
+	var lookups atomic.Int64
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Tracer: waitingOnLoginTracer{lookups: &lookups},
+	})
+	apitest.CreateTestProject(t, handler, "HOME")
+	testserver.SeedMember(t, database, deps, restricted, "restricted", "")
+	testserver.SeedMember(t, database, deps, signedIn, "full", "")
+
+	target := func(login string) string { return "/api/v2/asks?waiting_on=" + login }
+	known := apitest.DispatchRequest(t, handler, http.MethodGet, target(signedIn), nil, restricted)
+	missing := apitest.DispatchRequest(t, handler, http.MethodGet, target(unknown), nil, restricted)
+	for login, answer := range map[string]*httptest.ResponseRecorder{signedIn: known, unknown: missing} {
+		if answer.Code != http.StatusForbidden || apitest.GateRefusalOf(answer).Code != apicode.RestrictedMember.Name() {
+			t.Errorf("restricted waiting_on=%s: %d %s, want 403 RESTRICTED_MEMBER", login, answer.Code, answer.Body.String())
+		}
+	}
+	if known.Body.String() != missing.Body.String() {
+		t.Errorf("restricted answers differ: signed-in %q, unknown %q", known.Body.String(), missing.Body.String())
+	}
+	if got := lookups.Load(); got != 0 {
+		t.Errorf("restricted filter looked up %d target logins in people, want none", got)
+	}
+
+	before := lookups.Load()
+	fullKnown := apitest.DispatchRequest(t, handler, http.MethodGet, target(signedIn), nil, signedIn)
+	if fullKnown.Code != http.StatusOK {
+		t.Errorf("full member with a signed-in login: %d %s, want 200", fullKnown.Code, fullKnown.Body.String())
+	}
+	fullMissing := apitest.DispatchRequest(t, handler, http.MethodGet, target(unknown), nil, signedIn)
+	if fullMissing.Code != http.StatusBadRequest || apitest.GateRefusalOf(fullMissing).Code != apicode.AssigneeNotAllowed.Name() {
+		t.Errorf("full member with an unknown login: %d %s, want 400 ASSIGNEE_NOT_ALLOWED", fullMissing.Code, fullMissing.Body.String())
+	}
+	if got := lookups.Load() - before; got != 2 {
+		t.Errorf("full member looked up %d target logins in people, want two (tracer control)", got)
+	}
+}
+
+type waitingOnLoginTracer struct{ lookups *atomic.Int64 }
+
+func (tr waitingOnLoginTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "select exists(select 1 from people where email = $1)") {
+		tr.lookups.Add(1)
+	}
+	return ctx
+}
+
+func (waitingOnLoginTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)

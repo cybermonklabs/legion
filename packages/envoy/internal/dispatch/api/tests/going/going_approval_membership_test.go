@@ -52,7 +52,7 @@ func newRenewableCommandWitness(t *testing.T) (testserver.CommandWitness, *oidct
 	person := api.ServerDepsForTest(w.Server).Identity.(identity.CookieIdentity)
 	rule := identity.DomainRule{Domain: domain}
 	person.Membership.SignIn, person.Membership.Rule = &hookedFlow{CodeFlow: flow}, rule
-	if err := rule.WriteSignIn(ctx, person.Membership.People, apitest.CommandWitnessAlice, signedIn.Claims.Subject, signedIn.RefreshToken, signedIn.Claims.Name); err != nil {
+	if err := rule.WriteSignIn(ctx, person.Membership.People, apitest.CommandWitnessAlice, signedIn.Claims.Subject, signedIn.RefreshToken, signedIn.Claims.Name, signedIn.Claims.HostedDomain, nil); err != nil {
 		t.Fatalf("fixture: record issuer sign-in: %v", err)
 	}
 	generation, found, err := person.Sessions.CurrentSessionGeneration(ctx, apitest.CommandWitnessAlice)
@@ -232,7 +232,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				issuer.RevokeGrants()
 				again := signInWithIssuer(t, issuer, flow.CodeFlow)
 				signInAgain := func() {
-					if err := person.Membership.Rule.WriteSignIn(ctx, person.Membership.People, session.Login, again.Claims.Subject, again.RefreshToken, again.Claims.Name); err != nil {
+					if err := person.Membership.Rule.WriteSignIn(ctx, person.Membership.People, session.Login, again.Claims.Subject, again.RefreshToken, again.Claims.Name, again.Claims.HostedDomain, nil); err != nil {
 						t.Errorf("fixture: record the newer sign-in: %v", err)
 					}
 					if tc.againLapsed {

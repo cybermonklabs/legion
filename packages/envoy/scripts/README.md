@@ -2947,11 +2947,10 @@ directory that only their owner can read, and in the probe's memory.
 ### Tokens rows
 
 The candidate runs refresh60/access900/device900, with its introspection clock 1 s ahead.
-It asks the probe's Dispatch stand-in about holds with `BROKER_HOLD_REQUIRES_DEADLINE=true`, as an
-IAP deployment's broker does. The stand-in answers every person not held until an hour after the
-answer's `as_of`, except lee, whom it answers not held with no deadline once lee's token is
-issued, so the gate holds lee uncheckable. The in-process batch test sets up its uncheckable
-person the same way.
+It asks the probe's Dispatch stand-in about holds. The stand-in answers every person a full member,
+not held, until an hour after the answer's `as_of`, except lee, whom it answers not held with no
+deadline, as Dispatch's person route leaves `not_held_until` unset. The broker serves lee with no
+`not_held_until`.
 
 The candidate alone also has the broker's edge. The script sets `BROKER_EDGE_LISTEN_ADDR` to a
 loopback port of the kernel's choice, `BROKER_EDGE_URL` to `http://edge.broker.example` (an origin
@@ -2998,8 +2997,8 @@ is read by its row count alone, because the serving clock moves its beat every
 | `tokens.bucket.bounded` | The drain's 200s stay within the bucket from above. Up to each 200's arrival, the 200s number at most the literal burst 22,400 plus the literal rate 2,800 for each second from the first request's send to that arrival, and at least one 200 arrives. Every 200 of the drain counts, those that arrive while the controls are in flight among them. Of 200s that arrive at the same time, the last carries the full count. The observation names the count, the time from the first send to the last 200, and the largest excess over the bound, or else the smallest headroom under it, with the 200 and the time it is at. |
 | `tokens.bucket.approval-control` | The drain continues while controls are in flight and receives at least one 429 then. From that address, `GET /v1/pending?approver=<person>` answers 200, lookup of a real pending machine-login code answers 200, and an unsigned approval-page GET answers 302 to sign in. |
 | `tokens.bucket.signin-control` | With the drain still running during the controls and answered 429, `GET /signin/status` from that address answers 200. |
-| `tokens.batch.mixed` | One 200 with one item per position, in order: live, inactive, inactive for an unknown string, a duplicate, 503 `HOLD_UNCHECKABLE` for lee, and a job's live answer. No token is echoed. The scalar route also answers lee's token 503 `HOLD_UNCHECKABLE`. The observation names lee's scalar answer and says whether a mismatch is the batch path's or the stack's. |
-| `tokens.batch.duplicates` | A token named twice gets the same answer at each of its positions. |
+| `tokens.batch.mixed` | One 200 with one item per position, in order: live (with its `not_held_until`), inactive, inactive for an unknown string, a duplicate, lee's live answer (not held, no `not_held_until`), and a job's live answer. No token is echoed. The scalar route answers lee's token 200 the same way. The observation names lee's scalar answer and says whether the batch route, the scalar route or both differ from lee's expected answer. |
+| `tokens.batch.duplicates` | A token named twice gets the same answer at each of its positions: ada's live answer, not held, with a `not_held_until` still ahead. |
 | `tokens.batch.oversize` | A batch of 50,001 tokens is refused whole, 400. |
 | `tokens.batch.whole-query-failure` | While the database takes no connections, a batch is refused whole, 503 `DATABASE_UNAVAILABLE`, with no partial result, and it is answered 200 again afterward. |
 

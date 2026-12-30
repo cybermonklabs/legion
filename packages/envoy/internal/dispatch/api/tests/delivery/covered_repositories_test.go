@@ -27,9 +27,9 @@ func coveredRepos(answer core.PageForTest[api.CoveredRepositoryForTest]) []strin
 	return repos
 }
 
-func readCoveredRepositories(t *testing.T, handler http.Handler, target, token string) core.PageForTest[api.CoveredRepositoryForTest] {
+func readCoveredRepositories(t *testing.T, rig *testserver.BrokerTokenRig, caller *testserver.BrokerCaller, target, token string) core.PageForTest[api.CoveredRepositoryForTest] {
 	t.Helper()
-	response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
+	response := rig.Serve(caller.Presenting(t, http.MethodGet, target, token, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as a service: %d %s", target, response.Code, response.Body.String())
 	}
@@ -38,8 +38,11 @@ func readCoveredRepositories(t *testing.T, handler http.Handler, target, token s
 
 func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *testing.T) {
 	t.Parallel()
-	issuer := apitest.NewServiceTokenIssuer(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, database := rig.Handler, rig.Database
+	caller := testserver.NewBrokerCaller(t)
+	const token = "an-account-reading-covered-repositories"
+	rig.Broker.Says(token, apitest.PersonlessAccountToken(caller.Jkt))
 	apitest.WritePullRequestHeads(t, database,
 		apitest.PullRequestHead{Repo: "Acme/Gadgets", Number: 1, State: "open"},
 		apitest.PullRequestHead{Repo: "acme/gadgets", Number: 2, State: "merged"},
@@ -56,9 +59,8 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 	}
 
 	want := []string{"acme/gadgets", "acme/old-widgets", "acme/widgets", "beta/merged-only", "omega/defaults-only", "zeta/closed-only"}
-	token := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 	for _, version := range []string{"/api/v2", "/api/v1"} {
-		answer := readCoveredRepositories(t, handler, version+"/covered-repositories", token)
+		answer := readCoveredRepositories(t, rig, caller, version+"/covered-repositories", token)
 		if got := coveredRepos(answer); !slices.Equal(got, want) {
 			t.Errorf("GET %s/covered-repositories = %q, want %q", version, got, want)
 		}
@@ -71,8 +73,11 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 
 func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *testing.T) {
 	t.Parallel()
-	issuer := apitest.NewServiceTokenIssuer(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
+	rig := testserver.NewBrokerTokenRig(t)
+	database := rig.Database
+	caller := testserver.NewBrokerCaller(t)
+	const token = "an-account-paging-covered-repositories"
+	rig.Broker.Says(token, apitest.PersonlessAccountToken(caller.Jkt))
 	const stored = 205
 	apitest.SeedExec(t, database, "205 open heads, one repository each", `
 		insert into pull_request_heads (repo, number, head_sha, state)
@@ -80,7 +85,6 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 		from generate_series(1, $1::int) n
 	`, stored)
 	repo := func(n int) string { return fmt.Sprintf("owner/repo-%03d", n) }
-	token := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 
 	for _, page := range []struct {
 		query                string
@@ -95,7 +99,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 		{query: "?offset=1000", limit: 50, offset: 1000, count: 0},
 	} {
 		target := "/api/v2/covered-repositories" + page.query
-		answer := readCoveredRepositories(t, handler, target, token)
+		answer := readCoveredRepositories(t, rig, caller, target, token)
 		if answer.Items == nil {
 			t.Errorf("GET %s answered items null, want an array", target)
 		}
@@ -122,7 +126,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 		{"?offset=-1", apicode.InvalidOffset},
 	} {
 		target := "/api/v2/covered-repositories" + refused.query
-		response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
+		response := rig.Serve(caller.Presenting(t, http.MethodGet, target, token, nil))
 		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != refused.code.Name() {
 			t.Errorf("GET %s answered %d %s, want 400 %s", target, response.Code, response.Body.String(), refused.code.Name())
 		}
@@ -130,7 +134,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 
 	for _, version := range []string{"/api/v2", "/api/v1"} {
 		target := version + "/covered-repositories?repo=acme/widgets"
-		response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
+		response := rig.Serve(caller.Presenting(t, http.MethodGet, target, token, nil))
 		refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() ||
 			refusal.Key != "repo" || !slices.Equal(refusal.Declared, []string{"limit", "offset", "session"}) {
@@ -182,7 +186,7 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
 			},
-			status: http.StatusOK,
+			status: http.StatusUnauthorized, code: apicode.Unauthorized,
 		},
 		{
 			name:   "an account entry's broker token, naming a service and no person under the project scope named",

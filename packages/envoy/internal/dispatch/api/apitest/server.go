@@ -230,7 +230,7 @@ func FinishTestServerCleanup(t testing.TB, what string, finish func(context.Cont
 	}
 }
 
-func AwaitArmedAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time) {
+func AwaitArmedAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time) {
 	t.Helper()
 	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
 		armed := fake.Armed()
@@ -238,7 +238,7 @@ func AwaitArmedAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time)
 	})
 }
 
-func AwaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time, count int) {
+func AwaitArmedCountAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time, count int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s armed %d times for %s", what, count, at.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
 		armed := fake.Armed()

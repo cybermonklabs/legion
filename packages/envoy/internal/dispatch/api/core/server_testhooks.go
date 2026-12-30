@@ -39,6 +39,15 @@ type TestHooks struct {
 	// a rollback. register wires it into the server's own seam (Server.BeforeDeliveryCommit),
 	// which takes the transaction too.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	// BrokerTokenAdmitted runs after broker-token admission. Go tests set it to observe
+	// that point while the request still owns the admitted identity.
+	BrokerTokenAdmitted func(context.Context)
+}
+
+func (h TestHooks) noteBrokerTokenAdmission(ctx context.Context) {
+	if h.BrokerTokenAdmitted != nil {
+		h.BrokerTokenAdmitted(ctx)
+	}
 }
 
 type ServerHooks struct {

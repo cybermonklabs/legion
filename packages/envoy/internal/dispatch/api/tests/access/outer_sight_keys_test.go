@@ -81,7 +81,7 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 		return rig.Caller.Presenting(t, method, path, personBroker, body)
 	}}}
 	sharedAgent := apitest.UnreadableRowCaller{Name: "the shared agent token, naming another session", NamesSession: true, Scopeless: true, Request: bearer("agent-token")}
-	agents := []apitest.UnreadableRowCaller{sharedAgent, {Name: "a service-account token of the bare issuer, naming another session", NamesSession: true, Scopeless: true,
+	agents := []apitest.UnreadableRowCaller{sharedAgent, {Name: "a service-account token of the bare issuer, naming another session", NamesSession: true, Scopeless: true, OffRoute: true,
 		Request: bearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))}}
 	readers := []apitest.UnreadableRowCaller{browser, personalToken}
 	var callerNames []string

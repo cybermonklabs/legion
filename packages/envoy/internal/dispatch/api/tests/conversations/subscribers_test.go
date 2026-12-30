@@ -1720,7 +1720,6 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	}
 	unproven := []struct{ name, token string }{
 		{"the shared token", "agent-token"},
-		{"a service account's token", issuer.MintMethod(t, apitest.ServiceTokenAudience)},
 		{"a personal token without the person scope", testserver.PersonalTokenHolding(t, rig.database)},
 	}
 	person := testserver.PersonalTokenHolding(t, rig.database, model.ScopePerson)
@@ -1781,6 +1780,16 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			name: credential.name + " that names no session", send: bearer(credential.token, map[string]any{}), code: apicode.OAuthScopeRequired,
 			words: "This credential proves no session, so this removal is refused. " +
 				"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.",
+		})
+	}
+	serviceToken := issuer.MintMethod(t, apitest.ServiceTokenAudience)
+	for _, named := range []struct {
+		name string
+		body map[string]any
+	}{{"names " + session, naming(session)}, {"names " + another, naming(another)}, {"names no session", map[string]any{}}} {
+		refusals = append(refusals, refusal{
+			name: "a service account's token that " + named.name, send: bearer(serviceToken, named.body),
+			code: apicode.Unauthorized, words: "invalid bearer token",
 		})
 	}
 	count := func(t *testing.T, where string) int {
@@ -1968,6 +1977,13 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 				}
 			})
 		}
+		t.Run("a follow of "+followed.name+"/a service account's token", func(t *testing.T) {
+			follow(t)
+			refused := bearer(serviceToken, naming(session))(t, http.MethodDelete, path)
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusUnauthorized || code != apicode.Unauthorized.Name() || !follows(t) {
+				t.Fatalf("status=%d body=%s, want 401 UNAUTHORIZED and the follow kept", refused.Code, refused.Body.String())
+			}
+		})
 	}
 
 	for _, credential := range unproven {
@@ -1996,6 +2012,38 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the open requests/a service account's token", func(t *testing.T) {
+		place, requests := rig.places[0], "/api/v2/agents/"+session+"/unsubscribe-requests"
+		rig.Follow(session, place.topic)
+		rig.requireUnsubscribeTaken(t, "the press", place, session, rig.press(t, place, session))
+		open := func() unsubscribeRequestPage {
+			t.Helper()
+			read := bearer("agent-token", nil)(t, http.MethodGet, requests)
+			if read.Code != http.StatusOK {
+				t.Fatalf("read the open requests with the shared token: status=%d body=%s, want 200", read.Code, read.Body.String())
+			}
+			return apitest.DecodeBody[unsubscribeRequestPage](t, read)
+		}
+		before := open()
+		if len(before.Items) == 0 {
+			t.Fatal("the session has no open request after a press")
+		}
+		for _, sent := range []struct {
+			what, method, path string
+			body               map[string]any
+		}{
+			{"read the open requests", http.MethodGet, requests, nil},
+			{"report a request", http.MethodPut, requests + "/" + before.Items[0].EventID + "/report", naming(session)},
+		} {
+			refused := bearer(serviceToken, sent.body)(t, sent.method, sent.path)
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusUnauthorized || code != apicode.Unauthorized.Name() {
+				t.Errorf("%s: status=%d body=%s, want 401 UNAUTHORIZED", sent.what, refused.Code, refused.Body.String())
+			}
+		}
+		if after := open(); after.Total != before.Total {
+			t.Fatalf("%d requests are open after a refused report of %d", after.Total, before.Total)
+		}
+	})
 }
 
 func (event subscriptionEvent) by(t *testing.T) model.Actor {

@@ -139,10 +139,11 @@ func TestADocumentSocketResolvesOnlyItsSupportedBearer(t *testing.T) {
 		t.Errorf("the document sockets asked the service-account verifier %d times, want none", verified)
 	}
 
-	for _, authorization := range []string{"Bearer " + writer, "Bearer " + serviceAccount} {
-		if whoami := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, authorization, "")); whoami.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/whoami on the same server: status=%d body=%s", whoami.Code, whoami.Body.String())
-		}
+	if whoami := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+writer, "")); whoami.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/whoami on the same server: status=%d body=%s", whoami.Code, whoami.Body.String())
+	}
+	if person := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/access/person?person="+apitest.DocumentSocketPerson, nil, "Bearer "+serviceAccount, "")); person.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/access/person by the listed service account on the same server: status=%d body=%s", person.Code, person.Body.String())
 	}
 	if rig.ServiceVerifies.Calls.Load() == 0 {
 		t.Fatalf("the API on the same server read the service-account bearer with %d verifications, want at least one: the records do not see this server's reads",

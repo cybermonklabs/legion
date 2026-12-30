@@ -25,6 +25,7 @@ const (
 type LegionCredential struct {
 	Name    string
 	Verdict legionVerdict
+	Status  int
 	Code    string
 	Send    func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 }

@@ -15,7 +15,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -109,7 +108,10 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		t.Parallel()
 		registry := metrics.New()
 		issuer := apitest.NewServiceTokenIssuer(t)
-		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Metrics: registry, Oidc: issuer.Verifier(t)})
+		options := testserver.TestServerOptions{Metrics: registry}
+		options.Oidc = issuer.Verifier(t)
+		options.AccessAccounts = []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}}
+		handler, _, _ := testserver.NewTestServer(t, options)
 		personal := apitest.MintAgentToken(t, handler).Token
 		serviceAccount := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 		for _, row := range []authRow{
@@ -123,7 +125,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 				return apitest.AgentRequest(t, handler, http.MethodGet, whoamiTarget, nil, "agent-token")
 			}},
 			{"a service-account token", core.AuthServiceTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
-				return apitest.AgentRequest(t, handler, http.MethodGet, whoamiTarget, nil, serviceAccount)
+				return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/access/person?person=alice@example.com", nil, serviceAccount)
 			}},
 			{"no credential", core.AuthNoneForTest, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, handler, http.MethodGet, whoamiTarget, nil, "")
@@ -199,21 +201,6 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		rig.Broker.Says(presented, apitest.LiveNamedToken(caller.Jkt))
 		authRow{"a broker-issued token", core.AuthBrokerTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 			return rig.Serve(caller.Presenting(t, http.MethodGet, whoamiTarget, presented, nil))
-		}}.requireTimedOnce(t, registry)
-	})
-	t.Run("on an IAP server", func(t *testing.T) {
-		t.Parallel()
-		registry := metrics.New()
-		database := storetest.Open(t)
-		keys := apitest.NewIAPSocketKeys(t, database, clock.Real())
-		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Metrics: registry, Identity: keys.Identity})
-		assertion := keys.Assertion(t, time.Now().Add(9*time.Minute))
-		authRow{"an IAP assertion", core.AuthIAPForTest, http.StatusOK, func() *httptest.ResponseRecorder {
-			request := apitest.NewDispatchRequest(t, http.MethodGet, whoamiTarget, nil, "")
-			maps.Copy(request.Header, assertion)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			return response
 		}}.requireTimedOnce(t, registry)
 	})
 }
@@ -295,7 +282,7 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 			upgraded := authCounts(t, registry)
 			requireAuthMoved(t, socket.name+"'s upgrade", before, upgraded, map[core.AuthCredentialForTest]int64{core.AuthCookieForTest: 1})
 
-			apitest.ResolvedThrough(t, fake, opened.Add(check), 20, check, rig.Logins)
+			testserver.ResolvedThrough(t, rig.Served, fake, opened.Add(check), 20, check, rig.Logins)
 			requireAuthMoved(t, fmt.Sprintf("20 checks of %s", socket.name), upgraded, authCounts(t, registry), map[core.AuthCredentialForTest]int64{})
 		})
 	}

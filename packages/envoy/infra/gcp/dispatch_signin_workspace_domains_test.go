@@ -55,8 +55,6 @@ func TestDispatchRefusesASignInWorkspaceDomainsItCannotServe(t *testing.T) {
 		inSandbox = "signInWorkspaceDomains configures browser sign-in, which needs an https origin, the tailnet inputs' or publicOrigin: without either " +
 			"Dispatch is reached at an in-cluster http:// address, which no OAuth provider takes as a redirect origin, so no browser could sign in; " +
 			"unset signInWorkspaceDomains, or set the tailnet inputs or publicOrigin"
-		besideIAP = "signInWorkspaceDomains configures Google sign-in, which iapAudience replaces: IAP signs a person in and Dispatch names them from " +
-			"IAP's signed header, so it runs no sign-in of its own; unset signInWorkspaceDomains, or unset iapAudience"
 	)
 	notDomain := func(index int, value string) string {
 		return fmt.Sprintf("signInWorkspaceDomains[%d] %q must be a lowercase domain name that IDNA lookup takes, such as example.net or bücher.example, "+
@@ -78,7 +76,6 @@ func TestDispatchRefusesASignInWorkspaceDomainsItCannotServe(t *testing.T) {
 		{"beside publicOrigin with no Google sign-in", "signInWorkspaceDomains", needsSignIn,
 			withWorkspaceDomains(publicOriginWithoutSignIn, dispatchWorkspaceDomains...)},
 		{"in a sandbox", "signInWorkspaceDomains", inSandbox, withWorkspaceDomains(dispatchSandboxArgs, dispatchWorkspaceDomains...)},
-		{"beside iapAudience", "signInWorkspaceDomains", besideIAP, withWorkspaceDomains(dispatchIAPArgs, dispatchWorkspaceDomains...)},
 		{"an empty entry", "signInWorkspaceDomains", "signInWorkspaceDomains[1] is empty: each entry is a domain the Workspace owns",
 			withWorkspaceDomains(dispatchArgs, "example.net", "")},
 		{"an uppercase entry", "signInWorkspaceDomains", notDomain(0, "Example.net"), withWorkspaceDomains(dispatchArgs, "Example.net")},

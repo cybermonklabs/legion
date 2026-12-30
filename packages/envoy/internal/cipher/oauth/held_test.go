@@ -3,12 +3,16 @@ package oauth_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -156,7 +160,95 @@ func TestHeldMachineLoginTokenExchangeIsRefused(t *testing.T) {
 	expectTrade(t, "bob's machine token trade while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
 }
 
-// If this test fails because it is brittle, delete it.
+type bodyAtHoldCutoff struct {
+	io.Reader
+	beforeRead func()
+}
+
+func (b *bodyAtHoldCutoff) Read(p []byte) (int, error) {
+	if b.beforeRead != nil {
+		f := b.beforeRead
+		b.beforeRead = nil
+		f()
+	}
+	return b.Reader.Read(p)
+}
+
+type tradeDeadline struct {
+	context.Context
+	at time.Time
+}
+
+func (d tradeDeadline) Deadline() (time.Time, bool) { return d.at, true }
+
+func TestAnExchangeCannotUseASavedAnswerWhenItsBodyUsedTheAskBudget(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		outage bool
+	}{
+		{"healthy Dispatch must be asked", false},
+		{"a witnessed outage can still use the saved answer", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			refresh := time.Now()
+			fake := clocktest.New(refresh.Add(10*time.Second + 500*time.Millisecond))
+			d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: {Visibility: "public", Owner: person}}, person)
+			d.access.UseClock(fake.Now)
+			d.gate = hold.New(hold.Config{Access: d.access, Clock: fake, Now: fake.Now})
+			f := newExchangeFixture(t, d.configure)
+			key := newKey(t)
+			form := exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-slow-body"), oauthwire.SubjectTokenTypeKubernetes, daemonSession)
+			if row.outage {
+				form = exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "slow-body-outage")
+			}
+			ctx, cancel := fake.WithDeadline(t.Context(), refresh.Add(55*time.Second+500*time.Millisecond))
+			ctx = tradeDeadline{Context: ctx, at: refresh.Add(55*time.Second + 500*time.Millisecond)}
+			defer cancel()
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, f.url+"/token", &bodyAtHoldCutoff{
+				Reader: strings.NewReader(form.Encode()),
+				beforeRead: func() {
+					fake.Set(refresh.Add(15*time.Second - time.Millisecond))
+					if got := d.gate.Decide(t.Context(), person); got.Kind != hold.Served {
+						t.Fatalf("warm the saved answer: %+v", got)
+					}
+					fake.Set(refresh.Add(15 * time.Second))
+					d.standIn.SetHeld(person, true)
+					fake.Set(refresh.Add(55*time.Second + 100*time.Millisecond))
+					if row.outage {
+						d.standIn.SetDown(true)
+						if _, err := d.access.Person(t.Context(), person); err == nil {
+							t.Fatal("the attempted current read did not see the outage")
+						}
+					}
+				},
+			})
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("DPoP", dpopProof(t, key, f.url+"/token"))
+			before := f.count(t, "oauth_access_tokens")
+			response := httptest.NewRecorder()
+			f.provider.Token(response, req, oauth.TokenHooks{})
+			var body struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if row.outage {
+				if response.Code != http.StatusOK {
+					t.Fatalf("a witnessed outage gave %d %s with the saved not-held answer, want 200", response.Code, body.Error)
+				}
+				return
+			}
+			if response.Code != http.StatusServiceUnavailable || body.Error != "temporarily_unavailable" {
+				t.Fatalf("an exchange whose body arrived at R+55.1s answered %d %q; want 503 temporarily_unavailable, not admission without a current hold check", response.Code, body.Error)
+			}
+			expectNothingMinted(t, f, "the request without enough ask time", before)
+			status, held := f.exchange(t, form, key)
+			expectTrade(t, "the retry with time for the hold check", status, held, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(person))
+		})
+	}
+}
+
 func TestHeldPersonSignInTradeIsRefused(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob)

@@ -149,7 +149,7 @@ func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
 			},
-			status: http.StatusUnauthorized, code: apicode.Unauthorized,
+			status: http.StatusForbidden, code: apicode.ProjectRepositoryReaderRequired,
 		},
 		{
 			name: "the reader's subject at a server whose setting lists nobody",
@@ -220,7 +220,7 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 			readers: []core.ServiceSubject{{Issuer: "cipher", Subject: apitest.ProjectRepositoryReader}},
 			tokens: []tokenOf{
 				{cipher, http.StatusOK, "cipher/" + apitest.ProjectRepositoryReader},
-				{dispatch, http.StatusUnauthorized, "dispatch/" + apitest.ProjectRepositoryReader},
+				{dispatch, http.StatusForbidden, "dispatch/" + apitest.ProjectRepositoryReader},
 			},
 		},
 		{
@@ -239,6 +239,9 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 				response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token.issuer.MintAs(t, apitest.ProjectRepositoryReader))
 				if response.Code != token.status {
 					t.Errorf("GET %s with %s's token answered %d %s, want %d", target, token.caller, response.Code, response.Body.String(), token.status)
+				}
+				if token.status == http.StatusForbidden && apitest.RefusalCode(response.Body.Bytes()) != apicode.ProjectRepositoryReaderRequired.Name() {
+					t.Errorf("GET %s with %s's token answered %s, want PROJECT_REPOSITORY_READER_REQUIRED", target, token.caller, response.Body.String())
 				}
 				apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before), "caller_kind=service", "caller="+token.caller)
 			}

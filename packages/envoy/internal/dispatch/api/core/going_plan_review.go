@@ -12,7 +12,7 @@ import (
 
 func (s *Server) ConfirmGoingSignInOn(ctx context.Context, q Queryer, grant GoingGrant) error {
 	if grant.Kind == GoingGrantSignIn {
-		if err := s.GoingSignInStands(ctx, q, grant, true, CurrentGoingMembership); err != nil {
+		if err := s.GoingSignInStands(ctx, q, grant, true, CurrentGoingHold, CurrentGoingMembership); err != nil {
 			return EndedSignInRefusal(err, "your sign-in ended")
 		}
 	}

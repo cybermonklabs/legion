@@ -27,8 +27,6 @@ type AuthCredentialForTest = authCredential
 
 const AuthHeaderForTest = authHeader
 
-const AuthIAPForTest = authIAP
-
 const AuthNoneForTest = authNone
 
 const AuthPersonalTokenForTest = authPersonalToken
@@ -71,7 +69,7 @@ type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
-const CredentialPersonalTokenForTest = credentialPersonalToken
+const CredentialPersonalTokenForTest = CredentialPersonalToken
 
 const CredentialSharedTokenForTest = credentialSharedToken
 

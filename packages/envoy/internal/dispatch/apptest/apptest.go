@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -108,8 +109,8 @@ func (s *memoryPeople) SignIn(_ context.Context, email, refreshToken, _ string) 
 	return s.set(email, auth.PersonMembership{RefreshToken: refreshToken, Confirmed: true})
 }
 
-func (s *memoryPeople) SignInSubject(_ context.Context, email, subject, refreshToken, _ string) error {
-	return s.set(email, auth.PersonMembership{RefreshToken: refreshToken, Confirmed: true, Subject: subject})
+func (s *memoryPeople) SignInSubject(_ context.Context, email, subject, refreshToken, _, _ string, _ auth.SignInOutlivingAsk) (bool, error) {
+	return false, s.set(email, auth.PersonMembership{RefreshToken: refreshToken, Confirmed: true, Subject: subject})
 }
 
 func (s *memoryPeople) Membership(_ context.Context, email string) (auth.PersonMembership, bool, error) {
@@ -119,12 +120,33 @@ func (s *memoryPeople) Membership(_ context.Context, email string) (auth.PersonM
 	return membership, found, nil
 }
 
-func (s *memoryPeople) ConfirmJudged(_ context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
+func (s *memoryPeople) ConfirmJudged(_ context.Context, email string, judged auth.PersonMembership, refreshToken, _ string) (bool, error) {
 	return s.replaceJudged(email, judged, auth.PersonMembership{RefreshToken: refreshToken, Confirmed: true, Subject: judged.Subject})
 }
 
-func (s *memoryPeople) EndJudged(_ context.Context, email string, judged auth.PersonMembership) (bool, error) {
+func (s *memoryPeople) EndJudged(_ context.Context, email string, judged auth.PersonMembership, mode auth.EndMode) (bool, error) {
+	if mode == auth.EndKeep {
+		return s.replaceJudged(email, judged, auth.PersonMembership{RefreshToken: judged.RefreshToken, Confirmed: true, Subject: judged.Subject, SignedOut: true})
+	}
 	return s.replaceJudged(email, judged, auth.PersonMembership{Subject: judged.Subject})
+}
+
+func (s *memoryPeople) KeepAfterSignOut(_ context.Context, email string, signedInAt time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, found := s.people[email]
+	return found && stored.SignedInAt.Equal(signedInAt), nil
+}
+
+func (s *memoryPeople) ForgetAfterSignOut(_ context.Context, email string, signedInAt time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, found := s.people[email]
+	if !found || !stored.SignedInAt.Equal(signedInAt) {
+		return false, nil
+	}
+	s.people[email] = auth.PersonMembership{Subject: stored.Subject, SignedInAt: stored.SignedInAt}
+	return true, nil
 }
 
 func (s *memoryPeople) replaceJudged(email string, judged, replacement auth.PersonMembership) (bool, error) {

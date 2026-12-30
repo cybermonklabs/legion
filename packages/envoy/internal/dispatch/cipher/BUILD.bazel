@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
+        "//packages/envoy/internal/fold",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -17,13 +18,19 @@ go_test(
     name = "cipher_test",
     srcs = [
         "client_test.go",
+        "outliving_test.go",
         "relayed_bound_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cipher/cipher_test.tsv",
     embed = [":cipher"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/ciphertest",
         "//packages/envoy/cipherwire",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
     ],

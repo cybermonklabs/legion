@@ -103,14 +103,15 @@ func TestLiveSocketCallersWithoutBuildRemainServed(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		arrange func(*testing.T) (*testserver.LiveSocketRig, http.Header)
+		refused bool
 	}{
 		{"shared bearer", func(t *testing.T) (*testserver.LiveSocketRig, http.Header) {
 			return testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil), apitest.WithBearer("agent-token")
-		}},
+		}, false},
 		{"personal token", func(t *testing.T) (*testserver.LiveSocketRig, http.Header) {
 			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
 			return rig, apitest.WithBearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
-		}},
+		}, false},
 		{"broker session", func(t *testing.T) (*testserver.LiveSocketRig, http.Header) {
 			broker := ciphertokentest.NewStubBroker(t)
 			caller := testserver.NewBrokerCaller(t)
@@ -118,17 +119,28 @@ func TestLiveSocketCallersWithoutBuildRemainServed(t *testing.T) {
 			broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)}, nil)
 			return rig, caller.Presenting(t, http.MethodGet, "/ws/live", token, nil).Header
-		}},
+		}, false},
 		{"service token", func(t *testing.T) (*testserver.LiveSocketRig, http.Header) {
 			issuer := apitest.NewServiceTokenIssuer(t)
 			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)}, nil)
 			return rig, apitest.WithBearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))
-		}},
+		}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig, header := row.arrange(t)
 			apitest.OneSettledBuild(t, rig.Database)
+			if row.refused {
+				conn, response, err := gws.DefaultDialer.Dial(rig.Url, header)
+				if conn != nil {
+					_ = conn.Close()
+				}
+				if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
+					t.Fatalf("service-account WebSocket upgrade: response %v, error %v, want HTTP 401", response, err)
+				}
+				_ = response.Body.Close()
+				return
+			}
 			client := rig.Open(t, gws.DefaultDialer, header).Read()
 			client.SendText(t, []byte(`{"type":"unsubscribe"}`))
 			client.Refusal(t, "", "INVALID_FRAME")

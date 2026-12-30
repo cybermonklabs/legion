@@ -272,15 +272,15 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	if input.ExpiresAt != nil {
 		arguments = append(arguments, *input.ExpiresAt)
 	}
-	tx, err := s.Begin(r.Context())
+	write, err := s.beginPersonCredentialWrite(r, actor, scopes, "", false)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.writeCredentialGuardError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
+	defer write.close()
 	var token model.AgentToken
-	err = store.AsOwner(r.Context(), tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
-		token, err = scanAgentToken(tx.QueryRow(r.Context(), insert, arguments...))
+	err = store.AsOwner(write.ctx, write.tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
+		token, err = scanAgentToken(tx.QueryRow(write.ctx, insert, arguments...))
 		return err
 	})
 	if input.ExpiresAt != nil && errors.Is(err, pgx.ErrNoRows) {
@@ -293,7 +293,7 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := write.tx.Commit(write.ctx); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
 	}
@@ -359,15 +359,15 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	write, err := s.beginPersonCredentialWrite(r, actor, scopes, r.PathValue("id"), false)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.writeCredentialGuardError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
+	defer write.close()
 	var token model.AgentToken
-	err = store.AsOwner(r.Context(), tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
-		token, err = scanAgentToken(tx.QueryRow(r.Context(), `
+	err = store.AsOwner(write.ctx, write.tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
+		token, err = scanAgentToken(tx.QueryRow(write.ctx, `
 			update agent_tokens
 			set scopes = $3
 			where id = $1 and owner = $2 and `+agentTokenInReach("$4", "$5", "$6")+`
@@ -376,8 +376,8 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		var readOnly bool
-		if err := store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
-			return q.QueryRow(r.Context(), `
+		if err := store.AsOwnerIn(write.ctx, write.tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+			return q.QueryRow(write.ctx, `
 				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
 			`, r.PathValue("id"), actor.ID).Scan(&readOnly)
 		}); err != nil {
@@ -399,7 +399,7 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	// The token's entry goes once the change commits, so this process's next request on the token
 	// acts under the new scopes. A commit that failed may have landed all the same, and a drop
 	// costs only a read, so it goes then too.
-	err = tx.Commit(r.Context())
+	err = write.tx.Commit(write.ctx)
 	s.Deps.IdentityCache.ForgetToken(token.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))

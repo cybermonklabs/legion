@@ -23,15 +23,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The setting defaults to off, accepts on or off, and changes advertising only, never invocation " +
 			"handling. Enable it only once every replica handles invocations. With the declaration false, every " +
 			"server answers the document its committed /api/v2 entries assemble to, byte for byte. " +
-			"The route is public: a request with no credential reads the same bytes as every credential class, " +
-			"and it declares no query key but session. The server renders the document once, before it listens, " +
-			"and refuses to start when the render fails. " +
+			"The route is public and declares no query key but session. A verified projected service-account token gets 401 UNAUTHORIZED. " +
+			"The server renders the document once, before it listens, and refuses to start when the render fails. " +
 			"The answer is gzip for a client whose Accept-Encoding takes it and plain JSON for any other, each " +
 			"with its own strong ETag. Answers without a resolved caller carry Cache-Control: max-age=300; " +
 			"caller-bearing answers carry private, no-cache so every use revalidates the current caller. " +
 			"Caller-bearing errors carry private, no-store unless they already prohibit storage. " +
-			"All variants, including 304, vary on Accept-Encoding, Authorization, Cookie, X-Dispatch-User and " +
-			"X-Goog-IAP-JWT-Assertion, beside their other Vary fields. " +
+			"All variants, including 304, vary on Accept-Encoding, Authorization, Cookie and X-Dispatch-User, " +
+			"beside their other Vary fields. " +
 			"If-None-Match that names the tag of the coding the server would send, as RFC 9110 section 13.1.2 " +
 			"compares it (a list of tags, W/, or * alone), answers 304 without a body when the caller resolved or " +
 			"no credential was supplied. With supplied credentials but no resolved caller, the server sends the " +
@@ -54,6 +53,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			OpaqueContentTypes: []string{"application/json"},
 			Also:               []core.RouteAnswer{{Status: http.StatusNotModified}},
 		},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ServiceTokenOffRouteRefusal},
 	}
 })

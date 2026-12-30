@@ -19,6 +19,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List:     core.ListBoundsForAPI{Whole: true},
 		Query:    routeIndexV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: routeIndexV2{}},
-		Refusals: core.ListRefusals(),
+		Refusals: core.ListRefusals(core.ServiceTokenOffRouteRefusal),
 	}
 })

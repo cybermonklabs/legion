@@ -33,7 +33,7 @@ import (
 
 const lookupCheck = time.Second
 
-func serveLiveSockets(t *testing.T, deps core.Deps) *httptest.Server {
+func serveLiveSockets(t *testing.T, deps core.Deps) (*httptest.Server, *api.ServerForTest) {
 	t.Helper()
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
@@ -42,7 +42,7 @@ func serveLiveSockets(t *testing.T, deps core.Deps) *httptest.Server {
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)
-	return server
+	return server, served
 }
 
 func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
@@ -63,11 +63,11 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
-	server := serveLiveSockets(t, deps)
+	server, served := serveLiveSockets(t, deps)
 
 	client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).ServedBy(database).Read()
 	testserver.SubscribeEvents(t, client, "events", nil)
-	next := apitest.ResolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
+	next := testserver.ResolvedThrough(t, served, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
 
 	person.Ended.Store(true)
 	apitest.ClosesAtTheNextLookup(t, fake, next, logins, "the event feed's socket", testserver.LiveSocketOpen(client), func() {
@@ -98,7 +98,7 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			opened := fake.Now()
-			rig := testserver.NewDocumentSocketRig(t, lookupCheck, fake)
+			rig, served := testserver.NewDocumentSocketRigWithServer(t, lookupCheck, fake)
 			peer := &apitest.SyncedPeer{
 				WsURL: "ws" + strings.TrimPrefix(rig.Server.URL, "http") + "/ws/doc/" + rig.ArtifactID, Sockets: rig.Sockets,
 				Headers: http.Header{"Cookie": []string{rig.Cookie.Name + "=" + rig.Cookie.Value}}, ArtifactID: rig.ArtifactID, Doc: crdt.New(),
@@ -106,7 +106,7 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 			peer.Connect(t)
 			testcleanup.Add(t, peer.Close)
 
-			next := apitest.ResolvedThrough(t, fake, opened.Add(lookupCheck), 3, lookupCheck, rig.Logins)
+			next := testserver.ResolvedThrough(t, served, fake, opened.Add(lookupCheck), 3, lookupCheck, rig.Logins)
 			peer.AppendParagraph(t, "typed while a member")
 			peer.Barrier(t)
 			if refreshes := rig.Pool.Refreshes(); refreshes != 0 {
@@ -222,14 +222,14 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
-	server := serveLiveSockets(t, deps)
+	server, served := serveLiveSockets(t, deps)
 
 	client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).Read()
 	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
 	if data := client.AgentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the agent view's first frame has data %s, want the session responding", data)
 	}
-	next := apitest.ResolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
+	next := testserver.ResolvedThrough(t, served, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
 
 	person.Ended.Store(true)
 	apitest.ClosesAtTheNextLookup(t, fake, next, logins, "the agent view's socket", testserver.LiveSocketOpen(client), func() {
