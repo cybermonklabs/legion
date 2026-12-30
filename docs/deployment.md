@@ -1312,7 +1312,8 @@ A job entry of the broker is how such a token names its writer's own account and
 `BROKER_EXCHANGE_JOB_ACCOUNTS` lists a pod's Kubernetes service account,
 `BROKER_EXCHANGE_JOB_WORKFLOWS` a GitHub Actions workflow of one repository on one ref, and
 `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` a machine's Google service account, each with its projects (one
-project key, or `public` and at most 16 private project keys) and, where it fixes one, a session.
+project key, or `public` and at most 16 private project keys) and, where it fixes one, a session;
+an entry of the first may fix several.
 The token the exchange mints for that identity names it as its service and no person, so Dispatch
 records a daemon's or a workflow's write under its session and its own account, and under no
 person. The token holds no OAuth scope, so a route that needs one refuses it with
