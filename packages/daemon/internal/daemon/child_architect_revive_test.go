@@ -42,6 +42,22 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAfterItsRetryDelay(t *testi
 	rig.drain()
 	wantChildArchitectFailureNotice(rig)
 
+	rig.apply("planner-session-lost", intake.SessionLost{Issue: doorChild, Role: claim.RolePlanner, Detail: "the session file is gone"})
+	rig.drain()
+	if root := rig.noticesTo(doorRoot); !holdsNotice(root, "session-lost", claim.RolePlanner) {
+		t.Fatalf("the root's architect was published %+v, want the child's later notice while its architect is down", root)
+	}
+	if child := rig.noticesTo(doorChild); holdsNotice(child, "session-lost", claim.RolePlanner) {
+		t.Fatalf("the child's own failed architect was published %+v, want the child's later notice to go above it", child)
+	}
+	if starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect); len(starts) != 1 || starts[0].request.RetryFailedLaunch == nil {
+		t.Fatalf("the child's architect starts after its later notice = %+v, want only the failure's retry: no notice of the child starts its architect", starts)
+	}
+	if again := machine.Claim(); again.State != supervise.StateFailed {
+		t.Fatalf("the child's architect after the child's later notice = %s, want still failed", again.State)
+	}
+	wantNoChildArchitectLaunch(rig, before.Token, calls)
+
 	drainChildArchitectRetry(rig, clock, due.Add(-time.Microsecond))
 	wantNoChildArchitectLaunch(rig, before.Token, calls)
 
