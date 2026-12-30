@@ -113,6 +113,10 @@ type BuildWatchSource interface {
 // ErrBuildWatchExpired means that the cluster can no longer resume the watch from its cursor.
 var ErrBuildWatchExpired = errors.New("build service: watch cursor expired")
 
+// ErrBuildWatchNotOpened means that a watch ended before its stream opened, so it delivered
+// nothing and its cursor still holds.
+var ErrBuildWatchNotOpened = errors.New("build service: the watch did not open")
+
 // BuildManager is the manager cluster's Jobs and Workloads in the tester's namespace. Its watch
 // gives the changes of the Jobs.
 type BuildManager interface {

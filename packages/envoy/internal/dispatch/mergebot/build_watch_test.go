@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"testing"
@@ -207,6 +208,89 @@ func TestBuildWatchRetriesWithGrowingWaits(t *testing.T) {
 				fake.Advance(wait)
 			}
 			r.mgr.await(t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.lists == listed+4 && s.active == 1 })
+		})
+	}
+}
+
+func TestBuildWatchKeepsItsListAcrossFailedOpens(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.settle()
+	r.stopWatch()
+	fake := clocktest.New(r.now)
+	r.tester.Clock = fake
+	refused := fmt.Errorf("%w: HTTP 429: too many requests", ErrBuildWatchNotOpened)
+	r.mgr.fakeWatch.mu.Lock()
+	s := r.mgr.stream(BuildWatchJobs)
+	listed, opened := s.lists, len(s.starts)
+	s.openErrors = []error{refused, refused, refused}
+	r.mgr.fakeWatch.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		r.tester.Watch(ctx, nil)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+	var reads int
+	for i, wait := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+		fake.AwaitArmedAt(t, "the wait after a refused open", fake.Now().Add(wait))
+		before := r.mgr.managerReads()
+		r.read()
+		switch {
+		case i == 0 && r.mgr.managerReads() == before:
+			t.Fatal("control: the run did not read the manager after the watch's list")
+		case i == 0:
+			reads = r.mgr.managerReads()
+		case r.mgr.managerReads() != reads:
+			t.Fatalf("after refused open %d the run read the manager %d more times; want no read without a new list", i+1, r.mgr.managerReads()-reads)
+		}
+		fake.Advance(wait)
+	}
+	r.mgr.await(t, BuildWatchJobs, func(s *fakeWatchStream) bool { return len(s.starts) == opened+4 && s.active == 1 })
+	state := r.mgr.streamState(BuildWatchJobs)
+	opens := state.starts[opened:]
+	if state.lists != listed+1 || slices.ContainsFunc(opens, func(cursor int) bool { return cursor != opens[0] }) {
+		t.Fatalf("three refused opens and one that held: %d lists, opens at %v; want one list and every open at its cursor", state.lists-listed, opens)
+	}
+	if r.read(); r.mgr.managerReads() != reads {
+		t.Fatalf("after the watch opened the run read the manager %d more times; want none", r.mgr.managerReads()-reads)
+	}
+}
+
+func TestBuildWatchReadsAtTheTimeItGave(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, want string
+		pending    func(r *buildRig) BuildRead
+	}{
+		{"not_admitted", "not admitted within", func(r *buildRig) BuildRead {
+			r.settle()
+			return r.read()
+		}},
+		{"no_terminal_condition", "no terminal condition", func(r *buildRig) BuildRead {
+			r.read()
+			r.admit(r.jobsOf(BuildRolePlan)[0])
+			return r.read()
+		}},
+		{"result_not_bound", "recorded no end", func(r *buildRig) BuildRead {
+			r.read()
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects(), pods: []runPod{{publishes: true, endHidden: true}}})
+			return r.read()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			read := tc.pending(r)
+			if read.State != BuildPending || read.ReadAgainAt.IsZero() {
+				t.Fatalf("control: state %v (%s), read again at %v; want a pending run with a time to read again", read.State, read.Reason, read.ReadAgainAt)
+			}
+			r.now = read.ReadAgainAt
+			wantNoResult(t, r.readStill(), tc.want)
 		})
 	}
 }

@@ -276,8 +276,16 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		{"job_marked_for_deletion", "marked for deletion", func(r *buildRig) BuildRead {
 			r.read()
 			plan := r.jobsOf(BuildRolePlan)[0]
-			r.run(plan, jobRun{objects: r.planObjects()})
+			r.admit(plan)
+			r.read()
 			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.DeletionAt = r.now })
+			return r.read()
+		}},
+		{"job_completed_after_its_deletion_mark", "marked for deletion", func(r *buildRig) BuildRead {
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			r.run(plan, jobRun{objects: r.planObjects()})
+			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.DeletionAt = j.job.CompletedAt.Add(-time.Second) })
 			return r.read()
 		}},
 		{"part_missing_no_result", "no Job with its run token", func(r *buildRig) BuildRead {
@@ -321,6 +329,29 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			}
 		})
 	}
+	t.Run("job_marked_for_deletion_after_it_completed", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		markAfterCompletion := func(name string) {
+			r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) { j.job.DeletionAt = j.job.CompletedAt.Add(time.Second) })
+		}
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.run(plan, jobRun{objects: r.planObjects()})
+		markAfterCompletion(plan)
+		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) {
+			t.Fatalf("a plan Job marked for deletion after it completed: state %v (%s), %d part Jobs; want its result taken and its parts started",
+				read.State, read.Reason, len(r.jobsOf(BuildRolePart)))
+		}
+		parts := r.jobsOf(BuildRolePart)
+		for i, part := range parts {
+			r.run(part, jobRun{objects: r.partObjects(i+1, 0, nil)})
+			markAfterCompletion(part)
+		}
+		if read := r.read(); read.State != BuildPassed {
+			t.Fatalf("part Jobs marked for deletion after they completed: state %v (%s); want passed", read.State, read.Reason)
+		}
+	})
 	t.Run("admitted_at_59", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)

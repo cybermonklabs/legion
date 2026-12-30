@@ -327,6 +327,7 @@ type fakeWatchStream struct {
 	lose          bool
 	active        int
 	expiresBefore int
+	openErrors    []error
 }
 
 type fakeWatch struct {
@@ -392,6 +393,13 @@ func (w *fakeWatch) Watch(ctx context.Context, q BuildWatchQuery, version string
 	w.mu.Lock()
 	s := w.stream(q.Resource)
 	s.starts = append(s.starts, cursor)
+	if len(s.openErrors) != 0 {
+		err := s.openErrors[0]
+		s.openErrors = s.openErrors[1:]
+		w.notify()
+		w.mu.Unlock()
+		return err
+	}
 	if cursor < s.expiresBefore {
 		w.notify()
 		w.mu.Unlock()

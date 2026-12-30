@@ -399,3 +399,42 @@ func TestBuildWorkersWatchReportsExpiredCursor(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildWorkersWatchSaysWhenItDidNotOpen(t *testing.T) {
+	t.Parallel()
+	query := mergebot.BuildWatchQuery{Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt"}
+	for _, tc := range []struct {
+		name      string
+		answer    http.HandlerFunc
+		notOpened bool
+	}{
+		{"no answer", func(w http.ResponseWriter, r *http.Request) {
+			hj, _ := w.(http.Hijacker)
+			conn, _, _ := hj.Hijack()
+			_ = conn.Close()
+		}, true},
+		{"HTTP too many requests", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"kind":"Status","code":429,"reason":"TooManyRequests"}`)
+		}, true},
+		{"HTTP gone", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusGone)
+			_, _ = io.WriteString(w, `{"kind":"Status","code":410,"reason":"Expired"}`)
+		}, false},
+		{"stream forbidden", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"type":"ERROR","object":{"kind":"Status","code":403,"reason":"Forbidden"}}`)
+		}, false},
+		{"stream ends", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"first"}}}`+"\n")
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			k := testKube(t, tc.answer)
+			err := k.Watch(t.Context(), query, "cursor", func(mergebot.BuildWatchBatch) error { return nil })
+			if err == nil || errors.Is(err, mergebot.ErrBuildWatchNotOpened) != tc.notOpened {
+				t.Fatalf("watch error = %v, want not opened = %v", err, tc.notOpened)
+			}
+		})
+	}
+}
