@@ -1211,12 +1211,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit the settle of %s: %w", issue, err)
 		}
+		committed := c.events.CommitReturned()
 		settled.parts++
 		settled.events += len(part)
 		settled.longest = max(settled.longest, time.Since(began))
-		for _, event := range part {
-			c.events.Publish(event)
-		}
+		c.events.PublishAt(committed, part...)
 		part = part[:0]
 		return nil
 	}

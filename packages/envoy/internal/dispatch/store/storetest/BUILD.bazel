@@ -11,6 +11,7 @@ go_library(
         "causes.go",
         "check_rows.go",
         "clones.go",
+        "commit_times.go",
         "document_storage.go",
         "elsewhere.go",
         "event_recipients.go",

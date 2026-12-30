@@ -130,17 +130,16 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, wri
 		}
 		return nil
 	}
+	var committed time.Time
 	if written.commitComment != nil {
-		err = written.commitComment(ctx, keepHold)
+		committed, err = written.commitComment(ctx, keepHold)
 	} else if err = keepHold(ctx, tx); err == nil {
 		err = tx.Commit(ctx)
 	}
 	if err != nil {
 		return err
 	}
-	for _, event := range written.appended {
-		deps.Broker.Publish(event)
-	}
+	deps.Broker.PublishAt(committed, written.appended...)
 	return nil
 }
 

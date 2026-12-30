@@ -92,6 +92,7 @@ type Sender interface {
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
+	AcknowledgedAt(answer <-chan error) time.Time
 	// Stop ends the window: every later publish, request and batch is refused with ErrUnsent
 	// wrapping ErrWindowStopped. Each fast batch the window started hands off nothing more and
 	// ends; once it has ended, each of its items without an answer before the call answers
@@ -240,6 +241,14 @@ func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msg
 	return w.answered(w.send(subject, item, msgID))
 }
 
+// AcknowledgedAt is when the window read the stream's acknowledgement that answer, a channel one of
+// its own sends returned, gives as nil, on the window clock (WithWindowClock): for an item of a fast
+// batch, the answer that covered the item. It is zero for every other answer and before one is given,
+// and it stays readable once the window has stopped.
+func (w *window) AcknowledgedAt(answer <-chan error) time.Time {
+	return w.answers.acknowledgedAt(answer)
+}
+
 // Stop ends the window: every send asked after it is refused with ErrUnsent wrapping
 // ErrWindowStopped, answered at once with nothing sent. It ends each fast batch the window
 // started, which reads the stop before each hand-off, and waits for it to end and give its items
@@ -284,7 +293,9 @@ func (w *window) admit() (written func(), err error) {
 	return written, nil
 }
 
-func (w *window) answered(answer func() error, refusal error) <-chan error {
+type sendAnswer func() (read time.Time, err error)
+
+func (w *window) answered(answer sendAnswer, refusal error) <-chan error {
 	if refusal != nil {
 		if before := w.beforeRefusal.Load(); before != nil {
 			(*before)()
@@ -300,7 +311,7 @@ func unsentBy(cause error) error {
 	return fmt.Errorf("%w: %w", ErrUnsent, cause)
 }
 
-func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
+func (w *window) send(subject string, item contracts.Envelope, msgID string) (sendAnswer, error) {
 	msg, err := w.sendMessage(subject, item, msgID)
 	if err != nil {
 		return nil, err
@@ -338,7 +349,7 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 	return msg, nil
 }
 
-func (w *window) writeMessage(msg *nats.Msg) (func() error, error) {
+func (w *window) writeMessage(msg *nats.Msg) (sendAnswer, error) {
 	if err := w.pinToSend(); err != nil {
 		return nil, unsentBy(err)
 	}
@@ -498,14 +509,14 @@ func windowHeader(msgID string) nats.Header {
 	return header
 }
 
-func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
+func (w *window) sendJetStream(msg *nats.Msg) (sendAnswer, error) {
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
 	future, err := w.js.PublishMsgAsync(msg)
 	if err != nil {
 		return w.publishFailed(err, msg)
 	}
-	return func() error { return w.acknowledged(future, msg.Subject, sentAt, signal) }, nil
+	return func() (time.Time, error) { return w.acknowledged(future, msg.Subject, sentAt, signal) }, nil
 }
 
 const requestReplies = 4
@@ -550,7 +561,7 @@ func (w *window) Request(subject string, item contracts.Envelope, opts RequestOp
 	return w.answered(w.request(subject, item, opts))
 }
 
-func (w *window) request(subject string, item contracts.Envelope, opts RequestOptions) (func() error, error) {
+func (w *window) request(subject string, item contracts.Envelope, opts RequestOptions) (sendAnswer, error) {
 	if w.answers.isStopped() {
 		return nil, unsentBy(ErrWindowStopped)
 	}
@@ -613,7 +624,8 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		endReplies(inboxSub, false)
 		return w.publishFailed(err, msg)
 	}
-	return func() error {
+	var read time.Time
+	settle := func() error {
 		replied := false
 		defer func() { endReplies(inboxSub, replied && w.current()) }()
 		var ackWait context.Context
@@ -656,7 +668,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		}
 		drained := func() (bool, error) {
 			for len(replies) > 0 {
-				if settled, err := requestOutcome(subject, <-replies); settled {
+				reply := <-replies
+				read = w.client.windowTime().Now()
+				if settled, err := requestOutcome(subject, reply); settled {
 					return true, err
 				}
 			}
@@ -719,6 +733,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 					flushSettled()
 				}
 			case reply := <-replies:
+				read = w.client.windowTime().Now()
 				if settled, err := requestOutcome(subject, reply); settled {
 					replied = true
 					return err
@@ -734,6 +749,10 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				return timedOut()
 			}
 		}
+	}
+	return func() (time.Time, error) {
+		err := settle()
+		return read, err
 	}, nil
 }
 
@@ -815,7 +834,7 @@ func (w *window) probeFlush(timeout time.Duration) error {
 
 var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
 
-func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) error {
+func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) (time.Time, error) {
 	var expired <-chan struct{}
 	if w.client.customAcknowledgementClock() {
 		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
@@ -823,33 +842,36 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 		expired = ctx.Done()
 	}
 	ok, failed := future.Ok(), future.Err()
-	failure := func(err error) error {
+	acknowledged := func() (time.Time, error) {
+		read := w.client.windowTime().Now()
+		w.client.observeAcknowledgedSend(time.Since(sentAt))
+		return read, nil
+	}
+	failure := func(err error) (time.Time, error) {
 		if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
-			return denied
+			return time.Time{}, denied
 		}
 		if !w.current() || errors.Is(err, nats.ErrDisconnected) {
-			return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
+			return time.Time{}, fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
 		}
 		if errors.Is(err, expectedStreamMismatch) {
-			return fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)
+			return time.Time{}, fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)
 		}
 		if errors.Is(err, nats.ErrAsyncPublishTimeout) || errors.Is(err, nats.ErrNoResponders) {
-			return fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
+			return time.Time{}, fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
 		}
-		return streamFull(err)
+		return time.Time{}, streamFull(err)
 	}
 	for {
 		select {
 		case <-ok:
-			w.client.observeAcknowledgedSend(time.Since(sentAt))
-			return nil
+			return acknowledged()
 		case err := <-failed:
 			return failure(err)
 		case <-expired:
 			select {
 			case <-ok:
-				w.client.observeAcknowledgedSend(time.Since(sentAt))
-				return nil
+				return acknowledged()
 			case err := <-failed:
 				return failure(err)
 			default:
@@ -858,17 +880,17 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 		case <-signal:
 			signal = w.client.refusalSignal()
 			if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
-				return denied
+				return time.Time{}, denied
 			}
 		}
 	}
 }
 
-func (w *window) publishFailed(err error, msg *nats.Msg) (func() error, error) {
+func (w *window) publishFailed(err error, msg *nats.Msg) (sendAnswer, error) {
 	refusal := w.publishRefusal(err, msg)
 	switch {
 	case writeFailed(err):
-		return func() error { return refusal }, nil
+		return func() (time.Time, error) { return time.Time{}, refusal }, nil
 	case errors.Is(refusal, ErrTooLarge):
 		return nil, refusal
 	}

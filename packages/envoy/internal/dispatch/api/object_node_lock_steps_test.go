@@ -153,7 +153,7 @@ func (r *storeWriterRig) broadcastCopy() storeWriter {
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			return storeWriterRun{write: func() error {
-				_, _, err := r.direct.writeBroadcast(ctx, actor, "A broadcast the lock steps hold.", "btw",
+				_, _, _, err := r.direct.writeBroadcast(ctx, actor, "A broadcast the lock steps hold.", "btw",
 					[]broadcastTarget{{sessionID: "s1", title: "planner"}}, []broadcastExclusion{})
 				return err
 			}}

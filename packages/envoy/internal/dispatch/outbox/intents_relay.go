@@ -35,6 +35,8 @@ func relayIntentDestination(
 	holder uuid.UUID,
 	intent model.DeliveryIntent,
 	turn *model.SendTurn,
+	relayedAt *time.Time,
+	relayedState *string,
 ) <-chan error {
 	if deps.Intents == nil {
 		turn.Release(false)
@@ -47,6 +49,7 @@ func relayIntentDestination(
 		}
 		deps.holdDeadline = hold.Deadline
 	}
+	deps.relayed = func(at time.Time) { *relayedAt = at }
 	answer := make(chan error, 1)
 	go func() {
 		if hold != nil && !time.Now().Before(hold.Deadline()) {
@@ -59,6 +62,7 @@ func relayIntentDestination(
 			answer <- err
 			return
 		}
+		*relayedState = outcome.State
 		if outcome.Settled {
 			if outcome.Unsent {
 				answer <- errIntentSettledUnsent
@@ -174,7 +178,11 @@ func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model
 		fence.OnDelivered = func(destination string) {
 			switch destination {
 			case sendSession, sendRoleForward, sendRoleKept:
-				deps.observeSend(destination, *intent.EventCreatedAt, deps.now())
+				now := deps.now()
+				if deps.relayed != nil {
+					deps.relayed(now)
+				}
+				deps.observeSend(destination, *intent.EventCreatedAt, now)
 			}
 		}
 	}

@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func TestLedgerObservesOnlySuccessfullyCommittedEvents(t *testing.T) {
@@ -60,5 +64,65 @@ func TestLedgerObservesOnlySuccessfullyCommittedEvents(t *testing.T) {
 				t.Fatalf("committed event missing: %#v, id=%d rows=%d", observed, id, count)
 			}
 		})
+	}
+}
+
+// A ledger's own event and one that its caller publishes have the time at which the ledger's commit was
+// answered: not 3 s later, when the document's room has applied the write, and not 5 s after that, when the
+// caller publishes. A second ledger of the same request has the time of its own commit.
+func TestTheEventsOfALedgerHaveTheTimeOfItsCommit(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	fake := clocktest.New(time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC))
+	delivery := events.NewLiveDelivery(metrics.New(), fake)
+	service.events.TimeDeliveries(delivery)
+	service.afterLiveCommit = func(string) { fake.Advance(3 * time.Second) }
+	ctx := context.Background()
+	var issueKey *string
+	if err := service.store.Pool.QueryRow(ctx, `select issue_key from artifacts where id = $1`, artifactID).Scan(&issueKey); err != nil {
+		t.Fatal(err)
+	}
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	probe := model.Event{IssueKey: issueKey, Type: "artifact.edited", Actor: actor, Payload: map[string]any{"id": "commit-time-probe"}}
+	want := storetest.CommitTimes{}
+	for _, op := range []model.EditOp{{Op: "replace", Find: "Alpha", With: "Beta"}, {Op: "replace", Find: "Beta", With: "Gamma"}} {
+		tx, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		joined, ledger := service.Join(ctx, tx)
+		defer ledger.Discard()
+		if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{op}, actor, nil); err != nil {
+			t.Fatal(err)
+		}
+		var own, callers model.Event
+		sink := eventSink(joined)
+		if err := ledger.Queue(func(batch *store.WriteBatch) error {
+			if err := service.events.QueueAppend(batch, probe, func(event model.Event) { own = event; sink(event) }); err != nil {
+				return err
+			}
+			return service.events.QueueAppend(batch, probe, func(event model.Event) { callers = event })
+		}); err != nil {
+			t.Fatal(err)
+		}
+		committed := fake.Now()
+		if err := ledger.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if took := fake.Now().Sub(committed); took != 3*time.Second {
+			t.Fatalf("the commit's work on the document's room took %v, want 3s", took)
+		}
+		fake.Advance(5 * time.Second)
+		service.events.PublishAt(ledger.CommittedAt(), callers)
+		want[own.ID], want[callers.ID] = committed, committed
+	}
+	sent := storetest.CommitTimes{}
+	delivery.SendLast(ctx, sent)
+	for id, committed := range want {
+		if got := sent[id]; !got.Equal(committed) {
+			t.Errorf("event %d has the commit time %v, want %v", id, got, committed)
+		}
 	}
 }

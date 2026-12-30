@@ -226,7 +226,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appendedEvents(events...)...)
+	s.publishAt(r.Context(), ledger.CommittedAt(), appendedEvents(events...)...)
 	WriteJSON(w, http.StatusOK, answer)
 }
 

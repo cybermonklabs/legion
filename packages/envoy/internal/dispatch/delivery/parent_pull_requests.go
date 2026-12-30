@@ -399,9 +399,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	if err := tx.Commit(ctx); err != nil {
 		return false, failed(err)
 	}
-	for _, event := range moves {
-		r.events.Publish(event)
-	}
+	r.events.Publish(moves...)
 	attributes := []any{"from", row.repo, "to", row.urlRepo, "number", row.number}
 	if survivor != "" {
 		attributes = append(attributes, "merged_into", survivor)

@@ -987,7 +987,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), events...)
+	committed := s.deps.Events.CommitReturned()
+	s.publishAt(r.Context(), committed, events...)
 	WriteJSON(w, status, response)
 }
 

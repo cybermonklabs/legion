@@ -307,6 +307,7 @@ go_test(
         "cold_edit_test.go",
         "commit_classification_hooks_test.go",
         "commit_classification_test.go",
+        "commit_time_test.go",
         "compaction_backoff_test.go",
         "compaction_queue_hooks_test.go",
         "compaction_queue_test.go",
