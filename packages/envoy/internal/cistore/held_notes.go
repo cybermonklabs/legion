@@ -22,10 +22,10 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // NoteJobAttempt writes what a workflow_job delivery says of a re-run job's place, the attempt of
 // its suite's workflow run the job ran in, under the job's id (State.JobAttempts), onto every
 // record the store holds of the job's commit, as RecordHeld writes a delivery that names no pull
-// request: it keeps each record's webhook mark, and answers kvwatch.ErrRefilling while the copy
-// cannot be served. A job's attempt is no fact a settlement names, so the write moves neither the
-// snapshot nor the quiet period; it lets a re-run suite count the job in its newest attempt
-// (suitesWhole). A job of attempt 1 is no write: the rule reads attempt 1 as a run placed nowhere.
+// request: it finds the records as RecordHeld does, and keeps each record's webhook mark. A job's
+// attempt is no fact a settlement names, so the write moves neither the snapshot nor the quiet
+// period; it lets a re-run suite count the job in its newest attempt (suitesWhole). A job of
+// attempt 1 is no write: the rule reads attempt 1 as a run placed nowhere.
 // Nor is a job a record's trim dropped, at or below the trimmed_through of the suite its workflow
 // run (job.RunID) or its check suite (job.SuiteID) names, so a late note cannot put it back.
 // Where the store holds no record of the commit, the attempt is kept in the commit's pending entry,
@@ -64,13 +64,10 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 		st.JobAttempts[id] = job.Attempt
 		return true
 	}
-	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
-	_ = s.watcher.WaitReady(wait)
-	cancel()
-	if err := s.watcher.Servable(); err != nil {
+	heads, err := s.headsOfCommit(ctx, job.Owner, job.Repo, job.SHA)
+	if err != nil {
 		return "", err
 	}
-	heads := s.heldHeads(job.Owner, job.Repo, job.SHA)
 	if len(heads) == 0 {
 		if err := s.notePending(ctx, job); err != nil {
 			return "", err
@@ -125,13 +122,11 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 }
 
 func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
-	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
-	_ = s.watcher.WaitReady(wait)
-	cancel()
-	if err := s.watcher.Servable(); err != nil {
+	heads, err := s.headsOfCommit(ctx, owner, repo, sha)
+	if err != nil {
 		return "", err
 	}
-	return s.noteOnto(ctx, s.heldHeads(owner, repo, sha), note, repository, mutate)
+	return s.noteOnto(ctx, heads, note, repository, mutate)
 }
 
 func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
