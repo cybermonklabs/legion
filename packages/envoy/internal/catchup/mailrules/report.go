@@ -21,11 +21,8 @@ type ReportFacts struct {
 	Now                  int64
 	LogID                string
 	PresenceKnown        bool
-	MarkKnown            bool
 	LastHeartbeat        int64
 	Stopped              bool
-	Suspended            bool
-	SuspendedSince       int64
 	ListKnown            bool
 	ListKind             string
 	ListBeforeMove       bool
@@ -103,17 +100,13 @@ type ReportFacts struct {
 func ReportReasons(f ReportFacts) []ReportReason {
 	out := make([]ReportReason, 0)
 	add := func(code string) { out = append(out, ReportReason{Code: code}) }
-	if f.PresenceKnown && f.MarkKnown && !f.Suspended && f.Now-f.LastHeartbeat >= 300000 {
+	if f.PresenceKnown && f.Now-f.LastHeartbeat >= 300000 {
 		r := ReportReason{Code: "away"}
 		if !f.Stopped && f.Now-f.LastHeartbeat <= 3600000 {
 			v := f.LastHeartbeat
 			r.Since = &v
 		}
 		out = append(out, r)
-	}
-	if f.MarkKnown && f.Suspended {
-		v := f.SuspendedSince
-		out = append(out, ReportReason{Code: "suspended", Since: &v})
 	}
 	if f.ListKnown && f.ListKind == "handover" {
 		v := f.HandoverSince

@@ -337,7 +337,6 @@ type RenewalFacts struct {
 	LastWritten int64
 	LastPresent int64
 	Present     bool
-	Mark        string
 	WholeWanted *WholeWanted
 }
 
@@ -349,7 +348,7 @@ func RenewList(f RenewalFacts) bool {
 			return true
 		}
 	}
-	if f.Present || f.Mark == "standing" || f.Mark == "unknown" {
+	if f.Present {
 		return f.Now-f.LastWritten >= 21600000
 	}
 	return f.LastWritten < f.LastPresent

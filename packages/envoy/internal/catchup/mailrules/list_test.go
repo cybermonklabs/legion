@@ -231,8 +231,6 @@ func TestAListLivesAsLongAsItsSession(t *testing.T) {
 		want bool
 	}{
 		{"present ten days", RenewalFacts{Now: 240 * hour, LastWritten: 234 * hour, Present: true}, true},
-		{"mark", RenewalFacts{Now: 6 * hour, Mark: "standing"}, true},
-		{"unknown mark", RenewalFacts{Now: 6 * hour, Mark: "unknown"}, true},
 		{"just before renewal", RenewalFacts{Now: 6*hour - 1, Present: true}, false},
 		{"left before renewal", RenewalFacts{Now: 6 * hour, LastPresent: 6*hour - 1}, true},
 		{"written after gone", RenewalFacts{Now: 77 * hour, LastWritten: 6 * hour, LastPresent: 6*hour - 1}, false},
