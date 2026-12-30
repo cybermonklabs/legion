@@ -1,0 +1,14 @@
+# nats-session-path-first-side-does-not-renew: a listener's word leaves the last use of a stored path as it is.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAPathThatAListenerServesDoesNotLapse/said-each-day
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -229,8 +229,6 @@
+ 		case path == "":
+ 			path = Legacy
+ 			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
+-		case path == Legacy:
+-			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
+ 		}
+ 		if err != nil {
+ 			return Standing{}, err
