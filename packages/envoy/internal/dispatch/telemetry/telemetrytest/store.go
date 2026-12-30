@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -430,6 +431,7 @@ var ackHoldStages = []time.Duration{
 const (
 	heldColumns       = "(subject String, body String, slept UInt8)"
 	ackHoldCopiesPace = 200 * time.Millisecond
+	firstAckWait      = 5 * time.Second
 )
 
 func ackHoldCap() time.Duration {
@@ -444,16 +446,18 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 	t.Helper()
 	h := s.newAckHold(t, subjects)
 	h.createView(t, "hold_acks", "held", fmt.Sprintf("SELECT subject, body, sleep(%g) AS slept FROM events.bus WHERE %s", hold.Seconds(), h.first))
-	h.shortenFirstWait(t, subjects, wait)
+	h.setFirstWait(t, wait)
+	h.markHeld(subjects)
 	return func() { h.Release(t) }
 }
 
-func (s *Store) HoldAcksUntilDeliveredAgain(t testing.TB, subjects []string, wait time.Duration) *AckHold {
+func (s *Store) HoldAcksUntilDeliveredAgain(t testing.TB, subjects []string) *AckHold {
 	t.Helper()
 	h := s.newAckHold(t, subjects)
 	h.createTable(t, "hold_open", "(opened DateTime64(3, 'UTC') DEFAULT now64(3, 'UTC')) ENGINE = Memory")
-	h.createTable(t, "hold_0", heldColumns+" ENGINE = Null")
-	h.createView(t, "hold_acks", "hold_0", "SELECT subject, body, toUInt8(0) AS slept FROM events.bus WHERE "+h.first)
+	h.createTable(t, "hold_seen", heldColumns+" ENGINE = MergeTree ORDER BY tuple()")
+	h.createView(t, "hold_acks", "hold_seen", "SELECT subject, body, toUInt8(0) AS slept FROM events.bus WHERE "+h.first)
+	previous := "hold_seen"
 	for stage, sleep := range ackHoldStages {
 		into := fmt.Sprintf("hold_%d", stage+1)
 		if stage == len(ackHoldStages)-1 {
@@ -462,9 +466,11 @@ func (s *Store) HoldAcksUntilDeliveredAgain(t testing.TB, subjects []string, wai
 			h.createTable(t, into, heldColumns+" ENGINE = Null")
 		}
 		h.createView(t, fmt.Sprintf("hold_wait_%d", stage+1), into,
-			fmt.Sprintf("SELECT subject, body, sleep(if((SELECT count() FROM control.hold_open) = 0, %g, 0)) AS slept FROM control.hold_%d", sleep.Seconds(), stage))
+			fmt.Sprintf("SELECT subject, body, sleep(if((SELECT count() FROM control.hold_open) = 0, %g, 0)) AS slept FROM control.%s", sleep.Seconds(), previous))
+		previous = into
 	}
-	h.shortenFirstWait(t, subjects, wait)
+	h.setFirstWait(t, firstAckWait)
+	h.markHeld(subjects)
 	return h
 }
 
@@ -502,16 +508,19 @@ func (h *AckHold) createView(t testing.TB, name, into, selected string) {
 	h.views = append(h.views, name)
 }
 
-func (h *AckHold) shortenFirstWait(t testing.TB, subjects []string, wait time.Duration) {
+func (h *AckHold) setFirstWait(t testing.TB, wait time.Duration) {
 	t.Helper()
-	s := h.store
 	for d, before := range h.durables {
 		config := before
 		config.BackOff = []time.Duration{wait, before.AckWait}
-		if _, err := s.JS.UpdateConsumer(d.stream, &config); err != nil {
-			t.Fatalf("shorten the first acknowledgement wait for %s: %v", d.name, err)
+		if _, err := h.store.JS.UpdateConsumer(d.stream, &config); err != nil {
+			t.Fatalf("set the first acknowledgement wait for %s to %s: %v", d.name, wait, err)
 		}
 	}
+}
+
+func (h *AckHold) markHeld(subjects []string) {
+	s := h.store
 	s.heldSubjects = make(map[string]bool, len(subjects))
 	for _, subject := range subjects {
 		s.heldSubjects[subject] = true
@@ -524,11 +533,26 @@ func (h *AckHold) shortenFirstWait(t testing.TB, subjects []string, wait time.Du
 func (h *AckHold) Arm(t testing.TB) {
 	t.Helper()
 	h.store.execOnEach(t, "TRUNCATE TABLE control.hold_open")
+	h.store.execOnEach(t, "TRUNCATE TABLE control.hold_seen")
+	h.setFirstWait(t, firstAckWait)
 }
 
-func (h *AckHold) OpenWhenDeliveredAgain(t testing.TB, name string, held []Message, deadline time.Time) {
+func (h *AckHold) ReleaseWhenDeliveredAgain(t testing.TB, name string, held []Message, after time.Duration, deadline time.Time) {
 	t.Helper()
 	s := h.store
+	if len(held) == 0 {
+		h.open(t)
+		return
+	}
+	seen := testwait.Until(t, fmt.Sprintf("%s: the reader's first insert of a held message to reach the hold", name), func() (int, bool) {
+		n := h.seen(t)
+		return n, n > 0 || !time.Now().Before(deadline)
+	})
+	if seen == 0 {
+		t.Fatalf("%s: no insert of the %d held messages reached the hold by %s, so nothing keeps the reader from acknowledging them before the stream delivers them again\n%s",
+			name, len(held), deadline.Format(time.RFC3339), s.readerState(t, subjectsOf(held)))
+	}
+	h.setFirstWait(t, after)
 	byDurable := map[durable][]Message{}
 	for _, message := range held {
 		d := durableOf(s, message.Subject)
@@ -562,6 +586,20 @@ func (h *AckHold) OpenWhenDeliveredAgain(t testing.TB, name string, held []Messa
 		}
 	}
 	h.open(t)
+}
+
+func (h *AckHold) seen(t testing.TB) int {
+	t.Helper()
+	n := 0
+	for _, server := range h.store.upServers() {
+		answer := h.store.QueryOn(t, server, Admin, "SELECT count() FROM control.hold_seen")
+		count, err := strconv.Atoi(answer)
+		if err != nil {
+			t.Fatalf("%s's control.hold_seen answered %q, not a count", server, answer)
+		}
+		n += count
+	}
+	return n
 }
 
 func (h *AckHold) open(t testing.TB) {
