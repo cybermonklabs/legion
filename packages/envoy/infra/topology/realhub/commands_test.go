@@ -54,8 +54,8 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		name         string
 		operatorMade bool
 	}{
-		{"step_10_operator_made_topology_reads_but_cannot_update", true},
-		{"control_10_without_operator_made_topology_updates", false},
+		{"step_10_operator_made_topology_updates_and_a_listener_cannot", true},
+		{"control_10_without_operator_made_a_listener_updates", false},
 	} {
 		t.Run(cut.name, func(t *testing.T) {
 			t.Parallel()
@@ -373,8 +373,6 @@ func stepDrift(t *testing.T, h *hub) {
 	h.topology(t, "check", service("topology")).want(t, 0)
 }
 
-// stepOperatorMade is case (10) when operatorMade and its control otherwise: only calloutd's
-// -streams-operator-made differs, so a pass of both shows the cut is what refuses the update.
 func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 	h := appliedHub(t, bin)
 	h.stopCallout(t)
@@ -387,13 +385,15 @@ func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 	h.topology(t, "check", service("topology")).want(t, 1, "stream ENVOY_MEASURE: max_bytes is 524288, declared 1048576")
 	applied := h.topology(t, "apply", service("topology"))
 	reader := h.open(t, service("jsread"))
+	applied.want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
+	require.Equal(t, int64(1<<20), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
+	const listenerState = "KV_" + topology.ListenerStateBucket
+	config := reader.stream(t, listenerState).Config
+	listener := h.open(t, service("listener"))
 	if operatorMade {
-		applied.want(t, 1)
-		require.Contains(t, applied.stderr, `Permissions Violation for Publish to "`+jsAPI+"STREAM.UPDATE."+topology.MeasureStream+`"`)
-		require.Equal(t, int64(512<<10), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
+		listener.refused(t, jsAPI+"STREAM.UPDATE."+listenerState, config)
 	} else {
-		applied.want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
-		require.Equal(t, int64(1<<20), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
+		listener.api(t, jsAPI+"STREAM.UPDATE."+listenerState, config, nil)
 	}
 }
 

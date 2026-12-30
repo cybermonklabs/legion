@@ -1044,16 +1044,15 @@ func listenerStreamOwners() []string {
 // read the copies through any read of that stream it holds (the comment on natsgrant.Measure).
 // This indirect read stays open until the production cut. This inventory names, for each row of
 // grantTable that holds such a call (undeclaredStreamChanges), the cut that removes stream creates
-// and updates from serving
-// grants in production and in the grant table. The held operator keeps those calls: after the
-// cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
-// Topology() is walked and holds none, since each of its stream calls names a declared stream, and
-// Host() holds none at all (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that
-// gains such a call, or one that loses its last, fails here, naming it. It asserts no read:
-// whether a read through such a source succeeds is no claim of it. The control is the reader
-// itself: a wildcard over the JetStream API or over the stream token, and an undeclared stream's
-// name, count; a declared stream's create, a stream's info, a consumer's create and an entry a
-// deny covers whole do not.
+// and updates from serving grants in production and in the grant table. The held operator keeps
+// those calls: after the cut it alone makes and changes such a stream, inside a writer hold that
+// refuses every other client. Topology() keeps its stream calls too, and is walked and holds none of
+// these, since each names a declared stream, and Host() holds none at all
+// (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that gains such a call, or one that
+// loses its last, fails here, naming it. It asserts no read: whether a read through such a source
+// succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API or
+// over the stream token, and an undeclared stream's name, count; a declared stream's create, a
+// stream's info, a consumer's create and an entry a deny covers whole do not.
 // If this test fails because it is brittle, delete it.
 func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testing.T) {
 	var declared []string
@@ -1063,7 +1062,7 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 	require.Contains(t, declared, "ENVOY_CI_EVENTS")
 	const (
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
-		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
+		kept = "no cut: after it the held operator alone makes and changes such a stream, inside a writer hold, and R7 excepts it"
 	)
 	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept}
 	for _, name := range listenerStreamOwners() {
@@ -1292,7 +1291,7 @@ func streamWriters(p natsgrant.Permissions) []string {
 	return entries
 }
 
-func TestOnlyTheOperatorCreatesOrChangesAStream(t *testing.T) {
+func TestForCalloutLeavesNoStreamCallButTheDrillsDelete(t *testing.T) {
 	var offenders []string
 	operator := 0
 	for name, grant := range grantTable(t) {
@@ -1309,7 +1308,7 @@ func TestOnlyTheOperatorCreatesOrChangesAStream(t *testing.T) {
 	require.Equal(t, []string{
 		"AuditDrill(): $JS.API.STREAM.DELETE.audit/drill",
 		"AuditDrillControl(): $JS.API.STREAM.DELETE.audit/drill",
-	}, offenders, "the auth service's answers that hold a stream create, update, delete or restore")
+	}, offenders, "the grants that hold a stream create, update, delete or restore once ForCallout narrowed them")
 }
 
 func TestForCalloutKeepsEveryOtherCall(t *testing.T) {

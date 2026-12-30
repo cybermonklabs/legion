@@ -880,6 +880,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
 		}},
+		{"a lowercase seed as the web search kind", "webSearchKind", func(a *gcp.DispatchArgs) { a.WebSearchKind = pulumi.StringRef(lower) }},
 		{"a lowercase seed as the existing cluster's name", "existingCluster.name", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: lower, Location: "us-central1"}
 		}},
@@ -2117,16 +2118,11 @@ func requirePodGolden(t *testing.T, m *pulumitest.Mocks, deployment, golden stri
 	require.Equal(t, readGolden(t, golden), string(got)+"\n")
 }
 
-// The goldens of Dispatch's two NATS clients beside the NATS auth service: the app's pod and the
-// listener's, each with ENVOY_STREAMS_OPERATOR_MADE=1 last among its NATS settings, every other
-// line as the committed goldens without it.
 const (
 	dispatchStreamsOperatorMadeGolden         = "dispatch-pod-with-streams-operator-made.golden"
 	dispatchListenerStreamsOperatorMadeGolden = "dispatch-listener-pod-with-streams-operator-made.golden"
 )
 
-// setStreamsOperatorMade sets streamsOperatorMade, as the deployment's apply does together with
-// the hub's callout.
 func setStreamsOperatorMade(a *gcp.DispatchArgs) { a.StreamsOperatorMade = pulumi.BoolRef(true) }
 
 // With streamsOperatorMade the app's pod and the listener's pod each match their golden, and those
@@ -2146,8 +2142,6 @@ func TestDispatchPodsWithStreamsOperatorMadeMatchGolden(t *testing.T) {
 	}
 }
 
-// addedLines are the lines of b, trimmed, that a lacks, counting repeats: what b adds to a when a
-// rendering adds an entry and changes nothing else.
 func addedLines(a, b string) []string {
 	count := map[string]int{}
 	for _, line := range strings.Split(a, "\n") {

@@ -3020,6 +3020,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			roster.Down.Store(row.listenerDown)
+			testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 			(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 
 			var wroteBeforeLastFetch atomic.Bool
@@ -3238,6 +3239,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 			}
 			t.Run(sub, func(t *testing.T) {
 				roster.Down.Store(tc.listenerDown)
+				testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
 				(*core.RosterCacheBuiltSentForTest(api.ServerRostersForTest(served))) = time.Time{}
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()

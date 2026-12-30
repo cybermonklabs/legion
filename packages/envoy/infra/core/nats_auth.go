@@ -99,9 +99,10 @@ type Rules struct {
 }
 
 // Authorization is a hub's users, its fallback user and its callout, as its auth.conf renders them.
-// StreamsOperatorMade says that every program beside the hub reads its streams and makes none
-// (bus.StreamsOperatorMadeEnvVar), so beside a callout each static user but the auth service's
-// renders without a stream create, update, delete or restore (renderedPublish).
+// StreamsOperatorMade says that every program beside the hub but the topology Job, which signs in
+// through the auth service, reads its streams and makes none (bus.StreamsOperatorMadeEnvVar), so
+// beside a callout each static user but the auth service's renders without a stream create, update,
+// delete or restore (renderedPublish).
 // Layout is the account layout step the render declares, natslayout.StepNone for the
 // single-account text, and EdgeMachines are the edge listeners' machine ids whose inbox prefixes
 // the step's delivery exports name, refused without Layout. Held renders the held render, which

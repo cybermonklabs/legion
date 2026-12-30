@@ -1,14 +1,24 @@
 package rendering_test
 
 import (
+	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func listenerEnv() rendering.ListenerEnv {
@@ -25,6 +35,71 @@ func listenerEnv() rendering.ListenerEnv {
 
 func withoutGitHub(e *rendering.ListenerEnv) {
 	e.ReviewerAppId, e.VerdictAppId, e.MentionTrigger = nil, nil, nil
+}
+
+func TestTheListenersHealthCommandAsksForLifeOnceTheListenerServed(t *testing.T) {
+	t.Parallel()
+	env := listenerEnv()
+	env.NatsUrls, env.Webhooks = []string{"nats://hub.internal.example:4222"}, nil
+	withoutGitHub(&env)
+	rendered, err := rendering.ListenerContainerDefinitions(rendering.ListenerContainer{Env: env, ApiTokenSecretArn: "arn:example"})
+	require.NoError(t, err)
+	var containers []struct {
+		HealthCheck struct{ Command []string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(rendered), &containers))
+	require.Len(t, containers, 1)
+	require.Equal(t, "CMD-SHELL", containers[0].HealthCheck.Command[0])
+
+	type health struct {
+		code   int
+		status string
+	}
+	var answer atomic.Pointer[health]
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now := answer.Load()
+		if now == nil {
+			panic(http.ErrAbortHandler)
+		}
+		switch r.URL.Path {
+		case "/healthz":
+			w.WriteHeader(now.code)
+			_ = json.NewEncoder(w).Encode(listenerwire.Health{Status: now.status})
+		case "/livez":
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	host, port, err := net.SplitHostPort(listener.Listener.Addr().String())
+	require.NoError(t, err)
+	failed := &health{http.StatusServiceUnavailable, listenerwire.HealthUnhealthy}
+	for _, served := range []string{listenerwire.HealthHealthy, listenerwire.HealthDegraded} {
+		t.Run(served, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, testexec.WriteFile(filepath.Join(dir, "hostname"), []byte("#!/bin/sh\necho "+host+" 192.0.2.1\n"), 0o755))
+			command := strings.NewReplacer(":9020", ":"+port, "/tmp/has-served", filepath.Join(dir, "has-served")).Replace(containers[0].HealthCheck.Command[1])
+			require.Contains(t, command, dir)
+			for _, step := range []struct {
+				what   string
+				answer *health
+				passes bool
+			}{
+				{"a listener whose start NATS refuses", failed, false},
+				{"one that starts while the task before it still holds its durable", &health{http.StatusOK, listenerwire.HealthStarting}, true},
+				{"one whose start is refused after that", failed, false},
+				{"one that serves", &health{http.StatusOK, served}, true},
+				{"one that served and lost NATS", failed, true},
+				{"one that answers nothing", nil, false},
+			} {
+				answer.Store(step.answer)
+				check := exec.CommandContext(t.Context(), "/bin/sh", "-c", command)
+				check.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+				output, err := check.CombinedOutput()
+				t.Logf("%s: %v %s", step.what, err, output)
+				require.Equal(t, step.passes, err == nil, step.what)
+			}
+		})
+	}
 }
 
 func TestListenerEnvCheck(t *testing.T) {

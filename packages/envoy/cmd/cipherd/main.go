@@ -608,10 +608,6 @@ func main() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
-		// The narrowing, only with its switch on (BROKER_NATS_STREAMS_OPERATOR_MADE): every client
-		// but the operator is answered without a stream create, update, delete or restore, except that
-		// the two audit drills keep the delete of audit/drill, a stream that cannot exist. With the
-		// switch off each is answered its kind's grant whole.
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
@@ -1461,7 +1457,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
 		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
-		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.GoogleMintSources, Retry: retry},
+		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.PolicyConfiguration.GoogleMintSources, Retry: retry},
 		&secrets.AnthropicFederation{
 			Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
 			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
@@ -1477,6 +1473,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServicesByAccount:        cfg.ServicesByAccount,
 		ServiceEnrollers:         cfg.ServiceEnrollers,
 		AzureLoginSecret:         cfg.PolicyConfiguration.AzureLoginSecret,
+		GoogleMintSources:        cfg.PolicyConfiguration.GoogleMintSources,
 		Minters:                  minters,
 		GiveBacks:                map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack, policy.TypeGitHubAppKMS: githubApp.GiveBackKMS},
 		ScopeTokenCheck:          githubApp.TokenLive,
@@ -1487,6 +1484,8 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		GitHubAppFieldRequesters: cfg.PolicyConfiguration.GitHubAppFieldRequesters,
 		GitHubAppFieldSecrets:    cfg.PolicyConfiguration.GitHubAppFieldSecrets,
 		Groups:                   groupReader,
+		BoxRequesterRoles:        cfg.BoxRequesterRoles,
+		PodRequesterRoles:        cfg.PodRequesterRoles,
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
 	m.Chain.Groups = groupReader
@@ -1646,7 +1645,9 @@ func settingsNamed(cfg config.Config) map[string]string {
 // policyLoader is the loader of the broker's policy, built from cfg.PolicyConfiguration, which it
 // runs with and which its digest certifies (policy.Loader.Configuration): the namespace
 // secretStore holds under BROKER_SECRETS_PREFIX, the registered services, the service-account
-// bindings, the project check and whether the uppercase names are off; beside it, revisions, the
+// bindings and their minting sources (BROKER_SERVICE_ACCOUNT_MINT_SOURCES, so every load refuses a
+// name whose minting source is a one-live-token account, policy.ReasonOneLiveTokenMintSource), the
+// project check and whether the uppercase names are off; beside it, revisions, the
 // policy head every load commits to, the profiles file, the store-read counter on registry,
 // groupReader, which the loader's Current stamps on every set it makes live and names each full
 // load's groups and the roster groups to (BROKER_PERSON_ROSTER_GROUPS), and githubApp, the
