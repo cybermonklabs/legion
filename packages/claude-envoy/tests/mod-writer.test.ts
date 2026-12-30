@@ -85,6 +85,10 @@ function rig(claudeVersion: string) {
       return claim?.stamp
     },
   }
+  const refuseRow = (text: string): void => {
+    const claim = written.claimRow([{ type: "text", text }])
+    if (claim !== undefined) written.rowRefused(claim)
+  }
   const write = (message: ModUnreadMessage, sessionId?: string, ...pictures: ModContentBlock[]) =>
     writer.writeMessage(engine, {
       content: [{ type: "text", text: message.text }, ...pictures],
@@ -94,6 +98,7 @@ function rig(claudeVersion: string) {
   return {
     appends,
     events,
+    refuseRow,
     store,
     submits,
     write,
@@ -617,6 +622,46 @@ test.each(["before it is written", "while Claude Code holds it"] as const)(
     expect(submits).toHaveLength(when === "before it is written" ? 0 : 1)
   },
 )
+
+test.each(["drops the prompt", "keeps the prompt"] as const)(
+  "a message whose record could not be saved starts a turn when it comes again to an idle session, where Claude Code %s",
+  async (says) => {
+    const { appends, frame, refuseRow, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const words = "Ship it."
+    const first = frame("evt-1", "m1", words)
+    await settled()
+    if (says === "keeps the prompt") submits[0]?.answer({ text: words })
+    await settled()
+    refuseRow(words)
+    submits[0]?.answer({ drop: "its row was refused" })
+    expect(await first).toEqual({ as: "prompt", waits: true })
+
+    const again = frame("evt-1", "m1", words)
+    await settled()
+    expect(submits).toHaveLength(2)
+    writer.claimRow([{ type: "text", text: words }], "row-of-m1")
+    submits[1]?.answer({ text: words })
+    expect(await again).toEqual({ as: "row", uuid: "row-of-m1", waits: true })
+    await writer.promptEnters()
+    expect(appends).toEqual([])
+  },
+)
+
+test("a message held since an Escape starts no turn when it comes again", async () => {
+  const { appends, frame, stop, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  const first = frame("evt-1", "m1", "Not that file.")
+  await settled()
+  stop()
+  await writer.turnEnded("turn", "aborted")
+  await first
+  await settled()
+  const sent = submits.length
+  expect(await frame("evt-1", "m1", "Not that file.")).toEqual({ as: "prompt", waits: true })
+  expect(submits).toHaveLength(sent)
+  await writer.promptEnters()
+  expect(appends).toEqual([expect.stringContaining("Not that file.")])
+})
 
 test("a new message that holds the words of one for an ended session keeps its own", async () => {
   const { person, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)

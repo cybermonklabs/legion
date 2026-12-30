@@ -616,6 +616,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return key
   }
 
+  let entering: string | undefined
   const writeHeld = async (engine: WriterHost): Promise<void> => {
     if (noting !== undefined) await noting.promise
     const session = sessionsEnded
@@ -644,9 +645,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         await named(stored.uuid)
         report(stored, stamp)
       }
+      entering = key
       const result = await writeAttributed(row.name, () => !watched.has(key), write).catch(
         () => undefined,
       )
+      entering = undefined
       if (session !== sessionsEnded) return
       if (result === ENDED) watched.delete(key)
     }
@@ -795,6 +798,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (session !== sessionsEnded) return FOR_AN_ENDED_SESSION
       if (row === "refused" || (sent.drop === HOST_STOPPED && !isPerson)) {
         const uuid = holdRow(message, args.content, name, arrival)
+        if (sent.drop === undefined && turn === undefined) stopPrompting()
         return isPerson ? { as: "prompt", waits: true } : { as: "row", uuid, waits: true }
       }
       if (sent.drop !== undefined) return { deny: sent.drop, as: "prompt" }
@@ -840,8 +844,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (prompt.dropped && prompt.name?.isRecorded === true) void keepDropped(engine, prompt)
       return { as: "prompt", waits: true }
     }
-    for (const row of watched.values()) {
+    for (const [uuid, row] of watched) {
       if (!row.isOpen || !isSame(row.name)) continue
+      if (row.isHeld && uuid !== entering && turn === undefined && !prompting && !interrupted) {
+        watched.delete(uuid)
+        break
+      }
       if (row.id === undefined) return { as: "prompt", waits: true }
       return { as: "row", uuid: row.id, waits: true }
     }

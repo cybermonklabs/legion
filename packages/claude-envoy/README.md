@@ -1219,7 +1219,8 @@ that does not take `after`, such as 2.1.311, keeps the rows of a turn with a res
 stands is delivered, in a session with host records once the next request carried it. The mod holds
 each other one, the prompt that started the turn included, and a card that a stopped session
 refuses, and writes them, in their order, in the `prompt.submit` hook of the prompt that starts the
-next turn, or at the first request of a turn that no such prompt started. Written at once, such a
+next turn, or at the first request of a turn that no such prompt started. A held message that comes
+again to an idle session starts a turn itself, unless an Escape came before. Written at once, such a
 row would stand on disk at a close, beside the frame that Envoy sends again, or on a branch that the resumed
 conversation leaves out. At a `/clear` or a `/resume` the frames of the messages that wait go back
 to Envoy, which hands them to their own session when it is resumed. The later versions too can write
