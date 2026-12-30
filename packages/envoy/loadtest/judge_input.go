@@ -137,10 +137,11 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	keepOptionalJudgePart(unread, partProbe, &probe, err)
 	effects, err := readStepEffects(step)
 	keepOptionalJudgePart(unread, partEffects, &effects, err)
-	lines, compactionSweep, sentBatches, err := readStepPodLogs(step, reportWindow{From: ws, To: we}, mixWindowAgent(meta.MarkerNonce))
+	logs, err := readStepPodLogs(step, reportWindow{From: ws, To: we}, mixWindowAgent(meta.MarkerNonce))
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	lines := logs.requests
 	fleet, err := readStepFleet(step)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -229,7 +230,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		Copy:                  copyFacts,
 		Load:                  load,
 		Layout:                layout,
-		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CompactionSweep: compactionSweep, OneSourceSeed: oneSourceSeed},
+		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CompactionSweep: logs.sweep, UpkeepRecount: logs.recounts, OneSourceSeed: oneSourceSeed},
 		Rollout:               rollout,
 		Minutes:               sum.Minutes,
 		StandIns:              standIns,
@@ -251,6 +252,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		j.IO, j.HotSet, j.MeaningGraphs = stmts.IO, stmts.HotSet, stmts.MeaningGraphs
 		j.DatabaseBytes, j.SharedBuffersBytes, j.Extensions = stmts.DatabaseBytes, stmts.SharedBuffersBytes, stmts.Extensions
 		j.Activity, j.SearchStatements, j.QueueCountStatements = stmts.Activity.oneAMinute(), stmts.SearchStatements, stmts.QueueCountStatements
+		j.RecountStatements = stmts.RecountStatements
 		j.Writes, j.StatementsWindowS = stmts.Writes, stmts.WindowS
 	}
 	j.SearchSlots = searchSlotsOf(step, stmts, layout, ws, we)
@@ -281,7 +283,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	j.BusStream = busStream
 	j.CILane = ciLane
 	if attributionFound {
-		attribution.withSentBatches(sentBatches)
+		attribution.withSentBatches(logs.batches)
 		j.AttributionPasses = &attribution
 	}
 	parts := slices.Clone(sum.Parts)

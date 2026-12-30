@@ -110,6 +110,9 @@ func TestSeedFinishOnlyTakesAKnownBootWorkAndNoEmbeddingFlag(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "search_indexes") || !strings.Contains(err.Error(), "meaning_vectors") {
 		t.Errorf("-only search_indexes: refusal %v, want one naming it and meaning_vectors", err)
 	}
+	if f, err := seedFinishResolve(t, "-pg-file", pgFile, "-only", "search_upkeep"); err != nil || f.only != seedFinishUpkeep {
+		t.Errorf("-only search_upkeep resolved to %q (%v), want search_upkeep", f.only, err)
+	}
 	for _, extra := range [][]string{
 		{"-url", "http://10.138.0.21:8766", "-token-file", tokenFile},
 		{"-embed-timeout", "1h"},
@@ -208,6 +211,7 @@ func openServedDatabase(t *testing.T) *store.Store {
 		}
 		seeded = batch.Done
 	}
+	endFirstCount(t, db)
 	return db
 }
 
@@ -247,6 +251,7 @@ func TestSeedFinishRunsWithoutTheRolesStatementTimeout(t *testing.T) {
 func TestSeedFinishTimeoutEndsAWaitOnABlockedCount(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
+	endFirstCount(t, db)
 	blocker, err := db.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

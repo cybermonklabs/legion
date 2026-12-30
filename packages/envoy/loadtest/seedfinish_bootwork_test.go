@@ -199,6 +199,7 @@ func TestSeedFinishOnlyMeaningVectorsReturnsOnceTheirWorkSettlesWhileEventsStayU
 		return n
 	}
 	held := unpublished()
+	endFirstCount(t, database)
 
 	whole, _ := fakeFinisher(10*time.Second, &logtest.Buffer{})
 	if err := whole.finish(ctx, database.Pool); err == nil || !strings.Contains(err.Error(), "unpublished events") {
@@ -250,8 +251,10 @@ func TestSeedFinishOnlyVectorsWaitsUntilEachWindowHasItsVector(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'owed#1', 'one', 'h1'), ('comment_block', 'owed#2', 'two', 'h2')`)
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, dead) values ('comment_block', 'dead#1', 'three', 'h3', true)`)
+	exec(`insert into embedding_queue (kind, id, text_snapshot, content_hash) values ('comment_block', 'owed#1', 'one', 'h1'), ('comment_block', 'owed#2', 'two', 'h2')`)
+	exec(`insert into embedding_queue (kind, id, text_snapshot, content_hash, dead) values ('comment_block', 'dead#1', 'three', 'h3', true)`)
+	endFirstCount(t, database)
+	exec(`delete from search_upkeep_marks`)
 	var logged logtest.Buffer
 	f, clock := fakeFinisher(10*time.Second, &logged)
 	f.only = seedFinishVectors
@@ -262,7 +265,7 @@ func TestSeedFinishOnlyVectorsWaitsUntilEachWindowHasItsVector(t *testing.T) {
 	f.sleep = func(_ context.Context, d time.Duration) bool {
 		*clock = clock.Add(d)
 		if waits++; waits == 2 {
-			exec(`update embeddings set embedded_hash = content_hash, model = 'example', embedding = array_fill(0.1::real, array[1536])::vector, embedded_at = now() where not dead`)
+			exec(`delete from embedding_queue where not dead`)
 		}
 		return true
 	}

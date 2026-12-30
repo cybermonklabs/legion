@@ -95,6 +95,8 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		_, _ = fmt.Fprintln(fs.Output(), "that count's largest and the seconds it missed while the count before ran (pg-statements' queue_count), and")
 		_, _ = fmt.Fprintln(fs.Output(), "readings.series "+readingQueueCount+" each minute's largest count; where the count's readings are lost, each says")
 		_, _ = fmt.Fprintln(fs.Output(), "lost and why, and the run's verdict and other readings are as with them.")
+		_, _ = fmt.Fprintln(fs.Output(), measureCoverageRecount+" and "+measureUpkeepRecount+", each with .calls, .total_exec_time and .shared_blks_read, give,")
+		_, _ = fmt.Fprintln(fs.Output(), "ungated, what the server's two recounts ran (pg-statements' recount_statements); traffic causes neither.")
 		_, _ = fmt.Fprintln(fs.Output(), "report.json's readings holds the disk's limits, the disk at ten times, each reading's 1-minute series and the")
 		_, _ = fmt.Fprintln(fs.Output(), "resource that limits the shape by minute (the CPU's share, the disk's highest share of its limits, the bytes sent,")
 		_, _ = fmt.Fprintln(fs.Output(), "the active backends by wait-event type, those that wait to send, and the larger share, or the network where the")
