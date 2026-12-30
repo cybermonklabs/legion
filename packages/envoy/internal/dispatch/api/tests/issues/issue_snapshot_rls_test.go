@@ -35,6 +35,34 @@ func assertSnapshotSettings(t *testing.T, ctx context.Context, tx pgx.Tx, sees, 
 	}
 }
 
+func TestASecondHeldProjectIsReadByTheNextAdmittedRead(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	public := rig.Issue(t, apitest.BrokerTestProject, "of the first held project", nil)
+	private := rig.Issue(t, apitest.PrivateTestProject, "of the second held project", nil)
+	rig.MakePrivate(t)
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: rig.Deps})
+	api.ServerDepsForTest(served).Store = apitest.SnapshotRequestStore(t, rig.Database)
+	api.ServerDepsForTest(served).System = rig.Database
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor(apitest.SnapshotReader))
+	viewer, err := api.ServerRequestViewerForTest(served, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer.Sees = nil
+	for _, hold := range []struct{ project, want string }{{apitest.BrokerTestProject, public}, {apitest.PrivateTestProject, private}} {
+		api.HoldListedProjectForTest(ctx, viewer, hold.project)
+		rows, err := api.ServerDepsForTest(served).Store.Pool.Query(core.WithAdmittedReadsForTest(ctx), `select key from issues where key = any($1)`, []string{public, private})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(got, []string{hold.want}) {
+			t.Errorf("while the request holds %s, an admitted read finds %v (%v), want %s", hold.project, got, err, hold.want)
+		}
+	}
+}
+
 func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	t.Parallel()
 	hook := &testserver.AfterTheViewerRead{}

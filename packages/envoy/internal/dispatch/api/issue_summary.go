@@ -71,7 +71,7 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 	target := core.ArtifactTarget{Project: r.PathValue("key")}
 	summary, err := resolveDocumentReference(ctx, s, q, target, r.PathValue("slug"),
 		func(slug string) (core.DocumentSummary, error) {
-			where, args := target.AtSlug(slug)
+			where, args := target.AtSlug(slug, "a")
 			return read(where, args...)
 		},
 		func(id string) (core.DocumentSummary, error) { return read(`a.id = $1::uuid`, id) },
