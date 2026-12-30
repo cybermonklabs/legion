@@ -169,7 +169,7 @@ export function createCodexRecordRows(options: {
     const grown =
       known !== undefined &&
       known.firstUnread === undefined &&
-      stamp.size >= known.complete &&
+      stamp.size > known.stamp.size &&
       (await readExactly(file, known.complete - known.anchor.length, known.anchor.length)).equals(
         known.anchor,
       )

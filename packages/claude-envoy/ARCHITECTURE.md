@@ -173,6 +173,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Opening a session's records again uses the store of the first opening, since only that store still holds a rollout that was deleted meanwhile.
 
 - A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
+  So is one that changed but did not grow, since a person can put its first row right in place.
   A broken row of the rollout that the thread writes is passed over, so a message that stands only there counts as not shown.
   A broken row in the part of an older rollout that a later one goes on from makes the thread's records unavailable.
   Outside a pod, the minute that a fork waits for a source counts for it too.

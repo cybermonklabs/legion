@@ -10,6 +10,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import * as fs from "node:fs/promises"
@@ -636,6 +637,31 @@ test.each(["the source is deleted", "the first row of the source is damaged"] as
     expect(await looks(0)).toEqual(["found", "absent"])
   },
 )
+
+test("a first row that is put right in place, at its old length, counts at the next look", async () => {
+  const { home, open } = homes()
+  const binding = { sessionId: FORK, journalId: FORK }
+  const identity = mail(FORK, "the build is green")
+  const records = open(FORK)
+  const card = found(await records.prepareCard(identity, cardOf("the build is green")))
+  const root = writeRollout(home, { thread: OTHER, made: 1 })
+  root.append(...inputRows(card))
+  const source = writeRollout(home, {
+    thread: THREAD,
+    made: 2,
+    base: root.here(),
+    forkedFrom: OTHER,
+  })
+  source.append(...typedRows("a long story ".repeat(1_000)))
+  writeRollout(home, { thread: FORK, made: 3, base: source.here(), forkedFrom: THREAD })
+  const whole = readFileSync(source.path, "utf8")
+  writeFileSync(source.path, whole.replace(OTHER, `!${OTHER.slice(1)}`))
+  expect((await records.findRow(binding, identity)).kind).toBe("absent")
+
+  writeFileSync(source.path, whole)
+  utimesSync(source.path, new Date(), new Date(Date.now() + 5_000))
+  expect((await records.findRow(binding, identity)).kind).toBe("found")
+})
 
 test("while the session's record cannot be read, no answer comes from its rollouts alone", async () => {
   const { home, state, open } = homes()
