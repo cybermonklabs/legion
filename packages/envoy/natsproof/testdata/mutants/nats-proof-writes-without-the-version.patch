@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsAreProvedByTheRunThatBeganLast
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -191,13 +191,13 @@
+@@ -198,13 +198,13 @@
  	if err != nil {
  		return fmt.Errorf("natsproof: write the proof: read %s: %w", ProofsConfigMap, err)
  	}

@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -176,7 +176,6 @@
+@@ -181,7 +181,6 @@
  		case !onServer:
  			found = append(found, fmt.Sprintf("lacks the account %q", name))
  		case !inFile:
@@ -11,7 +11,7 @@
  		default:
  			if kinds := differingKinds(want, got); len(kinds) > 0 {
  				found = append(found, fmt.Sprintf("in the account %q %s", name, strings.Join(kinds, " and ")))
-@@ -194,7 +193,7 @@
+@@ -199,7 +198,7 @@
  	for r := range rows {
  		c := kinds[r.kind]
  		c.lacking += max(want[r]-got[r], 0)

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"time"
 
 	"github.com/sjawhar/envoy/natscensus"
@@ -71,6 +72,8 @@ type ConfigMap struct {
 
 const defaultPause = time.Second
 
+var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // Compare refuses a hub unless each of hub.Servers runs exactly the accounts that the hub's file
 // declares, and returns natslayout.DeclaredGraphDigestOf of that file. It touches no proof.
 //
@@ -79,11 +82,11 @@ const defaultPause = time.Second
 // again, which must not have changed.
 //
 // It compares only a complete reading: each of hub.Servers answered, no other server did, and each
-// named the file by its natslayout.FileEntryKey before its first answer and after its last, from one
-// start. A server takes a changed file a moment after the ConfigMap has it, so Compare reads again
-// until ctx ends where a reading is not complete, and only then refuses. ctx must have a deadline. A
-// complete reading that differs is read once more, since a server that reloads has none of an
-// account's entries for a moment.
+// named the file by its natslayout.FileEntryKey before its first answer and after its last, and said
+// the same of itself both times. A server takes a changed file a moment after the ConfigMap has it,
+// so Compare reads again until ctx ends where a reading is not complete, and only then refuses. ctx
+// must have a deadline. A complete reading that differs is read once more, since a server that
+// reloads has none of an account's entries for a moment.
 //
 // The answers of a server leave some settings of the file out. For response_threshold, leafnodes and
 // everything that says who may sign in, only the name of the file speaks. A file with any other
@@ -185,8 +188,12 @@ func Remove(ctx context.Context, proofs Proofs) (version string, err error) {
 }
 
 // Write puts digest, which Compare returned, into ProofsConfigMap as the proof. It refuses where the
-// ConfigMap has changed since the Remove that returned version.
+// ConfigMap has changed since the Remove that returned version, and a text that is no digest, such as
+// the empty one that Compare returns with an error.
 func Write(ctx context.Context, proofs Proofs, version, digest string) error {
+	if !digestForm.MatchString(digest) {
+		return errors.New("natsproof: write the proof: it is no digest of a file's accounts, so no comparison passed")
+	}
 	object, err := proofs.Get(ctx)
 	if err != nil {
 		return fmt.Errorf("natsproof: write the proof: read %s: %w", ProofsConfigMap, err)

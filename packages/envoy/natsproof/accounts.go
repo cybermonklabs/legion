@@ -26,7 +26,7 @@ const settingKind = "setting "
 func accountsOf(raw map[string]json.RawMessage) (map[string]account, error) {
 	accounts := make(map[string]account, len(raw))
 	for _, name := range slices.Sorted(maps.Keys(raw)) {
-		read, err := accountOf(raw[name])
+		read, err := accountOf(name, raw[name])
 		if err != nil {
 			return nil, fmt.Errorf("account %q: %w", name, err)
 		}
@@ -35,7 +35,7 @@ func accountsOf(raw map[string]json.RawMessage) (map[string]account, error) {
 	return accounts, nil
 }
 
-func accountOf(raw json.RawMessage) (account, error) {
+func accountOf(name string, raw json.RawMessage) (account, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var info natsserver.AccountInfo
@@ -44,6 +44,9 @@ func accountOf(raw json.RawMessage) (account, error) {
 			return nil, fmt.Errorf("its answer holds the field %s, which nats-server %s does not write: another run does not help, and this release has to learn the field first", field, natsserver.VERSION)
 		}
 		return nil, fmt.Errorf("its answer is not one that nats-server %s writes, so another run does not help", natsserver.VERSION)
+	}
+	if info.AccountName != name {
+		return nil, fmt.Errorf("its answer is one about the account %q, so another run does not help", info.AccountName)
 	}
 	rows := account{}
 	add := func(kind string, prefix string, value any) error {
@@ -132,6 +135,8 @@ func (d declaration) judge(servers []string, read []natscensus.ServerAccounts) f
 		case before != d.entry || after != d.entry:
 			found.otherFile = append(found.otherFile, fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s",
 				versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry)))
+		case !server.Before.Equal(server.After):
+			missing(name, "said another thing of itself after its answers than before them")
 		}
 	}
 	if !found.complete() {

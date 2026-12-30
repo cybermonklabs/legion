@@ -4,8 +4,8 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -134,7 +134,7 @@
- 				versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry)))
+@@ -139,7 +139,7 @@
+ 			missing(name, "said another thing of itself after its answers than before them")
  		}
  	}
 -	if !found.complete() {

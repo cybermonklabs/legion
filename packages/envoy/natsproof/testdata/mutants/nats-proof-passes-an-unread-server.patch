@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_left_out
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -124,7 +124,6 @@
+@@ -127,7 +127,6 @@
  		before, after := server.Before.Metadata[natslayout.FileEntryKey], server.After.Metadata[natslayout.FileEntryKey]
  		switch {
  		case !ok:
@@ -11,7 +11,7 @@
  		case server.Before.ID == "":
  			missing(name, "gave no id")
  		case server.Before.ID != server.After.ID:
-@@ -138,7 +137,10 @@
+@@ -143,7 +142,10 @@
  		return found
  	}
  	for _, name := range servers {

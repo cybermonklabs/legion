@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound/mappings_and_JetStream
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -72,7 +72,7 @@
+@@ -75,7 +75,7 @@
  		}
  	}
  	info.Exports, info.Imports, info.Mappings = nil, nil, nil

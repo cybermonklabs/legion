@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -127,7 +127,7 @@
+@@ -130,12 +130,12 @@
  			missing(name, "did not answer")
  		case server.Before.ID == "":
  			missing(name, "gave no id")
@@ -12,3 +12,9 @@
  			missing(name, "started anew between two of its answers")
  		case before != d.entry || after != d.entry:
  			found.otherFile = append(found.otherFile, fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s",
+ 				versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry)))
+-		case !server.Before.Equal(server.After):
++		case !maps.Equal(server.Before.Metadata, server.After.Metadata):
+ 			missing(name, "said another thing of itself after its answers than before them")
+ 		}
+ 	}

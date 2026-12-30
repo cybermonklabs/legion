@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsAreProvedByTheRunThatBeganLast/with_no_proof
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -174,7 +174,7 @@
+@@ -177,7 +177,7 @@
  	data := map[string]string{}
  	maps.Copy(data, object.Data)
  	delete(data, LayoutKey)

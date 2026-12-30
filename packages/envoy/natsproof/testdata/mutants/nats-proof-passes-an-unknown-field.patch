@@ -5,7 +5,7 @@
 +++ b/packages/envoy/natsproof/accounts.go
 @@ -37,7 +37,6 @@
  
- func accountOf(raw json.RawMessage) (account, error) {
+ func accountOf(name string, raw json.RawMessage) (account, error) {
  	decoder := json.NewDecoder(bytes.NewReader(raw))
 -	decoder.DisallowUnknownFields()
  	var info natsserver.AccountInfo

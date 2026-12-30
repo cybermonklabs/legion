@@ -123,11 +123,13 @@ func TestLiveAccountsAreComparedByTheirValues(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// An answer with a field that this release does not know is not compared, and is not read again.
+// An answer about another account, or with a field that this release does not know, is not compared, and
+// is not read again.
 func TestLiveAccountsWithAnUnknownFieldAreNotCompared(t *testing.T) {
 	t.Parallel()
 	for name, field := range map[string]struct{ from, to string }{
 		"in the account":  {`"account_name":"EXAMPLE_A"`, `"account_name":"EXAMPLE_A","example_field":"project-7"`},
+		"of another name": {`"account_name":"EXAMPLE_A"`, `"account_name":"EXAMPLE_C"`},
 		"in a crossing":   {`"subject":"example.project-7.open"`, `"subject":"example.project-7.open","example_field":1`},
 		"of another type": {`"jetstream_enabled":false`, `"jetstream_enabled":"project-7"`},
 	} {
@@ -225,6 +227,12 @@ func TestLiveAccountsOfAReaderWithOtherServersAreNotCompared(t *testing.T) {
 			servers[1].Before.ID, servers[1].After.ID = "", ""
 			return servers
 		}, `"n2" gave no id`},
+		"one that said another thing of itself": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts {
+			servers[1].After.Metadata = maps.Clone(servers[1].After.Metadata)
+			servers[1].After.Metadata["region"] = "example"
+			delete(servers[1].Accounts, "EXAMPLE_A")
+			return servers
+		}, `"n2" said another thing of itself`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -299,9 +307,10 @@ func TestLiveAccountsAreProvedByTheRunThatBeganLast(t *testing.T) {
 			_, ok := held.proof(t)
 			require.False(t, ok)
 
-			require.NoError(t, natsproof.Write(t.Context(), held, second, "the proof of the second run"))
+			digest := strings.Repeat("0a", 32)
+			require.NoError(t, natsproof.Write(t.Context(), held, second, digest))
 			proof, _ := held.proof(t)
-			require.Equal(t, "the proof of the second run", proof)
+			require.Equal(t, digest, proof)
 		})
 	}
 }
@@ -315,6 +324,19 @@ func TestLiveAccountsAreNotReadWhileAnOldProofStands(t *testing.T) {
 	_, err := natsproof.Prove(testwait.Context(t), hub)
 	require.ErrorContains(t, err, "forbidden")
 	require.Zero(t, *readings)
+}
+
+// A caller that lost the error of the comparison holds no digest, and writes no proof.
+func TestLiveAccountsAreNotProvedByAnythingButADigest(t *testing.T) {
+	t.Parallel()
+	digest := strings.Repeat("0a", 32)
+	for _, text := range []string{"", digest[1:], digest + "0", strings.ToUpper(digest), digest + "\n"} {
+		store := &proofs{data: map[string]string{natsproof.LayoutKey: "an old proof", "other": "kept"}}
+		version, err := natsproof.Remove(t.Context(), store)
+		require.NoError(t, err)
+		store.requireNone(t, "", natsproof.Write(t.Context(), store, version, text), false)
+		require.NoError(t, natsproof.Write(t.Context(), store, version, digest))
+	}
 }
 
 // The server that reads the file in this process writes no line of a log: it would name crossings.

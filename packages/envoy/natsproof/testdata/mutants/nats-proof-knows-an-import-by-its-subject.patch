@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsHoldTheEntriesOfTheServerItselfInTheirExactForm
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -61,7 +61,7 @@
+@@ -64,7 +64,7 @@
  		}
  	}
  	for _, imported := range info.Imports {

@@ -4,7 +4,7 @@
 # must fail: TestLiveAccountsOfAFileThatComesBackAreProvedAnew
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -173,7 +173,6 @@
+@@ -176,7 +176,6 @@
  	}
  	data := map[string]string{}
  	maps.Copy(data, object.Data)

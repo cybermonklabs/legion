@@ -4,7 +4,7 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -65,7 +65,7 @@
+@@ -68,7 +68,7 @@
  			return nil, err
  		}
  	}

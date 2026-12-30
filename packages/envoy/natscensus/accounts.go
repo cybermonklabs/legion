@@ -17,14 +17,15 @@ type ServerIdentity struct {
 	Metadata    map[string]string
 }
 
-func (i ServerIdentity) equal(other ServerIdentity) bool {
+// Equal is whether two answers say the same of the server.
+func (i ServerIdentity) Equal(other ServerIdentity) bool {
 	return i.ID == other.ID && i.Version == other.Version && maps.Equal(i.Metadata, other.Metadata)
 }
 
 // ServerAccounts is every account of one server, as the server runs them, and what the server said of
 // itself around them: Before with its first answer about accounts, After with its last. Where an answer
 // between the two said anything else than Before, After is that answer's. So the accounts are those of
-// one configuration only where After equals Before, and may be incomplete where it does not.
+// one configuration only where After is Equal to Before, and may be incomplete where it is not.
 //
 // Accounts holds, for each account that the server lists, $SYS and $G among them, the account_detail
 // of nats-server's ACCOUNTZ, whole.
@@ -70,7 +71,7 @@ func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccoun
 		return nil, err
 	}
 	for i := range read {
-		if server := &read[i]; server.After.equal(server.Before) {
+		if server := &read[i]; server.After.Equal(server.Before) {
 			server.After = last[server.Name].identity
 		}
 	}
@@ -80,7 +81,7 @@ func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccoun
 func (r reader) details(ctx context.Context, server string, p pass) (ServerAccounts, error) {
 	read := ServerAccounts{Name: server, Before: p.identity, After: p.identity, Accounts: map[string]json.RawMessage{}}
 	err := r.eachAccount(ctx, server, p.accounts, func(account string, a answer) error {
-		if identity := a.identity(); !identity.equal(p.identity) {
+		if identity := a.identity(); !identity.Equal(p.identity) {
 			read.After = identity
 			return nil
 		}

@@ -3,10 +3,10 @@
 # must fail: TestLiveAccountsAreReadWithWhatEachServerNamedAroundThem
 --- a/packages/envoy/natscensus/accounts.go
 +++ b/packages/envoy/natscensus/accounts.go
-@@ -81,7 +81,7 @@
+@@ -82,7 +82,7 @@
  	read := ServerAccounts{Name: server, Before: p.identity, After: p.identity, Accounts: map[string]json.RawMessage{}}
  	err := r.eachAccount(ctx, server, p.accounts, func(account string, a answer) error {
- 		if identity := a.identity(); !identity.equal(p.identity) {
+ 		if identity := a.identity(); !identity.Equal(p.identity) {
 -			read.After = identity
 +			_ = identity
  			return nil
