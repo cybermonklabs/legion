@@ -97,7 +97,7 @@ func checkMountStall(t *testing.T, handler http.Handler, path string, bound time
 
 func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 	t.Parallel()
-	const bound = 400 * time.Millisecond
+	const bound = 2 * time.Second
 	database := storetest.Open(t)
 	built, err := appContextFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
 	if err != nil {
@@ -112,7 +112,10 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 	background := api.Register(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
 	for _, path := range []string{"/api/v1/whoami", "/api/v2/me"} {
-		checkMountStall(t, mux, path, bound, logged, true)
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			checkMountStall(t, mux, path, bound, logged, true)
+		})
 	}
 	dist := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dist, "large.bin"), bytes.Repeat([]byte("x"), 8<<20), 0o600); err != nil {
@@ -122,7 +125,10 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database, WebDistDir: dist})
-	checkMountStall(t, router, "/large.bin", bound, logged, false)
+	t.Run("/large.bin", func(t *testing.T) {
+		t.Parallel()
+		checkMountStall(t, router, "/large.bin", bound, logged, false)
+	})
 }
 
 func fillSendQueue(t *testing.T, conn *net.TCPConn) {

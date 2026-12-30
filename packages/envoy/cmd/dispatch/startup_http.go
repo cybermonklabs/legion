@@ -238,7 +238,7 @@ func (state *startupState) serve() {
 	exitAfterIntakes, leases, runner := state.exitAfterIntakes, state.leases, &state.runner
 	appCtx := state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
-	serving, background := state.serving, state.background
+	serving := state.serving
 	intakes, waitFill, waitCounts := state.intakes, state.waitFill, state.waitCounts
 	waitCancel := state.waitCancel
 	waitKeepWarm := state.waitKeepWarm
