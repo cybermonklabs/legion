@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -119,7 +121,7 @@ func rowsHandled(t *testing.T, tx pgx.Tx, statement, argument string) float64 {
 func TestASweepIsPlannedForTheRowsThatAreThereNow(t *testing.T) {
 	t.Parallel()
 	statements := oauthstore.SweepStatements()
-	statements[refreshTokens] = oauthstore.SweepRefreshDelete
+	statements[refreshTokens] = oauthstore.SweepRefreshPage
 	for _, x := range sweptTables() {
 		live, backlog := []int{1}, 5000
 		if x.what == "DPoP proofs" {
@@ -152,7 +154,7 @@ func TestASweepIsPlannedForTheRowsThatAreThereNow(t *testing.T) {
 				}
 				argument := "1000"
 				if x.what == refreshTokens {
-					argument = `'{` + strings.Join(oldestRefreshTokens(t, pool), ",") + `}'`
+					argument = `1000, null, ''`
 				}
 				tx, err := pool.Begin(t.Context())
 				if err != nil {
@@ -202,17 +204,56 @@ func TestAFailedDeleteOfASweepIsReportedAndLeavesItsConnectionAsItWas(t *testing
 	}
 }
 
-func oldestRefreshTokens(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	rows, err := pool.Query(t.Context(), `select signature from oauth_refresh_tokens order by expires_at limit 1000`)
-	if err != nil {
-		t.Fatal(err)
+type countedConn struct {
+	net.Conn
+	bytes *atomic.Int64
+}
+
+func (c countedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.bytes.Add(int64(n))
+	return n, err
+}
+
+func (c countedConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.bytes.Add(int64(n))
+	return n, err
+}
+
+func TestASweepLeavesTheSignaturesOfRefreshTokensInTheDatabase(t *testing.T) {
+	t.Parallel()
+	const stored = 2500
+	var bytes atomic.Int64
+	url := storetest.URL(t)
+	pool := poolWith(t, url, func(config *pgxpool.Config) {
+		oneConnection(config)
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return countedConn{conn, &bytes}, nil
+		}
+	})
+	s := oauthstore.New(pool)
+	signature := strings.Repeat("s", 60)
+	tokens := sweptTables()[11]
+	tokens.add(t, pool, signature, stillLive, stored)
+	for sweep := range 3 {
+		before := bytes.Load()
+		if err := s.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if sent, most := bytes.Load()-before, int64(stored*len(signature)/10); sweep > 0 && sent > most {
+			t.Errorf("a sweep past %d refresh tokens that all stay moved %d bytes; want at most %d, a tenth of their signatures", stored, sent, most)
+		}
 	}
-	signatures, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
+	var left int
+	if err := pool.QueryRow(t.Context(), `select count(*) from `+tokens.name).Scan(&left); err != nil || left != stored {
+		t.Errorf("%d refresh tokens are left (%v); want all %d", left, err, stored)
 	}
-	return signatures
 }
 
 func TestASweepFindsTheRowsThatGoWithAnAccessTokenByTheirKey(t *testing.T) {

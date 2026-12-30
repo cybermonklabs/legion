@@ -20,4 +20,4 @@
 +		and ` + spent
  }
  
- const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
+ // sweepRefreshPage deletes the spent ones of the next $1 refresh tokens, and answers how many it looked at and the last of them.
