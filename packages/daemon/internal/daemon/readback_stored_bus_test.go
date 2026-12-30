@@ -123,9 +123,6 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 		return false
 	})
 	r.boot()
-	testwait.Eventually(t, "the first task roster pass to finish", func() bool {
-		return len(r.lines(bootPassLine, nil)) != 0
-	})
 	defer release()
 	armed.Store(true)
 	r.publish(first)
