@@ -57,4 +57,5 @@ Each item below names a function, then what it does.
 - `read_environ`, `pane_shim`, `claim_incarnation`, `endpoint_mismatch`, `pane_agent_read`, `assert_claim_endpoints`, `pane_watcher`, `unchecked_launches`, `no_unchecked_launches`, `report_unchecked_launches`
 
   the production guards: the watcher reads every pane the daemon launches as soon as its agent process exists, through the proof's `agent_descendant`, and kills the run's tmux server where the agent's environment names a Dispatch, a listener or a NATS outside the rig, or carries a model credential;
+  a pane's Dispatch credential is either the daemon's copy of the shared bearer (`DISPATCH_TOKEN_FILE` under the run's `state/secrets`), or, for an Oh My Pi pane under `dispatch_token_broker`, which carries no `DISPATCH_TOKEN_FILE` and trades a session of its own, `DISPATCH_TOKEN_BROKER=1` with `AGENT_SECRETS_URL` naming the run's own secrets broker ([`lib/dispatch-broker.sh`](../../lib/dispatch-broker.sh));
   `assert_claim_endpoints` makes the same check of one role's pane before a proof instructs it, and `no_unchecked_launches` holds every launch the daemon logged to the watcher's record

@@ -248,10 +248,9 @@ endpoint_mismatch() {
   local agent=$1 name want
   local -A env=()
   read_environ "$agent" env || return 2
-  for name in DISPATCH_URL DISPATCH_TOKEN_FILE ENVOY_URL ENVOY_NATS_URL; do
+  for name in DISPATCH_URL ENVOY_URL ENVOY_NATS_URL; do
     case "$name" in
       DISPATCH_URL) want="http://127.0.0.1:$port_dispatch" ;;
-      DISPATCH_TOKEN_FILE) want="$state/secrets/dispatch-token" ;;
       ENVOY_URL) want="http://127.0.0.1:$port_listener" ;;
       ENVOY_NATS_URL) want="nats://$nats_host:$port_nats" ;;
     esac
@@ -260,6 +259,17 @@ endpoint_mismatch() {
       return 0
     fi
   done
+  if [ -n "${env[DISPATCH_TOKEN_FILE]+set}" ] || [ "${env[DISPATCH_TOKEN_BROKER]-}" != 1 ]; then
+    want="$state/secrets/dispatch-token"
+    if [ "${env[DISPATCH_TOKEN_FILE]-<unset>}" != "$want" ]; then
+      printf 'DISPATCH_TOKEN_FILE=%s, want %s\n' "${env[DISPATCH_TOKEN_FILE]-<unset>}" "$want"
+      return 0
+    fi
+  elif [ -z "${dispatch_broker_url-}" ] || [ "${env[AGENT_SECRETS_URL]-<unset>}" != "$dispatch_broker_url" ]; then
+    printf 'DISPATCH_TOKEN_BROKER=1 with AGENT_SECRETS_URL=%s, want the run'\''s secrets broker %s\n' \
+      "${env[AGENT_SECRETS_URL]-<unset>}" "${dispatch_broker_url:-<none started>}"
+    return 0
+  fi
   for name in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_OAUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
     if [ -n "${env[$name]+set}" ]; then
       printf '%s set, want unset\n' "$name"
