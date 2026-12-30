@@ -14,6 +14,7 @@ import (
 	"os"
 
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -488,8 +489,14 @@ func (a *AgentListener) keptToolNames(ctx context.Context, req agentwire.StepReq
 	if err != nil {
 		return nil, goingWorkerError(agentwire.CallStep, req.Run, err)
 	}
-	if saved, err := agentwire.ReadSavedResult(req.Body); err == nil && saved.Status/100 == 2 && saved.Tool == "dispatch_read" {
-		seen = append(seen, goingNamesIn(string(saved.Arguments))...)
+	if saved, err := agentwire.ReadSavedResult(req.Body); err == nil && saved.Status/100 == 2 {
+		var asked struct{ Path string }
+		_ = json.Unmarshal(saved.Arguments, &asked)
+		path, _, _ := strings.Cut(asked.Path, "?")
+		seen = append(seen, goingIdentityNames(path, saved.Body)...)
+		if saved.Tool == "dispatch_read" {
+			seen = append(seen, goingNamesIn(string(saved.Arguments))...)
+		}
 	}
 	if body[goingReadNames], err = json.Marshal(goingNamesList(seen)); err != nil {
 		return nil, goingAgentFailed(agentwire.CallStep, err)
