@@ -122,8 +122,8 @@ class Listener(Protocol):
         """`names` are those in the directory, where somebody knows them."""
 
     def found(self, path: str, what: int) -> None:
-        """What a look found at a path of which `read` or `ask` told: `NOTHING`, `SOMETHING`, or the
-        number of its inode."""
+        """What a look found at a path of which `read` or `ask` told: `NOTHING`, `SOMETHING`, a
+        `DIRECTORY`, a `FILE`, or the number of its inode."""
 
     def is_from_here(self) -> None:
         """The path that it is told next was given from the working directory. Only for one that
@@ -186,7 +186,7 @@ _kind_of_environment = type(os.environ)
 _import_system: Any = importlib._bootstrap_external
 _FINDS = importlib.machinery.FileFinder.find_spec.__code__
 _path_time: Callable[[str], os.stat_result] | None = None
-NOTHING, SOMETHING = 0, -1
+NOTHING, SOMETHING, DIRECTORY, FILE = 0, -1, -2, -3
 FORKED = "a process that it forked"
 """The program that such a process is, in words for the user."""
 _OF_LOADERS = {"create_module", "exec_module", "load_module", "get_code", "get_source", "get_data"}

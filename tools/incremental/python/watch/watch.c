@@ -36,6 +36,7 @@
 //                          of an unnamed file (O_TMPFILE), after the call. Also a name that a call failed to make, change
 //                          or take away, where something is there after the call, and a symbolic link that an open for
 //                          writing went through: its w, a or b is for the file that it led to
+//   y z                    as l, where a directory (y) or a regular file (z) was at the path right after the call
 //   a                      a file opened only to write at its end (O_WRONLY and O_APPEND, without O_TRUNC or O_EXCL),
 //                          after the call, where it worked: it was written and not read
 //   m                      a directory that was made, after the call, where it was
@@ -633,8 +634,12 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
     char *room = as_named ? NULL : take_room();
     long size = !room ? (as_named ? (long)strnlen(path, PATH_MAX) : -2) : whole_path(dir, path, room);
     const char *whole = room ? room : path;
-    if (size >= 0 && !seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more))))
-        put(kind, (struct part[]){{whole, (size_t)size}, {more, strlen(more)}}, 1 + (out == 2));
+    if (size >= 0 && !seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more)))) {
+        struct stat s;
+        int is_known = kind == 'l' && !K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);
+        put(is_known && S_ISDIR(s.st_mode) ? 'y' : is_known && S_ISREG(s.st_mode) ? 'z' : kind,
+            (struct part[]){{whole, (size_t)size}, {more, strlen(more)}}, 1 + (out == 2));
+    }
     else if (size == -1) lose();
     if (size >= 0) forget_the_other_side(1469598103934665603u, kind, whole, (size_t)size);
     give_room(room);

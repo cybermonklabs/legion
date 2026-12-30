@@ -1012,6 +1012,15 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
     seen.own_listed.update({_folder(path) for path in since}.intersection(lists))
 
 
+# What a look by C code or a program found, by the kind of its note.
+_FOUND = {
+    "s": _hooks.NOTHING,
+    "l": _hooks.SOMETHING,
+    "y": _hooks.DIRECTORY,
+    "z": _hooks.FILE,
+}
+
+
 def _hear_path(seen: Seen, kind: str, path: str) -> None:
     if _places.is_installed(path + "/"):
         return
@@ -1020,7 +1029,7 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
     if (
         path in seen.hollow
     ):  # Python said what SQLite reads, and here its own code is heard doing it
-        if kind not in "sl":
+        if kind not in _FOUND:
             _hear_change(seen, kind, path)
             seen.hollow.add(path)
         return
@@ -1078,7 +1087,7 @@ def _hear_change(seen: Seen, kind: str, path: str) -> None:
         seen.look_for(_folder(path), path.rpartition("/")[2], () if kind == "j" else None)
     else:
         seen.ask(path)
-        seen.found(path, _hooks.NOTHING if kind == "s" else _hooks.SOMETHING)
+        seen.found(path, _FOUND.get(kind, _hooks.SOMETHING))
 
 
 def _hear_right(seen: Seen, kind: str, path: str) -> None:
@@ -1515,13 +1524,13 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
             yield path, None
         elif now is not None and path not in is_read:
             began = min(seen.began, _earlier.since.get(path, seen.began))
+            is_directory = stat.S_ISDIR(now.st_mode)
+            kind = _hooks.DIRECTORY if is_directory else _hooks.FILE
             # What nobody changed since then was at this place when a program or C code looked.
-            if what == _hooks.SOMETHING and now.st_ctime_ns < began - _TICK_NS:
-                what = now.st_ino
-            if now.st_ino != what:
-                continue
-            if stat.S_ISDIR(now.st_mode) or stat.S_ISREG(now.st_mode):
-                yield path, "directory" if stat.S_ISDIR(now.st_mode) else "file"
+            is_older = what == _hooks.SOMETHING and now.st_ctime_ns < began - _TICK_NS
+            if what in (now.st_ino, kind) or is_older:
+                if is_directory or stat.S_ISREG(now.st_mode):
+                    yield path, "directory" if is_directory else "file"
 
 
 def _is_named(path: str) -> bool:

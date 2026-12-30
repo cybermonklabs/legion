@@ -1322,6 +1322,27 @@ def test_what_python_does_not_announce_in_the_load(
     assert missed == []
 
 
+@pytest.mark.parametrize("kind", ["directory", "file"])
+def test_what_a_program_found_that_somebody_made_while_the_stage_ran(
+    kind: str, root: pathlib.Path, stages: Stages
+) -> None:
+    """As a directory that several stages make for themselves with `mkdir -p`. It is known what was
+    there, so nobody has to ask when it came."""
+    makes = "os.mkdir('out')" if kind == "directory" else "open('out', 'w').close()"
+    script = "mkdir -p out/own" if kind == "directory" else "[ -e out ]"
+    for name in ("begun", "made"):
+        os.mkfifo(root.parent / name)
+    waits = f"import os; open('../begun').read(); {makes}; open('../made', 'w').close()"
+    with subprocess.Popen([sys.executable, "-c", waits], cwd=root):
+        (one,) = stages(f"""
+            import subprocess
+            open("../begun", "w").close()
+            open("../made").read()
+            subprocess.run(["sh", "-c", "{script}"], check=True)
+        """)
+    assert one["got"]["out"] == kind
+
+
 def test_a_database_that_a_stage_holds_stays_locked(stages: Stages, root: pathlib.Path) -> None:
     """A process loses its locks on a file as soon as it closes the file anywhere. So nobody opens
     in this process what a stage found, neither while it runs nor when it is over."""

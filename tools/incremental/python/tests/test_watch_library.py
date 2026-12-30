@@ -34,8 +34,9 @@ TAKEN = 1 << 31
 MAPPED = 1 << 30
 
 
-def read(notes: pathlib.Path | str) -> tuple[list[tuple[str, str]], int]:
-    """The notes as kind and text, and how many were lost."""
+def read(notes: pathlib.Path | str, *, tells: bool = False) -> tuple[list[tuple[str, str]], int]:
+    """The notes as kind and text, and how many were lost. A look that found a directory or a file is
+    an l as any other one that found something, unless `tells`."""
     data = pathlib.Path(notes).read_bytes()
     assert data[:8] == MAGIC
     used, _, lost, at = struct.unpack_from("<QQQQ", data, USED)
@@ -50,7 +51,8 @@ def read(notes: pathlib.Path | str) -> tuple[list[tuple[str, str]], int]:
             lost += 1
         else:
             text = data[at + 4 : at + 4 + length]
-            found.append((chr(text[0]), os.fsdecode(text[1:])))
+            kind = chr(text[0])
+            found.append(("l" if kind in "yz" and not tells else kind, os.fsdecode(text[1:])))
         at += (4 + length + 7) & ~7
     return found, lost
 
@@ -520,6 +522,22 @@ def test_a_look_that_finds_nothing_is_noted(
     assert stage.run(programs["calls"], function, "absent", cwd=tmp_path).stdout == f"-1 {2}\n"
     stage.run(programs["calls"], function, "there", cwd=tmp_path)
     assert stage.kinds("s") == [str(tmp_path / "absent")]
+
+
+def test_a_look_says_whether_it_found_a_directory_or_a_file(
+    stage: Stage, tmp_path: pathlib.Path
+) -> None:
+    (tmp_path / "file").write_text("one")
+    (tmp_path / "directory").mkdir()
+    (tmp_path / "link").symlink_to("directory")
+    os.mkfifo(tmp_path / "pipe")
+    names = ["file", "directory", "link", "pipe", "nothing"]
+    looks = "; ".join(f"[ -e {name} ]" for name in names)
+    stage.run("sh", "-c", f"{looks}; mkdir directory/. link file; :", cwd=tmp_path)
+    stage.read()
+    notes, _ = read(stage.notes, tells=True)
+    said = {name: {k for k, path in notes if path == str(tmp_path / name)} & {*"slyz"} for name in names}
+    assert said == {"file": {"z"}, "directory": {"y"}, "link": {"l"}, "pipe": {"l"}, "nothing": {"s"}}
 
 
 @pytest.mark.parametrize(
