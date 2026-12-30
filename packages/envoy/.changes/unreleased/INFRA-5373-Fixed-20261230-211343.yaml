@@ -1,5 +1,5 @@
 kind: Fixed
-body: A native task's GitHub readiness counts each approval that GitHub has not dismissed, at any commit, where the base's rules were read and do not require an approval after the last push. An approved pull request that merges main into its branch no longer waits for a new approval before its merge task starts. Under that rule, or where the rules were not read, only an approval at the head counts, as before.
+body: A native task's GitHub readiness counts each approval that GitHub has not dismissed, at any commit, where the base's rules were read and do not require an approval after the last push, and GitHub says no classic branch protection applies to the base. An approved pull request that merges main into its branch no longer waits for a new approval before its merge task starts. Under that rule, under classic branch protection (whose review settings need administration access to read), where the branch read fails, or where the rules were not read, only an approval at the head counts, as before. An approval that a dismissal event names does not count while the review list still shows it as approved, before or after the direct read proves the dismissal.
 time: 2026-12-30T21:13:43Z
 custom:
   Issue: INFRA-5373

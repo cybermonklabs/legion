@@ -62,7 +62,12 @@ func (w windowReadinessChangeRequest) before(at time.Time, id int64) bool {
 
 type windowReadinessReviewFences struct {
 	dismissals []windowReadinessReviewRef
+	proven     []windowReadinessReviewRef
 	requests   []windowReadinessChangeRequest
+}
+
+func (f windowReadinessReviewFences) dismissed() []windowReadinessReviewRef {
+	return slices.Concat(f.dismissals, f.proven)
 }
 
 type windowReadinessStatus struct {
@@ -231,6 +236,7 @@ type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
 	Dismissals []windowReadinessReviewRef     `json:"dismissals,omitempty"`
+	Dismissed  []windowReadinessReviewRef     `json:"dismissed,omitempty"`
 	Requests   []windowReadinessChangeRequest `json:"change_requests,omitempty"`
 	Statuses   []windowReadinessStatus        `json:"statuses,omitempty"`
 	Retry      bool                           `json:"retry,omitempty"`
@@ -253,8 +259,17 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness, p windowGit
 		}
 	}
 	f.Dismissals = slices.DeleteFunc(f.Dismissals, func(d windowReadinessReviewRef) bool {
-		return verified[windowReadinessReviewProof{d, "DISMISSED"}]
+		proven := verified[windowReadinessReviewProof{d, "DISMISSED"}]
+		if proven && !slices.Contains(f.Dismissed, d) {
+			f.Dismissed = append(f.Dismissed, d)
+		}
+		return proven
 	})
+	if !p.ReviewsUnread && !p.Reviews.PageInfo.HasNextPage {
+		f.Dismissed = slices.DeleteFunc(f.Dismissed, func(d windowReadinessReviewRef) bool {
+			return !slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool { return v.ID == d.Node && v.State == "APPROVED" })
+		})
+	}
 	if o.Review != "APPROVED" && o.Review != "NONE" {
 		return
 	}
@@ -618,8 +633,9 @@ func (r *WindowReconcile) readinessReviewFences(ctx context.Context, repo string
 	if held, ok := cost.readinessReviewFences[repo]; ok {
 		return held, nil
 	}
-	rows, err := r.pool.Query(ctx, `select number, github_readiness_fence->'dismissals', github_readiness_fence->'change_requests'
-		from pull_request_window_facts where repo = $1 and github_readiness_fence ?| array['dismissals', 'change_requests']`, repo)
+	rows, err := r.pool.Query(ctx, `select number, github_readiness_fence->'dismissals', github_readiness_fence->'dismissed',
+		github_readiness_fence->'change_requests'
+		from pull_request_window_facts where repo = $1 and github_readiness_fence ?| array['dismissals', 'dismissed', 'change_requests']`, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -628,7 +644,7 @@ func (r *WindowReconcile) readinessReviewFences(ctx context.Context, repo string
 	for rows.Next() {
 		var number int
 		var reviews windowReadinessReviewFences
-		if err := rows.Scan(&number, &reviews.dismissals, &reviews.requests); err != nil {
+		if err := rows.Scan(&number, &reviews.dismissals, &reviews.proven, &reviews.requests); err != nil {
 			return nil, err
 		}
 		held[number] = reviews

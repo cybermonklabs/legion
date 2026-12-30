@@ -74,6 +74,30 @@ func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRul
 	return result
 }
 
+func (r *WindowReconcile) readinessClassicOff(ctx context.Context, repo windowRepo, ref string, cost *windowPassCost) bool {
+	key := windowReadinessRuleKey{repo.full, ref}
+	if off, ok := cost.readinessClassicOff[key]; ok {
+		return off
+	}
+	protected, err := r.readClassicProtection(ctx, repo, ref)
+	if err != nil {
+		r.logger.Warn("dispatch: classic branch protection unread, so only approvals at the head count", "repo", repo.full, "branch", ref, "error", err)
+	}
+	if cost.readinessClassicOff == nil {
+		cost.readinessClassicOff = make(map[windowReadinessRuleKey]bool)
+	}
+	cost.readinessClassicOff[key] = err == nil && !protected
+	return cost.readinessClassicOff[key]
+}
+
+func (r *WindowReconcile) readClassicProtection(ctx context.Context, repo windowRepo, ref string) (bool, error) {
+	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
+	if err != nil {
+		return false, err
+	}
+	return r.github.ClassicBranchProtection(ctx, token, repo.owner, repo.name, ref)
+}
+
 func windowReviewDecision(raw json.RawMessage) string {
 	switch string(raw) {
 	case `"APPROVED"`:

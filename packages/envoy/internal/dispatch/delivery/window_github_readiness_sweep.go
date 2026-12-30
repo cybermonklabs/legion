@@ -34,7 +34,7 @@ const windowReadinessIdentity = `number ` + windowReadinessPullIDs + ` state hea
 const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
-const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
+const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{id databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
 
 func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, first time.Time) {
 	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowReadinessSweepInterval,
@@ -412,7 +412,13 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
 				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
 				if !p.ReviewsUnread {
-					observation.HeadApprovals, observation.AllApprovalsCurrent = readinessApprovals(p, observation.Rules, true, reviewFences[p.Number].dismissals)
+					classicOff := false
+					if rules := observation.Rules; rules != nil && !rules.Reviews.LastPushApproval && slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
+						return v.State == "APPROVED" && v.Commit != nil && v.Commit.OID != p.Head
+					}) {
+						classicOff = r.readinessClassicOff(ctx, repo.windowRepo, rules.Ref, cost)
+					}
+					observation.HeadApprovals, observation.AllApprovalsCurrent = readinessApprovals(p, observation.Rules, classicOff, reviewFences[p.Number].dismissed())
 					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 				}
 			}
@@ -436,7 +442,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 }
 
 func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRules, classicOff bool, dismissed []windowReadinessReviewRef) (count int, allCurrent bool) {
-	anyCommit := rules != nil && !rules.Reviews.LastPushApproval
+	anyCommit := rules != nil && !rules.Reviews.LastPushApproval && classicOff
 	approvals := make(map[string]bool)
 	allCurrent = true
 	for _, review := range p.Reviews.Nodes {
@@ -446,7 +452,8 @@ func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRu
 		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
 			return 0, false
 		}
-		if review.Commit.OID != p.Head && !anyCommit {
+		if slices.ContainsFunc(dismissed, func(d windowReadinessReviewRef) bool { return review.ID == "" || review.ID == d.Node }) ||
+			review.Commit.OID != p.Head && !anyCommit {
 			allCurrent = false
 			continue
 		}
