@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# lists-and-answers.sh: with H=<head>, M=<main> and KITDIR=<this directory>: random histories of issue lists and of agents' answers at past times, whole answers of both builds compared, with breaks that must be found.
+# H=<head> M=<main>: random histories of issue lists and of agents' answers at past times, whole answers of both builds compared, with breaks that must be found.
 set -uo pipefail
-KIT=/work/tmp/kit; mkdir -p $KIT /work/out /work/tmp/bins; for f in "$KITDIR"/*; do t=$(basename "$f"); cp "$f" "$KIT/${t%.txt}" || exit 71; done
+KITDIR=${KITDIR:-$PWD/tester-kit-7377}; KIT=/work/tmp/kit; mkdir -p $KIT/ztester $KIT/core
+for f in "$KITDIR"/*; do t=$(basename "$f"); t=${t%.txt}; cp "$f" "$KIT/${t//--//}" || exit 71; done
+mkdir -p /work/out /work/tmp/bins; cp $KIT/la-judge.py $KIT/judge.py; cp $KIT/la-breaks.py $KIT/breaks.py
 for c in $H $M; do git cat-file -e "$c^{commit}" 2>/dev/null || git fetch -q --no-tags https://github.com/cybermonklabs/legion.git $c || { echo "PROVES NOTHING: no $c"; exit 71; }; done
 R=packages/envoy/internal/dispatch; declare -A DIR=([lists]=$R/api/tests/routes [answers]=$R/sessionanswers) T=([lists]=ZLists [answers]=ZAnswers); O=/work/out; bad=0
 S='?'; case "$DISPATCH_TEST_DATABASE_URL" in *\?*) S='&';; esac; export DISPATCH_TEST_DATABASE_URL="$DISPATCH_TEST_DATABASE_URL${S}options=-c%20statement_timeout%3D0"
 # build <tree> <lists|answers> <name>
-build() { rm -f /work/tmp/bins/$2-$3.test; (cd /work/tmp/$1/packages/envoy && go test -tags testhooks -c -o /work/tmp/bins/$2-$3.test ./${DIR[$2]#packages/envoy/}/) 2>&1 | head -20; [ -x /work/tmp/bins/$2-$3.test ] || { echo "PROVES NOTHING: $2 $3 does not build"; bad=1; return 1; }; }
+build() { rm -f /work/tmp/bins/$2-$3.test; (cd /work/tmp/$1/packages/envoy && go test -tags testhooks -c -o /work/tmp/bins/$2-$3.test ./${DIR[$2]#packages/envoy/}/) > /work/tmp/build.log 2>&1; grep -v '^go: downloading' /work/tmp/build.log | head -20; [ -x /work/tmp/bins/$2-$3.test ] || { echo "PROVES NOTHING: $2 $3 does not build"; bad=1; return 1; }; }
 for s in head:$H base:$M; do t=${s%%:*}; git worktree add -q --detach /work/tmp/$t ${s##*:} && cp $KIT/z_tester_docs_test.go $KIT/z_tester_lists_test.go /work/tmp/$t/${DIR[lists]}/ && cp $KIT/z_tester_answers_test.go /work/tmp/$t/${DIR[answers]}/ || exit 71; done
 echo "INPUT head=$(git -C /work/tmp/head rev-parse HEAD) base=$(git -C /work/tmp/base rev-parse HEAD) $(date -u +%T)"
 # run <log> <lists|answers> <build> <tests> <env>...

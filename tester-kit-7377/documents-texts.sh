@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# H=<head> M=<main>: random histories of documents' texts at past times, whole answers of both builds compared, with breaks that must be found.
+set -uo pipefail
+KITDIR=${KITDIR:-$PWD/tester-kit-7377}; KIT=/work/tmp/kit; mkdir -p $KIT/ztester $KIT/core
+for f in "$KITDIR"/*; do t=$(basename "$f"); t=${t%.txt}; cp "$f" "$KIT/${t//--//}" || exit 71; done
+mkdir -p /work/out /work/tmp/bins; cp $KIT/docs-judge.py $KIT/judge.py; cp $KIT/docs-breaks.py $KIT/breaks.py
+for c in $H $M; do git cat-file -e "$c^{commit}" 2>/dev/null || git fetch -q --no-tags https://github.com/cybermonklabs/legion.git $c || { echo "PROVES NOTHING: no $c"; exit 71; }; done
+P=packages/envoy/internal/dispatch/api/tests/routes; O=/work/out; bad=0
+S='?'; case "$DISPATCH_TEST_DATABASE_URL" in *\?*) S='&';; esac; export DISPATCH_TEST_DATABASE_URL="$DISPATCH_TEST_DATABASE_URL${S}options=-c%20statement_timeout%3D0"
+build() { (cd /work/tmp/$1/packages/envoy && go test -tags testhooks -c -o /work/tmp/bins/$2.test ./internal/dispatch/api/tests/routes/) > /work/tmp/build.log 2>&1; grep -v '^go: downloading' /work/tmp/build.log | head -20; [ -x /work/tmp/bins/$2.test ] || { echo "PROVES NOTHING: $2 does not build"; bad=1; return 1; }; }
+for s in head:$H base:$M; do git worktree add -q --detach /work/tmp/${s%%:*} ${s##*:} && cp $KIT/z_tester_docs_test.go /work/tmp/${s%%:*}/$P/ && build ${s%%:*} ${s%%:*} || exit 71; done
+echo "INPUT head=$(git -C /work/tmp/head rev-parse HEAD) base=$(git -C /work/tmp/base rev-parse HEAD) $(date -u +%T)"
+run() { local n=$1 bin=$2 t=$3; shift 3; (cd /work/tmp/head/$P && env "$@" timeout 5400 /work/tmp/bins/$bin.test -test.v -test.timeout 0 -test.run "^($t)\$") > $O/$n.log 2>&1; local rc=$?; echo "RUN $n exit $rc $(date -u +%T)"; grep -aE '^ZZ|^--- |^panic|z_tester_docs_test.go:[0-9]+: ' $O/$n.log | cut -c1-420 | sed "s/^/$n | /" | head -60; return $rc; }
+for s in ${SEEDS:-1 2 3}; do E="Z_DB=z_kept_$s Z_READS=$O/reads-$s.json"
+  run write-$s head TestZDocsWrite Z_SEED=$s Z_STEPS=${STEPS:-70} $E || { bad=1; continue; }
+  run base-$s base TestZDocsRead $E Z_OUT=$O/base-$s.jsonl || bad=1; run head-$s head TestZDocsRead $E Z_OUT=$O/head-$s.jsonl || bad=1
+  python3 $KIT/judge.py $O/reads-$s.json $O/base-$s.jsonl $O/head-$s.jsonl "seed $s" || bad=1; done
+run changed-1 head TestZDocsRead Z_DB=z_kept_1 Z_READS=$O/reads-1.json Z_OUT=$O/changed-1.jsonl Z_CHANGE="update artifact_versions set markdown = coalesce(markdown, '') || E'\n\nChanged between two reads.\n' where (artifact_id, number) = (select artifact_id, number from artifact_versions where markdown is not null order by created_at offset 9 limit 1) returning artifact_id::text || ' ' || number" && python3 $KIT/judge.py $O/reads-1.json $O/head-1.jsonl $O/changed-1.jsonl "CONTROL one stored version changed"
+NAMED='TestACopiedAskAtACutNamesItsSource|TestAMovedAskBlockStandsAtACutWhereItStoodThen|TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue|TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen'
+run named-head head "$NAMED" Z_X=1; run named-base base "$NAMED" Z_X=1
+s=$(set -- ${SEEDS:-1 2 3}; echo ${2:-$1}); for b in $(python3 $KIT/breaks.py list); do (cd /work/tmp/head && git checkout -q -- packages && python3 $KIT/breaks.py $b) || { bad=1; continue; }; build head $b || continue
+  run named-$b $b "$NAMED" Z_X=1; run $b-$s $b TestZDocsRead Z_DB=z_kept_$s Z_READS=$O/reads-$s.json Z_OUT=$O/$b.jsonl; python3 $KIT/judge.py $O/reads-$s.json $O/base-$s.jsonl $O/$b.jsonl "BREAK $b" | cut -c1-700; done
+gzip -9 $O/*.jsonl $O/reads-*.json; echo "DOCS_DONE bad=$bad"; exit $bad
