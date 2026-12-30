@@ -487,7 +487,7 @@ const HEAD_WINDOWS = [
 /** The most of the window's top that may stand above the list's first row beside the column:
  *  the shell's bar, the head's one row and the first band's heading, which spec R4 keeps there
  *  with its count and its fold control. 169 px was measured at 1024x768 and 1180x820 under the
- *  52 px heading, and 7 px more allows for rounding; under the 36 px heading
+ *  52 px heading, and 7 px more allows for rounding; under the 36 px heading of a mouse
  *  (`HEADING_AT_MOST`) the row starts at 153 px. A head that wraps to a second row, as `main`'s
  *  two-row head did, stands the row past it. On `main`'s head the card started at 309 px of a
  *  1024x768 window. */
@@ -496,10 +496,11 @@ const FIRST_ROW_AT_MOST = 176;
 /** The smallest press target of a control under a finger. */
 const TOUCH_TARGET = 44;
 
-/** The tallest a band's heading may draw: one line of 36 px, as Linear's group header is
- *  (dispatch://INFRA-8370/artifact/study-trackers-md, section 1). `main`'s drew 52 px - its
+/** The tallest a band's heading may draw: one line of 36 px with a mouse, as Linear's group header
+ *  is (dispatch://INFRA-8370/artifact/study-trackers-md, section 1), and of `TOUCH_TARGET` under a
+ *  finger, so that no toggle's press reaches the line above or below it. `main`'s drew 52 px - its
  *  toggle's 44 px floor under 8 px of padding - with 12 px more before the row under it. */
-const HEADING_AT_MOST = 36;
+const HEADING_AT_MOST = { mouse: 36, touch: TOUCH_TARGET } as const;
 
 /** Where row 9 reads group headings: the Inbox's band headings, and a grouped table's heading
  *  lines (`ListGroupRow`'s `table` form, which carries `data-hand-off-container`). */
@@ -513,8 +514,8 @@ const TRIANGLE_CONTRAST = 3;
 /** Reads each group heading `where` draws, records the tallest as `<named> <window>`, and holds
  *  it to `HEADING_AT_MOST`. Under a finger (`touch`, the row's own context) it also holds each
  *  heading's fold toggle to a press of `TOUCH_TARGET` both ways - the larger of its box and the
- *  square its `::before` draws past the line, which the shared control lays over itself - and
- *  records the least as `<named> press <window>`. */
+ *  square its `::before` draws past it, which the shared control lays over itself - and records
+ *  the least as `<named> press <window>`. */
 async function expectCompactHeadings(
   page: Page,
   named: string,
@@ -532,7 +533,7 @@ async function expectCompactHeadings(
   numbers[`${kind} ${named}`] = tallest;
   expect
     .soft(tallest, `${named}: the tallest ${kind}, of ${heights.join(", ")} px`)
-    .toBeLessThanOrEqual(HEADING_AT_MOST);
+    .toBeLessThanOrEqual(touch ? HEADING_AT_MOST.touch : HEADING_AT_MOST.mouse);
   const contrasts = await headings.locator("button[aria-expanded] svg").evaluateAll((all) => {
     const canvas = document.createElement("canvas");
     canvas.width = 1;
@@ -897,9 +898,9 @@ async function headingsInEachWindow(
 // more room than it needs (dispatch://INFRA-6758/comment/354fe760-31b8-4ee2-a279-e1ffbc6dc01d).
 // `main`'s Inbox heading box is 52 px by its classes - 8 px of padding over a toggle held to
 // 44 px - and the first row under it starts 64 px below its top. Every group heading, the
-// Inbox's bands and a grouped table's lines alike, is one line at most 36 px tall at 1024x768,
-// 1180x820 and 1440x900, with a mouse and with touch, and under a finger its fold toggle takes a
-// press of at least 44 by 44 px that reaches past the line.
+// Inbox's bands and a grouped table's lines alike, is one line at 1024x768, 1180x820 and 1440x900:
+// at most 36 px tall with a mouse, and 44 px with touch, where its fold toggle takes a press of at
+// least 44 by 44 px that stays inside the line.
 async function row9HeadingWithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -1222,7 +1223,7 @@ test.describe("with touch", () => {
     test.setTimeout(300_000);
     await test.step("row 8: side by side at 1024x768 and 1180x820, the phone reading view with Previous and Next at 1023x768 and 820x1000", () =>
       row8WithTouch(page, testInfo));
-    await test.step("row 9: a group's heading is one 36 px line in the Inbox and a grouped table, its toggle a 44 px press", () =>
+    await test.step("row 9: a group's heading is one 44 px line in the Inbox and a grouped table, its toggle a 44 px press", () =>
       row9HeadingWithTouch(page, testInfo));
     await test.step("row 27: from the split width to 1279 px the Inbox's head is one row", () =>
       row27(page, scene, testInfo));

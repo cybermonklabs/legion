@@ -1,0 +1,244 @@
+/** @stack real an issue's labels, components, links and priorities, and the agents listed, are the
+ *  server's own rows */
+import { boxSession, setLiveSessions } from "./agents";
+import {
+  createAsk,
+  createIssue,
+  createPriority,
+  createProject,
+  patchIssue,
+  putArchitectureSource,
+  syncArchitectureSource,
+} from "./api";
+import { seedFakeGithub } from "./fake-github-helpers";
+import { openIssueDetails } from "./issue-details";
+import { readPresses } from "./press-areas";
+import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
+
+const TWELVE = Array.from({ length: 12 }, (_unused, index) => index);
+const MORE = "button[data-layout-more], [data-layout-more] > button";
+const TOGGLE = "[data-list-group-toggle]";
+
+async function seed() {
+  await createProject({ key: "CORE", name: "Core" });
+  const full = await createIssue({ project: "CORE", title: "Twelve of everything" });
+  const ids = TWELVE.map((index) => (index === 0 ? "a" : `part-${index}`));
+  const files = Object.fromEntries(ids.map((id) => [`${id}.md`, `---\ntitle: ${id}\n---\nA.\n`]));
+  await seedFakeGithub({ "legion/arch": { contents: "read", files, installation_id: 101 } });
+  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
+  await syncArchitectureSource("CORE", "legion/arch");
+  const pulls = (from: number) =>
+    TWELVE.map((index) => ({
+      kind: "github_pr" as const,
+      url: `https://github.com/acme/w/pull/${from + index}`,
+    }));
+  await patchIssue(full.key, {
+    components: { ids, mode: "explicit" },
+    external_links: [
+      ...pulls(1),
+      ...TWELVE.map((index) => ({
+        kind: "url" as const,
+        url: `https://docs.example.com/${index}`,
+      })),
+    ],
+    labels: "a b ui api frontend c docs d e long-label-name-here f g".split(" "),
+  });
+  const advances: string[] = [];
+  for (const index of TWELVE) {
+    const { id } = await createPriority({
+      owner: "alice",
+      title: index === 0 ? "P" : `P ${index}`,
+    });
+    advances.push(id);
+    await patchIssue(full.key, { advances });
+  }
+  const child = await createIssue({ parent: full.key, project: "CORE", title: "A child" });
+  await patchIssue(child.key, { external_links: pulls(40) });
+  for (const title of ["First in the queue", "Second in the queue"]) {
+    const queued = await createIssue({ project: "CORE", title });
+    await patchIssue(queued.key, { labels: ["legion"], status: "todo" });
+  }
+  await setLiveSessions(
+    TWELVE.map((index) =>
+      boxSession(`e2e-press-${index}`, index === 0 ? "A" : `Agent ${index + 1}`, {
+        last_seen: Date.now() - 5_000,
+        roles: index === 0 ? TWELVE.map((role) => `r${role}`) : [],
+      })
+    )
+  );
+  return full.key;
+}
+
+interface Place {
+  readonly name: string;
+  readonly path: string;
+  readonly prepare?: (page: Page) => Promise<unknown>;
+  readonly shows: readonly string[];
+  readonly within?: string;
+}
+
+function placesOf(key: string): readonly Place[] {
+  const details = ["labels", "priorities", "components", "pull requests", "links"];
+  return [
+    {
+      name: "an issue's Details",
+      path: `/issues/${key}`,
+      prepare: openIssueDetails,
+      shows: details,
+    },
+    {
+      name: "an issue's child row",
+      path: `/issues/${key}/children`,
+      shows: ["links"],
+      within: "main li",
+    },
+    { name: "a list row", path: "/projects/CORE/issues?nofilter=1", shows: ["labels"] },
+    {
+      name: "a Board card",
+      path: "/projects/CORE/issues?nofilter=1",
+      prepare: (page) => page.getByRole("button", { exact: true, name: "Board" }).tap(),
+      shows: ["labels"],
+      within: "article",
+    },
+    { name: "an agent's roles", path: "/agents", shows: ["roles"], within: "article" },
+    {
+      name: "the broadcast's agents",
+      path: "/agents",
+      prepare: (page) => page.getByRole("checkbox", { name: "Select all matching agents" }).click(),
+      shows: ["agents"],
+      within: '[aria-label="Broadcast"]',
+    },
+  ];
+}
+
+async function expectClear(controls: Locator, count: number, where: string) {
+  await expect(controls, `the controls of ${where}`).toHaveCount(count);
+  const read = await readPresses(controls);
+  expect(
+    read.map(({ name }) => name),
+    `the controls read in ${where}`
+  ).toHaveLength(count);
+  for (const { face, faults, name, press } of read) {
+    const size = `"${name}" is ${face.width}x${face.height} px in ${where}`;
+    expect
+      .soft(Math.min(press.height, press.width), `the press of ${size}`)
+      .toBeGreaterThanOrEqual(44);
+    expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
+  }
+}
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): an issue with twelve of each part and twelve agents, read on seven pages.
+  test(`by touch at ${width} px, "+N", "Show fewer" and "Start next" take a 44 px press that covers no words and meets no other control`, async ({
+    browser,
+  }) => {
+    const key = await seed();
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto("/projects/CORE/issues?nofilter=1");
+      await expectClear(
+        page.getByRole("button", { exact: true, name: "Start next" }),
+        1,
+        "a queued row"
+      );
+
+      for (const place of placesOf(key)) {
+        await page.goto(place.path);
+        await place.prepare?.(page);
+        const more = page
+          .locator(place.within ?? "body")
+          .locator(MORE)
+          .filter({ visible: true });
+        await expectClear(more, place.shows.length, `${place.name}, closed`);
+        for (const label of place.shows) {
+          await more.and(page.getByRole("button", { name: `show all 12 ${label}` })).tap();
+        }
+        await expect(more.and(page.locator("[aria-expanded=true]"))).toHaveCount(
+          place.shows.length
+        );
+        await expectClear(more, place.shows.length, `${place.name}, opened`);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+const LONG_EPIC =
+  "An epic with a name as long as a whole line of a wide list, so that the parts that come after its name stand on another line";
+
+async function seedGroups() {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({ project: "CORE", title: LONG_EPIC });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  for (const status of ["todo", "in_progress", "testing"] as const) {
+    const child = await createIssue({ parent: epic.key, project: "CORE", title: status });
+    await patchIssue(child.key, { status });
+  }
+  const loose = await createIssue({ project: "CORE", title: "An issue of no epic" });
+  await createAsk(loose.key, { question: "Is this the first band?" });
+  for (const key of ["LAB", "OPS"]) {
+    await createProject({ key, name: `Project ${key}` });
+    const issue = await createIssue({ project: key, title: `An issue of ${key}` });
+    await createAsk(issue.key, { question: `Is this the band of ${key}?` });
+  }
+  for (const owner of ["alice", "bob"]) await createPriority({ owner, title: `P of ${owner}` });
+}
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): three projects, an epic and its children are seeded, and four grouped lists drawn.
+  test(`by touch at ${width} px, the fold toggle of each group heading takes a 44 px press that covers no words and meets no other control, open and folded`, async ({
+    browser,
+  }) => {
+    await seedGroups();
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      const headings = page.locator(TOGGLE).filter({ visible: true });
+      for (const { count, name, path } of [
+        {
+          count: width === 1280 ? 3 : 2,
+          name: "the Inbox by project",
+          path: "/?assignee=everyone&group=project",
+        },
+        {
+          count: 4,
+          name: "the List by status",
+          path: "/projects/CORE/issues?group=status&nofilter=1",
+        },
+        { count: 2, name: "the List by epic", path: "/projects/CORE/issues?group=epic&nofilter=1" },
+        { count: 2, name: "Priorities by owner", path: "/priorities?p.group=owner" },
+      ]) {
+        await page.goto(path);
+        await expect(headings, `the headings of ${name}`).toHaveCount(count);
+        if (name === "the List by epic") {
+          const lines = await page
+            .locator("tr[data-hand-off-container] td > div")
+            .filter({ has: page.getByRole("link", { name: LONG_EPIC }) })
+            .evaluate(
+              (line) =>
+                new Set([...line.children].map((part) => part.getBoundingClientRect().top)).size
+            );
+          expect(lines, "the epic's heading takes more than one line").toBeGreaterThan(1);
+        }
+        await expectClear(headings, count, `${name}, open`);
+        const open = headings.and(page.locator("[aria-expanded=true]"));
+        for (let left = count; left > 0; left -= 1) {
+          await open.first().tap();
+          await expect(open).toHaveCount(left - 1);
+        }
+        await expectClear(headings, count, `${name}, folded`);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
