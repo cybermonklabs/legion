@@ -29,6 +29,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { RUN_ID_MAX_MS } from "../src/codex/codex-run-claims"
 import { FakeNats } from "./channel-session-harness"
 import { producer, startCodexAgentStream, transcriptReader } from "./codex-kinds-host"
 
@@ -576,6 +577,29 @@ test("reloading the plugin replays the same messages, ids, order and senders, th
     expect(
       replay.find((frame) => frame.kind === "message" && frame.message.id === id),
     ).toMatchObject({ message: { dispatchMessageId } })
+  }
+})
+
+test("says which rows are notices and which compactions, live and after a reload, and gives no kind to words a person, another agent or an unrecorded sender wrote", () => {
+  const kindOf = (origin: string) =>
+    origin === "Codex compaction"
+      ? "compaction"
+      : origin === "Codex shell command" ||
+          origin.startsWith("Codex agent message") ||
+          origin.startsWith("Envoy message") ||
+          origin.startsWith("sender not recorded")
+        ? null
+        : "notice"
+  for (const frames of [rowFrames(live), rowFrames(restarted.frames)]) {
+    const events = frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id.startsWith("e:") ? [frame.message] : [],
+    )
+    const origins = events.map((message) => {
+      const [heading] = message.parts
+      return heading?.type === "text" ? heading.text.slice(0, -1) : ""
+    })
+    expect(events.map((message) => message.eventKind ?? null)).toEqual(origins.map(kindOf))
+    expect(new Set(origins.map(kindOf))).toEqual(new Set(["notice", "compaction", null]))
   }
 })
 
@@ -1446,7 +1470,11 @@ test.each(cardEndings)(
 const typedCards = [
   ["typed at the terminal", TYPED_CLIENT_ID, "this"],
   ["with no client id", undefined, "this"],
-  ["with a client id made after the run ended", queueClientId(QUEUED_AT + 30_001), "this"],
+  [
+    "with a client id made after the run ended",
+    queueClientId(QUEUED_AT + RUN_ID_MAX_MS + 1),
+    "this",
+  ],
   ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
 ] as const
 test.each(typedCards)(
