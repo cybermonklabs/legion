@@ -1,0 +1,7 @@
+kind: Removed
+body: >-
+  The `legion` tool no longer offers `stop_task`. Ask an authorized person to
+  move the issue to Backlog in Dispatch to stop its local team.
+time: 2026-12-30T06:32:01Z
+custom:
+  Issue: INFRA-3570

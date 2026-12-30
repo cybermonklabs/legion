@@ -1685,8 +1685,6 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	seedIssueAt(t, h, "LEGION-211", phase.Admitted)
 	refusedSaying(t, registerPlan(h, sub.grant(t), "LEGION-209", childDoc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
 		"issue is outside the architect tree")
-	refusedSaying(t, stopTask(h, sub.grant(t), "LEGION-209", "a"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
-		"issue is outside the architect tree")
 	if recorder := registerPlan(h, root.grant(t), "LEGION-209", childDoc, 3); recorder.Code != http.StatusOK {
 		t.Fatalf("the root's architect's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -1696,40 +1694,6 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 		t.Fatalf("unexpected plan selections: %+v", statuses.requests)
 	}
 	assertNoPositionalRegistration(t, h, facts, "LEGION-209")
-}
-
-func stopTask(h *harness, grant, issue, task string) *httptest.ResponseRecorder {
-	return h.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{"grantId": grant, "issue": issue, "task": task}, nil)
-}
-
-func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
-	t.Parallel()
-	h, facts, _ := planHarness(t)
-	seedIssueAt(t, h, "LEGION-500", phase.Implementing)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-
-	refused(t, stopTask(h, worker.grant(t), "LEGION-208", "a"), http.StatusForbidden, "ARCHITECT_REQUIRED")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-208", " "), http.StatusBadRequest, "MISSING_FIELD", "task is required")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-404", "a"), http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-500", "a"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("refused stops recorded %#v, want nothing", got)
-	}
-	for range 2 {
-		if stopped := stopTask(h, architect.grant(t), "LEGION-208", "a"); stopped.Code != http.StatusOK || strings.TrimSpace(stopped.Body.String()) != `{}` {
-			t.Fatalf("stop task a = %d %s, want 200 {}", stopped.Code, stopped.Body)
-		}
-	}
-	stop := intake.TaskStopped{Issue: "LEGION-208", Task: "a", By: architect.token, Generation: 1}
-	if got, want := facts.recorded(), []intake.Fact{stop, stop}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("facts = %#v, want %#v: each stop its own fact", got, want)
-	}
-
-	for _, refusal := range []*intake.Refusal{intake.TaskNotFound("LEGION-208", "b", []string{"a"}), intake.FinishedTask("LEGION-208", "a", record.TaskDone, intake.StopOfTask)} {
-		facts.refusal = refusal
-		refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-208", "a"), refusal.Status, refusal.Code, refusal.Message)
-	}
 }
 
 func ownerKeyedSteps(role string, typ plan.Type) string {

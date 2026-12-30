@@ -184,6 +184,9 @@ async function call(): Promise<unknown> {
         version: args.version,
       });
     case "stop_task":
+      if (!("taskStop" in client) || typeof client.taskStop !== "function") {
+        throw new Error("The selected client does not serve the former stop_task operation.");
+      }
       return client.taskStop({
         grantId: await phaseOps.mintClaimGrant(client, claim),
         issue: args.issue,

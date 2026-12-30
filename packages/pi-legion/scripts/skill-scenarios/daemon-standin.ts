@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -202,6 +203,14 @@ function labelContract(checkout: string): number {
 }
 
 const LABEL = options.label;
+const taskStopRetired =
+  LABEL === undefined ||
+  existsSync(
+    path.join(
+      LABEL,
+      "packages/contracts/fixtures/daemon-api/contracts/20261230062630_retired-task-stop.json"
+    )
+  );
 const ROLES_DIR = options.roles;
 if (ROLES_DIR !== undefined && !path.isAbsolute(ROLES_DIR))
   refuse(
@@ -907,20 +916,28 @@ const server = Bun.serve({
   async fetch(request) {
     const url = new URL(request.url);
     const route = url.pathname;
+    const retiredStop =
+      request.method === "POST" && route === "/legion/v1/tasks/stop" && taskStopRetired;
     let body: unknown;
-    if (request.method === "POST") {
+    if (request.method === "POST" && !retiredStop) {
       try {
         body = await request.json();
       } catch {
         body = undefined;
       }
     }
-    const { response, mintedGrantId, logged } = await answer(
-      request.method,
-      route,
-      body,
-      url.searchParams.get("claim")
-    );
+    const result: Answer = retiredStop
+      ? {
+          response: failure(
+            410,
+            "ROUTE_REMOVED",
+            "The stop_task operation is removed. To cancel an individual task in a task-form plan, " +
+              "edit the plan and use register_plan with a cancellations entry. " +
+              "To stop the entire issue, ask an authorized person to move it to Backlog in Dispatch."
+          ),
+        }
+      : await answer(request.method, route, body, url.searchParams.get("claim"));
+    const { response, mintedGrantId, logged } = result;
     const grantId = stringField(body, "grantId");
     const sessionId = stringField(body, "sessionId");
     const report = stringField(body, "report");
