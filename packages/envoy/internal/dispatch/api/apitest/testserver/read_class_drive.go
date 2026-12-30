@@ -474,7 +474,11 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 	t.Helper()
 	target := w.Fill(t, path)
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
-	if !apitest.SendsItsRow(GetRows(), pattern, target) {
+	rows := w.Rows
+	if rows == nil {
+		rows = GetRows()
+	}
+	if !apitest.SendsItsRow(rows, pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
 	}
 	status := drive.Status

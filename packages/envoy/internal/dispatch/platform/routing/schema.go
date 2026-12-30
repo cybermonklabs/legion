@@ -283,7 +283,7 @@ func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[stri
 	if len(entry.Headers) != 0 {
 		headers := map[string]any{}
 		for name, description := range entry.Headers {
-			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
+			headers[name] = map[string]any{"description": description, "style": "simple", "schema": map[string]any{"type": "string"}}
 		}
 		response["headers"] = headers
 	}
