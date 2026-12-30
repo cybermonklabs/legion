@@ -14,4 +14,4 @@
 +	paths.lists.Pool, paths.lists.Schema = st.Pool, "public"
  	paths.withDispatch(cfg, projectAccess)
  	paths.log()
- 	provider, err := oauth.New(oauth.Config{
+ 	paths.startMarkingRestores(ctx, login)

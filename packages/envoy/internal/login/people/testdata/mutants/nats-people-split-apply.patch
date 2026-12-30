@@ -3,20 +3,21 @@
 # must fail: TestApplyCommitsRightsPositionContactAndCutsTogether/state
 --- a/packages/envoy/internal/login/people/apply.go
 +++ b/packages/envoy/internal/login/people/apply.go
-@@ -154,7 +154,15 @@
- 		for _, e := range events {
--			number, err := s.Cuts.Write(ctx, tx, e.kind, e.record, e.cause)
+@@ -154,8 +154,16 @@
+ 			return false, nil
+ 		}
+ 		if len(events) > 0 {
+-			written, err := s.Cuts.WriteAll(ctx, tx, events)
 +			cutTx, err := s.Pool.Begin(ctx)
-+			if err != nil {
+ 			if err != nil {
 +				return false, err
 +			}
 +			defer cutTx.Rollback(context.Background())
-+			number, err := s.Cuts.Write(ctx, cutTx, e.kind, e.record, e.cause)
- 			if err != nil {
- 				return false, err
- 			}
-+			if err := cutTx.Commit(ctx); err != nil {
++			written, err := s.Cuts.WriteAll(ctx, cutTx, events)
++			if err != nil {
 +				return false, err
 +			}
- 			cuts = append(cuts, number)
- 		}
++			if err := cutTx.Commit(ctx); err != nil {
+ 				return false, err
+ 			}
+ 			cuts = written

@@ -30,7 +30,7 @@ func TestOnlyFreshAppliedStateRenewsContact(t *testing.T) {
 	}
 	p = pending(t, a)
 	got, err = a.store.Apply(t.Context(), p, answerFor(t, a, p, 11, body), a.keys)
-	if err != nil || got.Outcome != accesswire.Renumbered || len(got.Cuts) != 0 || !bytes.Equal(readApplied(t, a).Source.Body, body) {
+	if err != nil || got.Outcome != accesswire.Renumbered || len(got.Cuts) != 0 || !bytes.Equal(scalar[[]byte](t, a.store.Pool, `select body from dispatch_access_state`), body) {
 		t.Fatalf("same-hash higher = %+v, %v", got, err)
 	}
 	contact := readApplied(t, a).ContactAt
@@ -129,14 +129,11 @@ func TestUnreadableAppliedStateRefusesDependentAuthority(t *testing.T) {
 			case "body":
 				execute(t, a.store.Pool, `update dispatch_access_state set body = '\x00'`)
 			case "restored":
-				if err := a.store.RequireFresh(t.Context()); err != nil {
-					t.Fatal(err)
-				}
+				countAsRestored(t, a)
 			}
 			subject := rights.Subject{Person: "person@example.com", Member: rights.MemberFull, Scope: rights.ScopePerson, Granted: []string{"P"}}
-			state, err := a.store.Read(t.Context(), a.keys)
-			if state.Usable || err == nil && state.Check(subject) == nil {
-				t.Fatalf("%s admitted dependent authority: %+v, %v", damaged, state, err)
+			if state := readState(t, a); state.Usable || state.Check(subject) == nil {
+				t.Fatalf("%s admitted dependent authority: %+v", damaged, state)
 			}
 			if damaged == "restored" {
 				p := pending(t, a)

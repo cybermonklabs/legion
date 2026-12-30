@@ -3,7 +3,11 @@
 # must fail: TestApplyingDispatchLossStartsTheCutWithoutWaitingForItsTick
 --- a/packages/envoy/cmd/cipherd/dispatch_follower.go
 +++ b/packages/envoy/cmd/cipherd/dispatch_follower.go
-@@ -25,3 +25,2 @@
+@@ -24,7 +24,6 @@
+ 	if cut != nil {
+ 		store.StartCuts = cut.looks.begin
  		cut.looks.begins = make(chan chan struct{})
--		cut.looks.resolveBy(newDispatchLosses(store, *cfg.AccessKeys))
+-		cut.looks.resolveBy(newDispatchLosses(store, access.Keys))
  	}
+ 	return &people.Follower{Store: store, Keys: access.Keys, Ask: askForAccessList(client), Clock: clock.Real(), Log: slog.Default(),
+ 		Metrics: people.NewMetrics(registry)}

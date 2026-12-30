@@ -3,7 +3,7 @@
 # must fail: TestTwoCopiesApplyOneListOnce
 --- a/packages/envoy/internal/login/people/apply.go
 +++ b/packages/envoy/internal/login/people/apply.go
-@@ -148,7 +148,7 @@
+@@ -150,7 +150,7 @@
  		if err := tx.QueryRow(ctx, `select generation from `+s.table()+` for update`).Scan(&generation); err != nil {
  			return false, unread(err)
  		}
@@ -11,4 +11,4 @@
 +		if false && generation != judgedBy {
  			return false, nil
  		}
- 		for _, e := range events {
+ 		if len(events) > 0 {
