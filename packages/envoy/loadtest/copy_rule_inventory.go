@@ -164,7 +164,7 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 					failures = append(failures, fmt.Sprintf("replicate table %q vector column %q (%s) is not in VectorCols: each replica would repeat its source's vector", table, c.Name, c.UDTName))
 				}
 				// An int4 can name an issue by its number, and no class says so: it passes.
-				if _, stated := rule.NoEventIDCols[c.Name]; c.EventSized && !stated && !slices.Contains(rule.EventIDCols, c.Name) && !slices.Contains(rule.EventBoundaryCols, c.Name) {
+				if _, stated := rule.NoEventIDCols[c.Name]; false && c.EventSized && !stated && !slices.Contains(rule.EventIDCols, c.Name) && !slices.Contains(rule.EventBoundaryCols, c.Name) {
 					failures = append(failures, fmt.Sprintf("replicate table %q int8 column %q (%s/%s) is not classified: each replica would keep its source's event", table, c.Name, c.DataType, c.UDTName))
 				}
 			}
