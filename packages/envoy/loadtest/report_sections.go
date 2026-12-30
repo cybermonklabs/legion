@@ -187,6 +187,7 @@ type reportBackground struct {
 	Prewindow       *reportPrewindow        `json:"prewindow,omitempty"`
 	Webhooks        *webhooksSummary        `json:"webhooks,omitempty"`
 	CompactionSweep *compactionSweepReading `json:"compaction_sweep,omitempty"`
+	UpkeepRecount   *upkeepRecountReading   `json:"upkeep_recount,omitempty"`
 	OneSourceSeed   *copyOneSourceSeed      `json:"one_source_seed,omitempty"`
 }
 
@@ -283,6 +284,8 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", name, r.unit, r.start, r.end, strings.ReplaceAll(r.how, "|", "\\|"))
 	}
 	fmt.Fprintf(b, "\n%s\n", compactionSweepSentence(bg.CompactionSweep))
+	fmt.Fprintf(b, "\n%s\n", searchUpkeepSentence(bg.Start, bg.End))
+	fmt.Fprintf(b, "\n%s\n", upkeepRecountSentence(bg.UpkeepRecount))
 	fmt.Fprintf(b, "\n%s\n", oneSourceSeedSentence(bg.OneSourceSeed))
 	out := bg.End
 	if bg.Start != nil {
