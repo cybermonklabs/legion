@@ -26,18 +26,30 @@ function cardOf(block: string): string {
   return `[data-dispatch-ask-block="${block}"] article[data-testid^="ask-"]`;
 }
 
+function blockOf(card: string): string {
+  return card.slice(0, card.indexOf("]") + 1);
+}
+
 async function watch(page: Page, card: string): Promise<void> {
-  await page.addInitScript((selector: string) => {
-    const tick = () => {
-      const element = document.querySelector(selector);
-      if (element !== null && element.getBoundingClientRect().height > 0) {
-        document.documentElement.dataset.cardTime = String(performance.now());
-        return;
-      }
+  await page.addInitScript(
+    ({ block, selector }: { block: string; selector: string }) => {
+      const marks = document.documentElement.dataset;
+      const tick = () => {
+        const wrapper = document.querySelector(block);
+        if (marks.blockTime === undefined && wrapper !== null && wrapper.getBoundingClientRect().height > 0) {
+          marks.blockTime = String(performance.now());
+        }
+        const element = document.querySelector(selector);
+        if (element !== null && element.getBoundingClientRect().height > 0) {
+          marks.cardTime = String(performance.now());
+          return;
+        }
+        requestAnimationFrame(tick);
+      };
       requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  }, card);
+    },
+    { block: blockOf(card), selector: card }
+  );
 }
 
 async function sample(
@@ -68,9 +80,22 @@ async function sample(
     await tab.locator(card).first().waitFor({ state: "visible", timeout: 120_000 });
     const read = await tab.evaluate(() => {
       const paint = performance.getEntriesByName("first-contentful-paint")[0];
+      const card = Number(document.documentElement.dataset.cardTime ?? "-1");
+      const before = performance
+        .getEntriesByType("resource")
+        .filter((entry): entry is PerformanceResourceTiming => entry instanceof PerformanceResourceTiming)
+        .filter((entry) => entry.responseEnd <= card);
+      const last = (pick: (name: string) => boolean) =>
+        Math.max(-1, ...before.filter((entry) => pick(new URL(entry.name).pathname)).map((entry) => entry.responseEnd));
+      const scripts = before.filter((entry) => new URL(entry.name).pathname.endsWith(".js"));
       return {
-        card: Number(document.documentElement.dataset.cardTime ?? "-1"),
+        block: Number(document.documentElement.dataset.blockTime ?? "-1"),
+        card,
+        code: last((path) => path.endsWith(".js")),
+        data: last((path) => path.startsWith("/api/")),
         fcp: paint?.startTime ?? -1,
+        scriptBytes: scripts.reduce((sum, entry) => sum + entry.encodedBodySize, 0),
+        scripts: scripts.length,
       };
     });
     const errors = await tab.getByText("Could not load your inbox.").count();
