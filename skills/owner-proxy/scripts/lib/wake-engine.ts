@@ -89,6 +89,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     type: "wake",
     cursor,
     sources,
+    ...(state.sourceFailures.eventRead && { dispatch_event_read: state.sourceFailures.eventRead }),
     ...work,
     full: fullSources.length > 0,
     full_sources: fullSources,

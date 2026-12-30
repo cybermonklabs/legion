@@ -560,7 +560,7 @@ describe("one owner-proxy wake", () => {
     expect(result.reports[1]?.message).toContain(other);
   });
 
-  test("reports a source failing on consecutive wakes as a separate cause", async () => {
+  test("escalates a source failing on consecutive wakes even when its error changes", async () => {
     const error = "The configured owner credential was rejected";
     const secondError = "The owner credential expired";
     const run = fixture({
@@ -572,13 +572,8 @@ describe("one owner-proxy wake", () => {
     await run.execute();
     expect(run.notices).toEqual(["source_unreadable"]);
     const result = await run.execute("2026-12-29T10:05:00.000Z");
-    expect(run.notices).toEqual([
-      "source_unreadable",
-      "source_unreadable",
-      "source_unreadable_twice",
-    ]);
+    expect(run.notices).toEqual(["source_unreadable", "source_unreadable_twice"]);
     expect(result.reports.map(({ message }) => message)).toEqual([
-      expect.stringContaining(secondError),
       expect.stringContaining(secondError),
     ]);
   });

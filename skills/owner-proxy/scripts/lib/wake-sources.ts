@@ -1,13 +1,12 @@
 import type { SourceItem, SourceResult } from "../kinds/registry.ts";
-import { asObject } from "./json.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { configuredDispatchDecide } from "./wake-grants.ts";
+import { sourceSnapshot } from "./wake-source-failures.ts";
 import {
   type Discovery,
   itemKey,
   lastOf,
   stableRevision,
-  type WakeEntry,
   type WakeScope,
   type WakeState,
 } from "./wake-state.ts";
@@ -37,12 +36,6 @@ interface SourceObservation {
 
 function observationKey(kind: string, item: SourceItem): string {
   return JSON.stringify([kind, item.item, item.project, stableRevision(item.revision)]);
-}
-
-function sourceSnapshot({ sources }: WakeEntry, kind: string) {
-  if (!sources || typeof sources !== "object") return;
-  const value = (sources as Record<string, unknown>)[kind];
-  if (value && typeof value === "object") return value as Record<string, unknown>;
 }
 
 function needsFullRead(state: WakeState, scope: WakeScope): boolean {
@@ -76,13 +69,15 @@ function unavailable(
   scope: WakeScope,
   path: Discovery,
   reason: string,
-  previousFailed: boolean,
   at: string
 ): SourceStatus {
-  state.sourceFailures.add(
-    { at, kind: scope.kind, cause: reason, read: `The ${scope.kind} ${path} read` },
-    previousFailed
-  );
+  state.sourceFailures.add({
+    at,
+    kind: scope.kind,
+    path,
+    cause: reason,
+    read: `The ${scope.kind} ${path} read`,
+  });
   return { ok: false, count: 0, error: reason, at };
 }
 
@@ -91,21 +86,13 @@ function accept(
   scope: WakeScope,
   path: Discovery,
   { result, at }: SourceRead,
-  previousFailed: boolean,
   lastGood: Record<string, unknown> | undefined,
   observations: SourceObservation[]
 ): SourceStatus {
-  if (!result.ok) return unavailable(state, scope, path, result.error, previousFailed, at);
+  if (!result.ok) return unavailable(state, scope, path, result.error, at);
   const { items, ...metadata } = result;
   if (!Array.isArray(items) || result.count !== items.length) {
-    return unavailable(
-      state,
-      scope,
-      path,
-      "Source count does not match its keys",
-      previousFailed,
-      at
-    );
+    return unavailable(state, scope, path, "Source count does not match its keys", at);
   }
   if (
     items.length === 0 &&
@@ -113,14 +100,7 @@ function accept(
     typeof lastGood?.count === "number" &&
     lastGood.count > 0
   ) {
-    return unavailable(
-      state,
-      scope,
-      path,
-      "Source returned no items after a populated read",
-      previousFailed,
-      at
-    );
+    return unavailable(state, scope, path, "Source returned no items after a populated read", at);
   }
   for (const item of items) observations.push({ scope, path, item, at });
   return { ...metadata, at };
@@ -197,24 +177,14 @@ async function collectSources(state: WakeState, reads: readonly PendingSource[])
   }
   for (const { scope, waiting: waitingRead, full: fullRead, gap } of reads) {
     const snapshots = previousWakes.map((entry) => sourceSnapshot(entry, scope.kind));
-    const last = snapshots.findLast((result) => result !== undefined);
     const lastGood = snapshots.findLast((result) => result?.ok === true);
-    let waiting = accept(
-      state,
-      scope,
-      "waiting_read",
-      await waitingRead,
-      (asObject(last?.waiting_read) ?? last)?.ok === false,
-      lastGood,
-      observations
-    );
+    let waiting = accept(state, scope, "waiting_read", await waitingRead, lastGood, observations);
     if (gap) {
       const recovered = accept(
         state,
         scope,
         "gap",
         await gap,
-        asObject(last?.gap_read)?.ok === false,
         waiting.ok ? waiting : lastGood,
         observations
       );
@@ -226,7 +196,6 @@ async function collectSources(state: WakeState, reads: readonly PendingSource[])
         scope,
         "reconcile",
         await fullRead,
-        asObject(last?.reconcile)?.ok === false,
         waiting.ok ? waiting : lastGood,
         observations
       );
@@ -235,7 +204,7 @@ async function collectSources(state: WakeState, reads: readonly PendingSource[])
     }
     sources[scope.kind] = waiting;
   }
-  for (const failure of state.sourceFailures.notices(state.at)) await state.report(failure);
+  for (const failure of state.sourceFailures.notices(state.records)) await state.report(failure);
   for (const { scope, path, item, at } of observations) {
     const key = itemKey(scope.kind, item.item);
     const observedAt = Date.parse(at);

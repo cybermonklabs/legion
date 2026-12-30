@@ -163,6 +163,10 @@ export async function replayEvents(
       cursor = id;
       observing = undefined;
     }
+    state.sourceFailures.eventRead = {
+      ok: true,
+      at: (runtime.clock?.() ?? runtime.now).toISOString(),
+    };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const failedAt = runtime.clock?.() ?? runtime.now;
@@ -181,8 +185,10 @@ export async function replayEvents(
         message: `Dispatch event ${first.event_id} remains unhandled after its first read at ${first.at}: ${detail}`,
       });
     }
+    state.sourceFailures.eventRead = { ok: false, at: failedAt.toISOString(), error: detail };
     state.sourceFailures.add({
       at: failedAt.toISOString(),
+      path: "event",
       cause: detail,
       read: `The Dispatch event log after ${cursor ?? "startup"}`,
     });
