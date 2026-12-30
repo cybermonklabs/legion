@@ -135,8 +135,10 @@ func (reader *sqlReader) plpgsql(definition, at string) {
 }
 
 // keyChange says how a PL/pgSQL BEFORE UPDATE trigger function can change one of keys in the row
-// PostgreSQL writes, or returns "" when it cannot: it assigns no key of NEW and never NEW whole,
-// declares no variable of its own named new or old, and returns only NEW, OLD or NULL.
+// PostgreSQL writes, or returns "" when it cannot: it assigns no key of NEW or OLD and never NEW or
+// OLD whole, runs no CALL, declares no variable of its own named new or old, and returns only NEW,
+// OLD or NULL. Returning OLD writes OLD, and PostgreSQL resolves a CALL's INOUT targets only when
+// it runs the CALL, so the check cannot read which variables a CALL assigns.
 func keyChange(definition string, keys []string) (string, error) {
 	functions, err := plpgsqlFunctions(definition)
 	if err != nil {
@@ -149,7 +151,19 @@ func keyChange(definition string, keys []string) (string, error) {
 	if _, ok := function["new_varno"]; !ok {
 		return "", errors.New("the function has no NEW row")
 	}
+	if _, ok := function["old_varno"]; !ok {
+		return "", errors.New("the function has no OLD row")
+	}
 	newRow, oldRow := number(function["new_varno"]), number(function["old_varno"])
+	row := func(index int) string {
+		switch index {
+		case newRow:
+			return "NEW"
+		case oldRow:
+			return "OLD"
+		}
+		return ""
+	}
 	datums, _ := function["datums"].([]any)
 	var changes []string
 	change := func(text string) {
@@ -167,13 +181,13 @@ func keyChange(definition string, keys []string) (string, error) {
 			inner := asMap(value)
 			switch kind {
 			case "PLpgSQL_rec":
-				if index == newRow {
-					change("which assigns NEW whole")
+				if name := row(index); name != "" {
+					change("which assigns " + name + " whole")
 				}
 			case "PLpgSQL_recfield":
 				field, _ := inner["fieldname"].(string)
-				if number(inner["recparentno"]) == newRow && slices.Contains(keys, field) {
-					change("which assigns NEW." + field)
+				if name := row(number(inner["recparentno"])); name != "" && slices.Contains(keys, field) {
+					change("which assigns " + name + "." + field)
 				}
 			case "PLpgSQL_row":
 				fields, _ := inner["fields"].([]any)
@@ -208,8 +222,10 @@ func keyChange(definition string, keys []string) (string, error) {
 			datum(number(inner["varno"]))
 		case "PLpgSQL_diag_item":
 			datum(number(inner["target"]))
-		case "PLpgSQL_stmt_execsql", "PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_fetch", "PLpgSQL_stmt_call":
+		case "PLpgSQL_stmt_execsql", "PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_fetch":
 			variable(inner["target"])
+		case "PLpgSQL_stmt_call":
+			change("which runs a CALL, whose INOUT arguments the check cannot read")
 		case "PLpgSQL_stmt_fors", "PLpgSQL_stmt_forc", "PLpgSQL_stmt_dynfors":
 			variable(inner["var"])
 		case "PLpgSQL_stmt_return":

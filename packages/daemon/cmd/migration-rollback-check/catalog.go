@@ -384,11 +384,23 @@ func newTable(ctx context.Context, tx pg.Tx, schema, table string, release previ
 		return newTableFacts{}, err
 	}
 	facts := newTableFacts{Exists: found.oid != 0, Unknown: release.unknown()}
+	// Any relation or type of the name in any schema: a new table takes over an unqualified older
+	// nextval('name') or 'x'::name as well as an older statement on a table. A relation's own row
+	// type is the relation's row.
 	rows, err := tx.Query(ctx, pg.Read(`
-		select pg_catalog.format('%I.%I', n.nspname, c.relname)
+		select pg_catalog.format('%s %I.%I', case c.relkind
+			when 'r' then 'table' when 'p' then 'partitioned table' when 'v' then 'view'
+			when 'm' then 'materialized view' when 'f' then 'foreign table' when 'S' then 'sequence'
+			when 'i' then 'index' when 'I' then 'partitioned index' when 'c' then 'composite type'
+			else 'relation' end, n.nspname, c.relname)
 		from pg_catalog.pg_class c
 		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		where c.relname = $1::text and c.oid <> $2::bigint::oid and c.relkind in ('r', 'p', 'v', 'm', 'f')
+		where c.relname = $1::text and c.oid <> $2::bigint::oid
+		union all
+		select pg_catalog.format('type %I.%I', n.nspname, t.typname)
+		from pg_catalog.pg_type t
+		join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+		where t.typname = $1::text and t.typrelid = 0
 		order by 1
 	`, table, found.oid))
 	if err != nil {
@@ -474,6 +486,11 @@ func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, re
 			if len(table.Keys) == 0 {
 				continue
 			}
+			generated, err := previousGeneratedKeys(ctx, tx, table.oid, name, table.Keys)
+			if err != nil {
+				return "", fk.refusal(fmt.Sprintf("could not read the generated columns of %s in the previous release: %v", name, err))
+			}
+			facts.Blockers = append(facts.Blockers, generated...)
 			triggers, err := previousBeforeTriggers(ctx, tx, table.oid, table.Keys)
 			if err != nil {
 				return "", fk.refusal(fmt.Sprintf("could not read the BEFORE UPDATE triggers of %s in the previous release: %v", name, err))
@@ -486,6 +503,30 @@ func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, re
 		return "", err
 	}
 	return line + release.read(), nil
+}
+
+// previousGeneratedKeys names each of keys of a table in the previous release that PostgreSQL
+// computes from other columns: an older update of those columns changes the key.
+func previousGeneratedKeys(ctx context.Context, tx pg.Tx, oid int64, table column, keys []string) ([]string, error) {
+	rows, err := tx.Query(ctx, pg.Read(`
+		select a.attname::text
+		from pg_catalog.pg_attribute a
+		where a.attrelid = $1::bigint::oid and a.attname = any($2::text[]) and a.attgenerated <> ''
+		order by a.attnum
+	`, oid, keys))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var generated []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		generated = append(generated, fmt.Sprintf("%s.%s is a generated column, which an older update of the columns it is computed from can change", table, key))
+	}
+	return generated, rows.Err()
 }
 
 // previousBlockers lists what reaches a table's rows under another name in the previous schema:
