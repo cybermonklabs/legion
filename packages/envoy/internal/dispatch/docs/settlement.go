@@ -67,6 +67,25 @@ type settlement struct {
 	snapshotCursor  int64
 	published       []model.Event
 	copyLockFirst   bool
+	release         func()
+}
+
+func (st *settlement) writeRoom(ctx context.Context, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
+	if st.release == nil {
+		release, open := st.service.srv.holdOpen(st.room, st.doc)
+		if !open {
+			return nil, nil, errRoomReplaced
+		}
+		st.release = release
+	}
+	return st.service.applyHeld(ctx, st.room, st.doc, mutate)
+}
+
+func (st *settlement) letClose() {
+	if st.release != nil {
+		st.release()
+		st.release = nil
+	}
 }
 
 func (st *settlement) savedNothing(versioning bool) bool {
@@ -158,6 +177,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 	ledger := &Ledger{service: s, ownTx: true}
 	st.ledger = ledger
 	defer func() { st.ledger.Discard() }()
+	defer st.letClose()
 	st.cursor = s.cursorOf(st.doc)
 	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(st.parent, ledger)), st.cursor))
 	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
@@ -348,7 +368,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		rendering := s.renderingOf(st.doc)
 		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
 		positioned := false
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
+		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
 			st.reconciled, _, st.renamed, stampErr = s.stampBlockIDs(ctx, doc, origin, func() {
 				if rendering != nil {
@@ -512,7 +532,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if len(st.reconciliation.repairs) > 0 {
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
+		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
 			return s.rewriteLiveWithinItemLimit(ctx, doc, origin, st.reconciliation.repairLive)
 		})
 		st.keep(slot, update)
