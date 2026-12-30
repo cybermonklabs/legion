@@ -24,7 +24,6 @@ type copyScrubCheckpoint struct {
 type copyScrubPending struct {
 	PrivateProjects []string `json:"private_projects"`
 	RenamedProjects []string `json:"renamed_projects"`
-	ReseedDocuments []string `json:"reseed_documents"`
 }
 
 func (c *copyScrubCheckpoint) stage(ctx context.Context, name string, out any) (bool, error) {
@@ -83,11 +82,11 @@ func (c *copyScrubCheckpoint) pending(ctx context.Context) (*copyScrubPending, e
 	return &p, nil
 }
 
-func (c *copyScrubCheckpoint) saveTx(ctx context.Context, tx pgx.Tx, ids *copyPrivateIDs, privateProjects, renamedProjects, reseed []string) error {
+func (c *copyScrubCheckpoint) saveTx(ctx context.Context, tx pgx.Tx, ids *copyPrivateIDs, privateProjects, renamedProjects []string, roomless int) error {
 	if c == nil {
 		return nil
 	}
-	c.record.PrivateProjects = privateProjects
+	c.record.PrivateProjects, c.record.RoomlessDocuments = privateProjects, roomless
 	ids.renameRecord(c.record)
 	if err := c.progress.mark(ctx, tx, copyStepCensus, "", 0, c.record); err != nil {
 		return err
@@ -95,7 +94,6 @@ func (c *copyScrubCheckpoint) saveTx(ctx context.Context, tx pgx.Tx, ids *copyPr
 	encoded, err := json.Marshal(copyScrubPending{
 		PrivateProjects: ids.renamedKeys(privateProjects),
 		RenamedProjects: renamedProjects,
-		ReseedDocuments: reseed,
 	})
 	if err != nil {
 		return err
@@ -114,7 +112,7 @@ func (c *copyScrubCheckpoint) resume(ctx context.Context, database *store.Store)
 	if err != nil || pending == nil {
 		return nil, false, err
 	}
-	if err := finishRenamedPrivateIDs(ctx, database, pending.RenamedProjects, pending.ReseedDocuments); err != nil {
+	if err := finishRenamedPrivateIDs(ctx, database, pending.RenamedProjects); err != nil {
 		return nil, true, err
 	}
 	return pending.PrivateProjects, true, nil

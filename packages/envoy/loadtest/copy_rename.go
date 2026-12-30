@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -11,9 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type copyRename struct{ old, new string }
@@ -218,25 +215,24 @@ func keptTextColumns(ctx context.Context, pool *store.Pool) (map[string][]copyRe
 	return byTable, nil
 }
 
-func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRepoColumn, renames []copyRename, form copyNameForm) ([]string, error) {
+func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRepoColumn, renames []copyRename, form copyNameForm) error {
 	if len(renames) == 0 {
-		return nil, nil
+		return nil
 	}
 	if _, err := tx.Exec(ctx, `create temp table loadtest_rename_map (old text primary key, new text not null, pattern text not null) on commit drop`); err != nil {
-		return nil, err
+		return err
 	}
 	likes := make([]string, len(renames))
 	for i, r := range renames {
 		if _, err := tx.Exec(ctx, `insert into pg_temp.loadtest_rename_map (old, new, pattern) values ($1, $2, $3)`, r.old, r.new, regexp.QuoteMeta(r.old)); err != nil {
-			return nil, err
+			return err
 		}
 		likes[i] = "%" + r.old + "%"
 	}
 	if _, err := tx.Exec(ctx, renameFunctionsSQL(form)); err != nil {
-		return nil, fmt.Errorf("make the rename's functions: %w", err)
+		return fmt.Errorf("make the rename's functions: %w", err)
 	}
 	var updates []string
-	versions := "select null::uuid where false"
 	for _, table := range slices.Sorted(maps.Keys(byTable)) {
 		cols := slices.DeleteFunc(slices.Clone(byTable[table]), func(c copyRepoColumn) bool { return copyBranchColumn(table, c.name) })
 		if len(cols) == 0 {
@@ -254,7 +250,7 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 			probe[i] = "coalesce(bool_or(" + held + "), false)"
 		}
 		if err := tx.QueryRow(ctx, fmt.Sprintf("select %s from %s where %s", strings.Join(probe, ", "), quoteIdent(table), strings.Join(helds, " or ")), likes).Scan(dest...); err != nil {
-			return nil, fmt.Errorf("find the names %s holds: %w", table, err)
+			return fmt.Errorf("find the names %s holds: %w", table, err)
 		}
 		var sets, where, inputsChanged []string
 		for i, c := range cols {
@@ -275,49 +271,20 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 			} else if _, err := tx.Exec(ctx, `update pull_request_heads h set read_inputs_digest = ''
 				where h.read_inputs_digest is not null and exists (
 					select 1 from pull_request_texts where repo = h.repo and number = h.number and (`+changed+`))`); err != nil {
-				return nil, fmt.Errorf("invalidate the read inputs of renamed pull request texts: %w", err)
+				return fmt.Errorf("invalidate the read inputs of renamed pull request texts: %w", err)
 			}
 		}
 		if len(sets) == 0 {
 			continue
 		}
 		name := fmt.Sprintf("u%d", len(updates))
-		returning := "1"
-		if table == "artifact_versions" {
-			returning, versions = "artifact_id", "select artifact_id from "+name
-		}
-		updates = append(updates, fmt.Sprintf("%s as (update %s set %s where %s returning %s)", name, quoteIdent(table), strings.Join(sets, ", "), strings.Join(where, " or "), returning))
+		updates = append(updates, fmt.Sprintf("%s as (update %s set %s where %s)", name, quoteIdent(table), strings.Join(sets, ", "), strings.Join(where, " or ")))
 	}
-	var reseed []string
 	if len(updates) > 0 {
-		rows, err := tx.Query(ctx, "with "+strings.Join(updates, ",\n")+"\nselect a.id::text from artifacts a where a.kind = 'doc' and a.id in ("+versions+") order by 1", likes)
-		if err != nil {
-			return nil, err
-		}
-		if reseed, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return nil, err
+		if _, err := tx.Exec(ctx, "with "+strings.Join(updates, ",\n")+"\nselect 1", likes); err != nil {
+			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `drop function pg_temp.loadtest_rename_bytea(bytea); drop function pg_temp.loadtest_rename(text); drop table pg_temp.loadtest_rename_map`); err != nil {
-		return nil, err
-	}
-	return reseed, nil
-}
-
-func reseedDocuments(ctx context.Context, database *store.Store, ids []string) error {
-	persist := docs.NewPgVersioned(database)
-	for _, id := range ids {
-		_, newest, _, err := versions.Newest(ctx, database.Pool, id)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("read the newest version of document %s: %w", id, err)
-		}
-		seedUpdate, err := docs.CopySeedUpdate(newest.Text)
-		if err != nil {
-			return fmt.Errorf("CopySeedUpdate for %s: %w", id, err)
-		}
-		if err := reseedOneDocumentRoom(ctx, database.Pool, persist, id, seedUpdate); err != nil {
-			return fmt.Errorf("reseed document %s: %w", id, err)
-		}
-	}
-	return nil
+	_, err := tx.Exec(ctx, `drop function pg_temp.loadtest_rename_bytea(bytea); drop function pg_temp.loadtest_rename(text); drop table pg_temp.loadtest_rename_map`)
+	return err
 }
