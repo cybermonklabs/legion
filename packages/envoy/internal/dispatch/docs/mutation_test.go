@@ -424,7 +424,7 @@ func TestClosedIssueTakesOnlyCommentMarksUnderWithCommentMarks(t *testing.T) {
 		if anchored, err = service.MarkQuote(ctx, artifactID, comment, "before", nil); err != nil {
 			return err
 		}
-		record := MarkRecord{Kind: "comment", By: ActorRef(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
+		record := MarkRecord{Kind: "comment", By: MarkAuthorOf(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
 		if err := service.ProjectMark(ctx, artifactID, comment.ID, record, actor); err != nil {
 			return err
 		}
@@ -912,7 +912,6 @@ func TestReplaceTextAcceptsUnchangedEmptyDocument(t *testing.T) {
 func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSettlementMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)
@@ -932,12 +931,11 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		answers error
 	}{
 		{name: "an ask-state write naming the state the block holds", write: func(ctx context.Context) error {
-			_, err := service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, true)
-			return err
+			return service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, true)
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-				_, err := rewriteLive(doc, nil, func(*pmdoc.Node) bool { return false })
+				_, err := rewriteLive(doc, func(*pmdoc.Node) bool { return false })
 				return err
 			})
 		}},

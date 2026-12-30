@@ -2,17 +2,19 @@
 -- its eligible session recipients.
 --
 -- Parameters: window_start and window_end, the window; entries, the copy; stream, the stream
--- read; consumers, the consumer-list reads (schemas.md).
--- Answers one row for each family of the messages the stream stored in the window: their number,
--- their data bytes, their session recipients and the sum of data bytes times session recipients.
+-- read; consumers, the consumer-list reads.
+-- Answers one row for each family of messages stored in the window, dead letters to a sender
+-- excluded: their number, data bytes, session recipients and bytes times session recipients.
+-- Receipts remain ordinary stored messages, including those with zero session recipients.
 --
--- The recipients are recipients.sql's session and role recipients, worked out by its rules over the
--- same inputs, so β_f and κ_f read one day and one set of them; a durable line makes only a durable
--- recipient, which this file does not count. A session recipient is a recipient of kind
--- `session` or `role`: a role's message is stored on one of its holder's own subjects and delivered
--- to that one session, so the role recipient counts once, as one session recipient of the message's
--- bytes. A notice the listener stores for a sender, such as a dead letter, is a stored message of
--- its own, so its delivery counts under the notice's sequence, never the message that caused it.
+-- The recipients are recipients.sql's session recipients, worked out by its rules over the same
+-- inputs, so β_f and κ_f read one day and one set of them; a durable line makes only a durable
+-- recipient, which this file does not count. Only kind `session` counts: a role recipient belongs
+-- to the role-copy count, not the session copies measured here.
+-- Two limits that no row shows. A message forwarded for a role whose only trace is its session's
+-- bulk expired line counts as one session recipient, and with its role line as none. A minute with
+-- no consumer-list read loses each recipient of its messages that has no line.
+-- A notice's delivery belongs to its own sequence, never the message that caused it.
 
 SET TimeZone = 'UTC';
 
@@ -29,8 +31,6 @@ CREATE OR REPLACE TEMP MACRO subject_matches(subject, filter) AS
         )
     );
 
--- A session's own subjects, as bus.SessionOwnSubjects lists them. A consumer whose filter on a
--- followed topic holds one of them has no filter of its own for it.
 CREATE OR REPLACE TEMP MACRO is_own_subject(subject, session) AS
     subject_matches(subject, 'notifications.agent.' || session)
     OR subject_matches(subject, 'notifications.agent.*.' || session)
@@ -60,9 +60,10 @@ stored AS (
     FROM read_json(
         getvariable('stream'),
         format = 'newline_delimited',
-        columns = {seq: 'UBIGINT', time: 'TIMESTAMPTZ', subject: 'VARCHAR', family: 'VARCHAR', data_bytes: 'UBIGINT'}
+        columns = {seq: 'UBIGINT', time: 'TIMESTAMPTZ', subject: 'VARCHAR', family: 'VARCHAR', data_bytes: 'UBIGINT', sender_notice: 'VARCHAR'}
     ) AS s, window_bounds
     WHERE s.time >= window_start AND s.time < window_end
+        AND coalesce(s.sender_notice, '') <> 'dead_letter'
 ),
 
 line_recipients AS (
@@ -154,7 +155,7 @@ recipients AS (
 session_recipients AS (
     SELECT seq, count(*) AS recipients
     FROM recipients
-    WHERE recipient_kind IN ('session', 'role')
+    WHERE recipient_kind = 'session'
     GROUP BY seq
 )
 

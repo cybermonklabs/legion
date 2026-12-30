@@ -10,13 +10,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Reader reads Dispatch's CI record of one head (Read): the one read of CI evidence the results
-// routes, the check states settler and the merge bot gate make.
+// Reader reads Dispatch's CI record of one head (Read).
 type Reader interface {
 	Read(ctx context.Context, repo, sha string) (Head, error)
 }
 
-// StoreReader is the Reader of the record in a database.
+// HeadsReader also reads the record of many heads in one pass (ReadHeads), as an issue's results do.
+type HeadsReader interface {
+	Reader
+	ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error)
+}
+
+// StoreReader is the HeadsReader of the record in a database.
 type StoreReader struct {
 	Queryer store.Queryer
 }
@@ -26,8 +31,13 @@ func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 	return Read(ctx, r.Queryer, repo, sha)
 }
 
-// Checks is h as the check selection reads it (SelectionInput): a commit status proves no check
-// (INFRA-7179 spec v28), so the view holds no commit status, no gap a commit status alone holds
+// ReadHeads is the record of each of refs in r's database (ReadHeads).
+func (r StoreReader) ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error) {
+	return ReadHeads(ctx, r.Queryer, refs)
+}
+
+// Checks is h as the check selection reads it (SelectionInput): a commit status proves no check,
+// so the view holds no commit status, no gap a commit status alone holds
 // (Gap.FromStatus) and, where the record holds only statuses of the head (StatusOnly), no row of it.
 // It is the one view of the record the results routes, the merge gate's choice of a check's CI and
 // the check states settler read; the merge window and the backfill read h whole, statuses and their

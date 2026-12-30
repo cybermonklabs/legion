@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// A deployment copies its edge user's lists from the golden, so the golden writes a grant as Edge does.
 func TestTheEdgeGoldenIsTheEdgeGrant(t *testing.T) {
 	t.Parallel()
 	const path = "testdata/edge.golden.json"

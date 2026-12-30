@@ -150,29 +150,24 @@ func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.Ms
 }
 
 func (r consumerRun) mayHaveFailed(metadata *jetstream.MsgMetadata) bool {
-	return metadata != nil && (metadata.NumDelivered >= 2 || r.remade.has(logicalConsumer(metadata), metadata.Sequence.Stream))
+	return metadata.NumDelivered >= 2 || r.remade.has(logicalConsumer(metadata), metadata.Sequence.Stream)
 }
 
 func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed bool) *streamPosition {
-	if metadata == nil {
-		return nil
-	}
 	return &streamPosition{project: r.spec.Project, consumer: logicalConsumer(metadata), seq: metadata.Sequence.Stream,
 		time: metadata.Timestamp, openFailure: mayHaveFailed}
 }
 
-func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadata) {
-	ctx = pg.Worker(ctx, pg.ClassSupervise)
-	consumer := logicalConsumer(metadata)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, consumer, metadata.Sequence.Stream, metadata.Timestamp)
-		return err
-	}); err != nil {
-		r.spec.Logger.Warn("intake: the open failure of a message acknowledged with no transaction was not deleted; the sweep may give it up",
-			"consumer", consumer, "stream_seq", metadata.Sequence.Stream, "error", err)
-		return
+func (r consumerRun) acknowledgeUnapplied(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) bool {
+	mayHaveFailed := r.mayHaveFailed(metadata)
+	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), r.spec.AckWait)
+	defer cancel()
+	if err := r.position(metadata, mayHaveFailed).clearFailure(work, r.pool); err != nil {
+		outcome := nakOutcome("delete the open failure of a message acknowledged unapplied", "nak a message to acknowledge unapplied", err)
+		outcome.settled = true
+		return r.failed(ctx, message, metadata, decoded, outcome)
 	}
-	r.remade.forget(consumer, metadata.Sequence.Stream)
+	return acknowledged(message, metadata, r, mayHaveFailed)
 }
 
 func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) bool {
@@ -180,11 +175,6 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 	var attributes []any
 	if errors.Is(decodeErr, errIssueNameInNeitherForm) {
 		attributes = append(attributes, "neither_form_count", r.names.neither.Add(1))
-	}
-	if metadata == nil {
-		nakResolve(spec, message, metadata, "", nakOutcome("a message that does not decode has no metadata to record it under",
-			"nak the message that does not decode", decodeErr))
-		return false
 	}
 	terminate, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassSupervise), message, metadata, decodeErr, attributes)
 	if terminate {
@@ -252,11 +242,7 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 
 func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, outcome messageOutcome) bool {
 	spec := r.spec
-	delivered := deliveredCount(metadata)
-	if metadata == nil {
-		nakResolve(spec, message, metadata, decoded.EventID, outcome)
-		return false
-	}
+	delivered := metadata.NumDelivered
 	now := spec.Clock.Now()
 	wait, _ := retryDelay(delivered, spec, outcome.err)
 	retention := retentionEnds(metadata.Timestamp, now.Add(wait), r.maxAge, spec.RetentionMargin)
@@ -288,10 +274,17 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	delivered := metadata.NumDelivered
 	lastError := outcome.err.Error()
 	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
+	note := func(ctx context.Context, tx pgx.Tx) (record.IntakeFailure, bool, error) {
+		if outcome.settled {
+			return record.NewStore().NoteOpenFailure(ctx, tx, failing, int(delivered), lastError, now)
+		}
+		failure, err := record.NewStore().NoteFailure(ctx, tx, failing, int(delivered), lastError, now)
+		return failure, err == nil, err
+	}
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		failure, err := record.NewStore().NoteFailure(ctx, tx, failing, int(delivered), lastError, now)
-		if err != nil {
+		failure, noted, err := note(ctx, tx)
+		if err != nil || !noted {
 			return err
 		}
 		var reason record.IntakeGiveUpReason
@@ -315,16 +308,12 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	case err == nil:
 		return givingUp, nil
 	case givingUp && !stopping:
-		return false, errors.Join(err, r.noteFailureAlone(ctx, failing, int(delivered), lastError, now))
+		return false, errors.Join(err, store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := note(ctx, tx)
+			return err
+		}))
 	}
 	return false, err
-}
-
-func (r consumerRun) noteFailureAlone(ctx context.Context, failing record.IntakeMessage, delivered int, lastError string, now time.Time) error {
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().NoteFailure(ctx, tx, failing, delivered, lastError, now)
-		return err
-	})
 }
 
 func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, id int64, reason record.IntakeGiveUpReason, lastError string, now time.Time) error {
@@ -348,7 +337,7 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 		return err
 	}
 	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{given})
-	delivered := deliveredCount(metadata)
+	delivered := metadata.NumDelivered
 	pg.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole, attributes...) })
 	return nil
 }
@@ -393,15 +382,8 @@ func termMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream
 		logMessage(logger, slog.LevelError, "intake: a given-up message was not terminated; it comes back and is terminated then", message, "error", err)
 		return false
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckGiveUp).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckGiveUp).Write()
 	return true
-}
-
-func deliveredCount(metadata *jetstream.MsgMetadata) uint64 {
-	if metadata == nil {
-		return 0
-	}
-	return metadata.NumDelivered
 }
 
 type failureSweep struct {

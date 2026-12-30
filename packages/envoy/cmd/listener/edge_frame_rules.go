@@ -110,8 +110,11 @@ func (r *edgeRules) dispatch() {
 		r.refuse(frameUnread(text.EventErr).reason)
 	default:
 		r.need(text.Owner)
-		if text.Child != "" {
-			r.need(text.Child)
+		if text.Second != "" {
+			r.need(text.Second)
+		}
+		for _, project := range text.Undelivered {
+			r.need(project)
 		}
 	}
 }
@@ -192,7 +195,7 @@ func (r *edgeRules) role(text frameprojects.Text) (judged bool) {
 			r.need(project)
 		}
 	}
-	if _, lane := roleframe.RoleOfTopic(text.Topic); !lane {
+	if _, lane := roleframe.RoleOfTopic(text.Topic); !lane && !r.scope.topicIsFormersOwn() {
 		rest, agent := strings.CutPrefix(text.Topic, contracts.AgentTopicPrefix)
 		project, target, scoped := strings.Cut(rest, ".")
 		if !scoped {

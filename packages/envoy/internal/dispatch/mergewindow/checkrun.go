@@ -32,7 +32,8 @@ const maxTitleBytes = 255
 // log line holds it whole.
 const maxCauseRunes = 200
 
-// headTitle is the title for a head with no queued pull request: a hold names every holder;
+// headTitle is the title for a head with no queued pull request: a hold names every holder, also
+// where the pull request may have more of them (PullRequestVerdict.confirmed);
 // else the first unread fact or give-way names its reason; else the first pull request that waits
 // gives the title, naming the layer below it in its stack where it waits for that layer, and itself
 // and the cap where it waits for the queue cap; else a pass names a pull request, preferring a top
@@ -44,10 +45,7 @@ const maxCauseRunes = 200
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
-		if v.Kind != Held {
-			continue
-		}
-		for _, h := range v.Holders {
+		for _, h := range slices.Concat(v.Holders, v.confirmed) {
 			if !slices.Contains(holders, h.Number) {
 				holders = append(holders, h.Number)
 			}
@@ -68,7 +66,14 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 			continue
 		}
 		if len(v.Unread) > 0 {
-			title, _ := text.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
+			fact := v.Unread[0]
+			for _, other := range verdicts {
+				if n, asked := other.Asked[fact]; asked {
+					fact = fmt.Sprintf("whether #%d holds it; %s", n, fact)
+					break
+				}
+			}
+			title, _ := text.HeadBytes(prefix+fact, maxTitleBytes)
 			return title
 		}
 	}
@@ -334,17 +339,38 @@ func unreadText(v PullRequestVerdict) string {
 	return strings.Join(named, "; ")
 }
 
+type lineNames struct {
+	numbers []int
+	copied  bool
+}
+
+func (n *lineNames) add(numbers ...int) { n.numbers = append(n.numbers, numbers...) }
+
+func (n *lineNames) besides(own int) []int {
+	if n.copied || slices.Contains(n.numbers, 0) {
+		return nil
+	}
+	named := append([]int{}, n.numbers...)
+	slices.Sort(named)
+	return slices.DeleteFunc(slices.Compact(named), func(number int) bool { return number == own })
+}
+
 // line is pull request i's line of its head's summary, for its verdict v; tops are the numbers of
 // the head's top ready pull requests, at whose rank the head is judged.
-func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
+func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames) string {
 	p := w.prs[i]
 	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
+	names.copied = !p.Rank.Known || w.readiness[i].Copied
+	for _, lender := range w.sources[i].judged[1:] {
+		names.add(w.prs[lender].Number)
+	}
 	if v.Kind == Queued {
 		return name + " is in the merge queue and lands."
 	}
 	notes := ""
 	if len(tops) > 0 && !slices.Contains(tops, p.Number) {
 		others := pullNames(tops, nil)
+		names.add(tops...)
 		notes = fmt.Sprintf(" It shares its head with %s, so the head is judged at that rank.", strings.Join(others, " and "))
 	}
 	// Naming no issue here keeps the check from disclosing a foreign issue that did not supply a rank.
@@ -357,26 +383,66 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	}
 	switch v.Kind {
 	case ConflictsWithBase:
+		names.copied = true
 		return fmt.Sprintf("%s conflicts with %s: GitHub holds it until %s is merged into it, and the window judges it then.%s", name, w.s.DefaultBranch, w.s.DefaultBranch, notes)
 	case Held:
-		var b strings.Builder
-		for k, h := range v.Holders {
-			if k > 0 {
-				b.WriteString(" ")
-			}
-			b.WriteString(w.heldSentence(p, h))
-		}
-		return name + ": " + b.String() + notes
+		names.copied = true
+		return name + ": " + w.heldSentences(p, v.Holders) + notes
 	case NotJudged:
-		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), notes)
+		names.copied = true
+		if len(v.confirmed) > 0 {
+			return fmt.Sprintf("%s: %s%s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), alsoAskedText(v), unreadText(v), notes)
+		}
+		return fmt.Sprintf("%s is not judged%s. Not read: %s.%s", name, askedText(v), unreadText(v), notes)
 	case GivesWay:
+		names.copied = true
 		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
 	case WaitsForCap:
+		names.add(v.Wait.Taken...)
+		names.add(v.Wait.counted...)
 		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), notes)
 	case WaitsForLayer:
+		names.add(v.LowerLayer)
 		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.LowerLayer), notes)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + notes
+}
+
+func askedNumbers(v PullRequestVerdict) []int {
+	var numbers []int
+	for _, fact := range v.Unread {
+		if n, asked := v.Asked[fact]; asked && !slices.Contains(numbers, n) {
+			numbers = append(numbers, n)
+		}
+	}
+	slices.Sort(numbers)
+	return numbers
+}
+
+func askedText(v PullRequestVerdict) string {
+	numbers := askedNumbers(v)
+	if len(numbers) == 0 {
+		return ""
+	}
+	return ": the window cannot tell whether " + strings.Join(pullNames(numbers, nil), " or ") + " holds it"
+}
+
+func alsoAskedText(v PullRequestVerdict) string {
+	numbers := slices.DeleteFunc(askedNumbers(v), func(n int) bool {
+		return slices.ContainsFunc(v.confirmed, func(h Holder) bool { return h.Number == n })
+	})
+	if len(numbers) == 0 {
+		return ""
+	}
+	return " The window cannot tell whether " + strings.Join(pullNames(numbers, nil), " or ") + " holds it too."
+}
+
+func (w *window) heldSentences(p PullRequest, holders []Holder) string {
+	sentences := make([]string, len(holders))
+	for k, h := range holders {
+		sentences[k] = w.heldSentence(p, h)
+	}
+	return strings.Join(sentences, " ")
 }
 
 // heldSentence is the sentences of one holder h in a held line of p.

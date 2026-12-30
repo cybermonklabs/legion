@@ -19,7 +19,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { codexRow } from "../src/codex/codex-agent-stream"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexInboxItem,
@@ -29,6 +28,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexRow } from "../src/codex/codex-rows"
 import {
   type CodexTranscriptEvent,
   findTranscript,
@@ -75,6 +75,7 @@ describe("transcriptReader", () => {
       "settings",
       "user",
       "tool-call",
+      "tool-item",
       "event",
       "tool-result",
       "assistant",
@@ -94,6 +95,14 @@ describe("transcriptReader", () => {
       id: "fc_20",
       kind: "tool-call",
       name: "exec_command",
+    })
+    expect(events.find((event) => event.kind === "tool-item")).toEqual({
+      at: Date.parse("2026-11-13T23:59:18.724Z"),
+      callId: "call_20",
+      endedAt: 1_794_614_358_724,
+      exitCode: 0,
+      kind: "tool-item",
+      startedAt: 1_794_614_358_724,
     })
     const result = events.find((event) => event.kind === "tool-result")
     expect(result).toMatchObject({ callId: "call_20", kind: "tool-result" })
@@ -133,7 +142,26 @@ describe("transcriptReader", () => {
       type: "event_msg",
     })
     expect(transcriptEvents(line)).toEqual([
-      { at: Date.parse("2026-11-14T00:00:00.000Z"), kind: "turn-ended", turnId: "t1" },
+      {
+        at: Date.parse("2026-11-14T00:00:00.000Z"),
+        kind: "turn-ended",
+        outcome: "incomplete",
+        turnId: "t1",
+      },
+    ])
+  })
+
+  test("a completed turn ends completed, and failed when it records an error", () => {
+    const ended = (error?: object): string =>
+      JSON.stringify({
+        payload: { turn_id: "t1", type: "task_complete", ...(error && { error }) },
+        type: "event_msg",
+      })
+    expect(transcriptEvents(ended())).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "completed", turnId: "t1" },
+    ])
+    expect(transcriptEvents(ended({ codex_error_info: "other", message: "refused" }))).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
     ])
   })
 
@@ -148,7 +176,9 @@ describe("transcriptReader", () => {
       payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
       type: "event_msg",
     })
-    expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
+    expect(transcriptEvents(line)).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "incomplete", turnId: "t1" },
+    ])
   })
 
   const contextLine = (
@@ -715,6 +745,7 @@ describe("the sender of a row this plugin delivered", () => {
     const publisher = new AgentStreamPublisher({
       now: () => 1_000,
       publish: (_subject, payload) => void frames.push(JSON.parse(payload) as AgentStreamFrame),
+      transcriptSources: () => ({ kind: "none" }),
     })
     publisher.noteViewer()
     const context = { model: undefined, paths: [] }
@@ -936,7 +967,7 @@ describe("the sender of a row this plugin delivered", () => {
           texts: ["Check the build."],
         },
         unrecordedRow("later"),
-        { at, kind: "turn-ended", turnId: "turn-1" },
+        { at, kind: "turn-ended", outcome: "completed", turnId: "turn-1" },
         { at, kind: "turn-started", turnId: "turn-2" },
         unrecordedRow("next-turn"),
       ])

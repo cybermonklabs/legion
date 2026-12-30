@@ -7,7 +7,6 @@ import {
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { type BrokerSessionName, sessionName } from "../broker-credential";
-import { LoggableError } from "../errors";
 import {
   connectNats,
   NATS_DIAL_PLAN,
@@ -23,6 +22,7 @@ import {
   sessionNatsCredential,
   sharedTokenFunctions,
   TRADE_DEADLINE_MS,
+  untilReplaced,
 } from "../nats-credential";
 import { type NativeClock, systemClock } from "./clock";
 import type { SignedIn } from "./role-links";
@@ -57,7 +57,11 @@ export function brokerSignIn(
     }
   };
   const clock = dialClock(options.clock ?? systemClock);
-  const open = async (broker: SessionNatsCredential, signal: AbortSignal | undefined) => {
+  const open = async (
+    broker: SessionNatsCredential,
+    signal: AbortSignal | undefined,
+    isReplaced: () => boolean = () => false
+  ) => {
     await broker.ready({ waitForReady: true, ...(signal === undefined ? {} : { life: signal }) });
     const credential = { kind: "broker", broker } as const;
     return connectNats(
@@ -73,7 +77,7 @@ export function brokerSignIn(
       },
       natsConnectionOptions({ servers, name: connectionName, credential }),
       { ...NATS_DIAL_PLAN, budgetMs: TRADE_DEADLINE_MS },
-      { credential, clock, stopped: () => signal?.aborted === true }
+      { credential, clock, stopped: () => signal?.aborted === true || isReplaced() }
     );
   };
   let hasDropped = false;
@@ -91,10 +95,17 @@ export function brokerSignIn(
         shared.drop(token);
       });
       const credential = brokerNatsCredential(env, session, undefined, undefined, own.tokens);
-      const connection = await open(credential, signal);
+      const current = () => own.areStill(shared.held(sessionName(session)));
+      const isReplaced = () => shared.tradeBeforeRedial === true && !current();
+      let connection: NatsConnection;
+      try {
+        connection = await open(credential, signal, isReplaced);
+      } catch (error) {
+        if (signal?.aborted !== true && isReplaced()) continue;
+        throw error;
+      }
       isOpen = true;
       hasDropped = false;
-      const current = () => own.areStill(shared.held(sessionName(session)));
       let isTaken = false;
       try {
         isTaken = current();
@@ -131,14 +142,17 @@ function tokensOfOneRights(
   return {
     tokens: {
       tradeBeforeRedial: shared.tradeBeforeRedial,
-      admitted: (token) => shared.admitted?.(token),
+      stood: (token) => shared.stood?.(token),
       trade: async (signal, waitForReady) => {
         const token = await shared.trade(signal, waitForReady);
         if (!areStill(token)) {
           const tell = onOthers;
           onOthers = undefined;
           tell?.();
-          return untilReplaced(signal);
+          return untilReplaced(
+            signal,
+            "the session has other rights now, and no connection under them yet"
+          );
         }
         first ??= { rights: rightsOf(token) };
         return token;
@@ -155,15 +169,6 @@ function tokensOfOneRights(
       onOthers = tell;
     },
   };
-}
-
-function untilReplaced(signal: AbortSignal | undefined): Promise<never> {
-  const { promise, reject } = Promise.withResolvers<never>();
-  const end = () =>
-    reject(new LoggableError("the session has other rights now, and no connection under them yet"));
-  if (signal === undefined || signal.aborted) end();
-  else signal.addEventListener("abort", end, { once: true });
-  return promise;
 }
 
 function dialClock(clock: NativeClock): NatsDialClock {

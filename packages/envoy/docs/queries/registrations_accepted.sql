@@ -1,6 +1,6 @@
 -- Registrations accepted.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row: the listener's registration records (`envoy census record` of kind
 -- `registration`) whose own timestamps lie in the window and whose answer was committed with
 -- status 200.
@@ -8,6 +8,10 @@
 -- among them, come before the route's handler and have no record.
 -- A record counts once by its lifetime id and record sequence number, since a copy made again over
 -- the same hours repeats entries.
+-- The refusal counter, envoy_registrations_refused_total by `cause`, is scraped every 60 seconds,
+-- so refusals after a process's last scrape are never read.
+-- A session registers again about every 103 seconds, so this counts renewals too.
+-- session_starts_ends.sql counts new sessions.
 
 SET TimeZone = 'UTC';
 

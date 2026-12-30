@@ -1,5 +1,13 @@
 [
   {
+    "pattern": "notifications.envoy.brokerwake.>",
+    "writers": ["broker-wake"],
+    "except": [],
+    "class": "never-joins",
+    "writer_accounts": { "first-hold": ["BROKER_WAKE"], "containment": ["BROKER_WAKE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
     "pattern": "notifications.envoy.mailbox.>",
     "writers": ["fanout", "role-storage"],
     "except": [
@@ -96,6 +104,14 @@
     "except": [],
     "class": "may-join",
     "writer_accounts": { "first-hold": ["CLIENTS", "ROLE"], "containment": ["CLIENTS", "ROLE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
+    "pattern": "notifications.envoy.kept.unseen",
+    "writers": ["dispatch-outbox"],
+    "except": [],
+    "class": "may-join",
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {

@@ -13,6 +13,7 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
+  type TranscriptSources,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
@@ -415,6 +416,7 @@ export type SubscribeInput = {
   readonly clientInstanceID?: string;
   readonly registrationProof?: string;
   readonly plugin: { readonly name: string; readonly version: string };
+  readonly transcriptSources: TranscriptSources;
   readonly place?: TmuxPlace;
   readonly fenced?: () => boolean;
 };
@@ -697,6 +699,25 @@ export type EnvoyClient = {
   readonly getRole: (role: string) => Promise<RoleInfo>;
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
 };
+
+export type TransportSessionList = {
+  readonly sessions: readonly SessionInfo[];
+  readonly notice?: string;
+};
+
+export async function listTransportSessions(
+  listener: Pick<EnvoyClient, "listSessions">,
+  isNativeSession: (session: SessionInfo) => boolean,
+  input?: ListSessionsInput
+): Promise<TransportSessionList> {
+  const sessions = await listener.listSessions(input);
+  return sessions.some(isNativeSession)
+    ? { sessions }
+    : {
+        sessions,
+        notice: "A session missing from this list can still be live on native delivery.",
+      };
+}
 
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 
@@ -1042,6 +1063,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     ...(input.place === undefined ? {} : { tmux_place: input.place }),
     plugin: input.plugin.name,
     plugin_version: input.plugin.version,
+    transcript_sources: input.transcriptSources,
   });
 
   const removeTopics = async (

@@ -135,7 +135,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if len(projects) != 1 || projects[0] != entry.Project || subject.Job.Listed() && subject.Job.Scope() != exchange.ProjectScopeNamed {
 		return delegationRefusal(oauthwire.DelegationSubjectProjectMismatch, "The verified subject account's current project differs from the daemon's project.")
 	}
-	if _, err := exchange.ResolveSession(subject.Session, name, principal); err != nil {
+	if _, err := subject.Session.Resolve(name, principal); err != nil {
 		return delegationRefusal(oauthwire.DelegationSubjectSessionMismatch, fmt.Sprintf("The subject session was refused: %s.", err))
 	}
 	session := oauthstore.NewExchangeSession()
@@ -145,7 +145,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	session.Subject, session.Username = name, principal
 	session.Principal, session.Registrar = principal, account
 	session.VerifiedIssuer = evidence.Issuer
-	session.DelegatingSession = entry.Session
+	session.DelegatingSession = string(entry.Session)
 	session.AccessLifetime = delegationLifetime
 	service := ""
 	if subject.Person == "" {
@@ -228,7 +228,7 @@ func delegationDaemon(registry *identity.Registry, token delegationActorToken) (
 		return exchange.Listing{}, "", false
 	}
 	claims := token.claims
-	if token.clientID != oauthwire.ExchangeClientID || claims.Session != entry.Session || claims.ProjectScope != oauthwire.ProjectScopeNamed ||
+	if token.clientID != oauthwire.ExchangeClientID || claims.Session != string(entry.Session) || claims.ProjectScope != oauthwire.ProjectScopeNamed ||
 		!slices.Equal(claims.Projects, []string{entry.Project}) || claims.Person != entry.Person {
 		return exchange.Listing{}, "", false
 	}
@@ -244,7 +244,7 @@ func delegationDaemon(registry *identity.Registry, token delegationActorToken) (
 
 func legionDaemonEntry(registry *identity.Registry, principal string) (exchange.Listing, bool) {
 	entry, listed := registry.Policy().Listed(principal)
-	return entry, listed && entry.Project != "" && entry.Session == oauthwire.LegionDaemonSessionPrefix+entry.Project && !entry.Job.Listed()
+	return entry, listed && entry.Project != "" && string(entry.Session) == oauthwire.LegionDaemonSessionPrefix+entry.Project && !entry.Job.Listed()
 }
 
 func legionOwner(registry *identity.Registry, daemon string) string {
@@ -396,7 +396,7 @@ func (p *Provider) delegationActorName(actor oauth2.AccessRequester) string {
 	if exchange.DaemonNamed(name) {
 		principal := token.subject
 		entry, listed := p.exchange.Registry.Policy().Listed(principal)
-		if !listed || entry.Project == "" || entry.Session != name || name != oauthwire.LegionDaemonSessionPrefix+entry.Project {
+		if !listed || entry.Project == "" || string(entry.Session) != name || name != oauthwire.LegionDaemonSessionPrefix+entry.Project {
 			return "unverified"
 		}
 	}

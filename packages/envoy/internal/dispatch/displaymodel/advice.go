@@ -1,0 +1,129 @@
+package displaymodel
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+)
+
+func WithSuggestions(payload any, advice *WriteAdvice, suggestions *Suggestions) any {
+	if advice != nil {
+		advice.Suggestions = suggestions
+		return WithAdvice(payload, advice)
+	}
+	return WithRawAdvice(payload, SuggestionsOnlyAdvice{Suggestions: suggestions})
+}
+
+type AdviceAsk struct {
+	ID       string `json:"id"`
+	Question string `json:"question"`
+}
+
+type AdviceDeclinedAsk struct {
+	ID       string `json:"id"`
+	Question string `json:"question"`
+	Note     string `json:"note"`
+}
+
+type WriteAdvice struct {
+	IssueStatus             string      `json:"issue_status"`
+	SessionWritesSinceHuman *int        `json:"session_writes_since_human,omitempty" description:"The calling session's messages, comments and asks on this issue since the issue's newest event by a person, counted up to 100: 100 means 100 or more. Merge train acceptance records are excluded, and this field is omitted on a record itself."`
+	YourOpenAsks            []AdviceAsk `json:"your_open_asks"`
+	LegionManagedStatus     *bool       `json:"legion_managed_status,omitempty"`
+	*DocumentBlocks
+	*EditBlocks
+	SupersededApproval   *SupersededApproval   `json:"superseded_approval,omitempty"`
+	MovedApprovalRequest *MovedApprovalRequest `json:"moved_approval_request,omitempty"`
+	DeclinedAsks         []AdviceDeclinedAsk   `json:"declined_asks,omitempty"`
+	Suggestions          *Suggestions          `json:"suggestions,omitempty"`
+}
+
+type SuggestionsOnlyAdvice struct {
+	Suggestions *Suggestions `json:"suggestions"`
+}
+
+type DocumentBlocks struct {
+	DecisionBlocks  int              `json:"decision_blocks"`
+	UnparsedOpeners *UnparsedOpeners `json:"unparsed_openers,omitempty"`
+}
+
+type UnparsedOpeners struct {
+	Count    int      `json:"count"`
+	Examples []string `json:"examples"`
+}
+
+type EditBlocks struct {
+	DecisionBlocksAdded int                  `json:"decision_blocks_added"`
+	DecisionBlockChecks []DecisionBlockCheck `json:"decision_block_checks,omitempty"`
+}
+
+type DecisionBlockCheck struct {
+	BlockID     string       `json:"block_id"`
+	Question    string       `json:"question"`
+	Suggestions *Suggestions `json:"suggestions"`
+}
+
+type SupersededApproval struct {
+	ApprovedVersion int                      `json:"approved_version"`
+	CarriesVersion  *int                     `json:"carries_version"`
+	Version         int                      `json:"version"`
+	ApprovedBy      string                   `json:"approved_by"`
+	DesignGates     []SupersededApprovalGate `json:"design_gates,omitempty"`
+}
+
+type SupersededApprovalGate struct {
+	Issue string `json:"issue"`
+	// kept for one release: steps-write-admits
+	Step string `json:"step" enum:"decisions,criteria,spec"`
+}
+
+type MovedApprovalRequest struct {
+	AskID     string                  `json:"ask_id"`
+	Issue     string                  `json:"issue,omitempty"`
+	Project   string                  `json:"project,omitempty"`
+	Documents []MovedApprovalDocument `json:"documents"`
+}
+
+type MovedApprovalDocument struct {
+	ArtifactID       string `json:"artifact_id"`
+	Name             string `json:"name"`
+	Primary          bool   `json:"primary"`
+	Role             string `json:"role,omitempty"`
+	RequestedVersion int    `json:"requested_version"`
+	Version          int    `json:"version"`
+}
+
+type advised struct {
+	payload any
+	advice  any
+}
+
+func (response advised) MarshalJSON() ([]byte, error) {
+	payload, err := json.Marshal(response.payload)
+	if err != nil {
+		return nil, err
+	}
+	if len(payload) < 2 || payload[0] != '{' || payload[len(payload)-1] != '}' {
+		return nil, fmt.Errorf("write advice payload must be a JSON object")
+	}
+	advice, err := json.Marshal(response.advice)
+	if err != nil {
+		return nil, err
+	}
+	key := `"advice":`
+	if len(payload) > 2 {
+		key = "," + key
+	}
+	return slices.Concat(payload[:len(payload)-1], []byte(key), advice, []byte("}")), nil
+}
+
+func WithAdvice(payload any, advice *WriteAdvice) any {
+	if advice == nil {
+		return payload
+	}
+	return advised{payload: payload, advice: advice}
+}
+
+func WithRawAdvice(payload any, advice any) any {
+	return advised{payload: payload, advice: advice}
+}

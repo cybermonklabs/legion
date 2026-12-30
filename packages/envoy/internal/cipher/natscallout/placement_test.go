@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 // placementAccount is the account BROKER_NATS_ACCOUNT names in these tests. It is not $G, so a
@@ -145,6 +146,7 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 		req = serviceRequest(occupant.Kind + "-token")
 		req.User = occupant.User
 	}
+	req.Received = r.deps.now()
 	req.ServerTags = tags
 	return req
 }
@@ -155,7 +157,7 @@ func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags .
 	t.Helper()
 	req := r.request(t, occupant, tags)
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, fixtureInventory(t), req, r.deps.now(), decision, asRefusal(err))
+	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, decision, asRefusal(err), r.deps.now())
 	return decision, user, refused
 }
 
@@ -585,7 +587,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 			t.Parallel()
 			now := time.Now()
 			decision := Decision{Name: "operator/" + operatorAccount, Grant: row.grant, Account: row.account, Expires: now.Add(time.Hour)}
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
 				require.Equal(t, row.account, user.Audience)
@@ -606,10 +608,10 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 	t.Parallel()
 	before := testnats.NewCalloutKeys(t)
-	beforeURL := testnats.StartWithCallout(t, before)
+	beforeURL := startPatientCallout(t, before)
 	after := testnats.NewCalloutKeys(t)
 	_, afterURL := testnats.StartConfig(t,
-		"server_tags: ["+fmt.Sprintf("%q", firstHoldTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}),
+		withHubTimeout(t, "server_tags: ["+fmt.Sprintf("%q", firstHoldTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}), patientTimeout(t)),
 		[]string{"-js"}, false, testnats.AwaitSeed(after.ServiceSeed))
 	r := newPlacementRig(t, config.NATSListener)
 	for _, server := range []struct {

@@ -1,4 +1,12 @@
+import type {
+  AgentStreamToolCallView,
+  AgentStreamToolEnd,
+  AgentStreamToolKind,
+  AgentStreamToolResultView,
+  AgentStreamToolStatus,
+} from "./agent-stream-tools";
 import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
+import type { TranscriptSources } from "./transcript-sources";
 
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
 
@@ -36,6 +44,8 @@ export const AGENT_STREAM_LIMITS = {
   turnIdChars: 200,
   stopReasonChars: 200,
   withdrawnMessages: 100,
+  images: 16,
+  imageTypeChars: 100,
 } as const;
 
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
@@ -76,6 +86,10 @@ export type AgentStreamPart =
   | { readonly type: "reasoning"; readonly text: string }
   | {
       readonly type: "tool-call";
+      readonly kind?: AgentStreamToolKind;
+      readonly status?: AgentStreamToolStatus;
+      readonly startedAt?: number;
+      readonly view?: AgentStreamToolCallView;
       readonly toolCallId: string;
       readonly toolName: string;
       readonly argsText: string;
@@ -193,14 +207,27 @@ export interface AgentStreamMessage {
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly backgroundJobsTruncated?: true;
   readonly model?: string;
+  readonly images?: readonly AgentStreamImage[];
+  readonly imagesOmitted?: number;
+}
+
+export interface AgentStreamImage {
+  readonly mimeType: string;
+  readonly bytes: number;
+  readonly cursor: string;
 }
 
 export interface AgentStreamToolResult {
   readonly toolCallId: string;
+  readonly status?: AgentStreamToolEnd;
+  readonly endedAt?: number;
+  readonly view?: AgentStreamToolResultView;
   readonly toolName: string;
   readonly at: number;
   readonly output: string;
   readonly isError: boolean;
+  readonly images?: readonly AgentStreamImage[];
+  readonly imagesOmitted?: number;
 }
 
 export interface AgentStreamCommand {
@@ -225,6 +252,7 @@ export interface AgentStreamSettingsReported {
     readonly level: string | null;
     readonly levels: readonly string[];
   } | null;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamSettingsUnreported {
@@ -232,6 +260,7 @@ export interface AgentStreamSettingsUnreported {
   readonly kind: "settings";
   readonly seq: number;
   readonly reported: false;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
@@ -242,18 +271,21 @@ export interface AgentStreamConversationFrame {
   readonly seq: number;
   readonly id: string;
   readonly changed?: true;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamReplayNeededFrame {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "replay-needed";
   readonly seq: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamTurnFrame = {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "turn";
   readonly seq: number;
+  readonly transcriptSources?: TranscriptSources;
 } & (
   | { readonly running: true; readonly turnId: string }
   | { readonly running: false; readonly turnId?: never }
@@ -291,6 +323,7 @@ export interface AgentStreamPlanFrame {
   readonly seq: number;
   readonly entries: readonly AgentStreamPlanEntry[];
   readonly omitted?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export const AGENT_STREAM_SUBAGENT_STATES = [
@@ -320,6 +353,7 @@ export interface AgentStreamSubagentsFrame {
   readonly seq: number;
   readonly subagents: readonly AgentStreamSubagent[];
   readonly omitted?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamFrame =
@@ -357,6 +391,7 @@ export type AgentStreamFrame =
       readonly kind: "commands";
       readonly seq: number;
       readonly commands: readonly AgentStreamCommand[];
+      readonly transcriptSources?: TranscriptSources;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -367,6 +402,7 @@ export type AgentStreamFrame =
       readonly interval?: number;
       readonly at?: number;
       readonly readAt?: number;
+      readonly transcriptSources?: TranscriptSources;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -375,6 +411,7 @@ export type AgentStreamFrame =
       readonly interval?: number;
       readonly at?: number;
       readonly readAt?: number;
+      readonly transcriptSources?: TranscriptSources;
     };
 
 export interface AgentStreamControlMessage {
@@ -515,6 +552,7 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamHistoryPage {
@@ -523,6 +561,76 @@ export interface AgentStreamHistoryPage {
   readonly session_id: string;
   readonly frames: readonly AgentStreamFrame[];
   readonly earlier?: string;
+  readonly image?: AgentStreamImagePieceData;
+  readonly transcriptSources?: TranscriptSources;
+}
+
+export interface AgentStreamImagePieceData {
+  readonly data: string;
+  readonly next?: string;
+}
+
+export type AgentStreamImagePiece = Omit<AgentStreamHistoryPage, "frames" | "image"> & {
+  readonly frames: readonly [];
+  readonly image: AgentStreamImagePieceData;
+};
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u;
+
+function isHistoryCursor(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    historyCursorEncoder.encode(value).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES
+  );
+}
+
+function isImage(value: unknown): value is AgentStreamImage {
+  if (!isWireObject(value)) return false;
+  const { mimeType, bytes, cursor } = value;
+  return (
+    typeof mimeType === "string" &&
+    mimeType.length > 0 &&
+    mimeType.length <= AGENT_STREAM_LIMITS.imageTypeChars &&
+    typeof bytes === "number" &&
+    Number.isSafeInteger(bytes) &&
+    bytes >= 0 &&
+    isHistoryCursor(cursor)
+  );
+}
+
+export function readAgentStreamImages(value: unknown): readonly AgentStreamImage[] | undefined {
+  return Array.isArray(value) && value.length <= AGENT_STREAM_LIMITS.images && value.every(isImage)
+    ? value
+    : undefined;
+}
+
+export function readAgentStreamImagesOmitted(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+export function readAgentStreamImagePiece(
+  value: unknown,
+  sessionID: string
+): AgentStreamImagePiece | undefined {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "history" ||
+    value["session_id"] !== sessionID ||
+    !Array.isArray(value["frames"]) ||
+    value["frames"].length > 0 ||
+    !isWireObject(value["image"])
+  ) {
+    return undefined;
+  }
+  const { data, next } = value["image"];
+  return typeof data === "string" &&
+    data.length % 4 === 0 &&
+    BASE64.test(data) &&
+    (next === undefined || isHistoryCursor(next))
+    ? (value as unknown as AgentStreamImagePiece)
+    : undefined;
 }
 
 export function capAgentStreamText(text: string, limit: number): string {

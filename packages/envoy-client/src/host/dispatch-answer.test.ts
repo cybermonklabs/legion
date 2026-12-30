@@ -12,6 +12,7 @@ import {
   DispatchServiceError,
   DispatchUnreachableError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
 } from "../dispatch-http";
 import { type AnswerNotice, sendDispatchAnswer } from "./dispatch-answer";
 
@@ -104,7 +105,7 @@ describe("sendDispatchAnswer", () => {
     [
       "a connection that broke after the send",
       "may have stored",
-      new DispatchUnreachableError("socket closed", false, "ECONNRESET"),
+      new DispatchWriteUnsettledError(new Error("socket closed"), 1, undefined),
     ],
     [
       "a connection that never stood",
@@ -344,11 +345,16 @@ describe("sendDispatchAnswer", () => {
   });
 
   test.each([
-    ["refused", () => NOT_ALLOWED, { kind: "answer-lost", beforeRecord: true }],
-    ["waits", () => NOT_SIGNED_IN, { kind: "answer-waits", beforeRecord: false }],
+    ["refused", () => NOT_ALLOWED, "did not store", { kind: "answer-lost", beforeRecord: true }],
+    [
+      "waits",
+      () => NOT_SIGNED_IN,
+      "has not confirmed",
+      { kind: "answer-waits", beforeRecord: false },
+    ],
   ] as const)(
     "the notice of an answer that %s names its attempt and recipient, and says whether a record follows",
-    async (_, answers, { kind, beforeRecord }) => {
+    async (_, answers, said, { kind, beforeRecord }) => {
       const told: AnswerNotice[] = [];
       const tell = async (notice: AnswerNotice) => void told.push(notice);
 
@@ -358,7 +364,7 @@ describe("sendDispatchAnswer", () => {
         stop.abort(new Error("the session ended"));
       }
 
-      const text = expect.stringContaining(ANSWER);
+      const text = expect.stringMatching(new RegExp(`${said} your answer[^]*${ANSWER}`));
       expect(told).toEqual([
         { id: `${kind}:comment ${POST}:session:ses_reader:1`, text, beforeRecord },
         { id: `${kind}:comment ${POST}:role:implementer:1`, text, beforeRecord },

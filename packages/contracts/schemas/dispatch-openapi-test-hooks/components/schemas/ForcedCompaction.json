@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "deleted": {
+      "type": "integer"
+    },
+    "outcome": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "outcome",
+    "deleted"
+  ],
+  "type": "object"
+}

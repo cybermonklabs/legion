@@ -61,6 +61,7 @@ func TestStoreContract(t *testing.T) {
 				request = strings.Replace(request, "}", `,"no_hdr":true}`, 1)
 			}
 			last := streamState(t, cluster.JetStream(t), other).LastSeq
+			cluster.AwaitInterest(t, "other."+subject)
 			testnats.PublishHeaderBlock(t, cluster.Servers[0].URL(), "", "other."+subject, []byte(block), []byte("planted"))
 			testwait.Until(t, "the message to be stored that the answer copies", func() (uint64, bool) {
 				now := streamState(t, cluster.JetStream(t), other).LastSeq

@@ -9,9 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -56,11 +58,6 @@ type issueBlockerPull struct {
 	Number int    `json:"number"`
 }
 
-// issueBlockerDependent is one issue that waits on the issue read. An issue whose blocked_by
-// names it carries no via. An issue whose selected task-form plan holds a qualified need into it
-// carries via plan_needs, the waiting task's key in task and the need as the plan stores it in
-// reference; its linked_at is when that plan's newest version was written. A plan-need dependent
-// the caller cannot see is left out.
 type issueBlockerDependent struct {
 	Key       string    `json:"key"`
 	LinkedAt  time.Time `json:"linked_at"`
@@ -80,7 +77,7 @@ var issueBlockerReopens = `
 	order by seq`
 
 func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastSeq int, createdAt time.Time) (*issueBlockerEvidence, error) {
-	pool := s.deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	rows, err := pool.Query(ctx, issueBlockerReopens, key, lastSeq)
 	if err != nil {
 		return nil, err
@@ -107,6 +104,9 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return nil, err
 	}
 	versions := plansByIssue[key].Versions
+	if err := core.RedactVisiblePlanVersions(ctx, pool, versions); err != nil {
+		return nil, err
+	}
 	plans := make([]issueBlockerPlan, len(versions))
 	for i, version := range versions {
 		tasks := make([]issueBlockerTask, len(version.Plan.Tasks))
@@ -175,7 +175,7 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return cmp.Compare(a.Generation, b.Generation)
 	})
 
-	requests, err := s.deps.Attributor.BlockerEvidencePulls(ctx, pool, key)
+	requests, err := s.Deps.Attributor.BlockerEvidencePulls(ctx, pool, key)
 	if err != nil {
 		return nil, err
 	}
@@ -184,18 +184,8 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		pulls[i] = issueBlockerPull(pull)
 	}
 
-	rows, err = pool.Query(ctx, `
-		select issue_key, created_at from issue_links
-		where kind = 'blocked_by' and target_key = $1 order by issue_key`, key)
+	dependents, err := linkDependentsOf(ctx, pool, key)
 	if err != nil {
-		return nil, err
-	}
-	dependents := []issueBlockerDependent{}
-	var dependent issueBlockerDependent
-	if _, err := pgx.ForEachRow(rows, []any{&dependent.Key, &dependent.LinkedAt}, func() error {
-		dependents = append(dependents, dependent)
-		return nil
-	}); err != nil {
 		return nil, err
 	}
 	if planDependents := planNeedDependentsOf(neededBy, plansByIssue); len(planDependents) > 0 {
@@ -211,9 +201,32 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 	}, nil
 }
 
-// planNeedDependentsOf answers each need into the issue read as a dependent via plan_needs, linked
-// at the moment the newest version of the waiter's plan was written: of plansByIssue, read with the
-// waiters among its keys, the last version in MadePlan's order, the one the selected plan holds.
+func linkDependentsOf(ctx context.Context, pool store.Queryer, key string) ([]issueBlockerDependent, error) {
+	rows, err := pool.Query(ctx, `
+		select issue_key, created_at from issue_links
+		where kind = 'blocked_by' and target_key = $1 order by issue_key`, key)
+	if err != nil {
+		return nil, err
+	}
+	dependents := []issueBlockerDependent{}
+	var dependent issueBlockerDependent
+	if _, err := pgx.ForEachRow(rows, []any{&dependent.Key, &dependent.LinkedAt}, func() error {
+		dependents = append(dependents, dependent)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(dependents))
+	for i, dependent := range dependents {
+		keys[i] = dependent.Key
+	}
+	hidden, err := core.HiddenIssueKeys(ctx, pool, keys)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(dependents, func(dependent issueBlockerDependent) bool { return hidden[dependent.Key] }), nil
+}
+
 func planNeedDependentsOf(neededBy []model.IssuePlanNeed, plansByIssue map[string]workflowstore.IssuePlans) []issueBlockerDependent {
 	dependents := make([]issueBlockerDependent, 0, len(neededBy))
 	for _, need := range neededBy {

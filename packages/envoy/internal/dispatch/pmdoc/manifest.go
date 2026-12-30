@@ -24,15 +24,17 @@ func elementVersions(since, creatableSince int) BlockElementVersions {
 type ElementKind string
 
 const (
-	NodeElement       ElementKind = "node"
-	MarkElement       ElementKind = "mark"
-	TypedBlockElement ElementKind = "typed block"
-	AttributeElement  ElementKind = "attribute"
-	ChoiceElement     ElementKind = "value"
+	NodeElement          ElementKind = "node"
+	NodeAttributeElement ElementKind = "node attribute"
+	MarkElement          ElementKind = "mark"
+	TypedBlockElement    ElementKind = "typed block"
+	AttributeElement     ElementKind = "attribute"
+	ChoiceElement        ElementKind = "value"
 )
 
 // Element names one element of the manifest. Name is its own name. Block is the typed block of an
-// attribute or of a choice, and Attribute is the enum attribute of a choice.
+// attribute or of a choice, or the node of a node attribute, and Attribute is the enum attribute
+// of a choice.
 type Element struct {
 	Kind      ElementKind
 	Block     string
@@ -41,13 +43,15 @@ type Element struct {
 }
 
 // String names e as a refusal names it: `typed block "ask"`, `attribute "urgency" of typed block
-// "ask"`, `value "low" of attribute "urgency" of typed block "ask"`.
+// "ask"`, `value "low" of attribute "urgency" of typed block "ask"`, `node attribute "image.link"`.
 func (e Element) String() string {
 	switch e.Kind {
 	case AttributeElement:
 		return fmt.Sprintf("%s %q of typed block %q", e.Kind, e.Name, e.Block)
 	case ChoiceElement:
 		return fmt.Sprintf("%s %q of attribute %q of typed block %q", e.Kind, e.Name, e.Attribute, e.Block)
+	case NodeAttributeElement:
+		return fmt.Sprintf("%s %q", e.Kind, e.Block+"."+e.Name)
 	default:
 		return fmt.Sprintf("%s %q", e.Kind, e.Name)
 	}
@@ -74,15 +78,16 @@ func (e Element) Versions() (BlockElementVersions, bool) {
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
 type compiledManifest struct {
-	schema       BlockSchema
-	types        map[string]BlockTypeSchema
-	waitingTypes map[string]bool
-	waitingOrder []string
-	nodes        map[string]bool
-	marks        map[string]bool
-	versions     map[Element]BlockElementVersions
-	uncreatable  map[Element]bool
-	creatable    int
+	schema         BlockSchema
+	types          map[string]BlockTypeSchema
+	waitingTypes   map[string]bool
+	waitingOrder   []string
+	nodes          map[string]bool
+	marks          map[string]bool
+	versions       map[Element]BlockElementVersions
+	uncreatable    map[Element]bool
+	creatable      int
+	nodeAttributes map[string][]string
 	// linkKinds is the edge kinds the manifest's `block[]` attributes make, sorted (LinkKinds),
 	// and pointerAttributes maps each typed block declaring such an attribute to those
 	// attributes' names, sorted.
@@ -137,13 +142,17 @@ func (m *compiledManifest) install() {
 // build's own version, with the elements whose since is at or below that version and nothing
 // else (asOfVersion), and the process keeps serving, as every build does while two builds serve
 // one database: a document holding an element it does not know answers DOC_NEWER_CONTENT, and a
-// write never adds an element it may not create. A value compileManifest refuses installs
-// nothing, and the process keeps the manifest it has.
+// write never adds an element it may not create. A value whose version is below the embedded one
+// is installed at its own version, as its typed blocks are: the nodes keep each attribute this
+// build gives versions to whose since is at or below that version and no other
+// (embeddedElements), since a manifest declaring an element read after its own version is one
+// compileManifest refuses. A value compileManifest refuses installs nothing, and the process
+// keeps the manifest it has.
 func Install(value BlockSchema) error {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
 	}
-	value.Nodes, value.Marks = embeddedElements()
+	value.Nodes, value.Marks = embeddedElements(value.Version)
 	// The value is compiled from its encoding, which is also what SchemaJSON serves, so the
 	// manifest compileManifest normalizes in place shares no slice with value's caller.
 	encoded, err := json.Marshal(value)
@@ -247,6 +256,17 @@ func asOfVersion(value BlockSchema, version int) BlockSchema {
 		typ.Attributes = attributes
 	}
 	value.Types = types
+	if slices.ContainsFunc(value.Nodes, func(node BlockSchemaNode) bool { return len(node.AttributeVersions) > 0 }) {
+		value.Nodes = slices.Clone(value.Nodes)
+		for index := range value.Nodes {
+			node := &value.Nodes[index]
+			if len(node.AttributeVersions) == 0 {
+				continue
+			}
+			node.AttributeVersions = maps.Clone(node.AttributeVersions)
+			maps.DeleteFunc(node.AttributeVersions, func(_ string, versions BlockElementVersions) bool { return !reads(versions.Since) })
+		}
+	}
 	value.Version = version
 	return value
 }
@@ -274,12 +294,21 @@ func enumDefaultThisBuildReads(typeName, attribute string, attr BlockAttributeSc
 }
 
 // embeddedElements is the nodes and marks the embedded manifest declares, as blocks.json writes
-// them: compileManifest writes 1 for every version an element leaves out, which the served
-// manifest leaves out as the file does.
-func embeddedElements() (nodes, marks []BlockSchemaElement) {
+// them, each node without the attributes read only after version: compileManifest writes 1 for
+// every version an element leaves out, which the served manifest leaves out as the file does.
+func embeddedElements(version int) (nodes []BlockSchemaNode, marks []BlockSchemaElement) {
 	var declared BlockSchema
 	if err := json.Unmarshal(embedded.json, &declared); err != nil {
 		panic(fmt.Sprintf("pmdoc: decode embedded block schema: %v", err))
+	}
+	for index := range declared.Nodes {
+		node := &declared.Nodes[index]
+		maps.DeleteFunc(node.AttributeVersions, func(_ string, versions BlockElementVersions) bool {
+			return max(versions.Since, 1) > version
+		})
+		if len(node.AttributeVersions) == 0 {
+			node.AttributeVersions = nil
+		}
 	}
 	return declared.Nodes, declared.Marks
 }
@@ -357,6 +386,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		types:                    make(map[string]BlockTypeSchema, len(value.Types)),
 		waitingTypes:             make(map[string]bool),
 		nodes:                    make(map[string]bool, len(value.Nodes)),
+		nodeAttributes:           map[string][]string{},
 		marks:                    make(map[string]bool, len(value.Marks)),
 		versions:                 make(map[Element]BlockElementVersions),
 		uncreatable:              make(map[Element]bool),
@@ -392,6 +422,18 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			return nil, err
 		}
 		compiled.nodes[node.Name] = true
+		attributes := slices.Sorted(maps.Keys(node.AttributeVersions))
+		for _, attribute := range attributes {
+			if attribute == "" {
+				return nil, fmt.Errorf("invalid: node %q gives versions to an attribute with no name", node.Name)
+			}
+			if err := declare(Element{Kind: NodeAttributeElement, Block: node.Name, Name: attribute}, node.AttributeVersions[attribute]); err != nil {
+				return nil, err
+			}
+		}
+		if len(attributes) > 0 {
+			compiled.nodeAttributes[node.Name] = attributes
+		}
 	}
 	for _, mark := range value.Marks {
 		if mark.Name == "" {
@@ -548,7 +590,12 @@ func normalizeVersions(value *BlockSchema) {
 		}
 	}
 	for index := range value.Nodes {
-		one(&value.Nodes[index].Since, &value.Nodes[index].CreatableSince)
+		node := &value.Nodes[index]
+		one(&node.Since, &node.CreatableSince)
+		for attribute, versions := range node.AttributeVersions {
+			one(&versions.Since, &versions.CreatableSince)
+			node.AttributeVersions[attribute] = versions
+		}
 	}
 	for index := range value.Marks {
 		one(&value.Marks[index].Since, &value.Marks[index].CreatableSince)
@@ -603,12 +650,18 @@ func SchemaVersion() int {
 // A declaration above it is a version a newer build wrote while two builds serve one database, and
 // its error is a schema refusal of an element this build does not know (ErrSchema and
 // ErrUnknownElement), naming both versions, so a reader answers it as it answers such an element.
-func AdmitDeclared(declared int) error {
-	if reads := SchemaVersion(); declared > reads {
-		return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",
-			ErrSchema, ErrUnknownElement, declared, reads)
+// Only once it has refused does it parse text, the version's, to name that element first, as a
+// parse refuses it (UnknownElements); a parse that finds no such element leaves the versions alone.
+func AdmitDeclared(declared int, text string) error {
+	reads := SchemaVersion()
+	if declared <= reads {
+		return nil
 	}
-	return nil
+	if _, err := ParseRendering(text); errors.Is(err, ErrUnknownElement) {
+		return fmt.Errorf("%w; the version declares schema version %d, and this build reads schema version %d and below", err, declared, reads)
+	}
+	return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",
+		ErrSchema, ErrUnknownElement, declared, reads)
 }
 
 // SchemaCreatable returns R, the highest since among the elements this build may create: a build
@@ -624,7 +677,7 @@ func creatable(element Element) bool {
 // createsElement reports whether this build may write element now: one its manifest creates, or
 // one it stages while this test process creates what it stages (CreateStagedForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createStaged.Load()
+	return creatable(element) || createsStaged()
 }
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
@@ -637,18 +690,33 @@ func bridgesMinutes(element Element) bool {
 	return active.Load().minutesAttribute(element) && !createsElement(element)
 }
 
-// DocumentSince returns D, the highest since among the declared elements doc holds: a client
-// whose schema version is D or more can represent all of doc. An element this build's manifest
-// does not declare counts for nothing, and a nil doc is 0. The walk stops at the first element
-// whose since is the manifest's highest (maxSince), since no later one can raise D.
+// DocumentSince returns the schema version a stored version of doc declares (AdmitDeclared): the
+// highest since among the declared elements a build must read to read doc's text. A node attribute
+// counts for nothing, since a build that does not declare one reads the node without it. An
+// element this build's manifest does not declare counts for nothing either, and a nil doc is 0.
 func DocumentSince(doc *Node) int {
+	return elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
+}
+
+// LiveDocumentSince returns D, the highest since among the declared elements doc holds, each
+// versioned attribute a node holds a value for among them: a client whose schema version is D or
+// more can represent all of doc in its copy of the live document. It is DocumentSince where no
+// node holds such an attribute.
+func LiveDocumentSince(doc *Node) int {
+	return elementsSince(doc, func(Element) bool { return true })
+}
+
+// elementsSince is the highest since among the declared elements of doc that counts. The walk
+// stops at the first element whose since is the manifest's highest (maxSince), since no later one
+// can raise it.
+func elementsSince(doc *Node, counts func(Element) bool) int {
 	if doc == nil {
 		return 0
 	}
 	manifest := active.Load()
 	highest := 0
 	manifest.eachElement([]*Node{doc}, func(element Element) bool {
-		if versions, declared := manifest.versions[element]; declared {
+		if versions, declared := manifest.versions[element]; declared && counts(element) {
 			highest = max(highest, versions.Since)
 		}
 		return highest < manifest.maxSince
@@ -658,7 +726,8 @@ func DocumentSince(doc *Node) int {
 
 // eachElement calls yield with each element of m that nodes hold, in document order, until yield
 // returns false: each node, mark and typed block, each attribute a typed block holds a value for,
-// and each enum attribute's value. It reports whether yield never returned false.
+// each versioned attribute a node holds a value for, and each enum attribute's value. It reports
+// whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
 		if node == nil {
@@ -681,8 +750,15 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 					}
 				}
 			}
-		} else if !yield(Element{Kind: NodeElement, Name: node.Type}) {
-			return false
+		} else {
+			if !yield(Element{Kind: NodeElement, Name: node.Type}) {
+				return false
+			}
+			for _, name := range m.nodeAttributes[node.Type] {
+				if holdsNodeAttribute(node, name) && !yield(Element{Kind: NodeAttributeElement, Block: node.Type, Name: name}) {
+					return false
+				}
+			}
 		}
 		for _, mark := range node.Marks {
 			if !yield(Element{Kind: MarkElement, Name: mark.Type}) {
@@ -694,6 +770,17 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 		}
 	}
 	return true
+}
+
+func holdsNodeAttribute(node *Node, name string) bool {
+	if image, ok := node.Attrs.Core.(ImageAttrs); ok {
+		switch {
+		case name == "link" && image.Link.Or("") != "", name == "linkTitle" && image.LinkTitle.Or("") != "":
+			return true
+		}
+	}
+	value, carried := node.Attrs.carried[name]
+	return carried && value != nil && value != ""
 }
 
 // unknownBeside is err, Validate's refusal of doc, a tree read from a document. Where err refuses a
@@ -752,7 +839,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 		return err
 	}
 	manifest := active.Load()
-	if len(manifest.uncreatable) == 0 || createStaged.Load() {
+	if len(manifest.uncreatable) == 0 || createsStaged() {
 		return nil
 	}
 	var made []Element

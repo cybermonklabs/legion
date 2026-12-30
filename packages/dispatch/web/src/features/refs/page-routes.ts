@@ -76,7 +76,7 @@ export const ISSUE_TABS = [
   "dashboard",
   "collaborators",
 ] as const;
-export type IssueTab = Exclude<(typeof ISSUE_TABS)[number], "steps">;
+export type IssueTab = Exclude<(typeof ISSUE_TABS)[number], "steps"> | "threads";
 
 export const ISSUE_DOCUMENT_SEGMENTS = ["artifacts", "artifact"] as const;
 
@@ -122,8 +122,8 @@ export function issueTabForRoute(
   if (route.kind === "conversation") {
     return "conversation";
   }
-  if (route.kind === "dashboard") {
-    return "dashboard";
+  if (route.kind === "dashboard" || route.kind === "threads") {
+    return route.kind;
   }
   if (route.kind === "artifact") {
     return isPrimaryDocumentArtifactRoute(route, artifact) ? "spec" : "artifacts";
@@ -246,7 +246,21 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   };
 }
 
-export function unknownToShell(pathname: string, newPage = false): boolean {
+export const THREADS_TAB = { name: "threads", value: "1" } as const;
+
+export function threadsTabOn(search: string): boolean {
+  return new URLSearchParams(search).get(THREADS_TAB.name) === THREADS_TAB.value;
+}
+
+export function threadsTabRoute(pathname: string, search: string): boolean {
+  return threadsTabOn(search) && parseIssuePath(pathname)?.kind === "threads";
+}
+
+export function unknownToShell(pathname: string, search: string, newPage = false): boolean {
+  return !newPage && !threadsTabOn(search) && parseIssuePath(pathname)?.kind === "threads";
+}
+
+export function marginlessThreads(pathname: string, newPage = false): boolean {
   return !newPage && parseIssuePath(pathname)?.kind === "threads";
 }
 
@@ -364,7 +378,7 @@ export function buildProjectPath(route: ProjectRoute): string {
 }
 
 export function routeHasMargin(pathname: string, search = ""): boolean {
-  if (unknownToShell(pathname)) return false;
+  if (marginlessThreads(pathname)) return false;
   return (
     parseIssuePath(pathname, search) !== undefined ||
     parseProjectPath(pathname, search)?.kind === "document"

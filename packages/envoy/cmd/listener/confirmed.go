@@ -313,7 +313,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	s.refuse(nil, func() {
 		refuseRole(s.w, s.role, s.shownHolder(result))
-		publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.item, result)
+		publishRefusalException(*s.d.delivery, s.item, result)
 		outcome := sendHolderLapsed
 		if result.State == roles.Unclaimed {
 			outcome = sendUnclaimed
@@ -413,7 +413,7 @@ func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 }
 
 func (s *roleSend) unresolved(err error) {
-	refuseRoleClaimRead(s.w, s.record, s.role, unresolvedHolder(s.scope, s.private, s.role, err, s.d.delivery.logger))
+	refuseRoleClaimRead(s.w, s.record, s.role, err)
 	s.settle(sendFailed)
 }
 
@@ -552,6 +552,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 }
 
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
+	record.writeRoleSend()
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
@@ -713,6 +714,5 @@ func (s *roleSend) forwardedTo(holder string) contracts.Envelope {
 	if s.vouched != nil {
 		forwarded.DedupeKey = contracts.RoleForwardDedupeKey(s.item, holder)
 	}
-	forwarded.HolderEpoch = envelopeHolderEpoch(s.holderEpoch)
 	return forwarded
 }

@@ -3,7 +3,8 @@ import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
 import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { fakeConnection } from "../__tests__/nats-keeper-stand-ins";
+import { ProtocolHandler } from "@nats-io/nats-core/internal";
+import { endsBeforeConnect, fakeConnection, VIOLATION } from "../__tests__/nats-keeper-stand-ins";
 import {
   type BrokerNatsCredential,
   brokerNatsCredential,
@@ -54,9 +55,20 @@ function snapshot(number: number, path: string, renewsAt = Date.now() + 3_600_00
       scope: "",
       approveRequest: null,
       path,
+      pathPlace: null,
+      pathPlace: null,
       pathProblem: "",
+      listDiffers: "",
       authority,
     },
+  };
+}
+
+function ofAnotherList(number: number): NatsToken {
+  const given = snapshot(number, "native");
+  return {
+    ...given,
+    token: { ...given.token, pathProblem: "another_list", listDiffers: "projects" },
   };
 }
 
@@ -173,14 +185,14 @@ test("a native outage in which the broker answers no redial is left to the libra
   away = true;
   input?.connection(false);
   for (let redial = 0; redial < 18; redial++) {
-    expect(credential?.authenticator("redial")).toBeUndefined();
+    expect(endsBeforeConnect(() => credential?.authenticator("redial"))).toBe(true);
     jest.advanceTimersByTime(10_000);
     await turn();
   }
   expect(errors).toHaveLength(18);
   expect(notices).toEqual([]);
   away = false;
-  credential?.authenticator("redial");
+  expect(endsBeforeConnect(() => credential?.authenticator("redial"))).toBe(true);
   await turn();
   expect(credential?.authenticator("redial")).toBeDefined();
   input?.connection(true);
@@ -302,10 +314,14 @@ async function nativeHost(...answers: readonly NatsToken[]) {
     shown.push(auth.auth_token);
     return true;
   };
-  const signIn = async (): Promise<BrokerNatsCredential> => {
+  const dial = async (): Promise<BrokerNatsCredential> => {
     const credential = brokerNatsCredential({}, "ses_current", undefined, undefined, input?.tokens);
     await credential.ready();
     show(credential);
+    return credential;
+  };
+  const signIn = async (): Promise<BrokerNatsCredential> => {
+    const credential = await dial();
     credential.admitted();
     return credential;
   };
@@ -337,8 +353,11 @@ async function nativeHost(...answers: readonly NatsToken[]) {
     startNative: async (given) => {
       paths.push("native");
       input = given;
-      first = await signIn();
-      given.connection(true);
+      first = await dial();
+      if (first.listDiffers() === undefined) {
+        first.admitted();
+        given.connection(true);
+      }
       return connection;
     },
     tell: () => {},
@@ -352,11 +371,15 @@ async function nativeHost(...answers: readonly NatsToken[]) {
     paths,
     shown,
     show,
+    dial,
     signIn,
     first,
     drops: () => input?.connection(false),
     makesRenewalDue: () => {
       isRenewalDue = true;
+    },
+    renewsForAnotherCaller: () => {
+      held = left.shift();
     },
   };
 }
@@ -364,10 +387,21 @@ async function nativeHost(...answers: readonly NatsToken[]) {
 test("a redial of the same credential shows a new token", async () => {
   const host = await nativeHost(snapshot(1, "native"), snapshot(2, "native"));
   host.drops();
-  expect(host.show(host.first)).toBe(false);
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
   await turn();
   expect(host.show(host.first)).toBe(true);
   expect(host.shown).toEqual(["token-1", "token-2"]);
+  await host.controller.close();
+});
+
+test("a connection that never stood does not show the token that another one stood with", async () => {
+  const host = await nativeHost(snapshot(1, "native"), snapshot(2, "native"));
+  const other = await host.dial();
+  host.drops();
+  expect(endsBeforeConnect(() => host.show(other))).toBe(true);
+  await turn();
+  expect(host.show(other)).toBe(true);
+  expect(host.shown).toEqual(["token-1", "token-1", "token-2"]);
   await host.controller.close();
 });
 
@@ -406,5 +440,21 @@ test("a new sign-in never repeats the token of a sign-in that took over while th
   host.drops();
   await host.signIn();
   expect(host.shown).toEqual(["token-1", "token-2", "token-3"]);
+  await host.controller.close();
+});
+
+test("a first sign-in refused for another list of projects asks for one more token, and shows none once an answer to another caller names the relay", async () => {
+  const host = await nativeHost(ofAnotherList(1), ofAnotherList(2), snapshot(3, "legacy"));
+  const refusal = () => host.first?.refused(ProtocolHandler.toError(VIOLATION));
+  expect(refusal()).toEqual({ droppedBefore: false, dropped: false, listDiffers: "projects" });
+  expect(host.show(host.first)).toBe(true);
+  expect(refusal()).toEqual({ droppedBefore: false, dropped: true, listDiffers: "projects" });
+  await host.first?.renew();
+  expect(host.show(host.first)).toBe(true);
+  host.renewsForAnotherCaller();
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
+  await turn();
+  expect(host.shown).toEqual(["token-1", "token-1", "token-2"]);
+  expect(host.paths).toEqual(["native", "relay"]);
   await host.controller.close();
 });
