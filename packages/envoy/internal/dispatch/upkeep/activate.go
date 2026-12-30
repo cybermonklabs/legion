@@ -71,10 +71,6 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		done, err := store.WritersEnded(ctx, r.Leases, writers)
-		if err != nil {
-			return err
-		}
 		var marking bool
 		if err := r.Leases.QueryRow(ctx, `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`,
 			r.holder).Scan(&marking); err != nil {
@@ -82,6 +78,10 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 		}
 		if !marking {
 			return errGateChanged
+		}
+		done, err := store.WritersEnded(ctx, r.Leases, writers)
+		if err != nil {
+			return err
 		}
 		if done {
 			r.Logger.Info("dispatch upkeep: activation waited for the transactions open when marking began",
