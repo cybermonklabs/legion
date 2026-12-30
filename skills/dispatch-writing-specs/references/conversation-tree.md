@@ -14,7 +14,7 @@ Write the spec as a conversation with the person in the issue's conversation tre
 3. **Ask a few questions at a time.** Keep at most three open, and ask first the ones whose answers decide the most.
    Ask each question by itself: the first under the post that raised it, and each next question on that post beside the one before. Put one under an answer only when it asks about that answer alone.
    Ask with one concrete case. Never ask what the person has said, even as a possibility: propose it.
-   Follow `skill://asking-well` and `skill://plain-words`. Check prior answers yourself, with no fresh reader, since the person waits, and link the words the question relies on.
+   Follow `skill://asking-well` and `skill://plain-words`. Check prior answers yourself, with no fresh reader, and link the words the question relies on.
    When the person's own words answer an open question of yours, close it with a reason in words ("Answered by your post about ..."), and propose the requirement under those words.
 
 4. **Propose a requirement when an answer, or a post that plainly states an outcome, settles it.** Propose it at once, under those words.
@@ -51,7 +51,7 @@ Write no `verification.md` and no `:::requirement` or `:::check` block: the view
 
 3. **Request one approval.** Read the tree again. When each requirement is accepted with its accepted checks and none of your questions is open, request approval of `spec.md`. In the summary, count the accepted and the waiting requirements and checks and the open questions, and link the Spec view, `<Dispatch base URL>/issues/KEY/spec`.
 
-4. **Register the approval.** Register the `spec` step of the issue's design gate on that version of `spec.md`. Register no `criteria` step: it takes only a Verification document.
+4. **Register the approval.** Register the `spec` step of the issue's design gate on that version of `spec.md`.
 
 When the person asks to approve sooner, or says they are done, ask nothing more and change no accepted node. Propose together each requirement their words settled, without what an open question decides, and each check that an accepted requirement lacks. Then write the memo and request the approval at once, whatever still waits.
 

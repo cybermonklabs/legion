@@ -11,14 +11,13 @@ These commands need an installed `dispatch` and a server that have the conversat
 | Ask | `dispatch ask --issue KEY (--under REF \| --responds-to REF) --question Q [--option "<label>: <description>"]...` |
 | Reply to a person's post or answer | `dispatch comment --responds-to REF --body B`, with their post or the question they answered as REF |
 | Write a note on a requirement or check | `dispatch comment --issue KEY --under REF --body B`, with the requirement or check as REF |
-| Propose a requirement, with its first check | `dispatch requirement --issue KEY --under REF --text T [--informed-by REF]... --check-text T (--check-run R \| --check-ci-check JOB) --check-surface S --check-negative-control T [--check-when W]` |
-| Propose a further check | `dispatch check --issue KEY --serves REF [--under REF] --text T (--run R \| --ci-check JOB) --surface S --negative-control T [--when W]` |
+| Propose a requirement, with its first check | `dispatch requirement --issue KEY --under REF --text T [--informed-by REF]... --check-text SHOWS (--check-run COMMAND \| --check-ci-check JOB) --check-surface browser\|cli\|api --check-negative-control FAULT [--check-when after_merge]` |
+| Propose a further check | `dispatch check --issue KEY --serves REF [--under REF] --text SHOWS (--run COMMAND \| --ci-check JOB) --surface browser\|cli\|api --negative-control FAULT [--when after_merge]` |
 | Change your requirement or check | `dispatch requirement --issue KEY --node REF --revision N` with the new `--text`, `--informed-by` list or `--under`; `dispatch check` the same way but with no `--informed-by`, also with a new field such as `--negative-control`. Any change but a new `--informed-by` list puts an accepted one back to waiting for the person |
 | Take back your requirement that the person never accepted, with its checks | `dispatch check --issue KEY --node REF --delete` for each of its checks, then `dispatch requirement --issue KEY --node REF --delete`. Dispatch refuses to delete a node the person ever accepted, and a requirement while a check serves it alone: when the person accepted one of its checks, ask under the requirement whether they reject it |
 | Request the one approval | `dispatch request-approval --issue KEY --summary S` |
 | Close your own open question | `dispatch resolve-ask --ask <id> --kind resolved --reason R` |
 | Reword your own open question | `dispatch edit-ask --ask <id> --question Q [--option "<label>: <description>"]...`; the options you give replace all the old ones, and an answered or closed question refuses it |
 
-For a check, `T` of its text says what it shows, `R` is the command or the tests that run it, `S` is `browser`, `cli` or `api`, `T` of its negative control (Fails when) is the fault that makes it fail, and `W` is `after_merge` or left out.
 Name with `--informed-by` each other answer or post that also informed a requirement.
 Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, read the tree again.
