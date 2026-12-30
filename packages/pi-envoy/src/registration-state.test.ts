@@ -14,6 +14,7 @@ import {
   type SubscribeResult,
   type UnsubscribeInput,
 } from "@legion/envoy-client/transport";
+import { claimAgainReason } from "@legion/pi-shared/legion-claim-core";
 import {
   createRegistrationState,
   type DialLimit,
@@ -488,6 +489,33 @@ describe("the serial queues", () => {
     } finally {
       jest.useRealTimers();
       release.resolve();
+    }
+  });
+
+  test("a role claim whose move the queue abandoned is one to make again", async () => {
+    const { state, control } = createHarness();
+    control.open = "ses_a";
+    control.deadlineMs = 200;
+    const running = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    jest.useFakeTimers();
+    try {
+      const abandoned = state.roleMoves
+        .run(async () => {
+          running.resolve();
+          await held.promise;
+          return true;
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+      await running.promise;
+      jest.advanceTimersByTime(200);
+      expect(claimAgainReason(await abandoned)).toBe("did not land");
+    } finally {
+      jest.useRealTimers();
+      held.resolve();
     }
   });
 
