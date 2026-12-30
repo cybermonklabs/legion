@@ -222,6 +222,7 @@ const (
 type Leg struct {
 	Name          string
 	Stages        []string
+	GoTests       []string
 	Properties    []string
 	Part          Part
 	Members       []string
@@ -436,7 +437,7 @@ func runnerDepth(o object) Depth {
 	var legs []Leg
 	if o.has("legs") {
 		legs = array(o, "legs", func(l object) Leg {
-			leg := Leg{Name: l.text("name"), Stages: texts(l, "stages")}
+			leg := Leg{Name: l.text("name"), Stages: texts(l, "stages"), GoTests: texts(l, "go_tests")}
 			leg.Part, leg.Members = Part(l.text("part")), texts(l, "members")
 			leg.Obligation, leg.Step = Obligation(l.text("obligation")), l.text("step")
 			if leg.Part != "" {

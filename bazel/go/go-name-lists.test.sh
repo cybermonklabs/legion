@@ -368,6 +368,34 @@ check "each reading of --test is the runner's" "$(is "$status:$out" \
   '0:named=^TestA$ named_service=^TestA$ both=^TestB$ both_service=^TestB$ inners=None inners_service=None twice=^TestA$ twice_service=^TestA$')"
 extra=
 
+echo "case: a Lean model's leg test names its inner binaries and the leg's Go tests"
+defaults
+printf '%s\n' '{"schema":1,"models":[{"id":"demo","properties":[{"name":"agrees","kind":"hold","go_test":"comparison"}],
+  "go_tests":[{"name":"comparison","module":"packages/daemon/internal/daemon","package":".","run":"^TestA$"}],
+  "depths":{"ci":{"legs":[{"name":"compare","stages":["go-tests"],"go_tests":["comparison"]}]}}}]}' \
+  > "$root/tests/models/manifest.json"
+declared_leg() {
+  printf '{"model":"demo","lean_verdicts":["_main/library.json"],"test2json":"$(rlocationpath //bazel/go:test2json)",'
+  printf '"go_tests":{"comparison":{"binary":"$(rlocationpath :%s)","import_path":"example.com/daemon"}},"go_faults":{}}' "$1"
+}
+leg_rule() {
+  RULE_ENV="MODELS_DECLARED=$(declared_leg "$2")" rule "$pkg:demo_$1" sh_test - block-network \
+    "$pkg:daemon_group1_test_inner,//bazel/go:test2json" -- bash tests/models/matrix-leg.sh run models "demo/$1" ci
+}
+extra="$(leg_rule compare daemon_group1_test_inner)"$'\n'
+run_check model_leg
+check "the leg its arguments select is accepted" "$(is "$status:$out" '0:')"
+extra="$(leg_rule seeds daemon_group1_test_inner)"$'\n'
+run_check model_leg_absent
+check "a leg the manifest does not give the model is refused" \
+  "$(contains "$out" "demo_seeds: MODELS_DECLARED does not name its held inners and converter")"
+extra="$(leg_rule compare daemon_tools_test_inner)"$'\n'
+run_check model_leg_other
+check "a declaration that does not name the inner it holds is refused" \
+  "$(contains "$out" "demo_compare: MODELS_DECLARED does not name its held inners and converter")"
+extra=
+printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
+
 echo "case: the problems a run writes come back as they were written, whatever bytes they hold"
 status=0
 out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/name-records" <<'INNER'

@@ -28,8 +28,18 @@ type Options struct {
 type Model struct {
 	manifest.Model
 	Stages        []string
+	AllProperties []manifest.Property
 	Leg           manifest.Leg
 	usesPinnedBun bool
+}
+
+// EveryProperty is the model's properties before --property and the leg took their selection from
+// them, so what a fault violates does not change with the leg that runs.
+func (m Model) EveryProperty() []manifest.Property {
+	if len(m.AllProperties) != 0 {
+		return m.AllProperties
+	}
+	return m.Properties
 }
 
 func CheckDepth(command, depth string) error {
@@ -146,11 +156,17 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				props = append(props, p)
 			}
 		}
+		all := m.Properties
 		m.Properties = props
 		m = leg.Select(m)
+		if len(leg.GoTests) != 0 {
+			m.Properties = slices.DeleteFunc(m.Properties, func(p manifest.Property) bool {
+				return p.GoTest != "" && !slices.Contains(leg.GoTests, p.GoTest)
+			})
+		}
 		checksModel := leg.Stages != nil && (leg.Properties == nil || len(o.Properties) == 0) && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
 		if len(stages) != 0 && (len(m.Properties) != 0 || checksModel || leg.SeparateObligation()) {
-			candidate := Model{Model: m, Stages: stages, Leg: leg}
+			candidate := Model{Model: m, Stages: stages, Leg: leg, AllProperties: all}
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
 					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"

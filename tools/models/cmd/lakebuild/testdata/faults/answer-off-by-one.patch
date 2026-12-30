@@ -1,0 +1,11 @@
+diff --git a/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Answer.lean b/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Answer.lean
+--- a/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Answer.lean
++++ b/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Answer.lean
+@@ -1,6 +1,6 @@
+ namespace Fixture
+ 
+ @[export lean_fixture_answer]
+-def answer (n : UInt32) : UInt32 := n + 41
++def answer (n : UInt32) : UInt32 := n + 40
+ 
+ end Fixture

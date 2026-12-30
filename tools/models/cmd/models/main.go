@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -25,6 +27,8 @@ func main() {
 	stop()
 	os.Exit(status)
 }
+
+const bazelFaultsKey = "MODELS_BAZEL_FAULTS"
 
 type usageError struct{ error }
 
@@ -123,6 +127,17 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 			return ctx.Err()
 		}
 		if err != nil {
+			return err
+		}
+		declared, every := os.LookupEnv(bazelFaultsKey)
+		var lists []string
+		for _, path := range strings.Fields(declared) {
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(os.Getenv("TEST_SRCDIR"), path)
+			}
+			lists = append(lists, path)
+		}
+		if err := m.CheckBazelFaults(lists, every); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintf(stdout, "manifest: valid (%d models)\n", m.Len())

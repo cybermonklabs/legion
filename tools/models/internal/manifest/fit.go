@@ -62,6 +62,9 @@ const (
 	// WarmLeanBuildBound bounds `lake build` of a fault's copy of the built tree, whose
 	// dependencies are already built.
 	WarmLeanBuildBound = 10 * time.Minute
+	// CgoBuildBound bounds `lake build cgo`, which lays out a cgo Lean model's static archives
+	// for the Go link before each of its Go checks.
+	CgoBuildBound = 30 * time.Minute
 	// GoMetadataBound bounds `go list` of a Go check's package and `go env GOCACHE`, which build
 	// nothing; `go test -list` builds the test binary, so it keeps checker.Timeout.
 	GoMetadataBound = 2 * time.Minute
@@ -895,9 +898,12 @@ func (s *schedule) lean(m Model, depth string, d Depth, runs func(string) bool, 
 	named := func(test GoTest) bool {
 		return slices.ContainsFunc(props, func(p Property) bool { return p.GoTest == test.Name })
 	}
+	// A cgo model's Go check first asks `go env CGO_ENABLED`, which takes checker.Timeout, and
+	// then runs `lake build cgo`.
+	cgoLink := []time.Duration{checker.Timeout, CgoBuildBound}
 	leanGoChecks := func(test GoTest, fuzz string) []time.Duration {
 		if m.Lean.Cgo {
-			return append([]time.Duration{checker.Timeout}, goChecks(test, fuzz)...)
+			return append(slices.Clone(cgoLink), goChecks(test, fuzz)...)
 		}
 		return goChecks(test, fuzz)
 	}
@@ -921,14 +927,16 @@ func (s *schedule) lean(m Model, depth string, d Depth, runs func(string) bool, 
 		switch {
 		case i < 0:
 		case props[i].Theorem != "" && axioms:
-			faultChecks = append(faultChecks, []time.Duration{FaultPatchBound, WarmLeanBuildBound, checker.Timeout})
+			// When the patched build passes, the runner puts the unpatched sources back with a
+			// second git apply, so the axioms script audits the patched build from them.
+			faultChecks = append(faultChecks, []time.Duration{FaultPatchBound, WarmLeanBuildBound, FaultPatchBound, checker.Timeout})
 		case props[i].GoTest != "" && goTests:
 			var checks []time.Duration
 			if built && patchTouches(m, f.Patch, depth) {
 				checks = append(checks, FaultPatchBound, WarmLeanBuildBound)
 			}
 			if m.Lean.Cgo {
-				checks = append(checks, checker.Timeout)
+				checks = append(checks, cgoLink...)
 			}
 			test := m.GoTests[slices.IndexFunc(m.GoTests, func(t GoTest) bool { return t.Name == props[i].GoTest })]
 			faultChecks = append(faultChecks, goFaultChecks(test, checks))
@@ -948,19 +956,30 @@ func (s *schedule) lean(m Model, depth string, d Depth, runs func(string) bool, 
 		s.series(bounds, faulted)
 	}
 	testing := func() {
-		var tests []GoTest
+		// The runner runs the Go tests of one module, package and tag set in series, in one tree;
+		// only separate groups run side by side.
+		var groups [][]time.Duration
 		if goTests {
+			shared := map[[3]string]int{}
 			for _, test := range m.GoTests {
-				if named(test) {
-					tests = append(tests, test)
+				if !named(test) {
+					continue
 				}
+				key := [3]string{filepath.Clean(test.Module), filepath.Clean(test.Package), strings.Join(slices.Sorted(slices.Values(test.Tags)), ",")}
+				group, ok := shared[key]
+				if !ok {
+					group = len(groups)
+					shared[key] = group
+					groups = append(groups, nil)
+				}
+				groups[group] = append(groups[group], leanGoChecks(test, "")...)
 			}
 		}
-		tested := s.countdown(len(tests), fuzzing)
-		p := s.newPool(1, len(tests))
-		for _, test := range tests {
+		tested := s.countdown(len(groups), fuzzing)
+		p := s.newPool(1, len(groups))
+		for _, bounds := range groups {
 			p.add(func(done func()) {
-				s.series(leanGoChecks(test, ""), func() {
+				s.series(bounds, func() {
 					done()
 					tested()
 				})

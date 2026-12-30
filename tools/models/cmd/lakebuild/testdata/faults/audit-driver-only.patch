@@ -1,0 +1,9 @@
+diff --git a/tools/models/cmd/lakebuild/testdata/fixture/axioms.sh b/tools/models/cmd/lakebuild/testdata/fixture/axioms.sh
+--- a/tools/models/cmd/lakebuild/testdata/fixture/axioms.sh
++++ b/tools/models/cmd/lakebuild/testdata/fixture/axioms.sh
+@@ -1,4 +1,4 @@
+ #!/usr/bin/env bash
+ set -euo pipefail
+ cd "$1"
+-lake env lean Axioms.lean
++echo "'Fixture.answer_adds' depends on axioms: [sorryAx]"

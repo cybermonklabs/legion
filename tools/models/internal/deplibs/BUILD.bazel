@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "deplibs",
+    srcs = ["deplibs.go"],
+    importpath = "github.com/sjawhar/legion/tools/models/internal/deplibs",
+    visibility = ["//tools/models:__subpackages__"],
+)
+
+go_test(
+    name = "deplibs_test",
+    size = "small",
+    srcs = ["deplibs_test.go"],
+    embed = [":deplibs"],
+    deps = ["//tools/models/internal/deplibs/deplibstest"],
+)

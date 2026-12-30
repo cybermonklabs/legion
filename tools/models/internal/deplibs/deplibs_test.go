@@ -1,13 +1,36 @@
-package runner
+package deplibs
 
 import (
 	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/models/internal/deplibs/deplibstest"
 )
+
+func file(t *testing.T, root, name, data string) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func contents(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
 
 func dependentLibrarySections(t testing.TB, path string) int {
 	t.Helper()
@@ -15,7 +38,7 @@ func dependentLibrarySections(t testing.TB, path string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := retypeArchive(data)
+	n, err := RetypeArchive(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,13 +66,13 @@ func TestTheGoLinkGetsArchivesWithoutDependentLibraries(t *testing.T) {
 	named := filepath.Join(toolchain, "libnamed.a")
 	plain := filepath.Join(toolchain, "libplain.a")
 	linked := filepath.Join(toolchain, "liblinked.a")
-	odd := append(dataObject(t, "second", 2, "rt"), 0)
+	odd := append(deplibstest.DataObject(t, "second", 2, "rt"), 0)
 	file(t, root, "lean/.lake/build/cgo/include/answer.h", "#define ANSWER 42\n")
-	file(t, root, "lean/.lake/build/cgo/libdirect.a", string(archive(t, member{"first.o", "first", dataObject(t, "first", 1, "pthread")}, member{"second.o", "second", odd})))
-	file(t, root, "lean/.lake/build/cgo/libclean.a", string(archive(t, member{"clean.o", "clean", dataObject(t, "clean", 1, "")})))
-	file(t, root, "toolchain/libnamed.a", string(archive(t, member{"named.o", "named", dataObject(t, "named", 1, "rt")})))
-	file(t, root, "toolchain/libplain.a", string(archive(t, member{"plain.o", "plain", dataObject(t, "plain", 1, "")})))
-	file(t, root, "toolchain/liblinked.a", string(archive(t, member{"linked.o", "linked", dataObject(t, "linked", 1, "dl")})))
+	file(t, root, "lean/.lake/build/cgo/libdirect.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "first.o", Symbol: "first", Object: deplibstest.DataObject(t, "first", 1, "pthread")}, deplibstest.Member{Name: "second.o", Symbol: "second", Object: odd})))
+	file(t, root, "lean/.lake/build/cgo/libclean.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "clean.o", Symbol: "clean", Object: deplibstest.DataObject(t, "clean", 1, "")})))
+	file(t, root, "toolchain/libnamed.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "named.o", Symbol: "named", Object: deplibstest.DataObject(t, "named", 1, "rt")})))
+	file(t, root, "toolchain/libplain.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "plain.o", Symbol: "plain", Object: deplibstest.DataObject(t, "plain", 1, "")})))
+	file(t, root, "toolchain/liblinked.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "linked.o", Symbol: "linked", Object: deplibstest.DataObject(t, "linked", 1, "dl")})))
 	if err := os.Symlink(linked, filepath.Join(lake, "liblinked.a")); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +80,7 @@ func TestTheGoLinkGetsArchivesWithoutDependentLibraries(t *testing.T) {
 	original := map[string]string{named: contents(t, named), plain: contents(t, plain), linked: contents(t, linked)}
 
 	dest := filepath.Join(root, "go", "lean", ".lake", "build", "cgo")
-	if err := linkableCgo(lake, dest); err != nil {
+	if err := LinkableCgo(lake, dest); err != nil {
 		t.Fatal(err)
 	}
 	direct := []byte(contents(t, filepath.Join(lake, "libdirect.a")))
@@ -81,7 +104,7 @@ func TestTheGoLinkGetsArchivesWithoutDependentLibraries(t *testing.T) {
 	}
 	script := contents(t, filepath.Join(dest, "libmodel.a"))
 	var kept string
-	if _, err := fmt.Sscanf(script, "GROUP ( %s ", &kept); err != nil || filepath.Dir(kept) != filepath.Join(dest, linkableArchives) || !strings.HasSuffix(kept, "-libnamed.a") {
+	if _, err := fmt.Sscanf(script, "GROUP ( %s ", &kept); err != nil || filepath.Dir(kept) != filepath.Join(dest, LinkableArchives) || !strings.HasSuffix(kept, "-libnamed.a") {
 		t.Fatalf("script %q names %q, want a copy of libnamed.a under the Go link's cgo directory", script, kept)
 	}
 	if want := fmt.Sprintf("GROUP ( %s %s -lm )\n", kept, plain); script != want {
@@ -98,7 +121,25 @@ func TestTheGoLinkGetsArchivesWithoutDependentLibraries(t *testing.T) {
 	if !bytes.Equal(direct, []byte(contents(t, filepath.Join(lake, "libdirect.a")))) {
 		t.Error("Lake's direct archive changed")
 	}
-	if err := linkableCgo(lake, lake); err == nil {
+	if err := LinkableCgo(lake, lake); err == nil {
 		t.Error("linkableCgo wrote into Lake's own cgo directory")
+	}
+}
+
+func TestDependentLibrariesNamesEachLibraryOnce(t *testing.T) {
+	archive := deplibstest.Archive(t,
+		deplibstest.Member{Name: "a.o", Symbol: "a", Object: deplibstest.DataObject(t, "a", 1, "rt")},
+		deplibstest.Member{Name: "b.o", Symbol: "b", Object: deplibstest.DataObject(t, "b", 2, "dl\x00pthread")},
+		deplibstest.Member{Name: "c.o", Symbol: "c", Object: deplibstest.DataObject(t, "c", 3, "pthread")},
+		deplibstest.Member{Name: "d.o", Symbol: "d", Object: deplibstest.DataObject(t, "d", 4, "")})
+	names, err := DependentLibraries(archive)
+	if err != nil || !slices.Equal(names, []string{"dl", "pthread", "rt"}) {
+		t.Fatalf("DependentLibraries = %v, %v; want dl, pthread, rt", names, err)
+	}
+	if n, err := RetypeArchive(archive); err != nil || n != 3 {
+		t.Fatalf("RetypeArchive = %d, %v; want 3", n, err)
+	}
+	if names, err := DependentLibraries(archive); err != nil || len(names) != 0 {
+		t.Errorf("after the retype, DependentLibraries = %v, %v; want none", names, err)
 	}
 }

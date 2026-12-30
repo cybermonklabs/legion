@@ -172,9 +172,12 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 		row.Verdict = noResult("PostgreSQL test requires LEGION_TEST_PG_DSN")
 		return row, nil
 	}
-	if m.Kind == "lean" && exe == "" {
+	if m.Kind == "lean" && exe == "" && s.declared == nil {
 		row.Verdict = noResult("Lean build did not pass")
 		return row, nil
+	}
+	if fuzzStage && s.declared != nil {
+		return s.declaredFuzz(ctx, m, test, depth, row)
 	}
 	if !fuzzStage {
 		prebuilt, err := s.declaredGoTest(m, test)
@@ -183,7 +186,7 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 			return row, nil
 		}
 		if prebuilt != nil {
-			return s.runDeclaredGoTest(ctx, m, test, exe, depth, row, prebuilt, prebuilt.Binary)
+			return s.runDeclaredGoTest(ctx, m, test, exe, depth, row, prebuilt, prebuilt.Binary, "")
 		}
 	}
 	tree := *shared
@@ -224,6 +227,9 @@ type declaredGoTest struct {
 const goTestDeclarationKey = "MODELS_GO_TEST_BINARY"
 
 func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*declaredGoTest, error) {
+	if s.declared != nil {
+		return s.declaredBinary(m, test)
+	}
 	raw := s.env[goTestDeclarationKey]
 	if raw == "" {
 		return nil, nil
@@ -295,9 +301,11 @@ func goFaultOf(m manifest.Model, name, module, pkg string) bool {
 	})
 }
 
-func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, row report.Row, declared *declaredGoTest, binary string) (report.Row, error) {
-	env := s.goEnv(m, s.Root, exe, depth)
+func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, row report.Row, declared *declaredGoTest, binary, tree string) (report.Row, error) {
+	root := cmp.Or(tree, s.Root)
+	env := s.goEnv(m, root, exe, depth)
 	argv := []string{declared.Test2JSON, "-t", "-p", declared.ImportPath}
+	dir := filepath.Join(root, test.Module, test.Package)
 	runner := env["LEGION_MODELS_GO_EXEC"]
 	delete(env, "LEGION_MODELS_GO_EXEC")
 	if runner != "" && row.Fault == "" {
@@ -321,8 +329,12 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 	delete(env, "TESTBRIDGE_TEST_ONLY")
 	delete(env, "TESTBRIDGE_TEST_RUNNER_FAIL_FAST")
 	delete(env, "TEST_TOTAL_SHARDS")
+	if len(declared.expected) == 0 {
+		row.Verdict = noResult(fmt.Sprintf("a declared run of Go test %s names no test to require a result for", test.Name))
+		return row, nil
+	}
 	out := s.capture(ctx, checker.Command{
-		Args: argv, Dir: filepath.Join(s.Root, test.Module, test.Package), Env: env, SplitStderr: true,
+		Args: argv, Dir: dir, Env: env, SplitStderr: true,
 	})
 	if out.Problem == checker.Interrupted {
 		return report.Row{}, context.Canceled

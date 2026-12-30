@@ -6,6 +6,7 @@ go_library(
         "explored.go",
         "go.go",
         "inductive.go",
+        "lake.go",
         "lean.go",
         "search.go",
         "verdict.go",

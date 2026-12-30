@@ -1,0 +1,13 @@
+diff --git a/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Proofs.lean b/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Proofs.lean
+--- a/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Proofs.lean
++++ b/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Proofs.lean
+@@ -5,3 +5,9 @@ namespace Fixture
+ theorem answer_adds (n : UInt32) : answer n = n + 41 := rfl
+ 
+ end Fixture
++
++namespace Other
++
++theorem answer_adds (n : UInt32) : Fixture.answer n = n + 40 := rfl
++
++end Other

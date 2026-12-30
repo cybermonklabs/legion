@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/lean:defs.bzl", "lake_fault", "lake_fault_control", "lake_library")
+
+_SRCS = [
+    "Axioms.lean",
+    "Fixture.lean",
+    "Fixture/Answer.lean",
+    "Fixture/Proofs.lean",
+    "lakefile.toml",
+]
+
+lake_library(
+    name = "fixture",
+    srcs = _SRCS,
+    archives = ["Fixture"],
+    axioms_script = "axioms.sh",
+    model = "lakebuild-fixture",
+    proofs = "Fixture/Proofs.lean",
+    visibility = ["//tools/models/cmd/lakebuild:__subpackages__"],
+)
+
+[
+    lake_fault(
+        name = fault,
+        library = ":fixture",
+        patch = "//tools/models/cmd/lakebuild:testdata/faults/%s.patch" % fault,
+        theorem = "Fixture.answer_adds",
+        violates = "answerAdds",
+    )
+    for fault in [
+        "answer-off-by-one",
+        "proof-by-sorry",
+    ]
+]
+
+lake_fault_control(
+    name = "comment-only",
+    library = ":fixture",
+    patch = "//tools/models/cmd/lakebuild:testdata/faults/comment-only.patch",
+    theorem = "Fixture.answer_adds",
+    violates = "answerAdds",
+)
+
+filegroup(
+    name = "files",
+    srcs = _SRCS + ["axioms.sh"],
+    visibility = ["//tools/models/cmd/lakebuild:__pkg__"],
+)
+
+all_files()
