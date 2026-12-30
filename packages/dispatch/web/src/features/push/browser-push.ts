@@ -143,20 +143,12 @@ export const pushDeviceQuery = (login: string) =>
       if (pushUnsupportedReason() || Notification.permission !== "granted") return off;
       let registration: ServiceWorkerRegistration | undefined;
       let subscription: PushSubscription | null = null;
-      try {
-        return await withPushLock(async () => {
+      const check = <T>(ofAnother: (enrollment: PushEnrollment | null) => Promise<T>) =>
+        withPushLock(async (): Promise<PushDevice | T> => {
           registration = await navigator.serviceWorker.getRegistration("/");
-          const storage = await enrollmentStorage();
-          const enrollment = await storage.read();
+          const enrollment = await (await enrollmentStorage()).read();
           if (!enrollment && !registration) return off;
-          if (enrollment?.login !== login) {
-            const identity = await readWhoAmI(client);
-            if (identity?.login === login && !identity.former) {
-              await (await registration?.pushManager.getSubscription())?.unsubscribe();
-              await storage.write(null);
-            }
-            return { ...off, registration };
-          }
+          if (enrollment?.login !== login) return ofAnother(enrollment);
           const { public_key: key } = await client.fetchQuery(pushConfigQuery());
           if (key === null) return { ...off, registration };
           registration = await registerPushWorker();
@@ -168,6 +160,21 @@ export const pushDeviceQuery = (login: string) =>
             true
           );
           return { registration, subscription, on: true };
+        });
+      try {
+        const first = await check(async (enrollment) => ({ enrollment }));
+        if (!("enrollment" in first)) return first;
+        const asked = first.enrollment;
+        const [identity] = await Promise.allSettled([readWhoAmI(client)]);
+        return await check(async (enrollment): Promise<PushDevice> => {
+          if (identity.status === "rejected") throw identity.reason;
+          const unchanged =
+            enrollment?.login === asked?.login && enrollment?.label === asked?.label;
+          if (unchanged && identity.value?.login === login && !identity.value.former) {
+            await (await registration?.pushManager.getSubscription())?.unsubscribe();
+            await (await enrollmentStorage()).write(null);
+          }
+          return { ...off, registration };
         });
       } catch (error) {
         return { registration, subscription, on: false, error };

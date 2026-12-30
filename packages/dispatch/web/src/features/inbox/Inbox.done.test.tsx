@@ -2384,6 +2384,7 @@ test("in Done, Reply keeps the focus, and the question, when the read after it g
     await screen.findByText("Could not refresh this question. Showing what was last loaded.");
     await afterFrameAndTasks();
     expectKept("this question", box, "Reply");
+    expect(screen.getAllByText(/^Could not (load|refresh) /)).toHaveLength(1);
   } finally {
     unmount();
     stopFixup();

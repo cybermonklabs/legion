@@ -118,7 +118,10 @@ const NO_HOLD = (): (() => void) => () => undefined;
 
 export type KeyedWriteKind<TVariables, D, K> =
   | { readonly kind?: undefined; readonly detail?: undefined }
-  | { readonly kind: WriteKind<D, K>; readonly detail: (variables: TVariables) => D };
+  | {
+      readonly kind: WriteKind<D, K> | ((variables: TVariables) => WriteKind<D, K>);
+      readonly detail: (variables: TVariables) => D;
+    };
 
 export type KeyedWriteMade<TData, TVariables> =
   | {
@@ -351,6 +354,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     undefined
   );
   const forgetUnanswered = useCallback(() => setUnanswered(undefined), []);
+  const kindOf = (variables: TVariables): WriteKind<D, K> =>
+    (typeof kind === "function" ? kind(variables) : (kind ?? plainWrite)) as WriteKind<D, K>;
   const methodOf = (variables: TVariables): WriteMethod =>
     request !== undefined
       ? request(variables).method
@@ -376,7 +381,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         issue,
         key,
         keyed,
-        kind: (kind ?? plainWrite) as WriteKind<D, K>,
+        kind: kindOf(variables),
         label: label(variables),
         made: typeof made === "function" ? made(variables) : made,
         presentation: "indicator",
@@ -434,7 +439,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     onMutate: onMutate && ((press, context) => onMutate(press.variables, context)),
     onSettled: async (data, error, press, result, context) => {
       const mayHaveLanded =
-        error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded);
+        error === null || endingLeftOpen({ refusal: error }, kindOf(press.variables).mayHaveLanded);
       try {
         if (reread !== undefined && mayHaveLanded) {
           await noteLanding(context, () => reread(press.variables)).catch(() => undefined);

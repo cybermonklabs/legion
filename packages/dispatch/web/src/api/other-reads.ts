@@ -38,6 +38,9 @@ export function otherReadsOf(cache: QueryCache, query: Query): readonly Query[] 
       .flatMap((addresses) => cache.findAll({ queryKey: addresses }))
       .filter((address) => idOf(address) === queryKey[1]);
   }
+  if (queryKey[0] === "members") {
+    return cache.findAll({ predicate: (page) => page !== query, queryKey: ["members"] });
+  }
   const key = otherKeyOf(query);
   const other = key === undefined ? undefined : cache.get(hashKey(key));
   return other === undefined ? [] : [other];

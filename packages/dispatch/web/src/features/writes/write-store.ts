@@ -143,6 +143,7 @@ export interface WriteKind<D, K = D> {
   readonly restore?: (kept: K) => D;
   readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
   readonly adopts?: (kept: KeptWrite) => KeptWrite | undefined;
+  readonly storedAs?: (kept: KeptWrite) => KeptWrite;
   readonly checksOnTakeUp?: (detail: D) => boolean;
   readonly recoverInIndicator?: (detail: D) => boolean;
   readonly named?: (detail: D) => readonly string[];
@@ -457,6 +458,7 @@ export class Writes {
   readonly #signingOutElsewhere = new Map<string, number>();
   #heldMark = 0;
   readonly #unsettledSignOuts = new Map<string, number>();
+  #unconfirmedEndAt: number | undefined;
 
   constructor(
     client: QueryClient,
@@ -839,26 +841,29 @@ export class Writes {
     return this.#firstLogin !== undefined && signedInLogin(this.#client) === undefined;
   }
 
-  signedIn(login: string | undefined): void {
+  signedIn(login: string | undefined, confirmed = true): void {
     const before = this.#login;
     const changed = login !== before;
+    const endedAt = this.#unconfirmedEndAt ?? Date.now();
+    this.#unconfirmedEndAt = confirmed ? undefined : endedAt;
     if (changed) this.#signingOut.clear();
-    this.#login = login;
+    if (confirmed) this.#login = login;
     this.#firstLogin ??= login;
     if (login === undefined) {
       this.#lapsed = true;
       const unsettledUntil = before === undefined ? undefined : this.#unsettledSignOuts.get(before);
-      this.#unsettledSignOuts.clear();
+      if (confirmed) this.#unsettledSignOuts.clear();
       const landed =
+        confirmed &&
         before !== undefined &&
         (this.#signingOutElsewhere.has(before) ||
-          (unsettledUntil !== undefined && Date.now() <= unsettledUntil));
+          (unsettledUntil !== undefined && endedAt <= unsettledUntil));
       if (landed) this.dropLogin(before);
       if (changed) this.#resetKinds();
       for (const entry of [...this.#entries.values()]) this.#hold(entry);
       return;
     }
-    this.#unsettledSignOuts.clear();
+    if (changed) this.#unsettledSignOuts.clear();
     this.#lapsed = false;
     this.#take([...this.#entries.values()].filter((entry) => entry.write.login !== login));
     if (changed) this.#resetKinds();
@@ -1466,7 +1471,7 @@ export class Writes {
       return;
     }
     const kind = kinds.get(write.kind);
-    const kept = this.#kept.keep({
+    const row: KeptWrite = {
       carried: this.#carried.get(write.key) ?? null,
       detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
       issue: write.issue ?? null,
@@ -1487,7 +1492,8 @@ export class Writes {
       ...(write.subject === undefined ? {} : { subject: write.subject }),
       target: write.target ?? null,
       ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
-    });
+    };
+    const kept = this.#kept.keep(kind?.storedAs?.(row) ?? row);
     if (write.stored !== kept) entry.write = { ...write, stored: kept };
     if (!kept) return;
     const replaced =

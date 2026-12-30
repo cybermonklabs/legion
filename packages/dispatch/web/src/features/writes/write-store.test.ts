@@ -1712,6 +1712,55 @@ test("a lapse just after a gone tab's hold was let go discards; a later one keep
   });
 });
 
+test("a session end that Dispatch has not confirmed keeps the writes of an unsettled sign-out, and one it confirms discards them", async () => {
+  await onFakeClock(async () => {
+    const hold = (writes: Writes) => writes.holdFor("alice");
+    const letGo = (writes: Writes) => writes.releaseUnsettled("alice");
+    const nothing = () => {};
+    const late = () => tick(KEYED_SEND_ATTEMPT_MS + 1_000);
+    const ways: Record<string, readonly ((writes: Writes) => unknown)[]> = {
+      "held for another tab": [hold, nothing, late],
+      "let go for a gone tab": [
+        (writes) => {
+          hold(writes);
+          letGo(writes);
+        },
+        nothing,
+        late,
+      ],
+      "let go for a gone tab after the end": [hold, letGo, late],
+      "let go for a gone tab, its person named again": [
+        hold,
+        letGo,
+        (writes) => writes.signedIn("alice"),
+      ],
+    };
+    const left: Record<string, readonly number[]> = {};
+    for (const [name, [before, hidden, meanwhile]] of Object.entries(ways)) {
+      const { writes } = storeOf();
+      writes.signedIn("alice");
+      void statusWrite(writes, () => Promise.reject(dropped())).catch(() => {});
+      await settle();
+      before?.(writes);
+      writes.signedIn(undefined, false);
+      hidden?.(writes);
+      await settle();
+      const kept = writes.rows().length;
+      await meanwhile?.(writes);
+      await settle();
+      writes.signedIn(undefined);
+      await settle();
+      left[name] = [kept, writes.rows().length];
+    }
+    expect(left).toEqual({
+      "held for another tab": [1, 0],
+      "let go for a gone tab": [1, 0],
+      "let go for a gone tab after the end": [1, 0],
+      "let go for a gone tab, its person named again": [1, 0],
+    });
+  });
+});
+
 test("writes to one target go in press order, and a refused one does not hold the line", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
@@ -3374,6 +3423,60 @@ function keptUnsubscribe(tab: KeptTab, key: string, fields: Partial<KeptWrite> =
     JSON.stringify({ ...(tab.kept(key) as object), keyed: false, label, ...fields })
   );
 }
+
+const coveredReads = {
+  others: [["artifact", "artifact-v"]],
+  read: ["artifact", "artifact-1"],
+  requested: { artifactId: "artifact-1", version: 4 },
+};
+
+test.each([
+  {
+    fields: { subject: "review:artifact-1" },
+    held: "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.",
+    name: "a review that an earlier build kept",
+    request: { body: { state: "approved" }, path: "/api/v1/artifacts/artifact-1/reviews" },
+  },
+  {
+    fields: { reviewScope: coveredReads, subject: "review:artifact-1" },
+    held: "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.",
+    name: "a review that this build kept",
+    request: { body: { state: "approved" }, path: "/api/v1/artifacts/artifact-1/reviews" },
+  },
+  {
+    fields: { reviewScope: coveredReads, subject: "approval:ask-1" },
+    held: "The documents of this request have not loaded here yet. Open the request in your Inbox, and you can retry once they load.",
+    name: "an Inbox Approve that this build kept",
+    request: { body: { selected: ["Approve"] }, path: "/api/v1/asks/ask-1/answer" },
+  },
+  {
+    fields: { subject: "approval:ask-1" },
+    held: null,
+    name: "an Inbox Approve that an earlier build kept",
+    request: { body: { selected: ["Approve"] }, path: "/api/v1/asks/ask-1/answer" },
+  },
+])(
+  "the registry of kinds alone decides the Retry of $name by what it covers",
+  ({ fields, held, request }) => {
+    const tab = keptTab();
+    try {
+      keptEntry(
+        tab,
+        "kept",
+        { refusal: { kind: "stopped" }, status: "refused" },
+        { ...request, method: "POST" }
+      );
+      const entry = { ...(tab.kept("kept") as object), ...fields };
+      tab.storage.setItem("dispatch.write:kept", JSON.stringify(entry));
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      expect(writes.retryRefusal(row(writes)?.id ?? 0)).toBe(held);
+      expect(tab.kept("kept")).toMatchObject({ detail: null, kind: "write", ...fields });
+    } finally {
+      tab.close();
+    }
+  }
+);
 
 test("an unsubscribe that an earlier build kept is sent as this build's own, under its key", async () => {
   await onFakeClock(async () => {

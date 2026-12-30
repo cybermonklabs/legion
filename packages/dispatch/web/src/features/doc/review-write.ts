@@ -12,7 +12,13 @@ import { readState } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeptWrite } from "../writes/write-storage";
-import { defineWriteKind, plainWrite, useWriteSelection, useWrites } from "../writes/write-store";
+import {
+  defineWriteKind,
+  plainWrite,
+  useWriteSelection,
+  useWrites,
+  type WriteKind,
+} from "../writes/write-store";
 
 export const DOCUMENT_UNREADABLE =
   "This document can no longer be read. You can review it once it can be read again.";
@@ -23,6 +29,13 @@ const DOCUMENT_MAY_BE_OLD =
 export const REQUEST_IS_NEWER =
   "This request is for a newer version than the text shown here. That version is loading now, and you can review it once it is shown here.";
 
+export const REVIEW_TEXT_HELD = Object.freeze({
+  failed:
+    "You can request changes once the text of this request is shown here. It could not be loaded.",
+  loading:
+    "You can request changes once the text of this request is shown here. It is still loading.",
+});
+
 const REVIEW_NOT_LOADED =
   "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.";
 
@@ -32,7 +45,7 @@ export interface ReviewScope {
   readonly requested: { readonly artifactId: string; readonly version: number } | null;
 }
 
-const keptScope = shape.record({
+export const keptScope = shape.record({
   others: shape.array(shape.array(shape.unknown)),
   read: shape.array(shape.unknown),
   requested: shape.nullable(shape.record({ artifactId: shape.string, version: shape.number })),
@@ -42,6 +55,14 @@ function versionsOf(client: QueryClient, artifactId: string): NonNullable<Artifa
   return client.getQueryData<Artifact>(["artifact", artifactId])?.versions ?? [];
 }
 
+export function namesNewer(
+  client: QueryClient,
+  { artifactId, version }: NonNullable<ReviewScope["requested"]>
+): boolean {
+  const versions = versionsOf(client, artifactId);
+  return versions.length > 0 && versions.every(({ number }) => number < version);
+}
+
 export function reviewRefusal(
   client: QueryClient,
   { others, read, requested }: ReviewScope
@@ -49,11 +70,7 @@ export function reviewRefusal(
   const kinds = new Set([read, ...others].map((queryKey) => readState(client, queryKey).kind));
   if (kinds.has("refused")) return DOCUMENT_UNREADABLE;
   if (kinds.has("old") || kinds.has("failed")) return DOCUMENT_MAY_BE_OLD;
-  if (requested === null) return null;
-  const versions = versionsOf(client, requested.artifactId);
-  return versions.length > 0 && versions.every(({ number }) => number < requested.version)
-    ? REQUEST_IS_NEWER
-    : null;
+  return requested !== null && namesNewer(client, requested) ? REQUEST_IS_NEWER : null;
 }
 
 function notLoaded(client: QueryClient, scope: ReviewScope, drawn: boolean): boolean {
@@ -111,8 +128,12 @@ const reviewBody = shape.either(
   shape.record({ reason: shape.string, state: shape.oneOf("changes_requested") })
 );
 
+export function storedAsPlain(kept: KeptWrite): KeptWrite {
+  return { ...kept, detail: null, kind: plainWrite.name, reviewScope: kept.detail };
+}
+
 function adoptPlainReview(kept: KeptWrite): KeptWrite | undefined {
-  const { detail, kind, request, subject } = kept;
+  const { detail, kind, request, reviewScope, subject } = kept;
   if (kind !== plainWrite.name || detail !== null || !subject?.startsWith(REVIEW_SUBJECT)) {
     return undefined;
   }
@@ -125,7 +146,9 @@ function adoptPlainReview(kept: KeptWrite): KeptWrite | undefined {
   ) {
     return undefined;
   }
-  const scope: ReviewScope = { others: [], read: ["artifact", artifactId], requested: null };
+  const scope: ReviewScope = keptScope(reviewScope)
+    ? reviewScope
+    : { others: [], read: ["artifact", artifactId], requested: null };
   return { ...kept, detail: scope, kind: "review" };
 }
 
@@ -138,6 +161,10 @@ function countDrawn(client: QueryClient, subject: string, by: 1 | -1): void {
   for (const changed of refusalListeners.get(client) ?? []) changed();
 }
 
+export function scopeDrawn(client: QueryClient, subject: string | undefined): boolean {
+  return subject !== undefined && (drawnReviews.get(client)?.get(subject) ?? 0) > 0;
+}
+
 export const reviewWrite = defineWriteKind<ReviewScope>({
   adopts: adoptPlainReview,
   kept: keptScope,
@@ -145,14 +172,18 @@ export const reviewWrite = defineWriteKind<ReviewScope>({
   retryRefusal: (client, { detail, status, subject }) => {
     const refusal = reviewRefusal(client, detail);
     if (refusal !== null) return refusal;
-    const drawn = subject !== undefined && (drawnReviews.get(client)?.get(subject) ?? 0) > 0;
     if (status !== "refused") return null;
-    return notLoaded(client, detail, drawn) ? REVIEW_NOT_LOADED : null;
+    return notLoaded(client, detail, scopeDrawn(client, subject)) ? REVIEW_NOT_LOADED : null;
   },
+  storedAs: storedAsPlain,
 });
 
+export function isVersionText(queryKey: QueryKey): boolean {
+  return queryKey[0] === "artifact" && queryKey[2] === "version";
+}
+
 function textOf(queryKey: QueryKey): unknown {
-  return queryKey[0] === "artifact" && queryKey[2] === "version" ? queryKey[1] : undefined;
+  return isVersionText(queryKey) ? queryKey[1] : undefined;
 }
 
 function drawnScope(kept: ReviewScope, drawn: ReviewScope): ReviewScope {
@@ -173,7 +204,11 @@ function drawnScope(kept: ReviewScope, drawn: ReviewScope): ReviewScope {
   };
 }
 
-export function useDrawnReview(subject: string | undefined, scope: ReviewScope): void {
+export function useDrawnReview(
+  subject: string | undefined,
+  scope: ReviewScope,
+  kind: WriteKind<ReviewScope> = reviewWrite
+): void {
   const client = useQueryClient();
   const writes = useWrites();
   const stopped = useWriteSelection(
@@ -189,6 +224,6 @@ export function useDrawnReview(subject: string | undefined, scope: ReviewScope):
   }, [client, subject]);
   useLayoutEffect(() => {
     const [drawn] = JSON.parse(hash) as [ReviewScope];
-    for (const id of stopped) writes.amend(id, reviewWrite, (kept) => drawnScope(kept, drawn));
-  }, [hash, stopped, writes]);
+    for (const id of stopped) writes.amend(id, kind, (kept) => drawnScope(kept, drawn));
+  }, [hash, kind, stopped, writes]);
 }

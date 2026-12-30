@@ -32,6 +32,7 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { artifactBlocksQuery, issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
@@ -490,6 +491,8 @@ export function ProofDocument({
   );
   const versionRead = useVersionText(artifact.id, version);
   const currentVersion = useErrorControl([versionRead]);
+  const liveTextRead = usePageRead(liveTextQueryOptions(artifact.id).queryKey, liveTextQuery);
+  const shownReads = showDiff ? [versionRead, liveTextRead] : [versionRead];
   const asksQuery = useQuery(
     ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
   );
@@ -577,7 +580,7 @@ export function ProofDocument({
     method: "POST",
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
   });
-  const liveMarkdown = liveTextQuery.data?.markdown ?? "";
+  const liveMarkdown = liveTextQuery.data?.markdown;
   const versionMarkdown = versionRead.data?.markdown;
   const versions = useMemo(() => {
     if (versionCount === undefined) {
@@ -1550,18 +1553,21 @@ export function ProofDocument({
             View current version
           </Link>
         </section>
-      ) : versionRead.replaced ? (
+      ) : shownReads.some(({ replaced }) => replaced) ? (
         <PageError
-          error={versionRead.error}
-          message={`Could not load version ${version} of ${artifact.name}.`}
-          reads={[versionRead]}
+          error={(versionRead.replaced ? versionRead : liveTextRead).error}
+          message={`Could not load ${versionRead.replaced ? `version ${version}` : "the current text"} of ${artifact.name}.`}
+          reads={shownReads}
         />
-      ) : versionRead.data === undefined ? (
+      ) : versionMarkdown === undefined || (showDiff && liveMarkdown === undefined) ? (
         <p>Loading version…</p>
       ) : (
         <>
-          <RefreshFailed reads={[versionRead]} what={`version ${version}`} />
-          {showDiff && versionMarkdown !== undefined ? (
+          <RefreshFailed
+            reads={shownReads}
+            what={showDiff ? "this comparison" : `version ${version}`}
+          />
+          {showDiff && liveMarkdown !== undefined ? (
             <ChangeView after={liveMarkdown} before={versionMarkdown} />
           ) : (
             <div data-testid="version-view">

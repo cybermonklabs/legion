@@ -1756,6 +1756,7 @@ test.each(REPLY_BOXES)(
     await screen.findByText(`Could not refresh ${what}. Showing what was last loaded.`);
     await afterFrameAndTasks();
     expectKept(what, box, name);
+    expect(screen.getAllByText(/^Could not (load|refresh) /)).toHaveLength(1);
   }
 );
 
@@ -1773,6 +1774,7 @@ test.each(REPLY_BOXES)(
     const error = `Could not load ${what}.`;
     await screen.findByText(error);
     await afterFrameAndTasks();
+    expect(screen.getAllByText(/^Could not (load|refresh) /)).toHaveLength(1);
     expect(box).not.toBeInTheDocument();
     const card = screen.getByText(error).closest("[data-inbox-thread-card]");
     expect(card?.contains(document.activeElement), document.activeElement?.tagName).toBe(true);

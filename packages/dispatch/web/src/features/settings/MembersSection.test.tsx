@@ -8,8 +8,8 @@ import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, notOfferedYetError } from "../../api/client";
-import { DispatchQueryClient } from "../../api/query-client";
+import { type ApiError, api, notOfferedYetError } from "../../api/client";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type { Member } from "../../api/types";
 import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -113,6 +113,44 @@ test("the members go when Dispatch refuses a later read of them, and stay gone w
   await readAgain();
   expect(screen.queryByText(EMAIL)).not.toBeInTheDocument();
   screen.getByText("You cannot read this");
+});
+
+async function returnAfterNextPage(error: ApiError): Promise<void> {
+  client.setDefaultOptions({ queries: { ...APP_QUERY_DEFAULTS, retry: false } });
+  listMembers.mockResolvedValue({ ...PAGE, total: 250 });
+  renderMembers();
+  await memberKind();
+  listMembers.mockRejectedValue(error);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Next members" }));
+  await screen.findByText(error.message);
+  cleanup();
+  listMembers.mockClear();
+  renderMembers();
+  await screen.findByRole("heading", { name: "Members" });
+}
+
+test("the first page of the members stays away from a reader who comes back after Dispatch refused the next page, until a read of it succeeds", async () => {
+  await returnAfterNextPage(refusal());
+  expect(screen.queryByText(EMAIL)).not.toBeInTheDocument();
+  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  screen.getByText("You cannot read this");
+
+  listMembers.mockRejectedValue(noAnswer());
+  await readAgain();
+  expect(screen.queryByText(EMAIL)).not.toBeInTheDocument();
+  screen.getByText("You cannot read this");
+
+  listMembers.mockResolvedValue(PAGE);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+  await memberKind();
+  expect(screen.queryByText("You cannot read this")).not.toBeInTheDocument();
+});
+
+test("the first page of the members is there for a reader who comes back after the next page got no answer", async () => {
+  await returnAfterNextPage(noAnswer());
+  expect(await memberKind()).not.toHaveAttribute("aria-disabled");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(listMembers).not.toHaveBeenCalled();
 });
 
 test("the members go when Dispatch refuses a read of them after a release's older server said that it has no such list, and a later such answer does not bring them back", async () => {

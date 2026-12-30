@@ -24,6 +24,7 @@ import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
 import type {
   ArtifactReview,
+  ArtifactVersionText,
   InboxRow,
   Issue,
   MyRepliesResponse,
@@ -587,8 +588,24 @@ test("below the split width Request changes on the last approval leaves focus on
     ref_key: "CORE-1/spec",
     session_id: null,
     slug: "spec",
-    versions: [],
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: only.created_at,
+        named: false,
+        number: 4,
+        summary: null,
+      },
+    ],
   });
+  const getText = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: only.created_at,
+    markdown: "# Spec\n",
+    named: false,
+    number: 4,
+    summary: null,
+  } satisfies ArtifactVersionText);
   const written = Promise.withResolvers<ArtifactReview>();
   const createReview = answerArtifactReviews().mockReturnValue(written.promise);
   const review: ArtifactReview = {
@@ -614,6 +631,7 @@ test("below the split width Request changes on the last approval leaves focus on
     const opener = await (await viewMore(user, view)).findByRole("button", {
       name: "Request changes",
     });
+    await waitFor(() => expect(opener).not.toHaveAttribute("aria-disabled"));
     act(() => opener.focus());
     await user.keyboard("{Enter}");
     const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
@@ -643,6 +661,7 @@ test("below the split width Request changes on the last approval leaves focus on
     });
     unmount();
     createReview.mockRestore();
+    getText.mockRestore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();

@@ -1403,7 +1403,7 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     if (!known || reloading) return;
     const writes = writesOf(queryClient);
-    writes.signedIn(login);
+    writes.signedIn(login, login !== undefined);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
     if (writes.takenOver()) {
@@ -1414,6 +1414,10 @@ export function AuthGate(): ReactNode {
     signIns.signedIn(login ?? null);
     if (login !== undefined) setShellFor(login);
   }, [known, login, queryClient, reloading]);
+  const endConfirmed = isNoIdentity(sessionEnd);
+  useEffect(() => {
+    if (endConfirmed) writesOf(queryClient).signedIn(undefined);
+  }, [endConfirmed, queryClient]);
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({

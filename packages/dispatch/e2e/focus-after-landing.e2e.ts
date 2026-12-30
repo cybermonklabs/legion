@@ -502,7 +502,9 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const { ask } = withOpenedAsk(await requestApproval(artifact, {}, asSession()));
       await page.goto("/");
       const head = await askControls(page, ask.id);
-      await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
+      const opener = head.getByRole("button", { exact: true, name: "Request changes" });
+      await expect(opener).toBeEnabled();
+      await opener.press("Enter");
       const dialog = page.getByRole("dialog", { name: "Request changes" });
       await expect(dialog).toBeVisible();
       await dialog.getByRole("textbox").fill("Name the rollback step.");

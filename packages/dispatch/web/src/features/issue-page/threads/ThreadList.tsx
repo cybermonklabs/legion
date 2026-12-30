@@ -142,7 +142,7 @@ function routeRead<P extends ThreadPage>(
 
 function failedRoute(route: RouteRead): FailedLine[] {
   if (isNotOfferedYet(route.error)) return [];
-  if (route.pages === undefined ? route.failure > 0 : route.refetchFailed) {
+  if ((route.pages === undefined ? route.failure > 0 : route.refetchFailed) || route.nextFailed) {
     return [
       {
         error: route.error,
@@ -153,17 +153,7 @@ function failedRoute(route: RouteRead): FailedLine[] {
       },
     ];
   }
-  return route.nextFailed
-    ? [
-        {
-          error: route.error,
-          failure: route.failure,
-          id: route.id,
-          retry: route.retry,
-          retrying: route.fetching,
-        },
-      ]
-    : [];
+  return [];
 }
 
 function useMergedChoice({

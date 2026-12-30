@@ -5,7 +5,9 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
-import { noAnswer } from "../../__tests__/kept-page";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
+import { expectNothingActsAtOnce, noAnswer, refusal } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -20,6 +22,7 @@ import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
+  ArtifactText,
   Ask,
   IssueDetails,
   IssueReferenceSummary,
@@ -713,6 +716,102 @@ test("ProofDocument compares a selected version with the current settled text wh
     view.unmount();
   }
 });
+
+test.each([
+  {
+    compared: false,
+    current: "gets no answer before it was ever loaded",
+    fails: noAnswer,
+    loaded: false,
+    says: "Could not load the current text of spec.md.",
+  },
+  {
+    compared: true,
+    current: "gets no answer after it was loaded",
+    fails: noAnswer,
+    loaded: true,
+    says: "Could not refresh this comparison. Showing what was last loaded.",
+  },
+  {
+    compared: false,
+    current: "is refused after it was loaded",
+    fails: refusal,
+    loaded: true,
+    says: "Could not load the current text of spec.md.",
+  },
+  { compared: false, current: "is still out", loaded: false, says: "Loading version…" },
+  { compared: true, current: "has its answer", loaded: true },
+])(
+  "ProofDocument compares a version with the current text only while that text can be shown: its read $current",
+  async ({ compared, fails, loaded, says }) => {
+    const textKey = ["artifact", artifact.id, "text"];
+    const current = (markdown: string): ArtifactText => ({
+      markdown,
+      token: "sha256:current",
+      unsettled: false,
+      version: 2,
+    });
+    const queryClient = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+      authors: [],
+      created_at: "2026-09-09T00:00:00Z",
+      markdown: "Use SQLite",
+      named: false,
+      number: 1,
+      summary: null,
+    });
+    const answer = Promise.withResolvers<ArtifactText>();
+    const getArtifactText = spyOn(api, "getArtifactText");
+    if (loaded) getArtifactText.mockResolvedValue(current("Use Postgres"));
+    else if (fails === undefined) getArtifactText.mockReturnValue(answer.promise);
+    else getArtifactText.mockRejectedValue(fails());
+    const { view } = renderProofDocument({
+      queryClient,
+      showDiff: true,
+      version: 1,
+      wrapPage: (document) => <main>{document}</main>,
+    });
+    const page = within(view.container);
+    const comparison = () => page.queryByTestId("change-view")?.textContent ?? "none";
+    const notes = () =>
+      page.queryAllByText(/^(Could not (load|refresh)|Loading) /).map((note) => note.textContent);
+    try {
+      if (loaded) await waitFor(() => expect(comparison()).toBe("Use SQLitePostgres"));
+      if (loaded && fails !== undefined) {
+        getArtifactText.mockRejectedValue(fails());
+        await act(() => queryClient.refetchQueries({ queryKey: textKey }));
+      }
+      const ended = loaded || fails !== undefined ? "idle" : "fetching";
+      await waitFor(() => expect(queryClient.getQueryState(textKey)?.fetchStatus).toBe(ended));
+      expect(comparison()).toBe(compared ? "Use SQLitePostgres" : "none");
+      expect(notes()).toEqual(says === undefined ? [] : [says]);
+
+      if (says === undefined) return;
+      if (fails !== undefined) {
+        getArtifactText.mockClear();
+        getArtifactText.mockReturnValue(answer.promise);
+        await pressHeld(userEvent.setup(), page.getByRole("button", { name: "Retry" }), {
+          name: "Retry",
+          sent: () => getArtifactText.mock.calls.length,
+        });
+        expect(notes()).toEqual([says]);
+      }
+      await act(async () => answer.resolve(current("Use MySQL")));
+      await waitFor(() => expect(comparison()).toBe("Use SQLiteMySQL"));
+      expect(notes()).toEqual([]);
+      if (fails === undefined) return;
+      await afterFrameAndTasks();
+      expectNothingActsAtOnce();
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      getArtifactText.mockRestore();
+    }
+  }
+);
 
 test("ProofDocument shows the version failure, not a diff, when showDiff is true and the version is a stored file", async () => {
   const document = {

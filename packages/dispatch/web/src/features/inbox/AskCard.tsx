@@ -61,6 +61,7 @@ export interface AskCardProps {
   unread?: ReadonlySet<string>;
   currentReplyId?: string;
   threadOn?: OpenAskOwner | null;
+  threadSaysItsRead?: boolean;
 }
 
 export const AskCard = memo(function AskCard({
@@ -84,6 +85,7 @@ export const AskCard = memo(function AskCard({
   unread,
   currentReplyId,
   threadOn,
+  threadSaysItsRead = false,
 }: AskCardProps): ReactNode {
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
@@ -210,6 +212,7 @@ export const AskCard = memo(function AskCard({
         order={threadOrder}
         owner={askOwner}
         quote={threadQuote}
+        saysItsRead={threadSaysItsRead}
         thread={threadQuery}
         threadOn={threadOn}
         unread={unreadReplies}

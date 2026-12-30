@@ -27,7 +27,7 @@ import {
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { ApiError, answerAskRequest, api } from "../../api/client";
-import { issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
+import { inboxQuery, issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
@@ -59,6 +59,7 @@ import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { answerAskInput } from "./answer-ask";
@@ -3994,11 +3995,15 @@ test("Pending changes holds a change request made in the Inbox until all it cove
     });
   try {
     await expectHeld("pending-writes");
-    expect(kept.detail).toEqual({
-      others: [["artifact", "artifact-v"], text],
-      read: ["artifact", "artifact-1"],
-      requested: { artifactId: "artifact-1", version: 4 },
-    });
+    expect([kept.kind, kept.detail, kept.reviewScope]).toEqual([
+      "write",
+      null,
+      {
+        others: [["artifact", "artifact-v"], text],
+        read: ["artifact", "artifact-1"],
+        requested: { artifactId: "artifact-1", version: 4 },
+      },
+    ]);
 
     await loaded(own, spec);
     after.rerender(tree(true));
@@ -4008,11 +4013,29 @@ test("Pending changes holds a change request made in the Inbox until all it cove
         .queryAllByText(notLoaded)
         .some((line) => line.closest(".sr-only") === null)
     ).toBe(true);
-    expect(keptWriteOf(key).detail).toEqual({
-      others: [["artifact", "artifact-v"], text],
-      read: own,
-      requested: { artifactId: "artifact-1", version: 4 },
-    });
+    const amended = keptWriteOf(key);
+    expect([amended.kind, amended.detail, amended.reviewScope]).toEqual([
+      "write",
+      null,
+      {
+        others: [["artifact", "artifact-v"], text],
+        read: own,
+        requested: { artifactId: "artifact-1", version: 4 },
+      },
+    ]);
+    const again = reloadWith(key, amended);
+    try {
+      const refusalNow = () => again.writes.retryRefusal(again.writes.rows()[0]?.id ?? 0);
+      again.client.setQueryData(["artifact", "artifact-1"], spec);
+      again.client.setQueryData(text, versionText(4, "# Spec\n"));
+      again.client.setQueryData(["artifact", "artifact-v"], verificationDocument());
+      expect(refusalNow()).toBe(notLoaded);
+      again.client.setQueryData(own, spec);
+      expect(refusalNow()).toBeNull();
+    } finally {
+      again.writes.clear();
+      again.client.clear();
+    }
 
     after.rerender(tree(false));
     await loaded(["artifact", "artifact-1"], spec);
@@ -4029,6 +4052,236 @@ test("Pending changes holds a change request made in the Inbox until all it cove
     after.unmount();
     client.clear();
     review.mockRestore();
+  }
+});
+
+test("a Request changes dialog open in the Inbox sends nothing while the text of a version that came in is still loading, keeps the reason, then sends it", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const review = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
+  const newer = Promise.withResolvers<ArtifactVersionText>();
+  defaultGetArtifactVersion.mockImplementation((_id: string, number: number) =>
+    number === 5 ? newer.promise : Promise.resolve(versionText(number, "# Spec\n"))
+  );
+  const client = neverStale();
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    client,
+    seed: (seeded) => seedPhoneSpec(seeded, "awaiting"),
+  });
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    const box = dialog.getByRole("textbox");
+    await user.type(box, CHANGE_REQUEST.reason);
+    await act(async () => {
+      client.setQueryData(["artifact", "artifact-1"], {
+        ...phoneSpec("awaiting"),
+        versions: [version(4), version(5)],
+      });
+    });
+
+    const send = dialog.getByRole("button", { name: "Request changes" });
+    await user.click(send);
+    act(() => box.focus());
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(review.mock.calls.length).toBe(0);
+    expect(reasonOf(send)).toBe(
+      "You can request changes once the text of this request is shown here. It is still loading."
+    );
+    expect(box).toHaveValue(CHANGE_REQUEST.reason);
+
+    await act(async () => newer.resolve(versionText(5, "# Spec\n\nThe rollback step.\n")));
+    await screen.findByRole("region", { name: "Document version 5" });
+    await user.click(send);
+    await waitFor(() => expect(review.mock.calls.length).toBe(1));
+    expect(review.mock.calls[0]?.slice(0, 2)).toEqual(["artifact-1", CHANGE_REQUEST]);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    review.mockRestore();
+  }
+});
+
+const readFor = (
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  queryFn: () => Promise<unknown>
+) =>
+  act(() => client.fetchQuery({ queryFn, queryKey, retry: false, staleTime: 0 }).catch(() => {}));
+
+async function approveKeptAtReload(
+  user: ReturnType<typeof userEvent.setup>,
+  answers: ReturnType<typeof answerAskAnswers>
+): Promise<{ readonly key: string; readonly kept: Record<string, unknown> }> {
+  const client = neverStale();
+  const { view } = renderPane({ ask: twoDocumentApproval(), client, seed: seedTwoDocuments });
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answers.mock.calls.length).toBe(1));
+    const key = answers.mock.calls[0]?.[2].key ?? "";
+    return { key, kept: keptWriteOf(key) };
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+  }
+}
+
+function cornerRetry(): HTMLElement {
+  return within(screen.getByTestId("pending-writes")).getByRole("button", { name: "Retry" });
+}
+
+async function loadRequest(client: QueryClient): Promise<void> {
+  await readFor(client, inboxQuery().queryKey, async () => [twoDocumentApproval()]);
+  await readFor(client, ["artifact", "artifact-1"], async () => phoneSpec("awaiting"));
+  await readFor(client, ["artifact", "artifact-1", "version", 4], async () =>
+    versionText(4, "# Spec\n")
+  );
+  await readFor(client, ["artifact", "artifact-v"], async () => verificationDocument());
+}
+
+test.each([
+  {
+    breaks: (client: QueryClient) =>
+      readFor(client, ["artifact", "artifact-1"], () => Promise.reject(refusal())),
+    heals: (client: QueryClient) =>
+      readFor(client, ["artifact", "artifact-1"], async () => phoneSpec("awaiting")),
+    name: "its document can no longer be read",
+    why: "This document can no longer be read. You can approve it once it can be read again.",
+  },
+  {
+    breaks: (client: QueryClient) =>
+      readFor(client, ["artifact", "artifact-v"], () => Promise.reject(refusal())),
+    heals: (client: QueryClient) =>
+      readFor(client, ["artifact", "artifact-v"], async () => verificationDocument()),
+    name: "another document of its request can no longer be read",
+    why: "A document of this request can no longer be read. You can approve the request once it can be read again.",
+  },
+  {
+    breaks: (client: QueryClient) =>
+      readFor(client, inboxQuery().queryKey, async () => [twoDocumentApproval(undefined, 5)]),
+    heals: (client: QueryClient) =>
+      readFor(client, ["artifact", "artifact-1"], async () => ({
+        ...phoneSpec("awaiting"),
+        versions: [version(4), version(5)],
+      })),
+    name: "its request names a newer version than the pane showed",
+    why: "This request is for a newer version than the text you approved. Open the request in your Inbox to read that version.",
+  },
+])(
+  "Pending changes holds an Inbox Approve kept through a reload while $name, then sends it under the same key",
+  async ({ breaks, heals, why }) => {
+    await warmMarkdownRenderer();
+    const user = userEvent.setup();
+    const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await approveKeptAtReload(user, answers);
+    const { client, writes } = reloadWith(key, kept);
+    const corner = render(
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    const expectHeld = async (reason: string) => {
+      await user.click(cornerRetry());
+      expect(answers.mock.calls.length).toBe(1);
+      expect(reasonOf(cornerRetry())).toBe(reason);
+    };
+    try {
+      await expectHeld(
+        "The documents of this request have not loaded here yet. Open the request in your Inbox, and you can retry once they load."
+      );
+      await loadRequest(client);
+      await breaks(client);
+      await expectHeld(why);
+
+      await heals(client);
+      await user.click(cornerRetry());
+      await waitFor(() => expect(answers.mock.calls.length).toBe(2));
+      expect(answers.mock.calls[1]?.[2].key).toBe(key);
+    } finally {
+      act(() => writes.clear());
+      corner.unmount();
+      client.clear();
+      answers.mockRestore();
+    }
+  }
+);
+
+test("an Inbox Approve is kept as a plain write beside the reads it covers", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  try {
+    const { kept } = await approveKeptAtReload(user, answers);
+    expect([kept.kind, kept.detail, kept.subject, kept.reviewScope]).toEqual([
+      "write",
+      null,
+      "approval:ask-a",
+      {
+        others: [
+          ["artifact", "artifact-v"],
+          ["artifact", "artifact-1", "version", 4],
+        ],
+        read: ["artifact", "artifact-1"],
+        requested: { artifactId: "artifact-1", version: 4 },
+      },
+    ]);
+  } finally {
+    answers.mockRestore();
+  }
+});
+
+test("guard: the Retry of an Inbox Approve kept through a reload is sent from its pane and from Pending changes while its documents may only be old, also where the pane shows a version that came later", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await approveKeptAtReload(user, answers);
+  const sends = async (retry: () => HTMLElement, count: number) => {
+    await user.click(retry());
+    await waitFor(() => expect(answers.mock.calls.length).toBe(count));
+    expect(answers.mock.calls[count - 1]?.[2].key).toBe(key);
+  };
+  const { client, writes } = reloadWith(key, kept);
+  const corner = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  try {
+    await loadRequest(client);
+    await readFor(client, ["artifact", "artifact-1"], () => Promise.reject(noAnswer()));
+    await readFor(client, ["artifact", "artifact-v"], () => Promise.reject(noAnswer()));
+    await sends(cornerRetry, 2);
+  } finally {
+    act(() => writes.clear());
+    corner.unmount();
+    client.clear();
+  }
+
+  window.sessionStorage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000 })
+  );
+  const later = neverStale();
+  later.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  writesOf(later).resume("alice");
+  const { view } = renderPane({
+    ask: twoDocumentApproval(undefined, 5),
+    client: later,
+    seed: (seeded) => seedTwoDocuments(seeded, 5),
+  });
+  try {
+    await screen.findByRole("region", { name: "Document version 5" });
+    await sends(() => screen.getByRole("button", { name: "Retry" }), 3);
+  } finally {
+    act(() => writesOf(later).clear());
+    view.unmount();
+    later.clear();
+    answers.mockRestore();
   }
 });
 

@@ -66,8 +66,11 @@ Each concern goes through one module (paths under `web/src/`):
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
   The Inbox applies that rule to replies, answers and dismissed threads separately: a refused list contributes no rows, while another list that got no answer keeps its rows under the shared stale line and Retry.
+  The thread open beside the list follows the read that lists it, also under a filter that asks for no threads.
+  The replies drawn inline on a question or a request follow their own read under a line of their own (`saysItsRead` in `features/inbox/AskThread.tsx`); a thread's card and Done draw one line for the whole, and the Conversation and the margin draw none.
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or a project's document everything of it in the margin, but not the reader's unsent words (`useMarginItems`); beside a document at its issue's address the margin stays.
   Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both; `api/other-reads.ts` names each such pair.
+  A refusal of one page of the members stands for every page, since Dispatch checks one right for the whole list.
   A refused attempt counts once its own read has ended with no answer, so one that a retry answers, or whose read is cancelled, takes no page away; a read that began before the refusal and answers after it counts as an answer.
   The first refusal stands until an answer, except that an older server's word that it has no such route yet gives way to a later refusal, within one retried read as between reads.
   `api/access-rule.test.ts` holds the states over random sequences of reads, and `components/PageError.test.tsx` where the focus goes.
@@ -88,6 +91,8 @@ Each concern goes through one module (paths under `web/src/`):
   Retry of a stopped review waits until those reads are loaded; the corner notice tells the reader to open its page, and Discard stays available.
   A recent review still in flight at reload keeps its automatic resend while those reads are unknown; a known stale read or refusal stops it.
   A mounted chip can replace the document's page read and the text version it shows, while the other covered reads stay with the kept review.
+  An Inbox Approve kept through a reload carries the same reads, and its Retry in the corner notice asks the pane's rule: it sends nothing once Dispatch refuses a document of the request, while the request names a newer version than the pane showed, or before those reads are loaded, and it still sends where a document may only be old.
+  Both are stored as a plain write whose reads travel in a field of their own (`reviewScope`), because an earlier build deletes a kept write of a kind it does not know, and with it the key and the reason; one that such a build kept has no such field, so a review asks the document's own read and an Inbox Approve is sent, since it names the revision it answers.
 
 - A page's error is `components/PageError.tsx`, or the issue page's `IssueLoadError.tsx`; Collaborators, Plan tasks, Verification checks, delivery settings, margin comments, agent exchanges, broadcasts, document reviews, deleted documents and subscribed agents draw `components/SectionError.tsx`, with every read of the part.
   The Pinned tab's `QueryError` uses the same focus rule through `useErrorControl`.
@@ -109,6 +114,9 @@ Each concern goes through one module (paths under `web/src/`):
   Another person is anyone but the first one signed in on that page (`takenOver` in `features/writes/write-store.ts`), also after a session that ended in between; the same person who signs in again keeps the page and the unsent words.
   The sign-in check can name the other person before the write store hears of it, and still names the first one while nobody is signed in, so each of the two is compared with the first person and not with the other.
   The abandoned sign-out check and the push device's owner check use that same query (`readWhoAmI` in `api/queries.ts`), cancelling its older fetch before they ask, so a confirmed new person or ended session reaches the shell even if every later read gets no answer.
+  The push device's check asks outside the lock that every tab shares, and reads the enrollment again before it removes one.
+  Work held for another tab's sign-out, or for one whose end is not known, goes only at that tab's word or at Dispatch's own `NO_IDENTITY`; any other 401, such as a proxy's, hides the page and keeps it.
+  While this tab's own sign-out request is out, any 401 counts as its end.
   A session that ended stays ended through a sign-in check that gets no answer, until a check names a person.
   Once another tab, or an answer of Dispatch, tells that somebody signed in or out (`askAfterSignInNews` in `api/query-client.ts`), a page that shows a person asks again until a check is answered, and in no other outage, since the Inbox's Retry and its number read the same check.
   The shell leaves the screen first, so that its composers keep their words for their owner; then the first person's writes stop and the draft stores change hands, so that no leave prompt asks the second person about them; then the page reloads, once, and shows a Reload button where it is still there after `SAVE_BOUND_MS`.

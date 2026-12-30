@@ -1,4 +1,10 @@
-import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  type QueryClient,
+  type QueryKey,
+  useQueries,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
@@ -30,44 +36,23 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
+import { type ReviewScope, useDrawnReview, useRetryRefusal } from "../doc/review-write";
 import type { VersionTextState } from "../doc/VersionView";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
-import { stillSendingText } from "../writes/write-words";
+import { useWrites } from "../writes/write-store";
 import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
+import {
+  APPROVAL_REQUEST_WORDS,
+  approvalSubject,
+  requestApprovalWrite,
+} from "./request-approval-write";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
-
-export const APPROVAL_REQUEST_WORDS = Object.freeze({
-  approve: "Approve",
-  approved: "Approved",
-  approving: "Approving…",
-  awaiting: "Awaiting approval",
-  await_you: "await you",
-  awaits_you: "awaits you",
-  documents: "Documents of this request",
-  edited:
-    "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
-  failed: "Could not send your approval.",
-  late: stillSendingText("approval", "recorded"),
-  made: "recorded",
-  newer:
-    "This request is for a newer version than the text shown here, which could not be refreshed. You can approve it once the text refreshes.",
-  newer_loading:
-    "This request is for a newer version than the text shown here. That version is loading now, and you can approve it once it is shown here.",
-  text_failed:
-    "The text of this request could not be loaded. You can approve it once it is shown here.",
-  text_loading:
-    "The text of this request is still loading. You can approve it once it is shown here.",
-  unreadable: "This document can no longer be read. You can approve it once it can be read again.",
-  unreadable_other:
-    "A document of this request can no longer be read. You can approve the request once it can be read again.",
-  what: "your approval",
-} as const);
 
 interface RequestDocument {
   readonly document: AskApprovalDocument;
@@ -197,6 +182,7 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
 
 interface ApprovePress extends AskPress {
   readonly at: FormRefusalPress;
+  readonly covers: ReviewScope;
   readonly names: string;
 }
 
@@ -205,10 +191,6 @@ function approvalFailureMessage(error: Error): string {
     return error.code === "ASK_EDITED" ? APPROVAL_REQUEST_WORDS.edited : error.message;
   }
   return APPROVAL_REQUEST_WORDS.failed;
-}
-
-function approvalSubject(askId: string): string {
-  return `approval:${askId}`;
 }
 
 function invalidateRequestDocuments(
@@ -244,12 +226,14 @@ export function ApprovalRequestReview({
   documents,
   onAnswered,
   text,
+  textRead,
 }: {
   artifact: Artifact;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   onAnswered: (askId: string) => void;
   text: VersionTextState;
+  textRead?: QueryKey;
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
@@ -263,9 +247,23 @@ export function ApprovalRequestReview({
     readonly askId: string;
     readonly error: Error;
   } | null>(null);
+  const lead = leadOf(artifact, documents);
+  const covers: ReviewScope = {
+    others: [
+      ...documents
+        .filter((document) => document !== lead)
+        .map(({ document }) => artifactQueryOptions(document.artifact_id).queryKey),
+      ...(textRead === undefined ? [] : [textRead]),
+    ],
+    read: artifactQueryOptions(artifact.id).queryKey,
+    requested:
+      lead === undefined ? null : { artifactId: artifact.id, version: lead.document.version },
+  };
+  useDrawnReview(approvalSubject(ask.id), covers, requestApprovalWrite);
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {
+    covers: (press) => press.covers,
     drawnFor: approvalSubject(ask.id),
     label: (press) => `Approval of ${press.names}`,
     made: APPROVAL_REQUEST_WORDS.made,
@@ -324,11 +322,12 @@ export function ApprovalRequestReview({
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;
-  const lead = leadOf(artifact, documents);
   const newer = asksNewer(artifact, documents);
   useReadOfNewer(newer, lead);
   const held = heldBecause(documents, lead, text, newer);
   const readRefusal = held === null ? null : APPROVAL_REQUEST_WORDS[held];
+  const writes = useWrites();
+  const keptRetryRefusal = useRetryRefusal(approve.kept?.id);
   const refusalId = useId();
   return (
     <>
@@ -362,6 +361,7 @@ export function ApprovalRequestReview({
               approve.mutate({
                 ask,
                 at: pressOn(refusalSurface, versions, (node) => button?.contains(node) === true),
+                covers,
                 names: documents.map(({ document }) => document.name).join(" and "),
               });
             })
@@ -414,7 +414,7 @@ export function ApprovalRequestReview({
           onDiscard={approve.kept.discard}
           onRetry={() => {
             const kept = approve.kept;
-            if (kept === undefined) return;
+            if (kept === undefined || writes.retryRefusal(kept.id) !== null) return;
             const button = approveButton.current;
             const notice = keptNotice.current;
             pressOn(
@@ -425,7 +425,7 @@ export function ApprovalRequestReview({
             );
             kept.retry();
           }}
-          refusal={readRefusal}
+          refusal={readRefusal ?? keptRetryRefusal}
           ref={keptNotice}
         />
       )}

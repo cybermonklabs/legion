@@ -2886,6 +2886,16 @@ test("Retry of reviews that never loaded stays in the Reviews dialog, held and w
 const readAs = (client: QueryClient, queryKey: QueryKey, queryFn: () => Promise<unknown>) =>
   act(() => client.fetchQuery({ queryFn, queryKey, retry: false, staleTime: 0 }).catch(() => {}));
 
+function storedForm({
+  detail,
+  key,
+  kind,
+  reviewScope,
+  subject,
+}: Record<string, unknown>): Record<string, unknown> {
+  return { detail, key, kind, reviewScope, subject };
+}
+
 function inCorner(name: "Discard" | "Retry"): HTMLElement {
   return within(screen.getByTestId("pending-writes")).getByRole("button", { name });
 }
@@ -2984,7 +2994,20 @@ test.each(
       await readAs(client, queryKey, () => Promise.reject(error()));
       await expectCornerHeld(user, review, why);
       kept = keptWriteOf(key);
-      expect(kept.detail).toEqual({ others: [], read: queryKey, requested: null });
+      expect(storedForm(kept)).toEqual({
+        detail: null,
+        key,
+        kind: "write",
+        reviewScope: { others: [], read: queryKey, requested: null },
+        subject: `review:${target.id}`,
+      });
+      expect(kept.request).toMatchObject({
+        body:
+          action === "Approve"
+            ? { state: "approved" }
+            : { reason: "Name the rollback step.", state: "changes_requested" },
+        method: "POST",
+      });
     } finally {
       act(() => writesOf(client).clear());
       before.unmount();
@@ -3048,7 +3071,13 @@ test.each(UNREAD_DOCUMENTS)(
       await expectCornerHeld(user, review, REVIEW_NOT_LOADED);
       await readAs(client, queryKey, () => Promise.reject(error()));
       await expectCornerHeld(user, review, why);
-      expect(keptWriteOf(key).detail).toEqual({ others: [], read: queryKey, requested: null });
+      expect(storedForm(keptWriteOf(key))).toEqual({
+        detail: null,
+        key,
+        kind: "write",
+        reviewScope: { others: [], read: queryKey, requested: null },
+        subject: `review:${target.id}`,
+      });
 
       await readAs(client, queryKey, async () => target);
       await user.click(inCorner("Retry"));

@@ -201,6 +201,7 @@ export function ReadingPaneHead({
         ]}
         approve={false}
         artifact={lead}
+        heldText={text === "drawn" ? undefined : text}
         onReviewFailed={() => reviews?.failed(ask.id)}
         onReviewSent={() => reviews?.sent(ask.id)}
         onReviewed={() => onAnswered(ask.id)}
@@ -275,6 +276,7 @@ export function ReadingPaneHead({
           documents={requestDocuments}
           onAnswered={onAnswered}
           text={text}
+          textRead={textRead}
         />
       )}
       {reviewDocument === undefined ? leadChip : null}

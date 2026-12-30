@@ -37,7 +37,6 @@ import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { useThreadOrder } from "../threads/thread-order";
 import {
-  APPROVAL_REQUEST_WORDS,
   RequestAwaits,
   requestDocumentsApproved,
   useRequestDocuments,
@@ -57,6 +56,7 @@ import {
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { APPROVAL_REQUEST_WORDS } from "./request-approval-write";
 import { ThreadPane } from "./ThreadPane";
 import { useAskThreadRead } from "./useAskThreadRead";
 
@@ -100,6 +100,7 @@ function QuestionCard({
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
+      threadSaysItsRead
       variant="full"
     />
   );
@@ -174,6 +175,7 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
         owner={ask.document}
         quote={{ key: quoteKey, ref: quoteRef }}
         repliesWhileOpen
+        saysItsRead
         thread={thread}
         uploadOwner={askUploadOwner(current, ask.document)}
       />

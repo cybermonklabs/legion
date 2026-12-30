@@ -686,6 +686,7 @@ const InboxCardRow = memo(function InboxCardRow({
         initialThread={{ ask, ...ask.thread }}
         initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
         onAnswered={onAnswered}
+        threadSaysItsRead
       />
     </InboxRowShell>
   );
@@ -3519,7 +3520,8 @@ function InboxBody({
       },
       when: () =>
         (!phonePage || !bulkBarShown) &&
-        (searchRef.current !== null || (phonePage && inbox.isSuccess && viewer !== undefined)) &&
+        (searchRef.current !== null ||
+          (phonePage && inbox.data !== undefined && !inboxRead.replaced && viewer !== undefined)) &&
         mode !== "reading",
     },
     {

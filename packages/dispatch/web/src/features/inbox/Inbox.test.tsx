@@ -30,7 +30,7 @@ import {
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import {
   afterTask,
   OWN_SEND_SIZES,
@@ -39,7 +39,7 @@ import {
   travel,
 } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
-import { expectReplaced, refusal } from "../../__tests__/kept-page";
+import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
@@ -11955,6 +11955,7 @@ function catchListAnchor(): { named: (id: string) => boolean; restore: () => voi
 }
 
 async function sendChangeRequest(user: UserEvent, requestChanges: HTMLElement): Promise<void> {
+  await waitFor(() => expect(requestChanges).not.toHaveAttribute("aria-disabled"));
   await user.click(requestChanges);
   const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
   await user.click(dialog.getByLabelText("Reason"));
@@ -11971,7 +11972,7 @@ test("Request changes from the column's chip marks its row as leaving until remo
     await held;
     return [...served];
   });
-  const reads = mockReviewColumnReads();
+  const reads = mockReviewColumnReads(REVIEWED_ROWS, REVIEWED_TEXT);
   const landing = Promise.withResolvers<ArtifactReview>();
   const createArtifactReview = answerArtifactReviews().mockReturnValue(landing.promise);
   const anchor = catchListAnchor();
@@ -12083,7 +12084,7 @@ test("when Dispatch refuses Request changes from the column's chip, the row and 
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([...REVIEWED_ROWS]);
-  const reads = mockReviewColumnReads();
+  const reads = mockReviewColumnReads(REVIEWED_ROWS, REVIEWED_TEXT);
   const refusal = Promise.withResolvers<never>();
   const createArtifactReview = answerArtifactReviews().mockReturnValue(refusal.promise);
   const anchor = catchListAnchor();
@@ -12829,6 +12830,82 @@ function narrowToPhone(): () => void {
   window_.happyDOM.setViewport({ width: 390 });
   return () => window_.happyDOM.setViewport({ width: was });
 }
+
+test.each([
+  ["on a phone", narrowToPhone],
+  ["beside the reading pane", widenToReadingPane],
+])(
+  "%s, f puts the focus in the search box while the list stands after a refresh that got no answer",
+  async (_layout, resize) => {
+    const user = userEvent.setup();
+    const width = resize();
+    const rows = [inboxIssue("ask-a", "CORE-1", "Ship it?")];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = renderInbox("/", { client });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+      getInbox.mockRejectedValue(noAnswer());
+      await act(() => client.refetchQueries({ queryKey: ["inbox"] }));
+      await screen.findByText("Could not refresh your inbox. Showing what was last loaded.");
+      expect(rowIds()).toEqual(["ask-a"]);
+
+      await user.keyboard("f");
+      const box = screen.queryByRole("searchbox", { name: "Search asks" });
+      expect(box === null ? "no search box" : focusedName(box, "the search box")).toBe(
+        "the search box"
+      );
+    } finally {
+      unmount();
+      client.clear();
+      width();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test.each([
+  ["before the Inbox's first answer", undefined],
+  ["while Dispatch refuses the Inbox", refusal],
+])("on a phone, f opens no search box %s", async (_when, ending) => {
+  const user = userEvent.setup();
+  const width = narrowToPhone();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Ship it?")];
+  const answer = Promise.withResolvers<InboxRow[]>();
+  const getInbox = spyOn(api, "getInbox").mockReturnValue(answer.promise);
+  const getAsk = mockAskReads(rows);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { unmount } = renderInbox("/", { client });
+  try {
+    await screen.findByLabelText("Loading your inbox");
+    if (ending !== undefined) {
+      await act(async () => answer.resolve(rows));
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+      getInbox.mockRejectedValue(ending());
+      await act(() => client.refetchQueries({ queryKey: ["inbox"] }));
+      await screen.findByText("Could not load your inbox.");
+    }
+
+    await user.keyboard("f");
+    expect(screen.queryByRole("searchbox", { name: "Search asks" })).toBeNull();
+
+    getInbox.mockResolvedValue(rows);
+    await act(async () => answer.resolve(rows));
+    await act(() => client.refetchQueries({ queryKey: ["inbox"] }));
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+    expect(screen.queryByRole("searchbox", { name: "Search asks" })).toBeNull();
+  } finally {
+    unmount();
+    client.clear();
+    width();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
 
 async function renderPhoneInbox(): Promise<() => void> {
   const widthWas = narrowToPhone();

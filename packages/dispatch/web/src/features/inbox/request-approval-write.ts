@@ -1,0 +1,118 @@
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+
+import { readState } from "../../api/page-error";
+import { inboxQuery } from "../../api/queries";
+import type { InboxRow } from "../../api/types";
+import { approvalDocuments } from "../doc/form-refusals";
+import {
+  isVersionText,
+  keptScope,
+  namesNewer,
+  type ReviewScope,
+  scopeDrawn,
+  storedAsPlain,
+} from "../doc/review-write";
+import { defineWriteKind, plainWrite } from "../writes/write-store";
+import { stillSendingText } from "../writes/write-words";
+
+export const APPROVAL_REQUEST_WORDS = Object.freeze({
+  approve: "Approve",
+  approved: "Approved",
+  approving: "Approving…",
+  awaiting: "Awaiting approval",
+  await_you: "await you",
+  awaits_you: "awaits you",
+  documents: "Documents of this request",
+  edited:
+    "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
+  failed: "Could not send your approval.",
+  late: stillSendingText("approval", "recorded"),
+  made: "recorded",
+  newer:
+    "This request is for a newer version than the text shown here, which could not be refreshed. You can approve it once the text refreshes.",
+  newer_loading:
+    "This request is for a newer version than the text shown here. That version is loading now, and you can approve it once it is shown here.",
+  newer_unshown:
+    "This request is for a newer version than the text you approved. Open the request in your Inbox to read that version.",
+  not_loaded:
+    "The documents of this request have not loaded here yet. Open the request in your Inbox, and you can retry once they load.",
+  text_failed:
+    "The text of this request could not be loaded. You can approve it once it is shown here.",
+  text_loading:
+    "The text of this request is still loading. You can approve it once it is shown here.",
+  unreadable: "This document can no longer be read. You can approve it once it can be read again.",
+  unreadable_other:
+    "A document of this request can no longer be read. You can approve the request once it can be read again.",
+  what: "your approval",
+} as const);
+
+const APPROVAL_SUBJECT = "approval:";
+
+export function approvalSubject(askId: string): string {
+  return `${APPROVAL_SUBJECT}${askId}`;
+}
+
+function asRequestedNow(client: QueryClient, subject: string, kept: ReviewScope): ReviewScope {
+  const askId = subject.slice(APPROVAL_SUBJECT.length);
+  const rows = client.getQueryData<InboxRow[]>(inboxQuery().queryKey);
+  const documents = approvalDocuments(rows?.find(({ id }) => id === askId)?.approval);
+  const lead = documents.find(({ artifact_id }) => artifact_id === kept.requested?.artifactId);
+  if (lead === undefined) return kept;
+  return {
+    ...kept,
+    others: [
+      ...kept.others,
+      ...documents
+        .filter((document) => document !== lead)
+        .map(({ artifact_id }) => ["artifact", artifact_id]),
+    ],
+    requested: { artifactId: lead.artifact_id, version: lead.version },
+  };
+}
+
+function retryHeldBecause(
+  client: QueryClient,
+  { others, read, requested }: ReviewScope,
+  drawn: boolean,
+  stopped: boolean
+): keyof typeof APPROVAL_REQUEST_WORDS | null {
+  const kindOf = (queryKey: QueryKey) => readState(client, queryKey).kind;
+  const texts = others.filter(isVersionText);
+  if ([read, ...texts].some((queryKey) => kindOf(queryKey) === "refused")) return "unreadable";
+  if (others.some((queryKey) => kindOf(queryKey) === "refused")) return "unreadable_other";
+  if (requested !== null && namesNewer(client, requested)) {
+    if (!drawn) return "newer_unshown";
+    return kindOf(read) === "old" ? "newer" : "newer_loading";
+  }
+  if (!stopped) return null;
+  const missing = (drawn ? texts : [read, ...others]).filter(
+    (queryKey) => client.getQueryData(queryKey) === undefined
+  );
+  if (missing.length === 0) return null;
+  if (!drawn) return "not_loaded";
+  return missing.some((queryKey) => kindOf(queryKey) === "failed") ? "text_failed" : "text_loading";
+}
+
+export const requestApprovalWrite = defineWriteKind<ReviewScope>({
+  adopts: (kept) => {
+    const { detail, kind, reviewScope, subject } = kept;
+    return kind === plainWrite.name &&
+      detail === null &&
+      subject?.startsWith(APPROVAL_SUBJECT) === true &&
+      keptScope(reviewScope)
+      ? { ...kept, detail: reviewScope, kind: "request-approval" }
+      : undefined;
+  },
+  kept: keptScope,
+  name: "request-approval",
+  retryRefusal: (client, { detail, status, subject = "" }) => {
+    const held = retryHeldBecause(
+      client,
+      asRequestedNow(client, subject, detail),
+      scopeDrawn(client, subject),
+      status === "refused"
+    );
+    return held === null ? null : APPROVAL_REQUEST_WORDS[held];
+  },
+  storedAs: storedAsPlain,
+});

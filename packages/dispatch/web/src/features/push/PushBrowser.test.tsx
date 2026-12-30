@@ -11,6 +11,7 @@ import { plugin } from "bun";
 
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { noAnswer } from "../../__tests__/kept-page";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api } from "../../api/client";
 import { asksWaitingCountQuery, whoAmIQuery } from "../../api/queries";
@@ -20,7 +21,7 @@ import { renderApp } from "../../app-sign-out-fixture";
 import { answerDraft, setAnswerDraft } from "../inbox/answer-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { signedInLogin } from "../writes/write-store";
-import { pushDeviceQuery } from "./browser-push";
+import { enablePush, pushDeviceQuery } from "./browser-push";
 import { PushBrowser } from "./PushBrowser";
 import "../margin/Margin";
 
@@ -50,12 +51,17 @@ function browserProperty(target: object, name: string, value: unknown): () => vo
   };
 }
 
+const PUBLIC_KEY = "AQID";
+
 const named = (login: string): AuthenticatedUser => ({ event_head: "9", kind: "user", login });
 
 function carolsDevice(lock: (run: () => Promise<unknown>) => Promise<unknown> = (run) => run()) {
   let enrolled: string | null = "carol";
   let unsubscribed = 0;
   const subscription = {
+    endpoint: "https://push.example.test/device",
+    options: { applicationServerKey: Uint8Array.from([1, 2, 3]).buffer },
+    toJSON: () => ({ keys: { auth: "auth", p256dh: "p256dh" } }),
     unsubscribe: async () => {
       unsubscribed += 1;
       return true;
@@ -63,7 +69,10 @@ function carolsDevice(lock: (run: () => Promise<unknown>) => Promise<unknown> = 
   };
   const registration = {
     getNotifications: async () => [],
-    pushManager: { getSubscription: async () => subscription },
+    pushManager: {
+      getSubscription: async () => subscription,
+      subscribe: async () => subscription,
+    },
   };
   const restores = [
     browserProperty(globalThis, "dispatchPushLabel", {
@@ -73,13 +82,23 @@ function carolsDevice(lock: (run: () => Promise<unknown>) => Promise<unknown> = 
       },
     }),
     browserProperty(globalThis, "PushManager", class {}),
-    browserProperty(globalThis, "Notification", { permission: "granted" }),
-    browserProperty(navigator, "serviceWorker", { getRegistration: async () => registration }),
+    browserProperty(globalThis, "Notification", {
+      permission: "granted",
+      requestPermission: async () => "granted",
+    }),
+    browserProperty(navigator, "serviceWorker", {
+      getRegistration: async () => registration,
+      ready: Promise.resolve(registration),
+      register: async () => registration,
+    }),
     browserProperty(navigator, "locks", {
       request: (_name: string, run: () => Promise<unknown>) => lock(run),
     }),
   ];
   return {
+    enroll: async (login: string) => {
+      enrolled = login;
+    },
     restore: () => {
       for (const restore of restores.reverse()) restore();
     },
@@ -185,6 +204,131 @@ for (const { newer, left } of [
       client.clear();
       device.restore();
       identity.mockRestore();
+    }
+  });
+}
+
+function takingTurns(): (run: () => Promise<unknown>) => Promise<unknown> {
+  let last: Promise<unknown> = Promise.resolve();
+  return (run) => {
+    const turn = last.then(run);
+    last = turn.catch(() => undefined);
+    return turn;
+  };
+}
+
+async function endsMeanwhile(work: Promise<unknown>): Promise<boolean> {
+  let ended = false;
+  const end = () => {
+    ended = true;
+  };
+  work.then(end, end);
+  for (let turn = 0; turn < 100 && !ended; turn += 1) await realTurn();
+  return ended;
+}
+
+async function checkingCarolsDevice() {
+  const answer = Promise.withResolvers<AuthenticatedUser>();
+  let checks = 0;
+  const spies = [
+    spyOn(api, "whoAmI").mockImplementation(() => {
+      checks += 1;
+      return answer.promise;
+    }),
+    spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: PUBLIC_KEY }),
+    spyOn(api, "postPushSubscription").mockResolvedValue({ id: "device" }),
+    spyOn(api, "deletePushSubscription").mockResolvedValue({ value: null }),
+  ];
+  const device = carolsDevice(takingTurns());
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.mount();
+  client.setQueryData(whoAmIQuery().queryKey, named("alice"));
+  const stop = new QueryObserver(client, whoAmIQuery()).subscribe(() => {});
+  const read = client.fetchQuery(pushDeviceQuery("alice"));
+  await onRealTurns(() => checks === 1, "the push device read to check its owner");
+  return {
+    answer,
+    client,
+    device,
+    end: async (...work: Promise<unknown>[]) => {
+      answer.resolve(named("alice"));
+      await Promise.allSettled([read, ...work]);
+      stop();
+      client.unmount();
+      client.clear();
+      device.restore();
+      for (const spy of spies) spy.mockRestore();
+    },
+    read,
+  };
+}
+
+for (const [waits, wait, go] of [
+  ["its answer is out", async () => {}, () => {}],
+  [
+    "a newer check waits for the network",
+    async (client: QueryClient) => {
+      onlineManager.setOnline(false);
+      void askSignInAgain(client);
+      await onRealTurns(
+        () => client.getQueryState(whoAmIQuery().queryKey)?.fetchStatus === "paused",
+        "the newer check to wait for the network"
+      );
+    },
+    () => onlineManager.setOnline(true),
+  ],
+  [
+    "a newer check waits for a hidden page to show",
+    async (client: QueryClient) => {
+      void client.cancelQueries({ queryKey: ["whoami"] });
+      await pauseRead(client, whoAmIQuery().queryKey);
+    },
+    resumeReads,
+  ],
+] as const) {
+  test(`a push device's identity check holds no browser lock while ${waits}, and then removes an enrollment still another login's`, async () => {
+    const online = onlineManager.isOnline();
+    const { answer, client, device, end, read } = await checkingCarolsDevice();
+    let other: Promise<unknown> = Promise.resolve();
+    try {
+      await wait(client);
+      other = navigator.locks.request("dispatch-push", async () => {});
+      expect(await endsMeanwhile(other), "the lock's next user waits for the check").toBe(true);
+      expect(device.seen()).toEqual({ enrolled: "carol", unsubscribed: 0 });
+
+      go();
+      answer.resolve(named("alice"));
+      expect((await read).on).toBe(false);
+      expect(device.seen()).toEqual({ enrolled: null, unsubscribed: 1 });
+    } finally {
+      go();
+      onlineManager.setOnline(online);
+      await end(other);
+    }
+  });
+}
+
+for (const [change, answered, left] of [
+  ["turned on for the same login", "alice", { enrolled: "alice", on: true, unsubscribed: 1 }],
+  ["turned on for the same login", "no answer", { enrolled: "alice", on: true, unsubscribed: 1 }],
+  ["enrolled for a third login", "alice", { enrolled: "dave", on: false, unsubscribed: 0 }],
+] as const) {
+  test(`a push device ${change} while its identity check runs keeps that enrollment (check: ${answered})`, async () => {
+    const { answer, device, end, read } = await checkingCarolsDevice();
+    const other =
+      left.enrolled === "alice"
+        ? enablePush(PUBLIC_KEY, "alice")
+        : navigator.locks.request("dispatch-push", () => device.enroll("dave"));
+    try {
+      expect(await endsMeanwhile(other), "the enrollment waits for the check").toBe(true);
+      if (answered === "alice") answer.resolve(named("alice"));
+      else answer.reject(noAnswer());
+      const { on } = await read;
+      expect({ ...device.seen(), on }).toEqual(left);
+    } finally {
+      await end(other);
     }
   });
 }

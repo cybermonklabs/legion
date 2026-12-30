@@ -70,9 +70,9 @@ function without<V>(entries: ReadonlyMap<string, V>, askId: string): Map<string,
 
 let nextPressOrder = 0;
 
-export function useAskWrites<TData, P, TContext = unknown>(
+export function useAskWrites<TData, P, TContext = unknown, D = null>(
   askIdOf: (press: P) => string,
-  options: KeyedWriteOptions<TData, P, TContext>,
+  options: KeyedWriteOptions<TData, P, TContext, D>,
   keepsLanded?: (askId: string) => boolean
 ): AskWrites<P> {
   const [newest, setNewest] = useState<ReadonlyMap<string, AskPressState<P>>>(() => new Map());
@@ -94,7 +94,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
         state: "landed",
       });
     });
-  const { again, mutate, owns, stopped } = useKeyedWrite<TData, P, TContext>({
+  const { again, mutate, owns, stopped } = useKeyedWrite<TData, P, TContext, D>({
     ...options,
     onError: (error, press, result, context) => {
       options.onError?.(error, press, result, context);

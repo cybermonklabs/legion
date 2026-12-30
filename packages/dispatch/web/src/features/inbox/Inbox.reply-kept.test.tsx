@@ -1,11 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { Link } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { focusedName } from "../../__tests__/held-press";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -23,7 +25,9 @@ import {
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
+  Artifact,
   Ask,
+  AskRead,
   Comment,
   GraphReferences,
   InboxRow,
@@ -33,14 +37,17 @@ import type {
 } from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
+import { markPendingAskThreadInvalidation } from "./ask-thread-freshness";
 import { answerEntry, answersPage } from "./done-fixture";
 import {
   installInboxApiMocks,
   issueAsk,
   mockAskReads,
   mockCommentThreadReads,
+  postedComment,
 } from "./inbox-fixture";
 import {
   address,
@@ -131,6 +138,7 @@ function threadAboveAsk() {
       await settle(client);
     },
     createComment,
+    listMyReplies,
     land: async (client: QueryClient, words: string) => {
       await act(async () => {
         sent.resolve({
@@ -1700,6 +1708,64 @@ test("reply access: a refused loaded row cannot survive the pointer press that h
 });
 
 test.each([
+  ["Blocked on you", "button", /^Blocked on you/, "All"],
+  ["one agent's questions", "link", "One agent", "Every agent"],
+  ["Done", "button", "Done", "Done"],
+] as const)(
+  "reply access: a thread kept beside the list while the reader chooses %s leaves the column once its refresh is refused, and the typed reply is there when access returns",
+  async (_filter, role, narrowed, widened) => {
+    const user = userEvent.setup();
+    const width = widenToReadingPane();
+    const reads = threadAboveAsk();
+    const client = new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const { unmount } = renderInbox("/", {
+      beside: (
+        <>
+          <Link to={buildInboxPath({ agent: "session-1", item: THREAD })}>One agent</Link>
+          <Link to={buildInboxPath({ item: THREAD })}>Every agent</Link>
+        </>
+      ),
+      client,
+      main: true,
+    });
+    const drawn = () => ({
+      box: screen.queryAllByRole("textbox", { name: "Reply" }).length,
+      send: screen.queryAllByRole("button", { name: "Send" }).length,
+      text: screen.queryAllByText("The retry budget is too small.").length,
+    });
+    try {
+      const box = await reads.open(user);
+      await user.click(box);
+      await user.keyboard("Raise it");
+      const refresh = Promise.withResolvers<MyRepliesResponse>();
+      reads.listMyReplies.mockReturnValueOnce(refresh.promise);
+      act(() => void client.refetchQueries({ queryKey: inboxThreadsQuery().queryKey }));
+
+      await user.click(screen.getByRole(role, { name: narrowed }));
+      await waitFor(() => expect(rowIds()).not.toContain(THREAD));
+      expect(drawn()).toEqual({ box: 1, send: 1, text: 1 });
+      expect(box).toHaveValue("Raise it");
+
+      await act(async () => refresh.reject(refusal()));
+      await afterFrameAndTasks();
+      expect(drawn()).toEqual({ box: 0, send: 0, text: 0 });
+
+      await user.click(screen.getByRole(role, { name: widened }));
+      const again = await reads.open(user);
+      expect(drawn()).toEqual({ box: 1, send: 1, text: 1 });
+      expect(again).toHaveValue("Raise it");
+    } finally {
+      unmount();
+      client.clear();
+      width();
+      reads.restore();
+    }
+  }
+);
+
+test.each([
   ["answers", "refusal", true],
   ["dismissed", "refusal", true],
   ["answers", "no answer", false],
@@ -1771,6 +1837,218 @@ test.each([
         REPLY_READ_WAIT
       );
       await waitFor(() => expect(retry.isConnected).toBe(false), REPLY_READ_WAIT);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+const EARLIER_REPLY = "The orders table needs it.";
+const SENT_REPLY = "Which migration needs the extra week?";
+
+const OPTIONS: Partial<InboxRow> = { options: [{ label: "Ship" }, { label: "Hold" }] };
+const APPROVAL: Partial<InboxRow> = {
+  approval: {
+    artifact_id: "artifact-1",
+    documents: null,
+    name: "spec.md",
+    requested_version: 4,
+    version: 4,
+  },
+  approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+  kind: "approval",
+};
+
+const INLINE_REPLIES = [
+  {
+    place: "a question in the reading pane",
+    box: "Ask a question back",
+    of: OPTIONS,
+    pane: true,
+    send: "Ask back",
+  },
+  {
+    place: "an approval request in the reading pane",
+    box: "Reply",
+    of: APPROVAL,
+    pane: true,
+    send: "Reply",
+  },
+  {
+    place: "a question's card in the drawer",
+    box: "Ask a question back",
+    of: OPTIONS,
+    pane: false,
+    send: "Ask back",
+  },
+];
+
+const INLINE_REPLY_ENDINGS = [
+  { ends: "gets no answer", ending: noAnswer },
+  { ends: "is refused", ending: refusal },
+];
+
+function inlineReplies({
+  earlier,
+  of,
+  pane,
+  readAtOnce = false,
+}: {
+  earlier: readonly string[];
+  of: Partial<InboxRow>;
+  pane: boolean;
+  readAtOnce?: boolean;
+}) {
+  const row = inboxIssue("ask-a", "CORE-1", "Which approach?", of);
+  const threadOf = (bodies: readonly string[]) => ({
+    ...row.thread,
+    replies: bodies.map((body) => ({ ...postedComment("CORE-1", row.id, body), id: body })),
+  });
+  const ask = { ...row, thread: threadOf(earlier) };
+  let read: () => Promise<AskRead> = () => Promise.reject(noAnswer());
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const getAsk = spyOn(api, "getAsk").mockImplementation(() => read());
+  const mocks = [
+    getAsk,
+    spyOn(api, "getInbox").mockImplementation(async () => {
+      if (readAtOnce) markPendingAskThreadInvalidation(client, ask.id);
+      return [ask];
+    }),
+    spyOn(api, "getArtifact").mockReturnValue(Promise.withResolvers<Artifact>().promise),
+    mockIssueReads(),
+    answerIssueComments().mockResolvedValue(postedComment("CORE-1", ask.id, SENT_REPLY)),
+  ];
+  const width = pane ? widenToReadingPane() : undefined;
+  const stopFixup = emulateChromiumFocusFixup();
+  const drawn = () => ({
+    earlier: screen.queryAllByText(EARLIER_REPLY).length,
+    failed: screen.queryAllByText("Could not load the replies.").length,
+    old: screen.queryAllByText("Could not refresh the replies. Showing what was last loaded.")
+      .length,
+    sent: screen.queryAllByText(SENT_REPLY).length,
+  });
+  const settled = async () => {
+    await waitFor(
+      () =>
+        expect(client.getQueryState(["ask-thread", ask.id])).toMatchObject({
+          fetchStatus: "idle",
+          status: "error",
+        }),
+      REPLY_READ_WAIT
+    );
+    await afterFrameAndTasks();
+  };
+  return {
+    drawn,
+    failWith: (ending: () => ApiError) => {
+      read = () => Promise.reject(ending());
+    },
+    open: async () => {
+      renderInbox("/?group=none", { client, main: true, pane });
+      await waitFor(() => expect(rowIds()).toEqual([ask.id]));
+      return pane ? await screen.findByTestId("inbox-pane") : shortRow(ask.id);
+    },
+    restore: () => {
+      cleanup();
+      client.clear();
+      stopFixup();
+      width?.();
+      for (const mock of mocks) mock.mockRestore();
+    },
+    retryInVain: async (user: UserEvent, words: string) => {
+      const retry = within(replyFailureLine(words)).getByRole("button", { name: "Retry" });
+      const before = getAsk.mock.calls.length;
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(getAsk).toHaveBeenCalledTimes(before + 1), REPLY_READ_WAIT);
+      await settled();
+      expect(focusedName(retry, "Retry")).toBe("Retry");
+    },
+    retryUntilRead: async (
+      user: UserEvent,
+      place: HTMLElement,
+      words: string,
+      bodies: readonly string[]
+    ) => {
+      const retry = within(replyFailureLine(words)).getByRole("button", { name: "Retry" });
+      const recovery = Promise.withResolvers<AskRead>();
+      read = () => recovery.promise;
+      const before = getAsk.mock.calls.length;
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect({
+        focused: focusedName(retry, "Retry"),
+        held: retry.getAttribute("aria-disabled"),
+        words: retry.textContent,
+      }).toEqual({ focused: "Retry", held: "true", words: "Retrying…" });
+      await user.keyboard("{Enter}");
+      expect(getAsk).toHaveBeenCalledTimes(before + 1);
+      await act(async () => recovery.resolve({ ask: row, ...threadOf(bodies) }));
+      await afterFrameAndTasks();
+      expect(retry.isConnected).toBe(false);
+      expect(place.contains(document.activeElement), document.activeElement?.tagName).toBe(true);
+    },
+    settled,
+  };
+}
+
+test.each(
+  INLINE_REPLIES.flatMap((inline) =>
+    INLINE_REPLY_ENDINGS.flatMap((read) => [
+      { ...inline, ...read, earlier: [EARLIER_REPLY], held: "replies" },
+      { ...inline, ...read, earlier: [], held: "no replies" },
+    ])
+  )
+)(
+  "inline replies: $place with $held says so in one line with a Retry when the read after a send $ends, until a read answers",
+  async ({ box, earlier, ending, of, pane, send }) => {
+    const user = userEvent.setup();
+    const page = inlineReplies({ earlier, of, pane });
+    try {
+      const place = await page.open();
+      await user.click(await within(place).findByRole("textbox", { name: box }));
+      await user.paste(SENT_REPLY);
+      expect(page.drawn().earlier).toBe(earlier.length);
+      page.failWith(ending);
+      await user.click(within(place).getByRole("button", { name: send }));
+      await page.settled();
+      const failed =
+        ending === refusal
+          ? { earlier: 0, failed: 1, old: 0, sent: 0 }
+          : { earlier: earlier.length, failed: 0, old: 1, sent: 0 };
+      expect(page.drawn()).toEqual(failed);
+
+      const words =
+        ending === refusal ? "Could not load the replies." : "Could not refresh the replies.";
+      page.failWith(noAnswer);
+      await page.retryInVain(user, words);
+      expect(page.drawn()).toEqual(failed);
+
+      await page.retryUntilRead(user, place, words, [...earlier, SENT_REPLY]);
+      expect(page.drawn()).toEqual({ earlier: earlier.length, failed: 0, old: 0, sent: 1 });
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each(
+  INLINE_REPLIES.flatMap((inline) => INLINE_REPLY_ENDINGS.map((read) => ({ ...inline, ...read })))
+)(
+  "inline replies: $place whose first read $ends shows the error with a Retry in place of its replies, until a read answers",
+  async ({ ending, of, pane }) => {
+    const user = userEvent.setup();
+    const page = inlineReplies({ earlier: [EARLIER_REPLY], of, pane, readAtOnce: true });
+    page.failWith(ending);
+    try {
+      const place = await page.open();
+      await page.settled();
+      expect(page.drawn()).toEqual({ earlier: 0, failed: 1, old: 0, sent: 0 });
+      await page.retryUntilRead(user, place, "Could not load the replies.", [EARLIER_REPLY]);
+      expect(page.drawn()).toEqual({ earlier: 1, failed: 0, old: 0, sent: 0 });
     } finally {
       page.restore();
     }

@@ -80,6 +80,7 @@ import {
 import { reviewReadKeys } from "./review-reads";
 import {
   REQUEST_IS_NEWER,
+  REVIEW_TEXT_HELD,
   type ReviewScope,
   reviewRefusal,
   reviewSubject,
@@ -393,6 +394,7 @@ export type ApprovalChipProps = ApprovalChipLook & {
   actionsDocument?: string;
   alsoReads?: readonly QueryKey[];
   approve?: boolean;
+  heldText?: keyof typeof REVIEW_TEXT_HELD;
   requestedVersion?: number;
   artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
   showActions?: boolean;
@@ -416,6 +418,7 @@ export function ApprovalChip({
   alsoReads = [],
   approve = true,
   artifact,
+  heldText,
   keepActionsTogether = false,
   layout = "inline",
   onReviewFailed,
@@ -450,7 +453,8 @@ export function ApprovalChip({
         ? null
         : { artifactId: artifact.id, version: requestedVersion },
   };
-  const refusalNow = () => reviewRefusal(queryClient, scope);
+  const textRefusal = heldText === undefined ? null : REVIEW_TEXT_HELD[heldText];
+  const refusalNow = () => reviewRefusal(queryClient, scope) ?? textRefusal;
   const refusal = useReadsRefusal(refusalNow);
   useDrawnReview(drawsActions ? reviewSubject(artifact.id) : undefined, scope);
   const refusalId = useId();
@@ -775,7 +779,7 @@ export function ApprovalChip({
       {drawsActions && refusal !== null ? (
         <p
           className={
-            refusal === REQUEST_IS_NEWER
+            refusal === REQUEST_IS_NEWER || refusal === textRefusal
               ? "sr-only"
               : `basis-full min-w-0 text-xs ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`
           }

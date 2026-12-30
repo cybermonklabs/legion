@@ -230,9 +230,11 @@ export function useInboxThreadRows({
     committedOutcome.current = shownOutcome;
   }, [shownOutcome]);
   const readableRow = (row: InboxListRow): InboxListRow | undefined => {
-    if (!reads || row.kind === "ask") return row;
-    if (!done) return threadsRead.kind === "refused" ? undefined : row;
-    if (row.kind === "thread") return dismissedRead.kind === "refused" ? undefined : row;
+    if (row.kind === "ask") return row;
+    if (row.kind === "thread") {
+      const source = row.thread.dismissed_at === undefined ? threadsRead : dismissedRead;
+      return source.kind === "refused" ? undefined : row;
+    }
     if (answersRead.kind === "refused") {
       return dismissedRead.kind === "refused" || row.answered.thread === undefined
         ? undefined
