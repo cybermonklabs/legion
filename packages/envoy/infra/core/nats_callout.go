@@ -92,6 +92,11 @@ func (a Authorization) validateCallout() error {
 		if err := a.Callout.validate(a); err != nil {
 			return err
 		}
+		if a.StreamsOperatorMade {
+			if err := a.refuseWiderService("streamsOperatorMade"); err != nil {
+				return err
+			}
+		}
 		for i, u := range a.Users {
 			if a.StreamsOperatorMade && u.NKey != "" && u.Name != a.Callout.ServiceUser && len(a.renderedPublish(u).Allow) == 0 {
 				return fmt.Errorf("%s %q: beside a callout, with the streams operator-made (streamsOperatorMade), a static user publishes no stream create, update, delete or restore, and it holds nothing else to publish; nats-server reads an empty publish allow list as every subject", u.label(i), u.Name)
@@ -109,10 +114,8 @@ func (a Authorization) validateCallout() error {
 			return InputErrorf("privateProjects", "privateProjects: %s %q is noAuthUser: a client presenting no credential would become it while a project is private", u.label(i), u.Name)
 		}
 	}
-	service, _ := a.user(a.Callout.ServiceUser)
-	if field, entry, wide := serviceGrantRefusal(service); wide {
-		return InputErrorf("privateProjects", "privateProjects: callout.serviceUser %q: %s %q is wider than the auth service's grant, which subscribes %s and publishes only its replies under %s; with a wider grant the service user is a client that connects past the auth service",
-			service.Name, field, entry, CalloutRequestSubject, CalloutReplyPrefix)
+	if err := a.refuseWiderService("privateProjects"); err != nil {
+		return err
 	}
 	for i, u := range a.Users {
 		if u.Name == a.Callout.ServiceUser {
@@ -133,6 +136,15 @@ func (a Authorization) renderedPublish(u User) *Rules {
 	}
 	narrowed := natsgrant.ForCallout(natsgrant.Permissions{Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny})
 	return &Rules{Allow: narrowed.Publish, Deny: narrowed.PublishDeny}
+}
+
+func (a Authorization) refuseWiderService(setting string) error {
+	service, _ := a.user(a.Callout.ServiceUser)
+	if field, entry, wide := serviceGrantRefusal(service); wide {
+		return InputErrorf(setting, "%s: callout.serviceUser %q: %s %q is wider than the auth service's grant, which subscribes %s and publishes only its replies under %s; with a wider grant the service user is a client that connects past the auth service",
+			setting, service.Name, field, entry, CalloutRequestSubject, CalloutReplyPrefix)
+	}
+	return nil
 }
 
 func serviceGrantRefusal(u User) (field, entry string, wide bool) {
