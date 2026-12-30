@@ -28,11 +28,6 @@ const PullRequestHeadsLock = `select pg_advisory_xact_lock(key)
 	from (select distinct ` + PullRequestHeadLockKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 
-// PullRequestHeadRowsLock locks repository and pull request pairs in key order.
-const PullRequestHeadRowsLock = `select pg_advisory_xact_lock(key)
-	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
-		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
-
 // SessionOwnerLock is the namespace for changes to a person's session ownership.
 const SessionOwnerLock = "dispatch-session-owner"
 
