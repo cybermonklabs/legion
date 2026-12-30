@@ -119,6 +119,7 @@ export function FramedPicture({ caption, src }: { caption: string; src: string }
     );
   }
   return (
+    // biome-ignore lint/plugin/native-control: the picture itself is the control that opens it at full size; the design Button takes a text label and no className
     <button className="block size-full" type="button">
       <BlockPicture caption={caption} framed onError={() => setFailed(true)} src={src} />
     </button>
