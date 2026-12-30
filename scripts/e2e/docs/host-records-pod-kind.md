@@ -15,7 +15,7 @@ It uses the real pinned host, the packed plugin and a scripted model without a c
 The worker image must contain the selected source commit and production packed plugins.
 The script checks the OCI revision label, `legion version`, and for each selected host:
 
-- Claude Code: `/opt/legion/claude-code/package.json` pins `@anthropic-ai/claude-code` 2.1.311, and `/opt/legion/claude-envoy/dist/build-commit` matches `HEAD`.
+- Claude Code: `/opt/legion/claude-code/package.json` pins the `@anthropic-ai/claude-code` that `.claude-code-pin` names, and `/opt/legion/claude-envoy/dist/build-commit` matches `HEAD`.
 
 - Oh My Pi: `/opt/omp/bin/omp --version` matches `.omp-pin`, and `/opt/legion/pi-envoy/dist/build-commit` matches `HEAD`.
 

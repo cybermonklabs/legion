@@ -10,6 +10,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natscred"
@@ -116,6 +117,7 @@ type bootConfig struct {
 	agentsBootConfig
 	InvocationsDeclared bool
 	OutboxLaneWindow    int
+	SessionCopyForm     subjectnames.SessionCopyForm
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
