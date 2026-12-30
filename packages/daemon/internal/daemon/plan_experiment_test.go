@@ -9,11 +9,13 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -138,7 +140,7 @@ var experimentTitles = [...]string{
 	"Profiles show avatar thumbnails",
 }
 
-const ownersPlan = ":::plan_task{#a steps=\"implementer reviewer\"}\nBuild the widget.\n:::\n"
+const ownersPlan = ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n"
 
 type drawnIssue struct {
 	key           string
@@ -182,12 +184,37 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
 		r.approve(issue.PrimaryArtifactID)
 	}
-	for _, issue := range created {
-		settled(t, r.d, "start the first step of "+issue.Key, func(s api.State) bool {
-			started := s.Issues[issue.Key].Phase
-			return started != "" && started != phase.Admitted
-		})
+	views := make([]dispatch.WorkflowSnapshot, len(created))
+	started := testwait.Holds(40*time.Second, 200*time.Millisecond, func() bool {
+		all := true
+		for i, issue := range created {
+			views[i] = dispatch.WorkflowSnapshot{}
+			dispatchCall(t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &views[i])
+			all = all && views[i].Plan != nil && slices.ContainsFunc(views[i].Tasks, func(s dispatch.WorkflowTaskSlot) bool { return s.Attempt != "" })
+		}
+		return all
+	})
+	for i, issue := range created {
+		view := views[i]
+		plan := "none"
+		if view.Plan != nil {
+			var tasks []string
+			for _, task := range view.Plan.Tasks {
+				tasks = append(tasks, task.ID+":"+task.Role+":"+task.Agent)
+			}
+			plan = fmt.Sprintf("source=%s group=%s gen=%d tasks=%v", view.Plan.Source, view.Plan.Group, view.Plan.Generation, tasks)
+		}
+		var slots []string
+		for _, slot := range view.Tasks {
+			slots = append(slots, fmt.Sprintf("%s/%s/%s attempt=%q ready=%t cancelled=%t", slot.ID, slot.Key, slot.Role, slot.Attempt, slot.Ready, slot.Cancelled))
+		}
+		var planTask string
+		if view.PlanTask != nil {
+			planTask = fmt.Sprintf("%+v", *view.PlanTask)
+		}
+		t.Logf("EXPLORE %s started=%t status=%s answers=%+v plan={%s} slots=%v planTask=%s", issue.Key, started, view.Status, issues[i].answers, plan, slots, planTask)
 	}
+	t.Fatalf("EXPLORE done")
 	for i := range issues {
 		r.readDrawn(&issues[i])
 		r.readRecords(&issues[i])

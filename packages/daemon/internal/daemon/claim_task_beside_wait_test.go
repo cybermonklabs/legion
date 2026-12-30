@@ -4,26 +4,39 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t *testing.T) {
 	t.Parallel()
-	r := newTasksRig(t, false)
-	r.giveTasksPlanWithInputCheck(implementerTesterReviewer)
-	r.openGate(phase.Implementing)
-	starts := r.takeStarts("a", "b")
+	r, client := newTypedPlanRig(t)
+	artifact := r.document("plan.md", besideWaitPlan)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register_plan of %s's plan of two implementations = %d %s, want 200", r.key, status, body)
+	}
+	approveTypedPlan(r)
+	starts := takeImplementationStarts(r, "a", "b")
 	waiter, asker := starts["a"].agent, starts["b"].agent
+	for _, task := range []string{"a", "b"} {
+		start := starts[task]
+		if before, begun := start.agent.begunAt(start.prompt); begun {
+			start.agent.awaitTurn(start.prompt, before)
+		} else {
+			start.agent.answer()
+			start.agent.startTurn(start.prompt)
+		}
+	}
 
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
 		ClaimToken: waiter.token, SessionID: waiter.session, Secret: waiter.secret, WaitingOn: "a check that runs for two hours",
@@ -35,6 +48,7 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 	if err := json.Unmarshal(body, &declared); err != nil || declared.Wait == nil {
 		t.Fatalf("the answer to a's agent's declaration, %s, names no wait: %v", body, err)
 	}
+	t.Logf("EXPLORE declared %s", body)
 	waiter.endTurn()
 	asker.endTurn()
 	waiter.waitState(supervise.StateIdle)
@@ -46,21 +60,39 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 			return err == nil && began.After(declared.Wait.DeclaredAt)
 		})
 	}
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, judged) {
-		t.Fatalf("no admission pass began after a's agent declared its wait at %s, so nothing judged %s's slot\n%s",
-			declared.Wait.DeclaredAt, r.key, r.diagnose())
-	}
+	t.Logf("EXPLORE judged after the wait: %t", testwait.Holds(stepRecordsWait, 50*time.Millisecond, judged))
 	var kept bool
-	if err := r.st.Pool().QueryRow(context.Background(),
+	err := r.st.Pool().QueryRow(context.Background(),
 		`select released_for_wait_at is null and exists (select 1 from slots where issue = $1) from issues where key = $1`,
-		r.key).Scan(&kept); err != nil || !kept {
-		t.Fatalf("%s gave its admission slot back for a's wait while b's step is open (%v), want it kept: the premise of this test\n%s",
-			r.key, err, r.diagnose())
+		r.key).Scan(&kept)
+	t.Logf("EXPLORE kept=%t err=%v", kept, err)
+	for name, c := range map[string]*stepClaimant{"a": waiter, "b": asker} {
+		rows, err := r.st.Pool().Query(context.Background(), `select delivery_id, confirmed_at is not null, task_launch::text, left(task, 200)
+			from pending_task_deliveries where claim_token = $1`, string(c.token))
+		if err != nil {
+			t.Logf("EXPLORE pending of %s: %v", name, err)
+			continue
+		}
+		for rows.Next() {
+			var id, launch, text string
+			var confirmed bool
+			var launchPtr *string
+			if err := rows.Scan(&id, &confirmed, &launchPtr, &text); err != nil {
+				t.Logf("EXPLORE scan %v", err)
+			}
+			if launchPtr != nil {
+				launch = *launchPtr
+			}
+			t.Logf("EXPLORE pending of %s (%s): delivery %s confirmed %t launch %s text %q", name, c.token, id, confirmed, launch, text)
+		}
+		rows.Close()
 	}
-	var pending int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from pending_task_deliveries where claim_token = $1`,
-		string(asker.token)).Scan(&pending); err != nil || pending != 0 {
-		t.Fatalf("b's claim holds %d pending deliveries (%v), want none: its first task's delivery was confirmed", pending, err)
+	view := readTypedPlan(t, client, r.key)
+	for _, slot := range view.Tasks {
+		t.Logf("EXPLORE slot %s key %s role %s attempt %s ready %t", slot.ID, slot.Key, slot.Role, slot.Attempt, slot.Ready)
+	}
+	for _, w := range view.TaskWaits() {
+		t.Logf("EXPLORE wait %+v", w)
 	}
 
 	ask := func(c *stepClaimant) api.ClaimTaskResponse {
@@ -77,17 +109,63 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 		return answer
 	}
 	answer := ask(asker)
-	if answer.Task == "" || answer.DeliveryID != "" {
-		t.Fatalf("the ask of b's agent, idle with its step open and no task, while a's wait stands and %s keeps its slot, was answered %+v: "+
-			"want the resume task of b's step and no delivery id", r.key, answer)
+	t.Logf("EXPLORE b's ask answered %+v", answer)
+	waited := ask(waiter)
+	t.Logf("EXPLORE a's ask answered %+v", waited)
+	for _, line := range loggedLines(t, r.logs.String(), "api: answered a claim's ask for its task") {
+		t.Logf("EXPLORE ask line %v", line)
 	}
-	if step, ok := taskStepOf(shimwire.Prompt{Message: answer.Task}); !ok || step.task != "b" || step.place != 1 || step.phase != string(phase.Implementing) {
-		t.Fatalf("the ask of b's agent was answered %q (read as %+v, %t), want the task of b's first step, implementing", answer.Task, step, ok)
+	for name, c := range map[string]*stepClaimant{"a": waiter, "b": asker} {
+		select {
+		case p := <-c.prompts:
+			t.Logf("EXPLORE %s got a later prompt %q delivery %s launch %+v", name, p.Message, p.DeliveryID, p.TaskLaunch)
+		default:
+			t.Logf("EXPLORE %s got no later prompt", name)
+		}
 	}
-	if waited := ask(waiter); waited.Task != "" || waited.DeliveryID != "" {
-		t.Fatalf("the ask of a's agent, whose wait stands, was answered %+v, want nothing before the time it named", waited)
+	t.Fatalf("EXPLORE done")
+}
+
+const besideWaitPlan = `:::plan_task{#a role="implementer" merges="false"}
+Write a.txt, the work of task a.
+:::
+
+:::plan_task{#b role="implementer" merges="false"}
+Write b.txt, the work of task b.
+:::
+`
+
+var implementationStartLine = regexp.MustCompile(`^Work on task ([a-z0-9-]+) of (\S+) as implementer\.`)
+
+func takeImplementationStarts(r *tasksRig, tasks ...string) map[string]takenPrompt {
+	r.t.Helper()
+	taken := map[string]takenPrompt{}
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		r.attach()
+		for _, worker := range r.claims {
+			if worker.issue != r.key || worker.role != claim.RoleImplementer {
+				continue
+			}
+			select {
+			case prompt := <-worker.prompts:
+				first, _, _ := strings.Cut(prompt.Message, "\n")
+				match := implementationStartLine.FindStringSubmatch(first)
+				if match == nil || match[2] != r.key || !slices.Contains(tasks, match[1]) {
+					r.t.Fatalf("%s was given %q, want the start of one of the tasks %v of %s", worker.token, first, tasks, r.key)
+				}
+				if _, twice := taken[match[1]]; twice {
+					r.t.Fatalf("task %s of %s was started twice, the second time on %s", match[1], r.key, worker.token)
+				}
+				taken[match[1]] = takenPrompt{agent: worker, prompt: prompt}
+			default:
+			}
+		}
+		return len(taken) == len(tasks)
+	}) {
+		r.t.Fatalf("within %s the implementers of %s were given the starts of %v, want each of %v", stepRecordsWait, r.key, slices.Collect(maps.Keys(taken)), tasks)
 	}
-	if !strings.Contains(r.logs.String(), `"rule":"D4"`) {
-		t.Fatalf("the daemon's log holds no D4 receipt of the ask of b's agent")
+	if taken[tasks[0]].agent == taken[tasks[1]].agent {
+		r.t.Fatalf("tasks %v of %s started on one agent %s, want an agent each", tasks, r.key, taken[tasks[0]].agent.token)
 	}
+	return taken
 }
