@@ -77,7 +77,7 @@ func TestTheRecountRestoresAtMostAChunkOfWindowsPerTransaction(t *testing.T) {
 		id := fmt.Sprintf("recounted-%d#b1", i)
 		headWindowVector(t, database.Pool, id, configuredIdentity, "The stored text", "2025-01-01")
 		mustExec(t, database.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers)
-			values ('document_block', $1, 'The stored text', 'The stored text', array['new-block'])`, id)
+			values ('document_block', $1, 'The stored text', `+contentHash("'The stored text'")+`, array['new-block'])`, id)
 	}
 	restored := witnessVectorRowsOfEachTransaction(t, database)
 	if active, err := (CountsDeps{Store: database}).recountUpkeep(t.Context()); err != nil || !active {

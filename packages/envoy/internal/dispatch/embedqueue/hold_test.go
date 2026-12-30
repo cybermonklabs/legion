@@ -245,7 +245,7 @@ func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 					select 'issue', i.key, t.text, `+contentHash("t.text")+`, i.project_key
 					from issues i cross join lateral (select `+issueText+` as text) t where i.key = 'SETL-1'`)
 				mustExec(t, db.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
-					values ('document_block', $1, $2, $2)`, window, queuedText)
+					values ('document_block', $1, $2::text, `+contentHash("$2::text")+`)`, window, queuedText)
 				if state.oldCovers {
 					mustExec(t, db.Pool, `update embedding_queue set covers = array['new-block']
 						where kind = 'document_block' and id = $1`, window)
@@ -267,7 +267,7 @@ func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 						and e.embedded_hash = e.content_hash and (e.kind = 'issue' and e.id = 'SETL-1'
 							and e.embedded_hash = (select `+issueTextHash+` from issues i where i.key = e.id)
 							and e.text_snapshot = (select `+issueText+` from issues i where i.key = e.id)
-						or e.kind = 'document_block' and e.id = $2 and e.embedded_hash = $3 and e.text_snapshot = $3))`,
+						or e.kind = 'document_block' and e.id = $2 and e.embedded_hash = `+contentHash("$3::text")+` and e.text_snapshot = $3::text))`,
 					configuredIdentity, window, queuedText).Scan(&stores, &items, &current); err != nil {
 					t.Fatal(err)
 				}
