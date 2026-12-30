@@ -38,6 +38,7 @@ export async function openPage(
   if (width !== undefined) await page.setViewportSize({ width, height });
   await page.goto(`/#${hash}`);
   await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
 export async function windowOfThePage(page: Page, width: number): Promise<void> {
@@ -98,7 +99,7 @@ export async function expectOwnTouchTargets(page: Page, count: number): Promise<
   expect(anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
   const targets = await page.evaluate(() =>
     [...document.querySelectorAll("main button")].map((button) => {
-      button.scrollIntoView({ block: "center" });
+      button.scrollIntoView({ block: "center", inline: "center" });
       const face = button.getBoundingClientRect();
       const before = getComputedStyle(button, "::before");
       let [across, down] = [face.width, face.height];
