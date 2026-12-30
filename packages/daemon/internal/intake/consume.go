@@ -1374,8 +1374,6 @@ func lookUpAgain(ctx context.Context, names consumerNaming, physical string, log
 		}
 		logger.Warn("intake: the lookup of a durable consumer failed and is tried again", "consumer", physical, "wait", wait, "error", err)
 		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
 		case <-time.After(wait):
 		}
 	}
