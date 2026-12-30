@@ -1932,6 +1932,9 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links 
 		urls, kinds = append(urls, link.URL), append(kinds, kind)
 	}
 	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
+		if len(gone) > 0 && len(urls) > 0 {
+			write.Queue("", `select public.lock_external_link_addresses($1)`, slices.Concat(slices.Sorted(maps.Keys(gone)), urls))
+		}
 		if len(gone) > 0 {
 			write.Queue("", `delete from issue_external_links where issue_key = $1 and url = any($2)`, key, slices.Sorted(maps.Keys(gone)))
 		}

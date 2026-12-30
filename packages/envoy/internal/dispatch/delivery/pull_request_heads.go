@@ -3209,7 +3209,9 @@ func (a *Attributor) readPullRequestHead(
 	head.attributionCheck = &headAttributionCheck{
 		attributor: a, facts: facts, headRepo: headRepo, readVia: readVia, commitReadRefused: attributed.commitReadRefused,
 	}
-	head.itemEvidence = itemEvidenceOf(facts, headRepo, a, attributed.whole)
+	words := payloadFacts(repoFull, payload)
+	words.CommitMessages = attributed.messages
+	head.itemEvidence = itemEvidenceOf(facts, words, headRepo, a, attributed.whole)
 	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
 		head.windowClaimRead = true
 		if payload.Head.Repo != nil {
@@ -3460,7 +3462,9 @@ func (a *Attributor) ReadCommitPulls(
 		head.unreadMarks = marks
 		itemFacts := heldFacts(repoFull, key, payload)
 		itemFacts.CommitMessages, itemFacts.commits = attributed.messages, attributed.commits
-		head.itemEvidence = itemEvidenceOf(itemFacts, heldHeadRepository(payload, repoFull, key), a, attributed.whole)
+		words := payloadFacts(key, payload)
+		words.CommitMessages, words.commits = attributed.messages, attributed.commits
+		head.itemEvidence = itemEvidenceOf(itemFacts, words, heldHeadRepository(payload, repoFull, key), a, attributed.whole)
 		if attributed.complete {
 			facts := heldFacts(repoFull, key, payload)
 			facts.CommitMessages = attributed.messages
@@ -3583,7 +3587,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	if attributed.complete && attributed.kept == nil {
 		facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
 		check = &headAttributionCheck{attributor: w.attributor, facts: facts, headRepo: headRepo}
-		evidence = itemEvidenceOf(facts, headRepo, w.attributor, attributed.whole)
+		evidence = itemEvidenceOf(facts, facts, headRepo, w.attributor, attributed.whole)
 	}
 	before, reopened := envelopeHeadMove(payload)
 	var claim string

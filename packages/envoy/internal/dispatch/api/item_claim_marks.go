@@ -22,6 +22,14 @@ func RunItemClaimMarks(ctx context.Context, database *store.Store, wake <-chan s
 			}
 			return c.Now().Add(retry.Next())
 		}
+		waits, err := database.OldestItemRename(ctx)
+		if err != nil || waits > 0 {
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: a save holds the name of a renamed repository, so its pull requests are counted at each read until the worker's retry",
+					"oldest", waits, "error", err)
+			}
+			return c.Now().Add(retry.Next())
+		}
 		retry.Reset()
 		return time.Time{}
 	}})

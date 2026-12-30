@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch stores which issues claim a pull request under every name that GitHub gave its
+  repository, so a link, a task or a citation under an old name still counts after a rename. A key
+  of a deleted head or delivery row is dropped once every word of the pull request was read again.
+  A link that is removed while a pull request first cites its address no longer stays stored: the
+  removal waits for that write for at most 2 seconds, and then answers `503 TRANSACTION_TIMEOUT`. The
+  title and the body of a fork's pull request to a repository without the GitHub App name their
+  issues here too, and still attribute nothing. Nothing answers from these rows yet.
+time: 2026-12-30T15:31:44Z
+custom:
+  Issue: INFRA-10020

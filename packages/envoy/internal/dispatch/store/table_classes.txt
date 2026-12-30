@@ -319,6 +319,7 @@ pull_request_former_heads link repositories
 pull_request_heads link repositories
 pull_request_item_claim_marks server repositories
 pull_request_item_heads server repositories
+pull_request_item_renames server repositories
 pull_request_items server repositories
 pull_request_link_reads link repositories
 pull_request_moves_owed server repositories
