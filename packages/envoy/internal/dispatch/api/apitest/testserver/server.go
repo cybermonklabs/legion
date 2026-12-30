@@ -158,7 +158,13 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 	return input
 }
 
+// RegisterServer mounts a test's server on mux.
+type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
+
 type TestServerOptions struct {
+	// Register is nil for a server of package api's table alone. This package imports no module
+	// list, so a test of the composed routes gives the mount of the composition.
+	Register               RegisterServer
 	TestHooks              bool
 	ServedOrigins          []string
 	FormerOrigins          []string
@@ -185,6 +191,7 @@ type TestServerOptions struct {
 	LiveSocketAge          func() time.Duration
 	LiveSocketClock        clock.Clock
 	LiveSocketPingClock    clock.Clock
+	SocketAccessClock      clock.Clock
 	GoingStreamPollClock   clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
@@ -386,6 +393,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
+	deps.SocketAccessClock = options.SocketAccessClock
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
@@ -403,7 +411,11 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.Hub
 	}
-	served := api.RegisterForTest(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	register := options.Register
+	if register == nil {
+		register = api.RegisterForTest
+	}
+	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
