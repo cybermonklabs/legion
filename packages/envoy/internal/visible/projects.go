@@ -1,0 +1,102 @@
+package visible
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/roleframe"
+)
+
+// ProjectFacts returns the projects of the copy's subjects and text for reader. An error means that
+// those facts cannot place the copy in a project, so any project can decide whether it may be shown.
+func (c Copy) ProjectFacts(reader Reader) ([]string, error) {
+	text := c.Text
+	_, isForm := contracts.PerSessionFormOf(c.Subject)
+	agent := strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix)
+	if errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) {
+		direct, err := c.DirectTo(reader)
+		switch {
+		case err != nil:
+			text.EventErr = err
+		case direct, text.Event == nil && dispatchAnnouncement(c.Subject, text.Topic, text.Data):
+			text.EventErr = nil
+		}
+	}
+	read := unmarkedProjects
+	if agent || isForm {
+		read = frameprojects.Text.Projects
+	}
+	named, err := read(text)
+	if err != nil {
+		return nil, err
+	}
+	if isForm {
+		named = append(named, contracts.SubjectProjects(text.Topic)...)
+	}
+	if !agent {
+		named = append(named, contracts.SubjectProjects(c.Subject)...)
+	}
+	if c.Origin != c.Subject {
+		named = append(named, contracts.SubjectProjects(c.Origin)...)
+	}
+	return named, nil
+}
+
+func unmarkedProjects(text frameprojects.Text) ([]string, error) {
+	if text.TopicErr != nil {
+		return nil, text.TopicErr
+	}
+	event, err := text.EventProjects()
+	if err != nil {
+		return nil, err
+	}
+	return append(contracts.SubjectProjects(text.Topic), event...), nil
+}
+
+const dispatchStartedSubject = "notifications.dispatch.server.started"
+
+func dispatchAnnouncement(subject, topic string, data []byte) bool {
+	if subject != dispatchStartedSubject || topic != dispatchStartedSubject {
+		return false
+	}
+	raw, present, err := roleframe.Field(data, "payload")
+	if err != nil || !present || !json.Valid([]byte(raw)) {
+		return false
+	}
+	fields, err := roleframe.JSONObject(json.RawMessage(raw))
+	if err != nil || !jsonKeysAmong(fields, "commit", "started_at", "emits", "emits_fields") {
+		return false
+	}
+	for _, key := range []string{"commit", "started_at"} {
+		var text string
+		if value := fields[key]; len(value) == 0 || value[0] != '"' || json.Unmarshal(value, &text) != nil {
+			return false
+		}
+	}
+	for _, key := range []string{"emits", "emits_fields"} {
+		value, present := fields[key]
+		if !present {
+			continue
+		}
+		var entries []string
+		if json.Unmarshal(value, &entries) != nil {
+			return false
+		}
+		for _, entry := range entries {
+			if entry == "" {
+				return false
+			}
+			if key == "emits_fields" {
+				event, field, found := strings.Cut(entry, ":")
+				if !found || event == "" || field == "" || strings.Contains(field, ":") ||
+					strings.ContainsAny(entry, "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff") {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}

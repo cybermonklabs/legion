@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -50,7 +51,7 @@ func requireRecordedVerdict(t *testing.T, rule string, relays *sessionRelays, se
 	if err := json.Unmarshal(mustJSON(t, relays.expiryAccessFacts(sessionID, stored)), &facts); err != nil {
 		t.Fatalf("read the recorded facts: %v", err)
 	}
-	if sessionNamedBy(msg.Subject) == "" {
+	if visible.SessionOf(msg.Subject) == "" {
 		if shared := relays.expiryAccessFacts("", stored); !shared.Equal(facts) {
 			t.Errorf("%s: the walk reads the facts %+v of a message on %s, and the search of %s reads %+v", rule, shared, msg.Subject, sessionID, facts)
 		}
@@ -112,6 +113,7 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	t.Parallel()
 	const session = "ses_unplaced"
 	rules := newRulesBothWays(t, session)
+	const dispatchStartedSubject = "notifications.dispatch.server.started"
 	own := contracts.LegacyAgentSubject(session)
 	const form = "notifications.dispatch.agent.PRIV." + session
 	event := func(topic, fields string) []byte {
@@ -145,6 +147,37 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	if verdict := edgeFrameVerdict(nil, []string{"PRIV"}, storedScope(session, otherIssue, event(otherIssue, ""))); verdict != frameDrops(withheldAmbiguousKey) {
 		t.Errorf("an event that cannot be cut, on the subject of a project its reader lacks, is judged {action %d, reason %q}, want reason %q", verdict.action, verdict.reason, withheldAmbiguousKey)
+	}
+	for _, row := range []struct {
+		name   string
+		list   *privateProjects
+		reader string
+		data   []byte
+		want   frameVerdict
+	}{
+		{"unread project facts with a private project outside the rights", listedCopy("PUB"), session,
+			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameDrops(withheldAmbiguousKey)},
+		{"unread project facts without a private list", newPrivateProjects(nil, logging.New("test")), session,
+			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameGivesBack()},
+		{"unread project facts without the reader's rights", listedCopy("PUB"), "ses_unknown",
+			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameGivesBack()},
+		{"unread project facts when every private project is named", listedCopy("PRIV"), session,
+			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), framePasses()},
+		{"a reference whose project cannot yet be judged", newPrivateProjects(nil, logging.New("test")), session,
+			routed(t, issueEvent("PRIV", "issue.updated", map[string]any{"blocked_by": []string{"PUB-2"}}), own, ""), frameGivesBack()},
+		{"a reference that can be cut", listedCopy("PUB"), session,
+			routed(t, issueEvent("PRIV", "issue.updated", map[string]any{"blocked_by": []string{"PUB-2"}}), own, ""), framePasses()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			relays := &sessionRelays{sessions: rules.sessions, private: row.list}
+			msg := bus.SessionMessage{Subject: own, Data: row.data}
+			live := relays.privateWithholds(row.reader, msg)
+			if live.action != row.want.action || live.reason != row.want.reason {
+				t.Errorf("live frame = {action %d, reason %q}, want {action %d, reason %q}",
+					live.action, live.reason, row.want.action, row.want.reason)
+			}
+			requireRecordedVerdict(t, row.name, relays, row.reader, msg, live)
+		})
 	}
 }
 

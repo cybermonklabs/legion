@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -254,6 +255,13 @@ func (p *privateProjects) current() ([]string, bool) {
 		return nil, false
 	}
 	return view.projects, true
+}
+
+func (p *privateProjects) visibilityList() visible.PrivateList {
+	if projects, readable := p.current(); readable {
+		return visible.PrivateList{State: visible.ListWhole, Projects: projects}
+	}
+	return visible.PrivateList{State: visible.ListUnread}
 }
 
 func (p *privateProjects) unknown() int64 {
