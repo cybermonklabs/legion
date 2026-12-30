@@ -2350,15 +2350,22 @@ test("History says the comments could not be read, in the drawer at a narrow wid
         status: 403,
       });
     });
+    await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${two}/conversation`);
     await openDetails(page);
-    const history = page.getByTestId("issue-history");
-    await expect(history).toBeVisible();
+    const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
+    await expect(details, "Details is no dialog at 390 px").toBeVisible();
+    const history = details.getByTestId("issue-history");
     const failed = history.getByText(STATE_LINES.comments_unreadable);
     await expect(failed, "History drew no line for the comments it could not read").toBeVisible();
-    await expect(
-      history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry })
-    ).toBeVisible();
+    await assertWholeInDetails(page, [
+      failed,
+      history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }),
+    ]);
+    expect(
+      await details.evaluate((drawer) => drawer.scrollWidth <= drawer.clientWidth),
+      "Details scrolls sideways at 390 px"
+    ).toBe(true);
   });
 });
 
