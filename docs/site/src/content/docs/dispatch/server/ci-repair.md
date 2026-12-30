@@ -82,21 +82,21 @@ Where one of them is the receipt's own delivery, or more than 256 are there to c
 GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.
 A receipt of a commit status names that status's `created_at` and GitHub id (`status_created_at`, `status_id`), and a read settles it only where its answer holds a status of that context, spelled as the receipt spells it, that GitHub created at or after that time: a read whose boundary reaches the receipt began after the listener took the delivery, but GitHub's list can still answer the status held before it.
 A status of the receipt's own second settles it only with an id at or above the receipt's.
-The loss repair reads the first REST status page for a versioned receipt. A matching context on that page includes the status ID, so the repair can decide whether the answer settles the receipt.
-A page without the exact context leaves the receipt unanswered.
+The loss repair uses one GraphQL query for the named context.
+The answer contains the current status's creation time and lacks its numeric status ID, so it settles a versioned receipt only when that receipt names an earlier second.
 An id-less read of a stored status's second replaces nothing, whatever position its read began at, and confirms the stored status only where its read began at or after the context's last message and it gives the same state, description and target.
 Such a read never clears a body-omitted marker of its context, since the marker dropped its status's id and GitHub documents no order within one second: a read that names the stored status by its id as the context's newest, a newer status, or a later delivery clears it, and until then the stored status is not served.
 No read or delivery of a status older than the stored one clears a marker.
 A read the pass's request budget refuses before it is sent gives its claim back and counts as no read.
-A sent read whose answer is denied, rate-limited or too large, or does not hold the receipt's object, keeps its claim: the repair does not read that receipt again, and its context reads `ci_copy_not_applied` until an applied answer settles it.
-A status answer that holds the object but does not settle the receipt's status version gives the claim back, and the repair reads the same status version again in a later pass, three counted reads in all: the third keeps the claim.
-A claim covers the receipts of the status version it reads, not the other versions of the context.
+A sent read keeps its claim through its copy boundary, including when its answer leaves a receipt unsettled.
+Another version of the same context within that boundary cannot trigger another read.
+An unsettled status receipt keeps the context incomplete until an applied answer or delivery settles it.
 A receipt of an earlier release names no creation time and settles as before.
 A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.
 An answer applied before the row named a version proved nothing about it, so learning the version opens the debt again, to the loss scan as well; the coverage an applied copy gives is not a debt and stays.
 The database moves the answer of a receipt row that names a status version only in a transaction that says it settles by the status version, which this release's settle and prune do; a Dispatch rolled back past this release leaves such a row unanswered, its context reading `ci_copy_not_applied`, until this release reads it again.
 Such a Dispatch can still claim the row, and its claim would keep the row out of every loss scan, so a claim written outside such a transaction is marked as not this release's (`claim_versioned` false), and each loss pass takes such claims back from rows that name a status version and reads them again.
-A status read of `ci-backfill --statuses-only` whose copy boundary, in the copy stream incarnation a receipt names, is at or past that receipt's sequence settles the receipt as the repair's own read does.
+A `ci-backfill --statuses-only` answer can settle a same-second receipt when it names a sufficient status ID and its copy boundary reaches the receipt in the same copy stream incarnation.
 
 A loss range is covered once Dispatch has applied every receipt stored up to a time at or after it observed the range (phase `ready` or `finished`, with a receipt stream incarnation).
 Dispatch takes that proof only from the receipt durable `dispatch-ci-receipts` as the topology declares it, delivering every retained receipt (`DeliverAll`) with explicit acknowledgements and no delivery limit; a durable re-created with `DeliverNew`, another acknowledgement policy or a delivery limit can show a floor past receipts it never delivered or that Dispatch never applied, so no range covers until it is created as declared.
@@ -150,12 +150,13 @@ A claim holds only for a receipt inside the range that authorized it and while t
 The claim takes the range's row for share. If the range has moved back to `waiting` by the time the claim gets the lock, the receipt stays unclaimed.
 
 The repository's App authorizes the read.
-The repair reads check runs, suites and workflow jobs by object ID, and workflow runs by ID and attempt. It reads the first REST status page for a versioned status receipt. For a receipt without a version, it asks GraphQL for the status context of the commit.
+The repair reads check runs, suites and workflow jobs by object ID and workflow runs by ID and attempt.
+It reads a commit status by repository, commit and context through one GraphQL query.
 Duplicate receipts do not repeat a read that may have reached GitHub.
 A read the request budget refuses before it is sent is tried again in a later pass.
-A sent read whose answer is denied, rate-limited, too large or without the object leaves the receipt unread and is not read again.
-A status answer that holds the object but does not settle its receipt is read again in a later pass, three reads in all for a status version.
+A sent read that leaves the receipt unsettled keeps its claim.
 A GraphQL status query asks for its own cost (`rateLimit` `cost`) so the repair charges the points from that answer to its own request budget.
+Each HTTP redirect spends from the same pass request budget. If the budget refuses a redirect after the first request was sent, that read keeps its claim.
 A receipt stays for as long as nothing covers it.
 Once its own message is applied, the next delivery reconcile pass deletes it, with three exceptions.
 A receipt whose message is still held in part stays until the rest is applied.

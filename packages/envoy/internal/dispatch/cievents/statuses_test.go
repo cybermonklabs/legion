@@ -858,8 +858,8 @@ func TestAStatusReceiptSettlesOnlyOnAnAnswerHoldingItsStatus(t *testing.T) {
 // context's current status and carries no numeric id (its only id is a node id), so the reader's
 // answer holds none. Such an answer settles no receipt of its own second, since GitHub documents no
 // order among the statuses of one second. The receipt settles on an answer that names the receipt's
-// status id as the newest of its second, which the repair reads from the REST status list, and an
-// id-less read of that second with another state does not replace the held status under its id.
+// status id as the newest of its second, which a statuses-only backfill can supply. An id-less
+// read of that second with another state does not replace the held status under its id.
 // Mutants: an id-less answer of the receipt's second settling it (fails); an answer with an id
 // settling nothing (ci/x keeps reading ci_copy_not_applied; fails); an id-less read of the held
 // status's second replacing it under the held id (ci/x reads success; fails); the reader's answer

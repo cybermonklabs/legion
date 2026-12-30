@@ -187,56 +187,6 @@ func TestTheStatusReadAsksForOneContextInOneGraphQLQuery(t *testing.T) {
 	}
 }
 
-func TestTheVersionedStatusReaderReadsOnlyTheFirstRESTPage(t *testing.T) {
-	const page = `[
-		{"id":301,"context":"ci/other","state":"success","created_at":"2026-12-19T10:00:01Z","target_url":null,"description":null},
-		{"id":102,"context":"ci/marked","state":"failure","created_at":"2026-12-19T10:00:00Z","target_url":null,"description":null},
-		{"id":101,"context":"ci/marked","state":"success","created_at":"2026-12-19T10:00:00Z","target_url":null,"description":null}
-	]`
-	for _, row := range []struct {
-		name, context string
-		ids           []string
-	}{
-		{name: "exact match", context: "ci/marked", ids: []string{"102", "101"}},
-		{name: "missing context", context: "ci/missing"},
-		{name: "different case", context: "CI/marked"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig := newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/graphql" {
-					fmt.Fprint(w, statusContextAnswer(row.context))
-					return
-				}
-				fmt.Fprint(w, page)
-			})
-			object := lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: testRepo, HeadSHA: readerSHA, Name: row.context}
-			answers, err := readStatusListFirst(t.Context(), rig.client, "ghs_repair", object)
-			sent := rig.requests()
-			path := "/repos/octo-org/octo-repo/commits/" + readerSHA + "/statuses"
-			if len(sent) != 1 || sent[0].method != http.MethodGet || sent[0].path != path || sent[0].query != "per_page=100" {
-				t.Fatalf("the reader sent %d requests (%+v), want one GET %s?per_page=100", len(sent), sent, path)
-			}
-			if err != nil || len(answers) != 1 || answers[0].Kind != contracts.GithubStatusKind || answers[0].Status != http.StatusOK {
-				t.Fatalf("the read answered %+v, %v, want one 200 status answer", answers, err)
-			}
-			answer, err := contracts.DecodeStatusListAnswer(answers[0].Body)
-			if err != nil {
-				t.Fatalf("decode the answer: %v", err)
-			}
-			var ids []string
-			for _, status := range answer.Statuses {
-				if status.Context != row.context {
-					t.Errorf("the answer includes context %q, want only %q", status.Context, row.context)
-				}
-				ids = append(ids, status.ID)
-			}
-			if !slices.Equal(ids, row.ids) {
-				t.Errorf("the answer has status IDs %v, want %v", ids, row.ids)
-			}
-		})
-	}
-}
-
 // A read GitHub answers with another status than 200 is one Answer with that status and no body,
 // and a body past the client's limit one 200 Answer too large to keep, with no body.
 func TestARepairReadOfAnotherStatusOrTooLargeIsAnAnswerWithNoBody(t *testing.T) {
