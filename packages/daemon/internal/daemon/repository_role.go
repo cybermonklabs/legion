@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -43,7 +42,6 @@ type repositoryRoles struct {
 	log         *slog.Logger
 	now         func() time.Time
 	wait        func(time.Duration) <-chan time.Time
-	replay      atomic.Pointer[repositoryCacheCatchup]
 
 	mu       sync.Mutex
 	kept     map[string]roleFile
@@ -58,23 +56,11 @@ type repositoryRoleBranch struct {
 }
 
 type repositoryRoleHead struct {
-	done            chan struct{}
-	commit          string
-	previous        string
-	expires         time.Time
-	err             error
-	provisional     bool
-	recoveryRecheck repositoryCacheRecoveryRecheck
-}
-
-func (h *repositoryRoleHead) lastKnownCommit() string {
-	if h == nil {
-		return ""
-	}
-	if h.commit != "" {
-		return h.commit
-	}
-	return h.previous
+	done        chan struct{}
+	commit      string
+	expires     time.Time
+	err         error
+	provisional bool
 }
 
 type roleListing struct {
@@ -115,10 +101,9 @@ func (b repositoryRoleBranch) fileKey(role claim.Role) string {
 }
 
 func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key repositoryRoleBranch) (string, error) {
-	r.replay.Load().lockLookup(ctx, &r.mu)
+	r.mu.Lock()
 	started := r.now()
 	kept := r.heads[key]
-	recheckDue := kept != nil && kept.recoveryRecheck.due(started)
 	if kept != nil {
 		if kept.done != nil && kept.expires.IsZero() {
 			r.mu.Unlock()
@@ -129,54 +114,31 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 				return "", ctx.Err()
 			}
 		}
-		if started.Before(kept.expires) && !recheckDue {
+		if started.Before(kept.expires) {
 			r.mu.Unlock()
-			return kept.commit, kept.err
-		}
-		if err := ctx.Err(); recheckDue && err != nil {
-			r.mu.Unlock()
-			return "", err
+			return kept.commit, nil
 		}
 	}
 	event := r.pushes[key]
-	loading := &repositoryRoleHead{done: make(chan struct{}), previous: kept.lastKnownCommit()}
+	loading := &repositoryRoleHead{done: make(chan struct{})}
 	r.heads[key] = loading
 	r.mu.Unlock()
 
 	github, err := r.readClient(ctx, repo)
-	if err == nil && recheckDue {
-		err = ctx.Err()
-	}
-	attempted := err == nil
 	var commit string
-	if attempted {
+	if err == nil {
 		commit, err = readHead(ctx, github, repo, key.branch)
 	}
 	r.mu.Lock()
 	now := r.now()
-	retryAt := now.Add(repositoryCacheRecheckWait)
-	loading.provisional = event.schedulesRecheck(started, retryAt, commit, false)
+	loading.provisional = event.needsRecheck(started, commit)
 	loading.commit, loading.err = commit, err
 	loading.expires = now.Add(repositoryRoleHeadMaxAge)
 	if loading.provisional {
-		if event.recovery {
-			loading.recoveryRecheck = repositoryCacheRecoveryRecheck{at: retryAt, until: event.until}
-		} else {
-			loading.expires = retryAt
-		}
-	}
-	if event.recovery && err == nil && r.heads[key] == loading {
-		delete(r.pushes, key)
+		loading.expires = now.Add(repositoryCacheRecheckWait)
 	}
 	if err != nil && r.heads[key] == loading {
-		switch {
-		case recheckDue && !attempted && ctx.Err() != nil:
-			r.heads[key] = kept
-		case recheckDue:
-			loading.expires = kept.recoveryRecheck.until
-		default:
-			r.expireHead(key, loading.previous)
-		}
+		delete(r.heads, key)
 	}
 	close(loading.done)
 	r.mu.Unlock()
@@ -184,34 +146,17 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 }
 
 func (r *repositoryRoles) invalidateHead(repo ghrepo.Repository, branch string) {
-	r.markHead(repo, branch, false)
-}
-
-func (r *repositoryRoles) markHead(repo ghrepo.Repository, branch string, recovery bool) {
 	key := repositoryRoleBranch{repo: strings.ToLower(repo.String()), branch: branch}
 	r.mu.Lock()
 	now := r.now()
 	pruneRepositoryCacheEvents(r.pushes, now)
-	event := repositoryCacheEvent{until: now.Add(repositoryCacheEventWindow), recovery: recovery}
-	kept := r.heads[key]
-	if recovery {
-		event.previous = kept.lastKnownCommit()
-	} else if kept != nil && !kept.expires.IsZero() && !kept.provisional {
+	event := repositoryCacheEvent{until: now.Add(repositoryCacheEventWindow)}
+	if kept := r.heads[key]; kept != nil && !kept.expires.IsZero() && !kept.provisional {
 		event.previous = kept.commit
 	}
 	r.pushes[key] = event
-	r.expireHead(key, kept.lastKnownCommit())
+	delete(r.heads, key)
 	r.mu.Unlock()
-}
-
-// expireHead runs with r.mu held. Keep the last read commit for recovery and
-// replace the entry so a lookup already in progress cannot publish to it.
-func (r *repositoryRoles) expireHead(key repositoryRoleBranch, previous string) {
-	if previous == "" {
-		delete(r.heads, key)
-		return
-	}
-	r.heads[key] = &repositoryRoleHead{previous: previous}
 }
 
 func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error) {

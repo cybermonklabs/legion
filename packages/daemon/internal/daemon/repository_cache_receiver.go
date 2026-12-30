@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -21,60 +20,10 @@ const (
 	repositoryCachePullBatch    = 128
 )
 
-type repositoryCacheCatchup struct {
-	conn       *nats.Conn
-	mu         sync.Mutex
-	generation uint64
-	pending    bool
-	changed    chan struct{}
-}
-
-func (c *repositoryCacheCatchup) set(generation uint64, pending bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.generation != generation || c.pending != pending {
-		c.generation, c.pending = generation, pending
-		close(c.changed)
-		c.changed = make(chan struct{})
-	}
-}
-
-func (c *repositoryCacheCatchup) lockLookup(ctx context.Context, cache *sync.Mutex) {
-	if c == nil {
-		cache.Lock()
-		return
-	}
-	var timer *time.Timer
-	for {
-		c.mu.Lock()
-		if !c.conn.IsConnected() || !c.pending && c.generation == c.conn.Stats().Reconnects {
-			break
-		}
-		changed := c.changed
-		c.mu.Unlock()
-		if timer == nil {
-			timer = time.NewTimer(repositoryCacheCatchupLimit)
-			defer timer.Stop()
-		}
-		select {
-		case <-ctx.Done():
-		case <-timer.C:
-		case <-changed:
-			continue
-		}
-		c.mu.Lock()
-		break
-	}
-	cache.Lock()
-	c.mu.Unlock()
-}
-
 type repositoryCacheReceiver struct {
-	workflow *workflowRuntime
-	js       jetstream.JetStream
-	gate     *repositoryCacheCatchup
-	log      *slog.Logger
-	name     string
+	js   jetstream.JetStream
+	log  *slog.Logger
+	name string
 
 	bootFrom        time.Time
 	initialized     bool
@@ -84,11 +33,11 @@ type repositoryCacheReceiver struct {
 	coveredConsumer uint64
 	replayAcked     map[uint64]struct{}
 	coveredAt       time.Time
-	seen            repositoryCacheDeliveries
+	generation      uint64
 	lastFailure     string
 }
 
-func (w *workflowRuntime) watchRepositoryCache(ctx context.Context, js jetstream.JetStream, project string) {
+func (w *workflowRuntime) watchRetainedRepositoryCache(ctx context.Context, js jetstream.JetStream, project string) {
 	if w.roleFiles == nil && w.defaultBranches == nil {
 		return
 	}
@@ -96,22 +45,15 @@ func (w *workflowRuntime) watchRepositoryCache(ctx context.Context, js jetstream
 	if logger == nil {
 		logger = slog.Default()
 	}
-	gate := &repositoryCacheCatchup{conn: js.Conn(), changed: make(chan struct{}), pending: true}
-	if w.roleFiles != nil {
-		w.roleFiles.replay.Store(gate)
-	}
-	if w.defaultBranches != nil {
-		w.defaultBranches.replay.Store(gate)
-	}
-	r := &repositoryCacheReceiver{workflow: w, js: js, gate: gate, log: logger,
+	r := &repositoryCacheReceiver{js: js, log: logger,
 		name:     consumernames.DaemonConsumerName(project, consumernames.DaemonRepositoryCache),
 		bootFrom: time.Now().Add(-repositoryCacheEventWindow)}
-	generation := js.Conn().Stats().Reconnects
-	consumer := r.recover(ctx, generation)
 	life := w.life
 	if life == nil {
 		life = ctx
 	}
+	generation := js.Conn().Stats().Reconnects
+	consumer := r.recover(life, generation)
 	go r.run(life, consumer, generation)
 }
 
@@ -156,7 +98,7 @@ func (r *repositoryCacheReceiver) run(ctx context.Context, consumer jetstream.Co
 			err = r.record(ctx, message, true)
 		}
 		if err != nil && ctx.Err() == nil {
-			r.unverified(generation, err)
+			r.unverified(err)
 			consumer = nil
 		}
 	}
@@ -164,24 +106,18 @@ func (r *repositoryCacheReceiver) run(ctx context.Context, consumer jetstream.Co
 
 func (r *repositoryCacheReceiver) recover(parent context.Context, generation uint64) jetstream.Consumer {
 	previousStream := r.streamCreated
-	announce := r.coveredAt.IsZero() || r.lastFailure != ""
-	r.gate.mu.Lock()
-	announce = announce || r.gate.generation != generation
-	r.gate.mu.Unlock()
-	if r.lastFailure == "" {
-		r.gate.set(generation, true)
-	}
+	announce := r.coveredAt.IsZero() || r.lastFailure != "" || r.generation != generation
+	r.generation = generation
 	ctx, cancel := context.WithTimeout(parent, repositoryCacheCatchupLimit)
 	defer cancel()
-	consumer, err := r.catchUp(ctx, generation)
+	consumer, err := r.catchUp(ctx)
 	if err == nil && (!r.js.Conn().IsConnected() || r.js.Conn().Stats().Reconnects != generation) {
 		err = errors.New("the NATS connection changed during catch-up")
 	}
 	if err != nil {
-		r.unverified(generation, err)
+		r.unverified(err)
 		return nil
 	}
-	r.gate.set(generation, false)
 	if announce || !previousStream.Equal(r.streamCreated) {
 		info := consumer.CachedInfo()
 		r.log.Info("repository cache catch-up verified", "consumer", r.name, "stream_created", r.streamCreated,
@@ -191,15 +127,14 @@ func (r *repositoryCacheReceiver) recover(parent context.Context, generation uin
 	return consumer
 }
 
-func (r *repositoryCacheReceiver) unverified(generation uint64, err error) {
-	r.gate.set(generation, false)
+func (r *repositoryCacheReceiver) unverified(err error) {
 	if failure := err.Error(); failure != r.lastFailure {
 		r.log.Warn("repository cache catch-up unverified", "consumer", r.name, "error", err)
 		r.lastFailure = failure
 	}
 }
 
-func (r *repositoryCacheReceiver) catchUp(ctx context.Context, generation uint64) (jetstream.Consumer, error) {
+func (r *repositoryCacheReceiver) catchUp(ctx context.Context) (jetstream.Consumer, error) {
 	stream, err := r.js.Stream(ctx, repositoryCacheStream)
 	if err != nil {
 		return nil, fmt.Errorf("open notification stream: %w", err)
@@ -212,7 +147,6 @@ func (r *repositoryCacheReceiver) catchUp(ctx context.Context, generation uint64
 		(observed.State.LastSeq < previous ||
 			repositoryCacheHistoryGap(observed.State, previous, observed.State.LastSeq, r.replayAcked)))
 	if lost {
-		r.gate.set(generation, true)
 		r.historyLost(observed, true)
 	}
 	r.streamCreated = observed.Created
@@ -240,7 +174,6 @@ func (r *repositoryCacheReceiver) catchUp(ctx context.Context, generation uint64
 	if info.Config.FilterSubject != listenerwire.GitHubRepositoryCacheSubject || len(info.Config.FilterSubjects) != 0 || info.Config.AckPolicy != jetstream.AckExplicitPolicy {
 		return nil, fmt.Errorf("repository cache durable %s lacks its exact filter or explicit acknowledgements", r.name)
 	}
-	r.gate.set(generation, true)
 	if !missing && sameStream && !r.consumerCreated.IsZero() && !info.Created.Equal(r.consumerCreated) && info.Delivered.Stream > r.coveredThrough {
 		r.historyLost(observed, true)
 		lost = true
@@ -341,23 +274,14 @@ func (r *repositoryCacheReceiver) record(ctx context.Context, msg jetstream.Msg,
 	if live && position.Consumer != r.coveredConsumer+1 {
 		return fmt.Errorf("repository cache expected delivery %d after acknowledgement, got %d", r.coveredConsumer+1, position.Consumer)
 	}
-	var lost *jetstream.StreamInfo
 	if live && position.Stream > r.coveredThrough+1 {
-		lost, err = r.verifyLiveCoverage(ctx, position.Stream-1)
+		lost, err := r.verifyLiveCoverage(ctx, position.Stream-1)
 		if err != nil {
 			return err
 		}
-	}
-	// A lookup must see both invalidations from a live gap or neither.
-	if lost != nil {
-		r.gate.mu.Lock()
-		r.historyLost(lost, false)
-	}
-	if _, acked := r.replayAcked[position.Stream]; !acked && position.Stream > r.coveredThrough {
-		r.workflow.repositoryCacheEvent(msg.Subject(), msg.Data(), &r.seen, !live || lost != nil)
-	}
-	if lost != nil {
-		r.gate.mu.Unlock()
+		if lost != nil {
+			r.historyLost(lost, false)
+		}
 	}
 	if err := msg.Ack(); err != nil {
 		return err
@@ -397,76 +321,12 @@ func (r *repositoryCacheReceiver) verifyLiveCoverage(parent context.Context, thr
 	return nil, nil
 }
 
-func (r *repositoryCacheReceiver) historyLost(info *jetstream.StreamInfo, discardNotices bool) {
+func (r *repositoryCacheReceiver) historyLost(info *jetstream.StreamInfo, resetCoverage bool) {
 	r.log.Warn("repository cache retained history lost", "consumer", r.name, "covered_through", r.coveredThrough,
 		"stream_first", info.State.FirstSeq, "stream_created", info.Created)
-	if discardNotices {
+	if resetCoverage {
 		r.coveredThrough, r.coveredConsumer = 0, 0
 		r.coveredAt, r.consumerCreated = time.Time{}, time.Time{}
 		r.replayAcked = nil
-		r.seen = repositoryCacheDeliveries{}
 	}
-	if files := r.workflow.roleFiles; files != nil {
-		files.mu.Lock()
-		if discardNotices {
-			clear(files.pushes)
-		}
-		recovery := repositoryCacheEvent{until: files.now().Add(repositoryCacheEventWindow), recovery: true}
-		for key, kept := range files.heads {
-			previous := kept.lastKnownCommit()
-			if previous != "" {
-				recovery.previous = previous
-				files.pushes[key] = recovery
-			}
-			files.expireHead(key, previous)
-		}
-		files.mu.Unlock()
-	}
-	if branches := r.workflow.defaultBranches; branches != nil {
-		branches.mu.Lock()
-		if discardNotices {
-			clear(branches.events)
-		}
-		clear(branches.pending)
-		now := branches.now()
-		for key, kept := range branches.read {
-			branches.events[defaultBranchEventKey{name: key}] = repositoryCacheEvent{
-				until: now.Add(repositoryCacheEventWindow), previous: kept.repository.DefaultBranch, recovery: true,
-			}
-			kept.at, kept.recheckAt, kept.recoveryRead = time.Time{}, time.Time{}, false
-			kept.recoveryRecheck = repositoryCacheRecoveryRecheck{}
-			kept.recoveryPending = nil
-			branches.read[key] = kept
-		}
-		branches.mu.Unlock()
-	}
-}
-
-const repositoryCacheDeliveriesKept = 4096
-
-type repositoryCacheDeliveries struct {
-	ids   map[string]struct{}
-	order []string
-	next  int
-}
-
-func (d *repositoryCacheDeliveries) duplicate(id string) bool {
-	if id == "" {
-		return false
-	}
-	if _, ok := d.ids[id]; ok {
-		return true
-	}
-	if d.ids == nil {
-		d.ids = make(map[string]struct{}, repositoryCacheDeliveriesKept)
-	}
-	if len(d.order) < repositoryCacheDeliveriesKept {
-		d.order = append(d.order, id)
-	} else {
-		delete(d.ids, d.order[d.next])
-		d.order[d.next] = id
-		d.next = (d.next + 1) % len(d.order)
-	}
-	d.ids[id] = struct{}{}
-	return false
 }

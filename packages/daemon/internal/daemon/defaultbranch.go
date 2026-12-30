@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -26,7 +25,6 @@ type defaultBranches struct {
 	ttl       time.Duration
 	now       func() time.Time
 	onHold    func(read limitedRead, held ghbranch.Repository)
-	replay    atomic.Pointer[repositoryCacheCatchup]
 
 	mu      sync.Mutex
 	read    map[string]defaultBranchRead
@@ -35,13 +33,10 @@ type defaultBranches struct {
 }
 
 type defaultBranchRead struct {
-	repository      ghbranch.Repository
-	at              time.Time
-	recheckAt       time.Time
-	holdUntil       time.Time
-	recoveryRead    bool
-	recoveryRecheck repositoryCacheRecoveryRecheck
-	recoveryPending *pendingDefaultBranch
+	repository ghbranch.Repository
+	at         time.Time
+	recheckAt  time.Time
+	holdUntil  time.Time
 }
 
 type defaultBranchEventKey struct {
@@ -52,9 +47,6 @@ type defaultBranchEventKey struct {
 type pendingDefaultBranch struct {
 	done           chan struct{}
 	started        time.Time
-	recoveryUntil  time.Time
-	previous       ghbranch.Repository
-	finished       bool
 	repository     ghbranch.Repository
 	err            error
 	invalidatedIDs map[uint64]bool
@@ -70,21 +62,13 @@ func newDefaultBranches(tokens appauth.Tokens, repos *repositories, githubAPI st
 
 func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
 	key := strings.ToLower(repo.String())
-	d.replay.Load().lockLookup(ctx, &d.mu)
+	d.mu.Lock()
 	now := d.now()
-	kept, hasKept := d.read[key]
-	recheck := kept.recoveryRecheck
-	recheckDue := recheck.due(now)
-	recovery := kept.recoveryPending
-	if recovery != nil && recovery.finished && (recovery.err == nil || !now.Before(recovery.recoveryUntil)) {
-		recovery = nil
-	}
-	if hasKept && (now.Before(kept.holdUntil) ||
-		recovery == nil && !recheckDue && now.Before(cmp.Or(kept.recheckAt, kept.at.Add(d.ttl)))) {
+	if kept, ok := d.read[key]; ok && (now.Before(cmp.Or(kept.recheckAt, kept.at.Add(d.ttl))) || now.Before(kept.holdUntil)) {
 		d.mu.Unlock()
 		return kept.repository, nil
 	}
-	if waiting := cmp.Or(recovery, d.pending[key]); waiting != nil && waiting.done != nil {
+	if waiting := d.pending[key]; waiting != nil && waiting.done != nil {
 		d.mu.Unlock()
 		select {
 		case <-waiting.done:
@@ -93,49 +77,19 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 			return ghbranch.Repository{}, ctx.Err()
 		}
 	}
-	if err := ctx.Err(); recheckDue && err != nil {
-		d.mu.Unlock()
-		return ghbranch.Repository{}, err
-	}
 	waiting := &pendingDefaultBranch{done: make(chan struct{}), started: now}
-	if recheckDue {
-		waiting.recoveryUntil = recheck.until
-		waiting.previous = kept.repository
-		kept.recoveryRecheck = repositoryCacheRecoveryRecheck{}
-		kept.recoveryPending = waiting
-		d.read[key] = kept
-	}
 	d.pending[key] = waiting
 	d.mu.Unlock()
 
-	repository, attempted, err := d.fetch(ctx, repo, recheckDue)
+	repository, err := d.fetch(ctx, repo)
 
 	d.mu.Lock()
-	kept, hasKept = d.read[key]
-	ownsRecovery := kept.recoveryPending == waiting
-	ownsPending := d.pending[key] == waiting
-	if ownsPending {
+	kept, hasKept := d.read[key]
+	if d.pending[key] == waiting {
 		delete(d.pending, key)
-	}
-	invalidated := waiting.invalidatedIDs[repository.ID]
-	if ownsRecovery && !attempted && ctx.Err() != nil {
-		kept.recoveryPending = nil
-		kept.recoveryRecheck = recheck
-		d.read[key] = kept
-	} else if (ownsPending || ownsRecovery) && err == nil && !invalidated {
-		d.remember(key, repository, waiting.started, kept.holdUntil)
-		if ownsRecovery {
-			kept = d.read[key]
-			// Keep the previous answer for any overlapping Fresh read.
-			kept.recoveryPending = waiting
-			d.read[key] = kept
+		if err == nil && !waiting.invalidatedIDs[repository.ID] {
+			d.remember(key, repository, waiting.started, kept.holdUntil)
 		}
-	} else if ownsRecovery {
-		kept.at = time.Time{}
-		if invalidated {
-			kept.recoveryPending = nil
-		}
-		d.read[key] = kept
 	}
 	var held *limitedRead
 	if answer, wait, limited := defaultBranchLimit(err); limited && hasKept {
@@ -148,8 +102,6 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 		repository, err = kept.repository, nil
 	}
 	waiting.repository, waiting.err = repository, err
-	waiting.invalidatedIDs = nil
-	waiting.finished = true
 	close(waiting.done)
 	d.mu.Unlock()
 	if held != nil && d.onHold != nil {
@@ -167,26 +119,19 @@ func (d *defaultBranches) Kept(repo string) (ghbranch.Repository, bool) {
 
 func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
 	key := strings.ToLower(repo.String())
-	d.replay.Load().lockLookup(ctx, &d.mu)
+	d.mu.Lock()
 	waiting := &pendingDefaultBranch{started: d.now()}
-	recovery := d.read[key].recoveryPending
-	if recovery != nil && recovery.finished && !waiting.started.Before(recovery.recoveryUntil) {
-		recovery = nil
-	}
 	d.pending[key] = waiting
 	d.mu.Unlock()
 
-	repository, _, err := d.fetch(ctx, repo, false)
+	repository, err := d.fetch(ctx, repo)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.pending[key] == waiting {
 		delete(d.pending, key)
-		kept := d.read[key]
-		// Cancellation can restore the recheck while Fresh is still outstanding.
-		superseded := recovery != nil && recovery.previous == repository
-		if err == nil && !waiting.invalidatedIDs[repository.ID] && !superseded {
-			d.remember(key, repository, waiting.started, kept.holdUntil)
+		if err == nil && !waiting.invalidatedIDs[repository.ID] {
+			d.remember(key, repository, waiting.started, d.read[key].holdUntil)
 		}
 	}
 	return repository, err
@@ -201,19 +146,8 @@ func (d *defaultBranches) remember(key string, repository ghbranch.Repository, s
 			event = candidate
 		}
 	}
-	previous := d.read[key]
-	if event.recovery && event.previous == "" {
-		event.previous = previous.repository.DefaultBranch
-	}
-	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil, recoveryRead: event.recovery}
-	retryAt := now.Add(repositoryCacheRecheckWait)
-	if event.recovery {
-		if previous.recoveryRead && started.Before(previous.recoveryRecheck.at) && event.needsRecheck(started, repository.DefaultBranch) {
-			kept.recoveryRecheck = previous.recoveryRecheck
-		} else if event.schedulesRecheck(started, retryAt, repository.DefaultBranch, previous.recoveryRead) {
-			kept.recoveryRecheck = repositoryCacheRecoveryRecheck{at: retryAt, until: event.until}
-		}
-	} else if event.needsRecheck(started, repository.DefaultBranch) {
+	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil}
+	if event.needsRecheck(started, repository.DefaultBranch) {
 		kept.recheckAt = now.Add(min(d.ttl, repositoryCacheRecheckWait))
 	}
 	d.read[key] = kept
@@ -222,28 +156,21 @@ func (d *defaultBranches) remember(key string, repository ghbranch.Repository, s
 func (d *defaultBranches) hold(repo ghrepo.Repository, answer ghbranch.Repository, until time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	key := strings.ToLower(repo.String())
-	d.read[key] = defaultBranchRead{repository: answer, holdUntil: until, recoveryRead: d.read[key].recoveryRead}
+	d.read[strings.ToLower(repo.String())] = defaultBranchRead{repository: answer, holdUntil: until}
 }
 
 func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64) {
-	d.mark(repo, id, false)
-}
-
-func (d *defaultBranches) mark(repo ghrepo.Repository, id uint64, recovery bool) {
 	key := strings.ToLower(repo.String())
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
-	cutoff := now
 	names := []string{key}
 	var previous string
 	uncertain := false
 	delete(d.pending, key)
 	for name, kept := range d.read {
 		if name == key || strings.EqualFold(kept.repository.Name.String(), key) || id != 0 && kept.repository.ID == id {
-			if !recovery && (kept.at.IsZero() || !kept.recheckAt.IsZero() || !kept.recoveryRecheck.at.IsZero() ||
-				kept.recoveryPending != nil && !kept.recoveryPending.finished) {
+			if kept.at.IsZero() || !kept.recheckAt.IsZero() {
 				uncertain = true
 			} else {
 				branch := kept.repository.DefaultBranch
@@ -253,22 +180,11 @@ func (d *defaultBranches) mark(repo ghrepo.Repository, id uint64, recovery bool)
 			names = append(names, name)
 			kept.at = time.Time{}
 			kept.recheckAt = time.Time{}
-			kept.recoveryRead = false
-			kept.recoveryRecheck = repositoryCacheRecoveryRecheck{}
-			kept.recoveryPending = nil
 			d.read[name] = kept
 			delete(d.pending, name)
 		}
-		if waiting := kept.recoveryPending; waiting != nil && !waiting.finished {
-			if waiting.started.Before(cutoff) {
-				cutoff = waiting.started
-			}
-			if id != 0 {
-				waiting.invalidateID(id)
-			}
-		}
 	}
-	event := repositoryCacheEvent{until: now.Add(repositoryCacheEventWindow), recovery: recovery}
+	event := repositoryCacheEvent{until: now.Add(repositoryCacheEventWindow)}
 	if !uncertain {
 		event.previous = previous
 	}
@@ -279,35 +195,27 @@ func (d *defaultBranches) mark(repo ghrepo.Repository, id uint64, recovery bool)
 		d.events[defaultBranchEventKey{id: id}] = event
 	}
 	// An in-flight read can still need an event that expired after it started.
+	cutoff := now
 	for _, waiting := range d.pending {
 		if waiting.started.Before(cutoff) {
 			cutoff = waiting.started
 		}
 		if id != 0 {
-			waiting.invalidateID(id)
+			if waiting.invalidatedIDs == nil {
+				waiting.invalidatedIDs = map[uint64]bool{}
+			}
+			waiting.invalidatedIDs[id] = true
 		}
 	}
 	pruneRepositoryCacheEvents(d.events, cutoff)
 }
 
-func (waiting *pendingDefaultBranch) invalidateID(id uint64) {
-	if waiting.invalidatedIDs == nil {
-		waiting.invalidatedIDs = map[uint64]bool{}
-	}
-	waiting.invalidatedIDs[id] = true
-}
-
-// fetch reports whether it entered the REST client for the metadata read.
-func (d *defaultBranches) fetch(ctx context.Context, repo ghrepo.Repository, recheck bool) (ghbranch.Repository, bool, error) {
+func (d *defaultBranches) fetch(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
 	ctx = githubrate.WithCaller(ctx, callerDefaultBranch)
 	served := d.repos.serving(repo)
 	lease, err := d.tokens.Token(ctx, appauth.Implement, served.Owner())
 	if err != nil {
-		return ghbranch.Repository{}, false, fmt.Errorf("mint the implement App token to read the default branch of %s: %w", served, err)
+		return ghbranch.Repository{}, fmt.Errorf("mint the implement App token to read the default branch of %s: %w", served, err)
 	}
-	if err := ctx.Err(); recheck && err != nil {
-		return ghbranch.Repository{}, false, err
-	}
-	repository, err := ghbranch.Read(ctx, githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(d.githubAPI, served)}, served)
-	return repository, true, err
+	return ghbranch.Read(ctx, githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(d.githubAPI, served)}, served)
 }

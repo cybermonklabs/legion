@@ -591,10 +591,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   the controller reads its repository's skills at the same commit as its role files.
   A launch reuses a role file held at the branch head the daemon knows.
   The listener sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
-  One daemon per project reads and acknowledges those notices on the project's durable consumer after it records the invalidations.
+  Live notices on the subject make the matching entries due.
+  The project's dedicated JetStream consumer checks for missing delivery history and acknowledges retained notices on reconnect.
   The first durable starts with the last 30 seconds of notices.
-  The daemon drains pending notices on reconnect and recreates a missing durable from the first uncovered retained sequence.
-  A gap in retained history makes held entries due on use, after any active GitHub rate-limit hold ends.
+  The daemon recreates a missing durable from the first uncovered retained sequence.
+  Retained notices carry the identity of the changed entry but lack its new commit or default branch.
+  Entries affected only by a missed notice keep their existing expiry.
   Both checks run on demand and also run after their time bounds when notifications are unavailable.
   A 404 saying GitHub knows no such commit is read once more and then fails the read.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
