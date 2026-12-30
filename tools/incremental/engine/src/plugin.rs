@@ -261,6 +261,7 @@ impl Names {
             ended: ran.ended,
             word: ran.word,
             outputs: ran.outputs,
+            copies: ran.copies,
             asked: self.asked(ran.asked)?,
             parts: parts.collect::<Result<_>>()?,
             used: ran.used,
