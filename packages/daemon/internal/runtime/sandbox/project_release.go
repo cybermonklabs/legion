@@ -53,14 +53,14 @@ func sortProjectSandboxes(listed []runtime.ProjectSandbox) {
 
 func (r *Runtime) projectSandbox(u *unstructured.Unstructured) runtime.ProjectSandbox {
 	labels := u.GetLabels()
-	listed := runtime.ProjectSandbox{Name: u.GetName(), Kind: projectSandboxKind(labels), SandboxUID: string(u.GetUID())}
+	listed := runtime.ProjectSandbox{Name: u.GetName(), Kind: projectSandboxKind(labels)}
 	if listed.Kind == runtime.ProjectSandboxIssue {
 		listed.Issue, listed.Tree = labels[labelIssue], labels[labelTree]
 	}
 	pod := r.storedPod(u.GetName())
-	if ownedBy(pod, u.GetUID()) {
+	if ownedBy(pod, u.GetUID()) && !terminal(pod) {
 		listed.PodUID = string(pod.UID)
-		listed.ConfiguredImage = terminal(pod) || r.configuredImageDrift(pod) == nil
+		listed.ConfiguredImage = r.configuredImageDrift(pod) == nil
 	}
 	return listed
 }

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -915,58 +916,95 @@ func TestNoGitDirInVirtualWorkspace(t *testing.T) {
 	}
 }
 
-func TestVirtualProvisionCompletesCommitHistoryWithoutFetchingOldTrees(t *testing.T) {
+func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 	t.Parallel()
-	moved := func(r *virtualRig) (behind, parent string) {
-		behind = r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
-		parent = r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
-		r.history.push("main")
-		return behind, parent
+	jj, err := exec.LookPath("jj")
+	if err != nil {
+		t.Fatal(err)
 	}
-	branched := func(r *virtualRig) (behind, parent string) {
+	read := func(t *testing.T, dir string) (string, bool, []string) {
+		t.Helper()
+		runIn := func(at string, args ...string) (string, error) {
+			command := exec.Command(args[0], args[1:]...)
+			command.Dir = at
+			command.Env = setupEnvironment()
+			var stderr bytes.Buffer
+			command.Stderr = &stderr
+			out, err := command.Output()
+			if err != nil {
+				return "", errors.New(stderr.String())
+			}
+			return strings.TrimSpace(string(out)), nil
+		}
+		if err := SnapshotTaskWorkingCopies(runIn, jj, dir, "WIDGETS-42", nil); err != nil {
+			t.Fatal(err)
+		}
+		head, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(dir, args...) }, jj, dir, t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return head, changed, work
+	}
+	moved := func(r *virtualRig) string {
+		behind := r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
+		r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
+		r.history.push("main")
+		return behind
+	}
+	branched := func(r *virtualRig) string {
 		base := r.history.git("rev-parse", "HEAD")
-		behind = r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
+		behind := r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
 		r.history.on("legion/WIDGETS-42", base)
-		parent = r.history.write(map[string]*string{"issue.txt": new("issue work\n")}, "issue work")
+		r.history.write(map[string]*string{"issue.txt": new("issue work\n")}, "issue work")
 		r.history.on("main", "")
 		r.history.write(map[string]*string{"m2.txt": new("m2\n")}, "m2")
 		r.history.push("main", "legion/WIDGETS-42")
-		return behind, parent
+		return behind
 	}
 	for _, tc := range []struct {
 		name string
-		seed func(*virtualRig) (behind, parent string)
+		rig  func(*testing.T) *virtualRig
+		seed func(*virtualRig) string
 	}{
-		{"a new issue on a default branch of one commit", nil},
-		{"a new issue on a default branch of several commits", moved},
-		{"an issue branch with commits of its own", branched},
+		{"a new issue on a default branch of one commit", newVirtualRig, nil},
+		{"a new issue on a default branch of several commits", newVirtualRig, moved},
+		{"an issue branch with commits of its own", newVirtualRig, branched},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newVirtualRig(t)
+			r := tc.rig(t)
 			r.history.git("--git-dir="+r.run.remote, "config", "uploadpack.allowFilter", "true")
-			behind, wantParent := "", r.history.git("rev-parse", "HEAD")
+			behind := ""
 			if tc.seed != nil {
-				behind, wantParent = tc.seed(r)
+				behind = tc.seed(r)
 			}
 			working := r.provision()
-			if parent := commitOf(t, working.Dir, "parents(@)"); parent != wantParent {
-				t.Errorf("the virtual workspace starts at %s, want %s", parent, wantParent)
+			derived, err := layoutWorkspace(working.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(derived.Clone), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(working.Clone, derived.Clone); err != nil {
+				t.Fatal(err)
+			}
+			if head, changed, work := read(t, working.Dir); changed || len(work) != 0 {
+				t.Fatalf("control: the read of a virtual workspace with no change found %s changed=%v, work %v", head, changed, work)
+			}
+			runSetup(t, working.Dir, "jj", "describe", "-m", "work not pushed", "-R", working.Dir)
+			at := commitOf(t, working.Dir, "@")
+			if head, _, work := read(t, working.Dir); head != at || !slices.Contains(work, at) {
+				t.Fatalf("the read found head %s and work %v, want %s, the virtual workspace's unpushed change", head, work, at)
+			}
+			if behind == "" {
+				return
 			}
 			gitDir := filepath.Join(working.Clone, ".git")
 			if _, err := os.Lstat(filepath.Join(gitDir, "shallow")); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("the clone has a .git/shallow (%v), want every commit origin's refs reach", err)
 			}
-			if behind == "" {
-				return
-			}
-			ancestor := strings.TrimSpace(runSetupWith(t, working.Clone, []string{"GIT_NO_LAZY_FETCH=1"},
-				"git", "merge-base", behind, "refs/remotes/origin/main"))
-			if ancestor != behind {
-				t.Errorf("the clone has merge base %s for %s and origin/main, want %s", ancestor, behind, behind)
-			}
 			probe := exec.Command("git", "--git-dir="+gitDir, "cat-file", "-e", behind+"^{tree}")
-			probe.Dir = working.Clone
 			probe.Env = append(setupEnvironment(), "GIT_NO_LAZY_FETCH=1")
 			if probe.Run() == nil {
 				t.Errorf("the clone holds the tree of %s, a commit behind the ones the workspace reads, want its commit alone", behind)

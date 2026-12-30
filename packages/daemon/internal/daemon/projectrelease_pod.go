@@ -79,7 +79,7 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		return
 	}
 	authorized, unsettled := false, ""
-	err = r.pods.SuspendIssueSandbox(ctx, pod.sandbox, func(context.Context) (bool, error) {
+	err = r.pods.SuspendIssue(ctx, pod.sandbox.Issue, pod.sandbox.Tree, func(context.Context) (bool, error) {
 		authorized = ctx.Err() == nil && !r.mark.finished()
 		return authorized, nil
 	}, func(ctx context.Context, read runtime.ActRead) error {

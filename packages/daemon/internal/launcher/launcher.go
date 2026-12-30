@@ -68,6 +68,7 @@ type Config struct {
 	roleHomeLayers                                       string
 	roleInitLaunch                                       roleInitLauncher
 	trimDeleteLaunch                                     trimDeleteLauncher
+	workspaceReadLaunch                                  workspaceReadLauncher
 	gitLock                                              gitLockConfig
 	peerProc, ptraceScopeFile                            string
 	launcherExecutable                                   func() (string, error)
@@ -358,7 +359,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ActsAfterGiveUp: true,
+		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -422,6 +423,9 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			answer = m.refreshGitHub(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
+		case shimwire.WorkspaceWork:
+			go m.readWorkspace(ctx, writer, command)
+			continue
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)
 		}

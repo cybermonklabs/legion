@@ -31,9 +31,9 @@ type roundPods struct {
 	rt *fake.Runtime
 }
 
-func (p *roundPods) SuspendIssueSandbox(ctx context.Context, target runtime.ProjectSandbox, authorize func(context.Context) (bool, error),
+func (p *roundPods) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) error {
-	return p.rt.EndIssuePod(ctx, target.Issue, authorize, settle...)
+	return p.rt.EndIssuePod(ctx, issue, authorize, settle...)
 }
 
 func (r *podUpdateRig) roundReleaser(ctx context.Context, mark *projectRelease) *projectReleaser {

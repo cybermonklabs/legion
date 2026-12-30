@@ -122,7 +122,7 @@ func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstru
 	}
 	r.forgetLauncherCredentials(s)
 	r.noteTaken(name, sandboxTaken{uid: uid})
-	return r.awaitSandboxDeleted(ctx, name, uid)
+	return r.awaitSandboxDeleted(ctx, name)
 }
 
 type sandboxTaken struct {
@@ -170,7 +170,7 @@ func recordsRelease(u *unstructured.Unstructured, uid types.UID) bool {
 	return record != "" && record == string(uid)
 }
 
-func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string, uid types.UID, suspended bool) error {
+func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string) error {
 	for {
 		object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
 		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
@@ -178,12 +178,6 @@ func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string, uid type
 		}
 		if err != nil {
 			return fmt.Errorf("read sandbox %s: %w", name, err)
-		}
-		if object.GetUID() != uid {
-			return fmt.Errorf("delete Sandbox %s: UID changed from %s to %s", name, uid, object.GetUID())
-		}
-		if mode, _, _ := unstructured.NestedString(object.Object, "spec", "operatingMode"); suspended && mode != modeSuspended {
-			return fmt.Errorf("delete Sandbox %s: it is no longer suspended", name)
 		}
 		if err := r.deleteSandbox(ctx, object); !fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
 			return err
@@ -196,12 +190,12 @@ func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string, uid type
 	}
 }
 
-func (r *Runtime) awaitSandboxDeleted(ctx context.Context, name string, uid types.UID) error {
+func (r *Runtime) awaitSandboxDeleted(ctx context.Context, name string) error {
 	deadline := time.NewTimer(r.bootTimeout)
 	defer deadline.Stop()
 	for {
-		object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone || err == nil && object.GetUID() != uid {
+		_, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			return nil
 		}
 		if err != nil {

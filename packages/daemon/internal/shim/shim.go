@@ -126,8 +126,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		defer s.cancelEvidence()
 	}
 	s.commands, s.cancelCommands = context.WithCancel(ctx)
-	context.AfterFunc(s.loop, s.cancelCommands)
-	defer s.cancelCommands()
+	context.AfterFunc(s.loop, s.endCommands)
 	defer s.drainWarmUp()
 	defer func() {
 		if s.child == nil {
@@ -135,6 +134,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 	}()
 	defer s.renewers.Wait()
+	defer s.drainCommands()
 	defer s.stop()
 	go s.watch(ctx)
 	return s.run()
@@ -170,8 +170,11 @@ type shim struct {
 	stopWarm context.CancelFunc
 	started  time.Time
 
-	commands       context.Context
-	cancelCommands context.CancelFunc
+	commands         context.Context
+	cancelCommands   context.CancelFunc
+	commandsEnded    atomic.Int64
+	commandRuns      sync.WaitGroup
+	commandsInFlight atomic.Int64
 
 	mu          sync.Mutex
 	child       *exec.Cmd
@@ -307,7 +310,7 @@ func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals, shimwire.TypeTurnEndAck:
+		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals, shimwire.TypeTurnEndAck:
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
 		}
@@ -317,6 +320,12 @@ func (s *shim) fromDaemon(line []byte) {
 	switch f := frame.(type) {
 	case shimwire.Shutdown:
 		s.terminate("the daemon's shutdown")
+		return
+	case shimwire.ReadUnpushed:
+		s.answer(func() { s.readUnpushed(f) })
+		return
+	case shimwire.WorkspaceWork:
+		s.answer(func() { s.workspaceWork(f) })
 		return
 	case shimwire.AgentSecretsEnrollment:
 		s.enroll(f)
@@ -749,7 +758,8 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 	}
 	if s.cfg.TaskScope {
 		s.stopWarm()
-		s.cancelCommands()
+		s.endCommands()
+		s.drainCommands()
 		s.drainWarmUp()
 		if err := s.children.EndScope(s.loop); err != nil {
 			s.finish(1, fmt.Errorf("end the task process scope: %w", err))
@@ -805,7 +815,7 @@ func (s *shim) terminate(reason string) bool {
 	s.mu.Unlock()
 
 	s.stopWarm()
-	s.cancelCommands()
+	s.endCommands()
 	if s.freezes() {
 		s.log.Printf("[worker-shim] %s: stopping the worker's process tree", reason)
 		if s.freezeWriters() == nil {

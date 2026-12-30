@@ -1240,15 +1240,11 @@ func TestATaskCopysLockIsFreeAfterItsReleaseWhileAForkedChildHoldsItsDescriptor(
 	child := dupOpenDescriptor(t, dir+taskCopyLockSuffix)
 	defer func() { _ = unix.Close(child) }()
 	release()
-	file, err := openTaskCopyLock(dir)
+	again, err := tryLockTaskCopy(dir)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the working copy's lock after its release, while a forked child holds a copy of its descriptor: %v; want it free", err)
 	}
-	if locked, err := tryFlock(file); err != nil || !locked {
-		_ = file.Close()
-		t.Fatalf("try task copy lock after release with the inherited descriptor open: locked=%t, err=%v", locked, err)
-	}
-	unlockTaskCopy(file)
+	again()
 }
 
 func dupOpenDescriptor(t *testing.T, path string) int {

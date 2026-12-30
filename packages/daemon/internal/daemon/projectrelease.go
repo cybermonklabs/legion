@@ -68,6 +68,14 @@ type projectReleaseStore interface {
 	ForgetPodReplacement(ctx context.Context, project, issue, operation string) error
 }
 
+type projectReleasePods interface {
+	runtime.IssueSuspender
+	ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, error)
+	ProjectSandboxesFromAPI(context.Context) ([]runtime.ProjectSandbox, error)
+	DeleteProjectSandbox(context.Context, string) error
+	ReleaseProjectController(context.Context, claim.Token) error
+}
+
 type projectReleaser struct {
 	ctx                context.Context
 	project            string
@@ -75,7 +83,7 @@ type projectReleaser struct {
 	mark               *projectRelease
 	store              projectReleaseStore
 	machines           *supervisor
-	pods               runtime.ProjectPods
+	pods               projectReleasePods
 	noWorkflow         bool
 	taskWorkflow       *workflowRuntime
 	bootLeaves         func(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error)
@@ -113,7 +121,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 	if timing.poll > 0 {
 		r.poll, r.reread = timing.poll, timing.poll
 	}
-	if pods, ok := s.runtime.(runtime.ProjectPods); ok {
+	if pods, ok := s.runtime.(projectReleasePods); ok {
 		r.pods = pods
 	}
 	if w != nil && w.outbox != nil {
