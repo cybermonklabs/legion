@@ -302,8 +302,13 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	if live, err := st.TreeLive(ctx, "legion", root.Key); err != nil || !live {
 		t.Fatalf("tree live after the child's close = %t, %v; want the tree still live", live, err)
 	}
-	if !strings.Contains(logs.String(), "deleted the closed issue's Sandbox") {
-		t.Fatal("the close logged no line naming the issue's Sandbox")
+	reportedDelete := slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+		fields := strings.Fields(line)
+		return strings.Contains(line, "deleted") && slices.Contains(fields, "issue="+done.Key) &&
+			slices.Contains(fields, "sandbox="+doneSandbox) && slices.Contains(fields, "uid="+string(*options.Preconditions.UID))
+	})
+	if !reportedDelete {
+		t.Fatalf("the close logged no deletion of Sandbox %s for issue %s with UID %s", doneSandbox, done.Key, *options.Preconditions.UID)
 	}
 
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-backlog", intake.DispatchIssue{Key: parked.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: parked.Title, Parent: root.Key, Rank: "W"}, engine, admission); err != nil {
@@ -325,10 +330,9 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 
 	confirmOutboxNeverMerged(t, pool, done.Key)
 	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
-	startFirstPhaseOf(t, pool, engine, done.Key)
 	stopController := api.runSuspensionOnly(t)
 	run("the re-entered child's branch and status")
-	run("the re-entered child's planner start")
+	run("the re-entered child's architect start")
 	stopController()
 	if !slices.Contains(api.created, doneSandbox) {
 		t.Fatalf("the re-entered child's start created %v, want a new Sandbox %s", api.created, doneSandbox)
