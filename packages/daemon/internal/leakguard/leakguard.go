@@ -85,13 +85,6 @@ func (g *Guard) env(base []string, inherit func(base []string) func(name, value 
 	return append(out, extra...)
 }
 
-type Record struct {
-	Label     string
-	Text      string
-	Path      string
-	FirstLine int
-}
-
 type TextRequest struct {
 	Text string
 }

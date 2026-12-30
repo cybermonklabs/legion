@@ -417,6 +417,9 @@ func TestLegionGhSendsTheFileBytesTheSharedCheckScanned(t *testing.T) {
 	if got.body != got.scanned {
 		t.Errorf("gh sent the body %q, and the shared check scanned %q: a file changed after the scan reached GitHub unscanned", got.body, got.scanned)
 	}
+	if want := "gh " + strings.Join(slices.Concat(args[:len(args)-1], []string{"/dev/fd/3"}), " ") + "\n"; !strings.HasPrefix(got.gh, want) {
+		t.Errorf("gh recorded %q, want the call with the kept body as /dev/fd/3, %q", got.gh, want)
+	}
 }
 
 func TestLegionGhSendsTheAssetsAndOptionFilesTheSharedCheckScanned(t *testing.T) {
@@ -465,6 +468,17 @@ func TestLegionGhSendsTheAssetsAndOptionFilesTheSharedCheckScanned(t *testing.T)
 			}
 			if got.body != tc.sent {
 				t.Errorf("gh sent %q, want %q, the bytes the shared check scanned under the caller's file name: a file changed after the scan reached GitHub unscanned", got.body, tc.sent)
+			}
+			call, _, _ := strings.Cut(got.gh, "\n")
+			asset := args[0] == "release"
+			handed := slices.ContainsFunc(strings.Fields(call), func(word string) bool {
+				if asset {
+					return strings.Contains(word, "/gh-files-") && strings.HasSuffix(word, "/"+tc.file+"#Linux-build")
+				}
+				return word == "/dev/fd/3"
+			})
+			if !handed || strings.Contains(call, file) {
+				t.Errorf("gh was run as %q, want the kept copy of %s in place of the caller's path: an asset at its kept path, any other file as /dev/fd/3", call, file)
 			}
 			keptGone(t, got.checked)
 		})
