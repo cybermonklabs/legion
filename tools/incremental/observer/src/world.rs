@@ -16,7 +16,7 @@ use crate::answer::{self, Stamp};
 use crate::cache::Cache;
 use crate::guard::Guard;
 use crate::mem::Whose;
-use crate::name::Place;
+use crate::name::{Place, Turn};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
@@ -396,6 +396,17 @@ impl State {
         there
     }
 
+    /// Takes a look at a mark ([`Spans::look`]). For a unit that ends with it, the directories in which it was at places of its
+    /// own are looked at once more.
+    fn mark(&mut self, tid: i32, path: &[u8]) -> Option<crate::span::Look> {
+        let look = self.spans.look(tid, path);
+        for target in std::mem::take(&mut self.spans.over) {
+            let places = self.spans.looks_of(target).flat_map(|one| one.own_places.keys());
+            self.owned.look_again(places.map(|(place, _)| &**place));
+        }
+        look
+    }
+
     /// Who a thread is: whose use it is what it does, and which program it runs. `None` where it ended before the kernel made
     /// its call, so that it did nothing.
     fn doer(&mut self, tid: i32) -> Option<Doer> {
@@ -490,6 +501,7 @@ impl World {
                 state.use_own(path, &to, who);
                 state.spans.note_own(target, to.clone(), kind);
                 if kind == NAMES {
+                    state.owned.lists(&to.name);
                     state.spans.targets[target].own_listed.insert(path.to_vec());
                 }
                 drop(state);
@@ -921,6 +933,9 @@ impl World {
     /// The call makes something at `path` where nothing is there.
     fn make(&self, tid: i32, path: &[u8], is_link: bool) {
         self.means(tid, path, false);
+        if is_link {
+            self.state().owned.turns_dir(path, Turn::Link);
+        }
         self.look_at(tid, path);
         // Any other error ends the call too, and then it makes nothing.
         if answer::stat(path, false).is_err_and(|error| error == ENOENT) {
@@ -1001,6 +1016,9 @@ impl World {
     /// The call takes away what is at `path`.
     fn take_away(&self, tid: i32, path: &[u8], is_rmdir: bool) {
         self.means(tid, path, false);
+        if is_rmdir {
+            self.state().owned.turns_dir(path, Turn::Goes);
+        }
         self.look_at(tid, path);
         let Ok(there) = answer::stat(path, false) else { return };
         self.right_beside(tid, path);
@@ -1078,8 +1096,10 @@ impl World {
     }
 
     fn rename(&self, tid: i32, from: &[u8], to: &[u8]) {
-        self.means(tid, from, false);
-        self.means(tid, to, false);
+        for at in [from, to] {
+            self.means(tid, at, false);
+            self.state().owned.turns_dir(at, Turn::Moves);
+        }
         self.look_at(tid, from);
         self.look_at(tid, to);
         let Ok(there) = answer::stat(from, false) else {
@@ -1523,7 +1543,7 @@ impl World {
             Ok((path, ends, base)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
-                    let look = self.state().spans.look(tid, &path);
+                    let look = self.state().mark(tid, &path);
                     if let Some(look) = look {
                         // Without the state, since a call that it waits for can need that to end.
                         let held = mem::held(&look.of);

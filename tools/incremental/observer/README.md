@@ -89,6 +89,11 @@ What belongs to no unit counts for each unit that it reaches, if it was done bef
 units changes a place while a unit that looks there is at work, the unit has the gap `moved`. So does a unit that works in a
 directory, or has one open, that another one took away or replaced.
 
+The recorder hears of no call that something outside the work makes. So it looks whether a directory on the way is still the same
+one: by its device, its inode and the time at which it was made. If it is another one, and no call of the work was to change that,
+all below it counts as changed by what belongs to no unit. It looks at each begin and each end of a unit, before a call of the
+work that can move or replace the directory, and else at the first use in each tick of the kernel's clock (1 to 10 ms).
+
 So these units are not kept, or not each time:
 
 - **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
@@ -101,6 +106,9 @@ What this rule does not see:
 - Units that are open together in one process have what they do in common, so none of them races with another one of these.
 - A process or a thread that a unit leaves can have a call under way when the unit ends. The recorder heard of it before the
   end, and the kernel makes it after that.
+- Something outside the work can put another directory in the place of one, and put the first one back, all within one tick of
+  the clock. What a unit saw there in between is not known as such. Nor is a new directory with the inode of the old one, if both
+  were made in the same tick or the file system does not say when a directory was made.
 
 ## What the client has to say
 

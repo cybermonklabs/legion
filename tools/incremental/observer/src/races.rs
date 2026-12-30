@@ -77,7 +77,11 @@ pub struct Races {
 
 impl Races {
     pub fn note(&mut self, key: &[u8], by: usize, how: u8) {
-        let now = self.now.load(Relaxed);
+        self.note_at(key, by, how, self.now.load(Relaxed));
+    }
+
+    /// The same for a change that was made after this time, by the count of the begins and ends of units.
+    pub fn note_at(&mut self, key: &[u8], by: usize, how: u8, now: usize) {
         if how & ENTRY != 0 {
             self.inside.entry(split(key).0.to_vec()).or_default().insert(key.to_vec());
         }
@@ -91,7 +95,7 @@ impl Races {
             all.len() - 1
         });
         let one = &mut all[at];
-        one.last = now;
+        (one.first, one.last) = (one.first.min(now), one.last.max(now));
         one.how |= how;
     }
 
