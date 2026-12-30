@@ -143,7 +143,7 @@ func TestARecoveredDefaultBranchPrecedesAMemoizedFailure(t *testing.T) {
 	failing.Store(true)
 	var failed atomic.Int32
 	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		closeBehind([2]string{"main", mergeCommit}, [2]string{"main", baseMergeCommit}),
+		closeBehind([2]string{"main", mergeCommit}),
 		gitHubRoute{pattern: "GET /repos/" + closeCheckRepo, handler: func(w http.ResponseWriter, _ *http.Request) {
 			if failing.Load() {
 				failed.Add(1)
@@ -155,33 +155,26 @@ func TestARecoveredDefaultBranchPrecedesAMemoizedFailure(t *testing.T) {
 		}})
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A close whose default branch the process recovers in its transaction").Key
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "CLOSE", "title": "Another reader of the repository", "spec": "A spec\n"}, "alice")
-	requireTaken(t, "create the other issue", created, http.StatusCreated)
-	other := decodeBody[model.Issue](t, created).Key
 	closeCheckDocument(t, handler, issue, closeDocumentCheck)
-	closeCheckDocument(t, handler, other, closeDocumentCheck)
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, headCommit, issue, "main", mergeCommit)
-	writeKnownMergeOnBase(t, database, closeCheckRepo, 13, newHeadCommit, other, "main", baseMergeCommit)
 	closeCheckResult(t, handler, issue, "d1", "pass", mergeCommit)
 	var loads atomic.Int32
 	var recovered atomic.Bool
 	var failedFirst atomic.Int32
-	served.afterIssueLoad = func(_ context.Context, key string) {
+	served.afterIssueLoad = func(ctx context.Context, key string) {
 		if key != issue || loads.Add(1) != 1 {
 			return
 		}
 		failing.Store(false)
-		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+other+"/results", nil, "alice")
-		branch, access := served.branches.CachedDefaultBranch(closeCheckRepo)
-		recovered.Store(read.Code == http.StatusOK && branch == "main" && access == delivery.RepositoryReadable)
+		branch, read := served.branches.DefaultBranchOf(ctx, served.deps.resultsGitHub(), nil, closeCheckRepo, served.resultsNow())
+		recovered.Store(branch == "main" && read == delivery.RepositoryReadable)
 		failing.Store(true)
 		failedFirst.Store(failed.Load())
 	}
 	failed.Store(0)
 	answer := closeCheckPatch(t, handler, issue, "done")
 	if failedFirst.Load() == 0 || !recovered.Load() || loads.Load() < 2 {
-		t.Fatalf("premise: the close met %d failed repository reads, a process cache that another reader recovered to main inside its transaction (%t) and %d issue loads; want a failed read, the recovery and a second attempt",
+		t.Fatalf("premise: the close met %d failed repository reads, a process cache recovered to main inside its transaction (%t) and %d issue loads; want a failed read, the recovery and a second attempt",
 			failedFirst.Load(), recovered.Load(), loads.Load())
 	}
 	if got := failed.Load() - failedFirst.Load(); got != 0 {
