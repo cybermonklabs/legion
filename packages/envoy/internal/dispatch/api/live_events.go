@@ -222,7 +222,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 }
 
 func liveEventNeedsProjection(kind string) bool {
-	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchRelationships(kind).Needed()
 }
 
 func socketChildEventVisible(event model.Event, viewer model.Viewer) bool {

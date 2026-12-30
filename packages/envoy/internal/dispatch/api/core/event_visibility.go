@@ -57,7 +57,7 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 		}
 		return hidden, nil
 	}
-	projection := contracts.ProjectableDispatchEvent(event.Type)
+	projection := contracts.ProjectableDispatchRelationships(event.Type)
 	if !projection.NeedsPayload() {
 		return actorHidden, nil
 	}
