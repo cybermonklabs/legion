@@ -1339,9 +1339,7 @@ html[data-issue-page-drawn]
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   > [data-dispatch-ask-question]
-  > [data-ask-question][data-ask-wording="shown"]:not([data-ask-saved-question]):has(
-    .dispatch-markdown
-  ) {
+  > [data-ask-question][data-ask-wording="shown"]:has(.dispatch-markdown, [data-ask-saved-body]) {
   margin-bottom: var(--block-text-gap, 16px);
 }
 
