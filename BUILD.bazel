@@ -778,6 +778,20 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "release_check_daemon_rollback_test",
+    size = "small",
+    src = ".github/scripts/release-check-daemon-rollback.test.sh",
+    data = [
+        ".github/scripts/release-check-daemon-rollback.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = [
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "release_build_legion_test",
     size = "medium",
     src = ".github/scripts/release-build-legion.test.sh",

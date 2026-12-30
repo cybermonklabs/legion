@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "waysback",
+    srcs = [
+        "build.go",
+        "features.go",
+        "manifest.go",
+        "run.go",
+        "select.go",
+        "sql.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/waysback",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/store/migrations"],
+)
+
+go_test(
+    name = "waysback_test",
+    size = "small",
+    srcs = [
+        "build_test.go",
+        "features_test.go",
+        "manifest_test.go",
+        "select_test.go",
+        "sql_test.go",
+    ],
+    data = ["//packages/daemon/internal/store:testdata/ways-back/legion-v30.47.0.json"],  # keep
+    embed = [":waysback"],
+    tools = ["git"],  # keep
+    deps = [
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/store/migrations",
+    ],
+)
