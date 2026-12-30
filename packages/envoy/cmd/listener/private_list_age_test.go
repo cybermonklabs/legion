@@ -32,7 +32,7 @@ type unchangedPrivateListStream struct {
 
 func (s unchangedPrivateListStream) CachedInfo() *jetstream.StreamInfo { return s.info }
 
-func TestAnUnchangedPrivateListIsListedAgainWithinTenSecondsAfterALostUpdate(t *testing.T) {
+func TestAnUnchangedPrivateListIsListedAgainAfterALostUpdate(t *testing.T) {
 	t.Parallel()
 	base := time.Now()
 	var offset atomic.Int64
@@ -51,16 +51,16 @@ func TestAnUnchangedPrivateListIsListedAgainWithinTenSecondsAfterALostUpdate(t *
 	if _, err := rig.bucket.Put("LOST", []byte("private")); err != nil {
 		t.Fatal(err)
 	}
-	for second := 1; second < 10; second++ {
-		offset.Store(int64(time.Duration(second) * time.Second))
+	for age := time.Second; age < bus.PrivateProjectsListedFor; age += time.Second {
+		offset.Store(int64(age))
 		rig.read(t)
 		if got, known := rig.private.current(); !known || !slices.Equal(got, []string{"OLD"}) {
-			t.Fatalf("control at second %d: list = %v, known %t; want the unchanged reading [OLD]", second, got, known)
+			t.Fatalf("control at %s: list = %v, known %t; want the unchanged reading [OLD]", age, got, known)
 		}
 	}
-	offset.Store(int64(10 * time.Second))
+	offset.Store(int64(bus.PrivateProjectsListedFor))
 	rig.read(t)
 	if got, known := rig.private.current(); !known || !slices.Equal(got, []string{"LOST", "OLD"}) {
-		t.Fatalf("at ten seconds the lost update is still absent: list = %v, known %t", got, known)
+		t.Fatalf("at %s the lost update is still absent: list = %v, known %t", bus.PrivateProjectsListedFor, got, known)
 	}
 }
