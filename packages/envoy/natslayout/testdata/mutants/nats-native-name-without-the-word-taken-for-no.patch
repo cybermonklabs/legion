@@ -1,0 +1,15 @@
+# nats-native-name-without-the-word-taken-for-no: a copy that does not say whether it offers native passes for one that does not.
+# package: ./natslayout/
+# must fail: TestAConnectionsNameShowsWhetherItsProgramOffersNative/no_word
+# must fail: TestAConnectionsNameShowsWhetherItsProgramOffersNative/a_name_withheld
+--- a/packages/envoy/natslayout/login_name.go
++++ b/packages/envoy/natslayout/login_name.go
+@@ -63,7 +63,7 @@
+ 	word, shown, err := nameWord(name, nativePrefix)
+ 	switch {
+ 	case err != nil || !shown || word == nativeOffered:
+-		return true, err
++		return shown, err
+ 	case word == nativeWithheld:
+ 		return false, nil
+ 	}

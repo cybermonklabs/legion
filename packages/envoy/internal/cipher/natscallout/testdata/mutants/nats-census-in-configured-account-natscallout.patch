@@ -8,7 +8,7 @@
  			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
  		}
 -		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
-+		grant, account = natsgrant.HoldCensus(), layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user}, deps.Changed)
++		grant, account = natsgrant.HoldCensus(), layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user}, changed)
  	default:
  		store, declared := storeAccountOf(layout, user)
  		if !held || !declared {
