@@ -10,18 +10,25 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -221,4 +228,182 @@ func TestGitHubAuthorityEventHeldPublicAnswerCannotRestoreAuthority(t *testing.T
 		answer, body := snippetAnswer(t, rig.response(t, process, "alice", snippetCommit, "main.go"))
 		requireNoSnippet(t, "source retained after the event", answer, body)
 	}
+}
+
+func startSnippetRevocationIntake(t *testing.T, rig *snippetAuthorityRig) *bus.Client {
+	t.Helper()
+	_, url := testnats.Start(t)
+	publisher, err := bus.ConnectOwningStream([]string{url}, bus.WithName("snippet-revocation-publisher"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, publisher.Close)
+	callers, err := rig.database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := delivery.ReserveIntakeLeases(callers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := api.ServerDepsForTest(rig.servers[0])
+	ctx, cancel := context.WithCancel(t.Context())
+	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) { return bus.Connect([]string{url}, bus.WithName(name)) },
+		Pool: rig.database.Pool, Leases: leases, GitHub: deps.GitHub, Broker: deps.Events, Attributor: deps.Attributor,
+	}, delivery.WithIntakeLimits(delivery.IntakeLimits{HeadWriteRedeliverAfter: 100 * time.Millisecond}))
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { cancel(); stop() })
+	testwait.Eventually(t, "the GitHub delivery intake to bind", func() bool {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.PushBound
+	})
+	return publisher
+}
+
+func snippetRevocationEnvelope(t *testing.T) contracts.Envelope {
+	t.Helper()
+	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		Event: "github_app_authorization", Delivery: "snippet-revocation", EventID: "snippet-event", TraceID: "snippet-trace",
+		Body: map[string]any{"action": "revoked", "sender": map[string]any{"id": float64(10), "login": "alice", "type": "User"}},
+	}, "@legion")
+	if len(envelopes) != 1 {
+		t.Fatalf("the revocation normalized to %d envelopes, want one", len(envelopes))
+	}
+	return envelopes[0]
+}
+
+func deliverSnippetRevocationDuringCutoffOutage(t *testing.T, rig *snippetAuthorityRig, envelope contracts.Envelope) func() {
+	t.Helper()
+	publisher := startSnippetRevocationIntake(t, rig)
+	info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := info.Delivered.Consumer
+	apitest.SeedExec(t, rig.database, "isolate the owed table failure",
+		`alter table delivery_owed_envelopes rename to delivery_owed_envelopes_unavailable`)
+	item, err := publisher.PublishAckWithin(testwait.Context(t), envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the intake to acknowledge the revocation or hand it back", func() bool {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && (info.AckFloor.Stream >= item.Sequence || info.Delivered.Consumer > before+1)
+	})
+	return func() {
+		apitest.SeedExec(t, rig.database, "restore the owed table",
+			`alter table delivery_owed_envelopes_unavailable rename to delivery_owed_envelopes`)
+		testwait.Eventually(t, "the revocation to be acknowledged after the cutoff is readable", func() bool {
+			info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+			return err == nil && info.AckFloor.Stream >= item.Sequence
+		})
+	}
+}
+
+func staleSnippetProof(t *testing.T, rig *snippetAuthorityRig, subject string) {
+	t.Helper()
+	tag, err := rig.database.Pool.Exec(t.Context(), `update github_reader_proofs
+		set validated_at = clock_timestamp() - interval '2 hours' where subject = $1`, subject)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("age %s's single private proof: %d rows, error %v", subject, tag.RowsAffected(), err)
+	}
+}
+
+func snippetUserGraphQL(rig *snippetAuthorityRig, subject string) int {
+	rig.github.mu.Lock()
+	defer rig.github.mu.Unlock()
+	var total int
+	for _, attempt := range rig.github.arrivals {
+		if attempt.token == "ghu_"+subject {
+			total++
+		}
+	}
+	return total
+}
+
+func requireNoPrivateSnippetDuringCutoffOutage(t *testing.T, rig *snippetAuthorityRig, subject string) {
+	t.Helper()
+	before := snippetUserGraphQL(rig, subject)
+	answer, body := snippetAnswer(t, rig.response(t, 1, subject, snippetCommit, "main.go"))
+	if got := snippetUserGraphQL(rig, subject) - before; got != 0 {
+		t.Errorf("the cached private snippet sent %d user-token GraphQL requests during the revocation cutoff outage, want zero", got)
+	}
+	requireNoSnippet(t, subject, answer, body)
+}
+
+func requireSnippetRevocationState(t *testing.T, rig *snippetAuthorityRig, subject, wantState string, wantToken bool, wantProofs int) {
+	t.Helper()
+	var state string
+	var token bool
+	var proofs int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select state, access_token is not null,
+		(select count(*) from github_reader_proofs p where p.issuer = c.issuer and p.subject = c.subject)
+		from github_connections c where c.subject = $1`, subject).Scan(&state, &token, &proofs); err != nil {
+		t.Fatal(err)
+	}
+	if state != wantState || token != wantToken || proofs != wantProofs {
+		t.Errorf("%s is %s with token=%t and %d proofs, want %s with token=%t and %d proofs", subject, state, token, proofs, wantState, wantToken, wantProofs)
+	}
+}
+
+func TestPrivateSnippetSendsNoUserGraphQLDuringLiveRevocationCutoffOutage(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	rig.Connect(t, "alice", 10)
+	rig.Connect(t, "bob", 20)
+	for _, subject := range []string{"alice", "bob"} {
+		answer, _ := snippetAnswer(t, rig.response(t, 1, subject, snippetCommit, "main.go"))
+		requireLines(t, answer, snippetCommit, 10, 12)
+	}
+	staleSnippetProof(t, rig, "alice")
+	before := snippetUserGraphQL(rig, "alice")
+	answer, _ := snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	if got := snippetUserGraphQL(rig, "alice") - before; got != 1 {
+		t.Fatalf("control: the cached private snippet with an expired proof sent %d user-token GraphQL requests, want one", got)
+	}
+	staleSnippetProof(t, rig, "alice")
+
+	restore := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
+	requireNoPrivateSnippetDuringCutoffOutage(t, rig, "alice")
+	before = snippetUserGraphQL(rig, "bob")
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "bob", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	if got := snippetUserGraphQL(rig, "bob") - before; got != 0 {
+		t.Errorf("the unrelated user's still-valid proof sent %d GraphQL requests, want zero", got)
+	}
+	restore()
+	requireSnippetRevocationState(t, rig, "alice", "reconnect_required", false, 0)
+}
+
+func TestPrivateSnippetGatesAParkedRevocationWithoutEndingTheNewLink(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	rig.Connect(t, "alice", 10)
+	envelope := snippetRevocationEnvelope(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action)
+		values ($1, $2, $3, 'github_app_authorization', 'revoked')`, envelope.SourceEventID, envelope.Topic, envelope.Payload); err != nil {
+		t.Fatal(err)
+	}
+	apitest.LinkGitHub(t, store.NewGitHubConnections(rig.database.Pool, apitest.TestSigningKey),
+		"bob", auth.Principal{Issuer: "https://issuer.example", Subject: "bob"}, githuboauth.User{ID: 10, Login: "bob"},
+		githuboauth.Tokens{AccessToken: "ghu_bob"})
+	for _, subject := range []string{"alice", "bob"} {
+		answer, _ := snippetAnswer(t, rig.response(t, 1, subject, snippetCommit, "main.go"))
+		requireLines(t, answer, snippetCommit, 10, 12)
+	}
+	staleSnippetProof(t, rig, "bob")
+	restore := deliverSnippetRevocationDuringCutoffOutage(t, rig, envelope)
+	requireSnippetRevocationState(t, rig, "bob", "connected", true, 1)
+	requireNoPrivateSnippetDuringCutoffOutage(t, rig, "bob")
+	restore()
+	requireSnippetRevocationState(t, rig, "alice", "reconnect_required", false, 0)
+	requireSnippetRevocationState(t, rig, "bob", "connected", true, 1)
+	answer, _ := snippetAnswer(t, rig.response(t, 1, "bob", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
 }
