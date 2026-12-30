@@ -674,7 +674,7 @@ export function AskBody({
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
-      className={outline ? "mt-1 space-y-1" : "mt-3 space-y-3"}
+      className={outline ? (answerFailure === null ? "mt-1 space-y-1" : "mt-6 space-y-1") : "mt-3 space-y-3"}
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
       id={formId}
