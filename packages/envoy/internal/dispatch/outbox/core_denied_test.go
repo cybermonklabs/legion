@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const roleTopic = "notifications.role._.reviewer"
+var roleTopic = subjectnamestest.RoleTopic("reviewer")
 
 func grantedNATS(t *testing.T, allow ...string) (*envoybustest.Client, *natsgo.Conn, *testnats.NkeyGrant) {
 	t.Helper()

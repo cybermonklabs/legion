@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -572,8 +573,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if err := run.BindLaunch(ctx, write.tx, launch); err != nil {
-		var duplicate *pgconn.PgError
-		if errors.As(err, &duplicate) && duplicate.Code == pgerrcode.UniqueViolation {
+		if store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 			return nil, core.Errorf(apicode.RunReportConflict, "the launch binding is already registered")
 		}
 		return nil, err
@@ -843,7 +843,7 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
 	if !keyed || !errors.As(decision, &refusal) {
 		return nil, decision
 	}
-	code, status := core.RefusalPair(write.request, refusal.Code)
+	code, status, _, _ := apirefusal.RenderCode(core.RequestRefusalForm(write.request), refusal.Code, 0)
 	if status != http.StatusConflict && refusal.Code != apicode.RunReportInput && refusal.Code != apicode.RunReportMissing &&
 		refusal.Code != apicode.DecisionBlockInBody && refusal.Code != apicode.CapExceeded {
 		return nil, decision
@@ -960,7 +960,8 @@ func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		s.replayRunReport(w, r, core.RunReportRecovery{Receipt: receipt}, originalReply)
 		return true
 	}
-	core.WriteJSON(w, refusalStatus, refusalBody)
+	code, _ := apicode.ByName(refusalBody.Code)
+	core.WriteError(w, r, code, refusalBody.Error)
 	return true
 }
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -279,6 +280,10 @@ func (a storedFormatAnswer) member(name string) string {
 func storedFormatAnswerOf(t *testing.T, response *httptest.ResponseRecorder) storedFormatAnswer {
 	t.Helper()
 	answer := storedFormatAnswer{Status: response.Code, Header: response.Header().Clone()}
+	if values := response.Header().Values(callerheadertest.Header); len(values) != 1 || values[0] == "" {
+		t.Errorf("the signed-in fixture answer carries Dispatch-Caller %q, want one resolved caller", values)
+	}
+	delete(answer.Header, "Dispatch-Caller")
 	if strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
 		body, err := apitest.DecodeAsOfBody(response.Body.Bytes())
 		if err != nil {
@@ -388,6 +393,96 @@ func encodeStoredFormatValue(t *testing.T, value any) []byte {
 	return encoded.Bytes()
 }
 
+func nameStoredFormatAskDocuments(t *testing.T, path string, recorded any) {
+	t.Helper()
+	answer, ok := recorded.(map[string]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions answer is not an object", path)
+	}
+	body, ok := answer["body"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions body is not an object", path)
+	}
+	entries, ok := body["entries"].([]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions entries are not an array", path)
+	}
+	for index, value := range entries {
+		entry, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d is not an object", path, index)
+		}
+		node, ok := entry["node"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d has no node object", path, index)
+		}
+		kind, ok := node["kind"].(string)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d has no node kind string", path, index)
+		}
+		if kind != "ask" {
+			continue
+		}
+		document, ok := entry["document"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded ask entry %d has no document object", path, index)
+		}
+		artifactID, ok := document["artifact_id"].(string)
+		if !ok || strings.TrimSpace(artifactID) == "" {
+			t.Fatalf("%s: recorded ask entry %d has no nonempty document artifact_id string", path, index)
+		}
+		entry["question_document"] = artifactID
+	}
+}
+
+func storedFormatCallerCache(t *testing.T, recorded any, current storedFormatAnswer) any {
+	t.Helper()
+	object, ok := recorded.(map[string]any)
+	if !ok {
+		t.Fatal("the recorded answer is not an object")
+	}
+	var header http.Header
+	if err := json.Unmarshal(encodeStoredFormatValue(t, object["header"]), &header); err != nil {
+		t.Fatalf("decode recorded headers: %v", err)
+	}
+	vary := header.Values("Vary")
+	for _, name := range []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"} {
+		found := false
+		for _, line := range vary {
+			for member := range strings.SplitSeq(line, ",") {
+				found = found || strings.EqualFold(strings.TrimSpace(member), name)
+			}
+		}
+		if !found {
+			vary = append(vary, name)
+		}
+	}
+	if got := http.Header(current.Header).Values("Vary"); !slices.Equal(got, vary) {
+		t.Errorf("Vary=%q, want recorded fields plus credential fields %q", got, vary)
+	}
+	header["Vary"] = vary
+	noStore := false
+	for _, line := range header.Values("Cache-Control") {
+		for directive := range strings.SplitSeq(line, ",") {
+			name, _, _ := strings.Cut(directive, "=")
+			noStore = noStore || strings.EqualFold(strings.TrimSpace(name), "no-store")
+		}
+	}
+	if !noStore {
+		policy := "private, no-cache"
+		if current.Status >= http.StatusBadRequest {
+			policy = "private, no-store"
+		}
+		header.Set("Cache-Control", policy)
+	}
+	if got, want := http.Header(current.Header).Values("Cache-Control"), header.Values("Cache-Control"); !slices.Equal(got, want) {
+		t.Errorf("Cache-Control=%q, want caller-aware policy %q", got, want)
+	}
+	normalized := maps.Clone(object)
+	normalized["header"] = header
+	return normalized
+}
+
 func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]storedFormatAnswer) {
 	t.Helper()
 	stable := stableStoredFormatAnswers(t, answers)
@@ -426,6 +521,10 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 		case !wasRecorded:
 			t.Errorf("%s: this build reads %s, which %s does not hold", fixture, name, path)
 		default:
+			if name == "GET /api/v1/issues/{key}/decisions" {
+				nameStoredFormatAskDocuments(t, path, recorded)
+			}
+			recorded = storedFormatCallerCache(t, recorded, answers[name])
 			want, got := encodeStoredFormatValue(t, recorded), encodeStoredFormatValue(t, answered)
 			if !bytes.Equal(want, got) {
 				t.Errorf("%s: %s does not read back as at the base:\n%s", fixture, name, storedFormatDifference(want, got))

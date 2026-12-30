@@ -35,16 +35,38 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 	if b == nil {
 		return fmt.Errorf("event broker required")
 	}
+	locks, err := eventOwnerLocks(owners)
+	if err != nil {
+		return err
+	}
+	return store.LockOwners(ctx, tx, locks...)
+}
+
+// QueueLockOwners validates every event owner before queuing the primary locks.
+// what prefixes identified lock execution errors, as store.QueueLockOwners describes.
+func (b *Broker) QueueLockOwners(batch *store.WriteBatch, what string, owners ...model.Event) error {
+	if b == nil {
+		return fmt.Errorf("event broker required")
+	}
+	locks, err := eventOwnerLocks(owners)
+	if err != nil {
+		return err
+	}
+	store.QueueLockOwners(batch, what, locks...)
+	return nil
+}
+
+func eventOwnerLocks(owners []model.Event) ([]store.Owner, error) {
 	locks := make([]store.Owner, 0, len(owners))
 	for _, owner := range owners {
 		if _, err := eventOwnerKey(owner); err != nil {
-			return err
+			return nil, err
 		}
 		if lock, ok := eventOwnerLock(owner); ok {
 			locks = append(locks, lock)
 		}
 	}
-	return store.LockOwners(ctx, tx, locks...)
+	return locks, nil
 }
 
 func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []string, actor model.Actor) ([]model.Event, error) {
@@ -178,9 +200,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	storedRankRevision := `null::bigint`
 	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {
-		ownerRevision := store.ProjectRankRevisionOf("$3")
+		ownerRevision := store.StoredProjectRankRevision("$3")
 		if e.IssueKey != nil {
-			ownerRevision = store.IssueRankRevisionOf("$1")
+			ownerRevision = store.StoredIssueRankRevision("$1")
 		}
 		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + ownerRevision + `))`
 		storedRankRevision = `(payload->>'rank_revision')::bigint`
@@ -449,7 +471,7 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case "project.updated":
-		return rankOrderOnly(e.Payload)
+		return rankOrderOnly(e)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
@@ -474,6 +496,8 @@ func Quiet(e model.Event) bool {
 		if quietCheckState(e.Payload) {
 			return true
 		}
+	case model.NodeChangedEventType:
+		return !nodeChangedByPerson(e.Payload)
 	case "artifact.version":
 		return !namedVersion(e.Payload)
 	}
@@ -549,6 +573,20 @@ func quietAskResolution(payload any) bool {
 	}
 }
 
+func nodeChangedByPerson(payload any) bool {
+	switch changed := payload.(type) {
+	case model.NodeChangedEventPayload:
+		return changed.ByPerson
+	case *model.NodeChangedEventPayload:
+		return changed != nil && changed.ByPerson
+	case map[string]any:
+		byPerson, _ := changed["by_person"].(bool)
+		return byPerson
+	default:
+		return false
+	}
+}
+
 func quietCheckState(payload any) bool {
 	switch state := payload.(type) {
 	case model.CheckStateChangedEventPayload:
@@ -602,16 +640,16 @@ func rankCaused(payload any) bool {
 	}
 }
 
-func rankOrderOnly(payload any) bool {
-	switch update := payload.(type) {
-	case model.ProjectRankOrderEventPayload:
-		return true
-	case map[string]any:
-		names, _ := update["changed"].([]any)
-		return len(names) == 1 && names[0] == model.ProjectRankOrderField
-	default:
-		return false
+func rankOrderOnly(e model.Event) bool {
+	var changed []string
+	if stored, undecoded := e.Payload.(model.UndecodedEventPayload); undecoded {
+		var members map[string]json.RawMessage
+		_ = json.Unmarshal(stored, &members)
+		_ = json.Unmarshal(members["changed"], &changed)
+	} else if update, err := model.ProjectUpdated.Payload(e); err == nil {
+		changed = update.Changed
 	}
+	return len(changed) == 1 && changed[0] == model.ProjectRankOrderField
 }
 
 func resolvedPriorityField(field string) bool {

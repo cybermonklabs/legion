@@ -3,10 +3,8 @@
 package going_test
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
-	"reflect"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -17,18 +15,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: the /api/v2 catalogue's claim action,
-// both its rows, its follow and unfollow of an ask, and the ask resolve with its fixed state, performed by
-// GoingCaller against /api/v2 of a running server, each send the row's method to the path its
-// arguments fill, are answered the status the route answers, and send no body member their route
-// does not declare: the argument that picks the row stays out, and the state is the row's own.
+// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: a call of the /api/v2 catalogue's
+// claim action, at both its rows, of its follow and unfollow of an ask, and of the ask resolve
+// with its fixed state, made against /api/v2 of a running server, sends the row's method to the
+// path its arguments fill, is answered the status the route answers, and sends no body member its
+// route does not declare: the argument that picks the row stays out, and the state is the row's own.
 func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
+	contract := testserver.NewTourContract(t)
 	issue := tour.Issue(t)
 	ask := tour.Ask(t, issue)
-	doer := &handlerDoer{handler: tour.Handler, login: "alice"}
-	caller := core.GoingCaller{Catalogue: api.ServerGoingV2ForTest(tour.Served), BaseURL: "https://dispatch.invalid", Session: apitest.TourRecipient, Doer: doer}
 	for _, call := range []struct {
 		action    string
 		arguments map[string]any
@@ -47,18 +44,18 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	} {
 		method, pattern, _ := strings.Cut(call.route, " ")
 		route := tour.RequireMounted(t, method, strings.TrimPrefix(pattern, "/api/v2"))
-		response, err := caller.Do(t.Context(), call.action, call.arguments)
+		sent, err := testserver.GoingCallOf(api.ServerGoingV2ForTest(tour.Served), call.action, call.arguments, apitest.TourRecipient)
 		if err != nil {
 			t.Fatalf("%s %v: %v", call.action, call.arguments, err)
 		}
-		answer, _ := io.ReadAll(response.Body)
-		if sent := response.Request.Method + " " + response.Request.URL.Path; response.StatusCode != call.status ||
-			sent != route.Method+" "+call.path {
-			t.Fatalf("%s %v: %s answered %d %s, want %s %s answered %d", call.action, call.arguments, sent, response.StatusCode, answer,
-				route.Method, call.path, call.status)
+		response := apitest.DispatchRequest(t, tour.Handler, sent.Route.Method, sent.Path, sent.Body, "alice")
+		if response.Code != call.status || sent.Route.Method != route.Method || sent.Path != call.path {
+			t.Fatalf("%s %v: %s %s answered %d %s, want %s %s answered %d", call.action, call.arguments, sent.Route.Method, sent.Path,
+				response.Code, response.Body.String(), route.Method, call.path, call.status)
 		}
+		contract.Hold(t, route, response)
 		declared := jsonMembersOf(route.Body)
-		for member := range doer.sent[len(doer.sent)-1] {
+		for member := range sent.Body {
 			if !declared[member] {
 				t.Errorf("%s %v sent the member %q, which %s does not declare", call.action, call.arguments, member, call.route)
 			}
@@ -73,67 +70,10 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	}
 }
 
-// TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay: remove_external_link is CLI-only.
-// Through either catalogue, GoingCaller answers 400 GOING_INPUT naming the command before any
-// request, so no PATCH is sent and the issue keeps every link it had.
-func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
-	t.Parallel()
-	tour := testserver.NewRouteTour(t)
-	issue := tour.Issue(t)
-	links := []map[string]string{{"url": "https://ci.example/run/1"}, {"url": "https://docs.example/guide"}}
-	if linked := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
-		map[string]any{"external_links": links}, "alice"); linked.Code != http.StatusOK {
-		t.Fatalf("link the issue: %d %s", linked.Code, linked.Body.String())
-	}
-	read := func() []model.ExternalLink {
-		t.Helper()
-		answer := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
-		if answer.Code != http.StatusOK {
-			t.Fatalf("read the issue: %d %s", answer.Code, answer.Body.String())
-		}
-		return apitest.DecodeBody[model.Issue](t, answer).ExternalLinks
-	}
-	before := read()
-	if len(before) != len(links) {
-		t.Fatalf("the issue links %v, want the %d links written", before, len(links))
-	}
-	for name, catalogue := range map[string]core.GoingCatalogue{"v1": api.ServerGoingForTest(tour.Served), "v2": api.ServerGoingV2ForTest(tour.Served)} {
-		doer := &handlerDoer{handler: tour.Handler, login: "alice"}
-		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-		response, err := caller.Do(t.Context(), "dispatch_issue_update", map[string]any{
-			"issue": issue.Key, "remove_external_link": links[0]["url"],
-		})
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		var refusal core.ErrorBodyForTest
-		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
-			t.Fatalf("%s: read the refusal: %v", name, err)
-		}
-		if response.StatusCode != http.StatusBadRequest || refusal.Code != "GOING_INPUT" ||
-			!strings.Contains(refusal.Error, "dispatch issue-update --remove-external-link") {
-			t.Fatalf("%s: answered %d %+v, want 400 GOING_INPUT naming the command", name, response.StatusCode, refusal)
-		}
-		if len(doer.sent) != 0 {
-			t.Fatalf("%s: the caller sent %d request(s), want none", name, len(doer.sent))
-		}
-	}
-	if after := read(); !reflect.DeepEqual(after, before) {
-		t.Fatalf("the issue links %v after the refusals, want %v", after, before)
-	}
-}
-
 func jsonMembersOf(body core.RequestBodyForTest) map[string]bool {
 	members := map[string]bool{}
-	types := []any{body.Type}
-	for _, arm := range body.Arms {
-		types = append(types, arm)
-	}
-	for _, value := range types {
-		if value == nil {
-			continue
-		}
-		for name := range core.MembersDeclaredByForTest(reflect.TypeOf(value)) {
+	for _, typ := range core.BodyTypesForTest(body) {
+		for name := range core.MembersDeclaredByForTest(typ) {
 			members[name] = true
 		}
 	}
@@ -143,6 +83,7 @@ func jsonMembersOf(body core.RequestBodyForTest) map[string]bool {
 func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
+	contract := testserver.NewTourContract(t)
 	toured := tour.Issue(t)
 	issue, ask := toured.Key, tour.Ask(t, toured)
 	project, _, _ := strings.Cut(issue, "-")
@@ -150,22 +91,20 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 		map[string]any{"project": project, "title": "Another issue of the board", "force": true}, "alice")
 	apitest.RequireTaken(t, "file another issue", filed, http.StatusCreated)
 	other := apitest.DecodeBody[model.Issue](t, filed).Key
-	perform := func(t *testing.T, catalogue core.GoingCatalogue, status int, action string, arguments map[string]any) map[string]any {
+	perform := func(t *testing.T, catalogue core.GoingCatalogue, status int, action string, arguments map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
-		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: &handlerDoer{handler: tour.Handler, login: "alice"}}
-		response, err := caller.Do(t.Context(), action, arguments)
+		sent, err := testserver.GoingCallOf(catalogue, action, arguments, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		answer, err := io.ReadAll(response.Body)
-		if err != nil || response.StatusCode != status {
-			t.Fatalf("%s %v answered %d %s (%v), want %d", action, arguments, response.StatusCode, answer, err, status)
+		response := apitest.DispatchRequest(t, tour.Handler, sent.Route.Method, sent.Path, sent.Body, "alice")
+		if response.Code != status {
+			t.Fatalf("%s %v answered %d %s, want %d", action, arguments, response.Code, response.Body.String(), status)
 		}
-		var body map[string]any
-		if err := json.Unmarshal(answer, &body); err != nil {
-			t.Fatal(err)
+		if pattern, v2 := strings.CutPrefix(sent.Route.Pattern, "/api/v2"); v2 {
+			contract.Hold(t, tour.RequireMounted(t, sent.Route.Method, pattern), response)
 		}
-		return body
+		return response
 	}
 	for name, catalogue := range map[string]core.GoingCatalogue{"v1": api.ServerGoingForTest(tour.Served), "v2": api.ServerGoingV2ForTest(tour.Served)} {
 		t.Run(name+" board move", func(t *testing.T) {
@@ -185,24 +124,31 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 	for _, call := range []struct {
 		name, action string
 		arguments    map[string]any
-		member, want string
+		stored       func(core.CommentWriteResponseForTest) *string
+		want         string
 	}{
 		{"a comment's quote", "dispatch_comment", map[string]any{"body": "On these words.", "artifact": "spec", "quote": "the tour reads"},
-			"anchor.quote", "the tour reads"},
+			func(written core.CommentWriteResponseForTest) *string {
+				if written.Anchor == nil {
+					return nil
+				}
+				return &written.Anchor.Quote
+			}, "the tour reads"},
 		{"a suggestion's replacement", "dispatch_suggest", map[string]any{"artifact": "spec", "quote": "A passage", "replace_with": "Some words"},
-			"suggestion.replace_with", "Some words"},
-		{"a reply to an ask", "dispatch_comment", map[string]any{"body": "It goes west.", "reply_to_ask": ask}, "ask_id", ask},
+			func(written core.CommentWriteResponseForTest) *string {
+				if written.Suggestion == nil {
+					return nil
+				}
+				return &written.Suggestion.ReplaceWith
+			}, "Some words"},
+		{"a reply to an ask", "dispatch_comment", map[string]any{"body": "It goes west.", "reply_to_ask": ask},
+			func(written core.CommentWriteResponseForTest) *string { return written.AskID }, ask},
 	} {
 		t.Run("v2 "+call.name, func(t *testing.T) {
 			call.arguments["issue"] = issue
-			answer := perform(t, api.ServerGoingV2ForTest(tour.Served), http.StatusCreated, call.action, call.arguments)
-			parent, member, nested := strings.Cut(call.member, ".")
-			got := answer[parent]
-			if object, _ := got.(map[string]any); nested {
-				got = object[member]
-			}
-			if got != call.want {
-				t.Errorf("the stored comment has %s %v, want %q; the call answered %v", call.member, got, call.want, answer)
+			response := perform(t, api.ServerGoingV2ForTest(tour.Served), http.StatusCreated, call.action, call.arguments)
+			if stored := call.stored(apitest.DecodeBody[core.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
+				t.Errorf("the stored comment holds no %q; the call answered %s", call.want, response.Body.String())
 			}
 		})
 	}

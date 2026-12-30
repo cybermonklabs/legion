@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -123,7 +124,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker.URL, Origins: []string{origin},
 				Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, "fixture-introspection-caller")),
-				Replay:  dpopreplay.NewDPoPProofs(database.Pool), ServesReadOnly: true,
+				Replay:  dpopreplay.NewPatientDPoPProofsForTest(database.Pool), ServesReadOnly: true,
 				Address: auth.ForwardedAddress,
 			})
 			if err != nil {
@@ -653,7 +654,7 @@ func TestTheJudgeTokenIsRefusedOnEveryRouteButItsReadsAndCallerIntrospection(t *
 		"GET /api/v1/issues/{key}/artifacts/{slug}/text": "/api/v1/issues/" + issue + "/artifacts/spec/text",
 		"GET /api/v1/asks/{id}":                          "/api/v1/asks/" + ask,
 	})
-	text := testserver.IntrospectionRoute(t, testserver.ReadOnlyTable(), "GET /api/v1/issues/{key}/artifacts/{slug}/text")
+	text := testserver.IntrospectionRoute(t, apptest.ReadOnlyTable(), "GET /api/v1/issues/{key}/artifacts/{slug}/text")
 	mux := http.NewServeMux()
 	mux.Handle(text.Method+" "+text.Pattern, api.ServerRouteHandlerForTest(f.rig.Served, text))
 	request := f.Class(judgeFixtureService).Request(t, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/other/text", nil)
@@ -706,7 +707,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 		return testserver.LayerVerdict{Passed: ran != 0, Refusal: *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})}
 	}
 
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	if mounted := len(api.ServerRouteIndexForTest(served)) + len(api.ServerRouteIndexV2ForTest(served)); mounted == 0 || len(table) < mounted {
 		t.Fatalf("the walk holds %d rows, want every one of the %d the server mounts", len(table), mounted)
 	}

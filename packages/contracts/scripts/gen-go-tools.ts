@@ -1,4 +1,5 @@
-import { type DispatchToolSpec, dispatchToolSpecs } from "../src/dispatch-tools";
+import { dispatchToolSpecs } from "../src/dispatch-tools/catalogue";
+import type { DispatchToolSpec } from "../src/dispatch-tools/shared";
 import type { SchemaApi, SchemaNode } from "../src/tool-schema";
 
 type RecordedField = {
@@ -92,7 +93,7 @@ export function renderDispatchTools(
 
 package toolspec
 `;
-  for (const [index, spec] of specs.entries()) {
+  for (const spec of specs) {
     const fields = recordedFields(spec.arguments(recordingApi) as Record<string, RecordedNode>)
       .map(([name, field]) => `${renderToolField(name, field)},`)
       .join("\n");
@@ -102,23 +103,14 @@ package toolspec
       `Arguments: []ToolField{\n${fields}\n}`,
       `Example: json.RawMessage(${goString(JSON.stringify(spec.example))})`,
     ];
-    const next = specs[index + 1];
     files[`dispatch_tool_${spec.name}_generated.go`] = `${header}
 import "encoding/json"
 
-var tool_${spec.name} = dispatchToolEntry{
-  next: ${next ? `&tool_${next.name}` : "nil"},
-  tool: DispatchTool{
+var _ = declareTool(${spec.order}, DispatchTool{
 ${parts.join(",\n")},
-},
-}
+})
 `;
   }
-  const first = specs[0];
-  if (!first) throw new Error("cannot generate an empty Dispatch tool catalogue");
-  files["dispatch_tools_head_generated.go"] = `${header}
-// DispatchTools is every dispatch tool, in the order dispatch-tools.ts states them.
-var DispatchTools = collectDispatchTools(&tool_${first.name})
-`;
+  if (specs.length === 0) throw new Error("cannot generate an empty Dispatch tool catalogue");
   return files;
 }

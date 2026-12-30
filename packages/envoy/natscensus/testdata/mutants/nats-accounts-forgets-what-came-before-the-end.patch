@@ -1,0 +1,14 @@
+# nats-accounts-forgets-what-came-before-the-end: a read that the end of the time cuts off forgets the servers that had answered.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_the_end_of_the_time_cuts_off
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -462,7 +462,7 @@
+ 		case err == nil:
+ 			answers = append(answers, msg.Data)
+ 		case ctx.Err() != nil:
+-			return answers, fmt.Errorf("natscensus: %s: %w", subject, ctx.Err())
++			return nil, fmt.Errorf("natscensus: %s: %w", subject, ctx.Err())
+ 		case wait.Err() != nil:
+ 			return answers, nil
+ 		default:

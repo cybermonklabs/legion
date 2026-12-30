@@ -8,7 +8,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 type FakeListener struct {
@@ -32,6 +34,16 @@ type FakeListener struct {
 type UnsubscribeCall struct {
 	SessionID string
 	Topics    []string
+}
+
+func ListenerTopicsMatching(topics []string, subject string) []string {
+	matched := []string{}
+	for _, topic := range topics {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return topicmatch.Match(form, subject) }) {
+			matched = append(matched, topic)
+		}
+	}
+	return matched
 }
 
 func (f *FakeListener) RequestLines() []string {

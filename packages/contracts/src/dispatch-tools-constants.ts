@@ -153,6 +153,20 @@ export const STEP_TASK_PATTERN = new RegExp(`^[a-z0-9][a-z0-9-]{0,${STEP_TASK_MA
 
 export const STEP_TASK_RULE_WORDS = `lowercase letters, digits and hyphens, starting with a letter or a digit, at most ${STEP_TASK_MAX} bytes`;
 
-export const COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const COMMIT_ID_SHA1 = "sha1";
+export const COMMIT_ID_SHA256 = "sha256";
 
-export const COMMIT_ID_RULE_WORDS = "40 lowercase hex characters, or 64 for a SHA-256 repository";
+export const COMMIT_ID_FORMATS = [
+  { name: COMMIT_ID_SHA1, hexLength: 40 },
+  { name: COMMIT_ID_SHA256, hexLength: 64 },
+] as const;
+
+export const COMMIT_ID_PATTERN = new RegExp(
+  `^(?:${COMMIT_ID_FORMATS.map(({ hexLength }) => `[0-9a-f]{${hexLength}}`).join("|")})$`
+);
+
+export const COMMIT_ID_RULE_WORDS = COMMIT_ID_FORMATS.map(({ name, hexLength }, index) =>
+  index === 0
+    ? `${hexLength} lowercase hex characters`
+    : `${hexLength} for a ${name.replace(/^sha/, "SHA-")} repository`
+).join(", or ");

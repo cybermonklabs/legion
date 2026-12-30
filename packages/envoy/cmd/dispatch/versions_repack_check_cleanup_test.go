@@ -31,8 +31,24 @@ func earlierRepackRun(t *testing.T) (dir, suffix string) {
 	return dir, suffix
 }
 
-func repackRunLeft(dir string) string {
-	return "versions-repack-check: an earlier run may have left " + dir + ", which can hold document text; inspect it before deleting anything"
+func repackRunLeft(dir string) string { return repackRunLine(dir, "") }
+
+func repackRunLeftInDoubt(dir, why string) string {
+	return repackRunLine(dir, ", and its server may still run ("+why+")")
+}
+
+func repackRunLine(dir, server string) string {
+	return "versions-repack-check: an earlier run may have left " + dir + ", which can hold document text" + server + "; inspect it before deleting anything"
+}
+
+func repackSaidOf(t *testing.T, what, said string, want ...string) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(said, "\n"), "\n")
+	slices.Sort(lines)
+	slices.Sort(want)
+	if !slices.Equal(lines, want) {
+		t.Errorf("the command said %q of %s, want %q", lines, what, want)
+	}
 }
 
 func TestEachDirectoryAKilledRunLeftIsNamedAndStays(t *testing.T) {
@@ -78,18 +94,11 @@ func TestEachDirectoryAKilledRunLeftIsNamedAndStays(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	lines := strings.Split(strings.TrimSuffix(said.String(), "\n"), "\n")
-	wanted := []string{
+	repackSaidOf(t, "the directories killed runs left", said.String(),
 		repackRunLeft(holding),
-		"versions-repack-check: an earlier run may have left its socket's directory " + socket + "; inspect it before deleting anything",
+		"versions-repack-check: an earlier run may have left its socket's directory "+socket+"; inspect it before deleting anything",
 		repackRunLeft(deleting),
-		repackRunLeft(early),
-	}
-	slices.Sort(lines)
-	slices.Sort(wanted)
-	if !slices.Equal(lines, wanted) {
-		t.Errorf("the command said %q of the directories killed runs left, want %q", lines, wanted)
-	}
+		repackRunLeft(early))
 	for file, text := range kept {
 		if got, err := os.ReadFile(file); err != nil || string(got) != text {
 			t.Errorf("%s, which a killed run left, holds %q (%v) after the start, want %q", file, got, err, text)
@@ -100,21 +109,22 @@ func TestEachDirectoryAKilledRunLeftIsNamedAndStays(t *testing.T) {
 	}
 }
 
-func TestARunThatIsStillAliveIsNotNamed(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
-	serving, _ := earlierRepackRun(t)
-	if err := os.WriteFile(filepath.Join(serving, "data", "postmaster.pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	locked, _ := earlierRepackRun(t)
-	lock, err := os.Open(locked)
+func lockRepackRun(t *testing.T, dir string, how int) {
+	t.Helper()
+	lock, err := os.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = lock.Close() })
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := syscall.Flock(int(lock.Fd()), how|syscall.LOCK_NB); err != nil {
 		t.Fatalf("lock a run's directory: %v", err)
 	}
+}
+
+func TestADirectoryARunningCommandLocksAndAnEmptyOneAreNotNamed(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	locked, _ := earlierRepackRun(t)
+	lockRepackRun(t, locked, syscall.LOCK_EX)
 	if _, err := os.MkdirTemp(os.TempDir(), repackRunPrefix); err != nil {
 		t.Fatal(err)
 	}
@@ -125,14 +135,76 @@ func TestARunThatIsStillAliveIsNotNamed(t *testing.T) {
 	}
 
 	if said.Len() != 0 {
-		t.Errorf("the command named a run that is still alive as left over:\n%s", said.String())
+		t.Errorf("the command named a locked directory or an empty one as left over:\n%s", said.String())
+	}
+}
+
+func TestALeftDirectoryIsNamedWhileAnotherStartLooksAtIt(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	dir, _ := earlierRepackRun(t)
+	lockRepackRun(t, dir, syscall.LOCK_SH)
+
+	var said strings.Builder
+	if err := nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid()); err != nil {
+		t.Fatal(err)
+	}
+
+	repackSaidOf(t, "a left directory that another start looks at", said.String(), repackRunLeft(dir))
+}
+
+//nolint:paralleltest // t.Setenv changes the process temporary directory.
+func TestALeftDirectoryWhoseServerMayStillRunIsNamedWithTheReason(t *testing.T) {
+	inUse := strconv.Itoa(os.Getpid())
+	for _, row := range []struct {
+		name, pidFile string
+		dataMode      os.FileMode
+		why           func(pidPath string) string
+	}{
+		{"its process number is in use", inUse + "\n", 0o700, func(string) string { return "process " + inUse + " exists" }},
+		{"its process may be another user's", "1\n", 0o700, func(string) string { return "process 1 exists" }},
+		{"its pid file names no process", "", 0o700, func(pidPath string) string { return pidPath + " names no process" }},
+		{"its pid file holds a number that no process can have", "4294967296\n", 0o700, func(pidPath string) string { return pidPath + " names no process" }},
+		{"its data directory cannot be searched", inUse + "\n", 0, func(pidPath string) string { return "open " + pidPath + ": permission denied" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.dataMode == 0 && os.Geteuid() == 0 {
+				testdb.SkipOutsideCI(t, "root can search a directory of mode 000")
+			}
+			t.Setenv("TMPDIR", t.TempDir())
+			dir, _ := earlierRepackRun(t)
+			data := filepath.Join(dir, "data")
+			pidPath := filepath.Join(data, "postmaster.pid")
+			if err := os.WriteFile(pidPath, []byte(row.pidFile), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(data, row.dataMode); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(data, 0o700) })
+
+			var said strings.Builder
+			if err := nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid()); err != nil {
+				t.Fatal(err)
+			}
+
+			if want := repackRunLeftInDoubt(dir, row.why(pidPath)) + "\n"; said.String() != want {
+				t.Errorf("the command said %q of a left directory whose lock is free, want %q", said.String(), want)
+			}
+			if err := os.Chmod(data, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(pidPath); err != nil || string(got) != row.pidFile {
+				t.Errorf("the left directory's pid file holds %q (%v) after the start, want %q", got, err, row.pidFile)
+			}
+		})
 	}
 }
 
 // TestTheSocketDirectoryIsOneThatPostgresReadsAsOne: PostgreSQL splits unix_socket_directories at
 // commas, reads a double quote at a path's start as a quoting mark and an @ there as the abstract
-// namespace, which has no file permissions. Long paths cannot hold a Unix socket. Such paths
-// use the short socket base.
+// namespace, which has no file permissions. Long paths cannot hold a Unix socket. A path with a
+// comma or a double quote, or too long for a socket, uses the short socket base. The temporary
+// directory is absolute, so no path starts with an @, and one further in changes nothing.
 func TestTheSocketDirectoryIsOneThatPostgresReadsAsOne(t *testing.T) {
 	t.Parallel()
 	short := filepath.Join(repackSocketBase, repackSocketPrefix+"0123")
@@ -149,7 +221,7 @@ func TestTheSocketDirectoryIsOneThatPostgresReadsAsOne(t *testing.T) {
 	}
 }
 
-func TestAnEarlierRunWhosePidFileIsNoRegularFileIsNotNamed(t *testing.T) {
+func TestAnEarlierRunWhosePidFileIsNoRegularFileIsNamedWithoutReadingIt(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	dir, _ := earlierRepackRun(t)
 	fifo := filepath.Join(dir, "data", "postmaster.pid")
@@ -188,9 +260,9 @@ func TestAnEarlierRunWhosePidFileIsNoRegularFileIsNotNamed(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the start did not get past a run whose pid file is a FIFO within 10s")
 	}
-	if said.Len() != 0 {
-		t.Errorf("the command named a run whose pid file is a FIFO as left over:\n%s", said.String())
-	}
+	repackSaidOf(t, "runs whose pid file is a FIFO", said.String(),
+		repackRunLeftInDoubt(dir, fifo+" is no regular file"),
+		repackRunLeftInDoubt(written, writtenFifo+" is no regular file"))
 }
 
 func TestAnEarlierRunOfAnotherUserIsNotNamed(t *testing.T) {
@@ -282,14 +354,18 @@ func TestRepackLookalikeDirectoriesAreNotNamedAndKeepTheirFiles(t *testing.T) {
 //nolint:paralleltest // t.Setenv changes the process temporary directory.
 func TestRepackRefusesBeforeCreatingAClusterWhenDiscoveryIsUnreadable(t *testing.T) {
 	if os.Geteuid() == 0 {
-		testdb.SkipOutsideCI(t, "root can list a directory of mode 0300")
+		testdb.SkipOutsideCI(t, "root can list and search a directory of any mode")
 	}
-	for _, unreadableBase := range []bool{true, false} {
-		name := "earlier run"
-		if unreadableBase {
-			name = "temporary directory"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name             string
+		ofBase, namesRun bool
+		mode             os.FileMode
+	}{
+		{name: "temporary directory", ofBase: true, mode: 0o300},
+		{name: "temporary directory that can be listed and not searched", ofBase: true, namesRun: true, mode: 0o600},
+		{name: "earlier run", namesRun: true, mode: 0o300},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			base := t.TempDir()
 			t.Setenv("TMPDIR", base)
 			earlier, _ := earlierRepackRun(t)
@@ -307,18 +383,21 @@ func TestRepackRefusesBeforeCreatingAClusterWhenDiscoveryIsUnreadable(t *testing
 			if err := os.WriteFile(source, []byte("postgres://postgres@localhost/repack_source?sslmode=disable\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			unreadable := earlier
-			if unreadableBase {
+			unreadable, named := earlier, base
+			if row.ofBase {
 				unreadable = base
 			}
-			if err := os.Chmod(unreadable, 0o300); err != nil {
+			if row.namesRun {
+				named = earlier
+			}
+			if err := os.Chmod(unreadable, row.mode); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(unreadable, 0o700) })
 			var out, said strings.Builder
 			code := versionsRepackCheck(t.Context(), []string{"--source-url-file", source, "--pg-bin", bin}, nil, &out, &said)
-			if code != 1 || !strings.Contains(said.String(), unreadable) || !strings.Contains(said.String(), "permission denied") {
-				t.Errorf("unreadable discovery returned %d with %q; want a refusal identifying %s and its permission error", code, said.String(), unreadable)
+			if code != 1 || !strings.Contains(said.String(), named) || !strings.Contains(said.String(), "permission denied") {
+				t.Errorf("unreadable discovery returned %d with %q; want a refusal identifying %s and its permission error", code, said.String(), named)
 			}
 			if _, err := os.Stat(started); !os.IsNotExist(err) {
 				t.Errorf("the cluster initialization ran before discovery succeeded: %v", err)
@@ -390,17 +469,7 @@ exit 23
 			}
 			repackDirectoryEntries(t, near, "link")
 			repackDirectoryEntries(t, far, filepath.Base(earlier), "target")
-			if got := os.Getenv("TMPDIR"); got != row.temporary {
-				t.Errorf("the command changed TMPDIR to %q, want %q", got, row.temporary)
-			}
-			before, err := os.Stat(row.cwd)
-			if err != nil {
-				t.Fatal(err)
-			}
-			after, err := os.Stat(".")
-			if err != nil || !os.SameFile(before, after) {
-				t.Errorf("the command changed its working directory from %s (%v)", row.cwd, err)
-			}
+			repackProcessUnchanged(t, row.temporary, row.cwd)
 		})
 	}
 }
@@ -437,6 +506,20 @@ func repackDirectoryEntries(t *testing.T, dir string, want ...string) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("%s holds %q, want %q", dir, got, want)
+	}
+}
+
+func repackProcessUnchanged(t *testing.T, temporary, cwd string) {
+	t.Helper()
+	if got := os.Getenv("TMPDIR"); got != temporary {
+		t.Errorf("TMPDIR changed to %q, want %q", got, temporary)
+	}
+	want, err := os.Stat(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Stat("."); err != nil || !os.SameFile(want, got) {
+		t.Errorf("the working directory changed from %s (%v)", cwd, err)
 	}
 }
 
