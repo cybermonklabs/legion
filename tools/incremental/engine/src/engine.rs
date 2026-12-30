@@ -1228,13 +1228,6 @@ impl<'a> Engine<'a> {
                 }
                 next.extend(&layer.notes);
             }
-            // Nobody kept what that answer was, and with which answer of the other.
-            if self.today.unlayered(asker, note.question).next().is_some() {
-                let mut rests = rests_on(&self.store, &self.today, &self.held)(unit, note.question).into_iter();
-                if rests.any(|one| ways.of(facts.questions.get(one)).is_some_and(is_theirs)) {
-                    return true;
-                }
-            }
         }
         false
     }
