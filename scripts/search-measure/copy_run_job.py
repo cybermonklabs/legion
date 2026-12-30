@@ -32,7 +32,7 @@ import time
 import zlib
 from collections import deque
 from contextlib import closing, contextmanager, nullcontext
-from datetime import date, datetime, time as clock_time, timezone
+from datetime import date, datetime, timezone
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -102,9 +102,6 @@ WHERE embedding IS NOT NULL AND model IS DISTINCT FROM :'identity'
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
   public.search_coverage_issues;
-SELECT 'UPDATE public.search_upkeep_state SET activated_at = NULL, ages_filled_at = NULL, ages_cursor = NULL'
-WHERE to_regclass('public.search_upkeep_state') IS NOT NULL
-\gexec
 SELECT definition FROM copy_hnsw
 \gexec
 COMMIT;
@@ -259,7 +256,7 @@ def public_bucket_item(row, prefix):
     expected_prefix = directory + stamp.date().isoformat() + "/"
     file = name.removeprefix(expected_prefix)
     scheduled = (name.startswith(expected_prefix) and file.removesuffix(".sql.gz") in TABLES
-                 and file.endswith(".sql.gz") and stamp.time() >= clock_time(2))
+                 and file.endswith(".sql.gz"))
     digest = token(hashlib.sha256(name.encode()).hexdigest(), "object name digest", "sha256")
     return fields(name=message("sha256:{}", digest), generation=int(generation), timeCreated=created,
                   scheduled=scheduled)
@@ -367,7 +364,7 @@ def private_saved_run(path, set_path, *, build_commit, mode, label, planned_vers
         if row.keys() != {"id", "requests", "results"} or len(row["results"]) > header["limit"]:
             raise OutputRefused("invalid saved answer")
         for attempt in row["requests"]:
-            if attempt.keys() != {"at", "status", "took_ms", "wall_ms", "degraded", "error"}:
+            if attempt.keys() != {"at", "status", "took_ms", "wall_ms", "degraded", "rerank_fallback", "error"}:
                 raise OutputRefused("invalid saved request fields")
             public_timestamp(attempt["at"])
             status = attempt["status"]
@@ -381,6 +378,8 @@ def private_saved_run(path, set_path, *, build_commit, mode, label, planned_vers
                     raise OutputRefused("invalid saved request duration")
             if attempt["degraded"] is not None and type(attempt["degraded"]) is not bool:
                 choice(attempt["degraded"], quality_run.DEGRADED_REASONS, "saved degraded status")
+            if attempt["rerank_fallback"] is not None and type(attempt["rerank_fallback"]) is not bool:
+                choice(attempt["rerank_fallback"], quality_run.RERANK_FALLBACKS, "saved rerank fallback")
             if attempt["error"] is not None:
                 if status is not None and attempt["error"] == f"HTTPError {status}":
                     continue
@@ -1081,7 +1080,10 @@ class CopyJob:
 
 
                 stamp = ["-ldflags", f"-X main.buildCommit={commit}"] if program == "dispatch" else []
-                self.command(["go", "build", *stamp, "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
+                hooked = program == "dispatch" and any(
+                    row.startswith("DISPATCH_TEST_") for build in self.plan["builds"] if build["commit"] == commit for row in build["rows"])
+                tags = ["-tags", "testhooks"] if hooked else []
+                self.command(["go", "build", *tags, *stamp, "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
             self.binaries[key] = target
         return self.binaries[key]
 
@@ -1537,7 +1539,7 @@ class CopyJob:
                         stop_child(self.server)
                         self.server = None
         with self.stage("clear-processes", build=name):
-            self.psql("DELETE FROM public.server_processes;")
+            self.psql("SET statement_timeout = '30s';\nDELETE FROM public.server_processes;")
         if self.cache:
             counts = self.cache.counts()
             if self.public:

@@ -28,6 +28,11 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	startLines.Watch(ctx, killAfterSIGTERM(ctx, stopGrace))
+	return run(ctx, args, stdin, stdout, stderr)
+}
+
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	name := "legiond"
 	if filepath.Base(os.Args[0]) == "legion" {
 		name = "legion"

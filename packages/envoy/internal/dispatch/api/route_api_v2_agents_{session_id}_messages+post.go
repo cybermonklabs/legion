@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var routePostAgentsSessionIdMessages = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
@@ -28,6 +28,6 @@ var routePostAgentsSessionIdMessages = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}},
 		Scope: scopeSession, SessionPath: "session_id",
 		Replay:   replayRecovered(s, s.replayAgentMessage),
-		Refusals: messageWriteRefusals(),
+		Refusals: messageWriteRefusals(recoveryUnreadableRefusal),
 	}
 })

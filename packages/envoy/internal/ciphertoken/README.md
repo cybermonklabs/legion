@@ -59,7 +59,7 @@ Each run exports as many traces as it samples, and each trace runs all 40 steps,
 Install the pinned Quint as [Tools](../../../../tests/models/README.md#tools) says, then run from the repository root:
 
 ```sh
-go -C packages/envoy test -count=1 -run '^(TestTheRevocationModelHoldsItsBound|TestAModelCountingFromTheAnswerBreaksTheBound)$' ./internal/ciphertoken
+go -C packages/envoy test -tags testhooks -count=1 -run '^(TestTheRevocationModelHoldsItsBound|TestAModelCountingFromTheAnswerBreaksTheBound)$' ./internal/ciphertoken
 ```
 
 ### What it leaves out

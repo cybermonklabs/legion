@@ -8,8 +8,7 @@ from urllib.parse import urlsplit
 
 COUNT_SECONDS = 1
 RETRY_SECONDS = 30
-RETRY_CODES = frozenset({"SEARCH_COVERAGE_NOT_FILLED", "SEARCH_COVERAGE_FOLD_BEHIND",
-                         "SEARCH_COVERAGE_TIMEOUT"})
+RETRY_CODES = frozenset({"SEARCH_COVERAGE_FOLD_BEHIND", "SEARCH_COVERAGE_TIMEOUT"})
 COUNT_FIELDS = ("items", "current", "lacking", "failed", "oldest_lacking_seconds")
 KINDS = ("issue", "document_block", "comment_block", "message_block", "ask_part")
 # "filled" is the first count of a build that fills the counts once, "recounted" every other one.

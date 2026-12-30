@@ -1,10 +1,11 @@
 """run_search.py's read of a case's document version from a fixture database, against a real server.
 
 A fixture whose schema stores older versions as deltas holds such a version's text only through
-`artifact_version_text`, and a fixture of an older schema has no such function. The server is
-SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. With neither set the tests skip, and under
-GITHUB_ACTIONS they fail, since the CI target starts a Postgres and sets LEGION_TEST_PG_DSN. Each
-test reads a database of its own, named afresh, and drops it after.
+`artifact_version_text`, and a fixture of an older schema has no such function. The tests install
+that function from the server's own migrations. The server is SEARCH_MEASURE_TEST_PG_DSN, else
+LEGION_TEST_PG_DSN. With neither set the tests skip, and under GITHUB_ACTIONS they fail, since the
+CI target starts a Postgres and sets LEGION_TEST_PG_DSN. Each test reads a database of its own,
+named afresh, and drops it after.
 """
 
 import sys
@@ -21,7 +22,11 @@ import load_fixture  # noqa: E402
 import run_search  # noqa: E402
 from case_text import digest  # noqa: E402
 
+MIGRATIONS = pathlib.Path(__file__).resolve().parents[2] / "packages/envoy/internal/dispatch/store/migrations"
+ACCESSOR = ("20261222010748_artifact_versions_text_form.up.sql",
+            "20261222010749_artifact_version_text_functions.up.sql")
 ARTIFACT = "00000000-0000-4000-8000-000000000001"
+OTHER = "00000000-0000-4000-8000-000000000002"
 OLDER = "The retries go through the durable queue."
 NEWEST = "The retries go through the simple queue."
 VERSIONS = """
@@ -33,9 +38,9 @@ VERSIONS = """
     )"""
 
 
-def case(case_id, version, text):
+def case(case_id, version, text, artifact=ARTIFACT):
     return {"case_id": case_id, "kind": "document", "sha256": digest(text),
-            "source": {"kind": "document", "artifact_id": ARTIFACT, "version": version,
+            "source": {"kind": "document", "artifact_id": artifact, "version": version,
                        "offset": 0, "length": len(text)}}
 
 
@@ -56,18 +61,39 @@ class FixtureVersionTextTest(unittest.TestCase):
         self.dsn = load_fixture.replace_database(server, database)
         load_fixture.psql(self.dsn, VERSIONS)
 
-    def test_a_delta_row_reads_its_whole_text_through_the_function(self):
+    def store_older_as_delta(self, base, whole):
+        for name in ACCESSOR:
+            load_fixture.psql(self.dsn, (MIGRATIONS / name).read_text())
         load_fixture.psql(self.dsn, f"""
-            create table delta_texts (artifact_id uuid, number integer, text text);
-            insert into delta_texts values ('{ARTIFACT}', 1, '{OLDER}');
-            create function artifact_version_text(p_artifact uuid, p_number integer) returns text
-              language sql stable strict
-              as $$ select text from delta_texts where artifact_id = p_artifact and number = p_number $$;
             insert into artifact_versions (artifact_id, number, markdown)
-              values ('{ARTIFACT}', 1, null), ('{ARTIFACT}', 2, '{NEWEST}')""")
+              values ('{ARTIFACT}', 1, null), {whole};
+            insert into artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length)
+              select id, 2, {base}, '["{OLDER}"]'::jsonb, sha256(convert_to('{OLDER}', 'UTF8')), octet_length('{OLDER}')
+                from artifact_versions where markdown is null""")
+
+    def test_a_delta_row_reads_its_whole_text_through_the_function(self):
+        self.store_older_as_delta(base=2, whole=f"('{ARTIFACT}', 2, '{NEWEST}')")
         queries, refused = run_search.resolve(CASES, self.dsn)
         self.assertEqual(refused, [])
         self.assertEqual(queries, {"older": OLDER, "newest": NEWEST})
+
+    def test_an_overload_of_the_function_leaves_delta_rows_readable(self):
+        self.store_older_as_delta(base=2, whole=f"('{ARTIFACT}', 2, '{NEWEST}')")
+        load_fixture.psql(self.dsn, """
+            create function artifact_version_text(p_artifact uuid, p_number bigint) returns text
+              language sql stable strict as $$ select 'the overload answered'::text $$""")
+        queries, refused = run_search.resolve(CASES, self.dsn)
+        self.assertEqual(refused, [])
+        self.assertEqual(queries, {"older": OLDER, "newest": NEWEST})
+
+    def test_an_unreadable_version_fails_only_a_run_that_names_it(self):
+        self.store_older_as_delta(base=9, whole=f"('{ARTIFACT}', 3, '{NEWEST}'), ('{OTHER}', 1, '{OLDER}')")
+        queries, refused = run_search.resolve(
+            [case("newest", 3, NEWEST), case("other", 1, OLDER, artifact=OTHER)], self.dsn)
+        self.assertEqual(refused, [])
+        self.assertEqual(queries, {"newest": NEWEST, "other": OLDER})
+        with self.assertRaisesRegex(SystemExit, "corrupt version text"):
+            run_search.resolve([case("unreadable", 1, OLDER)], self.dsn)
 
     def test_a_database_without_the_function_reads_markdown(self):
         load_fixture.psql(self.dsn, f"""

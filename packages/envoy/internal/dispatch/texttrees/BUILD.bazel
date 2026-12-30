@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "texttrees",
     srcs = [
@@ -13,6 +15,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/poolguard",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
@@ -21,6 +24,7 @@ go_test(
     name = "texttrees_test",
     srcs = [
         "generic_plan_locks_test.go",
+        "texttrees_hooks_test.go",
         "texttrees_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/texttrees/texttrees_test.tsv",

@@ -12,7 +12,7 @@ A test harness that holds the port instead hands the server a listening TCP sock
 
 ### Profiling
 
-`DISPATCH_PPROF_PORT=0` serves the Go profiler on a port the kernel chooses, which the server logs as `msg="dispatch: pprof listening" addr=127.0.0.1:<port>`: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
+`DISPATCH_PPROF_PORT=0` serves the Go profiler on a port the kernel chooses, which the server logs in `addr` (`127.0.0.1:<port>`) of its `dispatch: pprof listening` line: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
 For a `gcp:Dispatch` deployment, set the component's `pprofPort` input in [`gcp-dispatch-inputs.md`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md).
 Changing this input replaces the app's pods.
 To take a 30-second CPU profile of a pod:
@@ -39,6 +39,5 @@ ygo bounds those per room by `MaxPendingItems`, a count of items and, separately
 ## Tests
 
 Use the tagged memory, multi-process and two-build suites for resident-memory, multi-process and two-build compatibility claims; the ordinary server target does not run them.
-[Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands; `dispatch_memory_test` skips the memory tests that have targets of their own.
-Pin the first-rollout build by commit rather than its lightweight tag, which can move.
+`dispatch_memory_test` skips the memory tests that have targets of their own.
 

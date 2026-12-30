@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -256,16 +257,25 @@ type rebuildCaptureStore struct {
 	rebuilds int
 }
 
-func (s *rebuildCaptureStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	if s.invalid {
-		s.invalid = false
-		head, err := s.VersionedStore.Head(ctx, room)
-		if err != nil {
-			return persistence.LoadResult{}, err
-		}
-		return persistence.LoadResult{Update: []byte{0xff}, Version: head}, nil
+// LoadRoom is where the injection sits: the rebuild route loads through it, with the stored
+// history's own head and generation, so the rebuild that follows judges the history that stands.
+func (s *rebuildCaptureStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	invalid := s.invalid
+	s.invalid = false
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if err != nil || !invalid {
+		return loaded, err
 	}
-	return s.VersionedStore.Load(ctx, room)
+	loaded.Update = []byte{0xff}
+	return loaded, nil
+}
+
+func (s *rebuildCaptureStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -278,9 +288,9 @@ func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (Lo
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
+func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error) {
 	s.rebuilds++
-	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, seed)
+	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -305,54 +315,6 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 	}
 	if text, err := service.Text(context.Background(), artifactID); err != nil || text != heavy {
 		t.Fatalf("the rebuilt document reads %d bytes (%v), want the version's %d", len(text), err, len(heavy))
-	}
-}
-
-func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) *Service {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`, artifactID, markdown); err != nil {
-		t.Fatalf("store the latest version: %v", err)
-	}
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(context.Background())
-	})
-	return service
-}
-
-// If this test fails because it is brittle, delete it.
-func TestARebuildFromAVersionHoldingNewerContentIsRefusedAsNewerContent(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	newer := "before\n\n:::" + UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
-	service := storeLatestVersion(t, database, artifactID, newer)
-	_, _, err := rebuildDocument(t, service, artifactID, nil)
-	if !errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrInvalidMarkdown) {
-		t.Fatalf("rebuild from a version holding newer content: %v, want ErrDocNewerContent and not ErrInvalidMarkdown", err)
-	}
-	if !strings.Contains(err.Error(), UnknownElementForTest) {
-		t.Errorf("the refusal %q does not name the element %q", err, UnknownElementForTest)
-	}
-}
-
-//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
-func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *testing.T) {
-	restore, err := pmdoc.UseStagedBlockForTest("future", false)
-	if err != nil {
-		t.Fatalf("stage the future block as not creatable: %v", err)
-	}
-	testcleanup.Add(t, restore)
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	staged := "before\n\n:::future{#future-1}\nBody.\n:::\n"
-	service := storeLatestVersion(t, database, artifactID, staged)
-	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
-		t.Fatalf("rebuild from a version holding an element this build cannot create: %v", err)
-	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != staged {
-		t.Fatalf("the rebuilt document reads %q (%v), want the version's %q", text, err, staged)
 	}
 }
 
@@ -549,6 +511,32 @@ func corruptStoredHistory(t *testing.T, database *store.Store, artifactID string
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the corruption: %v", err)
+	}
+}
+
+func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	pair.runRoomSync(t)
+	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+		t.Fatalf("load task B's room: %v", err)
+	}
+	closeDocumentRoom(t, pair.taskA, pair.artifactID)
+	corruptStoredHistory(t, pair.database, pair.artifactID)
+	head := storedHead(t, pair.database, pair.artifactID)
+	sender := pair.taskA.roomSyncSender
+	sender.turn <- struct{}{}
+	_, _, err := rebuildDocument(t, pair.taskA, pair.artifactID, nil)
+	<-sender.turn
+	if !errors.Is(err, ErrServiceUnavailable) {
+		t.Errorf("a rebuild that could not ask who else holds the document = %v, want ErrServiceUnavailable", err)
+	}
+	if after := storedHead(t, pair.database, pair.artifactID); after != head {
+		t.Errorf("the refused rebuild moved the head from %d to %d", head, after)
+	}
+	var update []byte
+	if err := pair.database.Pool.QueryRow(context.Background(), `select update from doc_updates where artifact_id = $1`, pair.artifactID).Scan(&update); err != nil || !bytes.Equal(update, []byte{0xde, 0xad, 0xbe, 0xef}) {
+		t.Errorf("the refused rebuild left the stored history %x (%v), want it as it stood", update, err)
 	}
 }
 

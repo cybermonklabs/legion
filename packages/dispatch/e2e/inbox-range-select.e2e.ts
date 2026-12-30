@@ -12,7 +12,7 @@ import {
   patchIssue,
 } from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
-import { listTrigger, openFilterPanel, pickFromList } from "./filters";
+import { barAction, listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
 import { drawer } from "./inbox-drawer";
 import { pressDone } from "./inbox-filter";
@@ -92,7 +92,7 @@ function mark(page: Page, id: string): Locator {
 function markedIds(within: Page | Locator): Promise<string[]> {
   return rows(within).evaluateAll((nodes) =>
     nodes
-      .filter((node) => node.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked)
+      .filter((node) => node.querySelector('[role="checkbox"][aria-checked="true"]') !== null)
       .map((node) => node.getAttribute("data-inbox-row") ?? "")
   );
 }
@@ -150,7 +150,7 @@ function firstMarkInSight(page: Page): Promise<string | undefined> {
   return inboxList(page).evaluate((list) => {
     const seen = list.getBoundingClientRect();
     return [...list.querySelectorAll<HTMLElement>("[data-inbox-row]")].find((node) => {
-      const box = node.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
+      const box = node.querySelector('[role="checkbox"]')?.getBoundingClientRect();
       return box !== undefined && box.top >= seen.top && box.bottom <= seen.bottom;
     })?.dataset.inboxRow;
   });
@@ -252,7 +252,7 @@ async function focusWords(page: Page, order: readonly string[] = []): Promise<st
       return { inRow, kind: "body" };
     }
     if (active.hasAttribute("data-inbox-row")) return { inRow, kind: "row" };
-    if (inRow !== null && active instanceof HTMLInputElement && active.type === "checkbox") {
+    if (inRow !== null && active.matches('[role="checkbox"]')) {
       return { inRow, kind: "checkbox" };
     }
     if (active.hasAttribute("data-inbox-empty")) return { inRow, kind: "empty" };
@@ -547,7 +547,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     await expectCount(page, 3);
     expect(await markedIds(page)).toEqual(filtered.slice(1, 4));
     await expect(alerts, "no alert after changing the range with the anchor hidden").toHaveCount(0);
-    await page.getByRole("button", { name: "Clear filters" }).click();
+    await (await barAction(page, "Clear filters")).click();
     await expect(rows(page)).toHaveCount(drawn.length);
     await clear();
 

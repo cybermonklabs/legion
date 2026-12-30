@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
+# gazelle:build_tags testhooks
+
 workspace_sources(name = "tree")
 
 go_library(
@@ -10,11 +12,12 @@ go_library(
         "check_rows.go",
         "clones.go",
         "document_storage.go",
-        "dump.go",
         "elsewhere.go",
+        "event_recipients.go",
         "holds.go",
         "judgements.go",
         "large_arguments.go",
+        "later_release.go",
         "leases.go",
         "linked.go",
         "locks.go",
@@ -24,6 +27,9 @@ go_library(
         "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
+        "race_disabled.go",
+        "race_enabled.go",
+        "restore.go",
         "rollback.go",
         "runs.go",
         "second.go",
@@ -35,7 +41,6 @@ go_library(
         "template_clock.go",
         "text_tree_partitions.go",
         "traced.go",
-        "upkeep_clock.go",
         "version_form.go",
     ],
     embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
@@ -45,6 +50,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
@@ -75,6 +81,7 @@ go_test(
         "sent_wire_test.go",
         "storetest_test.go",
         "template_clock_test.go",
+        "template_lock_timeout_hooks_test.go",
         "template_lock_timeout_test.go",
         "template_restore_test.go",
     ],

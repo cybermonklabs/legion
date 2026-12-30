@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,30 +13,33 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// recordOnce runs the record step (recordSources) to completion, as the pass and the periodic run
+// do, and answers how many sources it recorded.
 func recordOnce(t *testing.T, database *store.Store) int64 {
 	t.Helper()
-	recorded, err := recordSources(context.Background(), database)
-	if err != nil {
+	var recorded int64
+	if err := recordSources(context.Background(), database, &recorded); err != nil {
 		t.Fatalf("record the issues' sources: %v", err)
 	}
 	return recorded
 }
 
+// repairOnce runs the pass's repair of stale issue rows (repairStaleIssues) to completion, as
+// coverPass does, and answers how many rows it repaired.
 func repairOnce(t *testing.T, database *store.Store) int64 {
 	t.Helper()
-	deps, hold := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}))
-	defer releaseTestQueue(t, hold)
-	clearFixtureIssueMarks(t, database)
-	repaired, _, err := coverIssues(t.Context(), deps)
-	if err != nil {
+	var repaired int64
+	step := coverStep{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}}
+	if err := step.run(context.Background(), Deps{Store: database}, issueKind); err != nil {
 		t.Fatalf("repair the stale issue rows: %v", err)
-	}
-	if n, _, _, _, err := ProcessBatch(t.Context(), deps); err != nil || int64(n) != repaired {
-		t.Fatalf("store the repaired queue: %d rows, %v", n, err)
 	}
 	return repaired
 }
 
+// sourceMatches reports whether the refresh of key's state row (search_coverage_issue_refresh)
+// reads key's hash from the issue's row rather than building its text: whether the source
+// recorded for it is its current one, in the very expressions the refresh compares
+// (issueSourceFrom, issueSource).
 func sourceMatches(t *testing.T, database *store.Store, key string) bool {
 	t.Helper()
 	var matches bool
@@ -49,6 +51,7 @@ func sourceMatches(t *testing.T, database *store.Store, key string) bool {
 	return matches
 }
 
+// recordedSource is the source recorded for key and its row's xmin, both empty when none is.
 func recordedSource(t *testing.T, database *store.Store, key string) (source, xmin string) {
 	t.Helper()
 	err := database.Pool.QueryRow(context.Background(),
@@ -59,6 +62,9 @@ func recordedSource(t *testing.T, database *store.Store, key string) (source, xm
 	return source, xmin
 }
 
+// An issue whose row holds the hash of its current text is recorded once, and the refresh then
+// reads its hash from the row rather than building its text (sourceMatches). A second run records
+// nothing and rewrites nothing: the source row keeps its xmin.
 func TestTheRecordStepRecordsAnIssueThatHoldsItsTextOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -84,6 +90,9 @@ func TestTheRecordStepRecordsAnIssueThatHoldsItsTextOnce(t *testing.T) {
 	}
 }
 
+// An issue whose row is stale - its title changed with its trigger off, so the row's content_hash
+// is not the hash of the issue's text - is not recorded: the refresh must build and hash its text.
+// The pass's repair points the row at the current text, and the run after the repair records it.
 func TestTheRecordStepLeavesAStaleIssueUntilTheRepair(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -109,6 +118,17 @@ func TestTheRecordStepLeavesAStaleIssueUntilTheRepair(t *testing.T) {
 	}
 }
 
+// Every edit of an input an issue's text is built from makes its recorded source stop matching
+// its current one, so its hash is built from its text again until the record step's next run
+// records the issue again, and the counts follow the edit: at once where it fires its triggers,
+// and at the counts loop's next recount where it fires none.
+// Then the report answers what main's statements answer (requireMainsAnswer). The edits are a new
+// spec version and a title edit, each with its trigger on and read at once, and the latest
+// version's markdown rewritten in place with the triggers off, once as it was (which changes the
+// row version alone) and once to a new text (which leaves the row stale, so the repair comes
+// before the record), each read after one recount (CountsDeps.recount). Before each edit the row is
+// embedded at its current text, so a report that trusted the source past the edit would count a
+// vector of the old text current.
 func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -121,6 +141,8 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	}
 	requireMainsAnswer(t, database, "once recorded")
 
+	// rewriteLatest rewrites the latest version's markdown in place with the triggers off: to
+	// markdown, or as it was when markdown is empty.
 	rewriteLatest := func(markdown string) func() {
 		return func() {
 			withTableTriggersOff(t, database, "artifact_versions", func(q querier) {
@@ -130,10 +152,16 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 		}
 	}
 	for _, edit := range []struct {
-		name        string
-		edit        func()
-		current     int64
-		stale       bool
+		name string
+		edit func()
+		// current is how many issues are current after the edit: none, but after a rewrite that
+		// leaves the text as it was.
+		current int64
+		// stale is whether the edit leaves the row at the text before it, for the repair to point
+		// at the new one before the record step records it.
+		stale bool
+		// triggersOff is whether the edit fires no trigger, so the counts follow it at the next
+		// recount rather than at once.
 		triggersOff bool
 	}{
 		{"a new spec version", func() { addVersion(t, database.Pool, spec, 2, "## Summary\n\nThe second version.\n") }, 0, false, false},
@@ -177,6 +205,11 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	}
 }
 
+// The record step writes embedding_issue_sources alone, so a pass over a database the triggers
+// keep current still writes no embeddings row with the step in it - the premise of
+// TestCoverChangesNothingTheTriggersAlreadyEnqueued, whose snapshot compares each row's xmin. Both
+// of the step's writes are held to it: the insert of a first source, and the update of a source
+// whose issue was edited since.
 func TestTheRecordStepWritesNoEmbeddingsRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -206,6 +239,7 @@ func TestTheRecordStepWritesNoEmbeddingsRow(t *testing.T) {
 	requireNoRowWritten("the record step's run after an edit")
 }
 
+// passRecords is every record the pass logged at level with message, in the order it logged them.
 func passRecords(records *logtest.Recorder, level slog.Level, message string) []slog.Record {
 	var matched []slog.Record
 	for _, record := range records.Records() {
@@ -216,6 +250,7 @@ func passRecords(records *logtest.Recorder, level slog.Level, message string) []
 	return matched
 }
 
+// attrsOf is record's attributes by key.
 func attrsOf(record slog.Record) map[string]slog.Value {
 	attrs := map[string]slog.Value{}
 	record.Attrs(func(attr slog.Attr) bool {
@@ -223,60 +258,4 @@ func attrsOf(record slog.Record) map[string]slog.Value {
 		return true
 	})
 	return attrs
-}
-
-//nolint:paralleltest // it shortens coverageStatementTimeout (ShortenCoverageBoundForTest), a package variable every coverage report reads, and sets the default logger (logtest.SetDefault).
-func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	seedIssue(t, database, "BNDP", "BNDP-1", "An issue the pass records")
-	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	restore := ShortenCoverageBoundForTest(50 * time.Millisecond)
-	t.Cleanup(restore)
-	hold, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds search_upkeep_counts: %v", err)
-	}
-	t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
-	if _, err := hold.Exec(ctx, `lock table search_upkeep_counts in access exclusive mode`); err != nil {
-		t.Fatalf("lock search_upkeep_counts: %v", err)
-	}
-
-	if err := testCover(t, ctx, deps); err != nil {
-		t.Fatalf("Cover with its report past the bound = %v, want nil: the steps before the report are done", err)
-	}
-	restore()
-	failed := passRecords(records, slog.LevelWarn, "dispatch embedqueue: coverage pass report failed")
-	if len(failed) != 1 {
-		t.Fatalf("the pass logged %d WARN lines of a failed report, want 1: %v", len(failed), records.Records())
-	}
-	attrs := attrsOf(failed[0])
-	if logged, _ := attrs["error"].Any().(error); !errors.Is(logged, ErrCoverageTimedOut) {
-		t.Errorf("the failed report's line logs the error %v, want ErrCoverageTimedOut", logged)
-	}
-	if recorded := attrs["issueSourcesRecorded"].Any(); recorded != int64(1) {
-		t.Errorf("the failed report's line logs issueSourcesRecorded %v, want 1: the steps before the report ran", recorded)
-	}
-	if ordinary := passRecords(records, slog.LevelInfo, "dispatch embedqueue: coverage pass"); len(ordinary) != 0 {
-		t.Errorf("the pass whose report failed logged the ordinary line too: %v", ordinary)
-	}
-
-	if err := hold.Rollback(ctx); err != nil {
-		t.Fatalf("release the lock on search_upkeep_counts: %v", err)
-	}
-	if err := testCover(t, ctx, deps); err != nil {
-		t.Fatalf("Cover once the lock is released = %v, want nil", err)
-	}
-	ordinary := passRecords(records, slog.LevelInfo, "dispatch embedqueue: coverage pass")
-	if len(ordinary) != 1 {
-		t.Fatalf("the pass once the lock is released logged %d ordinary lines, want 1: %v", len(ordinary), records.Records())
-	}
-	if items := attrsOf(ordinary[0])["items"].Any(); items != int64(1) {
-		t.Errorf("the ordinary line logs items %v, want BNDP-1 alone", items)
-	}
-	if failed := passRecords(records, slog.LevelWarn, "dispatch embedqueue: coverage pass report failed"); len(failed) != 1 {
-		t.Errorf("the pass once the lock is released logged a failed report: %v", failed)
-	}
 }

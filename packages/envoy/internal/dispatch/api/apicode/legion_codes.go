@@ -23,7 +23,6 @@ var (
 )
 
 var (
-	// PodViewUnavailable refuses a configured pod view that cannot read its bindings or series.
 	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
 )
 
@@ -33,30 +32,20 @@ var (
 )
 
 var (
-	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
-	// check state its results changed: nothing is recorded. This build never answers it: its test
-	// handoff waits for nothing (recordHandoff), as legion-envoy-v37.0.0's does, so no route of it
-	// declares the refusal, and the code stays defined for the release that waits again. The keyed
-	// layer stores it under the request's Idempotency-Key on every route, as it stores the other 5xx
-	// only of a run that keeps its failure (storedAnswer), so a repeat under that key is answered it
-	// again and never writes the handoff after a later settle.
+	// CheckStatesUnsettled is a verdict that a release whose test handoff waits for check states
+	// stores; no handler of this build makes it, but a replay of a stored one answers it. It is no
+	// outage: use a new key to retry while the old key is retained, since replay cannot write a
+	// handoff after a later settle.
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
-	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
-	// row on.
+
 	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest)
 	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden)
 	StepOtherIssue = both(contracts.StepOtherIssueCode, http.StatusConflict)
-	// The refusals of a write of a plan (plans.go) beside the step write's STEP_WRITER, which the
-	// Legion daemon reads to end a row on.
 	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest)
 	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict)
 )
 
 var (
-	// StepNotFound is a step record's {id} that no record holds, under a write that does not
-	// name the run's identity and so cannot make one (StepMissing). The step, rating and
-	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
-	// PUT /issues/{key}/steps/{id}/commit-set, answers it 404 STEP_NOT_FOUND at both its paths.
 	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound)
 )
 
@@ -66,10 +55,16 @@ var (
 )
 
 var (
-	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
-	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
-	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
-	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	RunReportInput                   = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
+	RunReportForbidden               = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
+	RunReportConflict                = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
+	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
+
+	// TaskTakeFleetBehind refuses a cross-issue take until the deployment confirms that every
+	// serving process shares the plan and issue dependency graph. The caller can retry the same take.
+	TaskTakeFleetBehind = v2Only("TASK_TAKE_FLEET_BEHIND", http.StatusServiceUnavailable)
 )
 
 var (

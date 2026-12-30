@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -47,12 +49,12 @@ type scopedReadCount struct {
 
 var scopedReadCostsGoldenMu sync.Mutex
 
-// TestScopedReadInventoryAndCostBudgetMatchParts checks without a database that the text-read
-// inventory covers every mounted text-bearing GET route, that each display tree in the committed
-// OpenAPI GET answers of the inventory's routes maps to an inventory case, holder or exclusion,
-// that the route-group parts partition scopedReadInventory() + scopedCostOnlyReads() exhaustively
-// and disjointly, that, unless -update-text-read-costs is set, scopedReadCostsGolden holds the
-// exact variant key set of their union, that each part of each route group selects reads, and that
+// TestScopedReadInventoryAndCostBudgetMatchParts checks without a database that each read of the
+// text-read inventory names a mounted GET route, that each display tree in the committed OpenAPI GET
+// answers of the inventory's routes maps to an inventory case, holder or exclusion, that the
+// route-group parts partition scopedReadInventory() + scopedCostOnlyReads() exhaustively and
+// disjointly, that, unless -update-text-read-costs is set, scopedReadCostsGolden holds the exact
+// variant key set of their union, that each part of each route group selects reads, and that
 // scopedCostPartTests lists a function under the name scopedCostPartTestName gives each part, and
 // no function of another name. Of the listed functions it checks only the names, not the bodies: a
 // listed function that does not call runScopedReadCostsPart does not by itself make it fail, so it
@@ -514,10 +516,6 @@ func (r *scopedCostRig) logExchanges(t *testing.T, name, pass string, exchanges 
 	}
 }
 
-func scopedReadConnectionSetup(statement storetest.SentStatement) bool {
-	return statement.ConnectionFirst && statement.SQL == store.RecordDefaultStatementTimeoutQuery
-}
-
 func (r *scopedCostRig) serve(t *testing.T, target string, trees bool, etag string, status int, pass string) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.WithValue(t.Context(), scopedCostRequest{}, true)
@@ -568,73 +566,6 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 	}
 	conn.Release()
 }
-
-type scopedCostRequest struct{}
-
-type scopedCostGuard struct {
-	mu        sync.Mutex
-	measuring bool
-	foreign   []string
-}
-
-func (g *scopedCostGuard) begin() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.measuring, g.foreign = true, nil
-}
-
-func (g *scopedCostGuard) end() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.measuring = false
-	return g.foreign
-}
-
-func (g *scopedCostGuard) note(ctx context.Context, sql string) {
-	if ctx.Value(scopedCostRequest{}) != nil || strings.HasPrefix(sql, "select cardinality(array[") {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.measuring {
-		compact := strings.Join(strings.Fields(sql), " ")
-		g.foreign = append(g.foreign, compact[:min(len(compact), 160)])
-	}
-}
-
-func (g *scopedCostGuard) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	g.note(ctx, data.SQL)
-	return ctx
-}
-
-func (*scopedCostGuard) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (g *scopedCostGuard) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if data.Batch != nil {
-		for _, queued := range data.Batch.QueuedQueries {
-			g.note(ctx, queued.SQL)
-		}
-	}
-	return ctx
-}
-
-func (*scopedCostGuard) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (*scopedCostGuard) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func (g *scopedCostGuard) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
-	g.note(ctx, data.SQL)
-	return ctx
-}
-
-func (*scopedCostGuard) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
-
-func (g *scopedCostGuard) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
-	g.note(ctx, "copy into "+data.TableName.Sanitize())
-	return ctx
-}
-
-func (*scopedCostGuard) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
 
 func readScopedReadCostsGolden(t *testing.T) map[string]map[string]scopedReadCount {
 	t.Helper()

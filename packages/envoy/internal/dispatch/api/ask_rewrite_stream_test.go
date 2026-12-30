@@ -2,7 +2,6 @@ package api
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -37,25 +36,6 @@ func (rig *rewriteRig) pressStopped(id string) string {
 	return rig.runRow(id).run
 }
 
-type draftWatcher struct {
-	*httptest.ResponseRecorder
-	drafted func()
-}
-
-func (w draftWatcher) Write(p []byte) (int, error) {
-	if bytes.HasPrefix(p, []byte("event: draft\n")) {
-		w.drafted()
-	}
-	return w.ResponseRecorder.Write(p)
-}
-
-func streamUntilDrafted(t *testing.T, handler http.Handler, target, login string, drafted func()) *httptest.ResponseRecorder {
-	t.Helper()
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(draftWatcher{response, drafted}, newDispatchRequest(t, http.MethodGet, target, nil, login))
-	return response
-}
-
 func streamFrames(text string) []string {
 	var frames []string
 	for _, block := range strings.Split(strings.TrimSpace(text), "\n\n") {
@@ -78,13 +58,12 @@ func streamFrames(text string) []string {
 // of the rewrite before the whole, and one end frame once the run applied it.
 func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 	t.Parallel()
-	rest, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
-		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), ChunkDelay: 250 * time.Millisecond, Rest: rest},
+		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), ChunkDelay: 250 * time.Millisecond},
 	})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
-	response := streamUntilDrafted(t, rig.handler, "/api/v1/asks/"+id+"/rewrites/stream", "alice", release)
+	response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/asks/"+id+"/rewrites/stream", nil, "alice")
 	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("the stream answered %d %q %s", response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
@@ -117,9 +96,8 @@ func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 // rewrite.
 func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 	t.Parallel()
-	rest, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
-		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), ChunkDelay: 250 * time.Millisecond, Rest: rest},
+		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), ChunkDelay: 250 * time.Millisecond},
 	})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
@@ -139,7 +117,7 @@ func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 		"bob":              serve(newDispatchRequest(t, http.MethodGet, target, nil, "bob")),
 		"the shared token": serve(token),
 	}
-	presser := streamUntilDrafted(t, rig.handler, target, "alice", release)
+	presser := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
 	if frames := streamFrames(presser.Body.String()); len(frames) < 2 || !strings.HasPrefix(frames[0], "draft ") ||
 		frames[len(frames)-1] != "end {}" {
 		t.Fatalf("alice's stream of her own run sent %q, want her drafts then the end frame", frames)
@@ -219,14 +197,13 @@ func TestARewriteRecordsWhenItsFirstWordsWereStored(t *testing.T) {
 		t.Fatalf("the run started at %v, stored its first words at %v and its rewrite at %v, want the first words at least %s before the rewrite",
 			row.startedAt, row.firstTextAt, row.finishedAt, every)
 	}
-	awaitRunRecord(t, logged, row.run)
-	records := runRecords(t, logged, "rewrite")
-	if len(records) != 1 {
+	record := awaitRunRecord(t, logged, row.run)
+	if records := runRecords(t, logged, "rewrite"); len(records) != 1 {
 		t.Fatalf("the Rewrite logged %d run records, want one: %v", len(records), records)
 	}
-	piece, text := recordMS(t, records[0], "first_piece_ms"), recordMS(t, records[0], "first_text_ms")
+	piece, text := recordMS(t, record, "first_piece_ms"), recordMS(t, record, "first_text_ms")
 	if piece <= 0 || piece > text {
-		t.Fatalf("the run record is %v, want the model's first piece after the start and at or before the first words at %d ms", records[0], text)
+		t.Fatalf("the run record is %v, want the model's first piece after the start and at or before the first words at %d ms", record, text)
 	}
 }
 

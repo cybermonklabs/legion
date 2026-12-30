@@ -3,6 +3,9 @@ package main
 import (
 	"fmt"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The check c-map-head: the branch an architecture source imports moves back to a commit Dispatch
@@ -13,7 +16,8 @@ import (
 // job only A's file names fails at the head, so A's file reads the check a fail and C's file reads
 // it a pass. The head's runs reach Dispatch's CI record whole, through the listener's CI copies
 // (serveHead), and the loopback GitHub is given none: the last step fails where a results read or
-// a settle reads CI at GitHub.
+// a settle reads CI at GitHub. The same events must leave a webhook projection sample from the
+// delivery intake and from the CI intake, since only a whole server hands each its timer.
 func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackToInEventMode(t *testing.T) {
 	t.Parallel()
 	server := startRulesServerEvent(t)
@@ -35,6 +39,17 @@ func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackToInEventM
 	server.openPullRequest(t, key, rulesRepoEvent, 51, head)
 	server.serveHead(t, rulesRepoEvent, head, 51, rulesCheckRunEvent(5101, unitJob, "success", rulesActionsAppEvent, rulesActionsAppSlugEvent),
 		rulesCheckRunEvent(5102, raceJob, "failure", rulesActionsAppEvent, rulesActionsAppSlugEvent))
+	for _, write := range []struct{ intake, event, projection string }{
+		{"delivery", "pr", "head"},
+		{"CI", "ci", "check_states_owed"},
+	} {
+		t.Run("the server times a write of its "+write.intake+" intake", func(t *testing.T) {
+			sample := fmt.Sprintf(`%s_count{event=%q,projection=%q}`, delivery.WebhookProjectionMetric, write.event, write.projection)
+			testwait.Eventually(t, "/metrics to serve "+sample, func() bool {
+				return metricSample(t, scrapeMetrics(t, server.process), sample) >= 1
+			})
+		})
+	}
 
 	t.Run("at commit A, whose file maps the old job to both jobs, the check reads the fail of go / race", func(t *testing.T) {
 		server.sync(t, "RRB", commitA)

@@ -1,6 +1,8 @@
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 # keep
 MEASUREMENTS = [
     "TestExcerptStatementPlans",
@@ -55,12 +57,14 @@ go_library(
         "resolver.go",
         "result_nodes.go",
         "retired_document.go",
+        "role_document.go",
         "scope.go",
         "scope_column.go",
         "scope_evidence.go",
         "short_card_sources.go",
         "source_access.go",
         "stale_lenses.go",
+        "status_comments.go",
         "target_prefixes.go",
         "target_texts.go",
         "typed_facts.go",
@@ -78,6 +82,7 @@ go_library(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/reponame",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
@@ -111,6 +116,7 @@ go_test(
         "block_parent_test.go",
         "block_ref_target_bound_test.go",
         "block_stale_links_test.go",
+        "block_text_reads_test.go",
         "blocks_test.go",
         "caused_lock_steps_test.go",
         "changed_by_run_edges_test.go",
@@ -118,6 +124,7 @@ go_test(
         "closure_in_cost_test.go",
         "closure_in_readers_test.go",
         "closure_in_rows_test.go",
+        "closure_in_targets_test.go",
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
         "closure_test.go",
@@ -174,7 +181,6 @@ go_test(
         "refs_result_forms_owed_test.go",
         "refs_store_forms_owed_test.go",
         "refs_test.go",
-        "repos_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",
         "scope_evidence_test.go",
@@ -191,7 +197,6 @@ go_test(
         "visibility_census_seed_test.go",
         "visibility_census_test.go",
         "visibility_comparison_test.go",
-        "window_enqueue_test.go",
         "windows_owed_backfill_test.go",
         "withheld_names_test.go",
     ],
@@ -208,7 +213,6 @@ go_test(
     ],
     embed = [":refs"],
     embedsrcs = [
-        "testdata/enqueue_each_window.sql",
         "testdata/refs_one_source_seed_sample.sql",
         "testdata/unbatched_one_source_seed.sql",
     ],
@@ -223,7 +227,6 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/events",
@@ -236,7 +239,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",

@@ -1,6 +1,11 @@
 ["TestABatchWithAnEmptyRowEmbedsTheRealRowsInOneCall"]	900
 ["TestABedrockCallPastTheBoundEndsWithTheDeadline"]	900
 ["TestABedrockGroupAtItsByteBudgetIsSplitNotCutOff"]	900
+["TestACallThatCouldOutliveItsClaimRenewsItFirst"]	900
+["TestACallThePaceHeldRenewsItsClaimAsItGoesOut"]	900
+["TestAClaimIsDatedBeforeTheScanThatMadeIt"]	900
+["TestAClaimIsRenewedThroughThePacesWaitAtItsSlowest"]	900
+["TestAClaimOfAnIssuesRowRefreshesNothing"]	900
 ["TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing"]	900
 ["TestAFailedFoldLogsAndTheNextOneCatchesUp"]	900
 ["TestAFailedRecountBacksOffExponentiallyWithFullJitter"]	900
@@ -18,6 +23,7 @@
 ["TestAThrottledGroupsWarningComesOnceItsRetryIsWritten"]	900
 ["TestAThrottledScanWaitsAtLeastRetryIntervalBeforeItsNextBatch"]	900
 ["TestAVersionOfAnotherDocumentLeavesTheIssuesTextAlone"]	900
+["TestAWaitWhoseRenewalsAreSlowStillEnds"]	900
 ["TestAWrappedEmbedderIsStillPaced"]	900
 ["TestAnAzureThrottleRetriesTheWholeBatchAndNeverDeadLetters"]	900
 ["TestAnAzureWideOutageCountsAgainstNoRow"]	900
@@ -25,6 +31,9 @@
 ["TestBatchSizeAndTokenCeilingFollowTheEmbeddersLimits"]	900
 ["TestChunkForBudgetKeepsEachCallWithinTheByteBudget"]	900
 ["TestChunkForBudgetSplitsAnOverCeilingBatchAndEmbedRowsCommitsEachGroupOnlyOnce"]	900
+["TestClaimRenewalExtendsNextAttemptAtPastClaimWindow"]	900
+["TestClaimRenewalResolveStopsRenewingACommittedRow"]	900
+["TestCommitEmbeddingsWritesAtMostAChunkPerStatement"]	900
 ["TestCoverAddsNoRowForAnItemWithNothingToEmbed"]	900
 ["TestCoverChangesNothingTheTriggersAlreadyEnqueued"]	900
 ["TestCoverDropsAnotherIdentitysVectors"]	900
@@ -64,6 +73,7 @@
 ["TestProcessBatchALoneHealthyRowDuringAnOutageNeverDeadLetters"]	900
 ["TestProcessBatchALonePoisonedRowWithNoBatchSiblingsStillDeadLetters"]	900
 ["TestProcessBatchANewOutageAfterAnEarlierSuccessNeverConfirmsAnything"]	900
+["TestProcessBatchActuallyCallsRenewalAndReservesTokens"]	900
 ["TestProcessBatchBisectionAbortsOnAThrottleMidway"]	900
 ["TestProcessBatchBisectsANonThrottledFailureToIsolateTheOffendingRow"]	900
 ["TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms"]	900
@@ -83,6 +93,7 @@
 ["TestRunReturnsWithinItsBoundWhenItsContextEndsDuringAnEmbed"]	900
 ["TestRunWithNoEmbedderDoesNothing"]	900
 ["TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor"]	900
+["TestSettlingSkipsARowAWriteIsChanging"]	900
 ["TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount"]	900
 ["TestTheCountsLoopRecountsAtLeastEveryElevenMinutes"]	900
 ["TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows"]	900
@@ -97,4 +108,6 @@
 ["TestTheRecordStepWritesNoEmbeddingsRow"]	900
 ["TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike"]	900
 ["TestTwoCeilingsTogetherNeverPassTheLargerOne"]	900
+["TestTwoConcurrentPassesLeaveTheStateOnePassLeaves"]	900
 ["TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent"]	900
+["TestWaitOutDebtRenewsTheClaimMidWaitSoNoSecondWorkerClaimsIt"]	900

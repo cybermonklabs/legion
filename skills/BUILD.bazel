@@ -12,6 +12,7 @@ filegroup(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/pi-envoy:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 

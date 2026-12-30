@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -124,11 +124,11 @@ func underFamily(subject, family string) bool {
 // subjectsSent records the subject of each request and stored publish made through it, and answers
 // each with an error, so a caller that goes on only after an acknowledgement goes no further.
 type subjectsSent struct {
-	bus.Sender
+	envoybustest.Sender
 	subjects []string
 }
 
-func (s *subjectsSent) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (s *subjectsSent) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	s.subjects = append(s.subjects, subject)
 	return answered(errors.New("recorded, not sent"))
 }

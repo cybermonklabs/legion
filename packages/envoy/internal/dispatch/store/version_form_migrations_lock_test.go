@@ -89,6 +89,16 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
 		requireMigrateAppliesTheSetBesideTheHeldLocks(t, set, store)
 	})
+	t.Run("Migrate applies the later migrations once the locks are released", func(t *testing.T) {
+		_, later := set.beside(t)
+		before := recordedVersions(t, store)
+		if err := store.Migrate(t.Context()); err != nil {
+			t.Fatalf("Migrate with no lock held: %v", err)
+		}
+		if applied := appliedSince(t, store, before); !slices.Equal(applied, later) {
+			t.Errorf("Migrate applied %v, want %v", applied, later)
+		}
+	})
 	for _, c := range set.controls {
 		t.Run("control: "+c.statement, func(t *testing.T) {
 			requireTheRunnerGivesUpOnTheControl(t, set, store, c)
@@ -132,11 +142,37 @@ func (set migrationLockSet) leftOut() []string {
 	return slices.Compact(leftOut)
 }
 
+func (set migrationLockSet) beside(t *testing.T) (beside, later []string) {
+	t.Helper()
+	migrations := embeddedSet(t, set.migrations)
+	last := migrations[len(migrations)-1].Version
+	for _, migration := range embeddedSet(t, set.leftOut()) {
+		if migration.Version <= last {
+			beside = append(beside, migration.Name)
+		} else {
+			later = append(later, migration.Name)
+		}
+	}
+	return beside, later
+}
+
+func appliedSince(t *testing.T, store *Store, before []int) []string {
+	t.Helper()
+	after := recordedVersions(t, store)
+	var applied []string
+	for _, migration := range shippedMigrations(t) {
+		if migration.Baseline == nil && slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
+			applied = append(applied, migration.Name)
+		}
+	}
+	return applied
+}
+
 func migrationsFrom(t *testing.T, version int) []string {
 	t.Helper()
 	var names []string
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version >= version {
+		if migration.Baseline == nil && migration.Version >= version {
 			names = append(names, migration.Name)
 		}
 	}
@@ -206,24 +242,19 @@ func requireTheSetTakesNoHeldLock(t *testing.T, set migrationLockSet) {
 func requireMigrateAppliesTheSetBesideTheHeldLocks(t *testing.T, set migrationLockSet, store *Store) {
 	t.Helper()
 	ctx := context.Background()
-	leftOut := set.leftOut()
+	beside, _ := set.beside(t)
+	last := embeddedSet(t, beside[len(beside)-1:])[0].Version
 	holders := holdThePreviousReleasesLocks(t, store)
 	before := recordedVersions(t, store)
 	start := time.Now()
-	err := store.Migrate(ctx)
+	err := store.MigrateThrough(ctx, last)
 	took := time.Since(start)
 	if err != nil {
 		t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
 	}
-	after := recordedVersions(t, store)
-	var applied []string
-	for _, migration := range shippedMigrations(t) {
-		if slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
-			applied = append(applied, migration.Name)
-		}
-	}
-	if !slices.Equal(applied, leftOut) {
-		t.Errorf("Migrate applied %v, want %v", applied, leftOut)
+	applied := appliedSince(t, store, before)
+	if !slices.Equal(applied, beside) {
+		t.Errorf("Migrate applied %v, want %v", applied, beside)
 	}
 	for _, problem := range heldLockProblems(t, store, holders) {
 		t.Errorf("after Migrate: %s", problem)
@@ -458,12 +489,21 @@ func previousReleaseStore(t *testing.T, leftOut []string) *Store {
 		}
 	}
 	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(leftOut, migration.Name)
+		return slices.Contains(leftOut, migration.Name) || coversAny(migration, leftOut)
 	})
 	store := openMigratedTestStore(t, below)
 	applyAbove(t, store, base, below, latestVersion)
 	seedThePreviousRelease(t, store)
 	return store
+}
+
+func coversAny(migration pgmigrate.Migration, names []string) bool {
+	if migration.Baseline == nil {
+		return false
+	}
+	return slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool {
+		return slices.Contains(names, covered.Identity.Name)
+	})
 }
 
 func seedThePreviousRelease(t *testing.T, store *Store) {

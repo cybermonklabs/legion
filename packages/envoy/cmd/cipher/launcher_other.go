@@ -14,6 +14,6 @@ func isAncestor(int) (bool, error) {
 	return false, errors.New("this platform has no /proc to read this process's ancestry from")
 }
 
-func withServiceRequester(env []string, _ int) ([]string, error) { return env, nil }
+func withServiceRequester(env []string, _ int, _ bool) ([]string, error) { return env, nil }
 
 var nearestHarness = func(...string) string { return "" }

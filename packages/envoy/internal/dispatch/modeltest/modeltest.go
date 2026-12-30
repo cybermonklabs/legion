@@ -38,9 +38,6 @@ const unscripted = "the stand-in model has no reply scripted for this request"
 // pieceRunes is how many characters each piece of a reply with a ChunkDelay holds.
 const pieceRunes = 20
 
-// piecesBeforeRest is how many pieces a reply with a Rest sends before it waits.
-const piecesBeforeRest = 3
-
 // Reply is what the stand-in answers one request with.
 type Reply struct {
 	// Text is the model's text.
@@ -62,10 +59,6 @@ type Reply struct {
 	// ChunkDelay, when set, streams the text in pieces of pieceRunes characters, each this long
 	// after the one before, as a model writes its reply; a reply that is not streamed comes whole.
 	ChunkDelay time.Duration
-	// Rest, when set with a ChunkDelay, keeps what follows the first piecesBeforeRest pieces back
-	// until the test closes it, or until the request is abandoned, so a test reads part of the
-	// reply before the model writes the rest.
-	Rest <-chan struct{}
 }
 
 // Rule answers the requests it matches with its Reply. A request is matched by the first rule,
@@ -278,7 +271,7 @@ func writeAnthropic(ctx context.Context, w http.ResponseWriter, request Request,
 	}})
 	events.send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 	for i, piece := range piecesOf(text, reply.ChunkDelay) {
-		if i > 0 && !events.pause(ctx, reply, i) {
+		if i > 0 && !events.pause(ctx, reply.ChunkDelay) {
 			return
 		}
 		events.send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": piece}})
@@ -311,7 +304,7 @@ func writeChat(ctx context.Context, w http.ResponseWriter, request Request, repl
 		delta := map[string]any{"content": piece}
 		if i == 0 {
 			delta["role"] = "assistant"
-		} else if !events.pause(ctx, reply, i) {
+		} else if !events.pause(ctx, reply.ChunkDelay) {
 			return
 		}
 		events.send("", chunk([]any{map[string]any{"index": 0, "delta": delta, "finish_reason": nil}}, nil))
@@ -359,20 +352,12 @@ func (e events) send(name string, v any) {
 	fmt.Fprintf(e.w, "data: %s\n\n", data)
 }
 
-// pause sends what was written so far and waits reply's ChunkDelay, and before the first piece of
-// its Rest for that too, or until ctx ends, and says whether the stream goes on.
-func (e events) pause(ctx context.Context, reply Reply, piece int) bool {
+// pause sends what was written so far and waits every, or until ctx ends, and says whether the
+// stream goes on.
+func (e events) pause(ctx context.Context, every time.Duration) bool {
 	_ = http.NewResponseController(e.w).Flush()
 	select {
-	case <-time.After(reply.ChunkDelay):
-	case <-ctx.Done():
-		return false
-	}
-	if reply.Rest == nil || piece != piecesBeforeRest {
-		return true
-	}
-	select {
-	case <-reply.Rest:
+	case <-time.After(every):
 		return true
 	case <-ctx.Done():
 		return false

@@ -22,7 +22,7 @@ Use the backfill to repair a disagreement between a marked projection row and th
 Its reads of a document node's state cause and newest statement time distinguish reused addresses and preserve append order in past-time reads; neither supplies replacement projection content.
 A block-reference row must stay unmarked while its source node is missing or gone, because marking it would hide its link from both `graph_edges` arms.
 The command can be rerun after an interruption or rollback because its markers commit with its writes.
-Run it after a roll that crossed its release, and after a rollback and back, then `envoy-dispatch census --store`: no tick does all of this work.
+Run it after a roll that crossed its release, then `envoy-dispatch census --store`: no tick does all of this work.
 The outbox writes a role's node only when it settles an event that names the role or that it routes to the role.
 Run the backfill before you judge a census difference of `kind=role` or `kind=page`.
 It exits 1 when a kind prints `skipped=` or `remaining=` above 0.
@@ -56,6 +56,10 @@ The conversion refuses an issue when a section's reading reached no ask block, s
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
 
+### Backfilling the file text of uploaded files
+
+The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
+
 ### The version pass
 
 Each process with the `worker` role runs the version pass (`versions.Pass`, the job `version pass`, started by `startVersionPass` in `cmd/dispatch/startup_version_pass.go`), which stores each older version of a document as a delta, `artifact_version_forms.text_form` 2, and repacks the versions stored before it.
@@ -83,27 +87,12 @@ Two settings drive it, each read once at boot:
 - `DISPATCH_TEST_VERSION_PASS_INTERVAL`, a positive Go duration taken only with `DISPATCH_TEST_HOOKS=1`, replaces all three waits, the first call's included.
 
 **The first delta row sets how far back a rollback can go.**
-From it on, also in the middle of a roll, the lowest build is `legion-envoy-v42.0.0`, the first release that reads delta rows ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
-A roll from a build before it writes that row once every process of that build is replaced.
+From it on, also in the middle of a roll, no build before `legion-envoy-v42.0.0` is a rollback target, since it reads a delta row as a file version.
+The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) is above it, so every release that Dispatch may be rolled back to reads delta rows.
+A roll from a build before `legion-envoy-v42.0.0` writes that row once every process of that build is replaced.
 A roll from `legion-envoy-v42.0.0` or later writes it while both builds serve, about 30 seconds after the first `worker` process starts, and both builds read it.
 A deployment that must keep a rollback past `legion-envoy-v42.0.0` open starts every process with `DISPATCH_VERSION_PASS=off` until it no longer needs it.
-Remove that setting before a rollback to a release before `legion-envoy-v51.8.5`: its `migrate` can refuse a `DISPATCH_` setting that it does not know.
 
-**Some releases after that one are no rollback target either.**
-A release from `legion-envoy-v46.0.0` up to `legion-envoy-v51.8.4` fills task run starts in its start-up or `migrate` step: if any version with text lacks its `task_run_starts`, that step reads every version over deltas and can pass the 30-second statement timeout.
-Immediately before a rollback to one of them, this query must answer `false`:
-
-```sql
-select exists (
-  select 1 from artifact_versions v
-  left join public.artifact_version_forms f on f.version_id = v.id
-  where f.task_run_starts is null
-    and coalesce(octet_length(v.markdown), f.text_length, 0) > 0);
-```
-
-If it answers `true`, do not roll back to one of these releases: neither a start nor `migrate` of this release writes the missing records.
-With `DISPATCH_MIGRATE_STEP` off, a process of one of these releases that starts again during a roll to this one runs the same fill, and a save on this release can turn the query's answer to `true`: run this release with `DISPATCH_VERSION_PASS=off` until every process of the old release is gone.
-A release after them, or one from `legion-envoy-v42.0.0` up to `legion-envoy-v45.3.3`, reads delta rows and runs no such fill.
 Never write another text into a stored version by hand: older versions can be deltas on it, and they would no longer read.
 
 The sweep is the row of `artifact_version_pass_sweep`, of which there is one.
@@ -147,8 +136,3 @@ It prints `versions-repack-check: ok` and exits 0 when every version reads the s
 
 The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.
 Postgres reuses that space for the rows written after it, so new versions fill it before the table's files grow again; only a rewrite of the table, such as `VACUUM FULL`, which locks it for its whole run, returns that space to the disk.
-
-### Backfilling the file text of uploaded files
-
-The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
-

@@ -217,6 +217,7 @@ export const DISPATCH_WEB_CAPABILITIES_HEADER = "Dispatch-Web-Capabilities";
 export const WEB_CAPABILITIES_PARAM = "web_capabilities";
 export const WEB_CAPABILITY_DOCUMENT_DELETE = "document-delete";
 export const WEB_CAPABILITY_SEND_AT_COMMIT = "send-at-commit";
+export const WEB_CAPABILITY_UNSUBSCRIBE_REQUEST = "unsubscribe-request";
 
 export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";
 

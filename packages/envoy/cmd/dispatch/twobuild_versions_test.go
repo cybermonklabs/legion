@@ -789,10 +789,10 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
 	restore := readBackRestores(t)
-	var tools storetest.DumpTools
+	var tools storetest.Clients
 	if restore {
 		dispatchSlots.reserve(t, 3)
-		tools = storetest.RequireDumpTools(t, builds.database)
+		tools = storetest.RequireClients(t, builds.database)
 	} else {
 		dispatchSlots.reserve(t, 2)
 	}
@@ -999,7 +999,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	if restore {
 		checkTheRestore(t, builds, tools, world, reads, written)
 	} else {
-		t.Logf("%s=off: no restore subtest or its control here, beside the previous release, whose writes and reads leave the shard too little time for them; dispatch_twobuild_same_test and version-pass-beside.sh run them", readBackRestoreSetting)
+		t.Logf("%s=off: no restore subtest or its control here, beside the previous release, whose writes and reads leave the shard too little time for them; dispatch_twobuild_same_test runs them", readBackRestoreSetting)
 	}
 
 	t.Run("control: a manifest entry changed by one byte fails the comparison, naming its version and route", func(t *testing.T) {
@@ -1608,7 +1608,7 @@ func readBackRestores(t *testing.T) bool {
 	}
 }
 
-func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools, world *previousWorld, reads []versionRead, written []headVersion) {
+func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, world *previousWorld, reads []versionRead, written []headVersion) {
 	t.Helper()
 	deltas := deltasOf(t, builds, world.documents)
 	headText := make(map[int]string, len(written))
@@ -1759,9 +1759,9 @@ func deltasOf(t *testing.T, builds *twoBuilds, documents []*servedDocument) []re
 	return deltas
 }
 
-func restoreReadBack(t *testing.T, builds *twoBuilds, tools storetest.DumpTools) *store.Store {
+func restoreReadBack(t *testing.T, builds *twoBuilds, tools storetest.Clients) *store.Store {
 	t.Helper()
-	restoredURL := storetest.Restore(t, tools, storetest.Dump(t, tools, builds.database, "read-back"))
+	restoredURL := tools.Restore(t, tools.Dump(t, builds.database))
 	restored, err := store.Open(context.Background(), restoredURL)
 	if err != nil {
 		t.Fatalf("open the restored database: %v", err)

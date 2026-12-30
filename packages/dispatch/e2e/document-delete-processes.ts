@@ -1,5 +1,4 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { setTimeout as sleep } from "node:timers/promises";
 
 import { baseUrl, getArtifactText } from "./api";
 import { harnessVariables, stackValue } from "./harness-ports";
@@ -124,30 +123,6 @@ async function issueOwnerLocksHeld(issue: string): Promise<number> {
   );
 }
 
-const OWNER_LOCK_FREE_MS = 5_000;
-
-async function stopWithoutOwnerLock(pid: number, issue: string): Promise<void> {
-  const deadline = Date.now() + OWNER_LOCK_FREE_MS;
-  while (Date.now() < deadline) {
-    if ((await issueOwnerLocksHeld(issue)) === 0) {
-      process.kill(pid, "SIGSTOP");
-      let held: number;
-      try {
-        held = await issueOwnerLocksHeld(issue);
-      } catch (error) {
-        process.kill(pid, "SIGCONT");
-        throw error;
-      }
-      if (held === 0) return;
-      process.kill(pid, "SIGCONT");
-    }
-    await sleep(20);
-  }
-  throw new Error(
-    `the owner lock of ${issue} was not free at a stop of A within ${OWNER_LOCK_FREE_MS} ms, with the owner-lock duty leases held, so a delete on B would wait on it until A runs again`
-  );
-}
-
 export async function freezeDispatchAWithoutOwnerLock(
   issue: string
 ): Promise<{ release: () => Promise<void> }> {
@@ -161,8 +136,21 @@ export async function freezeDispatchAWithoutOwnerLock(
   };
   try {
     expect(await settlementsInFlight(), "a settlement in flight before A is stopped").toBe(0);
+    expect(
+      await issueOwnerLocksHeld(issue),
+      "A holds the issue's owner lock before it is stopped, with the owner-lock duty leases held"
+    ).toBe(0);
     const pid = pidOfDispatchA();
-    await stopWithoutOwnerLock(pid, issue);
+    process.kill(pid, "SIGSTOP");
+    try {
+      expect(
+        await issueOwnerLocksHeld(issue),
+        "A holds the issue's owner lock while stopped, so a delete on B would wait on it until A runs again"
+      ).toBe(0);
+    } catch (error) {
+      process.kill(pid, "SIGCONT");
+      throw error;
+    }
     return {
       release: async (): Promise<void> => {
         process.kill(pid, "SIGCONT");

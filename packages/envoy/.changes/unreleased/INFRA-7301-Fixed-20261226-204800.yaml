@@ -1,5 +1,0 @@
-kind: Fixed
-body: The search takeover test fails directly when this release calls the model for an item while the release before's call for it is outstanding.
-time: 2026-12-26T20:48:00Z
-custom:
-  Issue: INFRA-7301

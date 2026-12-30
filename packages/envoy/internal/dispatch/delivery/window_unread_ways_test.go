@@ -65,20 +65,20 @@ func windowCheckOnlyPull(number int, head, commit string, run int64) map[string]
 	pull := windowUnapproved(number)
 	pull["headRefOid"] = head
 	if run == 0 {
-		pull["approvalCheck"] = approvalCheckAnswer(commit)
+		pull["commits"] = approvalCheckAnswer(commit)
 		return pull
 	}
-	pull["approvalCheck"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, "success")))
+	pull["commits"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, "success")))
 	return pull
 }
 
 func windowApprovalCheckPull(commit string, run int64, conclusion string) map[string]any {
 	pull := windowTestPull(7, "main")
 	if run == 0 {
-		pull["approvalCheck"] = approvalCheckAnswer(commit)
+		pull["commits"] = approvalCheckAnswer(commit)
 		return pull
 	}
-	pull["approvalCheck"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, conclusion)))
+	pull["commits"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, conclusion)))
 	return pull
 }
 
@@ -299,7 +299,7 @@ func windowUnreadWays() []windowUnreadWay {
 		fake.directRefused, fake.reviewsRefused, fake.nodeRefused = false, false, nil
 		fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 702, "failure")}
 		pull19 := windowTestPull(19, "main")
-		pull19["approvalCheck"] = approvalCheckAnswer("head-19")
+		pull19["commits"] = approvalCheckAnswer("head-19")
 		fake.direct[19] = pull19
 	}
 	notFound7 := "GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of 7."

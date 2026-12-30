@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -24,14 +23,6 @@ import (
 )
 
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
-
-const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
-
-const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
-
-const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
-
-const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
 
 var previousBuildParts = []struct {
 	path string
@@ -56,16 +47,6 @@ type previousBuild struct {
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openBuild(t, previousBuildVariable, "--previous-release")
-}
-
-func openFirstRolloutBuild(t *testing.T) previousBuild {
-	t.Helper()
-	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, "first-rollout", "firstRolloutRelease")
-}
-
-func openRankFirstBuild(t *testing.T) previousBuild {
-	t.Helper()
-	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
 }
 
 func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
@@ -128,18 +109,7 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 	t.Helper()
 	earlier := build.executable()
 	key := "two builds after " + build.dir + ", migrated by " + current.path
-	if build.variable != previousBuildVariable {
-		return laneDatabase(t, key, earlier, current)
-	}
 	return laneDatabaseFromSolo(t, key, earlier, current)
-}
-
-func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
-	t.Helper()
-	return storetest.OpenFrom(t, key, func(url string) error {
-		migrateLaneDatabase(t, url, earlier, later)
-		return nil
-	})
 }
 
 func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
@@ -199,7 +169,7 @@ func clearCopiedLaneSteps(ctx context.Context, url, commit string) error { //nol
 
 const lanePageEntry = "/assets/index-twobuild-lane.js"
 
-type laneStep struct { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+type laneStep struct { //nolint:unused,nolintlint // used by the twobuild rows
 	binary twoBuildExecutable
 	step   string
 }
@@ -209,12 +179,12 @@ func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unus
 	runLaneSteps(t, dsn, false, steps)
 }
 
-func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	runLaneSteps(t, dsn, true, []laneStep{{earlier, "boot"}, {later, "migrate"}})
 }
 
-func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	db, err := store.Open(testwait.Context(t), dsn)
 	if err != nil {
@@ -227,13 +197,11 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 		)`)
 	for i, step := range steps {
 		var commit string
-		kind := step.step
-		if supported := hasLaneMigrate(t, step.binary.path); supported && kind == "migrate" {
+		if step.step == "migrate" {
 			page := lanePage(t)
 			p := startLaneMigrate(t, step.binary, dsn, page)
 			commit = requireLaneMigrate(t, db, page, p)
 		} else {
-			kind = "boot"
 			_, nats := multiprocessNATS(t)
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
@@ -255,34 +223,17 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
 		}
-		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, kind)
+		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, step.step)
 	}
 }
 
-func hasLaneMigrate(t *testing.T, binary string) bool { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
-	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), binary, "migrate", "--help")
-	cmd.Env = []string{}
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return true
-	case errors.As(err, &exit) && exit.ExitCode() == 2:
-		return false
-	default:
-		t.Fatalf("probe %s migrate --help: %v:\n%s", binary, err, out)
-		return false
-	}
-}
-
-type laneMigrate struct { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+type laneMigrate struct { //nolint:unused,nolintlint // used by the twobuild rows
 	*cmdtest.Process
 	binary twoBuildExecutable
 	file   *twoBuildFile
 }
 
-func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string, fixtureEnv ...string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string, fixtureEnv ...string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), binary.path, "migrate")
 	cmd.Dir = t.TempDir()
@@ -302,7 +253,7 @@ func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist stri
 	return step
 }
 
-func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	step.WaitExit(t, "its migrate step")
 	if step.file != nil {
@@ -311,7 +262,7 @@ func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unu
 	releaseProcessExit(t, step.Process, want)
 }
 
-func requireLaneMigrate(t *testing.T, db *store.Store, page string, p *laneMigrate) string { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func requireLaneMigrate(t *testing.T, db *store.Store, page string, p *laneMigrate) string { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	finishLaneMigrate(t, p, 0)
 	const completed = "migrate: completed release build "
@@ -347,7 +298,7 @@ func lanePage(t *testing.T) string {
 	return writeLanePage(t, lanePageEntry)
 }
 
-func writeLanePage(t *testing.T, entryPath string) string { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func writeLanePage(t *testing.T, entryPath string) string { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	dir := t.TempDir()
 	entry := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(entryPath, "/")))
@@ -364,14 +315,14 @@ func writeLanePage(t *testing.T, entryPath string) string { //nolint:unused,noli
 	return dir
 }
 
-func requireEarlierBuildFirst(t *testing.T, db *store.Store, earlierCommit string) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func requireEarlierBuildFirst(t *testing.T, db *store.Store, earlierCommit string) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	if err := earlierBuildFirst(testwait.Context(t), db, earlierCommit); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit string) error { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit string) error { //nolint:unused,nolintlint // used by the twobuild rows
 	type record struct {
 		Seq         int
 		BuildCommit string
@@ -398,15 +349,10 @@ func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 
 func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
-	waitTwoBuildHealthy(t, b.launchPrevious(t, env))
-	return b.a
-}
-
-func (b *twoBuilds) launchPrevious(t *testing.T, env map[string]string) *dispatchProcess {
-	t.Helper()
 	options := b.options(env)
 	options.WebDist = b.build.path("web")
 	b.a = b.build.executable().start(t, b.databaseURL(t), options)
+	waitTwoBuildHealthy(t, b.a)
 	return b.a
 }
 
@@ -417,7 +363,7 @@ func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchP
 	return b.b
 }
 
-func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]string) *dispatchProcess { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]string) *dispatchProcess { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	values := map[string]string{}
 	maps.Copy(values, env)
@@ -427,7 +373,7 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 	return b.executable.start(t, dsn, options)
 }
 
-func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	waitReadyz(t, process)
 	recordTwoBuildServer(t, process)
@@ -458,7 +404,7 @@ func shortCommit(commit string) string {
 
 func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	t.Helper()
-	answer, err := tryGetJSON(p.requestContext(), p, path, into)
+	answer, err := tryGetJSON(context.Background(), p, path, into)
 	if err != nil {
 		t.Fatal(err)
 	}

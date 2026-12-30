@@ -124,6 +124,13 @@ func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	if got := messages[0]; got.Subject != item.Topic || got.Header.Get(nats.MsgIdHdr) != id {
 		t.Fatalf("the durable handed over %s with Nats-Msg-Id %q, want %s with %q", got.Subject, got.Header.Get(nats.MsgIdHdr), item.Topic, id)
 	}
+	stream, err := client.JS().StreamInfo(Stream)
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	if stream.State.Msgs != 1 {
+		t.Fatalf("the notification stream holds %d messages, want one GitHub rate message", stream.State.Msgs)
+	}
 }
 
 func TestADifferingClickHouseDurableIsLoggedAndLeft(t *testing.T) {

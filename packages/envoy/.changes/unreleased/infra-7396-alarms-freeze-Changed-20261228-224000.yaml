@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The tests of the HNSW freeze and the driver of `legionbench` read the log of Dispatch's server through
+  the public `dispatchlog`, in each form a line takes: slog's text, slog's JSON and the JSON that Cloud
+  Logging reads.
+
+  The load-test cluster scrapes `/metrics` through Dispatch's HTTP Service on port 8766 instead of an
+  unused metrics Service on port 6062.
+
+  `aws:Dispatch` counts each of its two log alarms' lines in both forms: beside the text filters
+  `<N>-stream-subject-dropped-filter` and `<N>-nested-pool-acquire-filter` it registers
+  `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`, CloudWatch
+  JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
+  (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
+
+  To go back, revert the merge of this change, after #10477's where that is on `main` too.
+time: 2026-12-28T20:10:00Z
+custom:
+    Issue: INFRA-7396

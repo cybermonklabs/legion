@@ -1,3 +1,4 @@
+["TestAClaimLeftByAnotherProcessIsTakenWhenItLapses"]	600
 ["TestAWriteIsEmbeddedOnItsNotification"]	600
 ["TestReserveTokensSharesItsBudgetAcrossConnections"]	600
 ["TestScanPassReturnsWhenThePendingRowsFallDue"]	600

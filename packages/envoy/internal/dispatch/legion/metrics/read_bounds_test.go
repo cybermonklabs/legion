@@ -242,24 +242,10 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 	requireRolePlan := func(tb testing.TB, plan json.RawMessage, subject string) {
 		tb.Helper()
 		indexKeys.RequireIndexKeyed(tb, plan, explaintest.AnyIndex, subject, explaintest.CondRequired)
-		keyed := false
-		nodes := explaintest.Nodes(tb, plan)
-		for index, scan := range nodes {
-			relation := scan.Relation
-			if relation == "" && scan.Type == "Bitmap Index Scan" {
-				for parent := nodes[index].Parent; parent >= 0; parent = nodes[parent].Parent {
-					if nodes[parent].Relation != "" {
-						relation = nodes[parent].Relation
-						break
-					}
-				}
-			}
-			if relation == "issue_sessions" && scan.IndexCond != "" &&
-				explaintest.CondNamesFirstKey(scan.IndexCond, "issue_key") {
-				keyed = true
-			}
-		}
-		if !keyed {
+		if !slices.ContainsFunc(explaintest.ScanReads(tb, plan), func(read explaintest.ScanRead) bool {
+			return read.Relation == "issue_sessions" && read.Node.IndexCond != "" &&
+				explaintest.CondNamesFirstKey(read.Node.IndexCond, "issue_key")
+		}) {
 			tb.Errorf("%s has no issue-key condition on issue_sessions:\n%s", subject, explaintest.Outline(tb, plan))
 		}
 	}

@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -36,6 +37,7 @@ import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
+import { loadPanelParts } from "./components/panel-parts-store";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -49,6 +51,7 @@ import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
+import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
 import {
@@ -73,6 +76,7 @@ import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
+import { LinkClickHost } from "./features/refs/link-open";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import * as markdownEngine from "./features/refs/markdown-engine";
 import {
@@ -84,6 +88,7 @@ import {
   routeHasMargin,
   routeIsInbox,
   routeProjectOf,
+  threadsTabRoute,
   unknownToShell,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
@@ -327,9 +332,9 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 
 function SignInPage(): ReactNode {
   const queryClient = useQueryClient();
-  const { pathname, search } = useLocation();
+  const { pathname, search, state } = useLocation();
   const query = copyAddress();
-  query.set("next", pathname + search);
+  query.set("next", inboxSignInAddress(pathname, search, state));
   return (
     <ShellMessagePage title="Make the next decision clear.">
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
@@ -353,15 +358,10 @@ function SignInPage(): ReactNode {
 function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
   return (
     <ShellMessagePage title="Couldn't reach Dispatch.">
-      <div className="mt-4" role="alert">
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <button
-          className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          onClick={onRetry}
-          type="button"
-        >
+      <div className="mt-4 flex" role="alert">
+        <Button onClick={onRetry} variant="link">
           Retry
-        </button>
+        </Button>
       </div>
     </ShellMessagePage>
   );
@@ -607,14 +607,11 @@ function LiveUpdatesStopped(): ReactNode {
   return (
     <p
       aria-live="polite"
-      className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
+      className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg xl:any-pointer-coarse:min-h-11 ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
       data-testid="connection-pill"
     >
       {reload.held ? UNSAVED_HOLD_WORDS : "Live updates are not reaching this page"}
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <button className="underline" onClick={reload.press} type="button">
-        Reload
-      </button>
+      <Button onClick={reload.press}>Reload</Button>
     </p>
   );
 }
@@ -682,10 +679,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             ? shellRightRailInset
             : "";
   const inboxFillsViewport = useInboxFillsViewport();
+  const phoneViewport = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const threadsTab = !issueFrame && threadsTabRoute(location.pathname, location.search);
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
+    (threadsTab && !phoneViewport) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
-  const inboxOnPhone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
+  const inboxOnPhone = phoneViewport && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
   const holdNavigation = useCallback(() => {
     setPageNavigation((count) => count + 1);
@@ -700,7 +700,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       : "px-5 pb-32"
     : fillsViewport
       ? pageInset
-      : `${pageInset} pb-32 xl:pb-6`;
+      : threadsTab
+        ? `${pageInset} pb-0`
+        : `${pageInset} pb-32 xl:pb-6`;
   const { pathname } = location;
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
@@ -720,7 +722,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
-  const writePin = useAgentPinWrite();
+  useEffect(() => {
+    setTimeout(() => void loadPanelParts().catch(() => undefined), 0);
+  }, []);
+  const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
   useEffect(() => {
     const key = legacyPinnedAgentsKey(user.login);
@@ -729,8 +734,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (kept === null) return;
     migrated.current = key;
     void (async () => {
-      for (const sessionId of legacyPinnedIds(kept)) {
-        if (!(await writePin(sessionId, true))) return;
+      const old = legacyPinnedIds(kept);
+      for (const [at, sessionId] of old.entries()) {
+        if ((await writePin(sessionId, true)) === "failed") return;
+        window.localStorage.setItem(key, JSON.stringify(old.slice(at + 1)));
       }
       window.localStorage.removeItem(key);
     })();
@@ -764,7 +771,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
+  const unknownRoute = unknownToShell(
+    location.pathname,
+    issuePageChoice === "outline",
+    location.search
+  );
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
     {
@@ -1185,6 +1196,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             onClose={() => setCreateOpen(false)}
           />
         ) : null}
+        <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />
       </div>

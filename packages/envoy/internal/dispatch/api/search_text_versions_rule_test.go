@@ -346,7 +346,7 @@ func (a *r3Answer) read(row pgx.CollectableRow) error {
 // The restore runs a pg_dump and a pg_restore of the server's major version or later, the two PATH
 // gives where both are, else the two of the newest /usr/lib/postgresql/<major>/bin that holds both,
 // and the test fails, naming each pair it tried and the server's version, where none gives both
-// (storetest.RequireDumpTools). The two switches r3StrippedSwitch and r3StoredRankSwitch make it fail,
+// (storetest.RequireClients). The two switches r3StrippedSwitch and r3StoredRankSwitch make it fail,
 // naming the query and the cut.
 // If this test fails because it is brittle, delete it.
 func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) {
@@ -355,7 +355,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	ctx := t.Context()
 	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
 	w := newR3World(t)
-	tools := storetest.RequireDumpTools(t, w.database)
+	clients := storetest.RequireClients(t, w.database)
 
 	for round := range r3Half {
 		w.writeRound(t, round)
@@ -381,7 +381,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
 	}
 
-	keywordless := storetest.Restore(t, tools, storetest.Dump(t, tools, w.database, "w", r3KeywordTables...))
+	keywordless := clients.Restore(t, clients.Dump(t, w.database, r3KeywordTables...))
 	copied := storetest.CopyOf(t, keywordless)
 	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
 	fillTextVersionsPast(t, a, last.cut)
@@ -399,7 +399,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		r3Strip(t, b)
 		r3Strip(t, w.database)
 	}
-	d := r3Open(t, storetest.Restore(t, tools, storetest.Dump(t, tools, b, "b")), "D")
+	d := r3Open(t, clients.Restore(t, clients.Dump(t, b)), "D")
 	built := time.Since(began)
 
 	databases := []r3Database{

@@ -17,6 +17,7 @@ import { expectStillOnBody, scrollOffsets } from "./frames";
 import { openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
 import { expect, type Locator, type Page, test } from "./test";
+import { watchTableChunk } from "./traffic";
 import { asUser } from "./users";
 
 async function expectTouchTarget(locator: Locator): Promise<void> {
@@ -191,6 +192,48 @@ test("a project with a source opens on its Architecture: bars, drill-down, detai
   }
 });
 
+for (const tab of ["Architecture", "Documents", "Issues Board"] as const) {
+  // SLOW(>=2s): Sync the project source, seed the six issues and switch to List.
+  test(`Project ${tab} fetches the table only after opening Issues List`, async ({ browser }) => {
+    const { login } = await seedArchitecture();
+    const context = await asUser(browser, "alice");
+    const page = await context.newPage();
+    await page.addInitScript(() =>
+      localStorage.setItem("dispatch.project.issue-view:alice", "board")
+    );
+    const tableChunk = watchTableChunk(page);
+    try {
+      if (tab === "Architecture") {
+        await page.goto("/projects/CORE");
+        await expect(page.getByTestId("architecture-source")).toBeVisible();
+      } else if (tab === "Documents") {
+        await page.goto("/projects/CORE/documents");
+        await expect(page.getByRole("button", { name: "New document" })).toBeVisible();
+      } else {
+        await page.goto("/projects/CORE/issues");
+        await expect(page.getByTestId("board-column-header").first()).toBeVisible();
+      }
+      expect(
+        tableChunk.requests,
+        `${tab} requests for ${tableChunk.chunk}, the table's script`
+      ).toEqual([]);
+
+      if (tab !== "Issues Board") await page.getByRole("tab", { name: "Issues" }).click();
+      const list = page.getByRole("button", { name: "List", exact: true });
+      await expect(list).toHaveAttribute("aria-pressed", "false");
+      await tableChunk.clickList(list);
+      await expect(list).toHaveAttribute("aria-pressed", "true");
+      const table = page.getByRole("table", { name: "Project issues table" });
+      await expect(
+        table.getByRole("link", { name: `${login.key} ${login.title}`, exact: true })
+      ).toBeVisible();
+      await tableChunk.expectAfterListClick();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 test("the architecture reason box writes a line on Enter and saves on Ctrl/Cmd+Enter", async ({
   browser,
 }) => {
@@ -327,6 +370,68 @@ test("a components write that settles after a live update took away the control 
     await expect(rows).toHaveCount(1);
     await expect(unassigned.getByTestId(`attachment-${left}`)).toBeVisible();
     await expectStillOnBody(page, offsets, before, "the write settled");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two sources imported before the page draws, then a refresh of each, one after the other
+test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await seedFakeGithub({
+    "acme/infra": {
+      contents: "read",
+      files: { "infra.md": "---\ntitle: Infra\n---\nWhere the services run.\n" },
+      installation_id: 102,
+    },
+    "legion/arch": { contents: "read", files: model, installation_id: 101 },
+  });
+  for (const repo of ["legion/arch", "acme/infra"]) {
+    await putArchitectureSource("CORE", { branch: "main", repo });
+    expect((await syncArchitectureSource("CORE", repo)).last_error).toBeNull();
+  }
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  const page = await context.newPage();
+
+  try {
+    await page.goto("/projects/CORE/architecture");
+    const upper = page.getByRole("button", { exact: true, name: "Refresh legion/arch" });
+    const lower = page.getByRole("button", { exact: true, name: "Refresh acme/infra" });
+    for (const { from, link, repo } of [
+      { from: 20, link: upper, repo: "legion/arch" },
+      { from: -20, link: lower, repo: "acme/infra" },
+    ]) {
+      await expect(upper).not.toHaveAttribute("aria-disabled");
+      await expect(lower).not.toHaveAttribute("aria-disabled");
+      const [box, above, below] = await Promise.all(
+        [link, upper, lower].map(async (each) => {
+          const bounds = await each.boundingBox();
+          if (bounds === null) throw new Error("a Refresh is not drawn");
+          return bounds;
+        })
+      );
+      expect(below.y, "acme/infra is on the line under legion/arch").toBeGreaterThan(above.y);
+      const left = Math.max(above.x, below.x);
+      const right = Math.min(above.x + above.width, below.x + below.width);
+      expect(right, "the two Refresh links stand over one another").toBeGreaterThan(left);
+      expect(Math.abs(from), "the tap is outside the link's own box").toBeGreaterThan(
+        box.height / 2
+      );
+      const asked = page.waitForRequest(
+        (request) => request.method() === "POST" && request.url().endsWith("/sync")
+      );
+      await page.touchscreen.tap((left + right) / 2, box.y + box.height / 2 + from);
+      const request = await asked;
+      expect(new URL(request.url()).pathname, `a tap ${from} px from the middle of ${repo}'s`).toBe(
+        `/api/v1/projects/CORE/architecture-sources/${repo}/sync`
+      );
+      await request.response();
+    }
   } finally {
     await context.close();
   }

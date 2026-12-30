@@ -4,6 +4,7 @@ go_library(
     name = "accesslog",
     srcs = [
         "accesslog.go",
+        "lines.go",
         "metrics.go",
         "shares.go",
     ],
@@ -14,6 +15,7 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
         "@com_github_google_uuid//:uuid",
     ],
@@ -24,12 +26,15 @@ go_test(
     srcs = [
         "accesslog_test.go",
         "github_calls_test.go",
+        "lines_test.go",
         "metrics_test.go",
+        "refusal_code_test.go",
         "sample_line_test.go",
         "shares_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/accesslog/accesslog_test.tsv",
     data = [
+        "accesslog.go",  # keep
         "//docs/site:src/content/docs/dispatch/server/access-log.md",  # keep
     ],
     embed = [":accesslog"],
@@ -43,6 +48,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",

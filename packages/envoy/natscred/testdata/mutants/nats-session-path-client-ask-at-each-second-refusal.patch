@@ -1,0 +1,14 @@
+# nats-session-path-client-ask-at-each-second-refusal: a second refusal drops the token also when one was dropped since the last admission.
+# package: ./natscred/
+# must fail: TestASessionAsksForATokenAtItsSecondRefusalOnceUntilItIsAdmitted
+--- a/packages/envoy/natscred/session.go
++++ b/packages/envoy/natscred/session.go
+@@ -155,7 +155,7 @@
+ 		r.token, r.count = refused.AccessToken, 0
+ 	}
+ 	r.count++
+-	if r.count < refusalsBeforeDrop || r.dropped {
++	if r.count < refusalsBeforeDrop {
+ 		return false
+ 	}
+ 	r.dropped = true

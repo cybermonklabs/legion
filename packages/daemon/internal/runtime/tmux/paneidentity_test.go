@@ -172,6 +172,16 @@ func readPaneKey(t *testing.T, dir string) *ecdsa.PrivateKey {
 	return key
 }
 
+func TestAPanesBrokerIsRefusedAtASpellingOfLocalhostThatGoSendsToAProxy(t *testing.T) {
+	t.Parallel()
+	for address, refused := range map[string]bool{"http://LOCALHOST:8443": true, "http://localhost:8443": false, "http://broker.example.test": false} {
+		_, err := newPaneBroker([]string{cipherclient.BrokerURLVar + "=" + address}, nil)
+		if (err != nil) != refused || (refused && !strings.Contains(err.Error(), "HTTP_PROXY")) {
+			t.Errorf("newPaneBroker for a broker at %s = %v, want a refusal: %t", address, err, refused)
+		}
+	}
+}
+
 func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)

@@ -34,7 +34,11 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 		case reflect.Bool:
 			field.SetBool(true)
 		case reflect.Pointer:
-			field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
+			if field.Type() == reflect.TypeFor[*KnownExpiry]() {
+				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
+			} else {
+				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
+			}
 		default:
 			t.Fatalf("KnownSession.%s is a %s, which this test sets no value of", value.Type().Field(i).Name, field.Kind())
 		}
@@ -953,6 +957,26 @@ func TestAStopsCopyWritesOnlyWhileItsRevisionStands(t *testing.T) {
 			if readErr != nil || !slices.Equal(stored.ScopeProjects(), row.want) {
 				t.Errorf("after the copy the record reads scope %v (%v), want %v", stored.ScopeProjects(), readErr, row.want)
 			}
+		})
+	}
+}
+
+func TestRowsOfOneScopeShareItAcrossAGarbageCollection(t *testing.T) {
+	t.Parallel()
+	for name, record := range map[string]KnownSession{
+		"a row with no key": {Principal: "collected"},
+		"a row with a key":  {Principal: "collected with a key", KeyThumbprint: "thumbprint"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			record.Scope = NewKnownScope(record.Principal, []string{"INFRA"})
+			first := newKnownRow(record, kvchunk.Layout{})
+			runtime.GC()
+			second := newKnownRow(record, kvchunk.Layout{})
+			if first.session().Scope != second.session().Scope {
+				t.Errorf("a row made after a garbage collection holds a second copy of the scope that a live row holds")
+			}
+			runtime.KeepAlive(first)
 		})
 	}
 }

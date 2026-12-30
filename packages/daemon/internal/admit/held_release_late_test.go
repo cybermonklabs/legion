@@ -60,3 +60,26 @@ func TestAReholdSinceTheReleaseStaysHeld(t *testing.T) {
 		t.Errorf("LEGION-2 held = %+v, want it cleared: the release applied its summary", got)
 	}
 }
+
+func TestAQuietPositionProofCannotReleaseAReplacementHoldAtTheSameTarget(t *testing.T) {
+	t.Parallel()
+	admission, _ := lateRelease(t)
+	version, target := admission.HoldTarget()
+	confirmed := intake.DispatchConsumerPosition{CoveredThrough: target, HoldVersion: version}
+	if got := len(admission.releasable(confirmed)); got != 2 {
+		t.Fatalf("control: proof for hold version %d can release %d roots, want two", version, got)
+	}
+
+	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 6}}, target)
+	next, sameTarget := admission.HoldTarget()
+	if next == version || sameTarget != target {
+		t.Fatalf("replacement hold = (%d, %d), want a new version at target %d", next, sameTarget, target)
+	}
+	if got := len(admission.releasable(confirmed)); got != 0 {
+		t.Fatalf("the old position can release %d roots after a replacement hold, want zero", got)
+	}
+	confirmed.HoldVersion = next
+	if got := len(admission.releasable(confirmed)); got != 2 {
+		t.Fatalf("confirmation for the replacement hold can release %d roots, want two", got)
+	}
+}

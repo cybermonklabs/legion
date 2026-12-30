@@ -29,7 +29,9 @@ const (
 func fakePrometheus(t *testing.T, answers map[string][]map[string]any, calls *atomic.Int32) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
+		if calls != nil {
+			calls.Add(1)
+		}
 		if !strings.HasSuffix(r.URL.Path, "/v1/projects/example-project/location/global/prometheus/api/v1/query") {
 			http.Error(w, "unexpected path "+r.URL.Path, http.StatusNotFound)
 			return
@@ -38,21 +40,23 @@ func fakePrometheus(t *testing.T, answers map[string][]map[string]any, calls *at
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		query := r.PostForm.Get("query")
-		result := []map[string]any{}
-		for _, key := range orderedKeys {
-			if strings.Contains(query, key) {
-				result = answers[key]
-				break
-			}
-		}
+		result := answerTo(answers, r.PostForm.Get("query"))
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": result}})
 	}))
 }
 
+func answerTo(answers map[string][]map[string]any, query string) []map[string]any {
+	for _, key := range orderedKeys {
+		if strings.Contains(query, key) {
+			return answers[key]
+		}
+	}
+	return []map[string]any{}
+}
+
 // orderedKeys tell the queries apart, most particular first.
 var orderedKeys = []string{
-	"kube_customresource_sandbox_info", "kube_pod_labels",
+	"kube_customresource_sandbox_info", "kube_pod_labels", "example_guest_used", "example_guest_total",
 	"example_oom_kills", "waiting_reason", "kube_pod_status_phase", "increase(", "restart_count",
 	"cpu_core_usage_time", "cpu_limit_cores", "memory_used_bytes", "memory_limit_bytes",
 	"pod_volume_used_bytes", "pod_volume_total_bytes", "example_evictions",
@@ -321,6 +325,41 @@ func TestAFailedSeriesReadFailsTheRead(t *testing.T) {
 	reader := New(context.Background(), Config{Project: "example-project", Locations: exampleLocations, MonitoringAPI: failing.URL}, failing.Client(), time.Now, nil)
 	if _, err := reader.Read(context.Background(), []Session{boundSession("session-a", podA)}); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("read = %v, want the 403", err)
+	}
+}
+
+// A read whose caller gives up before it answers returns the caller's error, also where it would
+// answer every pod from the series an earlier read keeps, whether the caller gave up before the
+// read began or while it looked up the kept series.
+func TestACancelledReadReturnsItsCallersError(t *testing.T) {
+	t.Parallel()
+	for _, during := range []bool{false, true} {
+		var calls atomic.Int32
+		prometheus := fakePrometheus(t, map[string][]map[string]any{
+			"kube_pod_status_phase": {sample(stated(podA, map[string]string{"phase": "Running"}), "1")},
+		}, &calls)
+		t.Cleanup(prometheus.Close)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		var reading atomic.Bool
+		clock := func() time.Time {
+			if during && reading.Load() {
+				cancel()
+			}
+			return time.Now()
+		}
+		reader := New(context.Background(), Config{Project: "example-project", Locations: exampleLocations, MonitoringAPI: prometheus.URL}, prometheus.Client(), clock, nil)
+		sessions := []Session{boundSession("session-a", podA)}
+		if _, err := reader.Read(context.Background(), sessions); err != nil {
+			t.Fatal(err)
+		}
+		reading.Store(true)
+		if !during {
+			cancel()
+		}
+		if readings, err := reader.Read(ctx, sessions); !errors.Is(err, context.Canceled) {
+			t.Errorf("a read of kept series whose caller gave up (during the read: %t) = %+v, %v; want %v", during, readings, err, context.Canceled)
+		}
 	}
 }
 
@@ -593,10 +632,15 @@ func TestRefusalsNameEachFieldAQueryCannotHold(t *testing.T) {
 	}{
 		{Config{}, map[string]string{}},
 		{Config{Project: "example-project", Locations: exampleLocations, SpendTable: "a-project.dataset.view", CallsTable: "a-project.dataset.calls",
-			Evictions: []string{"logging_googleapis_com:user_x"}, OOMKills: "example_oom", DiskVolume: "work"}, map[string]string{}},
-		{Config{SpendTable: "a-project.dataset.view", DiskVolume: "work", Locations: exampleLocations},
+			Evictions: []string{"logging_googleapis_com:user_x"}, OOMKills: "example_oom", DiskVolume: "work",
+			GuestDiskUsed: "logging_googleapis_com:user_used", GuestDiskTotal: "logging_googleapis_com:user_total"}, map[string]string{}},
+		{Config{SpendTable: "a-project.dataset.view", DiskVolume: "work", GuestDiskUsed: "example_used", Locations: exampleLocations},
 			map[string]string{"SpendTable": "beside the pod view's project", "DiskVolume": "beside the pod view's project",
-				"Locations": "beside the pod view's project"}},
+				"GuestDiskUsed": "beside the pod view's project", "Locations": "beside the pod view's project"}},
+		{Config{Project: "example-project", GuestDiskUsed: "example_used", GuestDiskTotal: "example_total"},
+			map[string]string{"GuestDiskUsed": "beside the disk volume", "GuestDiskTotal": "beside the disk volume"}},
+		{Config{Project: "example-project", DiskVolume: "work", GuestDiskUsed: "used[5m]", GuestDiskTotal: `total{pod_name=~".*"}`},
+			map[string]string{"GuestDiskUsed": "not a Prometheus metric name", "GuestDiskTotal": "not a Prometheus metric name"}},
 		{Config{Project: "example-project", Locations: []Location{exampleLocations[0], {Cluster: "example-cluster"}}},
 			map[string]string{"Locations": "not a cluster/namespace pair of Kubernetes names"}},
 		{Config{Project: "example-project", Locations: []Location{{Cluster: `x"}`, Namespace: "example-sessions"}}},

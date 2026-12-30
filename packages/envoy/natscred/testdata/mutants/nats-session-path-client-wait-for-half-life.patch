@@ -1,0 +1,17 @@
+# nats-session-path-client-wait-for-half-life: a refused token is presented until half of its life is over.
+# package: ./natscred/
+# must fail: TestASessionAsksForATokenAtItsSecondRefusalOnceUntilItIsAdmitted
+# must fail: TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal
+--- a/packages/envoy/natscred/session.go
++++ b/packages/envoy/natscred/session.go
+@@ -142,9 +142,7 @@
+ 	refused := c.presented
+ 	drop := errors.Is(err, nats.ErrAuthorization) && refused != nil && c.refusals.drops(refused)
+ 	c.mu.Unlock()
+-	if drop {
+-		c.drop(refused)
+-	}
++	_ = drop
+ }
+ 
+ func (r *sessionRefusals) drops(refused *cipherclient.Token) bool {

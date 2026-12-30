@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
@@ -62,71 +62,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 const roleBootLog = "dispatch: roles"
-const roleJobsLog = "dispatch: jobs"
 
 const floorWorkBound = 4 * time.Minute
-
-func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, options dispatchOptions) *dispatchProcess {
-	t.Helper()
-	address := testdb.WithApplicationName(t, databaseURLOf(t, database), tag)
-	options.Env = maps.Clone(options.Env)
-	if options.Env == nil {
-		options.Env = make(map[string]string)
-	}
-	if setting == "" {
-		options.Without = append(options.Without, "DISPATCH_ROLES")
-	} else {
-		options.Env["DISPATCH_ROLES"] = setting
-	}
-	p := startDispatchProcessWith(t, address, options)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("%s (%s):\n%s", dispatchOutputHeading, tag, p.Output.String())
-		}
-	})
-	return p
-}
-
-var roleLogField = regexp.MustCompile(`(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)`)
-
-func roleLogFields(t *testing.T, p *dispatchProcess, message string) map[string]string {
-	t.Helper()
-	p.WaitForOutput(t, "msg="+strconv.Quote(message))
-	for line := range strings.SplitSeq(p.Output.String(), "\n") {
-		if !strings.Contains(line, " msg="+strconv.Quote(message)) {
-			continue
-		}
-		fields := make(map[string]string)
-		for _, match := range roleLogField.FindAllStringSubmatch(line, -1) {
-			value := match[2]
-			if strings.HasPrefix(value, `"`) {
-				var err error
-				value, err = strconv.Unquote(value)
-				if err != nil {
-					t.Fatalf("decode %s field in %q: %v", match[1], line, err)
-				}
-			}
-			fields[match[1]] = value
-		}
-		if fields["msg"] == message {
-			delete(fields, "time")
-			return fields
-		}
-	}
-	t.Fatalf("no %q log line", message)
-	return nil
-}
 
 func roleProcessID(t *testing.T, p *dispatchProcess) string {
 	t.Helper()
@@ -135,26 +81,6 @@ func roleProcessID(t *testing.T, p *dispatchProcess) string {
 		t.Fatal("the roles line has no process id")
 	}
 	return id
-}
-
-func roleRegistryInstance(t *testing.T, database *store.Store, p *dispatchProcess) string {
-	t.Helper()
-	id := roleLogFields(t, p, "dispatch: registered this server process")["instance"]
-	if id == "" || !roleRegistryHas(t, database, id) {
-		t.Fatalf("server_processes has no row for instance %q", id)
-	}
-	return id
-}
-
-func roleRegistryHas(t *testing.T, database *store.Store, id string) bool {
-	t.Helper()
-	var present bool
-	if err := database.Pool.QueryRow(testwait.Context(t), `
-		select exists (select 1 from server_processes where $1 = '' or instance::text = $1)
-	`, id).Scan(&present); err != nil {
-		t.Fatalf("read server_processes: %v", err)
-	}
-	return present
 }
 
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
@@ -187,11 +113,20 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		p := processes[i]
 		p.waitHealthy(t)
 		instances[i] = roleRegistryInstance(t, database, p)
-		if !upkeepSQLBool(t, database, `select exists (select from server_process_search_upkeep where instance::text = $1)`, instances[i]) {
-			t.Errorf("DISPATCH_ROLES=%q registered no knowledge of the search upkeep, which keeps it from activating", setting.value)
-		}
 		for path, status := range map[string]int{"/healthz": http.StatusOK, "/livez": http.StatusNoContent, "/metrics": http.StatusOK} {
 			p.call(t, http.MethodGet, path, "", status)
+		}
+		testwait.Eventually(t, "/metrics of DISPATCH_ROLES="+setting.value+" to serve "+store.DBXidNextMetric, func() bool {
+			return metricSample(t, scrapeMetrics(t, p), store.DBXidNextMetric) > 0
+		})
+		scrape := scrapeMetrics(t, p)
+		for sample, want := range map[string]bool{
+			"# TYPE " + store.DBTableBytesMetric + " ": setting.set&workerRole != 0,
+			"\nenvoy_dispatch_horizon_lag_seconds ":    setting.set&(apiRole|workerRole) != 0,
+		} {
+			if got := strings.Contains(scrape, sample); got != want {
+				t.Errorf("DISPATCH_ROLES=%q serves %q: %t, want %t", setting.value, strings.TrimSpace(sample), got, want)
+			}
 		}
 		fields := roleLogFields(t, p, roleBootLog)
 		wantDemand := store.ConnectionsFor(setting.set, store.DefaultPoolSizes(setting.set))
@@ -240,9 +175,20 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 	}
 	for i, p := range processes {
+		faults := p.logLines("event horizon's pool")
+		if settings[i].set == roomsRole {
+			faults = p.logLines("level=ERROR")
+		}
+		if len(faults) != 0 {
+			t.Errorf("DISPATCH_ROLES=%q logged:\n%s", settings[i].value, strings.Join(faults, "\n"))
+		}
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
+		}
+		lines := eventLinesOf(p.Output.String())
+		if len(lines) == 0 || lines[0].fields["event"] != "envoy.mark" || lines[0].fields["program"] != "dispatch" || lines[0].fields["line"] != float64(1) {
+			t.Errorf("DISPATCH_ROLES=%q: %s's first event line is not its Log's first mark: %v", settings[i].value, tags[i], lines)
 		}
 	}
 }
@@ -573,7 +519,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 					t.Errorf("process %s GET %s = %s, want %d (with %q when mounted)", id, path, answer, wantStatus, wantBody)
 				}
 			}
-			var wantedLogs []string
+			var wantedLogs [][3]string
 			for _, route := range routes {
 				path := probe.ReplaceAllString(route.Path, "00000000-0000-4000-8000-000000000001")
 				if path == "/api/github/rest/" {
@@ -581,7 +527,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				}
 				answer := roleRouteRequest(t, p, route.Method, path, "{", session)
 				if hasAPI {
-					wantedLogs = append(wantedLogs, fmt.Sprintf(" method=%s route=%s path=%s ", route.Method, route.Path, accesslog.Clip(path)))
+					wantedLogs = append(wantedLogs, [3]string{route.Method, route.Path, accesslog.Clip(path)})
 				} else if answer.status != http.StatusNotFound || string(answer.body) != "404 page not found\n" {
 					t.Errorf("process %s %s %s = %s, want the unmounted route's 404", id, route.Method, path, answer)
 				}
@@ -594,17 +540,20 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				if logout.status != http.StatusOK {
 					t.Errorf("POST /auth/logout = %s, want 200", logout)
 				}
-				wantedLogs = append(wantedLogs, " method=POST route=/auth/logout path=/auth/logout ")
+				wantedLogs = append(wantedLogs, [3]string{http.MethodPost, "/auth/logout", "/auth/logout"})
 				session = roleRouteSession(t, p)
 			} else if logout.status != http.StatusNotFound {
 				t.Errorf("POST /auth/logout = %s, want 404", logout)
 			}
 			if hasAPI {
-				testwait.Until(t, "access logs for the API route probes", func() ([]string, bool) {
-					output := strings.Join(accesslogtest.Lines(p.Output.String()), "\n")
-					var missing []string
+				testwait.Until(t, "access logs for the API route probes", func() ([][3]string, bool) {
+					logged := make(map[[3]string]bool)
+					for _, line := range accesslogtest.Lines(p.Output.String()) {
+						logged[[3]string{accesslogtest.Field(line, "method"), accesslogtest.Field(line, "route"), accesslogtest.Field(line, "path")}] = true
+					}
+					var missing [][3]string
 					for _, route := range wantedLogs {
-						if !strings.Contains(output, route) {
+						if !logged[route] {
 							missing = append(missing, route)
 						}
 					}
@@ -1155,6 +1104,7 @@ type workerTakeover struct {
 	pull      string
 	unitTest  string
 	otherTest string
+	fenced    bool
 }
 
 const (
@@ -1174,8 +1124,6 @@ const (
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
 var workerTakeovers = []workerTakeover{
-	{name: embedqueue.HoldName, otherTest: "TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce"},
-	{name: upkeep.HoldName, otherTest: "TestAStoppedWorkerResumesWithoutLossOrDouble"},
 	{name: outboxPublisherHold, doneSQL: `select exists (select from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
 	{name: "search-word-counts-fill", fill: "search_word_projects",
 		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
@@ -1189,13 +1137,14 @@ var workerTakeovers = []workerTakeover{
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
 	{name: hnswfreeze.Lease},
+	{name: embedqueue.ReportLease},
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
-	{name: cireconcile.Lease},
+	{name: cireconcile.Lease, fenced: true},
 	{name: cireconcile.VerifyLease},
 	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
@@ -1203,9 +1152,9 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
-	{name: "delivery-reconcile", doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
+	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
 	{name: "delivery-consumer-" + bus.DispatchDeliveryDurable},
-	{name: "delivery-intake-" + bus.DispatchDeliveryDurable, durable: bus.DispatchDeliveryDurable,
+	{name: "delivery-intake-" + bus.DispatchDeliveryDurable, fenced: true, durable: bus.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
 	{name: "delivery-consumer-" + bus.DispatchJobDurable},
 	{name: "delivery-intake-" + bus.DispatchJobDurable, durable: bus.DispatchJobDurable,
@@ -1216,7 +1165,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-intake-" + bus.DispatchCINotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
 	{name: takeoverPushHold, doneSQL: duePushSent},
 	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
-	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
+	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, fenced: true, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
 	{name: legionfacts.Lease, wake: api.EventsChannel,
@@ -1225,6 +1174,7 @@ var workerTakeovers = []workerTakeover{
 	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
+	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "restore-decided-wordings", otherTest: bootRepairTakeoverTest},
@@ -1509,17 +1459,24 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 					return completed >= want
 				})
 			}
+			if row.fenced {
+				testwait.Eventually(t, "D to move the generation past C's", func() bool {
+					return rig.sqlBool(`select coalesce((select generation >= 2 from duty_lease_generations where name = $1), false)`, row.name)
+				})
+			}
 		})
 	}
 }
 
+// requireMergeWindowOff checks that a process started without a merge window list runs no merge
+// bot. The merge window reconcile job may start there: with no list it holds no repository to
+// evaluate and runs only its repository branch refresh (startup_github_loops.go starts it with
+// WithRepositoryBranchRefresh, and WindowReconcile.Run returns at once with neither).
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
-	for _, id := range [...]jobID{jobMergeWindowReconcile, jobMergeWindow} {
-		if name := jobs[id].name; slices.Contains(started, name) {
-			t.Fatalf("%s started without a merge window list", name)
-		}
+	if name := jobs[jobMergeWindow].name; slices.Contains(started, name) {
+		t.Fatalf("%s started without a merge window list", name)
 	}
 }
 
@@ -2097,6 +2054,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
+	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
+		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -2109,8 +2068,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
-	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
-	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
+	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
 	{job: jobVersionPass, wait: 2 * time.Second, seed: (*workerAloneRig).seedVersionPass, check: workerAloneSQL(`select exists (
 		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
@@ -2126,6 +2084,7 @@ var workerAloneWork = []workerAloneRow{
 		check: (*workerAloneRig).checkDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
+	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
 	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
@@ -2133,7 +2092,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobCIReconcile, wait: 2 * time.Second, seed: (*workerAloneRig).seedCI, check: (*workerAloneRig).checkCI},
 	{job: jobCIVerify, unitTests: []string{
 		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
-		"TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits",
+		"TestTheVerifyLoopTakesItsLeaseAtEveryPassToListTheReadRequests",
 	}},
 	{job: jobMergeStateReads, seed: (*workerAloneRig).seedMergeState, check: (*workerAloneRig).checkMergeState},
 	{job: jobMergeWindowReconcile, unitTests: []string{
@@ -2151,6 +2110,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobPushSender, seed: (*workerAloneRig).seedPush, check: (*workerAloneRig).checkPush},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
+	{job: jobHorizonObserver, check: (*workerAloneRig).checkHorizonObserver, unitTests: []string{"TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears"}},
 	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
 	{job: jobDeployFanOut, seed: (*workerAloneRig).seedDeployFanOut, check: workerAloneSQL(`select
 		(select count(*) from events where type = 'deploy.recorded' and issue_key = 'ACME-9'
@@ -2187,9 +2147,7 @@ var workerAloneWork = []workerAloneRow{
 		where a.slug = 'legacy-review' and r.content_sha256_source = 'backfill'
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
-	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: workerAloneSQL(`select exists (
-		select from ci_event_positions where durable = '` + bus.DispatchCICopiesPosition + `' and last_applied_seq > 0)`)},
-	{job: jobPrivateProjects, seed: (*workerAloneRig).seedPrivateProject, check: (*workerAloneRig).checkPrivateProject},
+	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
 }
 
 func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
@@ -2455,6 +2413,13 @@ func (r *workerAloneRig) seedLegacyReview() {
 	}
 }
 
+func (r *workerAloneRig) checkTableSizes() {
+	r.waitFor("/metrics to serve the size of a table and of an index", func() bool {
+		served := scrapeSizes(r.t, r.ctx, r.p)
+		return served.tables["issues"] > 0 && len(served.indexes) > 0
+	})
+}
+
 func (r *workerAloneRig) publishCICopy() {
 	r.t.Helper()
 	r.waitFor("the CI intake's durable", func() bool {
@@ -2462,9 +2427,19 @@ func (r *workerAloneRig) publishCICopy() {
 		return err == nil
 	})
 	subject := contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("acme", "ci-alone", "workflow_job", "completed"))
+	payload, err := json.Marshal(map[string]any{
+		"action": "completed", "repository": map[string]any{"full_name": "acme/ci-alone"},
+		"workflow_job": map[string]any{
+			"id": 701, "run_id": 70, "run_attempt": 1, "name": "unit", "head_sha": strings.Repeat("7", 40),
+			"status": "completed", "conclusion": "success",
+		},
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "event-ci-alone", Source: "github", SourceEventID: "ci-alone", Topic: subject,
-		DedupeKey: contracts.GithubCICopyDedupeKey("ci-alone"), IssuedAt: 1, PayloadSummary: "workflow_job", Payload: `{}`,
+		DedupeKey: contracts.GithubCICopyDedupeKey("ci-alone"), IssuedAt: 1, PayloadSummary: "workflow_job", Payload: string(payload),
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -2474,22 +2449,15 @@ func (r *workerAloneRig) publishCICopy() {
 	}
 }
 
-func (r *workerAloneRig) seedPrivateProject() {
-	r.exec(`insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`)
-	r.exec(`insert into projects (key, name, default_assignee, owner, visibility)
-		values ('PRIV', 'Private', 'olga@example.com', 'olga@example.com', 'private')`)
+func (r *workerAloneRig) checkCIIntake() {
+	r.waitSQL(`select exists (select from ci_event_positions where durable = $1 and last_applied_seq > 0)`, bus.DispatchCICopiesPosition)
+	r.waitWebhookTime("ci", "check_states_owed")
 }
 
-func (r *workerAloneRig) checkPrivateProject() {
+func (r *workerAloneRig) waitWebhookTime(event, projection string) {
 	r.t.Helper()
-	kv, err := r.js.KeyValue(bus.PrivateProjectsBucket)
-	if err != nil {
-		r.t.Fatalf("open the private-projects bucket: %v", err)
-	}
-	r.waitFor("the private-projects bucket to hold PRIV", func() bool {
-		_, err := kv.Get("PRIV")
-		return err == nil
-	})
+	sample := fmt.Sprintf("%s_count{event=%q,projection=%q}", delivery.WebhookProjectionMetric, event, projection)
+	r.waitFor("/metrics to serve "+sample, func() bool { return metricSample(r.t, scrapeMetrics(r.t, r.p), sample) > 0 })
 }
 
 func (r *workerAloneRig) seedPush() {
@@ -2564,6 +2532,18 @@ func (r *workerAloneRig) seedSearchWordCounts() {
 func (r *workerAloneRig) seedRetiredIndexes() {
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
 		r.exec(statement)
+	}
+}
+
+func (r *workerAloneRig) seedSearchSegments() {
+	r.exec(`alter index search_items_bm25_message set (compaction = 'manual')`)
+	for n := range 9 {
+		r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+			values ('message', $1, now(), 'message', $1, 'a segment', to_tsvector('english', 'a segment'))`, fmt.Sprintf("segment-%d", n))
+		r.exec(`select bm25_spill_index('search_items_bm25_message')`)
+	}
+	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
+		r.t.Fatal("nine spills left another number of segments than nine")
 	}
 }
 
@@ -2788,12 +2768,8 @@ func (r *workerAloneRig) seedMaintenance() {
 }
 
 func (r *workerAloneRig) seedRegistry() {
-	r.exec(`with stale as (
-			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
-			returning instance
-		)
-		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
+	r.exec(`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+		values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)`, store.OwnerLockProtocol)
 }
 
 func (r *workerAloneRig) checkRegistry() {
@@ -2873,6 +2849,13 @@ func (r *workerAloneRig) checkCoverage() {
 	r.waitFor(coverageRecountedLine, func() bool { return r.p.logged(coverageRecountedLine) })
 }
 
+func (r *workerAloneRig) checkCoverageReport() {
+	r.waitFor("the worker's whole search coverage report", func() bool {
+		return r.p.logged(`msg="dispatch embedqueue: search coverage of a kind" kind=document_block`) &&
+			r.p.logged(`msg="dispatch embedqueue: search coverage reported"`)
+	})
+}
+
 func (r *workerAloneRig) seedDisplayTrees() {
 	doc := r.seedDocument("display-tree", "Display tree document.")
 	for _, stmt := range []string{
@@ -2906,7 +2889,7 @@ func (r *workerAloneRig) checkDisplayTrees() {
 		{pmdoc.DisplayBody, []string{"Term statistics input zqxpl.", "Display tree message.", "Display tree broadcast."}},
 		{pmdoc.DisplayLatest, []string{
 			"Display tree question?", "Display tree option", "Display tree option detail.", "Display tree answer.",
-			"Display tree withdrawn question?", "Display tree resolution.", "Display tree document.",
+			"Display tree withdrawn question?", "Display tree resolution.",
 			"Display tree review.", "Display tree result.", "The coverage component prose.",
 		}},
 	} {
@@ -2917,6 +2900,10 @@ func (r *workerAloneRig) checkDisplayTrees() {
 				r.t.Errorf("no display tree for %q in mode %d", text, group.mode)
 			}
 		}
+	}
+	document := pmdoc.TextSum("Display tree document.")
+	if r.sqlBool(`select exists (select from text_trees where sum = $1 and version = $2)`, document[:], pmdoc.DisplayTreeVersion) {
+		r.t.Error("the fill stored a display tree of a document version")
 	}
 }
 
@@ -3301,6 +3288,12 @@ func (r *workerAloneRig) publishDelivery() {
 		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
 }
 
+func (r *workerAloneRig) checkHorizonObserver() {
+	r.waitFor("/metrics to serve the lag of the event horizon", func() bool {
+		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_horizon_lag_seconds ")
+	})
+}
+
 func (r *workerAloneRig) checkDeliveryIntakes() {
 	reading := testwait.ReadingContext(r.t)
 	r.waitFor("both live delivery-intake holds and a fetch of pull request 9 by the worker", func() bool {
@@ -3309,6 +3302,7 @@ func (r *workerAloneRig) checkDeliveryIntakes() {
 	})
 	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')
 		and exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`)
+	r.waitWebhookTime("pr", "head")
 }
 
 func (r *workerAloneRig) seedLegionIntake() {

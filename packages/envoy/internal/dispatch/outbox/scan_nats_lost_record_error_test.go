@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,17 +26,17 @@ type silentConnection struct {
 	probes atomic.Int32
 }
 
-func (p *silentConnection) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *silentConnection) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
 func (p *silentConnection) PublishAsync(contracts.Envelope) <-chan error {
-	return answered(fmt.Errorf("bus: %w: %w", bus.ErrNotAcknowledged, natsgo.ErrAsyncPublishTimeout))
+	return answered(fmt.Errorf("bus: %w: %w", envoybustest.ErrNotAcknowledged, natsgo.ErrAsyncPublishTimeout))
 }
 
 func (p *silentConnection) Probe(time.Duration) error {
 	p.probes.Add(1)
-	return fmt.Errorf("bus: %w: the flush probe failed: %w", bus.ErrUnavailable, natsgo.ErrTimeout)
+	return fmt.Errorf("bus: %w: the flush probe failed: %w", envoybustest.ErrUnavailable, natsgo.ErrTimeout)
 }
 
 const batchRecord = "update events e set"

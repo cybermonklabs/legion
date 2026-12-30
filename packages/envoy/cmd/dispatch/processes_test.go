@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -41,6 +40,10 @@ func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision CI evidence streams: %v", err)
 	}
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
+	}
 	return server, url
 }
 
@@ -71,11 +74,6 @@ func newRollingPair(t *testing.T, binary string) *dispatchPair {
 	t.Helper()
 	pair := newPair(t)
 	pair.binary = binary
-	_, js := streamCheckBus(t, pair.nats)
-	durable := bus.ClickHouseDurableConfig()
-	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
-		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
-	}
 	return pair
 }
 
@@ -97,12 +95,8 @@ func databaseURLOf(t *testing.T, database *store.Store) string {
 	if config.Password != "" {
 		credential = url.UserPassword(config.User, config.Password).String()
 	}
-	dsn := testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
+	return testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
 		credential, config.Host, config.Port, config.Database))
-	if path := config.RuntimeParams["search_path"]; path != "" {
-		dsn += "&search_path=" + url.QueryEscape(path)
-	}
-	return dsn
 }
 
 func (p *dispatchPair) other(one *dispatchProcess) *dispatchProcess {
@@ -121,37 +115,12 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 
 func stop(t *testing.T, processes ...*dispatchProcess) {
 	t.Helper()
-	signalled := make([]time.Time, len(processes))
-	for i, p := range processes {
-		signalled[i] = p.Terminate(t)
+	for _, p := range processes {
+		p.Terminate(t)
 	}
-	for i, p := range processes {
-		p.awaitStop(t, signalled[i])
+	for _, p := range processes {
+		p.WaitExit(t, "SIGTERM")
 	}
-}
-
-func (p *dispatchProcess) awaitStop(t *testing.T, signalled time.Time) {
-	t.Helper()
-	exited := false
-	defer func() {
-		if !exited {
-			p.logWhereItStands(t, signalled)
-		}
-	}()
-	p.WaitExit(t, "SIGTERM")
-	exited = true
-}
-
-func (p *dispatchProcess) logWhereItStands(t *testing.T, signalled time.Time) {
-	t.Helper()
-	waited := time.Since(signalled)
-	quitErr := p.Cmd.Process.Signal(syscall.SIGQUIT)
-	end := "still running"
-	if _, ended := testwait.Within(p.Exited, testwait.CleanupShare()); ended {
-		end = p.Cmd.ProcessState.String()
-	}
-	t.Logf("pid %d got SIGTERM at %s and had not exited after %s; SIGQUIT, sent for its goroutines (error %v), left it: %s; its whole output:\n%s",
-		p.Cmd.Process.Pid, signalled.UTC().Format(time.RFC3339Nano), waited, quitErr, end, p.Output)
 }
 
 type otherBuild struct {
@@ -291,7 +260,7 @@ func (p *dispatchProcess) tryCreateIssueIn(project, title, spec string) (key, ar
 
 func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 	t.Helper()
-	text, err := p.tryDocumentText(p.requestContext(), artifactID)
+	text, err := p.tryDocumentText(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}

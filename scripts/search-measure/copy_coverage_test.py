@@ -65,9 +65,8 @@ class CoverageTest(unittest.TestCase):
                     log.write_text(f'time=2026-01-01T00:00:00Z level=INFO msg="{line}" elapsed_ms=9\n', encoding="ascii")
                     self.assertIs(counts_ended(log), ended)
 
-    def test_the_wait_reads_again_after_each_of_five_not_current_answers_and_answers_after_the_sixth(self):
+    def test_the_wait_reads_again_after_each_of_four_not_current_answers_and_answers_after_the_fifth(self):
         answers = iter([
-            {"status": 503, "code": "SEARCH_COVERAGE_NOT_FILLED"},
             {"status": 503, "code": "SEARCH_COVERAGE_FOLD_BEHIND"},
             {"status": 503, "code": "SEARCH_COVERAGE_TIMEOUT"},
             READY | {"identity": "dev:other"},
@@ -98,10 +97,10 @@ class CoverageTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
-        self.assertEqual(reads, [("/api/v1/search/coverage", "Bearer example-bearer")] * 6)
-        self.assertEqual(self.clock.sleeps, [30] * 5)
-        self.assertEqual([r.get("code") for r in self.records[:3]], [
-            "SEARCH_COVERAGE_NOT_FILLED", "SEARCH_COVERAGE_FOLD_BEHIND", "SEARCH_COVERAGE_TIMEOUT"])
+        self.assertEqual(reads, [("/api/v1/search/coverage", "Bearer example-bearer")] * 5)
+        self.assertEqual(self.clock.sleeps, [30] * 4)
+        self.assertEqual([r.get("code") for r in self.records[:2]], [
+            "SEARCH_COVERAGE_FOLD_BEHIND", "SEARCH_COVERAGE_TIMEOUT"])
         self.assertEqual(answer["total"], READY["total"])
         self.assertTrue(all("error" not in r for r in self.records))
 

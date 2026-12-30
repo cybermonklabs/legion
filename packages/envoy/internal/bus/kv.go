@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 type KeyValue struct {
@@ -73,14 +74,19 @@ func OpenKeyValueWaiting(ctx context.Context, conn *nats.Conn, js nats.JetStream
 func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
+	eventline.APIError("openExisting", "STREAM.INFO", err)
 	if err != nil {
 		return KeyValue{}, err
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+	handle, err := wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
+	eventline.APIError("openExisting", "STREAM.INFO", err)
+	return handle, err
 }
 
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
-	return wrapKeyValue(context.Background(), conn, kv, false, oneSend)
+	handle, err := wrapKeyValue(context.Background(), conn, kv, false, oneSend, openOnly)
+	eventline.APIError("WrapKeyValue", "STREAM.INFO", err)
+	return handle, err
 }
 
 const (
@@ -88,7 +94,7 @@ const (
 	oneSend         = false
 )
 
-func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
+func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, mode bucketOpen, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
 	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
@@ -120,6 +126,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		watch, err = open()
 	}
 	if err != nil {
+		err = (refusalReads{conn: conn, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
@@ -165,24 +172,26 @@ func (kv KeyValue) Bucket() string {
 }
 
 func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
-	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
+	if err := kv.watchCheck(keys); err != nil {
 		return nil, err
 	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.Watch(ctx, keys, opts...)
 	})
+	eventline.APIError("KeyValue.WatchKeys", "CONSUMER.CREATE", err)
 	return watcher, kvAnswer(keys, err)
 }
 
 func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
 	for _, key := range keys {
-		if err := kv.check(key, watchOverhead(kv.Bucket())); err != nil {
+		if err := kv.watchCheck(key); err != nil {
 			return nil, err
 		}
 	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate(keys), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.WatchFiltered(ctx, keys, opts...)
 	})
+	eventline.APIError("KeyValue.WatchFilteredKeys", "CONSUMER.CREATE", err)
 	return watcher, kvAnswer(keys, err)
 }
 
@@ -228,8 +237,22 @@ func watchOverhead(bucket string) int {
 	return len("$JS.API.CONSUMER.CREATE.KV_..00000000") + len(bucket) + putOverhead(bucket)
 }
 
-func (kv KeyValue) check(key string, overhead int) error {
-	if limit := maxSubjectBytes - overhead; len(key) > limit {
+const (
+	watchCreateBytes = 99_999
+	widestSize       = 999_999_999
+	kvHeaderBytes    = 200
+)
+
+func (kv KeyValue) check(key string, overhead, headerBytes, totalBytes int) error {
+	prefix := len(nats.InboxPrefix) - len(".")
+	if conn := kv.Conn(); conn != nil && conn.Opts.InboxPrefix != "" {
+		prefix = len(conn.Opts.InboxPrefix)
+	}
+	return keyWithin(key, protocolLineLimit(prefix+int(muxReply), headerBytes, totalBytes)-overhead)
+}
+
+func keyWithin(key string, limit int) error {
+	if len(key) > limit {
 		return fmt.Errorf("%w: a key of %d bytes, past %d", ErrTooLarge, len(key), limit)
 	}
 	if !validSubject(key) {
@@ -238,12 +261,30 @@ func (kv KeyValue) check(key string, overhead int) error {
 	return nil
 }
 
-func (kv KeyValue) write(key string) error {
-	return kv.check(key, watchOverhead(kv.Bucket()))
+func (kv KeyValue) readCheck(key string) error {
+	if kv.readsFromLeader() {
+		return kv.leaderReadCheck(key)
+	}
+	return kv.check(key, getOverhead(kv.Bucket()), 0, 0)
+}
+
+func (kv KeyValue) leaderReadCheck(key string) error {
+	return keyWithin(key, maxSubjectBytes-getOverhead(kv.Bucket()))
+}
+
+func (kv KeyValue) watchCheck(key string) error {
+	return kv.check(key, watchOverhead(kv.Bucket()), 0, watchCreateBytes)
+}
+
+func (kv KeyValue) write(key string, valueBytes int) error {
+	if err := keyWithin(key, maxSubjectBytes-watchOverhead(kv.Bucket())); err != nil {
+		return err
+	}
+	return kv.check(key, putOverhead(kv.Bucket()), kvHeaderBytes, kvHeaderBytes+valueBytes)
 }
 
 func (kv KeyValue) deleteCheck(key string) error {
-	return kv.check(key, putOverhead(kv.Bucket()))
+	return kv.check(key, putOverhead(kv.Bucket()), kvHeaderBytes, kvHeaderBytes)
 }
 
 func invalidKey(key any, err error) error {
@@ -286,6 +327,7 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 	stream, streamErr := watchedOn(ctx, kv.owner, kv.Conn(), func() (jetstream.Stream, error) {
 		return kv.streams.Stream(ctx, "KV_"+bucket)
 	})
+	eventline.APIError("KeyValue.tooLarge", "STREAM.INFO", streamErr)
 	if streamErr != nil {
 		return fmt.Errorf("%w: a value of %d bytes for key %q past the largest value of bucket %s: %w", ErrTooLarge, value, key, bucket, err)
 	}
@@ -315,20 +357,20 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // Get makes no read the stream's leader answers outside an edge listener, whose every read is one
 // (WithStreamMessageReads). Reads the stream's leader answers stand beside it, each for a caller
 // that decides a delete, a release or a write on what it reads. Each is js.GetLastMsg(stream,
-// subject), or a get by sequence, without
-// nats.DirectGet: a STREAM.MSG.GET, which the leader answers and the listener's grant holds for
-// every bucket it opens ($JS.API.STREAM.MSG.GET.KV_<bucket>, infra/core's bucketPermissions). What
-// that read answers is a raw stream message rather than a KV entry, so a read of a key's newest
-// message reads the KV-Operation header's DEL and PURGE itself (NewestFromLeader, kvOperation), and
-// GetFromLeader answers a key whose newest message is a delete or a purge marker as
-// nats.ErrKeyNotFound, as Get answers it. The two reads the repair of a session's consumer makes
+// subject), or a get by sequence, without nats.DirectGet: a STREAM.MSG.GET, which the leader
+// answers and natsgrant.KVWrite grants. The listener state bucket instead uses
+// natsgrant.ListenerState, which grants direct gets for its machine's key families and no other
+// read. What that read answers is a raw stream message rather than a KV entry, so a read of a
+// key's newest message reads the KV-Operation header's DEL and PURGE itself (NewestFromLeader,
+// kvOperation), and GetFromLeader answers a key whose newest message is a delete or a purge marker
+// as nats.ErrKeyNotFound, as Get answers it. The two reads the repair of a session's consumer makes
 // are direct gets (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the
 // direct get leaves is one write wide and is closed without a leader read: a delete and a
 // registration each repair the session's consumer from the bucket's newest record and row
 // (cmd/listener's registeredTarget, which states what a copy behind costs that repair), and the
 // session's next heartbeat registers again.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
-	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
+	if err := kv.readCheck(key); err != nil {
 		return nil, err
 	}
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.Get(key) }))
@@ -342,6 +384,7 @@ type LatestEntry struct {
 
 func (kv KeyValue) GetLatest(key string) (LatestEntry, error) {
 	entry, err := kv.Get(key)
+	eventline.APIError("KeyValue.GetLatest", "DIRECT.GET", err)
 	if err == nil {
 		return LatestEntry{Entry: entry, Revision: entry.Revision()}, nil
 	}
@@ -771,8 +814,12 @@ func watched[T any](kv KeyValue, call func() (T, error)) func() (T, error) {
 }
 
 func (kv KeyValue) RefusesRead(key string) error {
-	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
-		return err
+	return refusedKey(key, kv.readCheck(key))
+}
+
+func refusedKey(key string, bound error) error {
+	if bound != nil {
+		return bound
 	}
 	if !natsKeyValid(key) {
 		return invalidKey(key, nats.ErrInvalidKey)
@@ -781,13 +828,7 @@ func (kv KeyValue) RefusesRead(key string) error {
 }
 
 func (kv KeyValue) RefusesWrite(key string) error {
-	if err := kv.write(key); err != nil {
-		return err
-	}
-	if !natsKeyValid(key) {
-		return invalidKey(key, nats.ErrInvalidKey)
-	}
-	return nil
+	return refusedKey(key, kv.write(key, widestSize))
 }
 
 func natsKeyValid(key string) bool {
@@ -811,7 +852,7 @@ func (kv KeyValue) GetRevision(key string, revision uint64) (nats.KeyValueEntry,
 }
 
 func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.Put(key, value) }))
@@ -819,7 +860,7 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 }
 
 func (kv KeyValue) PutString(key string, value string) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.PutString(key, value) }))
@@ -827,7 +868,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 }
 
 func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func() (uint64, error) { return kv.legacy.Create(key, value) }
@@ -851,7 +892,7 @@ func (kv KeyValue) legacyCreateOverMarker(key string, value []byte) (uint64, err
 }
 
 func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.Update(key, value, last) }))
@@ -869,7 +910,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 	if kv.readsFromLeader() {
 		return kv.GetFromLeader(ctx, key)
 	}
-	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
+	if err := kv.readCheck(key); err != nil {
 		return nil, err
 	}
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), func() (jetstream.KeyValueEntry, error) {
@@ -882,7 +923,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 }
 
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func(sends context.Context) (uint64, error) {
@@ -931,17 +972,19 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 }
 
 func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
-		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) {
+			return admittedWrite(sends, func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+		})
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
 }
 
 func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
@@ -1007,8 +1050,48 @@ func mapKVRevisionMismatch(err error) error {
 }
 
 func isWrongLastSequence(err error) bool {
-	var apiErr *nats.APIError
-	return errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant)
+	var legacy *nats.APIError
+	if errors.As(err, &legacy) {
+		return legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant
+	}
+	var current *jetstream.APIError
+	return errors.As(err, &current) &&
+		(current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
+}
+
+// WrongLastSequenceAtZero reports whether err is JetStream's 10071 refusal naming last sequence 0,
+// "wrong last sequence: 0". Another writer's message on the subject is named by its own sequence,
+// above 0, so a refusal at 0 is no conflict: the leader's read of the subject's last sequence
+// failed and answered "not found" (nats-server v2.15.4 fileStore.LoadLastSeq,
+// nats-io/nats-server#9072), or the delete marker a write was made at expired before it landed.
+func WrongLastSequenceAtZero(err error) bool {
+	var legacy *nats.APIError
+	if errors.As(err, &legacy) && legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequence {
+		return legacy.Description == wrongLastSequenceZero
+	}
+	var current *jetstream.APIError
+	return errors.As(err, &current) && current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence &&
+		current.Description == wrongLastSequenceZero
+}
+
+const wrongLastSequenceZero = "wrong last sequence: 0"
+
+// ExpectedEmptyRefusal is err for a write that expected stream's subject empty, with the refusal
+// WrongLastSequenceAtZero reads answered as ErrUnreadableSubject: never IsCASConflict, so no writer
+// takes it as another writer's win or as its own write already done, and every writer answers it
+// unavailable. It counts nothing in envoy_unreadable_subject_total, which only the guard's reads
+// confirm (CreateIfAbsent). Any other err is returned as it is.
+func ExpectedEmptyRefusal(stream, subject string, err error) error {
+	if !WrongLastSequenceAtZero(err) {
+		return err
+	}
+	return fmt.Errorf("%w (the stream answered %q)", &UnreadableSubjectError{Stream: stream, Subject: subject}, err.Error())
+}
+
+// ExpectedEmptyRefusal maps a refusal of this bucket's key as ExpectedEmptyRefusal does for a
+// stream subject.
+func (kv KeyValue) ExpectedEmptyRefusal(key string, err error) error {
+	return ExpectedEmptyRefusal("KV_"+kv.Bucket(), subjectsPrefix(kv.Bucket())+key, err)
 }
 
 type HeaderDeletes interface {
@@ -1016,7 +1099,7 @@ type HeaderDeletes interface {
 }
 
 func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) error {
-	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
 	if !natsKeyValid(key) {
@@ -1046,7 +1129,7 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 }
 
 func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
 	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
@@ -1059,6 +1142,7 @@ func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstre
 
 func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(value []byte) bool) (nats.KeyValueEntry, error) {
 	entry, err := kv.Get(key)
+	eventline.APIError("KeyValue.ReadStored", "DIRECT.GET", err)
 	if err != nil || readable == nil || readable(entry.Value()) {
 		return entry, err
 	}
@@ -1107,7 +1191,7 @@ func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (u
 }
 
 func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
-	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
 	_, err := writtenOn(kv, key, watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) }))
@@ -1149,7 +1233,8 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence
 // (unanswered). A call that waits for its client's connection itself passes a nil conn too: a send
 // window's first pin (window.pinFirst). So does a call that reads its connection's state itself, an
-// intake's flush of its hand-backs (delivery's flushHandBacks). A read of roles.Buckets is not a
+// intake's flush of its hand-backs (delivery's flushHandBacks) and a relay's read of the replies
+// its connection was delivered (SessionConsumers.ReadDelivered). A read of roles.Buckets is not a
 // Bounded call: it is bounded on its client's connection (BoundedOnConnection), which waits for
 // that client's connection before it starts the read. The listener's flush that /healthz and
 // /readyz share passes a nil conn too (cmd/listener busAnswers): a flush takes nats.go's
@@ -1275,6 +1360,7 @@ type StreamState struct {
 	FirstSeq   uint64
 	LastSeq    uint64
 	Msgs       uint64
+	LastTime   time.Time
 	Created    time.Time
 	MaxAge     time.Duration
 	FromLeader bool
@@ -1282,7 +1368,7 @@ type StreamState struct {
 
 func (s StreamState) Unchanged(other StreamState) bool {
 	return s.Created.Equal(other.Created) && s.FirstSeq == other.FirstSeq &&
-		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs
+		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs && s.LastTime.Equal(other.LastTime)
 }
 
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
@@ -1292,7 +1378,11 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
 	}))
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w: %w", kv.Bucket(), nats.ErrStreamNotFound, err)
+		answer, name := fmt.Errorf("%w: %w", nats.ErrStreamNotFound, err), "KV_"+kv.Bucket()
+		if own, operatorMade := operatorMadeOn(kv.Conn()); operatorMade && MissingStoreRepair(name) != RepairBucketsCreate {
+			return StreamState{}, MissingStore(name, true, own.holds(name), answer)
+		}
+		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w", kv.Bucket(), answer)
 	}
 	if err != nil {
 		return StreamState{}, err
@@ -1303,19 +1393,24 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		FirstSeq:   info.State.FirstSeq,
 		LastSeq:    info.State.LastSeq,
 		Msgs:       info.State.Msgs,
+		LastTime:   info.State.LastTime,
 		Created:    info.Created,
 		MaxAge:     info.Config.MaxAge,
 		FromLeader: answeredByLeader(info.Cluster) == nil,
 	}, nil
 }
 
+// ErrNotFromLeader is wrapped by the error of a read that takes only the answer of the stream's
+// leader, where the copy that answered names no leader or names another peer.
+var ErrNotFromLeader = errors.New("the copy that answered is not the stream's leader")
+
 func answeredByLeader(cluster *jetstream.ClusterInfo) error {
 	if cluster == nil || cluster.Leader == "" {
-		return errors.New("the copy that answered names no leader of the stream")
+		return fmt.Errorf("%w: it names no leader", ErrNotFromLeader)
 	}
 	for _, peer := range cluster.Replicas {
 		if peer != nil && peer.Name == cluster.Leader {
-			return fmt.Errorf("the copy that answered names %s, another peer, the stream's leader", peer.Name)
+			return fmt.Errorf("%w: it names %s, another peer", ErrNotFromLeader, peer.Name)
 		}
 	}
 	return nil
@@ -1392,7 +1487,7 @@ func stopAside(watcher jetstream.KeyWatcher) <-chan struct{} {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		_ = watcher.Stop()
+		eventline.APIError("stopAside", "CONSUMER.DELETE", watcher.Stop())
 	}()
 	return stopped
 }

@@ -1,0 +1,3 @@
+{"time":"2026-12-18T17:51:17.021144496Z","severity":"INFO","message":"dispatch: registered this server process","instance":"689c0eef-010c-4d89-b6b3-5fc8aecb2849"}
+{"time":"2026-12-18T17:51:17.021222846Z","severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:17432","since_start_ms":15836}
+{"time":"2026-12-18T17:51:17.027262853Z","severity":"INFO","message":"dispatch: the keyword fill took its hold; this process fills the keyword table","holder":"7595b2ac-b2af-4060-9058-c6e1673ce2d5"}

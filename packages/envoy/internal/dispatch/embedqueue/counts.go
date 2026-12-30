@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -13,22 +15,53 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// The coverage counts are kept by triggers as delta rows (migration
+// 20261124011834_search_coverage_counts): each write statement on a counted table inserts one delta
+// row for each class it moved, in its own transaction, and the report sums the base rows and the
+// delta rows not yet folded (coverageRead). This file is what keeps the base: the fold, which moves
+// the delta rows into it every 10 s; the recount, which counts every class from its rows again, so
+// a write that fired no trigger is followed; and the loop that runs them (RunCounts).
+//
+// The fold and the recount each take one advisory lock inside their own transaction
+// (countsLock), as boardrank.Lock takes a project's board rank lock, never a session
+// lock on a pooled connection, so the lock ends with the transaction. So no fold and no recount
+// run at once, in this process or in another one during a roll, and a fold never adds to a base
+// row that a recount is replacing.
+
+// The counts loop's periods and bounds (RunCounts): a fold every 10 s, plus a jitter of up to 1 s;
+// and after a failed recount, a wait whose first bound is 10 s, each later bound
+// twice the one before, and no bound past 10 minutes (CountsDeps.backoff). coverageFoldTimeout
+// bounds one fold: a fold still running when the next would start has failed, and the next period
+// runs it again.
 const (
 	coverageFoldInterval = 10 * time.Second
 	coverageFoldJitter   = time.Second
 	coverageFoldTimeout  = coverageFoldInterval
+	// coverageBackoffCeiling is the backoff's cap, the most a bound grows to: a recount that
+	// keeps failing is tried again within 10 minutes, 5 minutes apart on average (full jitter draws
+	// each wait from 0 up to its bound), so the counts are recounted within 10 minutes of
+	// a lasting failure's end, about the regular gap between two recounts (recountSchedule).
+	coverageBackoffCeiling = 10 * time.Minute
 )
 
-const coverageBackoffCeiling = 10 * time.Minute
-
+// coverageFirstBackoff is the first bound of the wait after a failed recount: the first retry
+// comes within 10 s, one fold period, so a failure that clears at once leaves the counts not
+// recounted at most that much longer.
 const coverageFirstBackoff = 10 * time.Second
 
+// coverageRecountTimeout bounds one recount, including the first count over empty coverage
+// tables. Keeping it finite bounds the delta rows that coverageDeltaBound must allow between
+// folds while a recount holds the shared lock.
 const coverageRecountTimeout = 80 * time.Second
 
+// recountSchedule is the recount's interval and jitter for T, the recount's deadline: the
+// interval is 10 minutes and the jitter one minute less T while T is under one minute, and
+// otherwise the interval is 11 minutes less T and the jitter 0. A recount that ends took at most T,
+// so each recount starts at most 11 minutes less one recount after the one before, whatever a
+// recount takes, and every 10 to 11 minutes while T is under one minute.
 func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 	if timeout < time.Minute {
 		return 10 * time.Minute, time.Minute - timeout
@@ -36,17 +69,34 @@ func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 	return 11*time.Minute - timeout, 0
 }
 
-func recountGap(random func() float64, timeout time.Duration) time.Duration {
-	interval, jitter := recountSchedule(timeout)
-	return interval + time.Duration(random()*float64(jitter))
+// countsLock takes the one transaction-scoped advisory lock the fold and the recount
+// share (pg_advisory_xact_lock), which ends with the transaction that took it.
+const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
+
+func lockCounts(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
+		return fmt.Errorf("take the counts lock: %w", err)
+	}
+	return nil
 }
 
+// foldDeltas moves every delta row its snapshot sees into the base: it deletes them and adds their
+// sums to the base rows of their classes, in one statement, so a reader sees the delta rows or the
+// base they were folded into, never both and never neither. A delta of a transaction that has not
+// committed at its snapshot is not visible to the delete and stays for the next fold.
 const foldDeltas = `
 	with moved as (delete from search_coverage_deltas returning kind, model, matched, dead, items)
 	insert into search_coverage_counts (kind, model, matched, dead, items)
 	select kind, model, matched, dead, sum(items)::bigint from moved group by kind, model, matched, dead
 	on conflict (kind, model, matched, dead) do update set items = search_coverage_counts.items + excluded.items`
 
+// recountStatement is one group's recount over counted, a select of that group's classes from its
+// rows as (kind, model, matched, dead, items): at the statement's one snapshot it counts them,
+// replaces the base rows of the group's kinds ($1) with them, a class the rows no longer hold at 0,
+// and deletes the group's delta rows. A delta of a transaction that committed before that snapshot
+// is in the rows counted and goes; a delta of any other transaction, one still running or one that
+// commits after the snapshot, is not visible to the delete and stays for the next fold. A base row
+// whose count stands is not written.
 func recountStatement(counted string) string {
 	return `
 	with counted (kind, model, matched, dead, items) as (` + counted + `),
@@ -59,6 +109,12 @@ func recountStatement(counted string) string {
 	where search_coverage_counts.items is distinct from excluded.items`
 }
 
+// windowClasses is the window kinds' classes, read from their rows as the window arm of main's
+// coverage statement read them, through a BitmapOr of the two window indexes under planCoverage's
+// settings (windowItems, planCoverage), and grouped by the kind's position for the reason that arm
+// grouped by it: no index's order is of use to it. A class is matched where the row holds a vector
+// of its current text, and then carries the row's model (the empty string for none); otherwise its
+// model is the empty string.
 var windowClasses = `
 	select (` + windowKindArray + `)[windows.position], windows.model, windows.matched, windows.dead, count(*)
 	from (select array_position(` + windowKindArray + `, kind) as position,
@@ -69,15 +125,25 @@ var windowClasses = `
 	      where (` + windowEmbedded + `) or (` + windowUnembedded + `)) windows
 	group by windows.position, windows.model, windows.matched, windows.dead`
 
+// issueClasses is the issue's classes, read from the issues' state rows, which the triggers and
+// the recount's refresh keep (refreshIssueStates); an issue with nothing to embed holds no class.
 const issueClasses = `select '` + issueKind + `'::text, model, matched, dead, count(*)
 	from search_coverage_issues where has_text group by model, matched, dead`
 
+// countsGroup is one group the recount counts in a transaction and a statement of its own: its
+// kinds, and that statement (recountStatement over the select of its classes). planned is the
+// window group's, which runs under planCoverage's settings.
 type countsGroup struct {
 	kinds     []string
 	statement string
 	planned   bool
 }
 
+// countsGroups is every group the recount counts, in the order it counts them: the issue, whose
+// state rows the recount refreshes first (refreshIssueStates), the window kinds, each
+// not-indexed kind a count keeps (notIndexedKinds' kept), one class of every row of its table, and
+// last recountedKind. The row of that kind says that a whole recount has ended: no trigger writes
+// it and no answer counts it, while the row of a counted kind can come from a fold alone.
 var countsGroups = func() []countsGroup {
 	groups := []countsGroup{
 		{kinds: []string{issueKind}, statement: recountStatement(issueClasses)},
@@ -92,9 +158,28 @@ var countsGroups = func() []countsGroup {
 			statement: recountStatement("select '" + kind.kind + "'::text, ''::text, false, false, " + kind.items),
 		})
 	}
-	return groups
+	return append(groups, countsGroup{
+		kinds:     []string{recountedKind},
+		statement: recountStatement("select '" + recountedKind + "'::text, ''::text, false, false, 0::bigint"),
+	})
 }()
 
+const recountedKind = "recounted"
+
+// staleIssueKeys answers, in key order, up to $2 keys of issues whose key sorts after $1 and whose
+// state row is missing or records other inputs than the issue's own now:
+// search_coverage_issue_inputs over issueSource, the issue's created_at and its embeddings row's id
+// and xmin, the one rendering the refresh records, so a write to any input with its triggers off
+// changes a value or a row's xmin and the comparison finds it (issueSource's comment names its one
+// theoretical miss). It only reads: it refreshes nothing and locks no row, and refreshIssueStates
+// refreshes the issues it answers (refreshIssues).
+//
+// The join to the state rows bounds their key at $1 as well, which changes no row it answers,
+// since i.key > $1 already holds: Postgres carries no range condition from one side of a join to
+// the other, so without it the merge join the planner picks for all but the last keys reads the
+// state rows from the first key on every call and passes over every one before $1 (from the
+// middle key at scale 0.3 of the coverage-scale corpus, 1,683 state rows in 2.2 ms, measured on a
+// test Postgres).
 const staleIssueKeys = `
 	select i.key
 	from ` + issueSourceFrom + `
@@ -104,14 +189,56 @@ const staleIssueKeys = `
 	order by i.key
 	limit $2`
 
+// goneIssueKeys answers, in key order, up to $2 keys of state rows whose key sorts after $1 and
+// whose issue is gone. It only reads, as staleIssueKeys does; the refresh of those keys
+// (refreshIssues) deletes their rows.
 const goneIssueKeys = `
 	select s.key from search_coverage_issues s
 	where s.key > $1 and not exists (select 1 from issues i where i.key = s.key)
 	order by s.key
 	limit $2`
 
+// refreshIssues refreshes (search_coverage_issue_refresh) the issues whose keys $1 holds, in key
+// order, as every statement that refreshes several issues does, and answers how many. Its plan is
+// a sort of the array's keys, with no table to scan or join, so it costs its refreshes and little
+// else.
 const refreshIssues = `select count(*) from (select search_coverage_issue_refresh(k) from unnest($1::text[]) as k order by k) refreshed`
 
+// countsTransaction runs fn in a transaction of its own whose statements each run under the time
+// left on c until deadline, the deadline of ctx that every caller sets on c (the recount's, the
+// fold's), after taking countsLock when locked. The deadline comes as a value, not
+// from ctx: a context a clocktest.Fake made keeps its deadline to itself. It commits when fn
+// answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
+// mid-statement still hands its connection back to the pool.
+//
+// The bound is one Exec, which carries no argument, so pgx sends it over the simple protocol
+// whatever its value. The lock comes after it, in a round trip of its own (lockCounts), so the
+// bound set before it bounds its wait too.
+func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(c.Now()))); err != nil {
+		return fmt.Errorf("bound the statements: %w", err)
+	}
+	if locked {
+		if err := lockCounts(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// fold runs one fold (foldDeltas) under the counts lock, within coverageFoldTimeout on d's clock.
 func (d CountsDeps) fold(ctx context.Context) error {
 	c := d.clock()
 	deadline := c.Now().Add(coverageFoldTimeout)
@@ -125,6 +252,33 @@ func (d CountsDeps) fold(ctx context.Context) error {
 	})
 }
 
+// coverageRefreshBatch bounds how many issues one transaction of the refresh refreshes
+// (refreshIssueStates, refreshIssues). Each refresh (search_coverage_issue_refresh) holds its
+// issue's state row lock until its transaction commits, and a write of that issue's inputs, whose
+// trigger refreshes the same row, waits for it; so that write waits for at most one transaction of
+// 10 refreshes, which runs nothing else: the find before it (staleIssueKeys, goneIssueKeys) is a
+// transaction of its own that locks no row. Measured at scale 1 of the coverage-scale corpus on a
+// test Postgres, a refresh statement of 10 issues took 14.9 to 16.7 ms in a recount after 2,000
+// issues' titles changed with their triggers off, where each refresh builds and hashes its issue's
+// text. Beside four writers of issues, documents and embeddings on that server, the longest
+// transaction of 10 refreshes took 92 ms in such a recount, and no write was
+// seen waiting on one. Transactions of coverageStatementRows refreshes held such a write far longer
+// on that server: a recount's over 2,000 stale issues took 2,561 to 4,740 ms, and a title update took
+// 2,048 ms, about 1.7 s of it waiting.
+const coverageRefreshBatch = 10
+
+// refreshIssueStates brings every issue's state row up to its inputs before the issue group is
+// counted. It finds the stale issues (staleIssueKeys), then the state rows whose issue is gone
+// (goneIssueKeys), a page of coverageStatementRows keys at a time, each page found in a
+// transaction of its own that only reads, and refreshes each page's keys (refreshIssues) in
+// transactions of at most coverageRefreshBatch keys. None of them takes the counts lock: a refresh
+// writes state rows, and through their trigger delta rows, as any write does, and no base row.
+//
+// A refresh computes its issue's row from the issue as it stands when it runs, so it is right
+// whatever ran between the find and it: an issue a trigger refreshed in between is refreshed to the
+// row it already holds, and an issue gone by then has its state row deleted. So every issue stale
+// when refreshIssueStates starts is refreshed, by it or by a trigger, and every state row whose
+// issue is gone is deleted.
 func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store) error {
 	var keys []string
 	for _, find := range []string{staleIssueKeys, goneIssueKeys} {
@@ -157,6 +311,9 @@ func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, 
 	return nil
 }
 
+// recountGroups counts every group (countsGroups), each in a transaction of its own under the
+// counts lock, after refreshing the issues' state rows, each statement bound by what is left on c
+// until deadline (countsTransaction).
 func recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store) error {
 	if err := refreshIssueStates(ctx, c, deadline, database); err != nil {
 		return err
@@ -177,6 +334,11 @@ func recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, datab
 	return nil
 }
 
+// recount counts every class of the coverage counts from its rows again, group by group
+// (recountGroups), beside live writes: a write that commits while it runs keeps its delta row for
+// the next fold, and one that fired no trigger is counted. The whole recount runs under one
+// deadline on d's clock, coverageRecountTimeout (or d.recountBound). It logs when it starts and,
+// with its length on d's clock, when it ends.
 func (d CountsDeps) recount(ctx context.Context) error {
 	c, bound := d.clock(), cmp.Or(d.recountBound, coverageRecountTimeout)
 	started := c.Now()
@@ -191,14 +353,79 @@ func (d CountsDeps) recount(ctx context.Context) error {
 	return nil
 }
 
-func (d CountsDeps) backoff() retry.Backoff {
-	return retry.Backoff{
-		Base:   coverageFirstBackoff,
-		Cap:    coverageBackoffCeiling,
-		Jitter: retry.DrawBelowCeiling(orFloat64(d.backoffRandom)),
-	}
+// CountsDeps are what the counts loop runs with.
+type CountsDeps struct {
+	Store *store.Store
+	// Serving is closed once this process serves: it listens and the registry of live server
+	// processes admitted it (cmd/dispatch). RunCounts takes nothing and writes nothing before.
+	Serving <-chan struct{}
+	// Clock is the time the counts loop reads and waits on: its schedule and its one wait
+	// (CountsDeps.wait), the bounds of the recount and the fold, and the lengths they
+	// log. clock.Real() when nil; a test sets a clocktest.Fake, whose timers fire only where the
+	// test moves it. No deployment sets it. The statement_timeout of each counts transaction is
+	// what is left on it until the bound (countsTransaction), a server timer no fake reaches, and
+	// a counts transaction's rollback (coverageRollbackTimeout) stays on the wall clock.
+	Clock clock.Clock
+	// Logger is where the counts loop and its recount and fold log (CountsDeps.log):
+	// slog.Default() when nil. No deployment sets it, and cmd/dispatch leaves it nil. A test of
+	// this package sets a recorder of its own, so it reads the loop's lines without the process's
+	// default logger and runs beside the package's other tests.
+	Logger *slog.Logger
+	// recountBound, when above 0, bounds the recount in place of coverageRecountTimeout.
+	// TestCoverageStatementScale alone sets it, to a bound past any run it times, so what it reads
+	// is each one's whole length; a field rather than a package variable, so no test beside it runs
+	// under that bound. 0 in production.
+	recountBound time.Duration
+	// foldRandom, recountRandom and backoffRandom are the random sources of the fold's jitter
+	// (foldGap), of the recount's jitter (recountGap) and of the backoff after a failed
+	// recount (CountsDeps.backoff), each a fraction in [0, 1): rand.Float64 when nil, as in
+	// production. A test of this package sets them to read each wait it draws exactly.
+	foldRandom, recountRandom, backoffRandom func() float64
+	// waiting, when set, is told the moment the loop's one wait is for (CountsDeps.wait), on the
+	// loop's goroutine, before that wait's timer is armed: the loop arms it (Sleep) once waiting
+	// returns. A test of this package reads through it which moment the loop's own wait is for, and
+	// then waits for that timer armed on the clock: a fold's bound can stand at the same moment
+	// (coverageFoldTimeout is coverageFoldInterval). Nil in production.
+	waiting func(until time.Time)
 }
 
+// clock is the time the counts loop and its bounds run on: Clock, or clock.Real() when it is nil.
+func (d CountsDeps) clock() clock.Clock {
+	if d.Clock == nil {
+		return clock.Real()
+	}
+	return d.Clock
+}
+
+// log is where the counts loop and its recount and fold log: Logger, or slog.Default() when
+// it is nil.
+func (d CountsDeps) log() *slog.Logger {
+	if d.Logger == nil {
+		return slog.Default()
+	}
+	return d.Logger
+}
+
+// orFloat64 is random, or rand.Float64 when random is nil, as it is in production.
+func orFloat64(random func() float64) func() float64 {
+	if random == nil {
+		return rand.Float64
+	}
+	return random
+}
+
+// RunCounts waits for deps.Serving, after the server listens and its process registry admits
+// it. Startup does not wait for the counts. It recounts at once, folds deltas after
+// coverageFoldInterval plus up to coverageFoldJitter, and schedules each recount from the
+// preceding start (recountGap and coverageRecountTimeout). A successful recount includes writes
+// the triggers missed. Fold and recount take turns across processes on countsLock, not a duty
+// lease. Waits use deps' clock (CountsDeps.Clock); ctx ending stops the loop.
+//
+// A failed recount is logged at ERROR and run again after a capped exponential backoff with full
+// jitter (CountsDeps.backoff), which a recount that ends resets, so a recount its
+// bound outgrows runs at most every 10 minutes; the folds go on meanwhile. A failed fold is logged
+// at ERROR and runs again at the next period. Cmd/dispatch starts it at every start, with an
+// embedder or with none, since the counts follow every write whatever embeds.
 func RunCounts(ctx context.Context, deps CountsDeps) {
 	select {
 	case <-ctx.Done():
@@ -218,9 +445,6 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 			due = nextRecount
 		}
 		if !deps.wait(ctx, due) {
-			return
-		}
-		if gate, err := upkeep.ReadGate(ctx, deps.Store.Pool); err == nil && !gate.KeptTriggers {
 			return
 		}
 		started := c.Now()
@@ -250,6 +474,41 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 	}
 }
 
+// backoff is the schedule of the wait after the failures'th failed recount in a
+// row, read by attempt (Wait(failures)): capped exponential backoff with full jitter
+// (https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/). The first bound is
+// coverageFirstBackoff, each later one twice the one before, and none passes
+// coverageBackoffCeiling; the wait is backoffRandom's fraction of its bound, a random time from 0
+// up to, not including, it (retry.DrawBelowCeiling).
+func (d CountsDeps) backoff() retry.Backoff {
+	return retry.Backoff{
+		Base:   coverageFirstBackoff,
+		Cap:    coverageBackoffCeiling,
+		Jitter: retry.DrawBelowCeiling(orFloat64(d.backoffRandom)),
+	}
+}
+
+// foldGap is how long after a fold started the next one starts: coverageFoldInterval plus the
+// fold's jitter, random's fraction of coverageFoldJitter.
 func foldGap(random func() float64) time.Duration {
 	return coverageFoldInterval + time.Duration(random()*float64(coverageFoldJitter))
+}
+
+// recountGap is how long after a recount started the next one starts, for a recount whose
+// deadline is timeout (T): the interval recountSchedule names for T plus random's fraction of the
+// jitter it names. The loop's T is coverageRecountTimeout.
+func recountGap(random func() float64, timeout time.Duration) time.Duration {
+	interval, jitter := recountSchedule(timeout)
+	return interval + time.Duration(random()*float64(jitter))
+}
+
+// wait waits until until on d's clock, and answers false when ctx ends first. It tells d.waiting
+// the moment first, before Sleep arms the wait's timer.
+func (d CountsDeps) wait(ctx context.Context, until time.Time) bool {
+	if d.waiting != nil {
+		d.waiting(until)
+	}
+	c := d.clock()
+	err := c.Sleep(ctx, max(until.Sub(c.Now()), 0))
+	return err == nil && ctx.Err() == nil
 }
