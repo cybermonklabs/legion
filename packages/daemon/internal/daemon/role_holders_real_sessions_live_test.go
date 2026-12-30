@@ -679,6 +679,7 @@ func rhrGet(ctx context.Context, client *http.Client, url, bearer string) (int, 
 type rhrHolder struct {
 	Role       string    `json:"role"`
 	Session    string    `json:"session"`
+	Claim      string    `json:"claim"`
 	WorksStep  bool      `json:"works_step"`
 	RecordedAt time.Time `json:"recorded_at"`
 }
@@ -686,6 +687,31 @@ type rhrHolder struct {
 func (r *rhrRun) wholeSet(ctx context.Context, issue string) (int, []rhrHolder) {
 	status, read, _ := r.readSet(ctx, "/api/v2/issues/"+issue+"/role-holder-session-set")
 	return status, read
+}
+
+func (r *rhrRun) storedHolders(ctx context.Context, issue string) ([]rhrHolder, error) {
+	ctx, cancel := context.WithTimeout(ctx, rhrReadBound)
+	defer cancel()
+	var held []record.RoleHolder
+	err := store.TransactWith(ctx, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		held, err = r.records.RoleHolders(ctx, tx, issue)
+		return err
+	})
+	out := make([]rhrHolder, 0, len(held))
+	for _, h := range held {
+		out = append(out, rhrHolder{Role: string(h.Role), Session: h.Session, Claim: string(h.Claim), WorksStep: h.WorksStep})
+	}
+	return out, err
+}
+
+func rhrSteps(holders []rhrHolder) []string {
+	out := make([]string, 0, len(holders))
+	for _, h := range holders {
+		out = append(out, fmt.Sprintf("%s=%s claim %s works_step %t", h.Role, h.Session, h.Claim, h.WorksStep))
+	}
+	slices.Sort(out)
+	return out
 }
 
 func rhrFoldWins(a, b rhrHolder) bool {
@@ -741,21 +767,26 @@ const rhrFoldBound = 5 * time.Second
 func (r *rhrRun) foldsTheSet(issue string) {
 	var status int
 	var folded, want []rhrPair
+	var published, stored []string
 	var body string
+	var storedErr error
 	ctx, cancel := context.WithTimeout(context.Background(), rhrFoldBound)
 	defer cancel()
 	ok := testwait.Holds(rhrFoldBound, 100*time.Millisecond, func() bool {
 		before, whole := r.wholeSet(ctx, issue)
 		status, folded, body = r.fold(ctx, issue)
 		after, again := r.wholeSet(ctx, issue)
+		var held []rhrHolder
+		held, storedErr = r.storedHolders(ctx, issue)
+		published, stored = rhrSteps(whole), rhrSteps(held)
 		want = rhrFold(whole)
-		return ctx.Err() == nil && before == http.StatusOK && after == http.StatusOK && status == http.StatusOK &&
+		return ctx.Err() == nil && storedErr == nil && before == http.StatusOK && after == http.StatusOK && status == http.StatusOK &&
 			slices.EqualFunc(whole, again, func(a, b rhrHolder) bool {
 				return a.Role == b.Role && a.Session == b.Session && a.WorksStep == b.WorksStep && a.RecordedAt.Equal(b.RecordedAt)
-			}) && slices.Equal(folded, want)
+			}) && slices.Equal(published, stored) && slices.Equal(folded, want)
 	})
-	r.check(ok, "%s: within %s the fold of the published set answers %d %v (%s), want %v: for each role the holder the published works_step names, else the one recorded last, else the greater session",
-		issue, rhrFoldBound, status, folded, body, want)
+	r.check(ok, "%s: within %s the fold of the published set answers %d %v (%s), want %v: for each role the holder the published works_step names, else the one recorded last, else the greater session; the published holders %v, the daemon's own %v (read error %v)",
+		issue, rhrFoldBound, status, folded, body, want, published, stored, storedErr)
 }
 
 func (r *rhrRun) up(role claim.Role, issue string) api.OperatorClaim {

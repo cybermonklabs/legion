@@ -10,6 +10,7 @@ The live proof of role-holder publication with real role sessions: after each st
 One issue can hold two live claims of one role at once, the phase claim and the task claim the task workflow starts for the role's step, and the one-session-per-role `GET /api/v1/issues/<key>/role-holders` answers the fold of the set, so the fold cannot name such a live set.
 Each step that waits for the set to settle compares the whole set with what the daemon's own operator listing says is live for the issue at that moment.
 That comparison also reads the fold against the set it folds: for each role the set names, the holder the published `works_step` names, else the one recorded last, else the greater session, and no other session.
+It also needs each holder the set publishes, with its claim and `works_step`, to be the daemon's own read of the issue's role holders (`RoleHolders` in `internal/record/store_claim_readers.go`).
 The steps that wait for a session to leave the set read the set alone, and the step that runs an old outbox row reads neither.
 Every failed comparison prints `CHECK FAILED:`; the run ends non-zero naming every one.
 
@@ -35,11 +36,13 @@ Mode `landed`'s same-session relaunch holds its claim's start again, for the ret
 | `landed` | a walk of one issue's roles: an end whose first write the store refused, for a stop; a relaunch in a fresh session; a same-session relaunch; and a claim that fails because its model refuses every turn with an `invalid_request_error` |
 | `stale` | a stop that keeps the session listed; the person's done, whose outbox insert the store refuses; the same done applied, with no new delivery, once the insert is allowed, after which the store must hold the claim queued; and then a restart, after which the daemon must not start the over claim again, must list it in no live state, and Dispatch must list its session no more |
 
-The check's two negative controls are `-overlay` builds of the daemon package, handed to the script as `DRIVER`:
-a daemon whose boot queues no publication (`queueRoleHoldersPublish` in `internal/daemon/workflow_publications.go` returns at once) must fail mode `r4` on the deleted row, and a daemon whose end never queues a publication must fail mode `owed` at the done that follows the repaired stop.
+The check's four negative controls are `-overlay` builds of the daemon package, handed to the script as `DRIVER`.
+A daemon whose boot queues no publication (`queueRoleHoldersPublish` in `internal/daemon/workflow_publications.go` returns at once) must fail mode `r4` on the deleted row, and a daemon whose end never queues a publication must fail mode `owed` at the done that follows the repaired stop.
 The end control cuts both paths that queue an end's publication: `putClaim` in `internal/store/claims.go`, which queues one where a claim leaves its role, and the trigger function `issues_status_moves_claims_over`, which queues one in the store itself when the person's done marks the issue's claims over.
 The trigger's current body is the `create or replace` in `internal/store/migrations/20261228174929_open_check_claims_over.up.sql`, so the overlay replaces that file; an overlay of the first body alone, in `20261225235304_claims_over.up.sql`, leaves the later body in place.
 A control that cuts `putClaim` alone passes mode `owed`, since the trigger still queues the done's publication, so it proves nothing.
+A daemon whose task claim's ready queues no publication, and which queues one with a write 3 s later (`readyPublication` in `internal/api/claims.go`, for the hashed task claim of the issue whose key ends `-57`), must fail mode `""` at step 1d, which needs the issue's queue between that claim's last move and its ready.
+A daemon that publishes each holder without its `works_step` (`publishRoleHolders` in `internal/daemon/outbox.go`) must fail mode `""` at its first comparison of the fold, which needs the published `works_step` of each holder to be the daemon's own.
 
 The driver builds `legion` and Dispatch from the checkout when it starts, and a build of either that fails ends the driver with the compiler's output in `proof.log`; without `DRIVER`, the run compiles the driver from the checkout before that, and the compiler's output goes to `transcript.log`.
 
