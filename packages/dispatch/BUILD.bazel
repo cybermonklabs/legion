@@ -554,10 +554,7 @@ _ROUTE_BUDGET_DATA = [
     "web/scripts/today-chunks.ts",
 ]
 
-_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + glob([
-    "web/**/*.test.ts",
-    "web/**/*.test.tsx",
-]) + [
+_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + [
     "e2e/tsconfig.json",
 ]
 
@@ -773,7 +770,7 @@ filegroup(
     name = "e2e_shared_inputs",
     srcs = glob(
         ["**"],
-        exclude = _E2E_UNREAD + [
+        exclude = _E2E_UNREAD + _WEB_TEST_PATTERNS + [
             ".tsbuild/**",
             "blob-report/**",
             "e2e/**/*.e2e.ts",
