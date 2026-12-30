@@ -295,8 +295,8 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
 		KeyCols:      []string{"issue_key"},
-		UUIDCols:     []string{"id", "run_id", "after_receipt", "handoff_id", "failed_tasks"},
-		IDCols:       []string{"commit_id", "result_pull_request", "protected_test_evidence"},
+		UUIDCols:     []string{"id", "run_id", "after_receipt", "handoff_id"},
+		IDCols:       []string{"commit_id", "failed_tasks", "result_pull_request", "protected_test_evidence"},
 		TextCols:     []string{"summary", "rating_reason", "reason", "historical_body"},
 		MetaTextCols: []string{"verdict", "state", "task_decision"},
 		PKCols:       []string{"id"},
@@ -3247,13 +3247,13 @@ var copyRules = map[string]copyTableRule{
 		Why:         "each failure round's attempt sets and merge target are scoped to its own issue replica",
 	},
 	"workflow_task_github_readiness_owed": {
-		Table:       copyRuleReplicate,
+		Table:       copyRuleGlobal,
 		IssueKeyCol: "issue_key",
 		KeyCols:     []string{"issue_key"},
 		RepoCols:    []string{"repository"},
 		IDCols:      []string{"head", "basis"},
 		PKCols:      []string{"issue_key", "repository", "number"},
-		Why:         "the outstanding readiness observation for each issue's pull request, preserved with its replica",
+		Why:         "the readiness each task's pull request was last seen with, and whether its issue is still owed an event; kept once, since a replica owns no pull request, and an event owed to it would be its source's again",
 	},
 	"workflow_task_import_continuations": {
 		Table:       copyRuleReplicate,
@@ -3294,7 +3294,7 @@ var copyRules = map[string]copyTableRule{
 		Table:    copyRuleGlobal,
 		RepoCols: []string{"repo"},
 		PKCols:   []string{"repo"},
-		Why:      "the repositories with outstanding readiness writes, kept once with the shared repositories",
+		Why:      "the repositories whose pull requests the server is configured to watch for tasks' readiness, kept once with the shared repositories",
 	},
 	"workflow_task_slots": {
 		Table:       copyRuleReplicate,
@@ -3324,5 +3324,52 @@ var copyRules = map[string]copyTableRule{
 		TextCols:    []string{"waiting_on"},
 		PKCols:      []string{"issue_key", "id"},
 		Why:         "each task launch's declared wait, bound to its replica's attempt and session",
+	},
+	"issue_continuations": {
+		Table: copyRuleOmit,
+		Why:   "the kept lists of the continued issue lists, each read for 15 minutes by the caller whose page token names it; no caller of the copy holds a token of production's",
+	},
+	"issue_continuation_keys": {
+		Table: copyRuleOmit,
+		Why:   "the issue keys of the lists of issue_continuations, which go with them",
+	},
+	"issue_list_times": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "key",
+		KeyCols:     []string{"key"},
+		PKCols:      []string{"key"},
+		KeptBy:      "issues_issue_list_times_insert, issues_issue_list_times_update",
+		Why:         "the times each issue list is ordered by, beside the issue's key, which the triggers of issues write for each replica as the copy writes its issue",
+	},
+	"artifact_version_pass_owed": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		PKCols:   []string{"artifact_id"},
+		Why: "the documents whose older versions the server's version pass has still to store as deltas; the multiply pauses the trigger of artifact_versions that marks a document " +
+			"(copyQuietTables), so each replica is owed as its source is, and the server works through production's backlog at the multiple",
+	},
+	"artifact_version_pass_sweep": {
+		Table: copyRuleGlobal,
+		Why: "the version pass's one sweep row, which only its migration inserts and which the pass reads its progress from; an unfinished sweep starts again (settleNewerTables), " +
+			"since a replica's id can sort before the cursor",
+	},
+	"workflow_step_order": {
+		Table: copyRuleOmit,
+		Why: "each task's runs in their order, which triggers of workflow_nodes and workflow_tuples keep; written again after the multiply from the copy's own runs by the server's " +
+			"function (settleNewerTables), so that each run counts once",
+	},
+	"workflow_step_groups": {
+		Table: copyRuleOmit,
+		Why:   "each task's first run and number of runs, which the trigger of workflow_step_order keeps; written again with it (settleNewerTables)",
+	},
+	"workflow_step_counts": {
+		Table: copyRuleOmit,
+		Why:   "each issue's number of runs, which the trigger of workflow_step_order keeps; written again with it (settleNewerTables)",
+	},
+	"workflow_step_fill": {
+		Table:    copyRuleGlobal,
+		UUIDCols: []string{"after_id"},
+		Why: "the one progress row of the workflow step order's fill, which only its migration inserts and the server reads at boot; kept as the clone holds it, since a fill that goes on " +
+			"finds each later run in its order already and changes no row",
 	},
 }
