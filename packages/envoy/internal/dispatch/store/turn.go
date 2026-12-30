@@ -366,6 +366,9 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 			_ = tx.Tx.Rollback(ctx)
 		}
 		w.queue.giveBack(w.turn)
+		if w.step != nil && tx != nil {
+			w.queue.yield(w.turn)
+		}
 	}()
 	known := w.queue.knownInOrder(w.turn)
 	if len(known) > 0 && !inLine && !w.queue.claimKnown(w.turn, false) {
@@ -667,12 +670,13 @@ func (t *turnTx) tryAndRead(ctx context.Context, q OwnerLocker, locks []turnLock
 		_ = results.Close()
 		return fmt.Errorf("try %s: %w", locks[0].name(), err)
 	}
-	for _, lock := range locks {
-		if !slices.Contains(held, lock.tryAnswer()) {
-			t.busy, t.elsewhere = true, lock
-			_ = results.Close()
-			return errTurnBusy
-		}
+	if missing := slices.DeleteFunc(slices.Clone(locks), func(lock turnLock) bool {
+		return slices.Contains(held, lock.tryAnswer())
+	}); len(missing) > 0 {
+		t.busy, t.elsewhere = true, missing[0]
+		t.writer.queue.noteBusy(t.writer.turn, missing)
+		_ = results.Close()
+		return errTurnBusy
 	}
 	t.writer.noteHeld()
 	if read != nil {
