@@ -283,6 +283,10 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 							ct.Members = append(ct.Members, m.Number)
 						}
 					}
+				} else if staging && f.Version == FailedTargetsVersion && t.WholeTree {
+					for _, m := range members {
+						ct.Members = append(ct.Members, m.Number)
+					}
 				} else {
 					inputs := make(map[string]bool, len(t.Inputs))
 					for _, p := range t.Inputs {
