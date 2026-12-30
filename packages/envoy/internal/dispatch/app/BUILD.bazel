@@ -6,8 +6,10 @@ go_library(
     name = "app",
     srcs = [
         "all_routes.go",
+        "bridge_testhooks.go",
         "compose.go",
         "modules.go",
+        "modules_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
     visibility = ["//packages/envoy:__subpackages__"],
