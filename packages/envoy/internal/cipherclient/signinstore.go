@@ -182,23 +182,44 @@ func (s SignInStore) whileWriteLocked(write func(signInDirectory) error) error {
 }
 
 func (s SignInStore) Write(record SignInRecord) error {
-	return s.whileWriteLocked(func(dir signInDirectory) error {
+	_, err := s.Replace(record)
+	return err
+}
+
+// Replace saves a fresh login and returns the key thumbprints of the sign-ins it supersedes.
+func (s SignInStore) Replace(record SignInRecord) ([]string, error) {
+	var earlierKeys []string
+	err := s.whileWriteLocked(func(dir signInDirectory) error {
 		name := signInFileName(record.Person)
-		if _, err := dir.root.Lstat(name); errors.Is(err, os.ErrNotExist) {
-			records, err := dir.list()
-			if err != nil {
-				return err
+		records, err := dir.list(name)
+		if err != nil {
+			return err
+		}
+		if existing, err := dir.read(name); err == nil {
+			if signInFileName(existing.Person) != name {
+				return fmt.Errorf("the sign-in file in %s belongs to another person", SignInStoreName)
 			}
-			current, err := matchingSignIn(records, strings.TrimSpace(record.Person))
-			if err != nil {
-				return err
+			records = append(records, existing)
+		}
+		if err := dir.write(name, record.Person, record); err != nil {
+			return err
+		}
+		for _, earlier := range records {
+			if signInFileName(earlier.Person) != name {
+				continue
 			}
-			if current.fileName != "" {
-				name = current.fileName
+			if earlier.fileName != name {
+				if err := dir.root.Remove(earlier.fileName); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("remove a superseded sign-in from %s: %w", SignInStoreName, redact.File(err))
+				}
+			}
+			if earlier.Thumbprint != "" && !slices.Contains(earlierKeys, earlier.Thumbprint) {
+				earlierKeys = append(earlierKeys, earlier.Thumbprint)
 			}
 		}
-		return dir.write(name, record.Person, record)
+		return nil
 	})
+	return earlierKeys, err
 }
 
 // UpdateEnrollment stores a renewed enrollment only while the same login still holds.
@@ -217,7 +238,7 @@ func (s SignInStore) updateEnrollment(prior SignInRecord, enrollment string, bou
 	}
 	var renewed SignInRecord
 	err := s.whileWriteLocked(func(dir signInDirectory) error {
-		records, err := dir.list()
+		records, err := dir.list("")
 		if err != nil {
 			return err
 		}
@@ -322,17 +343,17 @@ func (s SignInStore) List() ([]SignInRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	return dir.list()
+	return dir.list("")
 }
 
-func (s signInDirectory) list() ([]SignInRecord, error) {
+func (s signInDirectory) list(except string) ([]SignInRecord, error) {
 	entries, err := fs.ReadDir(s.root.FS(), ".")
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", SignInStoreName, redact.File(err))
 	}
 	var records []SignInRecord
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		if entry.Name() == except || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
 		record, err := s.read(entry.Name())
@@ -359,9 +380,14 @@ func chooseSignIn(records []SignInRecord, person string) (SignInRecord, error) {
 	case len(records) == 0:
 		return SignInRecord{}, ErrNoSignIn
 	case person != "":
-		match, err := matchingSignIn(records, person)
-		if err != nil {
-			return SignInRecord{}, err
+		var match SignInRecord
+		for _, record := range records {
+			if strings.EqualFold(record.Person, person) {
+				if match.Person != "" {
+					return SignInRecord{}, fmt.Errorf("more than one record matches the selected person in %s", SignInStoreName)
+				}
+				match = record
+			}
 		}
 		if match.Person != "" {
 			return match, nil
@@ -374,19 +400,6 @@ func chooseSignIn(records []SignInRecord, person string) (SignInRecord, error) {
 		return SignInRecord{}, fmt.Errorf("%d people are signed in on this machine (%s), so this session must say which one it acts for: set %s to one of them",
 			len(records), namesOf(records), PersonVar)
 	}
-}
-
-func matchingSignIn(records []SignInRecord, person string) (SignInRecord, error) {
-	var match SignInRecord
-	for _, record := range records {
-		if strings.EqualFold(record.Person, person) {
-			if match.Person != "" {
-				return SignInRecord{}, fmt.Errorf("more than one record matches the selected person in %s", SignInStoreName)
-			}
-			match = record
-		}
-	}
-	return match, nil
 }
 
 func namesOf(records []SignInRecord) string {

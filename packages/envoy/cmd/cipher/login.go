@@ -127,18 +127,13 @@ func login(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
 		return err
 	}
 	store := cipherclient.SignIns(homeGetenv)
-	var earlierKey string
-	if approve {
-		if earlier, err := store.Read(store.Path(record.Person)); err == nil {
-			earlierKey = earlier.Thumbprint
-		}
-	}
-	if err := store.Write(record); err != nil {
+	earlierKeys, err := store.Replace(record)
+	if err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "%s is signed in on this machine (enrollment %s)\n", record.Person, idWords(base, record.EnrollmentID))
 	if approve {
-		if earlierKey != "" {
+		for _, earlierKey := range earlierKeys {
 			fmt.Fprintf(stderr, "Your earlier sign-in (%s) stays live. Revoke it in Dispatch's Settings.\n", redact.OneLine(shortKey(earlierKey)))
 		}
 		request := token.ApproveRequest
