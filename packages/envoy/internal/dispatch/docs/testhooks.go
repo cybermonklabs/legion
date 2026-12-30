@@ -657,6 +657,73 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	return nil
 }
 
+// SeededUpdateForTest is the update the seed of a new document stores for markdown: SeedText's
+// rendering and encoding (seedRendering, encodeDocumentTree), which an upload of a new document
+// appends as the document's one stored row. A seed draws its document's client id and every
+// block's id at random, so no two seeds of one markdown are equal byte for byte. The
+// memory-process test stores copies of it to fill the cold-read cache without uploading every
+// copy, and checks it against an upload with SeededUpdateAsStoredForTest.
+func SeededUpdateForTest(markdown string) ([]byte, error) {
+	return seededUpdateForTest(markdown, crdt.New(), nil)
+}
+
+// SeededUpdateAsStoredForTest is SeededUpdateForTest drawn as the seed that stored stored was
+// drawn: with the client id stored names and, block by block, the ids its blocks hold. It errs
+// where stored names other than one client or holds another count of blocks than markdown's
+// seed. It equals stored, byte for byte, exactly where markdown's seed stores what stored holds
+// but for those draws.
+func SeededUpdateAsStoredForTest(markdown string, stored []byte) ([]byte, error) {
+	doc := crdt.New()
+	if err := crdt.ApplyUpdateV1(doc, stored, nil); err != nil {
+		return nil, fmt.Errorf("decode the stored update: %w", err)
+	}
+	clients := doc.StateVector()
+	if len(clients) != 1 {
+		return nil, fmt.Errorf("the stored update names %d clients, want the one a seed writes as", len(clients))
+	}
+	var client crdt.ClientID
+	for id := range clients {
+		client = id
+	}
+	tree, err := treeOf(doc)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored update's tree: %w", err)
+	}
+	var ids []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return seededUpdateForTest(markdown, crdt.New(crdt.WithClientID(client)), ids)
+}
+
+// seededUpdateForTest encodes markdown's seed into doc, its blocks taking ids in order where ids
+// is not nil.
+func seededUpdateForTest(markdown string, doc *crdt.Doc, ids []string) ([]byte, error) {
+	seeded, _, err := seedRendering(markdown, notInTransaction)
+	if err != nil {
+		return nil, err
+	}
+	if ids != nil {
+		var blocks []*pmdoc.Node
+		pmdoc.Walk(seeded.tree, func(node *pmdoc.Node) bool {
+			if node.ID() != "" {
+				blocks = append(blocks, node)
+			}
+			return true
+		})
+		if len(blocks) != len(ids) {
+			return nil, fmt.Errorf("the seed holds %d blocks with an id, the stored update %d", len(blocks), len(ids))
+		}
+		for index, block := range blocks {
+			block.SetID(ids[index])
+		}
+	}
+	return encodeDocumentTreeInto(doc, seeded.tree, nil, nil)
+}
+
 // DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
 // memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
 // without duplicating the cache's accounting.

@@ -302,7 +302,7 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 	t.Helper()
 	ctx := context.Background()
 	through := persistence.Version(head)
-	stored, err := documentThrough(ctx, nil, artifactID, through, storedUpdates(ctx, holder, artifactID, through, nil), maxUpdateItems)
+	stored, err := documentThrough(ctx, nil, artifactID, through, storedUpdates(holder, artifactID, through, nil), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}
@@ -317,7 +317,7 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 		t.Fatalf("write the document as task B: %v", err)
 	}
 	folding := persistence.Version(writtenAt)
-	state, _, misread, err := fold(ctx, storedUpdates(ctx, holder, artifactID, folding, nil), maxUpdateItems)
+	state, _, misread, err := fold(ctx, storedUpdates(holder, artifactID, folding, nil), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("fold the document's history: %v", err)
 	}
