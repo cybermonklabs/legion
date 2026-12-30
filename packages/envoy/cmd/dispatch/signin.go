@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -20,8 +19,6 @@ import (
 )
 
 const googleIssuer = "https://accounts.google.com"
-
-var iapAudienceShape = regexp.MustCompile(`^/projects/[0-9]+/\S+$`)
 
 func signInClientSettings(boot bootConfig) []struct{ name, value string } {
 	return []struct{ name, value string }{
