@@ -438,17 +438,20 @@ type cutOffCreate struct {
 	sessionID, streamID string
 	asked, later        uint64
 	answer              subscribeAnswer
+	met                 *metrics.Registry
 }
 
 func startCutOffCreate(t *testing.T, sessionID string, asksLater bool, whileSent func(c *cutOffCreate)) *cutOffCreate {
 	t.Helper()
 	url, subject := testnats.URL(t), contracts.LegacyAgentSubject(sessionID)
 	create := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+fixedConsumerName(t, sessionID))
-	rig := startUnownedRelayRig(t, newSessionConsumerRigWithConnectionsAt(t, relayRigClient(t, url), url, create.URL(), nil, nil, time.Now), url, nil)
+	consumers, met := newSessionConsumerRigWithConnectionsAt(t, relayRigClient(t, url), url, create.URL(), nil, nil, time.Now), metrics.New()
+	consumers.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
+	rig := startUnownedRelayRig(t, consumers, url, nil)
 	fake := clocktest.New(time.Now())
 	rig.deps.clock, rig.deps.consumers.clock = fake, fake
 	rig.relays.clock = clocktest.WithNow(clocktest.New(time.Unix(0, 0)), time.Now)
-	c := &cutOffCreate{relayRig: rig, sessionID: sessionID, streamID: rig.streamID(t)}
+	c := &cutOffCreate{relayRig: rig, sessionID: sessionID, streamID: rig.streamID(t), met: met}
 	rig.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
 	c.asked, c.later = rig.store(t, subject), rig.store(t, subject)
 	resume := c.asked - 1
@@ -483,8 +486,6 @@ func (c *cutOffCreate) makeAt(t *testing.T, start uint64) {
 func TestASessionThatAsksForAnEarlierStartOnceItsLateConsumerStandsGetsIt(t *testing.T) {
 	t.Parallel()
 	c := startCutOffCreate(t, "ses_earlier_once_made", true, nil)
-	met := metrics.New()
-	c.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
 	c.makeAt(t, c.later)
 
 	again := c.subscribe(t, consumerResumeRegistration(c.sessionID, "epoch-2", c.streamID, c.asked-1))
@@ -492,7 +493,7 @@ func TestASessionThatAsksForAnEarlierStartOnceItsLateConsumerStandsGetsIt(t *tes
 	if start := c.startSeq(t, c.sessionID); start != c.asked {
 		t.Errorf("the consumer of %s starts at %d, want %d, the start that the session asked for", c.sessionID, start, c.asked)
 	}
-	requireCounts(t, met, outcomeCounts{consumerRestartsMetric + `{reason="repair"}`: 1, consumerRestartsMetric + `{reason="lost"}`: 0})
+	requireCounts(t, c.met, outcomeCounts{consumerRestartsMetric + `{reason="repair"}`: 1, consumerRestartsMetric + `{reason="lost"}`: 0})
 }
 
 func TestASessionUsesAnEarlierConsumerOfAnotherCallWhileItsOwnCreateIsUnderWay(t *testing.T) {
