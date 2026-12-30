@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -38,7 +40,7 @@ func inboxReplyMatchQuery(source, mark string) string {
 		  and ` + inboxsql.ThreadVisible("owner.project_key", "(select arg from reply_visibility)") + `
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
 		  and ($8::text[] is null or case owner.kind
-			when 'ask' then (select ` + inboxsql.AskThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
+			when 'ask' then (select a.type from ` + askrows.Judged(askrows.ID, askrows.Type) + ` a where a.id = m.thread_id)
 			else owner.kind end = any($8::text[]))
 	), subjects as (
 		select distinct o.issue_key as key
@@ -107,7 +109,7 @@ const inboxReadMarkAgentReplies = `
 const inboxReadStatementTimeout = 10 * time.Second
 
 func (s *server) boundInboxStatements() string {
-	return fmt.Sprintf("set local statement_timeout = '%dms'", cmp.Or(s.inboxStatementBound, inboxReadStatementTimeout).Milliseconds())
+	return fmt.Sprintf("set local statement_timeout = '%dms'", cmp.Or(s.InboxStatementBound, inboxReadStatementTimeout).Milliseconds())
 }
 
 type inboxReadRequest struct {
@@ -146,13 +148,13 @@ func newInboxReadThreads() inboxReadThreads {
 }
 
 func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	var input inboxReadRequest
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.markInboxReadUnder(w, r, actor, input.ReadThrough, func() (inboxReadScope, error) {
@@ -161,13 +163,13 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) markInboxReadByType(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	var input inboxTypedReadRequest
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.markInboxReadUnder(w, r, actor, input.ReadThrough, func() (inboxReadScope, error) {
@@ -180,25 +182,25 @@ func (s *server) markInboxReadUnder(
 	scopeOf func() (inboxReadScope, error),
 ) {
 	if readThrough == nil {
-		writeError(w, r, apicode.InvalidState, "read_through is required")
+		core.WriteError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
-	if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", readThrough); err != nil {
-		s.writeHandlerError(w, r, err)
+	if _, err := parseAgentStateCutoff(s.Clock().Now(), "read_through", readThrough); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	scope, err := scopeOf()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	marked, events, err := s.markInboxReadThreads(r, actor, *readThrough, scope)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), events...)
-	WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
+	s.Publish(r.Context(), events...)
+	core.WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
 }
 
 // markInboxReadThreads is the one transaction: it reads the threads, takes their owners, writes
@@ -395,14 +397,14 @@ func (s *server) markInboxReadThreads(
 ) (int, []model.Event, error) {
 	ctx := r.Context()
 	if scope.wantsReplyThreads() {
-		credential, err := s.requestCredentialArgument(r)
+		credential, err := s.RequestCredentialArgument(r)
 		if err != nil {
 			return 0, nil, err
 		}
 		scope.replyCredential = credential
 	}
 	login := model.CanonicalLogin(actor.ID)
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -410,7 +412,7 @@ func (s *server) markInboxReadThreads(
 	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
 		return 0, nil, fmt.Errorf("bound the mark-all's statements: %w", err)
 	}
-	if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
+	if err := core.LockPersonMarks(ctx, tx, login, core.MarksBesideTheInbox); err != nil {
 		return 0, nil, err
 	}
 	read, err := readInboxReadThreads(ctx, tx, actor, login,
@@ -431,7 +433,7 @@ func (s *server) markInboxReadThreads(
 		}
 		marked += projects.marked
 		for _, project := range projects.keys {
-			events = append(events, projectOwner(project).event(
+			events = append(events, core.ProjectOwner(project).Event(
 				"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login},
 			))
 		}
@@ -455,12 +457,12 @@ func (s *server) commitInboxMarks(
 	if len(events) == 0 {
 		return 0, nil, tx.Rollback(ctx)
 	}
-	if err := s.deps.Events.LockOwners(ctx, tx, events...); err != nil {
+	if err := s.Deps.Events.LockOwners(ctx, tx, events...); err != nil {
 		return 0, nil, fmt.Errorf("lock the changed threads' projects: %w", err)
 	}
 	appended := make([]model.Event, 0, len(events))
 	for _, event := range events {
-		written, err := s.appendEvent(ctx, tx, event)
+		written, err := s.AppendEvent(ctx, tx, event)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -485,7 +487,7 @@ func readInboxReadThreads(
 		}
 	}
 	if scope.wantsAgentThreads() {
-		args := append(unreadDirectRepliesArgs(actor.ID, nil), mark)
+		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), mark)
 		if err := readInboxAgentRows(ctx, tx, &read, agentThreads, args); err != nil {
 			return read, err
 		}

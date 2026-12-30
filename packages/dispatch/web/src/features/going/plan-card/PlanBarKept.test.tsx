@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { askOpenRun, forgetOpenAsk, openRunAsked } from "../open-ask";
 import {
   ASKED,
   astrolabe,
@@ -38,6 +39,7 @@ beforeEach(() => {
 afterEach(() => {
   realClock();
   resetKeptRun();
+  forgetOpenAsk();
 });
 
 const REVIEW = "/api/v2/going-runs/run-1/plan-review";
@@ -350,6 +352,43 @@ test("a run Escape stops before Dispatch gives its id is stopped once the id com
     await flush();
     expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([{ state: "stopped" }]);
     expect(screen.queryByTestId("plan-run")).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a chip on the page opens the run it names, not the list of kept runs", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    bar.reopen();
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    act(() => {
+      askOpenRun("run-1");
+    });
+    await flush();
+    expect(screen.getByRole("region", { name: "Plan" }).textContent).toContain(
+      "3 changes on 2 issues"
+    );
+    expect(openRunAsked()).toBeUndefined();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a chip naming a run the person does not keep opens nothing", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    bar.reopen();
+    await flush();
+    act(() => {
+      askOpenRun("run-9");
+    });
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    expect(keptLine()).not.toBeNull();
   } finally {
     bar.restore();
   }

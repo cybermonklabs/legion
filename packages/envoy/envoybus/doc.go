@@ -3,4 +3,7 @@
 // room, PrivateProjects writes the list of private projects, and RoleService asks Envoy's role
 // service under a reply prefix of Dispatch's own. The ids of a send to a role are here too, since
 // Envoy reads them back.
+//
+// PrivacyAnswer writes whether anything is private, and SessionAccess answers the listeners' questions
+// about a session.
 package envoybus

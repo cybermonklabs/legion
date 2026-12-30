@@ -24,8 +24,9 @@ commands:
                    writes tokens.json (mode 600)
   seed-issue-lists the issue list's corpus of dispatch://INFRA-7548 (issuelistseed.Seed, Production: 17,502
                    issues in 25 projects, the largest of 7,558; -profile tenfold, ten times the data:
-                   163,710 issues, the largest project of 75,580) by SQL; writes issue-list-corpus.json
-                   and prints the counts it reads back
+                   163,710 issues, the largest project of 75,580; with -issues n, ProductionAt(n): those
+                   projects scaled to n) by SQL; writes issue-list-corpus.json and prints the counts it
+                   reads back
   seed-tokens      one personal agent token for each of person-0 to person-6 through Dispatch, the
                    token half of seed-lists; writes tokens.json (mode 600)
   probe            one write of each kind of a step's write mix and one read with each identity, on
@@ -43,6 +44,11 @@ commands:
   issue-list-totals
                    c-v2-tenfold's totals after the window: each page's total beside its form's
                    count by SQL, each form's verdict into -json and their table on stdout
+  continuation-cost
+                   the continued /api/v2 issue lists timed as one caller, one request at a time,
+                   against a Dispatch on loopback, and what the server's own executions read of the
+                   continuation tables; writes summary.json and report.md as each phase ends and
+                   judges the run; exit 1 on a failed verdict
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   refs-census      measure ordinary and largest inbound references through Dispatch's API
@@ -158,6 +164,8 @@ func main() {
 		err = runIssueListForms(os.Args[2:])
 	case "issue-list-totals":
 		err = runIssueListTotals(os.Args[2:])
+	case "continuation-cost":
+		err = runContinuationCost(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":

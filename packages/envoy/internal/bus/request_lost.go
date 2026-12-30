@@ -123,6 +123,13 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 	return bounded, func() { cancel(nil) }
 }
 
+// EndsWithConnection returns ctx, ended also once the connection that conn now has is lost or
+// closed, with ErrRequestLostWithConnection as its cause. It is for a request on a connection that
+// no Client owns: nats.go leaves such a request waiting for an answer that can no longer come.
+func EndsWithConnection(ctx context.Context, conn *nats.Conn) (context.Context, context.CancelFunc) {
+	return connWatch{conn: conn, life: lifeOf(conn).settled()}.bound(ctx)
+}
+
 func (c *Client) lifeEndGateForTest() {
 	if c != nil && c.lifeEndGate != nil {
 		c.lifeEndGate()

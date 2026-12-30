@@ -657,10 +657,14 @@ func (r *heldMergeCloseLive) requireFoldState(c *heldMergeChild, seq int64, clos
 	wantPhase, wantStatus, wantTask := phase.Verifying, "testing", record.TaskWaiting
 	if closed {
 		var got api.Issue
-		if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
-			got = r.issue(c.key)
+		if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, r.d.stateMeets(func(s api.State) bool {
+			issue, ok := s.Issues[c.key]
+			if !ok {
+				r.t.Fatalf("the state records no issue %s", c.key)
+			}
+			got = issue
 			return got.Phase == phase.Done && got.Status == record.DoneStatus && got.Slot == nil && got.Generation == 1
-		}) {
+		})) {
 			r.fails("g-native-fold", "%s with slot %v after the committed cancellation", describeChild(c, got), got.Slot)
 		}
 		wantPhase, wantStatus, wantTask = phase.Done, record.DoneStatus, record.TaskLeft

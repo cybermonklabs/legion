@@ -24,7 +24,7 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, MD_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -121,7 +121,9 @@ function setViewport(width: number): void {
       addEventListener: () => {},
       addListener: () => {},
       dispatchEvent: () => true,
-      matches: query === COMPACT_VIEWPORT_QUERY && width < 1280,
+      matches:
+        (query === COMPACT_VIEWPORT_QUERY && width < 1280) ||
+        (query === MD_VIEWPORT_QUERY && width >= 768),
       media: query,
       onchange: null,
       removeEventListener: () => {},
@@ -259,16 +261,62 @@ test("the issue page on a phone opens the bar with one tap of its own header", a
   try {
     const search = await screen.findByRole("button", { name: "Search and actions" });
     expect(search.getAttribute("aria-expanded")).toBe("false");
-    expect(search.getAttribute("title")).toBe("Search and actions");
-    expect(search.className).toContain("touch-floor:before:min-h-11");
+    expect(search.getAttribute("title")).toBeNull();
+    const navigation = screen.getByRole("button", { name: "Open navigation" });
+    expect(search.className, "the look of Search beside Open navigation").toBe(
+      navigation.className
+    );
     const row = search.parentElement;
     expect(row?.className).toContain("flex-wrap");
-    expect(row?.className).toContain("md:flex-nowrap");
+    expect(row?.className).not.toContain("flex-nowrap");
+    expect(row?.className).toContain("[&>[data-details]]:ml-auto");
+    expect(row?.querySelector(":scope > .flex-1")).toBeNull();
+    expect(row?.className).toContain("gap-y-3");
     const crumb = [...(row?.querySelectorAll("span") ?? [])].find(
       (one) => one.textContent === "CORE"
     );
     expect(crumb?.className).not.toContain("hidden");
-    expect(crumb?.parentElement?.className).toContain("md:overflow-hidden");
+    expect(crumb?.parentElement?.className).toContain("gap-y-3");
+    await user.click(search);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
+});
+
+test("the issue page beside the rail starts its header row with the project, not a Search control", async () => {
+  renderShellAt(1440, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  try {
+    const details = await screen.findByTestId("issue-details-control");
+    const row = details.parentElement;
+    expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
+    expect(row?.querySelector('[aria-label="Open navigation"]')).toBeNull();
+    expect(row?.firstElementChild?.textContent?.startsWith("CORE")).toBe(true);
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
+});
+
+test("beside the new issue page the icon rail's Search opens the bar in one press, with no tooltip", async () => {
+  const user = userEvent.setup();
+  renderShellAt(1024, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  try {
+    const rail = await screen.findByTestId("icon-rail");
+    const search = within(rail).getByRole("button", { name: "Search and actions" });
+    expect(search.getAttribute("title")).toBeNull();
+    expect(search.getAttribute("aria-expanded")).toBe("false");
     await user.click(search);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
   } finally {

@@ -320,6 +320,7 @@ export const textPrimaryOnSuccessCallout = "text-ink-primary";
 export const calloutInfoBorder = "border-callout-info-line";
 export const calloutInfoBg = "bg-callout-info";
 export const calloutInfoTitleText = "text-callout-info-title";
+export const commandBarWaitBorder = "border-l-callout-info-line";
 export const inlineWarningText = "text-warning-ink";
 
 registerText("danger callout text", CALLOUT_DANGER_TEXT, CALLOUT_DANGER_BG);

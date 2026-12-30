@@ -1,0 +1,91 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func LiveDaemonToken(jkt string) ciphertoken.Introspection {
+	token := apitest.LiveNamedToken(jkt)
+	token.Session, token.Scope = core.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject, ciphertoken.ScopeLegionStatus
+	return token
+}
+
+func LiveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
+	token := apitest.LiveNamedToken(jkt)
+	token.Session, token.Scope, token.Projects = core.LegionDaemonSessionPrefixForTest+key, ciphertoken.ScopeLegionStatus, []string{key}
+	return token
+}
+
+type BrokerCaller struct {
+	Caller *ciphertokentest.Caller
+	Jkt    string
+}
+
+func NewBrokerCaller(t *testing.T) *BrokerCaller {
+	t.Helper()
+	caller := ciphertokentest.NewCaller(t)
+	return &BrokerCaller{Caller: caller, Jkt: caller.JKT()}
+}
+
+func (c *BrokerCaller) Presenting(t *testing.T, method, path, token string, body any) *http.Request {
+	t.Helper()
+	signed := c.Caller.Signed(t, method, apitest.TestServerURL+path, token)
+	return apitest.BrokerRequest(t, method, path, body, signed.Header.Get("Authorization"), signed.Header.Get("DPoP"))
+}
+
+func (c *BrokerCaller) PresentingUpload(t *testing.T, path, token, filename, contentType string, content []byte) *http.Request {
+	t.Helper()
+	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": filename}, filename, contentType, content)
+	if err != nil {
+		t.Fatalf("build the upload: %v", err)
+	}
+	signed := c.Caller.Signed(t, http.MethodPost, apitest.TestServerURL+path, token)
+	request := httptest.NewRequest(http.MethodPost, path, body)
+	request.RemoteAddr = apitest.BrokerTestAddress
+	request.Header.Set("Content-Type", bodyType)
+	request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+	request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+	return request
+}
+
+type BrokerTokenRig struct {
+	Handler  http.Handler
+	Deps     core.Deps
+	Database *store.Store
+	Broker   *ciphertokentest.StubBroker
+	Served   *api.ServerForTest
+}
+
+func NewBrokerTokenRig(t *testing.T, options ...func(*ciphertoken.Options)) *BrokerTokenRig {
+	t.Helper()
+	return NewBrokerTokenRigOn(t, TestServerOptions{}, options...)
+}
+
+func NewBrokerTokenRigOn(t *testing.T, serving TestServerOptions, options ...func(*ciphertoken.Options)) *BrokerTokenRig {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	options = append([]func(*ciphertoken.Options){func(opts *ciphertoken.Options) {
+		opts.Origins = slices.Concat(opts.Origins, serving.ServedOrigins)
+	}}, options...)
+	serving.BrokerTokens = apitest.StubBrokerTokens(t, broker, options...)
+	handler, database, deps, served := NewRegisteredTestServer(t, serving)
+	return &BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served}
+}
+
+func (r *BrokerTokenRig) Serve(request *http.Request) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	r.Handler.ServeHTTP(response, request)
+	return response
+}

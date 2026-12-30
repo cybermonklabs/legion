@@ -63,8 +63,15 @@ export interface Reopening {
   readonly path?: string;
 }
 
+export interface LineAsked {
+  readonly context: unknown;
+  readonly words: string;
+}
+
 export interface Bar {
   readonly answers: Map<string, Answer>;
+  readonly lineAnswer: { current: (words: string) => Promise<{ line: string }> };
+  readonly linesAsked: LineAsked[];
   readonly onClose: Mock<() => void>;
   readonly readFault: { current: unknown };
   readonly readHold: { current: Promise<void> | undefined };
@@ -145,10 +152,23 @@ export function openBar({
     can_change: canChange,
     model_configured: false,
   };
+  const linesAsked: LineAsked[] = [];
+  const lineAnswer: {
+    current: (words: string) => Promise<{ line: string; decided: boolean }>;
+  } = {
+    current: () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such route" })),
+  };
   const spies = [
     spyOn(api, "search").mockResolvedValue(searchAnswer([...hits])),
     spyOn(api, "getGoingCapability").mockResolvedValue(capability),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
+    spyOn(api, "nameGoingLine").mockImplementation((async (input: {
+      readonly context: unknown;
+      readonly words: string;
+    }) => {
+      linesAsked.push({ context: input.context, words: input.words });
+      return lineAnswer.current(input.words);
+    }) as typeof api.nameGoingLine),
     spyOn(api, "send").mockImplementation((async (
       request: WriteRequest,
       bounds?: { readonly key?: string }
@@ -198,6 +218,8 @@ export function openBar({
   let view = palette();
   return {
     answers,
+    lineAnswer,
+    linesAsked,
     onClose,
     readFault,
     readHold,

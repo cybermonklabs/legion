@@ -32,9 +32,26 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=ch
 
 `e2e/going-plan-wait.e2e.ts`, `e2e/going-plan-choices.e2e.ts`, `e2e/going-plan-carry.e2e.ts` and `e2e/going-plan-reopen.e2e.ts` hold the later turns a reader of the card asked for: the wait before Approve beginning again for a corrected plan, a correction that proposes another value for an unticked change, an untick through a second correction and through a stop and its Continue, and a follow-up typed on an earlier result the person reopened. Their targets are `e2e_going_plan_wait`, `e2e_going_plan_choices`, `e2e_going_plan_carry` and `e2e_going_plan_reopen`.
 
-`e2e/going-bar-phone.e2e.ts` is what a finger can reach: one tap on the Search of the compact header and of the issue page's own header, a tap 13 px beside a tick, the hit height around a tick's label against the height the box is drawn, and the Close a narrow page draws. Its target is `e2e_going_bar_phone`, and it runs on chromium as well, where the Close must be absent. Its last row reads the outline issue page, `/issues/<KEY>?issue_page=new`, under a six-letter project key: the top of Details and the top of Search are the same, the identity row they sit in is one line, and no point inside Details answers as the Search button. On the page before that row was kept to one line, Details sat 28 px lower.
+`e2e/going-bar-phone.e2e.ts` is what a finger can reach: the default issue page opens the bar from the navigation drawer, because neither the compact header nor that page draws a Search of its own; one tap on the outline issue page's own Search opens it; a tap 13 px beside a tick, the hit height around a tick's label against the height the box is drawn, and the Close a narrow page draws. Its target is `e2e_going_bar_phone`, and it runs on chromium as well, where the Close must be absent. Its last row reads the identity row of the outline issue page, `/issues/<KEY>?issue_page=new`, at 320, 360 and 390 px under a three-letter and a ten-letter project key: no control in that row answers for a point of another, and Details lies whole inside the window. The row may wrap, so Details may sit on a second line. Before the row had a 12 px line gap below md, the 44 px target around Search covered part of Details at 390 to 430 px.
 
 `e2e/going-stop-id.e2e.ts` is Stop pressed on a correction the server has not named yet: with the browser's network held at a second of latency, the run has no id when the press lands, so the card must stay, Continue must be offered, and the plan the correction was changing must still be there when it is taken up again. Its target is `e2e_going_stop_id`, and it runs on a phone as well, where the same press is a tap. Its second row presses Continue the moment the stopped card offers it, before the stop has answered, and reads that the plan still holds the turn the correction was changing and that nothing says the conversation was dropped.
+
+`e2e/going-page-parts.e2e.ts` needs the same two switches. It is the page's side of the bar: a
+waiting plan drawn where its items stand (the issue list, the board, both issue pages, the
+Children tab and a document page), the page's own plan bar with its Approve and its Undo, and the
+chip that says how the run stands. Its rows that the planner cannot plan, a new child and a
+document's words, stand in for the server's answer to the run read with `page.route`, so the
+client's path is the real one. The rows navigate by pressing links, because the kept run is held
+in the page's memory: a reload loses it, and with it the chip and what the page drew.
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=chromium --project=iphone going-page-parts
+```
+
+`//packages/dispatch:e2e_going_page_parts` runs them so in CI. `e2e/going-history.e2e.ts` needs the same switches: the command bar's History of a conversation and a waiting plan opened and approved from the Inbox. `//packages/dispatch:e2e_going_history` runs it in CI.
+
+`e2e/going-first-line.e2e.ts` needs both switches as well: it types four sets of words, reads what `POST /api/v2/going-lines` answers for each, and expects the row on top to follow that answer. `//packages/dispatch:e2e_going_first_line` runs it in CI.
 
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 
@@ -57,6 +74,11 @@ For a spec you add or change, run the Bazel target that owns it at the proposed 
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+
+`bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index that `e2e/tools/lane-cost.ts` and `e2e/tools/selection-replay.ts` read with `--population`: each target that runs a browser spec, with its label, identity tags, stack (`real` when its data holds the Dispatch server's binaries, else `stub`), Playwright projects and spec files, and each spec file with the targets that run it or the reason none does.
+`e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target that runs a spec.
+`//packages/dispatch:spec_targets_test` fails on a spec file that no target runs and that names no reason in `e2e_population`'s `on_demand`, and on a target that runs no spec.
+A target that lists spec files and runs none, such as `e2e_cross_build_roster`, goes in `e2e_population`'s `discovery`: the index names it apart, with no project, and it covers no spec file.
 
 Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once:
 
