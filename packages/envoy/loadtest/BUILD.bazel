@@ -572,6 +572,7 @@ go_library(
         "search_pools.go",
         "search_profile.go",
         "search_record.go",
+        "search_recounts.go",
         "search_sampler.go",
         "search_times.go",
         "seed.go",
@@ -4136,6 +4137,31 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//pgtype",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude search_recounts_server_test.go
+# keep
+go_test(
+    name = "loadtest_recount_statements_test",
+    size = "small",
+    srcs = [
+        "search_recounts_server_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
+    services = ["postgres_pg_stat"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
     ],
 )
 
