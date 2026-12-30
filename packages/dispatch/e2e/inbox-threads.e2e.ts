@@ -1,18 +1,12 @@
 /** @stack real the drawer's own bar is read after a navigation cancels the first agents read, which
  *  a recording answers with the cancelled entry */
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { openAgents, setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { indexedBlockAsk } from "./editor";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { drawnBox, expectNoteOverTheHead } from "./head-note";
-import {
-  dragDividerTo,
-  headControls,
-  inboxPane,
-  inboxRow,
-  paneScroller,
-  selectRow,
-} from "./inbox-pane";
+import { headControls, inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   asSession,
@@ -269,7 +263,7 @@ function wordsUnderRefusal(card: Locator): Promise<{ read: string[]; under: stri
 }
 
 for (const { host, lines, width } of [
-  { host: "split pane", lines: 1, width: 1440 },
+  { host: "Threads tab", lines: 1, width: 1728 },
   { host: "split pane", lines: 2, width: 1024 },
   { host: "drawer", lines: 2, width: 390 },
 ] as const) {
@@ -291,12 +285,13 @@ for (const { host, lines, width } of [
     await page.setViewportSize({ height: 844, width });
     const at = `in the ${host} at ${width} px`;
     let card: Locator;
-    if (host === "split pane") {
-      await page.goto("/");
-      await selectRow(page, id);
-      if (lines === 1) {
-        await page.getByRole("button", { name: "Hide sidebar" }).click();
-        await dragDividerTo(page, 0);
+    if (host !== "drawer") {
+      if (host === "split pane") {
+        await page.goto("/");
+        await selectRow(page, id);
+      } else {
+        const tab = buildIssuePath({ key: issue.key, kind: "threads", record: thread });
+        await page.goto(`${tab}?threads=1`);
       }
       card = await headControls(page);
       await expect(
