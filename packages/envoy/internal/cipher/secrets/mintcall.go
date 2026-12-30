@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -133,6 +134,12 @@ func watchedMintCall(mint *mintRetry, client *http.Client, request *http.Request
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
 	for attempt := 1; ; attempt++ {
 		body, header, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil)
+		if errors.Is(err, serviceends.ErrEnded) || errors.Is(err, serviceends.ErrUnjudged) {
+			if attempt > 1 {
+				err = &attemptsError{err: err, attempts: attempt - 1}
+			}
+			return nil, err
+		}
 		if refused != nil {
 			if status := (*mintStatusError)(nil); errors.As(err, &status) {
 				refused(status.code, header, body, true)
@@ -174,6 +181,9 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, retry 
 		ctx, cancel = retry.attemptContext(request.Context())
 	}
 	defer cancel()
+	if err := serviceends.Judge(ctx); err != nil {
+		return nil, nil, err
+	}
 	var askedConnection, gotConnection atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GetConn: func(string) { askedConnection.Store(true) },

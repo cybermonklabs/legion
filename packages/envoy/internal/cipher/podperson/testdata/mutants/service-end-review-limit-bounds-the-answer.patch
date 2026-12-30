@@ -1,0 +1,16 @@
+# service-end-review-limit-bounds-the-answer: a TokenReview that was sent in time is given up while its answer is waited for.
+# package: ./internal/cipher/podperson/
+# must fail: TestAReviewLeavesInTimeOrNotAtAll/an_answer_that_takes_eight_seconds
+--- a/packages/envoy/internal/cipher/podperson/apiserver.go
++++ b/packages/envoy/internal/cipher/podperson/apiserver.go
+@@ -197,9 +197,7 @@
+ 				timer.Reset(left)
+ 			},
+ 			WroteRequest: func(sent httptrace.WroteRequestInfo) {
+-				if sent.Err == nil {
+-					timer.Stop()
+-				}
++				_ = sent
+ 			},
+ 		}), func() {
+ 			timer.Stop()

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -160,7 +161,7 @@ func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal,
 		}
 		checked, refusal := m.checkProfile(budget, mint, enr.ID, d.Name, source, served, target)
 		if !checked {
-			return false, nil
+			return false, refusal
 		}
 		if refusal != nil {
 			m.refusedBeforeApproval(enr.ID, d.Name, refusal)
@@ -179,7 +180,8 @@ func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal,
 // (NarrowingCheckSkippedMessage, one reason= of its own for each) and which leaves Create on the
 // path of a request no check ran for. That last rule is a requirement of its own: an outage at
 // GitHub must not stop every GitHub App request of the fleet, which is a larger failure than the
-// spent approval this check saves.
+// spent approval this check saves. checked is false with a refusal in one case: the caller has
+// ended (serviceends.ErrEnded), so nothing was decided about the profile and Create goes no further.
 //
 // Only two answers refuse the request: the profile's scope refused (secrets.ErrMintNarrowingRefused:
 // a cut that leaves no permission, or a bare token of an account the App has more than one
@@ -212,8 +214,13 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 		return true, m.narrowingCause(ctx, mint, name, served, value, scope)
 	case errors.Is(err, secrets.ErrMintNoInstallation):
 		return true, fmt.Errorf("%s: %w", name, err)
+	case errors.Is(err, serviceends.ErrEnded):
+		return false, err
 	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 		m.skippedNarrowingCheck(enrollmentID, name, "the check's time ran out, or its caller went away, before GitHub answered", err)
+		return false, nil
+	case errors.Is(err, serviceends.ErrUnjudged):
+		m.skippedNarrowingCheck(enrollmentID, name, "whether the caller has ended could not be read, so GitHub was not asked", err)
 		return false, nil
 	case errors.Is(err, secrets.ErrMintStoredValue):
 		why := "the stored value is not an App id and private key the minter can read"
@@ -292,6 +299,8 @@ func (m *Machine) narrowingCause(ctx context.Context, mint Minter, name string, 
 		switch err := m.checkMint(ctx, mint, name, served, value, &probe); {
 		case errors.Is(err, secrets.ErrMintNarrowingRefused):
 			return narrowingRepositoryRefusal(name, repository, scope.Accounts[0])
+		case errors.Is(err, serviceends.ErrEnded):
+			return err
 		case err != nil:
 			return narrowingCauseNotFound(name, scope)
 		}
