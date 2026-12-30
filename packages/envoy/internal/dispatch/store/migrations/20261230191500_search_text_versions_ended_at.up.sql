@@ -11,8 +11,12 @@
 --
 -- The trigger calls it for the items of each insert, so an insert of the release before, which does not name the column, has
 -- its ends too. Two inserts for one item at the same time do not see each other's rows and would both leave their version
--- open. The keyword fill, the only writer, inserts in a transaction that holds the row of search_text_versions_fill for
--- update, and so do the batches that write the ends of the versions stored before this migration (textversions.endsPass).
+-- open. Only the keyword fill inserts, in a transaction that holds the row of search_text_versions_fill for update, and so
+-- do the batches that write the ends of the versions stored before this migration (textversions.endsPass). The other
+-- writers change a version's text and words, never its start or its event_seq, so they leave each end right.
+--
+-- The fill factor leaves room in a page for the row whose end is written. An update that finds no room in its page moves the
+-- row, and then writes all the row's words into search_text_versions_search again.
 --
 -- ends_written is whether every row has its end. It is false for the row that this migration finds, until those batches have
 -- passed over every item, and true for a row written later: the fill writes a new row only with an emptied table, whose
@@ -24,6 +28,7 @@ set local lock_timeout = '500ms';
 lock table public.search_text_versions_fill, public.search_text_versions in access exclusive mode nowait;
 
 alter table public.search_text_versions add column ended_at timestamptz not null default 'infinity';
+alter table public.search_text_versions set (fillfactor = 85);
 alter table public.search_text_versions_fill add column ends_written boolean not null default false;
 alter table public.search_text_versions_fill alter column ends_written set default true;
 
