@@ -407,11 +407,11 @@ test("returning to Spec restores scroll after an access change clears issue list
   const label = "scroll-reset-check";
   const probeLabel = "scroll-access-probe";
   const query = `dispatch://issues?label=${label}`;
-  const document = await spec.seed(
+  const specDocument = await spec.seed(
     [`# ${heading}`, ...Array.from({ length: 8 }, () => query)].join("\n\n")
   );
   const verification = await seedIssueArtifact(
-    document.owner.issue,
+    specDocument.owner.issue,
     "verification.md",
     `# An access refresh probe\n\ndispatch://issues?label=${probeLabel}`,
     "verification"
@@ -432,7 +432,7 @@ test("returning to Spec restores scroll after an access change clears issue list
     keys.push(issue.key);
   }
   await page.setViewportSize({ width: 1440, height: 640 });
-  await openDocument(page, document, heading);
+  await openDocument(page, specDocument, heading);
   const panel = page.getByRole("tabpanel", { name: "Spec", exact: true });
   const tables = panel.getByRole("table", { name: `Issues: Label ${label} table` });
   await expect(tables).toHaveCount(8);
@@ -471,7 +471,7 @@ test("returning to Spec restores scroll after an access change clears issue list
     const returning = page.waitForRequest((request) => returningQuery(new URL(request.url())));
     await page.keyboard.press("t");
     await page.keyboard.press("s");
-    await expect(page).toHaveURL(document.path);
+    await expect(page).toHaveURL(specDocument.path);
     await returning;
     await expect(panel.getByText("Loading issues…", { exact: true }).first()).toBeVisible();
     await expect(rows(target)).toHaveCount(0);
