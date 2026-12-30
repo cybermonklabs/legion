@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,18 +15,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce: the base takes a reply below a comment that
-// names nobody as one for nobody. Where the thread began with one agent, that agent gets the reply
-// once all the same, as a mention in the thread's newest mode: below a New thread of release 1, to a
-// session or to a role, and below an old message, before the agent's first answer and after it. The
-// base holds the publisher, beside release 1 and then alone, after a rollback. A reply that names
-// somebody itself, one below a post that was sent to nobody, one below a comment that only names an
-// agent, an agent's own and one of release 1 with an empty list keep the mentions they were written
+// TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce: the base takes a reply below a comment as one
+// for nobody but whom it names. Where the thread began with one agent, that agent gets the reply once
+// all the same, as a mention: below a New thread of release 1, to a session or to a role, and below an
+// old message, before the agent's first answer and after it. A reply that names nobody goes in the
+// thread's newest mode. One that names another agent goes to both, in the mode its writer chose. The
+// base holds the publisher, beside release 1 and then alone, after a rollback. A reply that names the
+// thread's agent itself, one below a post that was sent to nobody, one below a comment that only names
+// an agent, an agent's own and one of release 1 with an empty list keep the mentions they were written
 // with.
 //
 // Production change that fails it: no name_recipient_of_older_reply on events, and an agent that has
-// not answered yet gets nothing, or one that leaves the mention out of the event, and an agent that
-// holds the issue or answered in the thread gets the reply a second time, as an ordinary copy.
+// not answered yet gets nothing; one that acts only where the reply names nobody, and a reply that
+// names another agent misses the thread's; or one that leaves a mention out of the event, and an agent
+// that holds the issue or answered in the thread gets the reply a second time, as an ordinary copy.
 func TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -38,7 +41,7 @@ func TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce(t *testing.T) {
 	threads := releaseOneAgentThreads(t, roll, base, head, issue)
 	roll.markPhase(t, "the threads")
 	beside := requireReleaseOneRepliesReachTheirAgents(t, roll, base, issue, releaseOneBaseSender, "beside release 1", threads)
-	requireReleaseOneRepliesLeftAlone(t, roll, base, head, issue, threads[0])
+	requireReleaseOneReplyRecipients(t, roll, base, head, issue, threads[0], threads[1])
 	roll.markPhase(t, "the replies beside release 1")
 	stop(t, head)
 	alone := requireReleaseOneRepliesReachTheirAgents(t, roll, base, issue, releaseOneBaseSender, "after the rollback", threads)
@@ -106,54 +109,95 @@ func postReleaseOneComment(t *testing.T, p *dispatchProcess, issue string, input
 	return releaseOneID(t, "a comment on "+issue, releaseOneCall(t, p, http.MethodPost, "/api/v1/issues/"+issue+"/comments", input, header), http.StatusCreated)
 }
 
+type releaseOneReply struct {
+	id, what, mode string
+	agents         map[string]string
+}
+
+// requireReleaseOneRepliesReachTheirAgents posts two replies of a person below each thread, one that
+// names nobody and one that names another agent in the next mode, which is the thread's newest mode
+// from then on. Each agent gets its one card and no ordinary copy.
 func requireReleaseOneRepliesReachTheirAgents(
 	t *testing.T, roll *releaseOneRoll, writer *dispatchProcess, issue, sender, when string, threads []releaseOneAgentThread,
-) []string {
+) []releaseOneReply {
 	t.Helper()
-	replies := make([]string, len(threads))
+	next := map[string]string{"steer": "aside", "aside": "btw", "btw": "steer"}
+	var replies []releaseOneReply
 	for index, thread := range threads {
-		replies[index] = postReleaseOneComment(t, writer, issue, map[string]any{"body": "It is the new one, " + when + ".", "reply_to": thread.root}, asReleaseOnePerson())
+		id := postReleaseOneComment(t, writer, issue, map[string]any{"body": "It is the new one, " + when + ".", "reply_to": thread.root}, asReleaseOnePerson())
+		replies = append(replies, releaseOneReply{id, "the base's reply " + when + " below " + thread.name, thread.mode, map[string]string{thread.target: thread.session}})
+		other, mode := releaseOneSessionID(), next[thread.mode]
+		id = postReleaseOneComment(t, writer, issue, map[string]any{
+			"body": "[@Osprey](dispatch://agent/" + other + ") can check it, " + when + ".", "reply_to": thread.root, "delivery": mode,
+		}, asReleaseOnePerson())
+		replies = append(replies, releaseOneReply{id, "the base's reply " + when + " that names another agent below " + thread.name, mode,
+			map[string]string{thread.target: thread.session, "session:" + other: other}})
+		threads[index].mode = mode
 	}
-	for index, thread := range threads {
-		reply, what := replies[index], "the base's reply "+when+" below "+thread.name
-		send := requireReleaseOneDeliveredOnce(t, roll, reply, thread.session, releaseOneOnTime, what)
-		if want := model.CommentMentionIdempotencyKey(reply, thread.target, thread.mode, 1); send.key != want || send.sender != sender {
-			t.Errorf("%s was sent by %s under %s, want %s under %s", what, send.sender, send.key, sender, want)
-		}
-		frame, payload := decodeReleaseOneFrame(t, send)
-		if attempt, mode := string(frame.Delivery["attempt"]), string(frame.Delivery["mode"]); attempt != "1" || mode != `"`+thread.mode+`"` {
-			t.Errorf("the card of %s names attempt %s in mode %s, want attempt 1 in %s", what, attempt, mode, thread.mode)
-		}
-		var mentions []model.Mention
-		if err := json.Unmarshal(payload["mentions"], &mentions); err != nil || len(mentions) != 1 || mentions[0].Target != thread.target || mentions[0].Delivery != thread.mode {
-			t.Errorf("the event of %s mentions %s (%v), want %s in %s", what, payload["mentions"], err, thread.target, thread.mode)
+	ids := make([]string, len(replies))
+	for index, reply := range replies {
+		ids[index] = reply.id
+		named := slices.Sorted(maps.Keys(reply.agents))
+		for _, target := range named {
+			what := reply.what + ", to " + target
+			send := requireReleaseOneDeliveredOnce(t, roll, reply.id, reply.agents[target], releaseOneOnTime, what)
+			if want := model.CommentMentionIdempotencyKey(reply.id, target, reply.mode, 1); send.key != want || send.sender != sender {
+				t.Errorf("%s was sent by %s under %s, want %s under %s", what, send.sender, send.key, sender, want)
+			}
+			frame, payload := decodeReleaseOneFrame(t, send)
+			if attempt, mode := string(frame.Delivery["attempt"]), string(frame.Delivery["mode"]); attempt != "1" || mode != `"`+reply.mode+`"` {
+				t.Errorf("the card of %s names attempt %s in mode %s, want attempt 1 in %s", what, attempt, mode, reply.mode)
+			}
+			var mentions []model.Mention
+			if err := json.Unmarshal(payload["mentions"], &mentions); err != nil {
+				t.Errorf("the event of %s mentions %s: %v", what, payload["mentions"], err)
+			}
+			var targets []string
+			for _, mention := range mentions {
+				targets = append(targets, mention.Target)
+				if mention.Delivery != reply.mode {
+					t.Errorf("the event of %s mentions %s in %s, want %s", what, mention.Target, mention.Delivery, reply.mode)
+				}
+			}
+			slices.Sort(targets)
+			if !slices.Equal(targets, named) {
+				t.Errorf("the event of %s mentions %q, want %q", what, targets, named)
+			}
 		}
 	}
 	testwait.Until(t, "the events of the replies "+when+" to be published", func() (int, bool) {
 		waiting := releaseOneCount(t, roll.database, "read the replies' events",
-			`select count(*) from events where type = 'comment.created' and payload ->> 'id' = any($1) and published_at is null`, replies)
+			`select count(*) from events where type = 'comment.created' and payload ->> 'id' = any($1) and published_at is null`, ids)
 		return waiting, waiting == 0
 	})
-	for index, thread := range threads {
-		if copies := releaseOneOutboxCopies(t, roll, thread.session, replies[index]); len(copies) != 0 {
-			t.Errorf("the agent of %s got the reply %s as an ordinary copy too: %+v", thread.name, when, copies)
+	for _, reply := range replies {
+		for target, session := range reply.agents {
+			if copies := releaseOneOutboxCopies(t, roll, session, reply.id); len(copies) != 0 {
+				t.Errorf("%s reached %s as an ordinary copy too: %+v", reply.what, target, copies)
+			}
 		}
 	}
 	return replies
 }
 
-func requireReleaseOneRepliesSentOnce(t *testing.T, roll *releaseOneRoll, replies []string) {
+func requireReleaseOneRepliesSentOnce(t *testing.T, roll *releaseOneRoll, replies []releaseOneReply) {
 	t.Helper()
 	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the replies")
 	for _, reply := range replies {
-		if sends := roll.listener.sendsOf(reply, ""); len(sends) != 1 {
-			t.Errorf("the reply %s was sent %d times, want once: %+v", reply, len(sends), sends)
+		if sends := roll.listener.sendsOf(reply.id, ""); len(sends) != len(reply.agents) {
+			t.Errorf("%s was sent %d times, want once to each of its %d agents: %+v", reply.what, len(sends), len(reply.agents), sends)
 		}
+		requireReleaseOneNoFailedAttempt(t, roll.database, "after the replies", reply.id)
 	}
-	requireReleaseOneNoFailedAttempt(t, roll.database, "after the replies", replies...)
 }
 
-func requireReleaseOneRepliesLeftAlone(t *testing.T, roll *releaseOneRoll, base, head *dispatchProcess, issue string, thread releaseOneAgentThread) {
+// requireReleaseOneReplyRecipients reads whom a reply goes to, in the thread's own mode, where the
+// trigger has nothing to add and where release 1's own server decides the same: an agent counts as
+// named only by the target of the thread's first post, so a reply that names the holder of a thread's
+// role goes to the role too.
+func requireReleaseOneReplyRecipients(
+	t *testing.T, roll *releaseOneRoll, base, head *dispatchProcess, issue string, thread, roleThread releaseOneAgentThread,
+) {
 	t.Helper()
 	other := "session:" + releaseOneSessionID()
 	untold := postReleaseOneComment(t, base, issue, map[string]any{"body": "A post sent to nobody."}, asReleaseOnePerson())
@@ -165,22 +209,51 @@ func requireReleaseOneRepliesLeftAlone(t *testing.T, roll *releaseOneRoll, base,
 		requireReleaseOneDeliveredOnce(t, roll, root, named, releaseOneRelayWait, "a comment that names an agent")
 		return root
 	}
+	onlyNamed := map[string]string{"the base's comment": naming(base), "a comment of release 1": naming(head)}
+	both := func(targets ...string) []string { slices.Sort(targets); return targets }
+	list := func(target string) []map[string]string { return []map[string]string{{"target": target}} }
 	agent := agentBearer()
-	for _, reply := range []struct {
+	type row struct {
 		name   string
 		writer *dispatchProcess
 		input  map[string]any
 		header http.Header
 		want   []string
-	}{
-		{"the base's reply that names another session", base, map[string]any{"reply_to": thread.root, "mentions": []map[string]string{{"target": other}}}, asReleaseOnePerson(), []string{other}},
+	}
+	rows := []row{
+		{"the base's reply whose list of mentions leaves the thread's agent out", base,
+			map[string]any{"reply_to": thread.root, "mentions": list(other), "delivery": thread.mode}, asReleaseOnePerson(), both(other, thread.target)},
 		{"the base's reply below a post that was sent to nobody", base, map[string]any{"reply_to": untold}, asReleaseOnePerson(), nil},
-		{"the base's reply below its own comment that only names an agent", base, map[string]any{"reply_to": naming(base)}, asReleaseOnePerson(), nil},
-		{"the base's reply below a comment of release 1 that only names an agent", base, map[string]any{"reply_to": naming(head)}, asReleaseOnePerson(), nil},
-		{"an agent's reply on the base", base, map[string]any{"reply_to": thread.root, "actor": releaseOneSessionActor(releaseOneSessionID())}, agent, nil},
-		{"release 1's reply with an empty list of mentions", head, map[string]any{"reply_to": thread.root, "mentions": []map[string]string{}}, asReleaseOnePerson(), nil},
-	} {
-		reply.input["body"] = fmt.Sprintf("This is %s.", reply.name)
+		{"an agent's reply on the base", base,
+			map[string]any{"reply_to": thread.root, "actor": releaseOneSessionActor(releaseOneSessionID())}, agent, nil},
+		{"release 1's reply with an empty list of mentions", head,
+			map[string]any{"reply_to": thread.root, "mentions": []map[string]string{}}, asReleaseOnePerson(), nil},
+	}
+	for name, root := range onlyNamed {
+		rows = append(rows,
+			row{"the base's reply below " + name + " that only names an agent", base, map[string]any{"reply_to": root}, asReleaseOnePerson(), nil},
+			row{"the base's reply that names another agent below " + name + " that only names one", base,
+				map[string]any{"reply_to": root, "mentions": list(other)}, asReleaseOnePerson(), []string{other}})
+	}
+	for name, writer := range map[string]*dispatchProcess{"the base's": base, "release 1's": head} {
+		rows = append(rows,
+			row{name + " reply that names the thread's agent", writer,
+				map[string]any{"reply_to": thread.root, "text": "[@Marlin](dispatch://agent/" + thread.session + ")", "delivery": thread.mode},
+				asReleaseOnePerson(), []string{thread.target}},
+			row{name + " reply that names the thread's role", writer,
+				map[string]any{"reply_to": roleThread.root, "text": "dispatch://role/" + strings.TrimPrefix(roleThread.target, "role:"), "delivery": roleThread.mode},
+				asReleaseOnePerson(), []string{roleThread.target}},
+			row{name + " reply that names the holder of the thread's role", writer,
+				map[string]any{"reply_to": roleThread.root, "text": "[@Marlin](dispatch://agent/" + roleThread.session + ")", "delivery": roleThread.mode}, asReleaseOnePerson(),
+				both(roleThread.target, "session:"+roleThread.session)})
+	}
+	for _, reply := range rows {
+		body := fmt.Sprintf("This is %s.", reply.name)
+		if text, ok := reply.input["text"].(string); ok {
+			body += " " + text
+			delete(reply.input, "text")
+		}
+		reply.input["body"] = body
 		id := postReleaseOneComment(t, reply.writer, issue, reply.input, reply.header)
 		mentions := releaseOneStrings(t, roll.database, "read whom "+reply.name+" mentions", `
 			select target from comment_mentions where comment_id = $1::uuid
@@ -188,6 +261,10 @@ func requireReleaseOneRepliesLeftAlone(t *testing.T, roll *releaseOneRoll, base,
 			order by 1`, id)
 		if !slices.Equal(mentions, reply.want) {
 			t.Errorf("%s goes to %q, want %q", reply.name, mentions, reply.want)
+		}
+		sent := releaseOneStrings(t, roll.database, "read the attempts of "+reply.name, `select target from comment_deliveries where comment_id = $1::uuid order by 1`, id)
+		if !slices.Equal(sent, reply.want) {
+			t.Errorf("%s has attempts to %q, want one to each of %q", reply.name, sent, reply.want)
 		}
 	}
 }
