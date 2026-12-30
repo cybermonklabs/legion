@@ -783,17 +783,9 @@ func readOneByOne(ctx context.Context, consumer jetstream.Consumer, names consum
 		case <-silent:
 		}
 		reading.Drain()
-		select {
-		case <-ctx.Done():
-			inHand.Lock()
-			defer inHand.Unlock()
-			return nil
-		case <-reading.Closed():
-		}
+		<-reading.Closed()
 		for forget(broke); !conn.IsConnected(); forget(broke) {
 			select {
-			case <-ctx.Done():
-				return nil
 			case <-changed:
 				if conn.IsClosed() {
 					return stopped
