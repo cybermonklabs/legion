@@ -425,7 +425,7 @@ func TestARepairWhoseWriteAnAttachRefusesTriesAgain(t *testing.T) {
 				refusals = append(refusals, refusal.Code)
 			}
 		},
-	})
+	}, nil)
 	pid := pidOfPool(t, pool)
 	type result struct {
 		repaired int

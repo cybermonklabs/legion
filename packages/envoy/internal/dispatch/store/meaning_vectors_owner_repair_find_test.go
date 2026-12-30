@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,14 +79,15 @@ const (
 
 func tracedPool(t *testing.T, db *Store, before statementTracer) *Pool {
 	t.Helper()
-	return tracedBy(t, db, before)
+	return tracedBy(t, db, before, nil)
 }
 
-func tracedBy(t *testing.T, db *Store, tracer pgx.QueryTracer) *Pool {
+func tracedBy(t *testing.T, db *Store, tracer pgx.QueryTracer, settings map[string]string) *Pool {
 	t.Helper()
 	config := db.Pool.Config()
 	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	config.ConnConfig.Tracer = tracer
+	maps.Copy(config.ConnConfig.RuntimeParams, settings)
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +104,7 @@ func withoutLimits(ctx context.Context, conn *pgx.Conn, sql string) {
 
 func unhurriedConnection(t *testing.T, db *Store) (*Pool, uint32) {
 	t.Helper()
-	pool := tracedBy(t, db, repairTracer{before: withoutLimits, after: func(error) {}})
+	pool := tracedBy(t, db, repairTracer{before: withoutLimits, after: func(error) {}}, nil)
 	return pool, pidOfPool(t, pool)
 }
 
@@ -157,36 +159,45 @@ func TestAnOwnerOfManyWindowsIsDoneInOneTurn(t *testing.T) {
 	}
 }
 
+type readRelation struct{ table, name string }
+
 type readsOfItsOwn struct {
 	t            *testing.T
-	begun, total map[string]int
+	inside       bool
+	begun, total map[readRelation]int
 }
 
-func (reads *readsOfItsOwn) counted(ctx context.Context, conn *pgx.Conn) map[string]int {
+const countersOfTheTransaction = `select of_table.id::text, c.relname || case c.relkind when 'i' then '' else ' one after the other' end, pg_stat_get_xact_tuples_returned(c.oid)
+	from unnest(array['public.embeddings', 'public.meaning_vectors_default']::regclass[]) of_table(id)
+	join pg_class c on c.oid = of_table.id or c.oid in (select indexrelid from pg_index where indrelid = of_table.id)`
+
+func (reads *readsOfItsOwn) counted(ctx context.Context, conn *pgx.Conn) map[readRelation]int {
 	reads.t.Helper()
-	rows, err := conn.Query(ctx, `select c.relname || case c.relkind when 'i' then '' else ' one after the other' end, pg_stat_get_xact_tuples_returned(c.oid)
-		from unnest(array['public.embeddings', 'public.meaning_vectors_default']::regclass[]) of_table(id)
-		join pg_class c on c.oid = of_table.id or c.oid in (select indexrelid from pg_index where indrelid = of_table.id)`)
+	rows, err := conn.Query(ctx, countersOfTheTransaction)
 	if err != nil {
 		reads.t.Fatal(err)
 	}
-	found := map[string]int{}
-	var name string
+	found := map[readRelation]int{}
+	var relation readRelation
 	var read int
-	if _, err := pgx.ForEachRow(rows, []any{&name, &read}, func() error { found[name] = read; return nil }); err != nil {
+	if _, err := pgx.ForEachRow(rows, []any{&relation.table, &relation.name, &read}, func() error { found[relation] = read; return nil }); err != nil {
 		reads.t.Fatal(err)
 	}
 	return found
 }
 
 func (reads *readsOfItsOwn) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	switch data.SQL {
-	case meaningVectorOwnerRepairBounds:
-		reads.begun = reads.counted(ctx, conn)
-	case "commit":
-		for name, read := range reads.counted(ctx, conn) {
-			reads.total[name] += read - reads.begun[name]
+	switch {
+	case data.SQL == countersOfTheTransaction || strings.HasPrefix(data.SQL, "begin"):
+	case data.SQL == meaningVectorOwnerRepairBounds:
+		reads.begun, reads.inside = reads.counted(ctx, conn), true
+	case data.SQL == "commit":
+		for relation, read := range reads.counted(ctx, conn) {
+			reads.total[relation] += read - reads.begun[relation]
 		}
+		reads.inside = false
+	case !reads.inside:
+		reads.t.Errorf("the read sent %q outside its transactions, where nobody counts it", data.SQL)
 	}
 	return ctx
 }
@@ -208,28 +219,22 @@ func TestTheReadOfAnOwnerReadsNoOtherOwner(t *testing.T) {
 					execFixture(t, ctx, db, "analyze the sources", `analyze embeddings`)
 					execFixture(t, ctx, db, "analyze the copies", `analyze meaning_vectors`)
 				}
-				config := db.Pool.Config()
-				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-				config.ConnConfig.RuntimeParams["plan_cache_mode"] = plan
-				reads := &readsOfItsOwn{t: t, total: map[string]int{}}
-				config.ConnConfig.Tracer = reads
-				pool, err := pgxpool.NewWithConfig(ctx, config)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer pool.Close()
+				reads := &readsOfItsOwn{t: t, total: map[readRelation]int{}}
+				pool := tracedBy(t, db, reads, map[string]string{"plan_cache_mode": plan, "max_parallel_workers_per_gather": "0"})
 				repair := claimedRepair(t, ctx, db)
-				if err := (meaningVectorOwnerRepairs{pool: NewPool(pool), clock: clock.Real()}).find(ctx, repair, time.Now().Add(time.Minute)); err != nil || len(repair.differ) != windowsOfThreeReads {
+				if err := (meaningVectorOwnerRepairs{pool: pool, clock: clock.Real()}).find(ctx, repair, time.Now().Add(time.Minute)); err != nil || len(repair.differ) != windowsOfThreeReads {
 					t.Fatalf("the read found %d different copies, %v; want %d", len(repair.differ), err, windowsOfThreeReads)
 				}
-				all := 0
-				for name, read := range reads.total {
-					if all += read; read > versionsOfItsWindows || read != 0 && strings.HasSuffix(name, "one after the other") {
-						t.Errorf("the read of an owner of %d windows in two versions read %d rows of %s, want no other owner's", windowsOfThreeReads, read, name)
+				ofTable := map[string]int{}
+				for relation, read := range reads.total {
+					if ofTable[relation.table] += read; read > versionsOfItsWindows || read != 0 && strings.HasSuffix(relation.name, "one after the other") {
+						t.Errorf("the read of an owner of %d windows in two versions read %d rows of %s, want no other owner's", windowsOfThreeReads, read, relation.name)
 					}
 				}
-				if all < versionsOfItsWindows {
-					t.Errorf("control: the read's own transactions counted %d rows, want each source and each copy among them, %d", all, versionsOfItsWindows)
+				for _, table := range []string{"embeddings", "meaning_vectors_default"} {
+					if ofTable[table] < 2*windowsOfThreeReads {
+						t.Errorf("control: the read's own transactions counted %d rows of %s and its indexes, want each of the %d windows twice", ofTable[table], table, windowsOfThreeReads)
+					}
 				}
 			})
 		}
