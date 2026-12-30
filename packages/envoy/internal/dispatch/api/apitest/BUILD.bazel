@@ -217,6 +217,7 @@ go_library(
         "going_approval_membership.go",
         "going_command_apply_undo.go",
         "going_interaction.go",
+        "going_plan_caller.go",
         "going_plan_store.go",
         "going_routes.go",
         "going_run_header.go",
