@@ -525,7 +525,9 @@ A person can also message you from the Agents page:
 Before you implement an issue, claim it with `dispatch claim`, and release the claim when you
 stop. While you hold it, a person's answers, comments and messages on the issue reach you
 ([What reaches you](#what-reaches-you)). A refusal that names another holder means someone else is
-working on it; do not work it in parallel. Move the issue's status as the work moves, with
+working on it; do not work it in parallel. Where your credential may not see the holder's project,
+the refusal says only that a session you may not see holds the claim, and since when. Move the
+issue's status as the work moves, with
 `dispatch issue-update`. When an issue, or an issue above it, carries the `legion` label, Legion
 moves its status, and an agent never writes it.
 

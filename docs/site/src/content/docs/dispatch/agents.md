@@ -159,6 +159,11 @@ view and its Inbox thread warn that it advertises no delivery mode, and a messag
 recorded as a failed attempt.
 A session that lists only capabilities Dispatch does not know as a mode also takes no message, and
 Dispatch says so in the same places.
+A failed delivery tells you only of agents that you may see.
+One to an agent of a private project that you may not see reads as one to a session that does not
+exist, and one to a role that such an agent holds reads as one to a role that nobody holds.
+Where you see the agent but may not read its conversation, the reason leaves out the agent's title,
+and **the reason is not shown to you** stands in for what the agent itself reported.
 A Claude Code session advertises none while its plugin cannot reach its conversation: its Claude
 Code is older than 2.1.310, it was started with `--bare` or `--safe-mode`, or its settings turn
 mods off (`disableAllHooks`, or `allowManagedModsOnly` or `allowManagedHooksOnly` in managed
