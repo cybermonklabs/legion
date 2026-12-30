@@ -17,7 +17,7 @@ func CompleteRead(settings *Settings, client *http.Client, request func(context.
 	boundedClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return func(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
 		settings.endParsing()
-		ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Second)
 		defer cancel()
 		answers := make(chan []string, 1)
 		go func() {

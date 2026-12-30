@@ -35,8 +35,8 @@ func ValidateFields(selection string, schema []string) error {
 		if slices.Contains(schema, field) {
 			continue
 		}
-		if strings.HasPrefix(field, "/") {
-			name, ok := decodePointerToken(strings.SplitN(field[1:], "/", 2)[0])
+		if strings.HasPrefix(field, "/") && strings.Count(field, "/") == 1 {
+			name, ok := decodePointerToken(field[1:])
 			if ok && slices.Contains(schema, name) {
 				continue
 			}
