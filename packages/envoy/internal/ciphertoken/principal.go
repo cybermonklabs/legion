@@ -13,15 +13,15 @@ const (
 	principalIdentity  = "oidc:"
 )
 
-// Principal is who the caller's session is recorded and compared as. An omitted project counts as a
-// listed one, so that a token that lost its project stays who it was and never becomes the token of
-// the same person that lists none.
+// Principal is who the caller's session is recorded and compared as. It counts the projects that the
+// token lost (RefusedProjects), so that such a token stays who it was and never becomes the token of
+// the same person that names none.
 func (c Caller) Principal() string {
-	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, withOmitted(c.NamedProjects(), c.OmittedProjects), c.ReadOnly)
+	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, c.NamedProjects(), c.ReadOnly)
 }
 
-// NamedProjects answers every project the token names, those among them included that Dispatch
-// refused its person when Cipher last asked, which Projects leaves out.
+// NamedProjects answers every project the token names, those among them included that Projects
+// leaves out, since Dispatch refused them at the token's trade or when Cipher last asked.
 func (c Caller) NamedProjects() []string {
 	if c.IssuedProjects != nil {
 		return c.IssuedProjects
