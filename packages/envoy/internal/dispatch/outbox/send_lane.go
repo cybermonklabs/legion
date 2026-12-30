@@ -55,7 +55,7 @@ func newOwnerLanes(deps Deps, batch bus.Sender, chains []*chain) *ownerLanes {
 	lanes := &ownerLanes{deps: deps, batch: batch, projects: map[string]int64{}}
 	for _, c := range chains {
 		for _, send := range c.sends {
-			if lane := send.dest.lane; lane != nil {
+			if lane := send.dest.lane; lane != nil && send.dest.envelope == nil {
 				lanes.projects[lane.project] = 0
 			}
 			if bool(deps.SessionCopyForm) && send.toOneSession() {
