@@ -164,6 +164,9 @@ class Listener(Protocol):
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
     def set_variable(self, name: str) -> None: ...
+    def imports(self) -> None:
+        """The import of a module begins, before anybody looks where it is."""
+
     def imported(self, module: str) -> None:
         """The import of this module is over: what it holds now, its own code gave it."""
 
@@ -599,6 +602,7 @@ def _hear(
             if library is None and event != "import" and _is_ctypes_own():
                 return
             if event == "import":
+                told.imports()
                 owner = _c_code.package(given[0], library)
             else:
                 owner = os.path.basename(os.fsdecode(library)) if is_name else "the C library"

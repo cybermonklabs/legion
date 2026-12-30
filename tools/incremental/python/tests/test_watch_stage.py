@@ -1561,6 +1561,7 @@ def test_the_short_way_of_a_new_file_gives_the_same_record(
         for path in (place, place / "b", place / "b/x.txt"):
             os.utime(path, (1, 1))
         monkeypatch.chdir(place)
+        time.sleep(2 * _stage._TICK_NS / 1e9)  # so that these are older than the stage each time
         found = stage(lambda: _do(steps))
         return {**found, "began": None, "ended": None, "as_of": [*found["as_of"]]}
 
@@ -1735,19 +1736,23 @@ def test_the_script_of_a_program_counts_for_its_own_stage_alone(root: pathlib.Pa
     assert in_a_new_process(program, root).splitlines() == ['[["tool.sh"], []]', "[[], []]"]
 
 
-def test_a_module_kept_as_missing_counts_for_a_later_stage(root: pathlib.Path) -> None:
+def test_a_module_kept_as_missing_counts_for_a_later_stage_that_has_who_kept_it(
+    root: pathlib.Path,
+) -> None:
     (root / "helpers.py").write_text(TRIES)
     program = """
         import json, os
         import incremental_watch as watch
         watch.install(own=[])
-        for work in ("import helpers", "", "import json"):
+        def uses(): import helpers
+        def uses_none(): import json
+        for work in (uses, uses_none, uses, lambda: None):
             watch.begin(os.getcwd(), "/tmp")
-            exec(work)
-            print(json.dumps(watch.finish_stage()["links"]))
+            work()
+            print(json.dumps("plugin.py" in watch.finish_stage()["links"]))
     """
-    for links in map(json.loads, in_a_new_process(program, root).splitlines()):
-        assert "plugin.py" in links
+    has = [json.loads(line) for line in in_a_new_process(program, root).splitlines()]
+    assert has == [True, False, True, False]
 
 
 def test_what_a_stage_removes_is_as_it_left_it(root: pathlib.Path, stage: Finish) -> None:
