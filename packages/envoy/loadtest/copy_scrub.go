@@ -377,9 +377,6 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := emptyStoredKeys(ctx, database.Pool, colTypes, checkpoint); err != nil {
-		return nil, nil, err
-	}
 	if renamed, resumed, err := checkpoint.resume(ctx, database); err != nil {
 		return nil, nil, err
 	} else if resumed {
