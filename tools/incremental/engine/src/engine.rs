@@ -3990,6 +3990,46 @@ impl<'a> Engine<'a> {
         self.note_later(later)
     }
 
+    /// Withdraws each record that still holds of these units, whose run in this run failed though nothing had changed: the same
+    /// answers gave a result once and none now, and nothing says which of the two is right. So the next run starts the unit, and
+    /// a result of that one is kept as any other. Where something changed since the unit was decided, its run can have failed for
+    /// that, and the records stay.
+    pub(crate) fn take_back(&mut self, failed: &BTreeSet<&str>) -> Result<()> {
+        if failed.is_empty() {
+            return Ok(());
+        }
+        let of_run = self.listed.values().flat_map(|(_, units)| units.iter());
+        let units: Vec<Unit> = of_run.filter(|unit| failed.contains(unit.unit.as_str())).cloned().collect();
+        self.flush()?;
+        self.turn += 1;
+        let at = self.begin_looks()?;
+        let withdrawn = self.store.withdrawn()?;
+        self.today.begin(at, self.ended(), &self.world, &self.store.facts);
+        let mut candidates = self.candidates(&units.iter().collect::<Vec<_>>(), &withdrawn)?;
+        let looks = self.look(&candidates)?;
+        for candidate in &mut candidates {
+            // They are compared as before the run, which knew nothing of its own record.
+            let own = candidate.own.take();
+            candidate.records.retain(|(record, _)| !own.as_ref().is_some_and(|own| Rc::ptr_eq(own, record)));
+            let mut is_withdrawn = false;
+            while let Ok(place) = self.find_record(candidate, &looks) {
+                let why = "it ran again with nothing changed, and failed";
+                let (record, excluded) = &mut candidate.records[place];
+                *excluded = Some(Excluded::new(NotUsed::Withdrawn, why));
+                let record = record.clone();
+                self.withdraw(&record, why)?;
+                is_withdrawn = true;
+            }
+            if is_withdrawn {
+                let unit = candidate.unit;
+                crate::aside::tell(&format!(
+                    "{unit}: it failed with nothing changed since a run that gave a result. That result is not used again"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn told(&mut self, asked: Asked) -> Result<Told> {
         let facts = &mut self.store.facts;
         Ok(match asked {

@@ -5,6 +5,7 @@ use crate::foreseen::StartPut;
 use crate::message::{Claim, Ended, Kept, Observer, Question, Unit, Unplaced, Use, Verdict, Why};
 use crate::plan::{Listed, Plan};
 use crate::plugin::WithoutRun;
+use crate::reason::NotUsed;
 use crate::store::Record;
 use crate::{Early, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -70,9 +71,19 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// Whatever has units decided again, one that ran in this run starts again in it only where an output of another unit that it
 /// read is another one now, and once at most. All else that is wrong with its record is for the next run, and this one says so
 /// ([`Engine::later`]).
+///
+/// A unit that ran only because somebody asked for it, and failed, takes its earlier results with it ([`Engine::take_back`]).
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     engine.begin_run();
-    let ends = pass(engine, wanted, jobs).and_then(|ends| engine.note_struck().map(|()| ends));
+    let ends = pass(engine, wanted, jobs).and_then(|ends| {
+        engine.note_struck()?;
+        let failed = ends.iter().filter(|(_, end)| {
+            // This is the reason only where a record held as the unit was decided.
+            matches!(end, End::Failed(Why::Excluded(why), _) if why.kind == NotUsed::Asked)
+        });
+        engine.take_back(&failed.map(|(unit, _)| unit.as_str()).collect())?;
+        Ok(ends)
+    });
     // Also where the run ends with an error: what ended before that has its result.
     let is_said = engine.end_run();
     ends.and_then(|ends| is_said.map(|()| ends))
@@ -295,7 +306,7 @@ pub struct Rerun {
 
 /// Runs up to `count` of these units again that hold now, and gives how many ran and which gave something else. Such a
 /// unit gives another result for the same answers, or its record misses something. That record is withdrawn, with each that
-/// says the same.
+/// says the same. Where the unit failed, [`settle`] did that, unless something that the record has changed meanwhile.
 pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) -> Result<(usize, Vec<Rerun>)> {
     // This starts every unit itself, so the engine knows when one may write.
     engine.share_looks();
@@ -322,7 +333,9 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
         let now = engine.outputs(unit).filter(|_| failed.is_none()).cloned().unwrap_or_default();
         if failed.is_some() || now != record.outputs {
             let new = engine.store().records(unit).first().map(|new| engine.store().new_questions(&record, new));
-            engine.withdraw(&record, "a check ran the unit again, and it gave something else")?;
+            if failed.is_none() {
+                engine.withdraw(&record, "a check ran the unit again, and it gave something else")?;
+            }
             let (unit, kept, new) = (unit.clone(), record.outputs.clone(), new.unwrap_or_default());
             differ.push(Rerun { unit, kept, now, failed, new });
         }
