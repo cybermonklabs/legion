@@ -470,9 +470,7 @@ func (t *turnTx) Commit(ctx context.Context) error {
 }
 
 func (t *turnTx) Rollback(ctx context.Context) error {
-	if !t.opening {
-		defer t.writer.queue.end(t.writer.turn)
-	}
+	defer t.writer.queue.end(t.writer.turn)
 	return t.Tx.Rollback(ctx)
 }
 
