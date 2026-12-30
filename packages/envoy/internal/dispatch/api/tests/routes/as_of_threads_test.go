@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1482,7 +1483,21 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		})
 	}
 
+	typedAskEvents := func() []int64 {
+		t.Helper()
+		target := testserver.WithAsOf(t, issue+"/events", cut)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
+		var ids []int64
+		for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, response) {
+			if strings.HasPrefix(event.Type, "ask.") && string(model.StoredPayloadMembers(event.Payload)["id"]) == strconv.Quote(answered) {
+				ids = append(ids, event.ID)
+			}
+		}
+		return ids
+	}
 	eventsAt, absentAt := world.ReadAt(t, issue+"/events", cut)
+	typedAt := typedAskEvents()
 	apitest.SeedExec(t, api.ServerDepsForTest(world.Served).Store, "the events of the answered ask do not decode",
 		`update events set payload = jsonb_set(payload, '{urgency}', '7') where type like 'ask.%' and payload->>'id' = $1`, answered)
 	undecoded, absent := world.ReadAt(t, issue+"/events", cut)
@@ -1491,6 +1506,9 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	}
 	if before, after := apitest.AskObjects(eventsAt)[answered], apitest.AskObjects(undecoded)[answered]; len(before) == 0 || len(after) != len(before) {
 		t.Fatalf("the answered ask stands %d times in the events at the cut and %d times once they do not decode", len(before), len(after))
+	}
+	if typed := typedAskEvents(); len(typedAt) == 0 || !slices.Equal(typed, typedAt) {
+		t.Fatalf("the answered ask's events at the cut are %v once they do not decode, want %v as before, and at least one", typed, typedAt)
 	}
 	for _, ask := range apitest.AskObjects(undecoded)[answered] {
 		requireParts(t, ask.Path, ask.Object, absent)

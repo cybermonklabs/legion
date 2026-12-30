@@ -355,7 +355,7 @@ func (s *Server) recordUnsubscribeRequest(
 		return model.Event{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil)); err != nil {
+	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
 		return model.Event{}, err
 	}
 	requests, err := UnsubscribeRequests(ctx, tx, column, value)
@@ -371,7 +371,7 @@ func (s *Server) recordUnsubscribeRequest(
 	if refusal != nil {
 		return model.Event{}, refusal
 	}
-	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event("", actor, nil), actor,
+	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event(actor), actor,
 		model.SubscriptionRemovedEventPayload{SessionID: sessionID, By: actor, Topics: topics}))
 	if err != nil {
 		return model.Event{}, err

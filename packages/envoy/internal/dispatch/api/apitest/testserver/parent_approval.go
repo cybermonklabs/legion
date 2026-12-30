@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -114,7 +115,9 @@ func (f parentApprovalFixture) Approve(t *testing.T, issue, token string, input 
 
 func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, version int) {
 	t.Helper()
-	reviews := apitest.ListReviews(t, f.Rig.Handler, artifactID)
+	listed := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, "alice")
+	apitest.RequireTaken(t, "list the reviews of "+artifactID, listed, http.StatusOK)
+	reviews := apitest.DecodeBody[[]core.ArtifactReviewRead](t, listed)
 	if len(reviews) != 1 {
 		t.Fatalf("reviews of %s = %+v, want exactly one", artifactID, reviews)
 	}
@@ -127,7 +130,7 @@ func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, ve
 	path := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, version)
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, "alice")
 	apitest.RequireTaken(t, "read the reviewed version", read, http.StatusOK)
-	stored := apitest.DecodeBody[model.Version](t, read)
+	stored := apitest.DecodeBody[core.ArtifactVersionText](t, read)
 	if stored.Number != version || stored.SHA256 == nil || review.ContentSHA256 == nil || *review.ContentSHA256 != *stored.SHA256 {
 		t.Fatalf("review of %s v%d does not pin the stored version's content hash: review=%+v, version=%+v", artifactID, version, review, stored)
 	}
@@ -159,15 +162,18 @@ func (f parentApprovalFixture) RequireNoAsk(t *testing.T, child string) {
 	path := "/api/v1/issues/" + child + "/asks?state=open"
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, "alice")
 	apitest.RequireTaken(t, "read the child's open asks", read, http.StatusOK)
-	asks := apitest.DecodeBody[[]model.Ask](t, read)
-	inboxPath := "/api/v1/inbox?project=" + apitest.BrokerTestProject
-	inbox := apitest.GateRows(t, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, inboxPath, nil, "alice"), inboxPath)
+	asks := apitest.DecodeBody[[]displaymodel.IssueAskRow](t, read)
+	waiting := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/inbox?project="+apitest.BrokerTestProject, nil, "alice")
+	apitest.RequireTaken(t, "read Alice's Inbox", waiting, http.StatusOK)
+	inbox := apitest.DecodeBody[[]core.InboxAsk](t, waiting)
 	if len(asks) != 0 || len(inbox) != 0 {
 		t.Fatalf("unexpected open asks on %s or cards in Alice's Inbox: asks=%+v inbox=%+v", child, asks, inbox)
 	}
-	for _, event := range apitest.IssueEvents(t, f.Rig.Handler, child) {
+	events := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child+"/events", nil, "alice")
+	apitest.RequireTaken(t, "read the child's events", events, http.StatusOK)
+	for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, events) {
 		if event.Type == "ask.opened" {
-			t.Fatalf("unexpected ask.opened event on %s: %s", child, event.Payload)
+			t.Fatalf("unexpected ask.opened event on %s: %v", child, event.Payload)
 		}
 	}
 }

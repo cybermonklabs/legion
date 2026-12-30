@@ -301,7 +301,7 @@ func (v visibleProjects) sees(project string) bool { return slices.Contains(v.ke
 func (v visibleProjects) seesChild(eventType string, stored json.RawMessage) bool {
 	payload, err := model.DecodeEventPayload(eventType, stored)
 	if err != nil {
-		return false
+		payload = model.UndecodedEventPayload(stored)
 	}
 	child, _ := model.SecondIssue(model.Event{Type: eventType, Payload: payload})
 	project, named := contracts.IssueProject(child)

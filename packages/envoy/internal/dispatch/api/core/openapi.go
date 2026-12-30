@@ -16,8 +16,8 @@ func (route ApiRoute) RichRefusals(shape RouteShape) []StatusBody {
 }
 
 // AnswersDeletedDocument is whether the route declares that it refuses a deleted document, whose refusal has a
-// body of its own. Most /api/v1 routes give that refusal and do not declare it, so the /api/v1 document would
-// name the body on a few of them only.
+// body of its own. An /api/v1 route that names that body states it among its own refusals: most of them give
+// the refusal and state none.
 func (route ApiRoute) AnswersDeletedDocument() bool {
 	return route.Version == ApiV2 && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
 		return refusal.Code == apicode.ArtifactDeleted

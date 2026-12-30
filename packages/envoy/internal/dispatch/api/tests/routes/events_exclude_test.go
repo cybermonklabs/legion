@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,14 +55,6 @@ func appendFeedEvents(t *testing.T, database *store.Store, owner model.Event, ty
 		t.Fatalf("commit the seed transaction: %v", err)
 	}
 	return appended
-}
-
-func pagedEventsOf(appended ...model.Event) []apitest.PagedEvent {
-	page := make([]apitest.PagedEvent, len(appended))
-	for index, event := range appended {
-		page[index] = apitest.PagedEvent{ID: event.ID, Seq: event.Seq, Type: event.Type}
-	}
-	return page
 }
 
 func TestTheEventFeedLeavesOutEachExcludedTypeAndKeepsTheRestInOrder(t *testing.T) {
@@ -149,7 +142,7 @@ func TestTheEventFeedExcludesTypesBeforeItCountsThePage(t *testing.T) {
 		{"?limit=4&exclude_types=comment.created", []model.Event{{ID: opened[0].ID, Seq: opened[0].Seq, Type: opened[0].Type}, first, second, third}},
 	} {
 		target := feed + row.query
-		if got, want := apitest.ReadFeed(t, handler, target), pagedEventsOf(row.want...); !slices.Equal(got, want) {
+		if got, want := apitest.ReadFeed(t, handler, target), apitest.PagedEventsOf(core.ScopedEvents(row.want)); !slices.Equal(got, want) {
 			t.Errorf("GET %s answers\n\t%+v\nwant\n\t%+v", target, got, want)
 		}
 	}
@@ -237,7 +230,8 @@ func TestBothEventFeedsExcludeAnAccessGroupChange(t *testing.T) {
 			t.Errorf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 			continue
 		}
-		if got, whole := apitest.DecodeBody[[]apitest.PagedEvent](t, response), apitest.ReadFeed(t, handler, feed); !slices.Equal(got, whole) {
+		got, whole := apitest.PagedEventsOf(apitest.DecodeBody[[]core.ScopedEvent](t, response)), apitest.ReadFeed(t, handler, feed)
+		if !slices.Equal(got, whole) {
 			t.Errorf("GET %s answers\n\t%+v\nwant the whole feed:\n\t%+v", target, got, whole)
 		}
 	}
@@ -292,7 +286,7 @@ func TestTheEventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 	if crossed.Code != http.StatusOK {
 		t.Fatalf("GET %s holding the whole feed's ETag: status=%d, want 200", target, crossed.Code)
 	}
-	for _, event := range apitest.DecodeBody[[]apitest.PagedEvent](t, crossed) {
+	for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, crossed) {
 		if event.Type == "comment.created" {
 			t.Errorf("GET %s holding the whole feed's ETag answers a comment.created event: %+v", target, event)
 		}

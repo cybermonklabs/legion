@@ -203,9 +203,9 @@ func TestOutboxPreservesUnknownPayloadMembersAndEventTypes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	seedIssue(t, database, "TT-1", nil)
+	seedIssue(t, database, "TT-1", new("session:router"))
 	declared := appendEvent(t, database, broker, model.DeployRecorded.New(model.Event{IssueKey: new("TT-1")}, model.Actor{Kind: "session", ID: "writer"}, model.DeployRecordedEventPayload{Repo: "acme/widgets"}))
-	unknown := appendEvent(t, database, broker, model.PlanRecorded.New(model.Event{IssueKey: new("TT-1")}, model.Actor{Kind: "session", ID: "writer"}, model.PlanRecordedEventPayload{}))
+	unknown := appendEvent(t, database, broker, model.PlanRecorded.New(model.Event{IssueKey: new("TT-1"), Notify: true}, model.Actor{Kind: "session", ID: "writer"}, model.PlanRecordedEventPayload{}))
 	if _, err := database.Pool.Exec(t.Context(), `update events set type = 'future.event', payload = '{"future":"kept"}' where id = $1`, unknown.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -218,6 +218,7 @@ func TestOutboxPreservesUnknownPayloadMembersAndEventTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := map[int64]int{}
+	var routed []int64
 	for _, item := range publisher.all() {
 		var event struct {
 			ID      int64                      `json:"id"`
@@ -227,6 +228,9 @@ func TestOutboxPreservesUnknownPayloadMembersAndEventTypes(t *testing.T) {
 			t.Fatal(err)
 		}
 		found[event.ID]++
+		if strings.Contains(item.Topic, "router") {
+			routed = append(routed, event.ID)
+		}
 		if event.ID == declared.ID && string(event.Payload["future"]) != `{"count":9007199254740993}` {
 			t.Errorf("declared event lost its unknown member: %s", item.Payload)
 		}
@@ -234,8 +238,8 @@ func TestOutboxPreservesUnknownPayloadMembersAndEventTypes(t *testing.T) {
 			t.Errorf("unknown event lost its payload: %s", item.Payload)
 		}
 	}
-	if found[declared.ID] != 2 || found[unknown.ID] != 2 {
-		t.Fatalf("published copies = %v, want two of each", found)
+	if found[declared.ID] != 2 || found[unknown.ID] != 3 || !slices.Equal(routed, []int64{unknown.ID}) {
+		t.Fatalf("published copies = %v, on the owner's route %v, want both owner subjects for each and the route for the notifying event %d alone", found, routed, unknown.ID)
 	}
 }
 
@@ -343,7 +347,8 @@ func TestAnUndeliveredEventOfTheControllerReachesNoOwner(t *testing.T) {
 		"the controller's feed, just written":   {model.RoleUndeliveredEventPayload{EventType: model.ControllerFeedEventType}, true},
 		"the controller's feed, stored":         {storedPayloadOf(t, model.RoleUndeliveredEventType, `{"event_type":"controller.feed"}`), true},
 		"another event, stored":                 {storedPayloadOf(t, model.RoleUndeliveredEventType, `{"event_type":"issue.updated"}`), false},
-		"a payload that does not name its type": {model.UndecodedEventPayload(`{"event_type":7}`), true},
+		"the controller's feed, not decoded":    {model.UndecodedEventPayload(`{"event_type":"controller.feed","event_id":"invalid"}`), true},
+		"a payload that does not name its type": {model.UndecodedEventPayload(`{"event_type":7}`), false},
 	} {
 		event := model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: tc.payload}
 		frame, topics, err := Envelope(event, "")
@@ -360,6 +365,20 @@ func TestAnUndeliveredEventOfTheControllerReachesNoOwner(t *testing.T) {
 		}
 		if (len(destinations.list) == 0) != tc.withhold {
 			t.Errorf("%s: destinations=%+v, want withheld=%v", name, destinations.list, tc.withhold)
+		}
+	}
+}
+
+func TestAChildEventThatDoesNotDecodeAsksForTheChildsProjectToo(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string][]string{
+		`{"child_key":"SIDE-7","to":7}`: {"SIDE", "TEST"},
+		`{"child_key":7,"to":7}`:        {"TEST"},
+	} {
+		event := model.Event{ID: 42, Type: "child.status", IssueKey: new("TEST-1"), Project: "TEST", Payload: model.UndecodedEventPayload(raw)}
+		send := throughRoleService(event, "legion-test-test-1-architect", &roleForward{})
+		if !slices.Equal(send.service.projects, want) {
+			t.Errorf("%s: the role service is asked for a holder who sees %v, want %v", raw, send.service.projects, want)
 		}
 	}
 }

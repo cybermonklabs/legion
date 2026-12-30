@@ -290,7 +290,7 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		if slot, _ := workflow.MatchTask(taskKey); slot != nil {
 			changedTask = slot.ID
 		}
-		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(key).Event("", writer.Actor, nil), writer.Actor, report.TaskChanged{Task: changedTask}))
+		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(key).Event(writer.Actor), writer.Actor, report.TaskChanged{Task: changedTask}))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -298,7 +298,7 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		appending = append(appending, event)
 	}
 	if take, ok := answer.(taskGrantWithNativePlan); ok {
-		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(team.issue).Event("", writer.Actor, nil), writer.Actor,
+		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(team.issue).Event(writer.Actor), writer.Actor,
 			report.TaskChanged{Task: workflowstore.PlanningTaskKey}))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1427,7 +1427,7 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 		}
 	}
 	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
-		core.IssueOwner(write.Issue).Event("", author, nil), author, report.TaskChanged{Task: task.attempt.Task}))
+		core.IssueOwner(write.Issue).Event(author), author, report.TaskChanged{Task: task.attempt.Task}))
 	if err != nil {
 		return report.Receipt{}, err
 	}

@@ -87,6 +87,13 @@ func undeclaredPayload(kind string) error {
 	return fmt.Errorf("event type %q has no declared payload", kind)
 }
 
+// DeclaresEventPayload reports whether this build declares a payload for the event type. A later build
+// can store an event of a type that it does not.
+func DeclaresEventPayload(kind string) bool {
+	_, exists := payloadDeclarations[kind]
+	return exists
+}
+
 // DecodeEventPayload decodes a stored payload into the type declared for its event, and keeps the
 // stored JSON beside it. An event of a type that this build does not declare, as a later build can store,
 // is refused like a payload that does not decode.
@@ -106,6 +113,13 @@ func DecodedEventPayload(event Event) any {
 		return stored.value
 	}
 	return event.Payload
+}
+
+// StoredPayloadString reads a string member by its exact JSON name, including after a decode fails.
+func StoredPayloadString(payload any, key string) string {
+	var value string
+	_ = json.Unmarshal(StoredPayloadMembers(payload)[key], &value)
+	return value
 }
 
 // StoredPayloadMembers is a payload's JSON object by its exact member names, whichever Go form holds
@@ -162,7 +176,7 @@ type storedEventPayload struct {
 func (payload storedEventPayload) MarshalJSON() ([]byte, error) { return payload.raw, nil }
 func (payload storedEventPayload) StoredJSON() json.RawMessage  { return payload.raw }
 
-// UndecodedEventPayload preserves an unreadable event for owner-topic publication only.
+// UndecodedEventPayload keeps the stored JSON of a payload that this build cannot read into its declared type.
 type UndecodedEventPayload json.RawMessage
 
 // MarshalJSON retains every stored member rather than encoding an empty decoded value.

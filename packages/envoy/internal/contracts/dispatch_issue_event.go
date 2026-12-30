@@ -292,9 +292,9 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	for _, field := range [...]string{"ancestors", "blocked_by", "needs", "unmet_blockers"} {
 		changed = redactIssueEventList(payload, field, hiddenKey) || changed
 	}
-	if raw := payload["cause"]; len(raw) != 0 && kind != DispatchIssueStopped {
+	if raw := payload["cause"]; len(raw) != 0 {
 		var cause struct{ Issue string }
-		if json.Unmarshal(raw, &cause) != nil || hidden(cause.Issue) {
+		if err := json.Unmarshal(raw, &cause); (err != nil && kind != DispatchIssueStopped) || hidden(cause.Issue) {
 			delete(payload, "cause")
 			delete(payload, "reason")
 			changed = true

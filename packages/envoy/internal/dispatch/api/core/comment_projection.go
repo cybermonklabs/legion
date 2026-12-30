@@ -191,6 +191,6 @@ func (s *Server) CommentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 		payload.Comment = row
 		payload.Comment.Anchor = &moved
 		payload.Body, payload.BodyTruncated = model.EventBody(row.Body)
-		return model.CommentAnchorRefreshed.New(OwnerOf(row.IssueKey, row.ArtifactID).Event("", actor, nil), actor, payload), nil
+		return model.CommentAnchorRefreshed.New(OwnerOf(row.IssueKey, row.ArtifactID).Event(actor), actor, payload), nil
 	}, nil
 }

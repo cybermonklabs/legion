@@ -29,6 +29,11 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"cause":"cancelled"}`,
 		},
 		{
+			name: "issue that a visible one stopped, with a cause that names a hidden one", kind: "issue.stopped",
+			hidden:    `{"by":"PUB-2","by_seq":1,"cause":{"issue":"PRIV-1"},"reason":"PRIV-1 closed"}`,
+			untouched: `{"by":"PUB-2","by_seq":1}`,
+		},
+		{
 			name: "issue folded into a hidden one", kind: "issue.closed",
 			hidden:    `{"key":"PUB-1","close":{"kind":"folded","folded_into":"PRIV-2","reason":"PRIV-2 has it"},"status":"done"}`,
 			untouched: `{"key":"PUB-1","close":{"kind":"folded"},"status":"done"}`,

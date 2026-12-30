@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -203,7 +204,7 @@ func readDocuments(name string, data []byte) (documents []document, problems []P
 			problems = append(problems, yamlProblem(name, yamlDocument, err.Error(), d.line))
 		default:
 			js, err := json.Marshal(value)
-			if err != nil || !stringKeys(&doc, false) {
+			if err != nil || !stringKeys(reflect.ValueOf(value)) {
 				problems = append(problems, readerProblem(Position{File: name, Line: d.line}, "", noJSONForm))
 				break
 			}
@@ -272,22 +273,24 @@ func cutYAMLValues(msg string) string {
 	return msg
 }
 
-func stringKeys(node *yaml.Node, merged bool) bool {
-	if node.Kind == yaml.AliasNode {
-		return stringKeys(node.Alias, merged)
-	}
-	for i, child := range node.Content {
-		switch {
-		case node.Kind != yaml.MappingNode:
-			if !stringKeys(child, merged) {
+func stringKeys(value reflect.Value) bool {
+	switch value.Kind() {
+	case reflect.Interface:
+		return stringKeys(value.Elem())
+	case reflect.Slice:
+		for _, item := range value.Seq2() {
+			if !stringKeys(item) {
 				return false
 			}
-		case i%2 == 0:
-			if tag := child.ShortTag(); !merged && tag != "!!str" && tag != "!!merge" {
-				return false
-			}
-		case !stringKeys(child, node.Content[i-1].ShortTag() == "!!merge"):
+		}
+	case reflect.Map:
+		if value.Type().Key().Kind() != reflect.String {
 			return false
+		}
+		for _, item := range value.Seq2() {
+			if !stringKeys(item) {
+				return false
+			}
 		}
 	}
 	return true

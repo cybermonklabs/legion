@@ -170,7 +170,7 @@ func daemonWriter(t *testing.T, f *fixture) func(t *testing.T, method, path stri
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: broker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
-		Origins:   []string{fixtureDaemonOrigin}, Replay: dpopreplay.NewDPoPProofs(f.Pool).WithWaitArm(testwait.BoundArm(t)),
+		Origins:   []string{fixtureDaemonOrigin}, Replay: dpopreplay.NewDPoPProofs(f.Pool),
 		Address: auth.ForwardedAddress, WaitArm: testwait.BoundArm(t),
 		ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
 	})

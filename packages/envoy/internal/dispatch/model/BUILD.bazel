@@ -30,6 +30,7 @@ CHECK_STATES_TESTS = [
 
 go_test(
     name = "model_test",
+    size = "small",
     srcs = [
         "actor_proven_test.go",
         "anchor_test.go",

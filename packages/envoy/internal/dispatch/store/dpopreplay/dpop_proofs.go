@@ -16,26 +16,17 @@ const jtiRetentionMargin = time.Minute
 const proofSpendTimeout = 2 * time.Second
 
 type DPoPProofs struct {
-	pool    *store.Pool
-	arm     waitArm
-	judgeAt *time.Time
+	pool         *store.Pool
+	spendTimeout time.Duration
+	judgeAt      *time.Time
 }
-
-type waitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 
 func NewDPoPProofs(pool *store.Pool) *DPoPProofs {
-	return &DPoPProofs{pool: pool, arm: context.WithTimeout}
-}
-
-// WithWaitArm ends each spend where arm says, in place of its own bound. A test that is not about the
-// bound gives it testwait.BoundArm, since a slow machine takes longer than that over a spend.
-func (d *DPoPProofs) WithWaitArm(arm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)) *DPoPProofs {
-	d.arm = arm
-	return d
+	return &DPoPProofs{pool: pool, spendTimeout: proofSpendTimeout}
 }
 
 func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, exp time.Time) (bool, error) {
-	ctx, cancel := d.arm(ctx, proofSpendTimeout)
+	ctx, cancel := context.WithTimeout(ctx, d.spendTimeout)
 	defer cancel()
 	var recorded bool
 	err := d.pool.QueryRow(ctx, `insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)

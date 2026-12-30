@@ -843,7 +843,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		event, err := s.QueueEvent(ledger, model.CommentReopened.New(owner.Event("", actor, nil), actor, payload))
+		event, err := s.QueueEvent(ledger, model.CommentReopened.New(owner.Event(actor), actor, payload))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -1111,7 +1111,7 @@ func (s *Server) QueueCommentCreated(
 	if comment.AskID != nil {
 		payload.AskSessions = AskSessions(reads.followers, thread.AskAuthorSession, comment.Author)
 	}
-	event, err := s.QueueLoggedEvent(queue, model.CommentCreated.New(owner.Event("", comment.Author, nil), comment.Author, payload),
+	event, err := s.QueueLoggedEvent(queue, model.CommentCreated.New(owner.Event(comment.Author), comment.Author, payload),
 		events.ThreadLoginsOf(CommentThread(*comment)), "comment", comment.ID)
 	if err != nil {
 		return nil, err

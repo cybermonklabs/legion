@@ -180,52 +180,51 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 	const markerTitle = "End of public child events"
 	last := rig.Issue(t, apitest.BrokerTestProject, markerTitle, nil)
 
-	assert := func(t *testing.T, events []json.RawMessage, authorized bool) {
+	assert := func(t *testing.T, read []model.Event, raw []json.RawMessage, authorized bool) {
 		t.Helper()
-		for _, raw := range events {
-			var event struct {
-				Type     string          `json:"type"`
-				IssueKey json.RawMessage `json:"issue_key"`
-				Project  *string         `json:"project"`
-				Payload  struct {
-					Child string `json:"child_key"`
-					To    string `json:"to"`
-				} `json:"payload"`
-			}
-			if err := json.Unmarshal(raw, &event); err != nil {
-				t.Fatal(err)
-			}
-			if event.Type != "child.status" || event.Payload.Child != child {
+		for at, event := range read {
+			payload := model.StoredPayloadMembers(event.Payload)
+			if event.Type != "child.status" || string(payload["child_key"]) != fmt.Sprintf("%q", child) {
 				continue
 			}
-			if event.Payload.To != "in_progress" {
-				t.Errorf("visible child status missing: %s", raw)
+			if string(payload["to"]) != `"in_progress"` {
+				t.Errorf("visible child status missing: %s", raw[at])
+			}
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(raw[at], &members); err != nil {
+				t.Fatal(err)
 			}
 			if authorized {
-				if string(event.IssueKey) != fmt.Sprintf("%q", parent) || event.Project == nil || *event.Project != apitest.PrivateTestProject {
-					t.Errorf("authorized reader lost the parent address: %s", raw)
+				if event.IssueKey == nil || *event.IssueKey != parent || event.Project != apitest.PrivateTestProject {
+					t.Errorf("authorized reader lost the parent address: %s", raw[at])
 				}
-			} else if string(event.IssueKey) != "null" || event.Project == nil || *event.Project != "" || strings.Contains(string(raw), parent) {
-				t.Errorf("public child event names its private parent: %s", raw)
+			} else if string(members["issue_key"]) != "null" || string(members["project"]) != `""` || strings.Contains(string(raw[at]), parent) {
+				t.Errorf("public child event names its private parent: %s", raw[at])
 			}
 			return
 		}
-		t.Errorf("public child's status event is missing (authorized=%t): %s", authorized, events)
+		t.Errorf("public child's status event is missing (authorized=%t): %s", authorized, raw)
 	}
-	readSocket := func(t *testing.T, client *testserver.SocketClient) []json.RawMessage {
+	readSocket := func(t *testing.T, client *testserver.SocketClient, authorized bool) {
 		t.Helper()
-		var events []json.RawMessage
+		var read []model.Event
+		var raw []json.RawMessage
 		for {
 			frame, event := testserver.NextEvent(t, client, "events")
 			if event.IssueKey != nil && *event.IssueKey == last && event.Type == "issue.created" {
-				return events
+				assert(t, read, raw, authorized)
+				return
 			}
-			events = append(events, frame.Event)
+			var sent model.Event
+			if err := json.Unmarshal(frame.Event, &sent); err != nil {
+				t.Fatal(err)
+			}
+			read, raw = append(read, sent), append(raw, frame.Event)
 		}
 	}
 	t.Run("live", func(t *testing.T) {
-		assert(t, readSocket(t, inside), true)
-		assert(t, readSocket(t, outside), false)
+		readSocket(t, inside, true)
+		readSocket(t, outside, false)
 	})
 	t.Run("replay", func(t *testing.T) {
 		for _, authorized := range []bool{true, false} {
@@ -233,14 +232,14 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			if start := testserver.SubscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
 				t.Fatalf("resume skipped the backlog: %+v", start)
 			}
-			assert(t, readSocket(t, client), authorized)
+			readSocket(t, client, authorized)
 		}
 	})
 	for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
 		t.Run(base, func(t *testing.T) {
 			path := fmt.Sprintf("%s?after=%d", base, after)
 			for _, authorized := range []bool{true, false} {
-				body := apitest.AwaitHorizonRead(t, rig.Database, path, func() string {
+				answer := apitest.AwaitHorizonRead(t, rig.Database, path, func() *httptest.ResponseRecorder {
 					var response *httptest.ResponseRecorder
 					if authorized {
 						response = rig.AsPerson(t, http.MethodGet, path, nil)
@@ -248,21 +247,23 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 						response = rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
 					}
 					apitest.RequireTaken(t, path, response, http.StatusOK)
-					return response.Body.String()
-				}, func(body string) bool { return strings.Contains(body, markerTitle) }, func(body string) string { return body })
-				var events []json.RawMessage
-				var err error
+					return response
+				}, func(answer *httptest.ResponseRecorder) bool {
+					return strings.Contains(answer.Body.String(), markerTitle)
+				}, func(answer *httptest.ResponseRecorder) string { return answer.Body.String() })
+				var read []model.Event
+				var raw []json.RawMessage
 				if base == "/api/v2/events" {
-					var page struct{ Items []json.RawMessage }
-					err = json.Unmarshal([]byte(body), &page)
-					events = page.Items
+					testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET "+base), answer)
+					read = apitest.DecodeBody[core.LogPage[model.Event]](t, answer).Items
+					raw = apitest.DecodeBody[struct {
+						Items []json.RawMessage `json:"items"`
+					}](t, answer).Items
 				} else {
-					err = json.Unmarshal([]byte(body), &events)
+					read = apitest.DecodeBody[[]model.Event](t, answer)
+					raw = apitest.DecodeBody[[]json.RawMessage](t, answer)
 				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				assert(t, events, authorized)
+				assert(t, read, raw, authorized)
 			}
 		})
 	}
