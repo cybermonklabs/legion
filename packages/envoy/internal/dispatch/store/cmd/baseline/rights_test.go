@@ -14,7 +14,7 @@ import (
 
 func rightsSet(reader string) (crafted, []guard) {
 	set := editedFixtureFile().with(crafted{
-		"0001_objects.up.sql": "create table t (id integer primary key, c text, secret text);\n" +
+		"0001_objects.up.sql": "create table t (id integer primary key, c text, note text, secret text);\n" +
 			"create function f() returns integer language sql as $$ select 1 $$;\n" +
 			"create sequence q;\n" +
 			"revoke execute on function f() from public;\n",
@@ -25,6 +25,7 @@ func rightsSet(reader string) (crafted, []guard) {
 			"alter default privileges revoke all on tables from " + reader + ";\n" +
 			"grant usage on schema public to " + reader + ";\ngrant select (id, c) on t to " + reader + ";\n",
 		"0004_setting.up.sql": "do $$ begin execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s'); end $$;\n",
+		"0005_blocks.up.sql":  "do $$ begin if to_regrole('" + reader + "') is not null then grant select (\"note\") on \"public\".\"t\" to " + reader + "; end if; end $$;\n",
 	})
 	return set, []guard{
 		{file: "0003_role.up.sql", statements: []string{"do $$", "alter default privileges"}, role: reader},
@@ -47,10 +48,11 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	reader := "baseline_reader_" + strings.ToLower(rand.Text()[:12])
 	t.Cleanup(func() { execOn(t, server, "drop role if exists "+reader) })
 	set, declared := rightsSet(reader)
+	const cut = 5
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, guards: declared})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: cut, version: cutVersion, guards: declared})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
@@ -114,7 +116,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		}
 	}
 
-	repeated, err := guardStatements(source, 4, declared)
+	repeated, err := guardStatements(source, cut, declared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +134,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		}
 	}
 
-	setting, err := guardStatements(source, 4, declared[2:])
+	setting, err := guardStatements(source, cut, declared[2:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +145,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	}{
 		{"a revoke is missing", "REVOKE ALL ON FUNCTION public.f() FROM PUBLIC;\n", "", "schema", []string{"FUNCTION public.f()"}},
 		{"a grant is missing", grant, "", "schema", []string{"SELECT(c)"}},
+		{"a grant of a block with quoted names is missing", fmt.Sprintf("GRANT SELECT(note) ON TABLE public.t TO %s;\n", reader), "", "schema", []string{"SELECT(note)"}},
 		{"a grant is one too many", grant, grant + strings.Replace(grant, "(c)", "(secret)", 1), "schema", []string{"SELECT(secret)"}},
 		{"a role setting is missing", setting[0] + ";\n", "", "settings", []string{"statement_timeout=30s"}},
 	} {
@@ -193,6 +196,7 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"grant usage on schema public to reader",
 		"revoke execute on function f() from public",
 		"do $$ begin if to_regrole('reader') is not null then grant select (id, c) on public.t to reader; end if; end $$",
+		`do $$ begin grant select ("id", "c") on "public"."t" to reader; end $$`,
 	} {
 		if err := refusal(statement); err != nil {
 			t.Errorf("the cut refuses %q: %v", statement, err)
@@ -228,6 +232,8 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"do $$ begin grant select (c) on t to other; end $$",
 		"do $$ begin grant select (c) on t to reader, public; end $$",
 		"do $$ begin grant select (version) on public.schema_migrations to reader; end $$",
+		`do $$ begin grant select ("version") on "public"."schema_migrations" to reader; end $$`,
+		`do $$ begin grant select ("c") on "public"."t" to other; end $$`,
 		"do $$ begin grant update on public.schema_migrations to public; end $$",
 		"do $$ begin grant execute on function f() to public; end $$",
 		"do $$ begin grant usage on language sql to reader; end $$",

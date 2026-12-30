@@ -343,14 +343,14 @@ func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared, roles [
 var carriedUnread = regexp.MustCompile(`(?i)^(?:alter\s+table|create\s+(?:or\s+replace\s+)?function)\b`)
 
 var (
-	columnGrant   = regexp.MustCompile(`(?i)\bgrant\s+select\s*\([^)]*\)\s+on\s+([\w.]+)\s+to\s+(\w+)\s*;`)
+	columnGrant   = regexp.MustCompile(`(?i)\bgrant\s+select\s*\([^)]*\)\s+on\s+([\w."]+)\s+to\s+(\w+)\s*;`)
 	hiddenInBlock = regexp.MustCompile(`(?i)\b(?:grant|revoke|default\s+privileges|(?:drop|reassign)\s+owned|(?:create|alter|drop)\s+(?:role|user|group|database|system))\b`)
 )
 
 func blockHides(block string, roles []string) bool {
 	return hiddenInBlock.MatchString(columnGrant.ReplaceAllStringFunc(block, func(grant string) string {
 		named := columnGrant.FindStringSubmatch(grant)
-		if strings.HasSuffix(named[1], "schema_migrations") || !slices.Contains(roles, named[2]) {
+		if strings.HasSuffix(strings.ReplaceAll(named[1], `"`, ""), "schema_migrations") || !slices.Contains(roles, named[2]) {
 			return grant
 		}
 		return ""
