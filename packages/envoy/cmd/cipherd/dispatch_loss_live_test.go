@@ -39,7 +39,10 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-const unrelatedPerson = "unrelated@example.com"
+const (
+	unrelatedPerson = "unrelated@example.com"
+	becomesLimited  = "becomes-limited@example.com"
+)
 
 type listCount struct {
 	mu    sync.Mutex
@@ -194,7 +197,16 @@ func (m personMachine) letIn(ctx context.Context, name, projects, address string
 	return conn, token, nil
 }
 
-func newDispatchLossStand(t *testing.T) (*cutStand, *followerSource, *listCount) {
+type signedStand struct {
+	*cutStand
+	source   *followerSource
+	lists    *listCount
+	dispatch string
+	asked    atomic.Int64
+	placed   int
+}
+
+func newSignedStand(t *testing.T) *signedStand {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	mailSeed, mailKey := testnats.User(t)
@@ -213,14 +225,16 @@ func newDispatchLossStand(t *testing.T) (*cutStand, *followerSource, *listCount)
 
 	source := newFollowerSource(t)
 	source.wait = accesswire.MaxWait
-	members := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PP": {Visibility: "public"}, "QQ": {Visibility: "public"}},
-		map[string]string{losesP: projectaccess.MemberFull, keepsP: projectaccess.MemberFull, unrelatedPerson: projectaccess.MemberFull})
+	members := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PP": {Visibility: "public"}, "QQ": {Visibility: "public"}, project: {Visibility: "private", Owner: person}},
+		map[string]string{person: projectaccess.MemberFull, losesP: projectaccess.MemberFull, keepsP: projectaccess.MemberFull,
+			becomesLimited: projectaccess.MemberFull, unrelatedPerson: projectaccess.MemberFull})
 	behind, err := url.Parse(members.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(behind)
 	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requireNoReport(t, r)
 		if r.URL.Path == "/api/v2/access/list" {
 			source.server.Config.Handler.ServeHTTP(w, r)
 			return
@@ -232,20 +246,48 @@ func newDispatchLossStand(t *testing.T) (*cutStand, *followerSource, *listCount)
 	s.env = append(s.env, "BROKER_TRUSTED_PROXY_HEADER=X-Forwarded-For", "BROKER_NATS_SERVER_NAMES=n1,n2,n3",
 		"BROKER_NATS_SERVICES=operator/-/*="+pathOperator+" jsread/-/*="+cutReader+" connection-cut/-/*="+cutBroker,
 		natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")))
-	s.startCutting(t, append(source.env(t, true), "BROKER_PROJECT_ACCESS_URL="+dispatch.URL, offersNative, startsOnNative))
+	s.sendFrom(t, hubs[0])
+	t.Logf("each client is nats.go %s, and each server of the hub is nats-server %s", nats.Version, testnats.ServerVersion())
+	return &signedStand{cutStand: s, source: source, lists: lists, dispatch: dispatch.URL}
+}
 
+func (s *signedStand) startCopies(t *testing.T, follows ...bool) {
+	t.Helper()
+	var settings [][]string
+	for _, keys := range follows {
+		settings = append(settings, append(s.source.env(t, keys), "BROKER_PROJECT_ACCESS_URL="+s.dispatch, offersNative, startsOnNative))
+	}
+	s.startCutting(t, settings...)
+}
+
+func (s *signedStand) awaitList(t *testing.T, number int64) {
+	t.Helper()
 	address, err := url.Parse(s.databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := people.Store{Pool: db, Schema: address.Query().Get("search_path"), CutOn: true}
-	testwait.Until(t, "the first list to be applied and its reconciliation to be finished", func() (people.State, bool) {
-		state, err := store.Read(testwait.Context(t), source.keys)
-		return state, err == nil && state.Usable && state.Source.Record.Number() == 10 && s.openCuts(t) == 0
+	store := people.Store{Pool: s.db, Schema: address.Query().Get("search_path"), CutOn: true}
+	testwait.Until(t, fmt.Sprintf("list %d to be stored", number), func() (people.State, bool) {
+		state, err := store.Read(testwait.Context(t), s.source.keys)
+		return state, err == nil && state.Usable && state.Source.Record.Number() == number
 	})
-	s.sendFrom(t, hubs[0])
-	t.Logf("each client is nats.go %s, and each server of the hub is nats-server %s", nats.Version, testnats.ServerVersion())
-	return s, source, lists
+}
+
+func (s *signedStand) awaitCuts(t *testing.T, cause string) {
+	t.Helper()
+	testwait.Until(t, "the cuts to be finished, one of them "+cause, func() (int, bool) {
+		finished := valueOf[int](t, s.cutStand, `select count(*) from nats_cuts where cause = $1 and finished_at is not null`, cause)
+		return finished, finished > 0 && s.openCuts(t) == 0
+	})
+}
+
+func requireStay(t *testing.T, stay map[string]*nats.Conn, when string) {
+	t.Helper()
+	for who, conn := range stay {
+		if err := conn.FlushTimeout(5 * time.Second); err != nil {
+			t.Errorf("others-stay: the connection of %s ended %s: %v (%v)", who, when, err, conn.LastError())
+		}
+	}
 }
 
 func (s *cutStand) openCuts(t *testing.T) int {
@@ -257,10 +299,13 @@ func TestDispatchLossCutsOnlyAffectedConnections(t *testing.T) {
 	// Not parallel: it holds the end of 1,000 connections to ten seconds of the wall clock.
 	const total, together = 1000, 24
 	began := time.Now()
-	s, source, lists := newDispatchLossStand(t)
+	stand := newSignedStand(t)
+	stand.startCopies(t, true)
+	stand.awaitList(t, 10)
+	stand.awaitCuts(t, "list_reconciled")
+	s, source, lists := stand.cutStand, stand.source, stand.lists
 	ctx := testwait.Context(t)
-	var asked atomic.Int64
-	loses, named, unrelated := s.personMachine(t, losesP, &asked), s.personMachine(t, keepsP, &asked), s.personMachine(t, unrelatedPerson, &asked)
+	loses, named, unrelated := s.personMachine(t, losesP, &stand.asked), s.personMachine(t, keepsP, &stand.asked), s.personMachine(t, unrelatedPerson, &stand.asked)
 	addressOf := func(i int) string {
 		if hub := s.hubs[i%len(s.hubs)]; i%2 == 0 {
 			return hub.URL()
@@ -309,18 +354,10 @@ func TestDispatchLossCutsOnlyAffectedConnections(t *testing.T) {
 		}
 		stay[fmt.Sprintf("a platform service, %d", i)] = requireServiceIn(t, addressOf(i), s.platformToken(t, cutReader), "a platform service")
 	}
-	requireStay := func(when string) {
-		t.Helper()
-		for who, conn := range stay {
-			if err := conn.FlushTimeout(5 * time.Second); err != nil {
-				t.Errorf("others-stay: the connection of %s ended %s: %v (%v)", who, when, err, conn.LastError())
-			}
-		}
-	}
 	if held := valueOf[int](t, s, `select count(*) from session_lists where projects = '{PP,QQ}' and identity = $1`, "person:"+losesP); held != total {
 		t.Fatalf("%d sessions of the person hold PP and QQ, want %d", held, total)
 	}
-	requireStay("before the change")
+	requireStay(t, stay, "before the change")
 	t.Logf("%d sessions were in %s after the start", total, time.Since(began).Round(time.Millisecond))
 
 	before, changed := len(lists.all()), time.Now()
@@ -339,7 +376,7 @@ func TestDispatchLossCutsOnlyAffectedConnections(t *testing.T) {
 	if asked := lists.all()[before:]; len(asked) < len(s.hubs) || len(asked) > 10*len(s.hubs) {
 		t.Errorf("one-census: the servers were asked for %d lists to end %d connections, want some for each look and none for each connection", len(asked), total)
 	}
-	requireStay("with the ones that lost PP")
+	requireStay(t, stay, "with the ones that lost PP")
 
 	back := loses.session(nameOf(0))
 	back.requireRefused(t, testwait.Receive(t, "the hub's answer to the old token", back.signInMeanwhileAt(addressOf(0), tokens[0])), "with a token that still names PP")
@@ -358,7 +395,7 @@ func TestDispatchLossCutsOnlyAffectedConnections(t *testing.T) {
 		open := s.openCuts(t)
 		return open, open == 0
 	})
-	requireStay("before the loss was finished")
+	requireStay(t, stay, "before the loss was finished")
 	mail.requireFlows(t, "the renewed session")
 	t.Logf("the case took %s", time.Since(began).Round(time.Millisecond))
 }

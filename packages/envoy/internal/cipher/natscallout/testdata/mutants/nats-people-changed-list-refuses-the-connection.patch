@@ -3,7 +3,7 @@
 # must fail: TestAListThatChangedIsJudgedAgainInTheSameSignIn/the_right_stands
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -130,7 +130,7 @@
+@@ -135,7 +135,7 @@
  		id, differs, err := deps.Lists(ctx, answer.Session, list, ends.Sub(asked))
  		var changed *people.Changed
  		switch {
@@ -11,4 +11,4 @@
 +		case errors.As(err, &changed) && false:
  			state = &changed.State
  			if valid.right == nil {
- 				return "", time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+ 				return "", nil, time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
