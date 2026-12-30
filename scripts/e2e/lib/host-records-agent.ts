@@ -27,13 +27,15 @@ const version = Bun.spawnSync([claude, "--version"], { env: process.env });
 const printed = new TextDecoder().decode(version.stdout).trim();
 if (version.exitCode !== 0 || printed !== `${claudeVersion} (Claude Code)`)
   throw new Error(`The actual Claude executable is ${printed}, not ${claudeVersion}`);
+const memory = "/run/host-records";
+const runtimeDirectory = existsSync(memory) ? `${memory}/session` : `${root}/runtime`;
 for (const directory of [
   root,
   `${root}/cwd`,
   `${root}/home`,
   `${root}/config`,
   `${root}/tmp`,
-  `${root}/runtime`,
+  runtimeDirectory,
   `${root}/proof`,
 ])
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -111,7 +113,7 @@ const env: NodeJS.ProcessEnv = {
   ...process.env,
   HOME: `${root}/home`,
   TMPDIR: `${root}/tmp`,
-  XDG_RUNTIME_DIR: `${root}/runtime`,
+  XDG_RUNTIME_DIR: runtimeDirectory,
   CLAUDE_CONFIG_DIR: config,
   CLAUDE_PROJECT_DIR: `${root}/cwd`,
   LEGION_HOST_RECORDS_PROOF_DIR: `${root}/proof`,
@@ -283,6 +285,12 @@ const server = Bun.serve({
       return (await shows((text) => !text.includes("esc to interrupt"), 20_000))
         ? Response.json({ ended: true })
         : new Response(`Escape did not end the turn:\n${screen()}`, { status: 409 });
+    }
+    if (request.method === "POST" && url.pathname === "/keys") {
+      const { keys } = await request.json();
+      return press(...keys)
+        ? Response.json({ pressed: true })
+        : new Response("The terminal took no key", { status: 409 });
     }
     if (request.method === "POST" && url.pathname === "/close") {
       let presses = 0;
