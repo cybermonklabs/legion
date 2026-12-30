@@ -4,13 +4,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"golang.org/x/sys/unix"
 )
 
@@ -111,6 +117,41 @@ func TestRetireIndexWaitsForLegacyReaderAndReleasesBytes(t *testing.T) {
 	}
 }
 
+func TestRetirementKeepsKnownDirectoryTokens(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	tokens := map[string]string{
+		filepath.Join(checkout, ".codegraph-directory-id"): "0123456789abcdef0123456789abcdef",
+		filepath.Join(index, ".codegraph-directory-id"):    "abcdef0123456789abcdef0123456789",
+	}
+	inodes := make(map[string]os.FileInfo)
+	for path, token := range tokens {
+		lifecycleWrite(t, path, token)
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inodes[path] = info
+	}
+	var log bytes.Buffer
+	c.Log = &log
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	for path, want := range tokens {
+		info, err := os.Lstat(path)
+		if err != nil || !os.SameFile(info, inodes[path]) {
+			t.Fatalf("retirement changed the token inode at %q: %v", path, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("retirement changed the token at %q: %v", path, err)
+		}
+	}
+	if !strings.Contains(log.String(), "retained 1 known CodeGraph directory token") {
+		t.Fatalf("cleanup inventory did not count the retained directory token: %q", log.String())
+	}
+}
+
 func TestRetireIndexFindsTheLegacyWorktreeDirectoryBesideTheOverlay(t *testing.T) {
 	c, checkout, index, _ := retireFixture(t)
 	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(checkout)))
@@ -157,12 +198,12 @@ func TestRetireIndexKeepsUnreadableChangedFileOnDirectAndPendingChecks(t *testin
 		t.Fatal(err)
 	}
 	assertLegacyIndex(t, index, true)
-	lifecycleExists(t, retirePendingFile(c, checkout), false)
+	lifecycleExists(t, retirePendingFile(c, checkout), true)
 	if err := c.RetireIndex(context.Background(), checkout); err != nil {
 		t.Fatal(err)
 	}
 	assertLegacyIndex(t, index, true)
-	if strings.Count(log.String(), "unreadable indexed.go") != 2 {
+	if strings.Count(log.String(), "unreadable indexed.go") != 2 || strings.Count(log.String(), "UNKNOWN") != 2 {
 		t.Fatalf("both locked content checks must report unreadable indexed.go, got %s", log.String())
 	}
 }
@@ -222,6 +263,16 @@ func TestRetirementPreservesPendingRecordOnReadFailure(t *testing.T) {
 				c.CodeGraph = lifecycleCLI(t, "exit 17\n")
 				err = c.RetireIndex(t.Context(), checkout)
 			case "verification":
+				reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+				if err := c.RetireIndex(t.Context(), checkout); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleRelease(t, reader)
+				before, readErr := os.ReadFile(pending)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				content = string(before)
 				c.CodeGraph = lifecycleCLI(t, `if [ "$#" -ne 2 ]; then exit 17; fi
 printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
 `)
@@ -340,6 +391,2376 @@ func TestRetryPendingRetirementsDistinguishesAbsenceFromOpaquePaths(t *testing.T
 				t.Errorf("backing checkout file changed: %q, %v", got, err)
 			}
 			assertLegacyIndex(t, index, state != "valid_receipt")
+		})
+	}
+}
+
+func TestRetirementDoesNotAdoptAnUnwitnessedReceiptOnRetry(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	pending := retirePendingFile(c, checkout)
+	original := fmt.Sprintf(`{"checkout":%q}`, checkout)
+	lifecycleWrite(t, pending, original)
+	var log bytes.Buffer
+	c.Log = &log
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	if got, err := os.ReadFile(pending); err != nil || string(got) != original || !strings.Contains(log.String(), "UNKNOWN") {
+		t.Fatalf("retry adopted an unverified historical target: pending %q, read %v, log %q", got, err, log.String())
+	}
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
+}
+
+func TestRetirementFirstEnqueueCanRetryAReaderHeldDirectoryWithoutAToken(t *testing.T) {
+	for _, tokenized := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tokenized=%t", tokenized), func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			c, checkout, index, _ := retireFixture(t)
+			if tokenized {
+				writer := lifecycleFlock(t, index, unix.LOCK_EX)
+				_, err := ensureRetirementDirectoryToken(int(writer.Fd()))
+				lifecycleRelease(t, writer)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			lifecycleExists(t, filepath.Join(index, retirementDirectoryToken), tokenized)
+			reader := lifecycleFlock(t, index, unix.LOCK_SH)
+			defer reader.Close()
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			pending := retirePendingFile(c, checkout)
+			lifecycleExists(t, pending, true)
+			lifecycleExists(t, filepath.Join(index, retirementDirectoryToken), tokenized)
+			assertLegacyIndex(t, index, true)
+			lifecycleRelease(t, reader)
+			if !tokenized {
+				original, err := readJSONFile[pendingIndexDeletion](pending)
+				if err != nil || !slices.Equal(original.Discovery, []string{filepath.Base(index)}) ||
+					len(original.Removals) != 0 || !validRetirementDirectoryToken(original.CheckoutToken) {
+					t.Fatalf("expected only checkout-bound discovery, got %+v: %v", original, err)
+				}
+				foreign := original
+				foreign.CheckoutToken = strings.Repeat("a", 32)
+				if foreign.CheckoutToken == original.CheckoutToken {
+					foreign.CheckoutToken = strings.Repeat("b", 32)
+				}
+				if err := writeJSONFile(pending, foreign); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.retryPendingRetirements(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleExists(t, pending, true)
+				lifecycleExists(t, filepath.Join(index, retirementDirectoryToken), false)
+				assertLegacyIndex(t, index, true)
+				if err := writeJSONFile(pending, original); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.retryPendingRetirements(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleExists(t, pending, false)
+			assertLegacyIndex(t, index, false)
+		})
+	}
+}
+
+func TestRetirementWaitsOnDatabaseInodeUnderDistinctSidecarLocks(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	alias := t.TempDir()
+	targetDB := filepath.Join(index, legacyDatabase)
+	aliasDB := filepath.Join(alias, legacyDatabase)
+	if err := os.Link(targetDB, aliasDB); err != nil {
+		t.Fatal(err)
+	}
+	aliasLock, targetLock := filepath.Join(alias, legacyLock), filepath.Join(index, legacyLock)
+	lifecycleWrite(t, aliasLock, "")
+	for _, pair := range []struct {
+		first, second string
+		same          bool
+	}{{aliasDB, targetDB, true}, {aliasLock, targetLock, false}} {
+		first, firstErr := os.Stat(pair.first)
+		second, secondErr := os.Stat(pair.second)
+		if err := errors.Join(firstErr, secondErr); err != nil || os.SameFile(first, second) != pair.same {
+			t.Fatalf("inode control %s and %s, want same=%t: %v", pair.first, pair.second, pair.same, err)
+		}
+	}
+	readerSidecar := lifecycleFlock(t, aliasLock, unix.LOCK_SH)
+	probe := lifecycleFlock(t, targetLock, unix.LOCK_EX|unix.LOCK_NB)
+	lifecycleRelease(t, probe)
+	t.Log("both distinct sidecar locks were held at once")
+	readerDB := lifecycleFlock(t, aliasDB, unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, retirePendingFile(c, checkout), true)
+	lifecycleRelease(t, readerDB)
+	lifecycleRelease(t, readerSidecar)
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, retirePendingFile(c, checkout), false)
+}
+
+func TestRetirementKeepsPendingWhenCheckoutCannotBeResolved(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, reader)
+	pending := retirePendingFile(c, checkout)
+	before, err := os.ReadFile(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := filepath.Join(t.TempDir(), "hidden-checkout")
+	if err := os.Rename(checkout, hidden); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Rename(hidden, checkout) })
+	var log bytes.Buffer
+	c.Log = &log
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(pending)
+	if err != nil || !bytes.Equal(before, after) || !strings.Contains(log.String(), "UNKNOWN") {
+		t.Fatalf("unresolvable checkout: pending %q, read %v, log %q", after, err, log.String())
+	}
+	assertLegacyIndex(t, filepath.Join(hidden, filepath.Base(index)), true)
+	if err := os.Rename(hidden, checkout); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
+}
+
+func TestRetirementKeepsPendingWhenTheBusyIndexIsHidden(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, reader)
+	pending := retirePendingFile(c, checkout)
+	before, err := os.ReadFile(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := filepath.Join(t.TempDir(), "hidden-index")
+	if err := os.Rename(index, hidden); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	c.Log = &log
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(pending)
+	if err != nil || !bytes.Equal(before, after) || !strings.Contains(log.String(), "UNKNOWN") {
+		t.Errorf("hidden index with the original checkout still visible: pending %q, read %v, log %q", after, err, log.String())
+	}
+	assertLegacyIndex(t, hidden, true)
+	if err := os.Rename(hidden, index); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
+}
+
+func TestRetirementCollectsTheVisibleIndexWhileAnotherIsHidden(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	other := filepath.Join(checkout, ".codegraph")
+	for _, name := range legacyIndexNames {
+		lifecycleWrite(t, filepath.Join(other, name), "legacy")
+	}
+	lifecycleWrite(t, filepath.Join(other, legacyLock), "")
+	c.CodeGraph = lifecycleCLI(t, `printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"`)
+	first := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	second := lifecycleFlock(t, filepath.Join(other, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, first)
+	lifecycleRelease(t, second)
+	hidden := filepath.Join(t.TempDir(), "hidden-index")
+	if err := os.Rename(other, hidden); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	assertLegacyIndex(t, hidden, true)
+	pending := retirePendingFile(c, checkout)
+	lifecycleExists(t, pending, true)
+	lifecycleExists(t, pending+".attempt", false)
+	if err := os.Rename(hidden, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, other, false)
+	lifecycleExists(t, pending, false)
+}
+
+func TestRetirementScopesDiscoveryAroundMarkedSiblings(t *testing.T) {
+	for _, scenario := range []string{"distinct", "equal-token", "missing-token", "visible", "visible-alias"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("CODEGRAPH_DIR", "")
+			c, checkout, index, _ := retireFixture(t)
+			sibling := filepath.Join(checkout, ".codegraph")
+			for _, name := range legacyIndexNames {
+				lifecycleWrite(t, filepath.Join(sibling, name), "legacy")
+			}
+			lifecycleWrite(t, filepath.Join(sibling, legacyLock), "")
+			normal := lifecycleCLI(t, `printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"`)
+			c.CodeGraph = normal
+			visibleReader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+			siblingReader := lifecycleFlock(t, filepath.Join(sibling, legacyLock), unix.LOCK_SH)
+			if err := c.RetireIndex(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleRelease(t, siblingReader)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			db := filepath.Join(sibling, legacyDatabase)
+			if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, checkout); !errors.Is(err, context.Canceled) {
+				t.Fatalf("interrupt retirement of the sibling after main unlink: %v", err)
+			}
+			lifecycleRelease(t, visibleReader)
+			pending := retirePendingFile(c, checkout)
+			collect := func() error { return c.retryPendingRetirements(t.Context()) }
+			if scenario == "visible" {
+				reader := lifecycleFlock(t, filepath.Join(sibling, legacyLock), unix.LOCK_SH)
+				queue, err := os.Open(filepath.Dir(pending))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer queue.Close()
+				snapshot := time.Now()
+				collect = func() error {
+					return c.retryQueuedCheckout(t.Context(), int(queue.Fd()), checkout, pending, snapshot)
+				}
+				c.CodeGraph = lifecycleCLI(t, ": > discovery\nexit 17")
+				if err := collect(); err != nil {
+					t.Fatal(err)
+				}
+				assertLegacyIndex(t, index, true)
+				lifecycleExists(t, filepath.Join(checkout, "discovery"), false)
+				if _, err := os.Stat(pending + ".attempt"); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("visible unresolved recovery stamped a shared attempt: stat %v", err)
+				}
+				lifecycleRelease(t, reader)
+			}
+			held := filepath.Join(t.TempDir(), "hidden-marked-index")
+			if err := os.Rename(sibling, held); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(held, retirementMarker)
+			lifecycleExists(t, marker, true)
+			lifecycleExists(t, filepath.Join(held, retirementAlias), true)
+			lifecycleExists(t, filepath.Join(held, legacyDatabase), false)
+			name := filepath.Base(sibling)
+			if scenario == "equal-token" || scenario == "missing-token" || scenario == "visible-alias" {
+				receipt, err := readJSONFile[map[string]json.RawMessage](pending)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var removals map[string]map[string]json.RawMessage
+				if err := json.Unmarshal(receipt["removals"], &removals); err != nil {
+					t.Fatal(err)
+				}
+				switch scenario {
+				case "equal-token":
+					removals[name]["directoryToken"] = removals[filepath.Base(index)]["directoryToken"]
+				case "missing-token":
+					delete(removals[name], "directoryToken")
+				case "visible-alias":
+					alias := ".codegraph-alias"
+					if err := os.Symlink(held, filepath.Join(checkout, alias)); err != nil {
+						t.Fatal(err)
+					}
+					removals[name]["aliases"] = json.RawMessage(`[".codegraph",".codegraph-alias"]`)
+					reader := lifecycleFlock(t, filepath.Join(held, legacyLock), unix.LOCK_SH)
+					defer lifecycleRelease(t, reader)
+				}
+				receipt["removals"], err = json.Marshal(removals)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := writeJSONFile(pending, receipt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := readRetirementRemovalBytes(t, pending, name)
+			c.CodeGraph = lifecycleCLI(t, `
+: > discovery
+test "$CODEGRAPH_DIR" = .fixture-index || exit 11
+test "$*" = 'status --json --verify-content' || exit 12
+if flock -s -n "$LIFECYCLE_INDEX_PATH/codegraph.db.flock" -c true; then exit 13; fi
+printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+			var log bytes.Buffer
+			c.Log = &log
+			if err := collect(); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleExists(t, pending+".attempt", false)
+			lifecycleExists(t, marker, true)
+			lifecycleExists(t, filepath.Join(held, retirementAlias), true)
+			if scenario != "distinct" && scenario != "visible" {
+				assertLegacyIndex(t, index, true)
+				lifecycleExists(t, filepath.Join(checkout, "discovery"), false)
+				lifecycleExists(t, pending, true)
+				return
+			}
+			if _, err := os.Stat(filepath.Join(index, legacyDatabase)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("distinct hidden marked sibling blocked scoped retirement: stat %v, log %q", err, log.String())
+			}
+			assertLegacyIndex(t, index, false)
+			lifecycleExists(t, filepath.Join(checkout, "discovery"), true)
+			if after := readRetirementRemovalBytes(t, pending, name); !bytes.Equal(before, after) {
+				t.Fatalf("visible retirement rewrote hidden recovery: was %s, got %s", before, after)
+			}
+			if !strings.Contains(log.String(), "one-hour retirement deadline at risk") || !strings.Contains(log.String(), sibling) {
+				t.Fatalf("hidden marked recovery did not report the deadline risk for %q: %q", sibling, log.String())
+			}
+			record, err := readJSONFile[pendingIndexDeletion](pending)
+			if err != nil || record.ConservativeRollbacks != 1 {
+				t.Fatalf("hidden marked recovery was not counted: record %+v, read %v", record, err)
+			}
+			log.Reset()
+			if err := c.retryPendingRetirements(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			record, err = readJSONFile[pendingIndexDeletion](pending)
+			if err != nil || record.ConservativeRollbacks != 2 || !strings.Contains(log.String(), sibling) {
+				t.Fatalf("all-hidden follow-up did not recount %q: record %+v, read %v, log %q", sibling, record, err, log.String())
+			}
+			if after := readRetirementRemovalBytes(t, pending, name); !bytes.Equal(before, after) {
+				t.Fatalf("all-hidden follow-up rewrote the recovery: was %s, got %s", before, after)
+			}
+			if err := os.Rename(held, sibling); err != nil {
+				t.Fatal(err)
+			}
+			c.CodeGraph = normal
+			if err := c.retryPendingRetirements(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			assertLegacyIndex(t, sibling, false)
+			lifecycleExists(t, pending, false)
+		})
+	}
+}
+
+func readRetirementRemovalBytes(t *testing.T, pending string, name string) json.RawMessage {
+	t.Helper()
+	receipt, err := readJSONFile[struct {
+		Removals map[string]json.RawMessage `json:"removals"`
+	}](pending)
+	if err != nil || len(receipt.Removals[name]) == 0 {
+		t.Fatalf("no removal record for %q: %v", name, err)
+	}
+	return receipt.Removals[name]
+}
+
+func TestRetirementDoesNotCancelWhenTheBusyIndexWasReplaced(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, reader)
+	pending := retirePendingFile(c, checkout)
+	before, err := os.ReadFile(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := index + "-hidden"
+	if err := os.Rename(index, hidden); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(index, 0700); err != nil {
+		t.Fatal(err)
+	}
+	c.CodeGraph = lifecycleCLI(t, `printf '{"indexPath":"%s","mode":"local","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"`)
+	var log bytes.Buffer
+	c.Log = &log
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(pending)
+	if err != nil || !bytes.Equal(before, after) || !strings.Contains(log.String(), "UNKNOWN") {
+		t.Errorf("a different directory canceled the pending record: pending %q, read %v, log %q", after, err, log.String())
+	}
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(hidden, index); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, pending, false)
+}
+
+func TestRetirementDoesNotCancelWhenLockedStatusNamesAnotherIndex(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, reader)
+	pending := retirePendingFile(c, checkout)
+	before, err := os.ReadFile(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(checkout, ".other-index")
+	if err := os.Mkdir(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("R8_LOCKED_STATUS_INDEX_PATH", other)
+	c.CodeGraph = lifecycleCLI(t, `
+if [ "$#" -eq 3 ]; then
+  : > locked-local-status
+  printf '{"indexPath":"%s","mode":"local","state":"ready"}\n' "$R8_LOCKED_STATUS_INDEX_PATH"
+else
+  printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+fi
+`)
+	var log bytes.Buffer
+	c.Log = &log
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, filepath.Join(checkout, "locked-local-status"), true)
+	after, err := os.ReadFile(pending)
+	if err != nil || !bytes.Equal(before, after) || !strings.Contains(log.String(), "UNKNOWN") {
+		t.Errorf("locked local status for %q canceled the receipt for %q: receipt %q, error %v, log %q", other, index, after, err, log.String())
+	}
+	lifecycleExists(t, pending+".attempt", false)
+	assertLegacyIndex(t, index, true)
+
+	t.Setenv("R8_LOCKED_STATUS_INDEX_PATH", index)
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, pending, false)
+}
+
+func TestRetirementBirthTimeIsDiagnosticOnProcfs(t *testing.T) {
+	dir, err := os.Open("/proc/self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	db, err := os.Open("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var dirStat, dbStat unix.Stat_t
+	var birthStat unix.Statx_t
+	if err := errors.Join(unix.Fstat(int(dir.Fd()), &dirStat), unix.Fstat(int(db.Fd()), &dbStat),
+		unix.Statx(int(db.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_BTIME, &birthStat)); err != nil {
+		t.Fatal(err)
+	}
+	if dirStat.Dev != dbStat.Dev || birthStat.Mask&unix.STATX_BTIME != 0 {
+		t.Fatalf("UNKNOWN: /proc control returned devices %d and %d, birth mask 0x%x", dirStat.Dev, dbStat.Dev, birthStat.Mask)
+	}
+	t.Logf("actual procfs STATX_BTIME returned mask 0x%x", birthStat.Mask)
+	if _, err := retirementFileBirth(int(db.Fd()), "database"); err == nil || !strings.Contains(err.Error(), "database creation time is unavailable") {
+		t.Fatalf("birth-time diagnostic did not report the missing STATX_BTIME bit: %v", err)
+	}
+	if err := verifyRetirementFilesystem(int(dir.Fd()), retirementIdentity{uint64(dirStat.Dev), dirStat.Ino},
+		retirementIdentity{uint64(dbStat.Dev), dbStat.Ino}); err != nil {
+		t.Fatalf("filesystem identity check required the birth-time diagnostic: %v", err)
+	}
+}
+
+func TestRetirementClearsACompletedReceiptAfterAliasUnlink(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	db := filepath.Join(index, legacyDatabase)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db, all: true}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted unlink returned %v", err)
+	}
+	assertLegacyIndex(t, index, false)
+	pending := retirePendingFile(c, checkout)
+	body, err := os.ReadFile(pending)
+	if err != nil || !bytes.Contains(body, []byte(`"complete":true`)) {
+		t.Fatalf("completion was not durably recorded before alias removal: %q, %v", body, err)
+	}
+	for _, suffix := range []string{"-shm", "-wal", ""} {
+		if err := os.Remove(filepath.Join(index, ".codegraph.db.retiring"+suffix)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var log bytes.Buffer
+	c.Log = &log
+	wal := db + "-wal"
+	lifecycleWrite(t, wal, "another WAL")
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantWAL := fmt.Sprintf("retire-index %q: UNKNOWN legacy index retirement: legacy entries were visible before locking completed retirement in %q\n", checkout, index)
+	if log.String() != wantWAL {
+		t.Fatalf("terminal retirement did not detect a WAL on its own: %q", log.String())
+	}
+	lifecycleExists(t, pending, true)
+	lifecycleExists(t, wal, true)
+	if err := os.Remove(wal); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing-target", wal); err != nil {
+		t.Fatal(err)
+	}
+	log.Reset()
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantUnreadable := fmt.Sprintf("retire-index %q: UNKNOWN legacy index retirement: enumerate legacy entries in %q: unsupported legacy index entry %q\n", checkout, index, "codegraph.db-wal")
+	if log.String() != wantUnreadable {
+		t.Fatalf("terminal retirement did not report the failed inventory: %q", log.String())
+	}
+	lifecycleExists(t, pending, true)
+	if got, err := os.Readlink(wal); err != nil || got != "missing-target" {
+		t.Fatalf("malformed WAL entry was touched: %q, %v", got, err)
+	}
+	if err := os.Remove(wal); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(index, retirementMarker)
+	stage := filepath.Join(index, retirementMarkerStagePrefix+"owned")
+	if err := os.Link(marker, stage); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(index, retirementMarkerStagePrefix+"unrelated")
+	lifecycleWrite(t, unrelated, "unrelated")
+	log.Reset()
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, pending, false)
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, marker, false)
+	lifecycleExists(t, stage, false)
+	lifecycleExists(t, unrelated, true)
+	if strings.Contains(log.String(), "bytes unlinked") || !strings.Contains(log.String(), "clearing completed receipt") {
+		t.Fatalf("completed retirement caused another unlink: %q", log.String())
+	}
+}
+
+func TestRetirementClearsTerminalReceiptWhenDirectDiscoveryFails(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	db := filepath.Join(index, legacyDatabase)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db, all: true}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted unlink returned %v", err)
+	}
+	pending := retirePendingFile(c, checkout)
+	lifecycleExists(t, pending, true)
+	c.CodeGraph = lifecycleCLI(t, "exit 17\n")
+	var log bytes.Buffer
+	c.Log = &log
+	err := c.RetireIndex(t.Context(), checkout)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 17 {
+		t.Fatalf("direct discovery did not report the CLI failure: %v", err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, filepath.Join(index, retirementMarker), false)
+	body, err := os.ReadFile(pending)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("direct discovery left a spurious receipt after terminal proof: %q, %v", body, err)
+	}
+}
+
+type cancelOnRetirementState struct {
+	context.Context
+	cancel context.CancelFunc
+	when   func() bool
+}
+
+func (c cancelOnRetirementState) Err() error {
+	if c.when() {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestRetirementPublishesMarkerBeforeRollbackIntent(t *testing.T) {
+	c, checkout, index, indexed := retireFixture(t)
+	pending := retirePendingFile(c, checkout)
+	receiptHas := func(phase string) func() bool {
+		return func() bool {
+			body, err := os.ReadFile(pending)
+			return err == nil && bytes.Contains(body, []byte(phase))
+		}
+	}
+	first, stopFirst := context.WithCancel(t.Context())
+	defer stopFirst()
+	if err := c.RetireIndex(cancelOnRetirementState{first, stopFirst, receiptHas(`"aliased":true`)}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interruption before the initial retirement marker: %v", err)
+	}
+	marker := filepath.Join(index, retirementMarker)
+	lifecycleExists(t, marker, false)
+	assertLegacyIndex(t, index, true)
+	if err := os.WriteFile(indexed, []byte("changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second, stopSecond := context.WithCancel(t.Context())
+	defer stopSecond()
+	if err := c.RetireIndex(cancelOnRetirementState{second, stopSecond, receiptHas(`"restoring":true`)}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interruption after recording rollback intent: %v", err)
+	}
+	lifecycleExists(t, marker, true)
+	assertLegacyIndex(t, index, true)
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, marker, false)
+	lifecycleExists(t, pending, false)
+}
+
+func TestRetirementReportsConsecutiveConservativeRollbacks(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	pending := retirePendingFile(c, checkout)
+	db := filepath.Join(index, legacyDatabase)
+	var log bytes.Buffer
+	c.Log = &log
+	for n := 1; n <= 2; n++ {
+		func() {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, checkout); !errors.Is(err, context.Canceled) {
+				t.Fatalf("interruption %d returned %v", n, err)
+			}
+		}()
+		if err := c.retireIndex(t.Context(), checkout, pending, false); !errors.Is(err, errRetirementRolledBack) {
+			t.Fatalf("rollback %d did not yield to a fresh attempt: %v", n, err)
+		}
+		assertLegacyIndex(t, index, true)
+		record, err := readJSONFile[pendingIndexDeletion](pending)
+		if err != nil || record.ConservativeRollbacks != n {
+			t.Fatalf("interruption %d recorded %d conservative rollbacks: %v", n, record.ConservativeRollbacks, err)
+		}
+	}
+	want := fmt.Sprintf("retire-index %q: one-hour retirement deadline at risk after 2 consecutive conservative rollbacks", checkout)
+	if !strings.Contains(log.String(), want) || strings.Contains(log.String(), "risk after 1 consecutive") {
+		t.Fatalf("missing or premature rollback deadline diagnostic: %s", log.String())
+	}
+}
+
+func TestRetirementBudgetsFreshVerificationAfterRollback(t *testing.T) {
+	for _, allowance := range []time.Duration{100 * time.Millisecond, 600 * time.Millisecond} {
+		t.Run(allowance.String(), func(t *testing.T) {
+			c, checkout, index, _ := retireFixture(t)
+			db := filepath.Join(index, legacyDatabase)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, checkout); !errors.Is(err, context.Canceled) {
+				t.Fatalf("interrupt a marked retirement: %v", err)
+			}
+			realGit, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			git := filepath.Join(bin, "git")
+			if err := os.WriteFile(git, []byte(`#!/bin/sh
+set -eu
+if [ "$5" = rev-parse ] && [ -e "$4/.fixture-index/codegraph.db.retirement" ]; then
+  : > "$4/rollback-discovery"
+  until [ -e "$4/continue-rollback" ]; do sleep 0.01; done
+fi
+exec "$REAL_GIT" "$@"
+`), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("REAL_GIT", realGit)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			deferred := allowance == 100*time.Millisecond
+			t.Setenv("BLOCK_FRESH_VERIFICATION", fmt.Sprint(!deferred))
+			c.CodeGraph = lifecycleCLI(t, `
+if [ "$#" -eq 3 ]; then
+  : > fresh-verification
+  if [ "$BLOCK_FRESH_VERIFICATION" = true ]; then
+    until [ -e continue-verification ]; do sleep 0.01; done
+  fi
+fi
+printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
+`)
+			originalTimeout, originalAllowance := retirementCheckoutTimeout, retirementRecoveryAllowance
+			retirementCheckoutTimeout, retirementRecoveryAllowance = time.Second, allowance
+			t.Cleanup(func() {
+				retirementCheckoutTimeout, retirementRecoveryAllowance = originalTimeout, originalAllowance
+			})
+			var log bytes.Buffer
+			c.Log = &log
+			queueClock := clocktest.New(time.Now())
+			c.retirementClock = queueClock
+			boundedRun, stopRun := context.WithTimeout(t.Context(), 10*time.Second)
+			defer stopRun()
+			done := make(chan error, 1)
+			go func() { done <- c.retryPendingRetirements(boundedRun) }()
+			poll := time.NewTicker(time.Millisecond)
+			defer poll.Stop()
+			await := func(marker string) {
+				t.Helper()
+				for {
+					if _, err := os.Stat(filepath.Join(checkout, marker)); err == nil {
+						return
+					} else if !errors.Is(err, os.ErrNotExist) {
+						t.Fatal(err)
+					}
+					select {
+					case err := <-done:
+						t.Fatalf("collector finished before %s: %v", marker, err)
+					case <-boundedRun.Done():
+						t.Fatalf("collector did not reach %s: %v", marker, boundedRun.Err())
+					case <-poll.C:
+					}
+				}
+			}
+			await("rollback-discovery")
+			queueClock.Advance(350 * time.Millisecond)
+			lifecycleWrite(t, filepath.Join(checkout, "continue-rollback"), "")
+			if !deferred {
+				await("fresh-verification")
+				queueClock.Advance(800 * time.Millisecond)
+				lifecycleWrite(t, filepath.Join(checkout, "continue-verification"), "")
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-boundedRun.Done():
+				t.Fatal(boundedRun.Err())
+			}
+			want := fmt.Sprintf("retire-index %q: one-hour retirement deadline at risk, rollback exceeded the %s recovery allowance; deferring fresh verification", checkout, allowance)
+			if strings.Contains(log.String(), want) != deferred {
+				t.Fatalf("wrong rollback deadline outcome: %s", log.String())
+			}
+			assertLegacyIndex(t, index, deferred)
+			lifecycleExists(t, retirePendingFile(c, checkout), deferred)
+			lifecycleExists(t, filepath.Join(checkout, "fresh-verification"), !deferred)
+			lifecycleExists(t, filepath.Join(index, retirementMarker), false)
+		})
+	}
+}
+
+func TestRetirementClearsACanceledReceiptAfterAliasUnlink(t *testing.T) {
+	c, checkout, index, indexed := retireFixture(t)
+	db := filepath.Join(index, legacyDatabase)
+	first, stopFirst := context.WithCancel(t.Context())
+	defer stopFirst()
+	if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: first, cancel: stopFirst, database: db}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted retirement returned %v", err)
+	}
+	if err := os.WriteFile(indexed, []byte("changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second, stopSecond := context.WithCancel(t.Context())
+	defer stopSecond()
+	pending := retirePendingFile(c, checkout)
+	afterCanceled := func() bool {
+		body, err := os.ReadFile(pending)
+		return err == nil && bytes.Contains(body, []byte(`"canceled":true`))
+	}
+	if err := c.RetireIndex(cancelOnRetirementState{second, stopSecond, afterCanceled}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted restoration returned %v", err)
+	}
+	assertLegacyIndex(t, index, true)
+	body, err := os.ReadFile(pending)
+	if err != nil || !bytes.Contains(body, []byte(`"canceled":true`)) {
+		t.Fatalf("cancellation was not durably recorded before alias removal: %q, %v", body, err)
+	}
+	for _, suffix := range []string{"-shm", "-wal", ""} {
+		if err := os.Remove(filepath.Join(index, ".codegraph.db.retiring"+suffix)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, pending, false)
+}
+
+func TestRetirementCompletesAReleasedCancellation(t *testing.T) {
+	for _, name := range []string{"unchanged", "marker-present", "replaced-main", "missing-proof"} {
+		t.Run(name, func(t *testing.T) {
+			c, checkout, index, indexed := retireFixture(t)
+			db := filepath.Join(index, legacyDatabase)
+			marker := filepath.Join(index, retirementMarker)
+			pending := retirePendingFile(c, checkout)
+			first, stopFirst := context.WithCancel(t.Context())
+			defer stopFirst()
+			if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: first, cancel: stopFirst, database: db}, checkout); !errors.Is(err, context.Canceled) {
+				t.Fatalf("interrupt retirement after unlinking the main: %v", err)
+			}
+			lifecycleWrite(t, indexed, "changed\n")
+			second, stopSecond := context.WithCancel(t.Context())
+			defer stopSecond()
+			afterRelease := func() bool {
+				body, err := os.ReadFile(pending)
+				_, markerErr := os.Lstat(marker)
+				markerAtCut := errors.Is(markerErr, os.ErrNotExist)
+				if name == "marker-present" {
+					markerAtCut = markerErr == nil
+				}
+				return err == nil && bytes.Contains(body, []byte(`"released":true`)) && markerAtCut
+			}
+			if err := c.RetireIndex(cancelOnRetirementState{second, stopSecond, afterRelease}, checkout); !errors.Is(err, context.Canceled) || !afterRelease() {
+				t.Fatalf("interrupt after durable release at %s cut: %v", name, err)
+			}
+			assertLegacyIndex(t, index, true)
+			for _, entry := range legacyIndexNames {
+				lifecycleExists(t, filepath.Join(index, retirementLink(entry)), name == "marker-present")
+			}
+			before, err := os.ReadFile(pending)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "replaced-main" {
+				if err := os.Rename(db, db+".original"); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleWrite(t, db, "replacement database")
+			}
+			if name == "missing-proof" {
+				var receipt pendingIndexDeletion
+				if err := json.Unmarshal(before, &receipt); err != nil {
+					t.Fatal(err)
+				}
+				target := receipt.Removals[filepath.Base(index)]
+				target.ReleasedFiles = nil
+				receipt.Removals[filepath.Base(index)] = target
+				if err := writeJSONFile(pending, receipt); err != nil {
+					t.Fatal(err)
+				}
+				before, err = os.ReadFile(pending)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			var log bytes.Buffer
+			c.Log = &log
+			if err := c.retryPendingRetirements(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleExists(t, marker, false)
+			lifecycleExists(t, db, true)
+			lifecycleExists(t, db+"-shm", true)
+			lifecycleExists(t, db+"-wal", true)
+			for _, entry := range legacyIndexNames {
+				lifecycleExists(t, filepath.Join(index, retirementLink(entry)), false)
+			}
+			if name == "missing-proof" {
+				after, err := os.ReadFile(pending)
+				if err != nil || !bytes.Equal(before, after) || !strings.Contains(log.String(), "released cancellation has no verified restored set") {
+					t.Fatalf("missing release proof did not keep the receipt: read %v, log %q", err, log.String())
+				}
+				return
+			}
+			if name == "replaced-main" {
+				if got, err := os.ReadFile(db); err != nil || string(got) != "replacement database" {
+					t.Fatalf("terminal cleanup touched the replacement: %q, %v", got, err)
+				}
+			}
+			if _, err := os.Stat(pending); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("terminal cleanup kept a proved release: stat %v, log %q", err, log.String())
+			}
+		})
+	}
+}
+
+func TestRetirementDoesNotReleaseADisplacedRestoredSidecar(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	db := filepath.Join(index, legacyDatabase)
+	first, stopFirst := context.WithCancel(t.Context())
+	defer stopFirst()
+	if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: first, cancel: stopFirst, database: db}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupt retirement: %v", err)
+	}
+	pending := retirePendingFile(c, checkout)
+	wal := db + "-wal"
+	displaced := false
+	var displaceErr error
+	displaceBeforeRelease := func() bool {
+		if !displaced {
+			body, err := os.ReadFile(pending)
+			if err == nil && bytes.Contains(body, []byte(`"canceled":true`)) {
+				displaced = true
+				displaceErr = os.Rename(wal, wal+".displaced")
+			}
+		}
+		return false
+	}
+	var log bytes.Buffer
+	c.Log = &log
+	c.CodeGraph = lifecycleCLI(t, "exit 17\n")
+	if err := c.RetireIndex(cancelOnRetirementState{t.Context(), func() {}, displaceBeforeRelease}, checkout); err != nil {
+		t.Fatal(err)
+	}
+	if !displaced || displaceErr != nil {
+		t.Fatalf("control missed the restored WAL before release: displaced %t, error %v", displaced, displaceErr)
+	}
+	body, err := os.ReadFile(pending)
+	if err != nil || !bytes.Contains(body, []byte(`"canceled":true`)) || bytes.Contains(body, []byte(`"released":true`)) ||
+		!strings.Contains(log.String(), "original legacy inventory differs from the unlink receipt") {
+		t.Fatalf("displaced sidecar authorized release: receipt %q, read %v, log %q", body, err, log.String())
+	}
+	lifecycleExists(t, filepath.Join(index, retirementMarker), true)
+	lifecycleExists(t, filepath.Join(index, retirementLink(legacyDatabase+"-wal")), true)
+}
+
+func TestRetirementResumesMarkedRollbackAfterMainRelink(t *testing.T) {
+	c, checkout, index, indexed := retireFixture(t)
+	db := filepath.Join(index, legacyDatabase)
+	original, err := os.Stat(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, stopFirst := context.WithCancel(t.Context())
+	defer stopFirst()
+	if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: first, cancel: stopFirst, database: db, wal: true}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted retirement returned %v", err)
+	}
+	if err := os.WriteFile(indexed, []byte("changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second, stopSecond := context.WithCancel(t.Context())
+	defer stopSecond()
+	mainPublished := func() bool { _, err := os.Stat(db); return err == nil }
+	if err := c.RetireIndex(cancelOnRetirementState{second, stopSecond, mainPublished}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted rollback returned %v", err)
+	}
+	path := filepath.Join(index, retirementMarker)
+	lifecycleExists(t, path, true)
+	lifecycleExists(t, db, true)
+	lifecycleExists(t, db+"-wal", false)
+	pending := retirePendingFile(c, checkout)
+	body, err := os.ReadFile(pending)
+	if err != nil || !bytes.Contains(body, []byte(`"restoring":true`)) {
+		t.Fatalf("rollback intent was not recorded before publishing the main: %q, %v", body, err)
+	}
+	c.CodeGraph = lifecycleCLI(t, "exit 17\n")
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, path, false)
+	lifecycleExists(t, pending, true)
+	after, err := os.Stat(db)
+	if err != nil || !os.SameFile(original, after) {
+		t.Fatalf("rollback did not restore the original main inode: %v", err)
+	}
+}
+
+func TestRetirementPublicationPreservesAnOccupiedMarker(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	marker := filepath.Join(index, retirementMarker)
+	lifecycleWrite(t, marker, "unowned marker\n")
+	original, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	c.Log = &log
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("retire-index %q: UNKNOWN legacy index retirement: retirement marker %q does not belong to this pending receipt\n", checkout, retirementMarker)
+	if log.String() != want {
+		t.Fatalf("retirement did not report the occupied marker: %q", log.String())
+	}
+	assertLegacyIndex(t, index, true)
+
+	// Exercise the publication operation itself with a name that is occupied
+	// even though the staged entry is ready.
+	stage := filepath.Join(index, ".marker-stage")
+	lifecycleWrite(t, stage, "staged marker\n")
+	dir, err := os.Open(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if err := publishRetirementEntry(int(dir.Fd()), filepath.Base(stage), retirementMarker); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("publishing an occupied marker did not return EEXIST: %v", err)
+	}
+	if after, err := os.Stat(marker); err != nil || !os.SameFile(original, after) {
+		t.Fatalf("publication changed the occupied inode: %v", err)
+	}
+	for path, contents := range map[string]string{marker: "unowned marker\n", stage: "staged marker\n"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != contents {
+			t.Fatalf("publication changed %q: got %q, %v", path, got, err)
+		}
+	}
+	dest := filepath.Join(index, ".unoccupied-marker")
+	staged, err := os.Stat(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishRetirementEntry(int(dir.Fd()), filepath.Base(stage), filepath.Base(dest)); err != nil {
+		t.Fatal(err)
+	}
+	if published, err := os.Stat(dest); err != nil || !os.SameFile(staged, published) {
+		t.Fatalf("publication of an unoccupied name did not preserve the staged inode: %v", err)
+	}
+	lifecycleExists(t, stage, false)
+}
+
+func TestRetirementDoesNotPublishSidecarsWhenTheMainNameIsOccupied(t *testing.T) {
+	c, checkout, index, indexed := retireFixture(t)
+	db := filepath.Join(index, legacyDatabase)
+	first, stopFirst := context.WithCancel(t.Context())
+	defer stopFirst()
+	if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: first, cancel: stopFirst, database: db, wal: true}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted retirement returned %v", err)
+	}
+	if err := os.WriteFile(indexed, []byte("changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	second, stopSecond := context.WithCancel(t.Context())
+	defer stopSecond()
+	beforePublishingMain := func() bool {
+		body, err := os.ReadFile(pending)
+		return err == nil && bytes.Contains(body, []byte(`"restoring":true`))
+	}
+	if err := c.RetireIndex(cancelOnRetirementState{second, stopSecond, beforePublishingMain}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted rollback returned %v", err)
+	}
+	lifecycleExists(t, db, false)
+	lifecycleWrite(t, db, "replacement database")
+	before, err := os.ReadFile(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	c.Log = &log
+	c.CodeGraph = lifecycleCLI(t, "exit 17\n")
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("retire-index %q: UNKNOWN legacy index retirement: original main name %q is occupied during rollback, preserving the complete recovery set\n", checkout, legacyDatabase)
+	if log.String() != want {
+		t.Fatalf("rollback did not refuse the occupied main name: got %q, want %q", log.String(), want)
+	}
+	if got, err := os.ReadFile(db); err != nil || string(got) != "replacement database" {
+		t.Fatalf("rollback touched the replacement main: %q, %v", got, err)
+	}
+	lifecycleExists(t, db+"-wal", false)
+	for _, filename := range legacyIndexNames {
+		lifecycleExists(t, filepath.Join(index, retirementLink(filename)), true)
+	}
+	lifecycleExists(t, filepath.Join(index, retirementMarker), true)
+	if after, err := os.ReadFile(pending); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("rollback changed the handoff after a no-replace refusal: %q, %v", after, err)
+	}
+}
+
+type observeCollectionSnapshot struct {
+	context.Context
+	entered chan struct{}
+	calls   atomic.Int32
+}
+
+func (c *observeCollectionSnapshot) Err() error {
+	if c.calls.Add(1) == 2 {
+		close(c.entered)
+	}
+	return c.Context.Err()
+}
+
+func TestRetirementProcessesTwentyCheckoutsWithinTheFiveWaveBudget(t *testing.T) {
+	type target struct{ checkout, index string }
+	checkouts := make([]target, 20)
+	var c Consumer
+	for i := range checkouts {
+		fixture, checkout, index, _ := retireFixture(t)
+		if i == 0 {
+			c = fixture
+		}
+		checkouts[i] = target{checkout, index}
+	}
+	slices.SortFunc(checkouts, func(a, b target) int {
+		return strings.Compare(checkoutHash(a.checkout), checkoutHash(b.checkout))
+	})
+	ready := checkouts[len(checkouts)-1]
+	t.Setenv("READY_CHECKOUT", ready.checkout)
+	c.retirementSlots = 4
+	c.CodeGraph = lifecycleCLI(t, `
+if [ "$#" -eq 3 ]; then
+  printf '%s\n' verified >> verifier-observations
+fi
+if [ "$#" -eq 3 ] && [ "$PWD" != "$READY_CHECKOUT" ]; then
+  exec sleep 60
+fi
+printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
+`)
+	baseline := time.Now().Add(-time.Minute)
+	for _, entry := range checkouts {
+		reader := lifecycleFlock(t, filepath.Join(entry.index, legacyLock), unix.LOCK_SH)
+		if err := c.RetireIndex(t.Context(), entry.checkout); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleRelease(t, reader)
+		if err := os.Chtimes(retirePendingFile(c, entry.checkout), baseline, baseline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous := retirementCheckoutTimeout
+	retirementCheckoutTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { retirementCheckoutTimeout = previous })
+	var gate []*os.File
+	for i := range 4 {
+		path := filepath.Join(c.Root, pendingDeletions, fmt.Sprintf("collection-worker-%d.lock", i))
+		lifecycleWrite(t, path, "")
+		gate = append(gate, lifecycleFlock(t, path, unix.LOCK_EX))
+	}
+	const passBudget = 2200 * time.Millisecond
+	queueClock := clocktest.New(time.Now())
+	c.retirementClock = queueClock
+	ctx, cancel := queueClock.WithTimeout(t.Context(), passBudget)
+	setup, stopSetup := context.WithTimeout(t.Context(), passBudget)
+	defer stopSetup()
+	errs := make(chan error, 2)
+	remaining := 0
+	defer func() {
+		cancel()
+		for ; remaining > 0; remaining-- {
+			<-errs
+		}
+	}()
+	for range 2 {
+		view := &observeCollectionSnapshot{Context: ctx, entered: make(chan struct{})}
+		go func() { errs <- c.retryPendingRetirements(view) }()
+		remaining++
+		select {
+		case <-view.entered:
+		case <-setup.Done():
+			t.Fatal("collector did not snapshot the held queue")
+		}
+	}
+	stopSetup()
+	for _, lease := range gate {
+		lifecycleRelease(t, lease)
+	}
+	guard := time.NewTimer(10 * time.Second)
+	defer guard.Stop()
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
+	waitFor := func(description string, observed func() bool) {
+		t.Helper()
+		for !observed() {
+			select {
+			case <-poll.C:
+			case <-guard.C:
+				t.Fatalf("queue fixture did not observe %s", description)
+			}
+		}
+	}
+	for wave := 1; wave <= 5; wave++ {
+		waitFor(fmt.Sprintf("%d verifier waves", wave), func() bool {
+			started := 0
+			for _, entry := range checkouts {
+				data, err := os.ReadFile(filepath.Join(entry.checkout, "verifier-observations"))
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				switch string(data) {
+				case "":
+				case "verified\n":
+					started++
+				default:
+					t.Fatalf("overlapping collectors verified %q more than once: %q", entry.checkout, data)
+				}
+			}
+			return started >= 4*wave
+		})
+		if wave == 5 {
+			waitFor("complete retirement of the twentieth checkout", func() bool {
+				_, err := os.Stat(retirePendingFile(c, ready.checkout))
+				return errors.Is(err, os.ErrNotExist)
+			})
+		}
+		queueClock.Advance(retirementCheckoutTimeout)
+	}
+	var combined error
+	for remaining > 0 {
+		select {
+		case err := <-errs:
+			combined = errors.Join(combined, err)
+			remaining--
+		case <-guard.C:
+			t.Fatal("collector did not finish after five simulated verifier waves")
+		}
+	}
+	if !errors.Is(combined, context.DeadlineExceeded) {
+		t.Fatalf("verifiers did not exercise their time budget: %v", combined)
+	}
+	if _, err := os.Stat(filepath.Join(ready.index, legacyDatabase)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the twentieth checkout did not retire within five verifier waves plus overhead: %v", err)
+	}
+	assertLegacyIndex(t, ready.index, false)
+	for _, entry := range checkouts {
+		if got, err := os.ReadFile(filepath.Join(entry.checkout, "verifier-observations")); err != nil || string(got) != "verified\n" {
+			t.Fatalf("overlapping collectors ran the verifier more or less than once for %q: %q, %v", entry.checkout, got, err)
+		}
+	}
+	for _, entry := range checkouts[:len(checkouts)-1] {
+		assertLegacyIndex(t, entry.index, true)
+		lifecycleExists(t, retirePendingFile(c, entry.checkout), true)
+	}
+}
+
+func TestRetirementCollectorsShareFourWorkerSlots(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	c.retirementSlots = 4
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, reader)
+	var leases []*os.File
+	for i := range 4 {
+		path := filepath.Join(c.Root, "pending-index-deletions", fmt.Sprintf("collection-worker-%d.lock", i))
+		lifecycleWrite(t, path, "")
+		leases = append(leases, lifecycleFlock(t, path, unix.LOCK_EX))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if err := c.retryPendingRetirements(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a fifth collector worker bypassed the four held slots: %v", err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleRelease(t, leases[0])
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, retirePendingFile(c, checkout), false)
+	for _, lease := range leases[1:] {
+		lifecycleRelease(t, lease)
+	}
+}
+
+func TestRetirementPersistsAndRepairsTheCompletedAttempt(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	initial, err := os.ReadFile(pending + ".lock")
+	if err != nil || len(initial) != 0 {
+		t.Fatalf("direct retirement did not create an empty receipt lock: %q, %v", initial, err)
+	}
+	start := time.Now()
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatalf("collector could not record the completed attempt: %v", err)
+	}
+	attempt := pending + ".attempt"
+	stamped, err := readRetirementAttempt(attempt)
+	if err != nil || stamped.Before(start) || stamped.After(time.Now()) {
+		t.Fatalf("collector did not persist the completed attempt: %v, %v", stamped, err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleWrite(t, attempt, "\"incomplete")
+	if err := c.retryPendingRetirements(t.Context()); !errors.Is(err, errRetirementUnknown) || !strings.Contains(err.Error(), "read completed attempt") {
+		t.Fatalf("collector hid the incomplete attempt record: %v", err)
+	}
+	if repaired, err := readRetirementAttempt(attempt); err != nil || !repaired.After(stamped) {
+		t.Fatalf("collector did not repair the attempt after fresh work: %v, %v", repaired, err)
+	}
+	lifecycleExists(t, pending, true)
+	lifecycleRelease(t, reader)
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
+	lifecycleExists(t, attempt, false)
+}
+
+func TestRetirementReportsOverdueReceiptsAcrossQueueDepths(t *testing.T) {
+	c, _, _, _ := retireFixture(t)
+	root := t.TempDir()
+	now := time.Now()
+	var last string
+	for i := range 21 {
+		checkout := filepath.Join(root, fmt.Sprintf("opaque-checkout-%d", i))
+		pending := retirePendingFile(c, checkout)
+		record := pendingIndexDeletion{Checkout: checkout, QueuedAt: now.Add(-20 * time.Minute)}
+		if i == 20 {
+			record.Deadline = now.Add(-time.Minute)
+		}
+		if i == 0 {
+			if err := os.MkdirAll(filepath.Dir(pending), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writeJSONFile(pending, record); err != nil {
+			t.Fatal(err)
+		}
+		stamp := now.Add(time.Duration(i) * time.Second)
+		if err := os.Chtimes(pending, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		last = checkout
+	}
+	var log bytes.Buffer
+	c.Log = &log
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("retire-index %q: still pending past its retirement deadline %s", last, now.Add(-time.Minute).UTC().Format(time.RFC3339))
+	if strings.Count(log.String(), "past its retirement deadline") != 1 || !strings.Contains(log.String(), want) {
+		t.Fatalf("overdue and unproven receipts received the wrong diagnostics: %s", log.String())
+	}
+	lifecycleExists(t, retirePendingFile(c, last), true)
+}
+
+func TestRetirementRetriesOtherCheckoutsAfterVerificationTimeout(t *testing.T) {
+	c, first, firstIndex, _ := retireFixture(t)
+	_, second, secondIndex, _ := retireFixture(t)
+	if checkoutHash(first) > checkoutHash(second) {
+		first, second = second, first
+		firstIndex, secondIndex = secondIndex, firstIndex
+	}
+	t.Setenv("SLOW_CHECKOUT", first)
+	c.CodeGraph = lifecycleCLI(t, `
+if [ "$PWD" = "$SLOW_CHECKOUT" ] && [ "$#" -eq 3 ] && [ -f "$PWD/slow" ]; then
+  exec sleep 60
+fi
+printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
+`)
+	for _, entry := range []struct{ checkout, index string }{{first, firstIndex}, {second, secondIndex}} {
+		reader := lifecycleFlock(t, filepath.Join(entry.index, legacyLock), unix.LOCK_SH)
+		if err := c.RetireIndex(t.Context(), entry.checkout); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleRelease(t, reader)
+	}
+	lifecycleWrite(t, filepath.Join(first, "slow"), "")
+	previous := retirementCheckoutTimeout
+	retirementCheckoutTimeout = time.Second
+	t.Cleanup(func() { retirementCheckoutTimeout = previous })
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := c.retryPendingRetirements(ctx); !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("collector missed the per-checkout timeout: %v (outer context %v)", err, ctx.Err())
+	}
+	assertLegacyIndex(t, firstIndex, true)
+	lifecycleExists(t, retirePendingFile(c, first), true)
+	assertLegacyIndex(t, secondIndex, false)
+	lifecycleExists(t, retirePendingFile(c, second), false)
+}
+
+func TestRetirementSchedulesOlderAttemptsAfterSeveralTimeouts(t *testing.T) {
+	firstConsumer, first, firstIndex, _ := retireFixture(t)
+	_, second, secondIndex, _ := retireFixture(t)
+	_, third, thirdIndex, _ := retireFixture(t)
+	type target struct{ checkout, index string }
+	checkouts := []target{{first, firstIndex}, {second, secondIndex}, {third, thirdIndex}}
+	slices.SortFunc(checkouts, func(a, b target) int {
+		return strings.Compare(checkoutHash(a.checkout), checkoutHash(b.checkout))
+	})
+	ready := checkouts[2]
+	t.Setenv("FAST_CHECKOUT", ready.checkout)
+	firstConsumer.CodeGraph = lifecycleCLI(t, `
+if [ "$PWD" != "$FAST_CHECKOUT" ] && [ "$#" -eq 3 ]; then
+  exec sleep 60
+fi
+printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
+`)
+	old := time.Now().Add(-time.Minute)
+	for _, entry := range checkouts {
+		reader := lifecycleFlock(t, filepath.Join(entry.index, legacyLock), unix.LOCK_SH)
+		if err := firstConsumer.RetireIndex(t.Context(), entry.checkout); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleRelease(t, reader)
+		if err := os.Chtimes(retirePendingFile(firstConsumer, entry.checkout), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous := retirementCheckoutTimeout
+	retirementCheckoutTimeout = 600 * time.Millisecond
+	t.Cleanup(func() { retirementCheckoutTimeout = previous })
+	for round := range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 900*time.Millisecond)
+		err := firstConsumer.retryPendingRetirements(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("pass %d did not exercise its deadline: %v", round, err)
+		}
+	}
+	for _, entry := range checkouts[:2] {
+		assertLegacyIndex(t, entry.index, true)
+		lifecycleExists(t, retirePendingFile(firstConsumer, entry.checkout), true)
+	}
+	assertLegacyIndex(t, ready.index, false)
+	lifecycleExists(t, retirePendingFile(firstConsumer, ready.checkout), false)
+}
+
+// SLOW(>=2s): two deliberately time-limited passes through real verifier commands.
+func TestRetirementGivesATruncatedCheckoutTheNextPass(t *testing.T) {
+	c, first, firstIndex, _ := retireFixture(t)
+	_, second, secondIndex, _ := retireFixture(t)
+	if checkoutHash(first) > checkoutHash(second) {
+		first, second = second, first
+		firstIndex, secondIndex = secondIndex, firstIndex
+	}
+	t.Setenv("READY_CHECKOUT", second)
+	c.CodeGraph = lifecycleCLI(t, `
+if [ "$#" -eq 3 ]; then
+  touch verification-started
+  sleep 0.65
+  if [ "$PWD" != "$READY_CHECKOUT" ]; then
+    printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"mismatch","unreadable":["indexed.go"]}\n' "$PWD"
+    exit 0
+  fi
+fi
+printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
+`)
+	sameAge := time.Now().Add(-time.Minute)
+	for _, entry := range []struct{ checkout, index string }{{first, firstIndex}, {second, secondIndex}} {
+		reader := lifecycleFlock(t, filepath.Join(entry.index, legacyLock), unix.LOCK_SH)
+		if err := c.RetireIndex(t.Context(), entry.checkout); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleRelease(t, reader)
+		if err := os.Chtimes(retirePendingFile(c, entry.checkout), sameAge, sameAge); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous := retirementCheckoutTimeout
+	retirementCheckoutTimeout = time.Second
+	t.Cleanup(func() { retirementCheckoutTimeout = previous })
+	pass := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := c.collectPendingRetirements(ctx, 1); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("pass did not exercise its deadline: %v", err)
+		}
+	}
+	pass()
+	lifecycleExists(t, filepath.Join(second, "verification-started"), true)
+	assertLegacyIndex(t, secondIndex, true)
+	lifecycleExists(t, retirePendingFile(c, second), true)
+	pass()
+	assertLegacyIndex(t, firstIndex, true)
+	lifecycleExists(t, retirePendingFile(c, first), true)
+	assertLegacyIndex(t, secondIndex, false)
+	lifecycleExists(t, retirePendingFile(c, second), false)
+}
+
+type cancelBeforeRetirementMarker struct {
+	context.Context
+	cancel         context.CancelFunc
+	receipt, index string
+}
+
+func (interruption cancelBeforeRetirementMarker) Err() error {
+	record, err := readJSONFile[pendingIndexDeletion](interruption.receipt)
+	if err == nil {
+		stage := record.Removals[filepath.Base(interruption.index)]
+		if stage.Staging && stage.Aliased && stage.Marker == "" {
+			interruption.cancel()
+		}
+	}
+	return interruption.Context.Err()
+}
+
+func TestRetirementOwnerResumesStagedLinksBeforeTheMarker(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		name := "normally queued"
+		if interrupted {
+			name = "after staged links"
+		}
+		t.Run(name, func(t *testing.T) {
+			c, checkout, index, _ := retireFixture(t)
+			receipt := retirePendingFile(c, checkout)
+			if interrupted {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				err := c.RetireIndex(cancelBeforeRetirementMarker{ctx, cancel, receipt, index}, checkout)
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("did not stop in the unmarked staging phase: %v", err)
+				}
+				record, err := readJSONFile[pendingIndexDeletion](receipt)
+				stage := record.Removals[filepath.Base(index)]
+				if err != nil || !stage.Staging || !stage.Aliased || stage.Marker != "" {
+					t.Fatalf("wrong durable restart phase: %+v, %v", stage, err)
+				}
+				lifecycleExists(t, filepath.Join(index, retirementAlias), true)
+				lifecycleExists(t, filepath.Join(index, retirementMarker), false)
+			} else if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			assertLegacyIndex(t, index, true)
+			c.CodeGraph = lifecycleCLI(t, `
+if [ "$1" = retirement-verifier ]; then
+	while IFS= read -r request; do
+		result=0
+		flock -s -n -E 77 "$LIFECYCLE_INDEX_PATH/codegraph.db.flock" true || result=$?
+		[ "$result" -eq 77 ] || exit 13
+		printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+	done
+else
+	[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ "$*" = 'status --json' ] || exit 11
+	printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+fi
+`)
+			bounded, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			done := make(chan error, 1)
+			go func() { done <- c.RunRetirementOwner(bounded, "fixture", nil) }()
+			ticker := time.NewTicker(25 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case err := <-done:
+					t.Fatalf("owner did not resume and complete %s: %v", name, err)
+				case <-ticker.C:
+					if _, err := os.Stat(receipt); errors.Is(err, os.ErrNotExist) {
+						stop()
+						if err := <-done; err != nil {
+							t.Fatal(err)
+						}
+						assertLegacyIndex(t, index, false)
+						lifecycleExists(t, filepath.Join(index, retirementAlias), false)
+						return
+					} else if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRetirementOwnerCanPassAnEarlierInvisibleMarkedReceipt(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hidden=%t", hidden), func(t *testing.T) {
+			old, olderCheckout, olderIndex, _ := retireFixture(t)
+			var parked, olderReceipt string
+			if hidden {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				db := filepath.Join(olderIndex, legacyDatabase)
+				if err := old.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, olderCheckout); !errors.Is(err, context.Canceled) {
+					t.Fatalf("did not interrupt marked removal: %v", err)
+				}
+				parked = filepath.Join(t.TempDir(), "invisible-index")
+				if err := os.Rename(olderIndex, parked); err != nil {
+					t.Fatal(err)
+				}
+				olderReceipt = retirePendingFile(old, olderCheckout)
+				record, err := readJSONFile[pendingIndexDeletion](olderReceipt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.Deadline = time.Now().Add(30 * time.Minute)
+				if err := writeJSONFile(olderReceipt, record); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleExists(t, filepath.Join(parked, retirementMarker), true)
+			}
+			c, checkout, index, _ := retireFixture(t)
+			c.Root = old.Root
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			receipt := retirePendingFile(c, checkout)
+			c.CodeGraph = lifecycleCLI(t, `
+if [ "$1" = retirement-verifier ]; then
+	while IFS= read -r request; do
+		printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+	done
+else
+	[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ "$*" = 'status --json' ] || exit 11
+	sleep 1
+	printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+fi
+`)
+			bounded, stop := context.WithTimeout(t.Context(), 6*time.Second)
+			defer stop()
+			var log bytes.Buffer
+			c.Log = &log
+			done := make(chan error, 1)
+			go func() { done <- c.RunRetirementOwner(bounded, "fixture", nil) }()
+			ticker := time.NewTicker(25 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case err := <-done:
+					t.Fatalf("visible retirement did not complete while hidden=%t: %v\n%s", hidden, err, &log)
+				case <-ticker.C:
+					if _, err := os.Stat(receipt); errors.Is(err, os.ErrNotExist) {
+						stop()
+						if err := <-done; err != nil {
+							t.Fatal(err)
+						}
+						assertLegacyIndex(t, index, false)
+						if hidden {
+							record, err := readJSONFile[pendingIndexDeletion](olderReceipt)
+							if err != nil || record.ConservativeRollbacks == 0 {
+								t.Fatalf("the older receipt was not observed and retained: %+v, %v", record, err)
+							}
+							lifecycleExists(t, filepath.Join(parked, retirementMarker), true)
+						}
+						return
+					} else if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRetirementOwnerCanPassAnEarlierDiscoveryTimeout(t *testing.T) {
+	oldTimeout := retirementDiscoveryTimeout
+	retirementDiscoveryTimeout = 2 * time.Second
+	t.Cleanup(func() { retirementDiscoveryTimeout = oldTimeout })
+	for _, timeout := range []bool{false, true} {
+		t.Run(fmt.Sprintf("timeout=%t", timeout), func(t *testing.T) {
+			old, oldCheckout, oldIndex, _ := retireFixture(t)
+			if err := old.QueueRetirement(t.Context(), oldCheckout); err != nil {
+				t.Fatal(err)
+			}
+			oldReceipt := retirePendingFile(old, oldCheckout)
+			older, err := readJSONFile[pendingIndexDeletion](oldReceipt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			older.Deadline = time.Now().Add(20 * time.Minute)
+			if err := writeJSONFile(oldReceipt, older); err != nil {
+				t.Fatal(err)
+			}
+			c, checkout, index, _ := retireFixture(t)
+			c.Root = old.Root
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("R8_OLDER_CHECKOUT", oldCheckout)
+			t.Setenv("R8_DISCOVERY_TIMEOUT", fmt.Sprint(timeout))
+			c.CodeGraph = lifecycleCLI(t, `
+if [ "$1" = retirement-verifier ]; then
+	while IFS= read -r request; do
+		case "$request" in
+			*"\"checkout\":\"$LIFECYCLE_CHECKOUT\""*) ;;
+			*) exit 12 ;;
+		esac
+		: > "$LIFECYCLE_CHECKOUT/proof"
+		printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+	done
+elif [ "$PWD" = "$R8_OLDER_CHECKOUT" ]; then
+	: > preflight
+	[ "$R8_DISCOVERY_TIMEOUT" = false ] || exec sleep 30
+	printf '{"indexPath":"%s/.fixture-index","mode":"unknown","state":"unknown"}\n' "$PWD"
+else
+	[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ "$*" = 'status --json' ] || exit 11
+	printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+fi
+`)
+			receipt := retirePendingFile(c, checkout)
+			logFile, err := os.Create(filepath.Join(t.TempDir(), "owner.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer logFile.Close()
+			c.Log = logFile
+			bounded, stop := context.WithTimeout(t.Context(), 8*time.Second)
+			defer stop()
+			done := make(chan error, 1)
+			go func() { done <- c.RunRetirementOwner(bounded, "fixture", nil) }()
+			ticker := time.NewTicker(25 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case err := <-done:
+					log, _ := os.ReadFile(logFile.Name())
+					t.Fatalf("younger checkout did not retire while timeout=%t: %v\n%s", timeout, err, log)
+				case <-ticker.C:
+					log, err := os.ReadFile(logFile.Name())
+					if err != nil {
+						t.Fatal(err)
+					}
+					observed := bytes.Contains(log, []byte("unrecognized index mode"))
+					if timeout {
+						observed = bytes.Contains(log, []byte("context deadline exceeded"))
+					}
+					if !observed {
+						continue
+					}
+					if _, err := os.Stat(receipt); errors.Is(err, os.ErrNotExist) {
+						stop()
+						if err := <-done; err != nil {
+							t.Fatal(err)
+						}
+						lifecycleExists(t, filepath.Join(oldCheckout, "preflight"), true)
+						lifecycleExists(t, filepath.Join(checkout, "proof"), true)
+						lifecycleExists(t, oldReceipt, true)
+						assertLegacyIndex(t, oldIndex, true)
+						assertLegacyIndex(t, index, false)
+						return
+					} else if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Not parallel: the discovery timeout is a package global.
+func TestRetirementPreAdmissionTimeoutDoesNotSuppressAnotherView(t *testing.T) {
+	oldTimeout := retirementDiscoveryTimeout
+	retirementDiscoveryTimeout = 2 * time.Second
+	t.Cleanup(func() { retirementDiscoveryTimeout = oldTimeout })
+	for _, timeout := range []bool{false, true} {
+		t.Run(fmt.Sprintf("timeout=%t", timeout), func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			visible, checkout, index, _ := retireFixture(t)
+			if err := visible.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			receipt := retirePendingFile(visible, checkout)
+			queue, err := unix.Open(filepath.Dir(receipt), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(queue)
+			t.Setenv("R160_VIEW_TIMEOUT", fmt.Sprint(timeout))
+			other := visible
+			other.CodeGraph = lifecycleCLI(t, `
+[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ "$*" = 'status --json' ] || exit 11
+: > tried-discovery
+[ "$R160_VIEW_TIMEOUT" = false ] || exec sleep 30
+printf '{"indexPath":"%s","mode":"unknown","state":"unknown"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+			sweepStart := time.Now()
+			err = other.retryQueuedCheckout(t.Context(), queue, checkout, receipt, sweepStart)
+			if timeout && !errors.Is(err, context.DeadlineExceeded) || !timeout && err != nil {
+				t.Fatalf("first view discovery timeout=%t: %v", timeout, err)
+			}
+			lifecycleExists(t, filepath.Join(checkout, "tried-discovery"), true)
+			lifecycleExists(t, receipt, true)
+			assertLegacyIndex(t, index, true)
+			if err := visible.retryQueuedCheckout(t.Context(), queue, checkout, receipt, sweepStart); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleExists(t, receipt, false)
+			assertLegacyIndex(t, index, false)
+		})
+	}
+}
+
+func TestRetirementOwnerCanPassAnEarlierUnavailableCheckoutAtProbeCapacity(t *testing.T) {
+	for _, width := range []int{1, retirementCheckoutWorkers + 1} {
+		t.Run(fmt.Sprintf("older=%d", width), func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			store := t.TempDir()
+			deadline := time.Now().Add(20 * time.Minute)
+			var older []string
+			for i := range width {
+				old, checkout, _, _ := retireFixture(t)
+				old.Root = store
+				if err := old.QueueRetirement(t.Context(), checkout); err != nil {
+					t.Fatal(err)
+				}
+				receipt := retirePendingFile(old, checkout)
+				record, err := readJSONFile[pendingIndexDeletion](receipt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.Deadline = deadline.Add(time.Duration(i) * time.Second)
+				if err := writeJSONFile(receipt, record); err != nil {
+					t.Fatal(err)
+				}
+				older = append(older, checkout)
+			}
+			c, checkout, index, _ := retireFixture(t)
+			c.Root = store
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("R160_OLDER_UNKNOWN", filepath.Join(older[0], "preflight-unknown"))
+			c.CodeGraph = lifecycleCLI(t, `
+if [ "$1" = retirement-verifier ]; then
+	while IFS= read -r request; do
+		case "$request" in
+			*"\"checkout\":\"$LIFECYCLE_CHECKOUT\""*) ;;
+			*) exit 12 ;;
+		esac
+		: > "$LIFECYCLE_CHECKOUT/proof"
+		printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+	done
+elif [ "$*" != 'status --json' ]; then
+	exit 11
+elif [ "$PWD" = "$LIFECYCLE_CHECKOUT" ]; then
+	while [ ! -e "$R160_OLDER_UNKNOWN" ]; do sleep 0.025; done
+	printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+else
+	if ! mkdir preflight; then
+		: > preflight-repeated
+		exec sleep 30
+	fi
+	while [ ! -e release-preflight ]; do sleep 0.025; done
+	: > preflight-unknown
+	printf '{"indexPath":"%s/.fixture-index","mode":"unknown","state":"unknown"}\n' "$PWD"
+fi
+`)
+			receipt := retirePendingFile(c, checkout)
+			var log bytes.Buffer
+			c.Log = &log
+			bounded, stop := context.WithTimeout(t.Context(), 16*time.Second)
+			done := make(chan struct{})
+			var ownerErr error
+			go func() {
+				ownerErr = c.RunRetirementOwner(bounded, "fixture", nil)
+				close(done)
+			}()
+			defer func() {
+				stop()
+				<-done
+			}()
+			ticker := time.NewTicker(25 * time.Millisecond)
+			defer ticker.Stop()
+			released := false
+			for {
+				select {
+				case <-done:
+					_, repeatedErr := os.Stat(filepath.Join(older[0], "preflight-repeated"))
+					t.Fatalf("younger checkout did not retire after the first of %d older preflights returned UNKNOWN: released=%t repeat stat=%v, owner=%v\n%s", width, released, repeatedErr, ownerErr, &log)
+				case <-ticker.C:
+					if !released {
+						started := 0
+						for _, old := range older {
+							if _, err := os.Stat(filepath.Join(old, "preflight")); err == nil {
+								started++
+							} else if !errors.Is(err, os.ErrNotExist) {
+								t.Fatal(err)
+							}
+						}
+						if started != width {
+							continue
+						}
+						lifecycleWrite(t, filepath.Join(older[0], "release-preflight"), "")
+						released = true
+					}
+					if _, err := os.Stat(receipt); err == nil {
+						continue
+					} else if !errors.Is(err, os.ErrNotExist) {
+						t.Fatal(err)
+					}
+					stop()
+					<-done
+					if ownerErr != nil || !strings.Contains(log.String(), "unrecognized index mode") {
+						t.Fatalf("did not observe the first older preflight returning UNKNOWN: %v\n%s", ownerErr, &log)
+					}
+					lifecycleExists(t, filepath.Join(checkout, "proof"), true)
+					assertLegacyIndex(t, index, false)
+					for _, old := range older {
+						lifecycleExists(t, retirePendingFile(c, old), true)
+						assertLegacyIndex(t, filepath.Join(old, ".fixture-index"), true)
+					}
+					return
+				}
+			}
+		})
+	}
+}
+
+func TestPrepareForSupervisedWarmupCanReturnWithRetirementSlotsHeld(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			checkout, revision := prepareContractCheckout(t)
+			prepareContractGit(t, checkout, "remote", "add", "origin", "https://github.com/example/widget.git")
+			engine := prepareContractIdentity(1000)
+			fixture := seedPrepareContractBase(t, fake, engine, 1, revision, []byte("ready graph"))
+			fake.putJSON(prepareContractIndexName(engine.index.Hash), Index{Engine: engine.index, Entries: []Entry{fixture.entry}})
+			putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+			t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+			c := prepareContractConsumer(t, objects)
+			c.CodeGraph = lifecycleCLI(t, fmt.Sprintf(`
+case "$*" in
+	"base engine-id") printf '%%s\n' '{"engine":%s,"hash":%q}' ;;
+	"base gc --repo github.com/example/widget") ;;
+	"status --json")
+		[ "$PWD" = "$LIFECYCLE_CHECKOUT" ]
+		: > "$LIFECYCLE_CHECKOUT/discovery"
+		printf '{"indexPath":"%%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+		;;
+	"status --json --verify-content")
+		[ "$PWD" = "$LIFECYCLE_CHECKOUT" ]
+		printf '{"indexPath":"%%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+		;;
+	*) exit 14 ;;
+esac
+`, engine.manifest, engine.index.Hash))
+			initial, err := c.Prepare(t.Context(), checkout)
+			if err != nil || initial.Generation != fixture.entry.Generation {
+				t.Fatalf("could not make the shared base available: %+v, %v", initial, err)
+			}
+			old, legacy, legacyIndex, _ := retireFixture(t)
+			old.Root = c.Root
+			if err := old.QueueRetirement(t.Context(), legacy); err != nil {
+				t.Fatal(err)
+			}
+			receipt := retirePendingFile(old, legacy)
+			discovery := filepath.Join(legacy, "discovery")
+			lifecycleExists(t, receipt, true)
+			lifecycleExists(t, discovery, false)
+			if held {
+				for i := range retirementCheckoutWorkers {
+					slot := filepath.Join(c.Root, pendingDeletions, fmt.Sprintf("collection-worker-%d.lock", i))
+					lifecycleWrite(t, slot, "")
+					lock := lifecycleFlock(t, slot, unix.LOCK_EX)
+					defer lifecycleRelease(t, lock)
+				}
+			}
+			bounded, stop := context.WithTimeout(t.Context(), 4*time.Second)
+			defer stop()
+			var log bytes.Buffer
+			c.Log = &log
+			prepare := c.Prepare
+			if held {
+				prepare = c.PrepareForSupervisedWarmup
+			}
+			result, err := prepare(bounded, checkout)
+			if err != nil || result.Generation != initial.Generation || result.DownloadedBytes != 0 {
+				t.Fatalf("prepare did not select the available base: %+v, %v", result, err)
+			}
+			if result.Seconds <= 0 {
+				t.Fatalf("prepare did not report its duration: %+v", result)
+			}
+			if bounded.Err() != nil {
+				lifecycleExists(t, discovery, true)
+				t.Fatalf("selected base %s before waiting for unrelated retirement slots: %v; %s", result.Generation, bounded.Err(), &log)
+			}
+			assertPrepareContractRegistration(t, prepareContractRepo(c, engine.index.Hash), checkout, fixture)
+			if held {
+				lifecycleExists(t, discovery, false)
+			}
+			assertLegacyIndex(t, legacyIndex, held)
+			lifecycleExists(t, receipt, held)
+		})
+	}
+}
+
+func TestRetirementVerifierBindsNativeWorkerToTheAuthorizedDirectory(t *testing.T) {
+	parent := t.TempDir()
+	checkout := filepath.Join(parent, "native")
+	sandbox := filepath.Join(parent, "sandbox")
+	for _, dir := range []string{checkout, sandbox} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.Open(checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	t.Setenv("NATIVE_CHECKOUT", checkout)
+	t.Setenv("SANDBOX_CHECKOUT", sandbox)
+	codegraph := lifecycleCLI(t, `
+test "$1" = retirement-verifier || exit 11
+if test "$#" -eq 3 && test "$2" = --native-root-fd && test "$3" = 3; then
+	test "$(readlink /proc/$$/fd/3)" = "$NATIVE_CHECKOUT" || exit 12
+	checkout="$NATIVE_CHECKOUT"
+elif test "$#" -eq 1 && ! test -e /proc/$$/fd/3; then
+	checkout="$SANDBOX_CHECKOUT"
+else
+	exit 13
+fi
+while IFS= read -r request; do
+	case "$request" in
+		*"\"checkout\":\"$checkout\""*) ;;
+		*) exit 14 ;;
+	esac
+	printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$checkout"
+done
+`)
+	pool := verifierPool{
+		ctx:      t.Context(),
+		consumer: Consumer{Root: parent, CodeGraph: codegraph},
+		native:   &NativeRetirementCheckout{Path: checkout, Root: root},
+	}
+	defer pool.close()
+	verify := func(path string) {
+		t.Helper()
+		got, err := pool.verify(t.Context(), retirementRequest{Checkout: path, Directory: ".fixture-index", BudgetMS: 1000})
+		if err != nil || got.ContentCheck != "match" {
+			t.Fatalf("retirement check of %q returned %+v, %v", path, got, err)
+		}
+	}
+	verify(checkout)
+	verify(sandbox)
+	if err := os.Rename(checkout, filepath.Join(parent, "original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(checkout, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.verify(t.Context(), retirementRequest{Checkout: checkout, Directory: ".fixture-index", BudgetMS: 1000})
+	if !errors.Is(err, errRetirementUnknown) {
+		t.Fatalf("native worker accepted a replacement checkout: %v", err)
+	}
+	verify(sandbox)
+}
+
+func TestRetirementKeepsPendingWhenLockedEnumerationLosesTheIndex(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	parked := t.TempDir()
+	t.Setenv("PARKED", parked)
+	c.CodeGraph = lifecycleCLI(t, `
+if [ "$#" = 3 ] && [ "$DRAIN" = 1 ]; then
+  for name in codegraph.db codegraph.db-wal codegraph.db-shm; do
+    mv "$LIFECYCLE_INDEX_PATH/$name" "$PARKED/$name"
+  done
+fi
+printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+	var log bytes.Buffer
+	c.Log = &log
+	t.Setenv("DRAIN", "1")
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	lifecycleExists(t, pending, true)
+	if output := log.String(); !strings.Contains(output, "UNKNOWN") || strings.Contains(output, "bytes unlinked") || strings.Contains(output, "freed") {
+		t.Fatalf("disappearing index reported %q", output)
+	}
+	t.Setenv("DRAIN", "0")
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, pending, true)
+	for _, name := range []string{legacyDatabase, legacyDatabase + "-wal", legacyDatabase + "-shm"} {
+		if err := os.Rename(filepath.Join(parked, name), filepath.Join(index, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
+	if output := log.String(); !strings.Contains(output, "18 bytes unlinked (logical file sizes") {
+		t.Fatalf("completed unlink reported %q", output)
+	}
+}
+
+func TestRetirementKeepsPendingWhenCollectionIsCanceledDuringVerification(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, reader)
+	pending := retirePendingFile(c, checkout)
+	before, err := os.ReadFile(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regular := c.CodeGraph
+	c.CodeGraph = lifecycleCLI(t, `
+if [ "$#" = 3 ]; then
+  touch verifying
+  exec sleep 60
+fi
+printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- c.retryPendingRetirements(ctx) }()
+	verifyMarker := filepath.Join(checkout, "verifying")
+	deadline := time.After(10 * time.Second)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(verifyMarker); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-finished:
+			t.Fatalf("collector ended before starting locked verification: %v", err)
+		case <-deadline:
+			t.Fatal("collector did not start locked verification")
+		case <-ticker.C:
+		}
+	}
+	cancel()
+	select {
+	case err := <-finished:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("collector returned %v after cancellation", err)
+		}
+	case <-deadline:
+		t.Fatal("collector did not stop after cancellation")
+	}
+	after, err := os.ReadFile(pending)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("pending record changed after cancellation: %q, %v", after, err)
+	}
+	assertLegacyIndex(t, index, true)
+	c.CodeGraph = regular
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
+}
+
+type cancelAfterLegacyDatabaseUnlink struct {
+	context.Context
+	cancel   context.CancelFunc
+	database string
+	wal      bool
+	all      bool
+}
+
+func (c cancelAfterLegacyDatabaseUnlink) Err() error {
+	files := []string{c.database}
+	if c.wal || c.all {
+		files = append(files, c.database+"-wal")
+	}
+	if c.all {
+		files = append(files, c.database+"-shm")
+	}
+	for _, path := range files {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return c.Context.Err()
+		}
+	}
+	c.cancel()
+	return c.Context.Err()
+}
+
+func TestRetirementResumeWaitsForReaderOfTheUnlinkedDatabaseInode(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	db := filepath.Join(index, legacyDatabase)
+	alias := filepath.Join(t.TempDir(), legacyDatabase)
+	if err := os.Link(db, alias); err != nil {
+		t.Fatal(err)
+	}
+	hold := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, hold)
+	pending := retirePendingFile(c, checkout)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, checkout)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted partial unlink returned %v", err)
+	}
+	lifecycleExists(t, db, false)
+	lifecycleExists(t, db+"-wal", true)
+	lifecycleExists(t, db+"-shm", true)
+	lifecycleExists(t, pending, true)
+	t.Log("interruption control removed only the original database pathname")
+
+	lifecycleWrite(t, alias+".flock", "")
+	sidecar := lifecycleFlock(t, alias+".flock", unix.LOCK_SH)
+	probe := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_EX|unix.LOCK_NB)
+	lifecycleRelease(t, probe)
+	inode := lifecycleFlock(t, alias, unix.LOCK_SH)
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(db + "-wal"); err != nil {
+		t.Errorf("resumed unlink touched the WAL while the original database inode had a reader: %v", err)
+	}
+	lifecycleExists(t, db+"-shm", true)
+	lifecycleExists(t, pending, true)
+	lifecycleRelease(t, inode)
+	lifecycleRelease(t, sidecar)
+	calls := filepath.Join(checkout, "fresh-verification")
+	c.CodeGraph = lifecycleCLI(t, `
+test -f "$PWD/.fixture-index/codegraph.db"
+test -f "$PWD/.fixture-index/codegraph.db-wal"
+test ! -e "$PWD/.fixture-index/codegraph.db.retirement"
+printf '%s\n' "$#" >> fresh-verification
+printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
+`)
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(calls); err != nil || string(got) != "2\n3\n" {
+		t.Fatalf("one collection did not verify the restored checkout from a fresh transaction: %q, %v", got, err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
+}
+
+func TestRetirementResumeRejectsMissingAliasWithReusedDatabaseNumber(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	db := filepath.Join(index, legacyDatabase)
+	before, err := os.Lstat(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, db, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BTIME, &original); err != nil || original.Mask&unix.STATX_BTIME == 0 {
+		t.Fatalf("UNKNOWN: database birth evidence unavailable, mask 0x%x, error %v", original.Mask, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted partial unlink returned %v", err)
+	}
+	lifecycleExists(t, db, false)
+	lifecycleExists(t, db+"-wal", true)
+	lifecycleExists(t, db+"-shm", true)
+	pending := retirePendingFile(c, checkout)
+	lifecycleExists(t, pending, true)
+	hold := filepath.Join(index, ".codegraph.db.retiring")
+	if err := os.Remove(hold); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	directory, err := os.Open(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(unix.Syncfs(int(directory.Fd())), directory.Close()); err != nil {
+		t.Fatal(err)
+	}
+	var unrelated string
+	for n := range 1024 {
+		candidate := filepath.Join(index, fmt.Sprintf("unrelated-%d", n))
+		if err := os.WriteFile(candidate, []byte("unrelated payload"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if os.SameFile(before, info) {
+			unrelated = candidate
+			break
+		}
+	}
+	if unrelated == "" {
+		t.Fatalf("UNKNOWN: the fixture filesystem did not reuse the retired database inode for any of 1024 unrelated files")
+	}
+	var reused unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, unrelated, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BTIME, &reused); err != nil || reused.Mask&unix.STATX_BTIME == 0 {
+		t.Fatalf("UNKNOWN: reused database birth evidence unavailable, mask 0x%x, error %v", reused.Mask, err)
+	}
+	t.Logf("actual inode reuse birth times: original %d.%09d mask 0x%x, replacement %d.%09d mask 0x%x",
+		original.Btime.Sec, original.Btime.Nsec, original.Mask, reused.Btime.Sec, reused.Btime.Nsec, reused.Mask)
+	t.Logf("kernel reused the unlinked database device and inode for %s while the recovery alias was absent", filepath.Base(unrelated))
+	var log bytes.Buffer
+	c.Log = &log
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(unrelated); err != nil || string(got) != "unrelated payload" {
+		t.Fatalf("unrelated inode was touched: %q, %v", got, err)
+	}
+	if got := log.String(); !strings.Contains(got, "UNKNOWN") || strings.Contains(got, "bytes unlinked") {
+		t.Errorf("a stale receipt authorized unlink: %q", got)
+	}
+	lifecycleExists(t, db+"-wal", true)
+	lifecycleExists(t, db+"-shm", true)
+	lifecycleExists(t, pending, true)
+	if err := os.Link(unrelated, hold); err != nil {
+		t.Fatal(err)
+	}
+	log.Reset()
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := log.String(); !strings.Contains(got, "differs from the unlink receipt") {
+		t.Errorf("the recovery alias reached an inode that reused the receipt's device and number: %q", got)
+	}
+	lifecycleExists(t, hold, true)
+	lifecycleExists(t, db+"-wal", true)
+	lifecycleExists(t, db+"-shm", true)
+	lifecycleExists(t, pending, true)
+}
+
+func TestRetirementCollectorCleansItsRecoveryAliasAfterInterruption(t *testing.T) {
+	for _, complete := range []bool{false, true} {
+		t.Run(map[bool]string{false: "content mismatch", true: "after completing unlink"}[complete], func(t *testing.T) {
+			c, checkout, index, indexed := retireFixture(t)
+			db := filepath.Join(index, legacyDatabase)
+			before, err := os.Stat(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db, all: complete}, checkout); !errors.Is(err, context.Canceled) {
+				t.Fatalf("interrupted unlink returned %v", err)
+			}
+			lifecycleExists(t, db, false)
+			lifecycleExists(t, db+"-wal", !complete)
+			lifecycleExists(t, db+"-shm", !complete)
+			hold := filepath.Join(index, ".codegraph.db.retiring")
+			lifecycleExists(t, hold, true)
+			pending := retirePendingFile(c, checkout)
+			lifecycleExists(t, pending, true)
+			if !complete {
+				if err := os.WriteFile(indexed, []byte("changed\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.retryPendingRetirements(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleExists(t, hold, false)
+			assertLegacyIndex(t, index, !complete)
+			if !complete {
+				after, err := os.Stat(db)
+				if err != nil || !os.SameFile(before, after) {
+					t.Fatalf("cancellation did not restore the original database inode: %v", err)
+				}
+			}
+			lifecycleExists(t, pending, false)
 		})
 	}
 }

@@ -215,8 +215,21 @@ func TestAtomicWriteNewParentBeforePublication(t *testing.T) {
 								return errRepairDirectorySync
 							}
 							trace = append(trace, "parent sync")
-						} else if file.Name() == dir {
-							trace = append(trace, "writer directory sync")
+						} else {
+							want, err := os.Stat(dir)
+							if err != nil {
+								return err
+							}
+							observed, err := file.Stat()
+							if err != nil {
+								return err
+							}
+							if os.SameFile(want, observed) {
+								if _, err := os.Lstat(target); err != nil {
+									t.Errorf("writer directory sync before publication of %s: stat=%v", target, err)
+								}
+								trace = append(trace, "writer directory sync")
+							}
 						}
 						return file.Sync()
 					}
@@ -245,4 +258,76 @@ func TestAtomicWriteNewParentBeforePublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Not parallel: the fixture uses a package-global directory sync hook.
+func TestRetirementResyncsAVisibleTerminalReceiptBeforeRemovingLinks(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	receipt := retirePendingFile(c, checkout)
+	queue, err := os.Stat(filepath.Dir(receipt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := directorySyncForTest
+	t.Cleanup(func() { directorySyncForTest = previous })
+	fault, attempts := true, 0
+	directorySyncForTest = func(file *os.File) error {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if fault && os.SameFile(queue, info) {
+			record, err := readJSONFile[pendingIndexDeletion](receipt)
+			if err != nil {
+				return err
+			}
+			if record.Removals[filepath.Base(index)].Complete {
+				attempts++
+				return errRepairDirectorySync
+			}
+		}
+		return file.Sync()
+	}
+	if err := c.RetireIndex(t.Context(), checkout); !errors.Is(err, errRepairDirectorySync) || attempts == 0 {
+		t.Fatalf("terminal publication did not reach the fault: err=%v, syncs=%d", err, attempts)
+	}
+	record, err := readJSONFile[pendingIndexDeletion](receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removal := record.Removals[filepath.Base(index)]
+	if !removal.Complete || len(removal.Files) == 0 {
+		t.Fatalf("no visible terminal receipt with recovery links: %+v", removal)
+	}
+	for _, file := range removal.Files {
+		lifecycleExists(t, filepath.Join(index, file.Link), true)
+	}
+	before, err := os.Stat(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstAttempts := attempts
+	if err := c.RetireIndex(t.Context(), checkout); !errors.Is(err, errRepairDirectorySync) || attempts <= firstAttempts {
+		t.Fatalf("replay skipped the queue directory sync: err=%v, faulted syncs before=%d after=%d", err, firstAttempts, attempts)
+	}
+	after, err := os.Stat(receipt)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("replay replaced its unchanged receipt: %v", err)
+	}
+	for _, file := range removal.Files {
+		lifecycleExists(t, filepath.Join(index, file.Link), true)
+	}
+	fault = false
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatalf("replay after successful directory sync: %v", err)
+	}
+	lifecycleExists(t, receipt, false)
+	lifecycleExists(t, filepath.Join(index, retirementMarker), false)
+	for _, file := range removal.Files {
+		lifecycleExists(t, filepath.Join(index, file.Link), false)
+	}
+	assertLegacyIndex(t, index, false)
 }

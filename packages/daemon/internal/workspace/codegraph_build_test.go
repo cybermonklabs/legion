@@ -2,8 +2,10 @@ package workspace
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +23,337 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestWarmCodegraphRetirementReportsMissingConfiguration(t *testing.T) {
+	for _, missing := range []string{"CODEGRAPH_SHARED_CONFIG", "CODEGRAPH_BASES_BUCKETS"} {
+		t.Run(missing, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			fakeCodegraphBundle(t, calls, "", `status) printf '%s\n' '{"initialized":false}' ;; init) : ;;`)
+			t.Setenv("CODEGRAPH_SHARED_CONFIG", filepath.Join(dir, "shared.json"))
+			t.Setenv("CODEGRAPH_BASES_BUCKETS", "region=example")
+			t.Setenv(missing, "")
+			retired := filepath.Join(dir, "retired")
+			base := filepath.Join(strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0], "codegraph-bases")
+			if err := os.WriteFile(base, []byte("#!/bin/sh\n: > "+strconv.Quote(retired)+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command(base, "retire-index").CombinedOutput(); err != nil {
+				t.Fatalf("recorder control: %v: %s", err, out)
+			}
+			if err := os.Remove(retired); err != nil {
+				t.Fatalf("recorder control wrote nothing: %v", err)
+			}
+			t.Log("recorder observed the control retirement invocation")
+			captured := captureStderr(t)
+			WarmCodegraphIndexNow(t.Context(), procgroup.NoReaper, dir, "")
+			if log := captured(); !strings.Contains(log, "retirement") || !strings.Contains(log, missing) {
+				t.Errorf("missing %s produced no retirement diagnostic: %s", missing, log)
+			}
+			if _, err := os.Stat(retired); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("retirement was attempted without %s: marker stat: %v", missing, err)
+			}
+		})
+	}
+}
+
+func TestCodegraphCollectorRetriesOnHalfHourCadence(t *testing.T) {
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "codegraph-bases")
+	script := `#!/bin/sh
+set -eu
+[ "$2" = --store ] && [ "$3" = "$PWD" ]
+printf '%s\n' "$1" >> commands
+`
+	if err := os.WriteFile(tool, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	readCalls := func() []string {
+		return stubCalls(t, filepath.Join(dir, "commands"))
+	}
+	control := exec.Command(tool, "gc", "--store", dir)
+	control.Dir = dir
+	if out, err := control.CombinedOutput(); err != nil || !slices.Equal(readCalls(), []string{"gc"}) {
+		t.Fatalf("collector command recorder failed its positive control: %v: %s", err, out)
+	}
+	t.Log("collector recorder observed its control gc")
+	if err := os.Remove(filepath.Join(dir, "commands")); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Unix(0, 0))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		collectCodegraphBasesOn(ctx, fake, procgroup.NoReaper, tool, dir, dir)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "collector stops when its role ends", done)
+	}()
+	awaitCodegraphCollection(t, dir, fake.Now())
+	fake.AwaitArmedAt(t, "next collection after startup", fake.Now().Add(30*time.Minute))
+	fake.Advance(29 * time.Minute)
+	if got := readCalls(); !slices.Equal(got, []string{"marks", "gc"}) {
+		t.Fatalf("ran another collection before 30 minutes: %q", got)
+	}
+	fake.Advance(time.Minute)
+	awaitCodegraphCollection(t, dir, fake.Now())
+	if got := readCalls(); !slices.Equal(got, []string{"marks", "gc", "marks", "gc"}) {
+		t.Fatalf("first tick calls = %q", got)
+	}
+	fake.AwaitArmedAt(t, "second tick", fake.Now().Add(30*time.Minute))
+	fake.Advance(30 * time.Minute)
+	awaitCodegraphCollection(t, dir, fake.Now())
+	if got := readCalls(); !slices.Equal(got, []string{"marks", "gc", "marks", "gc", "marks", "gc"}) {
+		t.Fatalf("second tick calls = %q", got)
+	}
+}
+
+func TestCodegraphCollectorRetiresLastWaveWithinOneHourOfReaderClose(t *testing.T) {
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "codegraph-bases")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(dir, "legacy.db")
+	if err := os.WriteFile(legacy, []byte("legacy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Unix(0, 0))
+	type outcome struct {
+		closed, deleted time.Time
+		err             error
+	}
+	results := make(chan outcome, 2)
+	var closed time.Time
+	passes := 0
+	start := func(cmd *exec.Cmd) (func(), error) {
+		done, err := procgroup.NoReaper(cmd)
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			done()
+			timers := fake.Armed()
+			soon := fake.Now().Add(time.Second)
+			command := slices.IndexFunc(timers, func(at time.Time) bool { return at.After(soon) })
+			if command < 0 {
+				results <- outcome{err: fmt.Errorf("no command deadline armed for %s", cmd.Args[1])}
+				return
+			}
+			deadline := timers[command]
+			if cmd.Args[1] == "marks" {
+				if completes := fake.Now().Add(4*time.Minute + 59*time.Second); completes.Before(deadline) {
+					deadline = completes
+				}
+				fake.Set(deadline)
+				return
+			}
+			passes++
+			if passes > 2 {
+				return
+			}
+			if passes == 1 {
+				closed = fake.Now().Add(time.Nanosecond)
+			}
+			for wave := 1; wave <= 5; wave++ {
+				end := fake.Now().Add(5*time.Minute + 30*time.Second)
+				if !end.Before(deadline) {
+					fake.Set(deadline)
+					results <- outcome{err: fmt.Errorf("collection deadline interrupted verifier wave %d", wave)}
+					return
+				}
+				fake.Set(end)
+			}
+			result := outcome{closed: closed, deleted: fake.Now()}
+			if passes == 2 {
+				result.err = os.Remove(legacy)
+			}
+			results <- result
+		}, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		collectCodegraphBasesOn(ctx, fake, start, tool, dir, dir)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "collector stops after the deadline control", done)
+	}()
+	if first := testwait.Receive(t, "complete the first five verifier waves", results); first.err != nil {
+		t.Fatal(first.err)
+	} else if elapsed := first.deleted.Sub(time.Unix(0, 0)); elapsed > 27*time.Minute+42*time.Second {
+		t.Fatalf("marks and five verifier waves took %v, limit 27m42s", elapsed)
+	}
+	awaitCodegraphCollection(t, dir, time.Unix(0, 0))
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatalf("busy first pass changed the fixture: %v", err)
+	}
+	testwait.Eventually(t, "next pass timer", func() bool { return len(fake.Armed()) == 1 })
+	fake.Set(fake.Armed()[0])
+	got := testwait.Receive(t, "last verifier group retires the released fixture", results)
+	if elapsed := got.deleted.Sub(got.closed); got.err != nil || got.closed.IsZero() || elapsed < 0 || elapsed > time.Hour {
+		t.Fatalf("last-wave retirement took %v after the reader closed, limit 1h: %v", elapsed, got.err)
+	}
+}
+
+func awaitCodegraphCollection(t *testing.T, store string, started time.Time) {
+	t.Helper()
+	testwait.Eventually(t, "record the completed collection", func() bool {
+		paths, err := filepath.Glob(filepath.Join(store, "legion-collection-*.lock"))
+		if err != nil || len(paths) != 1 {
+			return false
+		}
+		stamp, err := os.ReadFile(paths[0])
+		return err == nil && len(stamp) == 8 && int64(binary.LittleEndian.Uint64(stamp)) == started.UnixNano()
+	})
+}
+
+func TestCodegraphCollectorCatchesUpAcrossRoleRestarts(t *testing.T) {
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "codegraph-bases")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> commands\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Unix(0, 0))
+	restart := func(lifetime time.Duration) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			collectCodegraphBasesOn(ctx, fake, procgroup.NoReaper, tool, dir, dir)
+		}()
+		defer func() {
+			cancel()
+			testwait.Receive(t, "collector stops during role replacement", done)
+		}()
+		started := time.Unix(0, 0)
+		awaitCodegraphCollection(t, dir, started)
+		fake.AwaitArmedAt(t, "collector ready for the original half-hour tick", started.Add(30*time.Minute))
+		fake.Advance(lifetime)
+	}
+	restart(10 * time.Minute)
+	restart(10 * time.Minute)
+	if got := stubCalls(t, filepath.Join(dir, "commands")); !slices.Equal(got, []string{"marks", "gc"}) {
+		t.Fatalf("two short-lived roles ran %q, want one startup collection", got)
+	}
+}
+
+func TestCodegraphCollectorDoesNotRepeatATickOnRestart(t *testing.T) {
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "codegraph-bases")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> commands\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	calls := func() []string { return stubCalls(t, filepath.Join(dir, "commands")) }
+	fake := clocktest.New(time.Unix(0, 0))
+	first, stopFirst := context.WithCancel(t.Context())
+	defer stopFirst()
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		collectCodegraphBasesOn(first, fake, procgroup.NoReaper, tool, dir, dir)
+	}()
+	awaitCodegraphCollection(t, dir, fake.Now())
+	fake.AwaitArmedAt(t, "collector ready for first tick", fake.Now().Add(30*time.Minute))
+	fake.Advance(30 * time.Minute)
+	awaitCodegraphCollection(t, dir, fake.Now())
+	stopFirst()
+	testwait.Receive(t, "first collector stops", firstDone)
+	second, stopSecond := context.WithCancel(t.Context())
+	defer stopSecond()
+	secondDone := make(chan struct{})
+	go func() {
+		defer close(secondDone)
+		collectCodegraphBasesOn(second, fake, procgroup.NoReaper, tool, dir, dir)
+	}()
+	fake.AwaitArmedAt(t, "replacement collector ready for the next tick", fake.Now().Add(30*time.Minute))
+	stopSecond()
+	testwait.Receive(t, "replacement collector stops", secondDone)
+	if got := calls(); !slices.Equal(got, []string{"marks", "gc", "marks", "gc"}) {
+		t.Fatalf("replacement role repeated a completed collection: %q", got)
+	}
+}
+
+func TestWarmCodegraphPreparesListedCheckoutBeforeRetirement(t *testing.T) {
+	t.Run("standalone", func(t *testing.T) { testWarmCodegraphPreparesListedCheckout(t, false) })
+	t.Run("supervised", func(t *testing.T) { testWarmCodegraphPreparesListedCheckout(t, true) })
+}
+
+func testWarmCodegraphPreparesListedCheckout(t *testing.T, supervised bool) {
+	t.Helper()
+	dir := t.TempDir()
+	callLog := filepath.Join(dir, "calls")
+	config := filepath.Join(dir, "shared.json")
+	t.Setenv(CodegraphSharedConfigVariable, config)
+	t.Setenv(CodegraphBasesBucketsVariable, "us-west1=example-west,us-central1=example-central")
+	t.Setenv("CODEGRAPH_R8_TEST_SETTING", "forwarded")
+	t.Setenv("CODEGRAPH_NO_WAL_DEFER", "0")
+	t.Setenv("CODEGRAPH_PARSE_WORKERS", "2")
+	t.Setenv("CODEGRAPH_R8_TEST_RETIREMENT_SUPERVISED", strconv.FormatBool(supervised))
+	fakeCodegraphBundle(t, callLog, "", `
+status) printf '%s\n' '{"initialized":false,"mode":"shared","state":"base-missing"}' ;;
+init)
+  [ "$2" = --base ] && [ "$3" = 12345678-abcd-4321-abcd-1234567890ab ] &&
+    [ "$CODEGRAPH_R8_TEST_SETTING" = forwarded ] &&
+    [ "$CODEGRAPH_NO_WAL_DEFER" = 0 ] && [ "$CODEGRAPH_PARSE_WORKERS" = 2 ] &&
+    [ -s .codegraph/legion-warm.lock ] &&
+    touch build-complete
+  ;;
+`)
+	bin := strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0]
+	script := `#!/bin/sh
+set -eu
+if [ "$1" = gc ]; then
+  [ "$2" = --store ] && [ "$3" = "$PWD" ]
+else
+  [ "$2" = --checkout ] && [ "$3" = "$PWD" ] && [ "$4" = --store ] && [ "$5" = "$PWD" ]
+fi
+[ "$CODEGRAPH_SHARED_CONFIG" = "$PWD/shared.json" ] && [ -n "$CODEGRAPH_BASES_BUCKETS" ]
+[ -s .codegraph/legion-warm.lock ]
+printf '%s\n' "$1" >> calls
+case "$1" in
+  prepare)
+    if [ "$CODEGRAPH_R8_TEST_RETIREMENT_SUPERVISED" = true ]; then
+      [ "$#" = 6 ]
+      [ "$6" = --skip-gc ]
+    else
+      [ "$#" = 5 ]
+    fi
+    printf '%s\n' '{"generation":"12345678-abcd-4321-abcd-1234567890ab"}'
+    ;;
+  gc) [ -f build-complete ] ;;
+  retire-index)
+    [ -f build-complete ]
+    if [ "$CODEGRAPH_R8_TEST_RETIREMENT_SUPERVISED" = true ]; then
+      [ "$6" = --enqueue-only ]
+    else
+      [ "$#" = 5 ]
+    fi
+    touch retired
+    ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "codegraph-bases"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	warmCodegraphIndexWithRetirementOwner(t.Context(), clocktest.New(time.Now()), procgroup.NoReaper, true, dir, time.Now(), "", supervised)
+	wantCalls := []string{"prepare", "status", "init", "gc", "retire-index"}
+	if supervised {
+		wantCalls = []string{"prepare", "status", "init", "retire-index"}
+	}
+	if got := stubCalls(t, callLog); !slices.Equal(got, wantCalls) {
+		t.Fatalf("listed warm-up calls = %q, want %q", got, wantCalls)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "retired")); err != nil {
+		t.Fatalf("listed warm-up did not record retirement after a completed shared init: %v", err)
+	}
+}
 
 func fakeCodegraphBundle(t *testing.T, callLog, version, cases string) {
 	t.Helper()

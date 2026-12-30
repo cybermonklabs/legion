@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/compute/metadata"
+	"github.com/sjawhar/envoy/clock"
 	"golang.org/x/sys/unix"
 )
 
@@ -61,6 +62,12 @@ type Consumer struct {
 	Buckets   BucketPair
 	CodeGraph string
 	Log       io.Writer
+
+	retirementClock       clock.Clock
+	retirementSlots       int
+	retirementEnqueueOnly bool
+	retirementVerifier    func(context.Context, retirementRequest) (retirementStatus, error)
+	retirementHeld        func(checkout, index string)
 }
 
 // EngineID identifies the engine selected by the installed CLI and its environment.

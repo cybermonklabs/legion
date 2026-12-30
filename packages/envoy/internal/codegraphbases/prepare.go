@@ -513,15 +513,26 @@ func (c Consumer) remoteCandidates(ctx context.Context, bucket, repo string, rep
 }
 
 // Prepare selects a verified base and registers the checkout before returning.
-func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared, err error) {
+func (c Consumer) Prepare(ctx context.Context, checkout string) (Prepared, error) {
+	return c.prepare(ctx, checkout, true)
+}
+
+// PrepareForSupervisedWarmup leaves collection to the pod's periodic collector and retirement owner.
+func (c Consumer) PrepareForSupervisedWarmup(ctx context.Context, checkout string) (Prepared, error) {
+	return c.prepare(ctx, checkout, false)
+}
+
+func (c Consumer) prepare(ctx context.Context, checkout string, collect bool) (result Prepared, err error) {
 	started := time.Now()
 	identity, err := c.Engine(ctx)
 	if err != nil {
 		return Prepared{}, err
 	}
 	defer func() {
-		if gcErr := c.GC(ctx, identity.Hash); gcErr != nil {
-			c.log("gc after prepare: %v", gcErr)
+		if collect {
+			if gcErr := c.GC(ctx, identity.Hash); gcErr != nil {
+				c.log("gc after prepare: %v", gcErr)
+			}
 		}
 		result.Seconds = time.Since(started).Seconds()
 	}()

@@ -141,6 +141,17 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 			log("jj-fsmonitor did not make watchman jj's file monitor (" + strings.Join(workspace.OutputLines(err.Error()), "; ") + "); jj in the workspace walks the whole tree, as it does with no watchman")
 		}
 	}
+	if ws.getenv(workspace.CodegraphSharedConfigVariable) != "" && ws.getenv(workspace.CodegraphBasesBucketsVariable) != "" {
+		steps.Begin("codegraph-sources")
+		tools, err := ws.tools("codegraph-bases")
+		if err == nil {
+			_, err = workspace.RunChecked(ctx, ws.runner(15*time.Second, tools), []string{"codegraph-bases", "sources"}, nil, provisioned.Dir)
+		}
+		if err != nil {
+			steps.Fail()
+			return fmt.Errorf("prepare CodeGraph sources for issue roles: %w", err)
+		}
+	}
 	steps.End()
 	fmt.Fprintf(stdout, "workspace-init: %s on %s from %s\n", provisioned.Dir, provisioned.Bookmark, provisioned.DefaultBranch)
 	return nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -305,6 +306,14 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		}
 	}
 	plugins, _ := ResolvedPlugins(cfg)
+	pod := sandbox.Pod(k.Pod)
+	if cfg.CodegraphBasesBuckets != "" {
+		pod.Env = maps.Clone(pod.Env)
+		if pod.Env == nil {
+			pod.Env = make(map[string]string)
+		}
+		pod.Env[workspace.CodegraphBasesBucketsVariable] = cfg.CodegraphBasesBuckets
+	}
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, DispatchProject: cfg.Project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
@@ -315,7 +324,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		ListenerBroker:         cfg.ListenerPresentsBrokerToken(),
 		NATSURLs:               cfg.NatsURLs,
 		Tools:                  workerImageTools,
-		Pod:                    sandbox.Pod(k.Pod),
+		Pod:                    pod,
 		RoleConfigFiles:        cfg.RoleConfigFiles,
 		ProviderKeys:           providerSecretKeys(cfg.ProviderKeys),
 		LaunchSecrets:          launchSecretNames(cfg, lookup),
