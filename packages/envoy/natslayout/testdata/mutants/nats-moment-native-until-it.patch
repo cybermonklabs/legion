@@ -1,0 +1,14 @@
+# nats-moment-native-until-it: a session on native gets in until the moment at which a kind that it reaches goes back, and loses its mail there.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionOnNativeWaitsUntilWhoeverItReachesHasChangedOver/Dispatch_until_a_moment_to_come
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -84,7 +84,7 @@
+ func (c Changed) NativeReady() bool {
+ 	return !slices.ContainsFunc(nativeKinds, func(kind string) bool {
+ 		return !slices.ContainsFunc(c.kinds.words, func(word kindWord) bool {
+-			return word.kind == kind && !word.until && word.changedAt(c.at)
++			return word.kind == kind && word.changedAt(c.at)
+ 		})
+ 	})
+ }

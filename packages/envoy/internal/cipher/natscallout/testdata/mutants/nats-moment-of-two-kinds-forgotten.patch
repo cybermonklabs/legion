@@ -1,0 +1,24 @@
+# nats-moment-of-two-kinds-forgotten: the operator's logins and those of ClickHouse's reader last beyond their kinds' moments.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAWordsMomentMovesItsKindAndEndsItsLogins/operator_there
+# must fail: TestAWordsMomentMovesItsKindAndEndsItsLogins/clickhouse_there
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -299,8 +299,7 @@
+ 	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
+ 		expiry = longest
+ 	}
+-	return Decision{Name: entry.Name(), Grant: grant, Owner: natsgrant.OperatorOwner(phase), Expires: expiry, Account: account,
+-		Until: changed.Until(natsgrant.KindOperator)}, nil
++	return Decision{Name: entry.Name(), Grant: grant, Owner: natsgrant.OperatorOwner(phase), Expires: expiry, Account: account}, nil
+ }
+ 
+ // Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
+@@ -342,7 +341,6 @@
+ 			return Decision{}, err
+ 		}
+ 		decision.Account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser}, changed)
+-		decision.Until = changed.Until(natsgrant.KindClickHouse)
+ 		return outsideTheHold(ctx, deps, decision)
+ 	}
+ 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
