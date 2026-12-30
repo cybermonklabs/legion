@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -134,6 +135,13 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		}
 	}
 
+	var mu sync.Mutex
+	reads := map[string]int{}
+	admission.UseTaskReader(func(key string) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads[key]++
+	})
 	carry(func(id string, fact intake.Fact) {
 		t.Helper()
 		applyFact(t, pool, "dispatch", id, fact, engine, admission)
@@ -151,19 +159,22 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		state != string(supervise.StateWorking) || tree != rootKey {
 		t.Fatalf("the implementer's stored claim at the carry = %s in %s, %v; want working in %s", state, tree, err, rootKey)
 	}
-	startsAtTwo := func() (int, error) {
+	startsAtTwo := func(withTask bool) (int, error) {
 		var starts int
 		err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&starts)
+		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and (not $2::boolean or coalesce(payload->>'task', '') <> '')`, childKey, withTask).Scan(&starts)
 		return starts, err
 	}
-	if starts, err := startsAtTwo(); err != nil || starts != 0 {
-		t.Fatalf("the carry queued %d starts of the implementer at generation 2, %v; want none: the read of the carried child's tasks starts its worker", starts, err)
+	mu.Lock()
+	asked := reads[childKey]
+	mu.Unlock()
+	if starts, err := startsAtTwo(false); err != nil || asked == 0 || starts != 0 {
+		t.Fatalf("the carry asked for %d reads of the carried child's tasks and queued %d starts of the implementer at generation 2, %v; want a read and no start: the read of its tasks starts its worker", asked, starts, err)
 	}
 	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
 		t.Fatalf("start the carried child's implementer from the read of its tasks: %v", err)
 	}
-	if starts, err := startsAtTwo(); err != nil || starts != 1 {
+	if starts, err := startsAtTwo(true); err != nil || starts != 1 {
 		t.Fatalf("the read of the carried child's tasks queued %d starts of the implementer at generation 2, %v; want one", starts, err)
 	}
 
