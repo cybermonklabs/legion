@@ -84,9 +84,10 @@ type BranchCarry struct {
 }
 
 // RepositoryRead is what the last read of a repository's metadata learned. RepositoryUnseen means
-// GitHub refused the reader the repository (RepositoryUnreadable); RepositoryNoReader means no read
-// was made, since the caller held no GitHub reader or its reader had no App key
-// (githubapp.ErrNoAppKey).
+// GitHub, or a reader scoped to other repositories, refused the reader the repository
+// (RepositoryUnreadable); as the zero value it is also CachedDefaultBranch's answer for a
+// repository this process has not read. RepositoryNoReader means no read was made, since the
+// caller held no GitHub reader or its reader had no App key (githubapp.ErrNoAppKey).
 type RepositoryRead int
 
 const (

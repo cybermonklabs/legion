@@ -57,7 +57,7 @@ type ComparisonReader struct {
 	containingMerges  map[[2]string][]workflowstore.ContainingMerge
 	landingSets       map[[2]string]mergeSet
 	merges            map[[3]string]mergeAnswer
-	holdAnswers       map[[3]string]delivery.HoldAnswer
+	holdAnswers       map[[3]string]holdRead
 	readThroughs      map[[3]string]struct{}
 	commits           map[[3]string]comparedBranchCommit
 	exactCommits      map[[3]string]delivery.BranchAnswer
@@ -159,7 +159,7 @@ func NewComparisonReader(s *Server, at string, readOnly bool, repos map[string]R
 		afterMerges:    map[[2]string]afterMergeSelection{},
 		landingSets:    map[[2]string]mergeSet{},
 		merges:         map[[3]string]mergeAnswer{},
-		holdAnswers:    map[[3]string]delivery.HoldAnswer{},
+		holdAnswers:    map[[3]string]holdRead{},
 		readThroughs:   map[[3]string]struct{}{},
 		commits:        map[[3]string]comparedBranchCommit{},
 		exactCommits:   map[[3]string]delivery.BranchAnswer{},
@@ -349,8 +349,8 @@ func (c *ComparisonReader) branchBases(ctx context.Context, check displaymodel.C
 
 func (c *ComparisonReader) afterMergeBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	own := c.afterMergeIn(ctx, check.IssueKey, repo, false)
-	if own.storeFailed {
-		return noBases(model.ReasonReadFailed)
+	if own.failed {
+		return noBases(own.unread)
 	}
 	compared := own.comparison()
 	known, unread := own.merge.state == mergeHeld, own.unread

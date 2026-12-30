@@ -139,11 +139,11 @@ func (c *ComparisonReader) linkedBranchBases(ctx context.Context, check displaym
 		compared.bases[index].Repo = repo
 	}
 	if len(compared.bases) == 0 && compared.reason == "" {
-		compared = noBases(model.ReasonRepositoryUnreadable)
-		switch _, read := c.defaultBranchIn(ctx, walked); read {
-		case delivery.RepositoryReadFailed, delivery.RepositoryNoReader:
-			compared = noBases(branchReadReason(read))
+		reason := model.ReasonRepositoryUnreadable
+		if _, read := c.defaultBranchIn(ctx, walked); read != delivery.RepositoryReadable {
+			reason = branchReadReason(read)
 		}
+		compared = noBases(reason)
 	}
 	if missed {
 		compared.mergeUnread = model.ReasonReadFailed

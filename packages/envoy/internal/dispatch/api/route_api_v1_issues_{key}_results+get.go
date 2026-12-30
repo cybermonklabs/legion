@@ -44,7 +44,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A before_merge check without branches compares only with the heads of pull requests on a branch that no check of the Verification document names, in any when, a branch counting as named only in the naming check's ci_repo repository where that check carries one; one that carries ci_repo uses that repository's heads alone. Where the issue has heads in its scope but none such, compared_nothing and pass_stands.reason are no_pull_request_on_branches. A check whose ci_repo is not a repository compares with nothing. This read answers a check that names no branch as it does any other. " +
 		"An after_merge check uses only merges that bring the issue's work to the repository's default branch. " +
 		"A default_branch check compares with the default branch alone. " +
-		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), no_github_reader (Dispatch holds no GitHub reader: no GitHub App key and no broker-backed reader), read_failed and not_merged. " +
+		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (Dispatch's GitHub reader cannot read the repository: GitHub refused it, or a broker-backed reader serves another repository), no_github_reader (Dispatch holds no GitHub reader: no GitHub App key and no broker-backed reader), read_failed and not_merged. " +
 		"Each check carries pass_stands {answer, roles, no_role, reason, subjects}. The answer is yes, no or unknown. " +
 		"A pass stands when its result matches a basis, keeps the check's words, and has no retraction. " +
 		"The answer is unknown if Dispatch cannot read the repository and has no comparison basis. A check CI proves with no subjects answers unknown (read_failed) if its CI is unread. " +
@@ -149,8 +149,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"only a linked repository holds.\n\n" +
 		"GitHub can return 404 if asked to compare a commit that the requested repository does not hold.\n\n" +
 		"compared_nothing gives the reason a check has no bases. no_pull_request_or_branch means there is no " +
-		"basis to compare. repository_unreadable means the App cannot read the repository and Dispatch has no " +
-		"usable branch basis. no_github_reader means Dispatch holds no GitHub reader at all, neither a GitHub " +
+		"basis to compare. repository_unreadable means Dispatch's GitHub reader cannot read the repository (GitHub " +
+		"refused it, or a broker-backed reader serves another repository) and Dispatch has no usable branch " +
+		"basis. no_github_reader means Dispatch holds no GitHub reader at all, neither a GitHub " +
 		"App key nor a broker-backed reader, so it made no read of the repository. read_failed means a " +
 		"Dispatch read failed. With merged work but no cached default branch name, Dispatch must learn the " +
 		"branch from GitHub before it can select an after_merge basis. Without a GitHub reader this stays " +
