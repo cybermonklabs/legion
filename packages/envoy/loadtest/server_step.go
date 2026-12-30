@@ -41,7 +41,12 @@ type serverCatalog struct {
 	Columns map[string]struct {
 		Type      string `json:"type"`
 		Generated string `json:"generated"`
+		Default   string `json:"default"`
+		Identity  string `json:"identity"`
 	} `json:"columns"`
+	Constraints map[string]struct {
+		Definition string `json:"definition"`
+	} `json:"constraints"`
 	Triggers  map[string]serverTrigger `json:"triggers"`
 	Functions map[string]struct {
 		Definition string `json:"definition"`
@@ -77,17 +82,37 @@ func readServerCatalog(file, commit string) (serverCatalog, error) {
 	return catalog, nil
 }
 
+var foreignKey = regexp.MustCompile(`^FOREIGN KEY \(([^)]+)\) REFERENCES ([^(]+)\(`)
+
+func (c serverCatalog) numbersNoEvent() map[string]bool {
+	columns := map[string]bool{}
+	for key, column := range c.Columns {
+		columns[key] = column.Identity != "" || strings.HasPrefix(column.Default, "nextval(") && !strings.HasPrefix(column.Default, "nextval('events_id_seq'")
+	}
+	for key, constraint := range c.Constraints {
+		table, _, _ := strings.Cut(key, ".")
+		if parts := foreignKey.FindStringSubmatch(constraint.Definition); parts != nil && parts[2] != "events" {
+			for _, name := range strings.Split(parts[1], ", ") {
+				columns[table+"."+name] = true
+			}
+		}
+	}
+	return columns
+}
+
 func (c serverCatalog) ruleFailures(newest bool) []string {
+	noEvent := c.numbersNoEvent()
 	columns := map[string][]schemaColumn{}
 	for _, key := range slices.Sorted(maps.Keys(c.Columns)) {
 		column := c.Columns[key]
 		table, name, _ := strings.Cut(key, ".")
 		udt, array := strings.CutSuffix(column.Type, "[]")
 		udt, _, _ = strings.Cut(udt, "(")
+		eventSized := udt == "bigint" && !noEvent[key]
 		if array {
 			udt = "_" + udt
 		}
-		columns[table] = append(columns[table], schemaColumn{Table: table, Name: name, DataType: column.Type, UDTName: udt, Generated: column.Generated != ""})
+		columns[table] = append(columns[table], schemaColumn{Table: table, Name: name, DataType: column.Type, UDTName: udt, Generated: column.Generated != "", EventSized: eventSized})
 	}
 	parents := map[string]string{}
 	for name, table := range c.Tables {
