@@ -474,7 +474,8 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 // SameGroup compares group contents, not their record ids, judgement ids or
 // decision times. A rank does not matter beside the member's resulting place. A left-out row's
 // head and the window's verdicts (Verdicts) are the group's evidence, so a change of either is a
-// new group.
+// new group. What a verdict names, and whether a left-out row's names are known, do not matter beside
+// their texts, and a group that an older build recorded holds neither.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size && a.Waits == b.Waits &&
 		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
@@ -482,7 +483,9 @@ func SameGroup(a, b Group) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
 				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness
 		}) &&
-		slices.Equal(a.Verdicts, b.Verdicts)
+		slices.EqualFunc(a.Verdicts, b.Verdicts, func(x, y WindowVerdict) bool {
+			return x.Number == y.Number && x.Head == y.Head && x.Line == y.Line && x.Fact == y.Fact && x.Trunk == y.Trunk && x.DefaultBranch == y.DefaultBranch
+		})
 }
 
 type headKey struct {

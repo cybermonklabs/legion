@@ -802,14 +802,46 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 	}
 }
 
-func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, document map[string]any) {
+// The hooks' own document describes the test hooks at both of their paths, and only the keyed writes
+// at /api/v2 declare the headers.
+func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testing.T) {
+	t.Parallel()
+	files, err := testserver.RenderedOpenAPI()
+	if err != nil {
+		t.Fatalf("RenderOpenAPI: %v", err)
+	}
+	at := slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Path == api.OpenAPITestHooksDocumentPath })
+	if at < 0 {
+		t.Fatalf("RenderOpenAPI rendered no %s", api.OpenAPITestHooksDocumentPath)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(files[at].Bytes, &document); err != nil {
+		t.Fatal(err)
+	}
+	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	hooks := slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRouteForTest) bool {
+		return testserver.OpenAPIPathOf(route) != api.OpenAPITestHooksDocumentPath
+	})
+	if keyed := requireInvocationHeaders(t, document, hooks); keyed == 0 {
+		t.Fatal("no test hook is a keyed write, so this test read no header")
+	}
+}
+
+// requireInvocationHeaders holds that each keyed write at /api/v2 declares the three invocation
+// headers and no other route declares one. It returns how many keyed writes it read.
+func requireInvocationHeaders(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) int {
 	t.Helper()
+	keyed := 0
 	names := []string{
 		contracts.IdempotencyKeyHeader,
 		contracts.DispatchInvocationIDHeader,
 		contracts.DispatchInvocationDigestHeader,
 	}
-	for _, route := range api.OpenAPIRoutesForTest(version) {
+	for _, route := range routes {
+		want := route.Version == core.ApiV2ForTest && core.KeyedMethodForTest(route)
+		if want {
+			keyed++
+		}
 		operation := apitest.OpenAPIAt(document, "paths", route.Pattern, strings.ToLower(route.Method))
 		parameters, _ := operation["parameters"].([]any)
 		headers := map[string]map[string]any{}
@@ -829,7 +861,6 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 		}
 		for _, name := range names {
 			parameter, present := headers[name]
-			want := version == core.ApiV2ForTest && core.KeyedMethodForTest(route)
 			if present != want {
 				t.Errorf("%s %s declares %s: %t, want %t", route.Method, route.Pattern, name, present, want)
 			}
@@ -839,6 +870,12 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 			}
 		}
 	}
+	return keyed
+}
+
+func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, document map[string]any) {
+	t.Helper()
+	requireInvocationHeaders(t, document, api.OpenAPIRoutesForTest(version))
 	if version != core.ApiV2ForTest {
 		return
 	}

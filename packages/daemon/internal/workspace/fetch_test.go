@@ -278,6 +278,43 @@ func TestFetchEndsWithItsContextDuringAWait(t *testing.T) {
 	}
 }
 
+func TestTransientRetriesStartNoAttemptPastTheirDeadlineOrLastRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		left      time.Duration
+		overshoot time.Duration
+		attempts  int
+		waits     []time.Duration
+		says      string
+	}{
+		{name: "a retry would start past the deadline", left: 3 * time.Second, attempts: 1,
+			says: "review fetch attempt 1 failed, and a retry in 5s would start past its deadline, 2026-10-13T17:49:26Z"},
+		{name: "the wait ends past the deadline", left: 5*time.Second + time.Millisecond, overshoot: 2 * time.Millisecond, attempts: 1, waits: fetchBackoff[:1],
+			says: "review fetch attempt 1 failed, and its retry after the 5s wait would start past its deadline"},
+		{name: "every retry spent", left: time.Hour, attempts: 5, waits: fetchBackoff,
+			says: "review fetch attempt 5 failed, and a review fetch is retried at most 4 times"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newTestClock()
+			clock.overshoot = tc.overshoot
+			attempts := 0
+			retries := transientRetries{verb: "review fetch", clock: clock, log: func(string) {}, deadline: clock.Now().Add(tc.left)}
+			err := retries.run(t.Context(), func() (Result, error) {
+				attempts++
+				return Result{ExitCode: gitFatalExit, Stderr: "fatal: early EOF\nfatal: unpack-objects failed\n"}, errors.New("command failed (exit 128)")
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "command failed (exit 128)") {
+				t.Fatalf("the retries = %v, want the last failure and %q", err, tc.says)
+			}
+			if attempts != tc.attempts || !slices.Equal(clock.waits, tc.waits) {
+				t.Fatalf("the retries made %d attempts and waited %v, want %d attempts and waits %v", attempts, clock.waits, tc.attempts, tc.waits)
+			}
+		})
+	}
+}
+
 func TestAFirstFillsRetryStartsWithoutWhatTheFailedAttemptLeft(t *testing.T) {
 	t.Parallel()
 	clock := newTestClock()
