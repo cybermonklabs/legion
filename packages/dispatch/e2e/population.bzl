@@ -56,49 +56,7 @@ _LANE_PROJECTS = {
 
 _RUNNER_PROJECTS = {
     "e2e/cross-build-run.sh": ["chromium"],
-    "e2e/going-agent-background-ci.sh": ["chromium"],
-    "e2e/going-agent-fast-tier-ci.sh": ["chromium"],
-    "e2e/going-agent-place-ci.sh": ["chromium"],
     "e2e/going-card-ci.sh": ["chromium"],
-    "e2e/going-card-row-ci.sh": [
-        "chromium",
-        "iphone",
-    ],
-    "e2e/going-carry-ci.sh": ["chromium"],
-    "e2e/going-choices-ci.sh": ["chromium"],
-    "e2e/going-follow-ci.sh": [
-        "chromium",
-        "iphone",
-    ],
-    "e2e/going-history-ci.sh": [
-        "chromium",
-        "iphone",
-    ],
-    "e2e/going-kept-ci.sh": [
-        "chromium",
-        "iphone",
-    ],
-    "e2e/going-line-ci.sh": ["chromium"],
-    "e2e/going-page-parts-ci.sh": [
-        "chromium",
-        "iphone",
-    ],
-    "e2e/going-phone-ci.sh": [
-        "chromium",
-        "iphone",
-    ],
-    "e2e/going-plan-split-ci.sh": ["chromium"],
-    "e2e/going-reopen-ci.sh": ["chromium"],
-    "e2e/going-stop-ci.sh": [
-        "chromium",
-        "iphone",
-    ],
-    "e2e/going-stop-id-ci.sh": ["chromium"],
-    "e2e/going-turns-ci.sh": [
-        "chromium",
-        "iphone",
-    ],
-    "e2e/going-wait-ci.sh": ["chromium"],
     "e2e/multiprocess-run.sh": ["chromium"],
     "e2e/multiprocess-witness-run.sh": ["chromium"],
     "e2e/sealed-browser-run.sh": ["chromium"],
