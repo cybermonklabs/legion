@@ -160,6 +160,10 @@ pub enum Gap {
         path: String,
         /// The other unit.
         unit: String,
+        /// The others with which it raced too: in the same run, and in those before it from which its record had a gap of this
+        /// kind already. The next run gives it out only while none of them runs.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        others: Vec<String>,
     },
     /// The unit had two starts in one run, and what the first one wrote was there for the second.
     RanTwice {
@@ -268,7 +272,7 @@ mod tests {
             ),
             (NotUsed::Incomplete(Gap::CutOff), json!({"kind": "incomplete", "gap": "cut_off"})),
             (
-                NotUsed::Incomplete(Gap::Raced { path: "r/x".to_owned(), unit: "b".to_owned() }),
+                NotUsed::Incomplete(Gap::Raced { path: "r/x".to_owned(), unit: "b".to_owned(), others: Vec::new() }),
                 json!({"kind": "incomplete", "gap": "raced", "path": "r/x", "unit": "b"}),
             ),
             (
