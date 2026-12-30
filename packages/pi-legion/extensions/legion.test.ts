@@ -222,6 +222,8 @@ const environmentKeys = [
   "LEGION_ROLE_TYPE",
   "LEGION_ISSUE",
   "LEGION_WORKSPACE",
+  "LEGION_LATTICE_SERVER",
+  "LEGION_LATTICE_SAVE_SOCKET",
   "LEGION_STATE_DIR",
   "LEGION_SYSTEM_PROMPT_ARMS_FILE",
   "LEGION_VENDOR_BASE_TRIAL",
@@ -8627,6 +8629,98 @@ describe("the model fallback", () => {
     expect(controller.models.failures).toEqual([failureOf(SONNET)]);
     expect(records(controller)).toEqual([]);
     expect(controller.models.set).toEqual([]);
+  });
+});
+
+describe("Lattice tool saves", () => {
+  const original = [{ type: "text", text: "tool output" }];
+  const event = (toolName: string) => ({
+    toolName,
+    toolCallId: "lattice-save-test",
+    input: {},
+    isError: false,
+    content: original,
+  });
+
+  test("only tools that can write ask the launcher for durability", async () => {
+    const dir = await mkdtemp("/tmp/ls-");
+    const socket = path.join(dir, "save.sock");
+    const cwd = path.join(dir, "task", "subdir");
+    const requests: unknown[] = [];
+    const server = Bun.serve({
+      unix: socket,
+      async fetch(request) {
+        requests.push(await request.json());
+        return Response.json({ state: "recorded", notCovered: ["/legion/scratch"] });
+      },
+    });
+    try {
+      process.env.LEGION_LATTICE_SAVE_SOCKET = socket;
+      const pane = await createPi({ bindEnvoy: false });
+      legionExtension(pane.pi);
+      const hook = pane.handlers.get("tool_result");
+      if (!hook) throw new Error("missing tool_result hook");
+      const context = sessionContext("ses_lattice", undefined, undefined, undefined, cwd);
+      expect(await hook(event("edit"), context)).toBeUndefined();
+      process.env.LEGION_LATTICE_SERVER = "https://lattice.example.test";
+      expect(await hook(event("read"), context)).toBeUndefined();
+      expect(await hook(event("grep"), context)).toBeUndefined();
+      expect(requests).toEqual([]);
+      for (const tool of ["edit", "unknown_writer"]) {
+        expect(await hook(event(tool), context)).toEqual({
+          content: [
+            ...original,
+            { type: "text", text: "Lattice save: recorded. Not covered: /legion/scratch." },
+          ],
+        });
+      }
+      expect(requests).toEqual([{ cwd }, { cwd }]);
+    } finally {
+      await server.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an outstanding save returns local after the wait and the tool keeps its output", async () => {
+    const dir = await mkdtemp("/tmp/ls-");
+    const socket = path.join(dir, "save.sock");
+    const requested = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const server = Bun.serve({
+      unix: socket,
+      async fetch() {
+        requested.resolve();
+        await reply.promise;
+        return Response.json({ state: "recorded" });
+      },
+    });
+    try {
+      process.env.LEGION_LATTICE_SERVER = "https://lattice.example.test";
+      process.env.LEGION_LATTICE_SAVE_SOCKET = socket;
+      const pane = await createPi({ bindEnvoy: false });
+      legionExtension(pane.pi);
+      const hook = pane.handlers.get("tool_result");
+      if (!hook) throw new Error("missing tool_result hook");
+      const started = performance.now();
+      const result = await hook(event("write"), sessionContext("ses_lattice"));
+      expect(result).toEqual({
+        content: [
+          ...original,
+          {
+            type: "text",
+            text: "Lattice save: local (2 s wait expired). Not covered: workspace changes since the last confirmed save, /legion/scratch.",
+          },
+        ],
+      });
+      const elapsed = performance.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(1_900);
+      expect(elapsed).toBeLessThan(3_000);
+      await requested.promise;
+    } finally {
+      reply.resolve();
+      await server.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

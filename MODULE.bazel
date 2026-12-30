@@ -225,6 +225,7 @@ use_repo(
     "com_github_coreos_go_oidc_v3",
     "com_github_distribution_reference",
     "com_github_docker_docker",
+    "com_github_fsnotify_fsnotify",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",

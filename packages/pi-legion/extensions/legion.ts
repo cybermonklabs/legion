@@ -122,6 +122,54 @@ import {
 } from "../src/workspace-recreated";
 
 const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
+const latticeReadOnlyTools: Record<string, true> = {
+  find: true,
+  glob: true,
+  grep: true,
+  ls: true,
+  read: true,
+};
+const latticeSaveWaitMs = 2_000;
+
+async function latticeSaveLine(cwd: string): Promise<string> {
+  const unspecified =
+    "Not covered: workspace changes since the last confirmed save, /legion/scratch.";
+  const socket = process.env.LEGION_LATTICE_SAVE_SOCKET;
+  if (!socket) return `Lattice save: local (launcher save socket unavailable). ${unspecified}`;
+  const signal = AbortSignal.timeout(latticeSaveWaitMs);
+  try {
+    const response = await fetch("http://localhost/save", {
+      unix: socket,
+      method: "POST",
+      body: JSON.stringify({ cwd }),
+      signal,
+      redirect: "error",
+    });
+    if (!response.ok) {
+      return `Lattice save: local (launcher refused the save request). ${unspecified}`;
+    }
+    const report = await response.json();
+    if (
+      report !== null &&
+      typeof report === "object" &&
+      "state" in report &&
+      (report.state === "local" || report.state === "stored" || report.state === "recorded") &&
+      "notCovered" in report &&
+      Array.isArray(report.notCovered) &&
+      report.notCovered.every((entry: unknown) => typeof entry === "string")
+    ) {
+      const reason =
+        "reason" in report && typeof report.reason === "string" ? ` (${report.reason})` : "";
+      const uncovered =
+        report.notCovered.length > 0 ? ` Not covered: ${report.notCovered.join(", ")}.` : "";
+      return `Lattice save: ${report.state}${reason}.${uncovered}`;
+    }
+    return `Lattice save: local (launcher returned an invalid save result). ${unspecified}`;
+  } catch {
+    const reason = signal.aborted ? "2 s wait expired" : "launcher save request failed";
+    return `Lattice save: local (${reason}). ${unspecified}`;
+  }
+}
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
@@ -452,6 +500,15 @@ export default function legionExtension(pi: PiApi): void {
   });
   pi.on("tool_result", async (event, context) => {
     stallNoticeFor(context)?.executionEnded(event);
+    if (!process.env.LEGION_LATTICE_SERVER || Object.hasOwn(latticeReadOnlyTools, event.toolName)) {
+      return;
+    }
+    return {
+      content: [
+        ...event.content,
+        { type: "text" as const, text: await latticeSaveLine(context.cwd) },
+      ],
+    };
   });
   pi.on("turn_end", async (_event, context) => {
     stallNoticeFor(context)?.turnEnded();
