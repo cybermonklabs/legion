@@ -74,8 +74,6 @@ type Admission struct {
 	waitsLogged map[string][]string
 	waitsPass   uint64
 
-	openCapabilities func() []string
-
 	unclassifiedLogged map[string]uint64
 
 	p0Configured *int
@@ -101,10 +99,6 @@ func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
-}
-
-func (a *Admission) ReportCapabilities(open func() []string) {
-	a.openCapabilities = open
 }
 
 func (a *Admission) UseTaskReader(read func(string)) {
@@ -396,7 +390,7 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 		return err
 	}
 	if tick {
-		if err := a.tickWake(ctx, tx, final); err != nil {
+		if err := a.logTickSlots(ctx, tx, final); err != nil {
 			return err
 		}
 	}
@@ -432,7 +426,7 @@ func afterCommit(ctx context.Context, fn func()) {
 	}
 }
 
-func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
+func (a *Admission) logTickSlots(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	read, err := a.tickRead(ctx, tx, final)
 	if err != nil {
 		return err
@@ -444,9 +438,7 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
-		Blocked: read.blocked, Slots: read.slots}, a.project, a.now())
-	return err
+	return nil
 }
 
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
@@ -758,9 +750,6 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind)
 	if err != nil || pending {
 		return false, err
-	}
-	if notice.Kind == record.TickNotice && a.openCapabilities != nil {
-		notice.OpenCapabilities = a.openCapabilities()
 	}
 	if err := a.enqueue(ctx, tx, issue, notice, dueAt); err != nil {
 		return false, err

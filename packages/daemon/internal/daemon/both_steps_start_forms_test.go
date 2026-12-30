@@ -43,7 +43,7 @@ func (r *owingStart) hearsOnce(words ...string) {
 func (r *owingStart) isTakenOverBy(launch supervise.RequestDeliver) {
 	r.t.Helper()
 	launch.Claim = r.token
-	if err := r.machine().AdoptQueuedTaskDelivery(r.ctx, r.machine().Claim().Pending.ID, launch); err != nil {
+	if err := r.machine().AdoptQueuedTaskDelivery(r.ctx, r.machine().Claim().Pending.ID, launch, false); err != nil {
 		r.t.Fatalf("take the start over for a task launch: %v", err)
 	}
 	r.wantOwed("once the launch took the start over", "criteria 7/8", "spec 7/8")

@@ -432,10 +432,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	var apps appauth.Source
 	claimApps := roleApps(planRole)
 	var pauses *projectPause
+	claims, err := st.LiveClaims(boot, plan.project)
+	if err != nil {
+		abandonStart()
+		return err
+	}
+	if err := prepareAgentRuns(boot, cfg, &plan, st, claims, log); err != nil {
+		abandonStart()
+		return err
+	}
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
+		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
+			abandonStart()
+			return err
+		}
 	}
-	s, err = openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
+	s, err = openSupervision(boot, cfg, log, plan, st, claims, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
 		abandonStart()
 		return err
@@ -472,7 +485,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	s.reportCapabilities()
 	if workflow != nil {
-		workflow.admission.ReportCapabilities(s.reportCapabilities)
+		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
@@ -521,6 +534,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		if err := decideAgentRuns(ctx, plan, s.supervisor, workflow, st); err != nil {
+			abandonStart()
+			return err
+		}
+		if o.bootAgentRuns != nil {
+			o.bootAgentRuns(plan.agentRuns)
+		}
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
