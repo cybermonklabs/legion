@@ -2054,9 +2054,12 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		}
 		named := current
 		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt, next.RunAttempt
+		if next.Concluded.CheckRunID == current.Concluded.CheckRunID && next.Concluded.Conclusion == current.Concluded.Conclusion {
+			named.Concluded = next.Concluded
+		}
 		if named == next {
 			st.Checks[key] = next
-			return true, DecisionRepeat
+			return true, keptDecision
 		}
 	}
 	st.Checks[key] = next
