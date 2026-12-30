@@ -171,6 +171,13 @@ async function loseTheEditor(page: Page, transport: DocumentTransport): Promise<
   await expect(documentEditor(page)).toHaveCount(0);
 }
 
+const ISSUE_STATE = /^\/api\/v\d+\/me\/issues\/[^/]+\/state$/u;
+
+function marksTheIssueRead(request: Request): boolean {
+  if (!ISSUE_STATE.test(new URL(request.url()).pathname)) return false;
+  return request.postDataJSON().last_read_seq !== undefined;
+}
+
 const LAYERS = '[role="dialog"], [role="menu"], [role="listbox"], dialog[open]';
 
 async function changesNothing(page: Page, key: string, act: () => Promise<void>): Promise<void> {
@@ -179,7 +186,10 @@ async function changesNothing(page: Page, key: string, act: () => Promise<void>)
   const note = (request: Request) => {
     if (
       request.method() !== "GET" &&
-      /^\/api\/v\d+\/(?:artifacts|asks|issues|me\/issues)\b/u.test(new URL(request.url()).pathname)
+      /^\/api\/v\d+\/(?:artifacts|asks|issues|me\/issues)\b/u.test(
+        new URL(request.url()).pathname
+      ) &&
+      !marksTheIssueRead(request)
     ) {
       writes.push(request);
     }
