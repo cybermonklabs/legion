@@ -1550,6 +1550,18 @@ def test_a_program_that_did_not_start_and_nobody_knows_why(way: str, root: pathl
     ]
 
 
+def test_what_a_program_found_that_nobody_changed_since(root: pathlib.Path, stages: Stages) -> None:
+    """Then no change beside it raises the question whether it was there when the program looked."""
+    (root / "link").symlink_to("words.txt")
+    time.sleep(0.05)
+    look = "import subprocess; subprocess.run(['sh', '-c', '[ -e {0} ]; [ -e notes ]; [ -e link ]; {1}'])"
+    records = stages(look.format("words.txt", ":"), look.format("words.txt", "chmod 600 words.txt; echo > notes/new"))
+    assert [{name: one["got"].get(name) for name in ("words.txt", "notes", "link")} for one in records] == [
+        {"words.txt": "file", "notes": "directory", "link": None},
+        {"words.txt": None, "notes": None, "link": None},
+    ]
+
+
 NETWORK = "it used the network; what came back is not compared"
 CONNECTS = """
 import contextlib, os, socket

@@ -1448,8 +1448,9 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
         # A look of which nobody knows what it found can have found something else.
         looks = [one for one in (seen, _earlier) if path in one.links or path in one.reads]
         found = {one.got.get(path, _hooks.SOMETHING) for one in looks}
-        if len(found) != 1 or (what := found.pop()) == _hooks.SOMETHING:
+        if len(found) != 1:
             continue
+        what = found.pop()
         try:
             now = posix.lstat(path)
         except FileNotFoundError:
@@ -1462,7 +1463,13 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
                 yield path, "nowhere"
         elif what == _hooks.NOTHING:
             yield path, None
-        elif now is not None and now.st_ino == what and path not in is_read:
+        elif now is not None and path not in is_read:
+            began = min(seen.began, _earlier.since.get(path, seen.began))
+            # What nobody changed since then was at this place when a program or C code looked.
+            if what == _hooks.SOMETHING and now.st_ctime_ns < began - _TICK_NS:
+                what = now.st_ino
+            if now.st_ino != what:
+                continue
             if stat.S_ISDIR(now.st_mode) or stat.S_ISREG(now.st_mode):
                 yield path, "directory" if stat.S_ISDIR(now.st_mode) else "file"
 
