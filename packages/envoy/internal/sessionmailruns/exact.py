@@ -46,7 +46,7 @@ def test(lines):
     for p, (i0, i1) in enumerate(zip(starts, starts[1:])):
         gave, state, handled, refused, owed = {}, {}, {}, {}, {}
         gaps = collections.Counter(); gapDone = set(); gapOver = {}; pages = 0; readOut = fromStart = False; owedRead = -1.0; shown = {}; ever = {}; twice = set(); places = []; mark = False; word = ended = None; wantsAfter = False; pageNone = None
-        lists, sent, unsaid = [], [], []; newestList = 0; follows, ends = {}, {}; told = {}; saveFrom = -1e9; pendNull = None; refuseLines = []; tooLarge = None; steps = collections.defaultdict(list)
+        lists, sent, unsaid = [], [], []; newestList = 0; follows, ends = {}, {}; told = {}; saveFrom = -1e9; waits = None; pendNull = None; refuseLines = []; tooLarge = None; steps = collections.defaultdict(list)
         lastSaved = saved; receiptsSent = []
         for t, l in ev[i0:i1]:
             if l.startswith('!!!!'): continue
@@ -114,7 +114,8 @@ def test(lines):
                 for x, v in seen.items():
                     mine = [s[2] for s in v if s[1] == b and s[0] <= t]
                     if not mine or min(mine) > n: continue
-                    if state.get(x) == 'open' and x not in elsewhere and gave[x] < max(c for c in cuts if c <= t) and max(mine) <= n: hit('4', t, names(r'passes ' + x + r', which the host'), x)
+                    # In another mailbox than that of the open message a page that has gone over its number lets the receipt pass.
+                    if state.get(x) == 'open' and x not in elsewhere and boxAt(gave[x]) == b and gave[x] < max(c for c in cuts if c <= t) and max(mine) <= n: hit('4', t, names(r'passes ' + x + r', which the host'), x)
                     if x in shown and shown[x][1] == b and x not in twice and x not in gave and x not in refused and kind.get(x) not in SILENT + ('gap',) and max(mine) <= n:
                         hit('1', t, names(r'passes ' + x + r', which is neither'), x)
                     if refused.get(x) == 'owed' and owed[x][1] != b and x in ever and ever[x][1] == b and not any(rb == b and rn in mine for _, rb, rn in refuseLines): hit('3', t, names(r'(passes ' + x + r', whose refusal|no refusal goes out for ' + x + r'$)'), x)
@@ -157,6 +158,11 @@ def test(lines):
                     for s in k: s[6] = m[2]
                 elif mine: mine[6] = m[2]
                 continue
+            # What a save says counts once it is done: a failed one comes again, and is no second word.
+            if l.startswith('the host cannot save it'): waits = None; continue
+            if l.startswith('it is saved'):
+                if waits: told.update(dict.fromkeys(waits[0], waits[2])); lastSaved, saveFrom = waits[1], waits[2]
+                waits = None; continue
             if re.match(r'save +', l):
                 if 'list was asked' in l: mark = True
                 if 'ask is over' in l: mark = False
@@ -164,8 +170,7 @@ def test(lines):
                 for x in off:
                     if x in told and not any(told[x] < s[0] < t and s[1] in ('other_program', 'taken_off') for s in steps[x]) and not any(told[x] < q[0] <= t and x in q[3] for q in lists) and any(q[1] == 'stored' and told[x] < q[0] <= t and q[4] < told[x] and q[5] for q in lists):
                         hit('14', t, names(r'as taken off, want map\[\]'))
-                    told[x] = t
-                m = re.match(r'save +list (\d+) \[([^\]]*)\]', l)
+                m = re.match(r'save +list (\d+) \[([^\]]*)\]', l); waits = (off, set(m[2].split()) if m else lastSaved, t)
                 if m:
                     now = set(m[2].split()); mid = [q for q in lists if saveFrom <= q[0] <= t and q[2] <= int(m[1]) or q[0] > saveFrom and q[0] <= t]
                     for x in (lastSaved or set()) & now:
@@ -179,8 +184,7 @@ def test(lines):
                     if p:
                         for x in moved:
                             if x in now and x not in told_move and x in (saved0 or set()) and any(q[1] == 'stored' and x in q[3] for q in lists): hit('15', t, any(re.search(r'want map\[.*:move', w) and ev[i0][0] <= a <= t + 0.5 for a, w in said), x)
-                    lastSaved = now
-                saveFrom = t; continue
+                continue
         saved = saved0 = lastSaved
     for _, w in said:
         if w.startswith('panic:'): hit('panic', 0, True)

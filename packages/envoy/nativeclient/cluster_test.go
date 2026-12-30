@@ -95,28 +95,106 @@ func clusterFile(t *testing.T, name string) (io.Writer, func()) {
 	return zip, func() { zip.Close(); file.Close() }
 }
 
+// clusterShare is what a share of the runs has so far.
+type clusterShare struct {
+	set                   string
+	from                  uint64
+	began                 time.Time
+	verdicts, logs, whole io.Writer
+	closes                []func()
+	finds                 map[string]*clusterFind
+	skipped               map[string]int
+	played, broken        int
+}
+
+func (s *clusterShare) has(t *testing.T, seed uint64, run sessionmailruns.Run, result sessionmailruns.Outcome) {
+	s.played++
+	what, name := "held", strings.ReplaceAll(run.String(), " ", "_")
+	if len(result.Broken) > 0 {
+		s.broken++
+		what = "broken"
+	}
+	if result.Missed {
+		what += " missed"
+	}
+	words, _ := json.Marshal(result.Broken)
+	fmt.Fprintf(s.verdicts, "%s\t%s\t%s\n", name, what, words)
+	fmt.Fprintf(s.logs, "=== RUN T/%s %s\n%s\n", name, what, strings.Join(result.Log, "\n"))
+	if thinUnsafe > 0 {
+		fmt.Fprintln(s.logs, "unsafe: the core's check before a receipt fails")
+	}
+	fmt.Fprintf(s.whole, "%s\t%s\n", name, clusterShort(run))
+	kinds := map[string]bool{}
+	for _, b := range result.Broken {
+		kinds[clusterKey(b)] = true
+	}
+	for key := range kinds {
+		f := &clusterFind{Key: key, In: map[string]int{s.set: 1}, Seeds: []string{fmt.Sprintf("%s %d", s.set, seed)}, Late: thinLate, Script: run.Script, Faults: run.Faults, Broken: result.Broken}
+		if s.finds[key] == nil {
+			s.finds[key] = f
+		} else {
+			s.finds[key].takes(f)
+		}
+	}
+}
+
+// clusterKey is the kind of a complaint. What goes round keeps its numbers, since they are the bounds.
+func clusterKey(said string) string {
+	if strings.HasPrefix(said, "goes round") {
+		return said
+	}
+	return huntNumbers.ReplaceAllString(said, "#")
+}
+
+// ends writes what the share has of the seeds before to.
+func (s *clusterShare) ends(t *testing.T, to uint64) {
+	clusterWrites(t, s.finds)
+	for why, n := range s.skipped {
+		fmt.Printf("skipped\t%d\t%.150s\n", n, why)
+	}
+	for kind, most := range roundMost {
+		fmt.Printf("most\t%s\t%d\t%d\n", kind, most[0], most[1])
+	}
+	for _, closes := range s.closes {
+		closes()
+	}
+	fmt.Printf("share\t%d\t%d\t%d\t%d\t%d\t%s\n", s.from, to, s.played, s.broken, int(to-s.from)-s.played, time.Since(s.began).Round(time.Second))
+}
+
 func clusterPlay(t *testing.T) {
-	all, set, out := clusterRuns(t), os.Getenv("SET"), os.Getenv("OUT")
+	all, out, kind := clusterRuns(t), os.Getenv("OUT"), os.Getenv("KIND")
 	var from, to uint64
 	if _, err := fmt.Sscanf(os.Getenv("SEEDS"), "%d-%d", &from, &to); err != nil {
 		t.Fatal(err)
 	}
-	kind := os.Getenv("KIND")
-	draw := map[string]func(uint64) sessionmailruns.Run{"drawn": all.Random, "more": all.RandomMore, "beside": all.RandomMore}[kind]
+	mended := func(draw func(uint64) sessionmailruns.Run) func(uint64) sessionmailruns.Run {
+		return func(seed uint64) sessionmailruns.Run { return mends(draw(seed)) }
+	}
+	draw := map[string]func(uint64) sessionmailruns.Run{
+		"drawn": mended(all.Random), "more": mended(all.RandomMore), "beside": mended(all.RandomMore),
+		"scripts": func(n uint64) sessionmailruns.Run { return sessionmailruns.Run{Script: all.Scripts[n]} },
+	}[kind]
 	if draw == nil {
 		t.Fatalf("no such kind: %q", kind)
 	}
-	verdicts, closesVerdicts := clusterFile(t, out+".tsv")
-	defer closesVerdicts()
-	logs, closesLogs := clusterFile(t, out+".gz")
-	defer closesLogs()
-	whole, closesWhole := clusterFile(t, out+".runs.gz")
-	defer closesWhole()
-	begun, finds, skipped, played, broken := time.Now(), map[string]*clusterFind{}, map[string]int{}, 0, 0
-	for seed := from; seed < to; seed++ {
-		run := mends(draw(seed))
-		if !playable(run) {
-			skipped["the steps make no run"]++
+	if kind == "scripts" {
+		to = min(to, uint64(len(all.Scripts)))
+	}
+	s := &clusterShare{set: os.Getenv("SET"), from: from, began: time.Now(), finds: map[string]*clusterFind{}, skipped: map[string]int{}}
+	for name, w := range map[string]*io.Writer{".tsv": &s.verdicts, ".gz": &s.logs, ".runs.gz": &s.whole} {
+		file, closes := clusterFile(t, out+name)
+		*w, s.closes = file, append(s.closes, closes)
+	}
+	seed := from
+	roundWatches(func(run sessionmailruns.Run, why string) {
+		s.has(t, seed, run, sessionmailruns.Outcome{Broken: []string{why}})
+		s.ends(t, seed+1)
+		fmt.Printf("goes on behind\t%d\n", seed)
+	})
+	for ; seed < to; seed++ {
+		run := draw(seed)
+		if kind != "scripts" && !playable(run) {
+			s.skipped["the steps make no run"]++
 			continue
 		}
 		clear(huntPanics)
@@ -129,46 +207,15 @@ func clusterPlay(t *testing.T) {
 			clear(huntPanics)
 			result, ok = plays(t, all, run)
 		}
-		if !ok {
-			for why := range huntPanics {
-				skipped[huntNumbers.ReplaceAllString(why, "#")]++
-			}
+		if ok {
+			s.has(t, seed, run, result)
 			continue
 		}
-		played++
-		what, name := "held", strings.ReplaceAll(run.String(), " ", "_")
-		if len(result.Broken) > 0 {
-			broken++
-			what = "broken"
-		}
-		if result.Missed {
-			what += " missed"
-		}
-		words, _ := json.Marshal(result.Broken)
-		fmt.Fprintf(verdicts, "%s\t%s\t%s\n", name, what, words)
-		fmt.Fprintf(logs, "=== RUN T/%s %s\n%s\n", name, what, strings.Join(result.Log, "\n"))
-		if thinUnsafe > 0 {
-			fmt.Fprintln(logs, "unsafe: the core's check before a receipt fails")
-		}
-		fmt.Fprintf(whole, "%s\t%s\n", name, clusterShort(run))
-		kinds := map[string]bool{}
-		for _, b := range result.Broken {
-			kinds[huntNumbers.ReplaceAllString(b, "#")] = true
-		}
-		for key := range kinds {
-			f := &clusterFind{Key: key, In: map[string]int{set: 1}, Seeds: []string{fmt.Sprintf("%s %d", set, seed)}, Late: thinLate, Script: run.Script, Faults: run.Faults, Broken: result.Broken}
-			if finds[key] == nil {
-				finds[key] = f
-			} else {
-				finds[key].takes(f)
-			}
+		for why := range huntPanics {
+			s.skipped[huntNumbers.ReplaceAllString(why, "#")]++
 		}
 	}
-	clusterWrites(t, finds)
-	for why, n := range skipped {
-		fmt.Printf("skipped\t%d\t%.150s\n", n, why)
-	}
-	fmt.Printf("share\t%d\t%d\t%d\t%d\t%d\t%s\n", from, to, played, broken, int(to-from)-played, time.Since(begun).Round(time.Second))
+	s.ends(t, to)
 }
 
 func clusterWrites(t *testing.T, finds map[string]*clusterFind) {
@@ -225,7 +272,17 @@ func clusterShortens(t *testing.T) {
 	fmt.Sscan(os.Getenv("SHARE")+" "+os.Getenv("SHARES"), &share, &shares)
 	mine := map[string]*clusterFind{}
 	for i, f := range clusterSorted(clusterJoined(t)) {
-		if i%shares != share {
+		if i%shares == share {
+			mine[f.Key] = f
+		}
+	}
+	// A shorter run can go round where the whole one did not. What is not shortened by then stays as it is.
+	roundWatches(func(run sessionmailruns.Run, why string) {
+		clusterWrites(t, mine)
+		fmt.Printf("%s: %s\n", why, clusterShort(run))
+	})
+	for _, f := range clusterSorted(mine) {
+		if strings.HasPrefix(f.Key, "goes round: the library") {
 			continue
 		}
 		thinLate = f.Late
@@ -235,7 +292,7 @@ func clusterShortens(t *testing.T) {
 				return false
 			}
 			out, ok := plays(t, all, less)
-			return ok && slices.ContainsFunc(out.Broken, func(b string) bool { return huntNumbers.ReplaceAllString(b, "#") == f.Key })
+			return ok && slices.ContainsFunc(out.Broken, func(b string) bool { return clusterKey(b) == f.Key })
 		}
 		for again := true; again; {
 			again = false
@@ -259,7 +316,6 @@ func clusterShortens(t *testing.T) {
 		}
 		out, _ := plays(t, all, run)
 		f.Script, f.Faults, f.Broken, f.Log = run.Script, run.Faults, out.Broken, out.Log
-		mine[f.Key] = f
 	}
 	clusterWrites(t, mine)
 }

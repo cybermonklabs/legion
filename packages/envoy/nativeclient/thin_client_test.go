@@ -180,6 +180,9 @@ func (c *thinClient) pump() {
 	c.pumping = true
 	c.netLast = !thinFixed && thinRandom.IntN(2) == 0
 	for c.step(); !c.over && (len(c.posted)+len(c.toNet) > 0 || len(c.toHost) > 0 && !c.hostBusy); {
+		if c.goesRound("turns the client's loop", roundTurnsInAMoment, roundTurnsInAMinute) {
+			break
+		}
 		if len(c.posted) > 0 {
 			all := c.posted
 			c.posted = nil
@@ -201,6 +204,9 @@ func (c *thinClient) pump() {
 			c.post(func() { c.core.box.gave(g.key, g.given, true, runclock.Now()) })
 			continue
 		}
+		if c.goesRound("hands the host something", roundCallsInAMoment, roundCallsInAMinute) {
+			break
+		}
 		call.do()
 	}
 	c.pumping = false
@@ -214,7 +220,7 @@ func (c *thinClient) step() {
 			c.asksHost()
 		}
 	}
-	for c.carriesOut(c.core.next(now), now) {
+	for !c.over && c.carriesOut(c.core.next(now), now) && !c.goesRound("asks the core what is due", roundTurnsInAMoment, roundTurnsInAMinute) {
 	}
 	c.watch(now)
 	c.leaves(now)
@@ -229,7 +235,7 @@ func (c *thinClient) step() {
 	}
 	c.wakesAt = next
 	runclock.AfterFunc(next.Sub(now), func() {
-		if c.wakesAt.Equal(next) {
+		if c.wakesAt.Equal(next) && !c.goesRound("wakes", roundCallsInAMoment, roundTurnsInAMinute) {
 			c.wakesAt = time.Time{}
 			c.pump()
 		}
@@ -297,6 +303,9 @@ func (c *thinClient) calls(verb string, isEnd bool, body []byte, err error, take
 		return
 	}
 	link, heard := c.link, false
+	if c.goesRound("calls "+verb, roundCallsInAMoment, roundCallsInAMinute) {
+		return
+	}
 	send := func() {
 		if c.link != link || c.conn != link {
 			c.post(func() { take(nil) })

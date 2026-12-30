@@ -61,10 +61,13 @@ func (r *Runs) RandomMore(seed uint64) Run {
 		case 7:
 			add(at, Step{Do: "restore", Store: "lists", To: "none", Identity: "unnoticed"})
 		case 8:
-			add(at, one(d, Step{Do: "host_has", NotKnown: true},
-				Step{Do: "mail_says_more", For: one[seconds](d, 3, 60)}, Step{Do: "mail_names_none", For: one[seconds](d, 0.3, 3)},
+			add(at, one(d, Step{Do: "mail_says_more", For: one[seconds](d, 3, 60)}, Step{Do: "mail_names_none", For: one[seconds](d, 0.3, 3)},
 				Step{Do: "live", Works: false}, Step{Do: "live", Works: true}))
-			switch d.IntN(4) {
+			switch d.IntN(5) {
+			case 4:
+				// A running program has asked its host already, and does not hear of a record that changes behind its back.
+				add(at, Step{Do: "crash"})
+				add(at+0.5, Step{Do: "host_has", NotKnown: true})
 			case 0:
 				add(at, Step{Do: "crash"})
 				add(at+0.5, Step{Do: "host_forgets", Topics: some(d, 2, topics[:4]...)})
