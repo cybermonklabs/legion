@@ -17,9 +17,11 @@ import {
   answerThreadReads,
 } from "../../__tests__/send-answers";
 import { ApiError, api, correctApprovalReviewRequest } from "../../api/client";
+import type { Result } from "../../api/paths";
 import type {
   AnswerAskInput,
   ArtifactReview,
+  ArtifactText,
   Ask,
   AskAnswer,
   AskRead,
@@ -1368,9 +1370,56 @@ test("Show more reads the next page of answers and draws it", async () => {
   }
 });
 
+function proxyLedgerMarkdown(receipts: readonly number[]): string {
+  return [
+    "## questions",
+    ...receipts.flatMap((id) => [
+      "**questions** `dispatch://CORE-1/ask` · confirmed",
+      "```json",
+      JSON.stringify({
+        judge_session: "proxy-session",
+        kind: "questions",
+        source_event_id: id,
+        source_id: String(id),
+        source_id_kind: "event",
+        token_id: "shared-token",
+        type: "confirmed",
+      }),
+      "```",
+    ]),
+  ].join("\n\n");
+}
+
 test("Done distinguishes a proved session from a shared personal token", async () => {
   const restoreViewport = besideTheColumn();
-  const claimed = { session: "proxy-session", token_id: "shared-token" };
+  restores.push(
+    spyOn(api, "whoAmI").mockResolvedValue({
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+      owner_proxy_ledger: "dispatch://CORE",
+    }),
+    spyOn(api, "listProjectArtifacts").mockImplementation(async (project, { offset = 0 }) => {
+      expect(project).toBe("CORE");
+      const doc =
+        offset === 0
+          ? { id: "receipt-doc", kind: "doc", name: "owner-proxy-record-2026-10-08.md" }
+          : { id: "unread-doc", kind: "doc", name: "owner-proxy-record-2026-10-09.md" };
+      return { items: [doc], limit: 200, offset, total: 2 } as Result<
+        "/api/v2/projects/{key}/artifacts",
+        "get"
+      >;
+    }),
+    spyOn(api, "getArtifactText").mockImplementation(async (id) => {
+      if (id === "unread-doc") throw new Error("Dispatch could not read the later ledger document");
+      expect(id).toBe("receipt-doc");
+      return {
+        markdown: proxyLedgerMarkdown([400, 401, 402, 409]),
+        token: "ledger-at-read",
+      } as ArtifactText;
+    })
+  );
+  const claimed = { session: "proxy-session", token_id: "shared-token", token_name: "reader" };
   const proved = { session: "proxy-session", session_proven: true };
   doneReads({
     answers: () =>
@@ -1408,6 +1457,16 @@ test("Done distinguishes a proved session from a shared personal token", async (
           ask_id: "ask-same-token",
           event_id: 402,
           question: "Ship the other session’s review?",
+        }),
+        answerEntry({
+          answer: { ...SHIP_ANSWER, act: { ...claimed, token_id: "same-name-token" } },
+          ask_id: "ask-same-name",
+          event_id: 409,
+        }),
+        answerEntry({
+          answer: { ...SHIP_ANSWER, act: claimed },
+          ask_id: "ask-unconfirmed",
+          event_id: 410,
         }),
         answerEntry({
           answer: {
@@ -1448,7 +1507,9 @@ test("Done distinguishes a proved session from a shared personal token", async (
         "ask-owner",
         "ask-proved-session",
         "ask-proxy",
+        "ask-same-name",
         "ask-same-token",
+        "ask-unconfirmed",
         "reply:dismissed",
         "reply:proved-dismissal",
         "reply:proxy-dismissal",
@@ -1456,11 +1517,21 @@ test("Done distinguishes a proved session from a shared personal token", async (
     },
     {
       filter: "&answered_by=token%3Ashared-token",
-      rows: ["ask-corrected", "ask-proxy", "ask-same-token", "reply:proxy-dismissal"],
+      rows: [
+        "ask-corrected",
+        "ask-proxy",
+        "ask-same-token",
+        "ask-unconfirmed",
+        "reply:proxy-dismissal",
+      ],
     },
     {
       filter: "&answered_by=session%3Aproxy-session",
       rows: ["ask-proved-session", "reply:proved-dismissal"],
+    },
+    {
+      filter: "&answered_by=proxy",
+      rows: ["ask-corrected", "ask-proxy"],
     },
   ];
   try {
@@ -1468,11 +1539,47 @@ test("Done distinguishes a proved session from a shared personal token", async (
       const { unmount } = renderInbox(`/?show=done${filter}`);
       try {
         await waitFor(() => expect(rowIds().sort()).toEqual(rows));
+        if (filter === "&answered_by=proxy") {
+          expect(await screen.findAllByText(/owner-proxy-record-2026-10-09\.md/)).not.toHaveLength(
+            0
+          );
+        }
       } finally {
         unmount();
       }
     }
   } finally {
+    restoreViewport();
+  }
+});
+
+test("Done can filter using an owner-selected local ledger file", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = besideTheColumn();
+  const answer = {
+    ...SHIP_ANSWER,
+    act: { session: "proxy-session", token_id: "shared-token" },
+  };
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry({ answer, ask_id: "ask-confirmed", event_id: 401 }),
+        answerEntry({ answer, ask_id: "ask-unconfirmed", event_id: 402 }),
+      ]),
+  });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds().sort()).toEqual(["ask-confirmed", "ask-unconfirmed"]));
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    const file = new File([proxyLedgerMarkdown([401])], "owner-proxy.md", {
+      type: "text/markdown",
+    });
+    await user.upload(screen.getByLabelText("Load a proxy ledger file"), file);
+    await user.click(screen.getByRole("button", { name: "Filter by answered by" }));
+    await user.click(await screen.findByRole("option", { name: "Your proxy, 1 rows" }));
+    await waitFor(() => expect(rowIds()).toEqual(["ask-confirmed"]));
+  } finally {
+    unmount();
     restoreViewport();
   }
 });

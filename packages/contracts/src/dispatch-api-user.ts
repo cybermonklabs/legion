@@ -7,6 +7,7 @@ export interface AuthenticatedUser {
   readonly former?: true;
   readonly login: string;
   readonly origins?: readonly string[];
+  readonly owner_proxy_ledger?: string;
   readonly principal_key?: string;
   readonly event_head: string;
 }

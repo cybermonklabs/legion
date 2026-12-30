@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightUntilPrivateForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/me/answers"),
 		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +
-			"first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current " +
+			"first: each item is an answer (with the original ask.answered event ID, its recorded act, and whether it is still the ask's current " +
 			"one) or a reply, with the ask's question, state, owner and deep link. Needs the person scope. limit 1 to " +
 			"200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  (&server{Server: s}).listMyAnswersV2,

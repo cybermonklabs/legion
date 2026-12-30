@@ -150,6 +150,7 @@ type bootConfig struct {
 	ProofOrigins              []string
 	ServedOrigins             []string
 	FormerOrigins             []string
+	OwnerProxyLedgers         map[string]string
 	Push                      pushSettings
 	ConversationFrameOrigins  []string
 	TrustedProxyRanges        []netip.Prefix

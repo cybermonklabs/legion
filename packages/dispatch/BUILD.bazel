@@ -23,6 +23,7 @@ _LANE_LABELS = [
     "//packages/proof-editor:srcs",
     "//packages/test-fixtures:srcs",
     "//scripts:third-party-notices.ts",
+    "//skills:owner_proxy_receipt_readers",
 ]
 
 _LOCAL_LANE_DATA = glob(
@@ -85,6 +86,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/text:reads_dispatch",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
+        "//skills:owner_proxy_receipt_readers",
     ],
 )
 
@@ -519,6 +521,7 @@ _PRODUCTION_BUILD_DATA = [path for path in _LOCAL_BUILD_DATA if path.startswith(
     "//packages/proof-editor:LICENSE",
     "//packages/proof-editor:srcs",
     "//scripts:third-party-notices.ts",
+    "//skills:owner_proxy_receipt_readers",
 ]
 
 bun_build(

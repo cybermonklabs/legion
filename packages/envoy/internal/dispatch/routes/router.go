@@ -75,6 +75,7 @@ type AppContext struct {
 	lifetime                       context.Context
 	devSignInHost, devSignInOrigin string
 	hosts                          hostOrigins
+	ownerProxyLedgers              map[string]string
 	trustedProxies                 []netip.Prefix
 	eventHead                      func(context.Context) (int64, error)
 	apiV1End                       time.Time
@@ -107,6 +108,7 @@ type AppContextOptions struct {
 	ServerURL                string
 	ServedOrigins            []string
 	FormerOrigins            []string
+	OwnerProxyLedgers        map[string]string
 	PushPublicKey            string
 	PushEndpointOrigins      []string
 	InsecureCookie           bool
@@ -300,6 +302,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		devSignInHost:     devSignInHost,
 		devSignInOrigin:   devSignInOrigin,
 		hosts:             hosts,
+		ownerProxyLedgers: opts.OwnerProxyLedgers,
 		trustedProxies:    opts.TrustedProxyRanges,
 		apiDeps:           apiDeps,
 		eventHead:         eventHead,
@@ -614,12 +617,13 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 }
 
 type whoamiAnswer struct {
-	EventHead    string   `json:"event_head"`
-	Former       bool     `json:"former,omitempty"`
-	Kind         string   `json:"kind"`
-	Login        string   `json:"login"`
-	Origins      []string `json:"origins,omitempty"`
-	PrincipalKey string   `json:"principal_key,omitempty"`
+	EventHead        string   `json:"event_head"`
+	Former           bool     `json:"former,omitempty"`
+	Kind             string   `json:"kind"`
+	Login            string   `json:"login"`
+	Origins          []string `json:"origins,omitempty"`
+	OwnerProxyLedger string   `json:"owner_proxy_ledger,omitempty"`
+	PrincipalKey     string   `json:"principal_key,omitempty"`
 }
 
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
@@ -633,6 +637,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	answer := whoamiAnswer{Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	answer.OwnerProxyLedger = r.ctx.ownerProxyLedgers[strings.ToLower(email)]
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {

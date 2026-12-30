@@ -233,18 +233,13 @@ import {
 } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
-import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
-import {
-  type InboxNarrowing,
-  narrowingOf,
-  useRememberedView,
-  withRemembered,
-} from "./remembered-view";
+import { useProxyReceipts } from "./proxy-receipts";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
@@ -255,6 +250,12 @@ import {
   useReadingViewLanding,
 } from "./ReadingView";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
+import {
+  type InboxNarrowing,
+  narrowingOf,
+  useRememberedView,
+  withRemembered,
+} from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import {
   BulkSnoozingContext,
@@ -1374,7 +1375,9 @@ function InboxBody({
     insideColumns !== columns ? null : header.kind === "page" ? (
       columns ? (
         <div
-          className={tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
+          className={
+            tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"
+          }
           data-inbox-head=""
         >
           <h1 className="sr-only">Inbox</h1>
@@ -1389,9 +1392,7 @@ function InboxBody({
       )
     ) : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
-        <h2
-          className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}
-        >
+        <h2 className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}>
           Inbox
         </h2>
         <SearchBox
@@ -1679,6 +1680,9 @@ function InboxBody({
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
+  const proxy = useProxyReceipts(viewer, whoAmI.data?.owner_proxy_ledger, done);
+  const proxySelected = answeredByChosen.includes("proxy");
+  const proxyReadIncomplete = proxySelected && (!proxy.available || !!proxy.missing);
   const answerSourceNames = useMemo(() => {
     const names = new Map<InboxAnsweredBy, string | undefined>();
     const add = (sources: readonly InboxAnsweredBy[], name: string | undefined) => {
@@ -1699,10 +1703,16 @@ function InboxBody({
     return names;
   }, [done, threads.rows]);
   const answerByOptions = [
-    ...new Set([...INBOX_ANSWERED_BY, ...answerSourceNames.keys(), ...answeredByChosen]),
+    ...new Set([
+      ...INBOX_ANSWERED_BY,
+      ...(proxy.available ? (["proxy"] as const) : []),
+      ...answerSourceNames.keys(),
+      ...answeredByChosen,
+    ]),
   ];
   const answerSourceLabel = (value: string): string | undefined => {
     if (value === "agent" || value === "you") return DONE_WORDS.answeredBy[value];
+    if (value === "proxy") return "Your proxy";
     if (!isInboxAnsweredBy(value)) return undefined;
     const id = value.slice(value.indexOf(":") + 1);
     const name = answerSourceNames.get(value);
@@ -1715,7 +1725,8 @@ function InboxBody({
   };
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
-    threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
+    (proxySelected && proxy.loading) ||
+    (threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? "")));
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
@@ -1734,7 +1745,7 @@ function InboxBody({
       INBOX_FILTER_FIELDS.every((field) =>
         inFieldFilter(row, field, filters[field], viewer ?? "")
       ) &&
-      inAnsweredByFilter(row, answeredByChosen)
+      inAnsweredByFilter(row, answeredByChosen, proxy.sources)
   );
   // Done keeps its own order, newest handled first (`doneRows`), and bands nothing: it is one
   // list of what the reader has already dealt with.
@@ -2882,7 +2893,10 @@ function InboxBody({
    *  mounted its card yet, and every thread row, which asks nothing. Outside the column the
    *  keys act on the focused row, as all of them do. */
   const answerHand = () => {
-    if (mode === "cards" && document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")) {
+    if (
+      mode === "cards" &&
+      document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")
+    ) {
       return closestMatching(document.activeElement, "[data-ask-card]");
     }
     if (!keysOnShownRow) return focusedRow();
@@ -2990,7 +3004,8 @@ function InboxBody({
       },
       when: () =>
         mode !== "list" &&
-        (cardHand()?.querySelector("[data-ask-option]") != null || pendingOptionAsk() !== undefined),
+        (cardHand()?.querySelector("[data-ask-option]") != null ||
+          pendingOptionAsk() !== undefined),
     },
     {
       effect: "moves the reader",
@@ -3982,11 +3997,11 @@ function InboxBody({
         (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
       ) &&
       (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
-      (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));
+      (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen, proxy.sources));
     const answeredByCounts = new Map<string, number>();
     for (const row of done ? candidates : []) {
       if (!matchesOtherFields(row, "answered-by")) continue;
-      for (const source of new Set(doneActorChoices(row))) {
+      for (const source of new Set(doneActorChoices(row, proxy.sources))) {
         answeredByCounts.set(source, (answeredByCounts.get(source) ?? 0) + 1);
       }
     }
@@ -4088,9 +4103,15 @@ function InboxBody({
             emptyMessage="No matching choice."
             label={DONE_WORDS.answeredBy.label}
             onChange={(next) => chooseAnsweredBy(next)}
-            optionDetail={(value) => (counted ? `${answeredByCounts.get(value) ?? 0}` : undefined)}
+            optionDetail={(value) =>
+              counted && (value !== "proxy" || (!proxy.loading && !proxy.missing))
+                ? `${answeredByCounts.get(value) ?? 0}`
+                : undefined
+            }
             optionDetailLabel={(value) =>
-              counted ? `${answeredByCounts.get(value) ?? 0} rows` : undefined
+              counted && (value !== "proxy" || (!proxy.loading && !proxy.missing))
+                ? `${answeredByCounts.get(value) ?? 0} rows`
+                : undefined
             }
             optionLabel={answerSourceLabel}
             options={answerByOptions}
@@ -4098,6 +4119,20 @@ function InboxBody({
             selected={answeredByChosen}
             triggerAriaLabel={`Filter by ${DONE_WORDS.answeredBy.label.toLowerCase()}`}
           />
+        ) : null}
+        {done && proxy.loadFile !== undefined ? (
+          <label>
+            Load a proxy ledger file
+            <input
+              accept=".md,text/markdown,text/plain"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                if (file !== undefined) void proxy.loadFile?.(file);
+                event.currentTarget.value = "";
+              }}
+              type="file"
+            />
+          </label>
         ) : null}
       </>
     );
@@ -4548,7 +4583,9 @@ function InboxBody({
             onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
             size="compact"
           />
-        ) : header.kind === "page" && !tightHead ? doneControl : null
+        ) : header.kind === "page" && !tightHead ? (
+          doneControl
+        ) : null
       }
     </ControlRow>
   );
@@ -4605,6 +4642,15 @@ function InboxBody({
           />
         </div>
       )}
+      {done && proxy.missing ? (
+        <QueryError
+          message={`Some proxy receipts could not be read: ${proxy.missing}`}
+          onRetry={proxy.retry}
+          retrying={proxy.retrying}
+        />
+      ) : proxySelected && !proxy.available ? (
+        <p role="status">Load a proxy ledger file to use this filter.</p>
+      ) : null}
       {dismissWrite.kept === undefined ? null : (
         <KeptNoteNotice data-inbox-dismiss-kept="" kept={dismissWrite.kept} />
       )}
@@ -4713,16 +4759,24 @@ function InboxBody({
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
-                style={columns ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) } : undefined}
+                style={
+                  columns
+                    ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) }
+                    : undefined
+                }
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                {columns ? headerLineOf(loaded === undefined ? undefined : listControls, true) : null}
+                {columns
+                  ? headerLineOf(loaded === undefined ? undefined : listControls, true)
+                  : null}
                 <div
-                  className={columns
-                    ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
-                    : "contents"}
+                  className={
+                    columns
+                      ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
+                      : "contents"
+                  }
                 >
                   <div className="contents">{loaded === undefined ? null : selectionBar}</div>
                   <div hidden={readingView}>
@@ -4833,7 +4887,7 @@ function InboxBody({
       agentTitle,
       answeredBy: answeredByChosen,
       credentials,
-      failed: threads.rowsRead.failed,
+      failed: threads.rowsRead.failed || proxyReadIncomplete,
       fields: INBOX_FILTER_FIELDS.some((field) => (filters[field] ?? []).length > 0),
       more: threads.rowsRead.more,
       selection,

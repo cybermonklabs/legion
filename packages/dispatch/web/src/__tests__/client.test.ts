@@ -1785,6 +1785,34 @@ test(
     }
   }
 );
+test("the browser reads the v2 answer page and keeps its event IDs", async () => {
+  const sample = {
+    ask_id: "ask-1",
+    ask_kind: "question",
+    ask_state: "answered",
+    at: "2026-10-08T00:00:00Z",
+    current: true,
+    edited_at: null,
+    event_id: 42,
+    kind: "answer",
+    owner: { issue: { key: "CORE-1", title: "Ship" } },
+    question: "Ship?",
+    ref: "/issues/CORE-1/asks/ask-1",
+  };
+  const stub = stubFetch((request) =>
+    request.path === "/api/v2/me/answers?limit=1&offset=1"
+      ? Response.json({ items: [sample], limit: 1, offset: 1, total: 3 })
+      : Response.json({ rows: [], limit: 1, offset: 1, total: 0 })
+  );
+  const api = createApiClient(stub.fetch);
+  expect(await api.listMyAnswers({ limit: 1, offset: 1 })).toEqual({
+    limit: 1,
+    offset: 1,
+    rows: [sample],
+    total: 3,
+  });
+});
+
 test("API client reaches every remaining documented endpoint", async () => {
   const stub = stubFetch((request) => {
     if (
@@ -1830,16 +1858,6 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listIssueAsks("CORE-1");
   await api.listIssueAskThreads("CORE-1");
   await api.getAsk("ask-1");
-  await api.listMyAnswers({ limit: 50, offset: 100 });
-  await api.listMyAnswers({
-    project: ["CORE", "OPS"],
-    root: "CORE-1",
-    through_token: "reviewer",
-    since: "2026-01-01T00:00:00Z",
-    until: "2026-02-01T00:00:00Z",
-    limit: 10,
-    offset: 20,
-  });
   await api.listMyReplies({ limit: 50 });
   await api.listMyReplies({ issue: "CORE-1", limit: 200 });
   await api.listMyReplies({ artifact: "artifact-1", limit: 200 });
@@ -1916,11 +1934,6 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
     ["GET", "/api/v1/asks/ask-1"],
-    ["GET", "/api/v1/me/answers?limit=50&offset=100"],
-    [
-      "GET",
-      "/api/v1/me/answers?project=CORE&project=OPS&root=CORE-1&through_token=reviewer&since=2026-01-01T00%3A00%3A00Z&until=2026-02-01T00%3A00%3A00Z&limit=10&offset=20",
-    ],
     ["GET", "/api/v1/me/replies?limit=50"],
     ["GET", "/api/v1/me/replies?issue=CORE-1&limit=200"],
     ["GET", "/api/v1/me/replies?artifact=artifact-1&limit=200"],

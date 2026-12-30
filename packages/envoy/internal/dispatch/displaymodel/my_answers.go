@@ -17,29 +17,29 @@ type MyAnswerReply struct {
 }
 
 type MyAnswerItem struct {
-	Kind         string             `json:"kind"`
-	At           time.Time          `json:"at"`
-	AskID        string             `json:"ask_id"`
-	Ref          string             `json:"ref"`
-	Question     string             `json:"question"`
-	QuestionTree DisplayTree        `json:"question_tree,omitempty"`
-	AskKind      string             `json:"ask_kind"`
-	AskState     string             `json:"ask_state"`
-	EditedAt     *string            `json:"edited_at"`
-	Owner        model.OpenAskOwner `json:"owner"`
-	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
-	Current      bool               `json:"current"`
-	Reply        *MyAnswerReply     `json:"reply,omitempty"`
+	Kind            string               `json:"kind"`
+	At              time.Time            `json:"at"`
+	AskID           string               `json:"ask_id"`
+	Ref             string               `json:"ref"`
+	Question        string               `json:"question"`
+	QuestionTree    DisplayTree          `json:"question_tree,omitempty"`
+	AskKind         string               `json:"ask_kind"`
+	AskState        string               `json:"ask_state"`
+	EditedAt        *string              `json:"edited_at"`
+	Owner           model.OpenAskOwner   `json:"owner"`
+	Answer          *AskAnswerWithTree   `json:"answer,omitempty"`
+	Current         bool                 `json:"current"`
+	Reply           *MyAnswerReply       `json:"reply,omitempty"`
+	EventID         *int64               `json:"event_id,omitempty"`
+	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
+	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
 	model.NamedDocument
 }
 
 type MyAnswerRow struct {
 	MyAnswerItem
-	Project         string               `json:"project,omitempty"`
-	Root            string               `json:"root,omitempty"`
-	EventID         *int64               `json:"event_id,omitempty"`
-	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
-	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
+	Project string `json:"project,omitempty"`
+	Root    string `json:"root,omitempty"`
 }
 
 type MyAnswersResponse struct {

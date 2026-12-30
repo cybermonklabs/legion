@@ -1,0 +1,15 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "../../../skills/owner-proxy/scripts/lib",
+    "outDir": "../.tsbuild/proxy-receipts"
+  },
+  "files": [
+    "../../../skills/owner-proxy/scripts/lib/dispatch-feedback-act.ts",
+    "../../../skills/owner-proxy/scripts/lib/dispatch-feedback-read.ts",
+    "../../../skills/owner-proxy/scripts/lib/entry-format.ts"
+  ]
+}

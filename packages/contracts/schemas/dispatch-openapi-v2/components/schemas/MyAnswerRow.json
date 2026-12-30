@@ -26,6 +26,9 @@
         "string"
       ]
     },
+    "event_id": {
+      "type": "integer"
+    },
     "kind": {
       "type": "string"
     },
@@ -59,6 +62,12 @@
     },
     "reply": {
       "$ref": "#/components/schemas/MyAnswerReply"
+    },
+    "through_token": {
+      "$ref": "#/components/schemas/MyAnswerToken"
+    },
+    "waiting_on_person": {
+      "type": "string"
     }
   },
   "required": [

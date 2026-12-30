@@ -60,6 +60,12 @@ func answerHistoryVisibilitySQL(credential string) string {
 
 var answerHistoryAskVisible = inboxsql.InboxAskVisible(answerHistoryViewer)
 
+const answerEventAct = `coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act')`
+
+func answerHistoryAct(row string) string {
+	return `case when ` + row + `.event_id is null then c.author->'act' else ` + answerEventAct + ` end`
+}
+
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters, askID string) (displaymodel.MyAnswersResponse, error) {
 	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
@@ -68,10 +74,17 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller), string(credential)}
 	mine := `
 			from person_answers mine
-			join asks a on a.id = mine.ask_id` + inboxsql.AskedOfPersonJoins + `
+			join asks a on a.id = mine.ask_id` + inboxsql.AskedOfPersonJoins
+	if filters.session != nil || filters.tokenID != nil {
+		mine += `
+			left join events e on e.id = mine.event_id
+			left join comments c on c.id = mine.reply_id`
+	}
+	mine += `
 			where mine.login = $1 and ` + answerHistoryAskVisible + filters.where(&args, historyColumns{
 		project: "mine.project_key", issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		actRecorded: "mine.act_recorded", tokenName: "mine.token_name", at: "mine.at",
+		act: "(" + answerHistoryAct("mine") + ")",
 	})
 	if askID != "" {
 		args = append(args, askID)
@@ -91,8 +104,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			select m.at, case when m.event_id is null then 'reply' else 'answer' end as kind, a.id::text as ask_id,
 			       e.payload->'answer' as answer, m.reply_id, c.body, m.event_id, c.edited_at as reply_edited_at,
 			       c.deleted_at, c.deleted_by,
-			       case when m.event_id is null then c.author->'act'
-			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
+			       `+answerHistoryAct("m")+` as act,
 			       `+myAnswerItemColumns+`
 			from page m
 			left join events e on e.id = m.event_id

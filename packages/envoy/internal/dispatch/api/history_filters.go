@@ -21,9 +21,10 @@ type myHistoryQuery struct {
 }
 
 type historyFilters struct {
-	projects     []string
-	root, token  string
-	since, until *time.Time
+	projects         []string
+	root, token      string
+	session, tokenID *string
+	since, until     *time.Time
 }
 
 func parseHistoryFilters(r *http.Request) (historyFilters, error) {
@@ -57,6 +58,7 @@ func parseHistoryFilters(r *http.Request) (historyFilters, error) {
 
 type historyColumns struct {
 	project, issue, actRecorded, tokenName, at string
+	act                                        string
 }
 
 func (filters historyFilters) where(args *[]any, columns historyColumns) string {
@@ -79,6 +81,12 @@ func (filters historyFilters) where(args *[]any, columns historyColumns) string 
 		predicates = append(predicates, "not ("+columns.actRecorded+")")
 	default:
 		predicates = append(predicates, columns.tokenName+" = "+bind(filters.token))
+	}
+	if filters.session != nil {
+		predicates = append(predicates, columns.act+"->>'session' = "+bind(*filters.session))
+	}
+	if filters.tokenID != nil {
+		predicates = append(predicates, columns.act+"->>'token_id' = "+bind(*filters.tokenID))
 	}
 	if filters.since != nil {
 		lower := filters.since.Truncate(time.Microsecond)

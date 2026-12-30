@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's own answers and replies on one ask, newest first. Each answer names its original answer event ID. The limit is 1 to 200, with a default of 50.",
+    "description": "The caller's own answers and replies on one ask, newest first. Each answer names its original answer event ID. Use session for the recorded session and token_id for the stable ID of the recorded credential. When both are supplied, each row must match both. The filters leave the caller's identity and visibility unchanged. The limit is 1 to 200, with a default of 50.",
     "operationId": "getApiV2AsksByIdMyAnswers",
     "parameters": [
       {
@@ -33,7 +33,13 @@
       {
         "name": "session",
         "in": "query",
-        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "token_id",
+        "in": "query",
         "schema": {
           "type": "string"
         }

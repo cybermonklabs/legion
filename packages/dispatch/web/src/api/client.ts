@@ -99,6 +99,7 @@ import type {
   IssueReferencesAnswer,
   IssueSummaryPage,
   MessageRead,
+  MyAnswersResponse,
   NewIssueSettings,
   ParentStatusConflictIssue,
   StatusChangeEntry,
@@ -1784,8 +1785,9 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
-    return this.read("/api/v1/me/answers", {}, page);
+  async listMyAnswers(page: Query<"/api/v2/me/answers", "get">): Promise<MyAnswersResponse> {
+    const { items, ...bounds } = await this.read("/api/v2/me/answers", {}, page);
+    return { ...bounds, rows: items };
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {

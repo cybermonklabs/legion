@@ -225,14 +225,21 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 
 type myAskAnswerRow displaymodel.MyAnswerRow
 
+type myAskAnswersV2Query struct {
+	core.PageQuery `dispatch:"private"`
+	Session        *string `query:"session"`
+	TokenID        *string `query:"token_id"`
+}
+
 func (s *server) listMyAskAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.ActingPerson(w, r)
 	askID := r.PathValue("id")
 	if !ok || !s.requireReadAskV2(w, r, askID) {
 		return
 	}
-	query := core.V2Query[myAnswersV2Query](r).PageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{}, askID)
+	query := core.V2Query[myAskAnswersV2Query](r)
+	filters := historyFilters{session: query.Session, tokenID: query.TokenID}
+	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, filters, askID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -241,7 +248,7 @@ func (s *server) listMyAskAnswersV2(w http.ResponseWriter, r *http.Request) {
 	for index, row := range answers.Rows {
 		items[index] = myAskAnswerRow(row)
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, answers.Total, query))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(items, answers.Total, query.PageQuery))
 }
 
 type markStaleV2 struct {

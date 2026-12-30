@@ -109,6 +109,92 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	}
 }
 
+func TestScopedMyAnswersFiltersByRecordedSessionAndTokenID(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, database := rig.Handler, rig.Database
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mixed answer history", "A spec")
+	ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Ship?")
+	path := "/api/v2/asks/" + ask.ID + "/my-answers"
+	answer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+		map[string]string{"text": "Alice's answer"}, "alice")
+	if answer.Code != http.StatusOK {
+		t.Fatalf("answer: status=%d body=%s", answer.Code, answer.Body)
+	}
+	source := testserver.GetMyAnswers(t, handler, "alice", "")
+	if source.Total != 1 || len(source.Rows) != 1 || source.Rows[0].EventID == 0 {
+		t.Fatalf("unfiltered source has no original answer: %+v", source)
+	}
+	owner := source.Rows[0].EventID
+	const copyAnswer = `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select issue_key, seq + $2::integer, type,
+		       case when $4 then actor || jsonb_build_object('act', $3::jsonb) else actor end,
+		       jsonb_set(case when $4 then payload else jsonb_set(payload, '{answer,act}', $3::jsonb) end,
+		                 '{answer,at}', to_jsonb(created_at + make_interval(secs => $2::integer))),
+		       false, created_at + make_interval(secs => $2::integer)
+		from events where id = $1
+		returning id`
+	var ids []int64
+	for index, row := range []struct {
+		act       string
+		fromActor bool
+	}{
+		{`{"session":"judge","session_proven":true,"token_id":"proxy-token","token_name":"reader"}`, true},
+		{`{"session":"judge","token_id":"proxy-token","token_name":"reader"}`, false},
+		{`{"session":"other","session_proven":true,"token_id":"proxy-token","token_name":"reader"}`, true},
+		{`{"session":"other","session_proven":true,"token_id":"different-token","token_name":"reader"}`, true},
+		{`{"session":"cover","session_proven":true}`, true},
+	} {
+		var id int64
+		err := database.Pool.QueryRow(t.Context(), copyAnswer, owner, index+10, row.act, row.fromActor).Scan(&id)
+		if err != nil {
+			t.Fatalf("insert history fixture %d: %v", index, err)
+		}
+		ids = append(ids, id)
+	}
+	for _, trial := range []struct {
+		query string
+		total int
+		want  []int64
+	}{
+		{"", 6, []int64{ids[4], ids[3], ids[2], ids[1], ids[0], owner}},
+		{"?token_id=proxy-token", 3, []int64{ids[2], ids[1], ids[0]}},
+		{"?token_id=different-token", 1, []int64{ids[3]}},
+		{"?session=judge", 2, []int64{ids[1], ids[0]}},
+		{"?session=other&token_id=proxy-token", 1, []int64{ids[2]}},
+		{"?session=judge&token_id=proxy-token&limit=1&offset=1", 2, []int64{ids[0]}},
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+trial.query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("%s: status=%d body=%s", trial.query, response.Code, response.Body)
+			continue
+		}
+		page := apitest.DecodeBody[core.Page[testserver.MyAnswerRowRead]](t, response)
+		var got []int64
+		for _, row := range page.Items {
+			got = append(got, row.EventID)
+		}
+		if page.Total != trial.total || !reflect.DeepEqual(got, trial.want) {
+			t.Errorf("%s: got total=%d IDs=%v, want total=%d IDs=%v", trial.query, page.Total, got, trial.total, trial.want)
+		}
+	}
+
+	caller := testserver.NewBrokerCaller(t)
+	const token = "reader-proving-a-different-session"
+	credential := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	credential.Person = "alice"
+	rig.Broker.Says(token, credential)
+	response := rig.Serve(caller.Presenting(t, http.MethodGet, path+"?session=judge&token_id=proxy-token", token, nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("reading another session's rows through a session-bound credential: status=%d body=%s", response.Code, response.Body)
+	}
+	page := apitest.DecodeBody[core.Page[testserver.MyAnswerRowRead]](t, response)
+	if page.Total != 2 || len(page.Items) != 2 || page.Items[0].EventID != ids[1] || page.Items[1].EventID != ids[0] {
+		t.Fatalf("session-bound reader's filtered page = %+v, want answer IDs %v", page, []int64{ids[1], ids[0]})
+	}
+}
+
 func TestListMyAnswersListsAnAnswerStoredInAnotherCase(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -443,11 +529,11 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	if err := json.Unmarshal(v2.Body.Bytes(), &old); err != nil {
 		t.Fatal(err)
 	}
-	v1Only := []string{"project", "root", "event_id", "through_token", "waiting_on_person"}
+	v1Only := []string{"project", "root"}
 	for _, row := range old.Items {
 		for _, property := range v1Only {
 			if _, exists := row[property]; exists {
-				t.Fatalf("frozen v2 answer carries v1-only %s: %s", property, v2.Body)
+				t.Fatalf("v2 answer carries v1-only %s: %s", property, v2.Body)
 			}
 		}
 	}
@@ -457,7 +543,7 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 		}
 	}
 	if !reflect.DeepEqual(current.Rows, old.Items) || current.Total != old.Total {
-		t.Fatalf("v1's existing properties differ from the frozen v2 row: v1=%s v2=%s", v1.Body, v2.Body)
+		t.Fatalf("v2 answer differs from v1's shared properties: v1=%s v2=%s", v1.Body, v2.Body)
 	}
 	response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")
 	var read struct {
