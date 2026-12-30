@@ -1,5 +1,5 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { accessMessage, type Coverage } from "../../../shared/contract";
+import { accessMessage, accessUnverified, type Coverage } from "../../../shared/contract";
 import type { TimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
@@ -415,7 +415,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
         if (result.held)
           throw new HttpError(
             503,
-            "source_unavailable",
+            accessUnverified,
             eventSource ? issueEventsUnavailable : accessMessage
           );
         return result;

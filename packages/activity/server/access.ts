@@ -1,4 +1,4 @@
-import { accessMessage, type Scope } from "../shared/contract";
+import { accessMessage, accessUnverified, type Scope } from "../shared/contract";
 import { HttpError } from "./http-error";
 
 export type GrantTarget = { caller: string; scope: Scope; issue?: string };
@@ -19,7 +19,7 @@ export function accessDenied() {
 }
 
 export function accessUnavailable() {
-  return new HttpError(503, "source_unavailable", accessMessage);
+  return new HttpError(503, accessUnverified, accessMessage);
 }
 
 export async function grantRevision(

@@ -260,7 +260,7 @@ const genericFailures = {
   500: { description: "Internal error", content: errorContent },
   503: {
     description:
-      "No usable data yet, or the request passed its deadline (code busy): Retry-After says when to try again",
+      "No usable data yet, or the request passed its deadline (code busy): Retry-After says when to try again. Code access_unverified: Activity could not check current access, so the result is unknown",
     content: errorContent,
   },
 };

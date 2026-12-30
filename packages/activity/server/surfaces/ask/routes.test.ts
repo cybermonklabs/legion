@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import { type AskInput, type AskJob, askJobSchema } from "../../../shared/ask";
-import { accessMessage, errorSchema } from "../../../shared/contract";
+import { accessMessage, accessUnverified, errorSchema } from "../../../shared/contract";
 import type { CurrentGrant } from "../../access";
 import { callerHeader, createHandler } from "../../http";
 import { openModel } from "../../model";
-import { issueTimelineReplayVisibility } from "../../model/issue-timeline";
+import {
+  holdIssueTimelineVisibility,
+  issueTimelineReplayVisibility,
+} from "../../model/issue-timeline";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
@@ -16,6 +19,7 @@ import type {
 import { mainRoutes } from "./index";
 import { answer, failureCode, type RunMessage, runJob } from "./job";
 import { createQuery, runQuery } from "./query";
+import { issueEventsUnavailable, type ReadRequest, readModel as readAskModel } from "./read";
 
 const time = Date.parse("2025-02-14T00:00:00.000Z");
 const base = "http://localhost/api/ask";
@@ -123,15 +127,25 @@ async function service(
     );
     return child;
   };
+  let visibilityFails = false;
   const handle = createHandler(
     mainRoutes({
       spawnSurface,
       currentGrant,
-      issueTimelineVisibility: (projects, saved) =>
-        issueTimelineReplayVisibility(model.db, projects, saved),
+      issueTimelineVisibility: (projects, saved) => {
+        if (visibilityFails) throw new Error("Planted visibility read failure.");
+        return issueTimelineReplayVisibility(model.db, projects, saved);
+      },
     })
   );
-  return { handle, children, model };
+  return {
+    handle,
+    children,
+    model,
+    failVisibilityRead(fails: boolean) {
+      visibilityFails = fails;
+    },
+  };
 }
 
 async function status(handle: (request: Request) => Promise<Response>, id: string) {
@@ -184,6 +198,7 @@ async function issueEventsService({
   onRows,
   beforeReplay,
   currentGrant,
+  beforeRead,
 }: {
   withdrawProject?: EventsProject;
   recordInitialWitness?: boolean;
@@ -196,8 +211,14 @@ async function issueEventsService({
   onRows?: (rows: EventEvidence[]) => Promise<void>;
   beforeReplay?: () => Promise<void>;
   currentGrant?: CurrentGrant;
+  /** Runs in the question's process just before each read of the snapshot. */
+  beforeRead?: (model: SurfaceDependencies["model"], read: ReadRequest) => void;
 } = {}) {
   const query = createQuery({
+    reader: (model, read) => {
+      beforeRead?.(model, read);
+      return readAskModel(model, read);
+    },
     complete: async (_prompt, input) => {
       const { rows, question }: { rows?: EventEvidence[]; question: string } = JSON.parse(input);
       if (rows) {
@@ -216,7 +237,12 @@ async function issueEventsService({
       };
     },
   });
-  const { handle, children, model } = await service(query, undefined, beforeReplay, currentGrant);
+  const { handle, children, model, failVisibilityRead } = await service(
+    query,
+    undefined,
+    beforeReplay,
+    currentGrant
+  );
   const observedAt = model.current()?.observedAt ?? time;
   const cut = { from: time - 86_400_000, to: time, observedAt, previous: null };
   const nextCut = { ...cut, observedAt: observedAt + 1 };
@@ -427,6 +453,7 @@ async function issueEventsService({
 
   return {
     children,
+    failVisibilityRead,
     handle,
     completed,
     model,
@@ -592,7 +619,7 @@ test("saved Ask grant refuses revoked, reissued and persisted withdrawals within
     expect(fixture.children).toHaveLength(processes);
 
     unavailable = true;
-    await expectGrantRefusal(await fixture.replay(saved.id), 503, "source_unavailable");
+    await expectGrantRefusal(await fixture.replay(saved.id), 503, accessUnverified);
     unavailable = false;
     grant = "demo-reissued";
     await expectGrantRefusal(await fixture.replay(saved.id), 409, "stale_generation");
@@ -797,12 +824,67 @@ test("issue events refuse a fresh DEMO read while an unrelated issue count stays
     await fixture.withdraw();
     expect(await readAskJob(await fixture.replay(count.id))).toEqual(count);
     const fresh = await fixture.completed(demoEventsQuestion);
-    expect(fresh).toMatchObject({ status: "failed", error: { code: "source_unavailable" } });
+    expect(fresh).toMatchObject({ status: "failed", error: { code: accessUnverified } });
     expect(fresh).not.toHaveProperty("answer");
   } finally {
     fixture.model.close();
   }
 });
+
+// Fails if a saved answer whose visibility read fails is answered, or refused without the code
+// that clients use for an access check that could not run.
+test("a saved Ask answer whose visibility read fails returns 503 access_unverified", async () => {
+  const fixture = await issueEventsService();
+  try {
+    const saved = await fixture.completed(demoEventsQuestion);
+    expectEventAnswer(saved, [demoEvent], "DEMO review");
+    fixture.failVisibilityRead(true);
+    for (const route of answerRoutes)
+      await expectGrantRefusal(await fixture.replay(saved.id, route), 503, accessUnverified);
+    fixture.failVisibilityRead(false);
+    expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+  } finally {
+    fixture.model.close();
+  }
+});
+
+// Fails if a hold recorded after a question started lets its read answer, or ends it with a code
+// that clients cannot tell from other unknown sources.
+test.each([
+  ["issue count", "How many issues are in scope?", "scoped", accessMessage, false],
+  ["issue events", demoEventsQuestion, "exploratory", issueEventsUnavailable, true],
+] as const)(
+  "a hold recorded while a fresh %s question runs ends it with access_unverified",
+  async (_, question, mode, message, events) => {
+    let plantHold = false;
+    const fixture = await issueEventsService({
+      beforeRead(model, read) {
+        const readsEvents =
+          read.explore?.tables.some(({ name }) => name === "issue_events") ||
+          read.statements.some(({ issueEvents }) => issueEvents);
+        if (!plantHold || (events && !readsEvents)) return;
+        plantHold = false;
+        holdIssueTimelineVisibility(model.db, model.current()?.id ?? "", ["DEMO"]);
+      },
+    });
+    try {
+      plantHold = true;
+      const fresh = await fixture.completed(question, {
+        mode,
+        query: issueEventsSelection.replace("&related=OPEN-1", ""),
+      });
+      expect(fresh).toMatchObject({ status: "failed", error: { code: accessUnverified, message } });
+      expect(fresh).not.toHaveProperty("answer");
+      expect(
+        fixture.model.db
+          .query("SELECT project FROM issue_timeline_project_holds WHERE active = 1")
+          .all()
+      ).toEqual([{ project: "DEMO" }]);
+    } finally {
+      fixture.model.close();
+    }
+  }
+);
 
 test.each([...answerRoutes])(
   "issue events withhold a late DEMO completion via %s",
@@ -1669,7 +1751,7 @@ test("Ask keeps a saved mixed zero count held when its named related issue moves
       await expectUnknownEvents(await fixture.replay(saved.id, route, demoEventCountQuestion));
     expect(fixture.children).toHaveLength(processes);
     const fresh = await fixture.completed(mixedEventCountQuestion);
-    expect(fresh).toMatchObject({ status: "failed", error: { code: "source_unavailable" } });
+    expect(fresh).toMatchObject({ status: "failed", error: { code: accessUnverified } });
     expect(fresh).not.toHaveProperty("answer");
 
     fixture.setOpenRelatedProject("DEMO");
@@ -1714,7 +1796,7 @@ test.each([
       ).toEqual({ project: "OPEN", active: 1 });
       const children = fixture.children.length;
       const fresh = await fixture.completed(mixedEventCountQuestion);
-      expect(fresh).toMatchObject({ status: "failed", error: { code: "source_unavailable" } });
+      expect(fresh).toMatchObject({ status: "failed", error: { code: accessUnverified } });
       expect(fresh).not.toHaveProperty("answer");
       expect(fixture.children).toHaveLength(children + 1);
 
@@ -1752,7 +1834,7 @@ test("Ask withholds the deterministic Dispatch event read and replay under a hol
       await expectUnknownEvents(await fixture.replay(saved.id, route, evidence));
     expect(fixture.children).toHaveLength(processes);
     const fresh = await fixture.completed(investigation, { mode: "scoped" });
-    expect(fresh).toMatchObject({ status: "failed", error: { code: "source_unavailable" } });
+    expect(fresh).toMatchObject({ status: "failed", error: { code: accessUnverified } });
     expect(fresh).not.toHaveProperty("answer");
   } finally {
     fixture.model.close();

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { pageSize } from "../../../shared/contract";
+import { accessUnverified, pageSize } from "../../../shared/contract";
 import { markersSchema } from "../../../shared/timeline";
 import { accessDenied } from "../../access";
 import { createHandler, routeRunner } from "../../http";
@@ -289,7 +289,7 @@ test("the server rechecks configured Timeline grants and binds continuations to 
     unavailable = true;
     const unknown = await query(issueA.key);
     expect(unknown.status).toBe(503);
-    expect(await unknown.json()).toMatchObject({ error: { code: "source_unavailable" } });
+    expect(await unknown.json()).toMatchObject({ error: { code: accessUnverified } });
     unavailable = false;
     denyAfterRead = true;
     const raced = await query(issueA.key);
@@ -301,7 +301,7 @@ test("the server rechecks configured Timeline grants and binds continuations to 
   }
 });
 
-test("a Timeline grant provider that does not answer returns source_unavailable", async () => {
+test("a Timeline grant provider that does not answer returns access_unverified", async () => {
   const model = openModel(":memory:", migrations);
   try {
     const pending = Promise.withResolvers<string | null>();
@@ -316,7 +316,7 @@ test("a Timeline grant provider that does not answer returns source_unavailable"
     );
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
-      error: { code: "source_unavailable", message: "Current access could not be verified." },
+      error: { code: accessUnverified, message: "Current access could not be verified." },
     });
   } finally {
     model.close();

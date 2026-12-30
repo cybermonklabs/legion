@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { experimentIdSchema, issueKeySchema, receiptSchema, timestampSchema } from "./contract";
+import {
+  accessUnverified,
+  experimentIdSchema,
+  issueKeySchema,
+  receiptSchema,
+  timestampSchema,
+} from "./contract";
 
 export const askIdSchema = z.uuid();
 export const askInputSchema = z.strictObject({
@@ -46,6 +52,7 @@ export const askFailureCodes = [
   "window_conflict",
   "unsupported_question",
   "source_unavailable",
+  accessUnverified,
   "model_unavailable",
   "model_failed",
   "invalid_plan",

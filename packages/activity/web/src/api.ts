@@ -1,6 +1,6 @@
 import type { ZodType } from "zod";
 import {
-  accessMessage,
+  accessUnverified,
   errorSchema,
   type Receipt,
   type Selection,
@@ -53,8 +53,7 @@ export function isStaleGeneration(error: Error | null) {
 export function isAccessRefusal(error: unknown) {
   return (
     error instanceof ActivityReadError &&
-    (error.code === "access_denied" ||
-      (error.code === "source_unavailable" && error.message === accessMessage))
+    (error.code === "access_denied" || error.code === accessUnverified)
   );
 }
 

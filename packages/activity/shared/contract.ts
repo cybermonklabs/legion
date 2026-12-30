@@ -45,6 +45,9 @@ export const replicaStatusUnavailable = "Replica status unavailable. Results may
 export const issueTimelineVisibilitySource = "issue timeline visibility";
 export const observationUtcCoverageSource = "observation UTC";
 export const accessMessage = "Current access could not be verified.";
+/** The error code when Activity could not verify the caller's current access. Clients key on it,
+ * never on the message. */
+export const accessUnverified = "access_unverified";
 
 const sessionTranscriptTables = [
   "transcripts.loads",

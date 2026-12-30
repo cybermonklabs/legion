@@ -8,13 +8,8 @@ import {
   askJobSchema,
   askTranscriptSchema,
 } from "../../../shared/ask";
-import {
-  accessMessage,
-  type Scope,
-  type Selection,
-  selectionParams,
-} from "../../../shared/contract";
-import { accessDenied, grantRevision } from "../../access";
+import { type Scope, type Selection, selectionParams } from "../../../shared/contract";
+import { accessDenied, accessUnavailable, grantRevision } from "../../access";
 import { defineRoute, HttpError } from "../../http";
 import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
@@ -182,10 +177,6 @@ export function mainRoutes(deps: MainRouteDependencies) {
     );
   }
 
-  function sourceUnavailable() {
-    return new HttpError(503, "source_unavailable", accessMessage);
-  }
-
   function staleAnswer() {
     return new HttpError(
       409,
@@ -203,7 +194,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
     try {
       visibility = deps.issueTimelineVisibility(proof.projects, proof);
     } catch {
-      throw sourceUnavailable();
+      throw accessUnavailable();
     }
     if (visibility.held) throw accessDenied();
     if (!proof.scopeOnly && !hasIssueEventsScope(proof))
@@ -319,7 +310,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
       if (deps.currentGrant) await checkJobGrant(job, caller, signal);
       ownedJob(id, caller);
       const current = visibilityOf(proof);
-      if (verified === "unavailable") throw sourceUnavailable();
+      if (verified === "unavailable") throw accessUnavailable();
       check = verified;
       if (!check || check.generation !== current.generation || check.revision !== current.revision)
         throw replayBusy();

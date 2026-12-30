@@ -1,7 +1,12 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AskResult } from "../../../../shared/ask";
-import { accessMessage, type Receipt, type Selection } from "../../../../shared/contract";
+import {
+  accessMessage,
+  accessUnverified,
+  type Receipt,
+  type Selection,
+} from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import type { AskRequest } from "./drawer";
 
@@ -385,7 +390,14 @@ test.each([
 
 test.each([
   { path: "/api/ask", status: 403, code: "access_denied", message: accessMessage },
-  { path: "/api/ask/status", status: 503, code: "source_unavailable", message: accessMessage },
+  { path: "/api/ask/status", status: 503, code: accessUnverified, message: accessMessage },
+  // The code alone marks the refusal: other words still discard the saved answers.
+  {
+    path: "/api/ask",
+    status: 503,
+    code: accessUnverified,
+    message: "Activity could not check access to this scope.",
+  },
   {
     path: "/api/ask/cancel",
     status: 409,
@@ -393,7 +405,7 @@ test.each([
     message: "Access for this saved answer has changed. Ask a new question.",
   },
 ])(
-  "Ask discards the saved answers in the scope refused by $path",
+  "Ask discards the saved answers in the scope refused by $path with $status $code",
   async ({ path, status, code, message }) => {
     const otherSelection: Selection = {
       ...selection,

@@ -2,7 +2,13 @@ import { expect, mock, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BoundFunctions, queries } from "@testing-library/react";
-import type { Coverage, Receipt, Selection } from "../../../../shared/contract";
+import {
+  accessMessage,
+  accessUnverified,
+  type Coverage,
+  type Receipt,
+  type Selection,
+} from "../../../../shared/contract";
 import type { SessionSkills, SkillRead } from "../../../../shared/skills";
 import type {
   IssueRow,
@@ -209,79 +215,99 @@ test("the Events tab withholds earlier cached markers when a later page reports 
   }
 });
 
-test("a denied continuation removes earlier cached marker rows for that issue", async () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
-  });
-  const cachedKey = [
-    "/api/timeline/markers",
-    selection,
-    { issue: issue.key, generation: receipt.generation, visibilityRevision: "1" },
-  ];
-  const otherWindowKey = [cachedKey[0], { ...selection, window: { hours: 24 } }, cachedKey[2]];
-  const otherKey = [cachedKey[0], { ...selection, scope: { kind: "all" } }, cachedKey[2]];
-  client.setQueryData(otherWindowKey, "another window of the same scope");
-  client.setQueryData(otherKey, "independent cached result");
-  const late = Promise.withResolvers<string>();
-  const latePage = client
-    .fetchQuery({
-      queryKey: otherWindowKey,
-      queryFn: () => late.promise,
-      staleTime: 0,
-    })
-    .catch(() => undefined);
-  const message = "Current access could not be verified.";
-  const first: Markers = {
-    receipt,
-    markers: {
-      rows: [
-        {
-          id: "saved-comment",
-          at: "2025-01-01T02:00:00.000Z",
-          kind: "comment.created",
-          label: "Saved comment",
-          href: null,
-        },
-      ],
-      next: "next",
-    },
-  };
-  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(
-      async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), "http://activity.test/");
-        if (!url.searchParams.has("cursor")) return Response.json(first);
-        expect(url.searchParams.get("cursor")).toBe("next");
-        return Response.json({ error: { code: "access_denied", message } }, { status: 403 });
+// Fails if the inspector tells an access refusal from other failures by its message: a refusal
+// with other words still removes earlier rows, and another 503 with the access words keeps them.
+test.each([
+  { status: 403, code: "access_denied", message: accessMessage, refused: true },
+  {
+    status: 503,
+    code: accessUnverified,
+    message: "Activity could not check access to this issue.",
+    refused: true,
+  },
+  { status: 503, code: "source_unavailable", message: accessMessage, refused: false },
+])(
+  "earlier cached marker rows stay after a $status $code continuation only if access was not refused",
+  async ({ status, code, message, refused }) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+    });
+    const cachedKey = [
+      "/api/timeline/markers",
+      selection,
+      { issue: issue.key, generation: receipt.generation, visibilityRevision: "1" },
+    ];
+    const otherWindowKey = [cachedKey[0], { ...selection, window: { hours: 24 } }, cachedKey[2]];
+    const otherKey = [cachedKey[0], { ...selection, scope: { kind: "all" } }, cachedKey[2]];
+    client.setQueryData(otherWindowKey, "another window of the same scope");
+    client.setQueryData(otherKey, "independent cached result");
+    const late = Promise.withResolvers<string>();
+    const latePage = client
+      .fetchQuery({
+        queryKey: otherWindowKey,
+        queryFn: () => late.promise,
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    const first: Markers = {
+      receipt,
+      markers: {
+        rows: [
+          {
+            id: "saved-comment",
+            at: "2025-01-01T02:00:00.000Z",
+            kind: "comment.created",
+            label: "Saved comment",
+            href: null,
+          },
+        ],
+        next: "next",
       },
-      { preconnect: globalThis.fetch.preconnect }
-    )
-  );
-  try {
-    const page = renderInspector(
-      { kind: "group", group: { kind: "issue", key: issue.key, row: issue } },
-      () => undefined,
-      {
-        client,
-        markerPages: [first],
-      }
+    };
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (input: RequestInfo | URL) => {
+          const url = new URL(String(input), "http://activity.test/");
+          if (!url.searchParams.has("cursor")) return Response.json(first);
+          expect(url.searchParams.get("cursor")).toBe("next");
+          return Response.json({ error: { code, message } }, { status });
+        },
+        { preconnect: globalThis.fetch.preconnect }
+      )
     );
-    fireEvent.click(page.getByRole("tab", { name: "Events" }));
-    const events = within(page.getByRole("tabpanel", { name: "Events" }));
-    await events.findByText("Saved comment");
-    fireEvent.click(events.getByRole("button", { name: "Load more events" }));
-    expect((await events.findByRole("alert")).textContent).toContain(message);
-    expect(events.queryByText("Saved comment") !== null).toBe(false);
-    expect(client.getQueryData(cachedKey)).toBeUndefined();
-    expect(client.getQueryData(otherWindowKey)).toBeUndefined();
-    expect(client.getQueryData<string>(otherKey)).toBe("independent cached result");
-    late.resolve("a late cached marker page");
-    await latePage;
-    expect(client.getQueryData(otherWindowKey)).toBeUndefined();
-  } finally {
-    fetchMock.mockRestore();
+    try {
+      const page = renderInspector(
+        { kind: "group", group: { kind: "issue", key: issue.key, row: issue } },
+        () => undefined,
+        {
+          client,
+          markerPages: [first],
+        }
+      );
+      fireEvent.click(page.getByRole("tab", { name: "Events" }));
+      const events = within(page.getByRole("tabpanel", { name: "Events" }));
+      await events.findByText("Saved comment");
+      fireEvent.click(events.getByRole("button", { name: "Load more events" }));
+      expect((await events.findByRole("alert")).textContent).toContain(message);
+      if (!refused) {
+        await events.findByText("Saved comment");
+        expect(client.getQueryData(cachedKey)).toBeDefined();
+        late.resolve("a late cached marker page");
+        await latePage;
+        return;
+      }
+      expect(events.queryByText("Saved comment") !== null).toBe(false);
+      expect(client.getQueryData(cachedKey)).toBeUndefined();
+      expect(client.getQueryData(otherWindowKey)).toBeUndefined();
+      expect(client.getQueryData<string>(otherKey)).toBe("independent cached result");
+      late.resolve("a late cached marker page");
+      await latePage;
+      expect(client.getQueryData(otherWindowKey)).toBeUndefined();
+    } finally {
+      fetchMock.mockRestore();
+    }
   }
-});
+);
 
 const drawerMark = {
   id: "stage-demo",
