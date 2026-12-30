@@ -563,6 +563,42 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 3. Before allowing new copies, check that no old Dispatch pod is pulling `ENVOY_NOTIFICATIONS.dispatch-ci` and that its pending records are no longer needed. The hub operator can then retire that old consumer under the normal hold procedure. Do not delete `ENVOY_CI_COPIES.dispatch-ci`.
 4. Run the activation gate. Enable copying only after it passes, then check that a real GitHub delivery advances the copy consumer's acknowledgement floor and Dispatch's applied counter. Keep polling on if either observation is missing.
 
+### Recreating `ENVOY_CI_COPIES`
+
+A CI receipt names its copy by sequence and by the epoch of `ENVOY_CI_COPIES`, the stream's creation time. After the stream is deleted and created again, a server that still holds the deleted stream and counts itself its leader can answer the webhook listener's epoch read with the old epoch, and a receipt can then name the old epoch with the new stream's sequence ([envoy.md](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/envoy.md) describes the check and its limit). Dispatch still applies the copy when it reads it from the new stream. If the copy is lost first, the receipt's debt stays open, since Dispatch repairs a receipt only of the epoch its copy reader holds. While a head has an open debt, its window evidence is not current, so the merge window reads that head's checks as unread and does not merge it; it does not fall back to GitHub reads. The head stays unmerged until a new push or until you clear the debt.
+
+To recreate the stream without this race:
+
+1. Unset `ENVOY_GITHUB_CI_COPIES` on every webhook listener and restart them, so that no delivery stores a receipt.
+2. Delete the stream and make it again with `envoy-infra topology apply`.
+3. From the system account, send the request `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}` and collect every server's reply. Each reply lists the streams its server holds under `data.account_details[].stream_detail[]`, each with its `name` and `created`.
+4. Wait until every server of the cluster has replied and each one that lists `ENVOY_CI_COPIES` shows the new stream's `created`. Then set `ENVOY_GITHUB_CI_COPIES=on` again and restart the webhook listeners.
+
+A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read answered the epoch of a stream that a newer one had replaced before the read was sent. It sees such an answer only when a read also answers the newer epoch. After a recreation that skipped the steps above, or after that line, wait until the `ENVOY_CI_COPIES.dispatch-ci` consumer has no pending messages, then list the open debts that name an earlier epoch than the one Dispatch's copy reader holds:
+
+```sql
+select u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.delivery_guid,
+       u.stream_epoch, u.raw_seq, u.received_at
+from ci_receipt_uncovered u
+where u.raw_stream = 'ENVOY_CI_COPIES'
+  and u.stream_epoch <> (select stream_epoch from ci_event_positions
+                         where durable = 'dispatch-ci-copies' and worker = 0);
+```
+
+No stream holds the copy of a listed delivery. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not restore the copy, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first, then clear the debts:
+
+```sql
+update ci_receipt_debts d set answered_through = d.raw_seq
+from ci_receipt_uncovered u
+where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
+    = (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
+  and u.raw_stream = 'ENVOY_CI_COPIES'
+  and u.stream_epoch <> (select stream_epoch from ci_event_positions
+                         where durable = 'dispatch-ci-copies' and worker = 0);
+```
+
+When Dispatch holds no position for `dispatch-ci-copies`, or its `stream_epoch` is null, both statements match no row: check that row first. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
+
 ### Per-message expiry
 
 GitHub CI copies and receipts use their own stream age limits. Leave per-message expiry off for that rollout.

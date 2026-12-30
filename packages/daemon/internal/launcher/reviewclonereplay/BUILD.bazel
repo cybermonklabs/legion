@@ -35,5 +35,8 @@ go_test(
     size = "small",  # keep
     srcs = ["rolearg_test.go"],
     embed = [":reviewclonereplay_lib"],
-    deps = ["//packages/daemon/internal/launcher"],
+    deps = [
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/launcher",
+    ],
 )

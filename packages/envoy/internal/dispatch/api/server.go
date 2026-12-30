@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -197,6 +198,7 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
+	AdviceBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -1072,6 +1074,9 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	if splitting := indexesSplittingReaders(searchRowNodeKinds, graphstore.Visibilities(), rowVisibilityAdmitted); len(splitting) > 0 {
+		panic("api.Register: the search indexes would hold rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
+	}
 	set := deps.ProcessRoles
 	if set == 0 {
 		set = roles.All
@@ -1114,8 +1119,14 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		deps.Notices.OnConnected(s.settleNotices.connected)
 		invalidate := func(string) { s.socketAccess.Invalidate() }
 		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
-		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
+		// A tie any process writes may make a session another person's, so the sessions this
+		// process remembers tying are tied again on their next proof (sessionRecords).
+		deps.Notices.Handle(events.SessionAccessChannel, func(string) {
+			s.socketAccess.Invalidate()
+			s.sessionRecords.forget()
+		})
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
+		deps.Notices.OnConnected(s.sessionRecords.forget)
 	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
@@ -1474,17 +1485,12 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 // process's own calls by, unless a narrower kind tags the call: the results read's (ResultsCaller).
 const GitHubCaller = "api"
 
-// GitHubProxyCaller is the caller kind of every call to GitHub the GitHub proxy makes
-// (/api/github/rest/*), which the routes package mounts beside the route table and tags apart
-// from the API's (TagGitHubCalls).
-const GitHubProxyCaller = "proxy"
-
 // TagGitHubCalls tags the request's calls to GitHub as kind's (githubrate.WithCaller): the
 // handler's own, those of the keyed layer's run of it, which keeps the request's values past its
 // cancel, and those of an architecture sync a route starts, whose flight keeps its starter's
 // values. The route table's rows take GitHubCaller with their transaction tracking
-// (routeContext); the routes package's GitHub proxy, which is no row, takes GitHubProxyCaller
-// alone.
+// (routeContext); the routes package's GitHub proxy, which is no row, takes
+// githubapi.GitHubProxyCaller alone.
 func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(githubrate.WithCaller(r.Context(), kind)))
@@ -2176,10 +2182,10 @@ func serviceCaller(issuer, subject string) string {
 	return issuer + "/" + subject
 }
 
-func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
+func (s *server) recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
 	if !present {
 		var err error
-		if caller, err = bearerSessionActor(r, caller, supplied); err != nil {
+		if caller, err = s.bearerSessionActor(r, caller, supplied); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -2230,8 +2236,10 @@ func actScopes(credential *model.Credential) []string {
 // rather than silently recording the write as a session the caller merely asked for. The refusal
 // names no session ID: it points the caller at whoami, which names the session the credential
 // proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
-// service-account token — keeps the rule above exactly.
-func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+// service-account token — keeps the rule above exactly, but for the person rule a credential that
+// names a person is held to: it may not name a session that acts for another person
+// (refuseSessionOfAnotherPerson).
+func (s *server) bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
 	// The id is left as sent: it names the writer.
@@ -2284,6 +2292,9 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
 		return model.Actor{}, errorf(apicode.ActorKind, "bearer callers require actor.kind session")
 	}
+	if err := s.refuseSessionOfAnotherPerson(r.Context(), authenticated.Owner, supplied.ID); err != nil {
+		return model.Actor{}, err
+	}
 	warnOfALoneCR(r, "actor.id", supplied.ID)
 	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
 	return model.Actor{
@@ -2293,6 +2304,51 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		Owner:   authenticated.Owner,
 		Service: authenticated.Service,
 	}, nil
+}
+
+// refuseSessionOfAnotherPerson is the person rule for a session a request names rather than
+// proves: a session acts for the person whose broker-issued token proved it last
+// (access.SessionOfAnotherPerson), so a credential that names a person - a personal token, which
+// names its owner, or a broker-issued token naming a session other than its own - may name a
+// session a broker token proved last for that same person, from any of that person's machines, or
+// one no broker token proved, and is refused a session one proved last for another person, 403
+// ACTOR_SESSION_MISMATCH. person is the person the credential names, nil where it names none: the
+// deployment's shared token and a service-account token name no person, so this rule cannot judge
+// them and leaves them as they were. The refusal names neither the session nor its person; it
+// points at whoami, which names the person the caller's own credential acts for.
+func (s *server) refuseSessionOfAnotherPerson(ctx context.Context, person *string, session string) error {
+	if person == nil || s.deps.Store == nil {
+		return nil
+	}
+	login, named := model.CanonicalLogin(*person), strings.TrimSpace(session)
+	if login == "" || named == "" {
+		return nil
+	}
+	another, err := access.SessionOfAnotherPerson(ctx, s.deps.Store.Pool, named, login)
+	if err != nil {
+		return err
+	}
+	if another {
+		return errorf(apicode.ActorSessionMismatch,
+			"the session this request names acts for another person, whose credential proved it; GET /api/v1/whoami names the person this request's credential acts for")
+	}
+	return nil
+}
+
+// pathSessionOfThePerson holds a session a route names in its path, one whose follow or
+// subscription a credential holding the person scope changes for a session other than its own, to
+// the person rule (refuseSessionOfAnotherPerson): acting is the person actingPerson answered, by
+// canonical login. A browser's cookie names no session to act as and is not judged here. It
+// answers false once it has written the refusal.
+func (s *server) pathSessionOfThePerson(w http.ResponseWriter, r *http.Request, acting model.Actor, session string) bool {
+	if acting.Act == nil {
+		return true
+	}
+	if err := s.refuseSessionOfAnotherPerson(r.Context(), &acting.ID, session); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -2335,7 +2391,7 @@ func (s *server) requireActor(w http.ResponseWriter, r *http.Request, supplied *
 	if !ok {
 		return model.Actor{}, false
 	}
-	actor, err := recordedActor(r, caller, human, supplied)
+	actor, err := s.recordedActor(r, caller, human, supplied)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
@@ -2707,10 +2763,10 @@ func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Reque
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 		return model.Actor{}, false
 	}
-	return actingPersonOf(w, r, actor)
+	return s.actingPersonOf(w, r, actor)
 }
 
-func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
+func (s *server) actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
 	session := actor.Credential.Session
 	if actor.Credential.TokenID != "" || session != "" {
 		sent := requestSessionSent(r)
@@ -2721,6 +2777,15 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 				writeError(w, r, apicode.ActorSessionMismatch,
 					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 				return model.Actor{}, false
+			}
+			if session == "" {
+				// A personal token's `?session=` is its person's word: it may name no session of
+				// another person (refuseSessionOfAnotherPerson).
+				person, _ := personLogin(actor)
+				if err := s.refuseSessionOfAnotherPerson(r.Context(), &person, named); err != nil {
+					s.writeHandlerError(w, r, err)
+					return model.Actor{}, false
+				}
 			}
 			session = named
 		}
@@ -2789,7 +2854,7 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 	return s.requireActor(w, r, supplied)
 }
 
-func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
+func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
 	warnLoneCRActSession(r, actor, supplied)
 	named := ""
 	if supplied != nil && supplied.Kind == "session" {
@@ -2802,6 +2867,15 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 		writeError(w, r, apicode.ActorSessionMismatch,
 			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
 		return model.Actor{}, false
+	}
+	// A session the credential did not prove is the person's word: it may name no session of
+	// another person (refuseSessionOfAnotherPerson). actor is that person, by canonical login, as
+	// actingPerson answers every caller of this function.
+	if actor.Act.Session == "" {
+		if err := s.refuseSessionOfAnotherPerson(r.Context(), &actor.ID, named); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Actor{}, false
+		}
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
 	act := *actor.Act
