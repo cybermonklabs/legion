@@ -74,11 +74,11 @@ var transactionRuleWrites = []struct {
 // TRANSACTION_TIMEOUT within half a second after the bound of its transaction and writes nothing, and
 // by then Postgres holds no session or lock of its backend, while the owner lock is still held.
 //
-// Late lock wait: the owner lock is let go 3 s into the bound (lateLockWaitStart), and a second
+// Late lock wait: the owner lock is let go lateLockWaitStart into the bound, and a second
 // transaction holds the document's room lock past the bound, so the call's last wait starts late.
 // The same answer, by the same time, and the backend gone by then too, so a later writer of the
 // issue takes its owner lock: a limit counted from each wait, rather than from the transaction's
-// start, would hold the backend there until 3 s past the bound.
+// start, would hold the backend there until lateLockWaitStart past the bound.
 //
 // Commit: the proxy passes the call's COMMIT to Postgres and drops Postgres's answer to it. The
 // call answers 503 TRANSACTION_OUTCOME_UNKNOWN, the removal stands, and the call sent again makes
@@ -267,8 +267,8 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 	go func() {
 		answered <- apitest.KeyedRequest(t, callHandler, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice", key)
 	}()
+	begun := writingTransactionStart(t, database, callPID, answered)
 	requireDropped(t, "the answer to the call's commit step", proxy.statementAnswerDropped, answered)
-	begun := transactionStart(t, database, callPID)
 	response := answerWithin(t, "a keyed delete whose commit step's answer the proxy drops", begun, limit, answered)
 	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
 		t.Fatalf("a keyed delete the bound stopped in its commit step, before its COMMIT: status=%d body=%s, want 503 TRANSACTION_TIMEOUT: "+
@@ -314,8 +314,8 @@ func TestADeleteStoppedInTheCloseBeforeItsCommitAnswersTransactionTimeout(t *tes
 	started := time.Now()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.RemoveDocument(t, callHandler, document.ID) }()
+	begun := writingTransactionStart(t, database, callPID, answered)
 	requireDropped(t, "the answer to the call's last close", proxy.closeAnswerDropped, answered)
-	begun := transactionStart(t, database, callPID)
 	response := answerWithin(t, "a delete whose last close's answer the proxy drops", begun, limit, answered)
 	took := time.Since(started)
 	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
@@ -342,7 +342,7 @@ func (c closeBeforeCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 
 func (closeBeforeCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-const lateLockWaitStart = 3 * time.Second
+const lateLockWaitStart = 1500 * time.Millisecond
 
 func requireBackendGoneBy(t *testing.T, database *store.Store, pid uint32, by time.Time) {
 	t.Helper()
@@ -363,24 +363,34 @@ func requireBackendGoneBy(t *testing.T, database *store.Store, pid uint32, by ti
 	})
 }
 
-// requireDropped looks for the call's answer before it looks at the proxy: the proxy drops first, so
-// an answer without a drop means that the case proves nothing.
+// The proxy drops before the call can answer, so an answer without a drop means that the case
+// proves nothing.
 func requireDropped(t *testing.T, what string, dropped <-chan struct{}, answered <-chan *httptest.ResponseRecorder) {
 	t.Helper()
-	testwait.Eventually(t, "the proxy to drop "+what, func() bool {
-		early := len(answered) > 0
+	testwait.UntilBeforeAnswer(t, "the proxy dropped "+what, "the call", answered, func() (struct{}, bool) {
 		select {
 		case <-dropped:
-			return true
+			return struct{}{}, true
 		default:
+			return struct{}{}, false
 		}
-		if early {
-			response := <-answered
-			t.Fatalf("the call answered status=%d body=%s, and the proxy did not drop %s, so the case proves nothing",
-				response.Code, response.Body.String(), what)
-		}
-		return false
 	})
+}
+
+// writingTransactionStart waits for the call's transaction that writes: a read before it has a
+// transaction of its own, which holds no transaction ID.
+func writingTransactionStart(t *testing.T, database *store.Store, pid uint32, answered <-chan *httptest.ResponseRecorder) time.Time {
+	t.Helper()
+	open := testwait.UntilBeforeAnswer(t, "Postgres listed the call's transaction with a write", "the call", answered, func() (*time.Duration, bool) {
+		var open *time.Duration
+		if err := database.Pool.QueryRow(context.Background(),
+			`select max(clock_timestamp() - xact_start) from pg_stat_activity where pid = $1 and backend_xid is not null`, pid,
+		).Scan(&open); err != nil {
+			t.Fatalf("read when the call's backend %d began its transaction: %v", pid, err)
+		}
+		return open, open != nil
+	})
+	return time.Now().Add(-*open)
 }
 
 func transactionStart(t *testing.T, database *store.Store, pid uint32) time.Time {
@@ -410,9 +420,9 @@ func requireOwnerLockFree(t *testing.T, database *store.Store, issueKey string) 
 	}
 }
 
-func answerWithin(t *testing.T, what string, started time.Time, limit time.Duration, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+func answerWithin(t *testing.T, what string, from time.Time, limit time.Duration, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
-	deadline := time.NewTimer(time.Until(started.Add(limit)))
+	deadline := time.NewTimer(time.Until(from.Add(limit)))
 	defer deadline.Stop()
 	select {
 	case response := <-answered:
