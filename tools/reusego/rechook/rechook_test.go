@@ -421,11 +421,16 @@ func TestAProcessThatDoesNotRecordHasNoHandleAndMarksNothing(t *testing.T) {
 	if p != nil {
 		t.Fatalf("Package gave the handle %v while the process does not record", p)
 	}
+	// Another recorder can have put its label there.
+	before := getProfLabel()
 	done := Enter(p, "TestNothing", func() Result { panic("the result of a test that holds no record") })
+	if getProfLabel() != before {
+		t.Fatal("a process that does not record put a label on its goroutine")
+	}
 	p.F(0)
 	done()
-	if getProfLabel() != nil {
-		t.Fatal("a process that does not record left a label on its goroutine")
+	if getProfLabel() != before {
+		t.Fatal("a process that does not record left another label on its goroutine")
 	}
 }
 

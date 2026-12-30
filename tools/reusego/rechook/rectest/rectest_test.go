@@ -63,10 +63,15 @@ func childWith(t *testing.T, pattern string, pass bool, env ...string) []line {
 	return childIn(t, t.TempDir(), pattern, pass, env...)
 }
 
+// childVariable is set in the child alone. Another program can record the process that starts it as well.
+const childVariable = "RECTEST_CHILD"
+
+func isChild() bool { return os.Getenv(childVariable) != "" }
+
 // childIn is childWith where the file stands in dir.
 func childIn(t *testing.T, dir, pattern string, pass bool, env ...string) []line {
 	t.Helper()
-	if rechook.Recording() {
+	if isChild() {
 		t.Skip("this process is the recorded child")
 	}
 	binary, err := os.Executable()
@@ -74,7 +79,13 @@ func childIn(t *testing.T, dir, pattern string, pass bool, env ...string) []line
 		t.Fatal(err)
 	}
 	run := exec.Command(binary, "-test.run="+pattern)
-	run.Env = append(append(os.Environ(), "LEGION_RECORD_RAW="+dir), env...)
+	// Another recorder can have a copy of the hook in this binary. In the child it would put its own label where the hook under
+	// test has one, so it is told of nothing there.
+	run.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
+		name, _, _ := strings.Cut(e, "=")
+		return strings.Contains(name, "_RECORD_")
+	})
+	run.Env = append(append(run.Env, childVariable+"=1", "LEGION_RECORD_RAW="+dir), env...)
 	out, err := run.CombinedOutput()
 	if pass != (err == nil) {
 		t.Fatalf("the child of %s ended with %v, and it should %s:\n%s", pattern, err, map[bool]string{true: "pass", false: "fail"}[pass], out)
@@ -446,7 +457,7 @@ func TestRecordedNames(t *testing.T) {
 
 func childOnly(t *testing.T) {
 	t.Helper()
-	if !rechook.Recording() {
+	if !isChild() {
 		t.Skip("this test fails on purpose, and only the child that records reads it")
 	}
 }

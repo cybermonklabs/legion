@@ -412,7 +412,7 @@ func TestTheLogForGoTestIsThatOfThePlainBinary(t *testing.T) {
 		defer cancel()
 		file := filepath.Join(t.TempDir(), "log")
 		cmd := exec.CommandContext(ctx, binary, "-test.count=1", "-test.testlogfile="+file)
-		cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+marks, "LEGION_RECORD_WHOLE=1")
+		cmd.Env = append(os.Environ(), hookVariables+"RAW="+marks, hookVariables+"WHOLE=1")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", binary, err, out)
 		}
@@ -434,5 +434,35 @@ func TestTheLogForGoTestIsThatOfThePlainBinary(t *testing.T) {
 	}
 	if processes, err := marks.ReadDir(raw); err != nil || len(processes) != 1 || len(processes[0].Tests) != 1 {
 		t.Errorf("the marks are %+v: %v", processes, err)
+	}
+}
+
+// The tests of the package that the hook is a copy of start their own binary with the variables of that package, and read what it
+// writes. The copy in that binary has variables of its own, so it writes nothing there.
+func TestTheVariablesOfTheHooksPackageSayNothingToItsCopy(t *testing.T) {
+	h := only(t, map[string]string{"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestInner(t *testing.T) {}
+
+func TestStartsItself(t *testing.T) {
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInner$")
+	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+dir, "LEGION_RECORD_WHOLE=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("the copy wrote %v: %v", files, err)
+	}
+}
+`})
+	if ran := h.settle(); ran["TestInner"] != "done" || ran["TestStartsItself"] != "done" {
+		t.Errorf("%v ran", ran)
 	}
 }

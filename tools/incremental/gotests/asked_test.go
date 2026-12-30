@@ -565,7 +565,7 @@ func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 		}
 		raw := filepath.Join(dir, name)
 		cmd := exec.Command(recorded, "-test.count=1", "-test.run=^Test"+name+"$")
-		cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+raw, "LEGION_RECORD_WHOLE=1")
+		cmd.Env = append(os.Environ(), hookVariables+"RAW="+raw, hookVariables+"WHOLE=1")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
 		}

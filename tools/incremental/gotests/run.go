@@ -124,7 +124,7 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	// By its path from the root: a whole one would say that the test knows where the project is.
 	cmd.Dir, cmd.SysProcAttr = r.named, endWithUs()
-	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+p.home.marks(), "LEGION_RECORD_WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)
+	cmd.Env = append(os.Environ(), hookVariables+"RAW="+p.home.marks(), hookVariables+"WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)
 	if _, given := os.LookupEnv(counters); !given {
 		cmd.Env = append(cmd.Env, counters+"="+p.home.counters())
 	}

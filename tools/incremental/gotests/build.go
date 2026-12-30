@@ -26,6 +26,10 @@ import (
 // vendor directory says.
 const hook = "legionrechook"
 
+// hookVariables is what the variables of this copy of the hook begin with. A test binary can have the package that it is a copy of in it
+// too, and gives its processes the variables of that one: the tests of the package itself do.
+const hookVariables = "GOTESTS_RECORD_"
+
 //go:embed early.go.txt
 var early string
 
@@ -157,6 +161,7 @@ func installHook(ctx context.Context, root, work string, replace map[string]stri
 		text := strings.ReplaceAll(string(source), "github.com/sjawhar/legion/tools/reusego/rechook", hook)
 		text = strings.ReplaceAll(text, "package rechook\n", "package "+hook+"\n")
 		text = strings.ReplaceAll(text, "rechook.", hook+".")
+		text = strings.ReplaceAll(text, "LEGION_RECORD_", hookVariables)
 		return add(strings.TrimPrefix(name, "rechook/"), strings.ReplaceAll(text, "legion"+hook, hook))
 	})
 }
