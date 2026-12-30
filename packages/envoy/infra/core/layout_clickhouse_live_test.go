@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
@@ -72,7 +71,7 @@ func driveClickHouseReader(t *testing.T, step natslayout.Step, seated *rigStatic
 		pending = append(pending, msg)
 	}
 
-	listener := static(t, r.s.url, rigListener, r.hub.seeds[rigListener])
+	listener := mustService(t, r.s.url, natsgrant.KindListener)
 	listenerDurable, err := rigJetStream(t, listener.Conn).CreateOrUpdateConsumer(rigContext(t), bus.Stream, jetstream.ConsumerConfig{Durable: bus.ListenerDurable(rigListener), AckPolicy: jetstream.AckExplicitPolicy})
 	require.NoError(t, err, "the listener's durable create")
 	batch, err := listenerDurable.Fetch(1, jetstream.FetchMaxWait(testwait.UntilGiveUp(t)))
@@ -80,7 +79,7 @@ func driveClickHouseReader(t *testing.T, step natslayout.Step, seated *rigStatic
 	_, ok := <-batch.Messages()
 	require.True(t, ok, "the listener's pull delivered nothing: %v", batch.Error())
 
-	dispatch := static(t, r.s.url, rigDispatch, r.hub.seeds[rigDispatch])
+	dispatch := mustService(t, r.s.url, natsgrant.KindDispatch)
 	deliveries, err := dispatch.SubscribeSync(dispatchDeliver)
 	require.NoError(t, err)
 	require.NoError(t, dispatch.Flush())
@@ -129,27 +128,27 @@ func described(msgs []*natsgo.Msg) []string {
 	return lines
 }
 
-// ClickHouse's reader receives only its own replies at the containment cut. declared: through
-// driveClickHouseReader on the containment render, where CLIENTS imports
-// JETSTREAM's reply roots under the notification account's word alone, the reader's inbox
+// ClickHouse's reader receives only its own replies once it has changed over. declared: through
+// driveClickHouseReader on the session step's render, where CLIENTS imports
+// $G's reply roots under the notification account's word alone, the reader's inbox
 // subscription receives no other client's message; then the reader is found placed in CLICKHOUSE.
 // The reply check comes first, so a reader placed in CLIENTS fails on what it received.
 // in-clients: the reader's grant (natsgrant.ClickHouse) on a static user seated in CLIENTS, through
 // the same drive, receives the message the listener's durable delivered to the listener. calloutd
 // places the reader by the step placements it was built with, which no declaration the test renders
 // reaches, so the row seats the reader's grant in CLIENTS in place of a mutated declaration.
-func TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut(t *testing.T) {
+func TestClickHouseReceivesOnlyItsOwnRepliesInItsAccount(t *testing.T) {
 	t.Parallel()
 	t.Run("declared", func(t *testing.T) {
 		t.Parallel()
-		d := driveClickHouseReader(t, natslayout.StepContainment, nil)
+		d := driveClickHouseReader(t, natslayout.StepSession, nil)
 		require.Empty(t, described(d.foreign), "ClickHouse's reader received another client's message")
 		require.Equal(t, natslayout.ClickHouseAccount, d.r.s.account(t, d.reader.Conn))
 	})
 	t.Run("in-clients", func(t *testing.T) {
 		t.Parallel()
 		seated := &rigStatic{name: "fixture-clickhouse-in-clients", account: natslayout.ClientsAccount, grant: natsgrant.ClickHouse()}
-		d := driveClickHouseReader(t, natslayout.StepContainment, seated)
+		d := driveClickHouseReader(t, natslayout.StepSession, seated)
 		require.Equal(t, natslayout.ClientsAccount, d.r.s.account(t, d.reader.Conn))
 		listenerPull := "$JS.ACK." + bus.Stream + "." + bus.ListenerDurable(rigListener) + "."
 		require.True(t, slices.ContainsFunc(d.foreign, func(m *natsgo.Msg) bool { return strings.HasPrefix(m.Reply, listenerPull) }),
@@ -157,26 +156,13 @@ func TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut(t *testing.T) {
 	})
 }
 
-func inGlobal(t *testing.T, text string, users ...*rigStatic) string {
-	t.Helper()
-	const block, list = "authorization {\n", "authorization {\n  users: [\n"
-	if !strings.Contains(text, list) {
-		require.Equal(t, 1, strings.Count(text, block), "the render holds no one authorization block")
-		text = strings.Replace(text, block, list+"  ]\n", 1)
-	}
-	return withStatic(t, text, users...)
-}
-
-// A user in $G has JetStream only under the default render. The user is a test-only static user
-// under the listener's own grant (natsgrant.Listener), written in the authorization block, outside
-// every account. default: under the default render, its create of the notification stream and of
-// the listener's durable are each answered, and the durable is made. On each step's render, where
-// the store side holds the notification stream: global: the same user's create of the durable is
-// refused by JetStream's error 10039 (natsserver.JSNotEnabledForAccountErr), and no durable is
-// made; clients: the listener's own user, which the render places in CLIENTS, has the same create
-// answered, and the durable is made. A render that leaves the listener in $G fails clients on that
-// error, and a default render that declares an account fails default on it.
-func TestAUserInGHasJetStreamOnlyUnderTheDefaultRender(t *testing.T) {
+// A listener's durable is made from both places. The user is a test-only static user in $G under
+// the listener's own grant (natsgrant.Listener). default: under the default render, its create of
+// the notification stream and of the listener's durable are each answered, and the durable is made.
+// On each step's render, where the store side holds the notification stream in $G: global: the same
+// user's create of the durable is answered and makes it, since $G keeps its JetStream; clients: the
+// listener that has changed over into CLIENTS has the same create answered, and makes it again.
+func TestAListenersDurableIsMadeFromBothPlaces(t *testing.T) {
 	t.Parallel()
 	durable := bus.ListenerDurable(rigListener)
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + durable
@@ -188,9 +174,9 @@ func TestAUserInGHasJetStreamOnlyUnderTheDefaultRender(t *testing.T) {
 		t.Parallel()
 		h := newRigHub(t, natslayout.StepNone)
 		user, admin := inG(), adminIn("")
-		s := startRigServer(t, "layout-default", "", inGlobal(t, h.text(t, natslayout.Layout{}), user, admin))
+		s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), user, admin))
 		c := static(t, s.url, user.name, user.seed)
-		require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+		require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 		createIn(t, c.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 		requireAPIAnswer(t, c.Conn, create, body)
 		notifications, err := rigJetStream(t, static(t, s.url, admin.name, admin.seed).Conn).Stream(rigContext(t), bus.Stream)
@@ -200,24 +186,26 @@ func TestAUserInGHasJetStreamOnlyUnderTheDefaultRender(t *testing.T) {
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
-			h := newRigHub(t, step)
-			l := h.layout(t, nil)
-			sides, added := storeSides(t, l, bus.Stream)
+			sides, added := storeSides(t, natsLayout(t, step), bus.Stream)
 			user := inG()
-			s := startRigServer(t, "layout-"+string(step), "", inGlobal(t, withStatic(t, h.text(t, l), added...), user))
-			notifications := createIn(t, static(t, s.url, sides[bus.Stream].name, sides[bus.Stream].seed).Conn, bus.Stream, bus.StreamCarriedSubjects()...)
-			t.Run("global", func(t *testing.T) {
-				c := static(t, s.url, user.name, user.seed)
-				require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
-				requireAPIError(t, c.Conn, create, body, natsserver.JSNotEnabledForAccountErr)
-				require.False(t, consumerExists(t, notifications, durable), "the refused create made a durable")
-			})
-			t.Run("clients", func(t *testing.T) {
-				c := static(t, s.url, rigListener, h.seeds[rigListener])
-				requireAPIAnswer(t, c.Conn, create, body)
-				require.True(t, consumerExists(t, notifications, durable), "the create made no durable")
-				require.Equal(t, natslayout.ClientsAccount, s.account(t, c.Conn))
-			})
+			r := startStepRig(t, step, nil, "", append(added, user)...)
+			side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
+			notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+			for _, place := range []struct {
+				account string
+				client  *rigClient
+			}{
+				{natslayout.GlobalAccount, static(t, r.s.url, user.name, user.seed)},
+				{natslayout.ClientsAccount, mustService(t, r.s.url, natsgrant.KindListener)},
+			} {
+				t.Run(natslayout.AccountWord(place.account), func(t *testing.T) {
+					require.Equal(t, place.account, r.s.account(t, place.client.Conn))
+					require.False(t, consumerExists(t, notifications, durable), "the durable is there before the create")
+					requireAPIAnswer(t, place.client.Conn, create, body)
+					require.True(t, consumerExists(t, notifications, durable), "the create made no durable")
+					require.NoError(t, rigJetStream(t, side.Conn).DeleteConsumer(rigContext(t), bus.Stream, durable))
+				})
+			}
 		})
 	}
 }

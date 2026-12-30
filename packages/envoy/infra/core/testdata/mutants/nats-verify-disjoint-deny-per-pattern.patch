@@ -1,6 +1,6 @@
 # nats-verify-disjoint-deny-per-pattern: disjoint-pair judges the client deny on each whole import pattern rather than on the pair's intersection.
 # package: ./infra/core/
-# must fail: TestTheContainmentRenderPassesItsVerifierWithContextRows
+# must fail: TestTheSessionRenderPassesItsVerifierWithContextRows
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -843,7 +843,7 @@

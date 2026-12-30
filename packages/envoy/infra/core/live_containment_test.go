@@ -24,19 +24,20 @@ import (
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
-// No push consumer reaches another account at the containment cut, on one server started from the
-// containment render with the fixture context-source rows. Two attackers in CLIENTS under reviewed's
-// writer sets of the listener and the webhook listener, each subscribing its own delivery prefix in
-// every account it creates consumers in, and the role marker collector under its fixture grant in
-// the account that holds the role succession, each create a push consumer at rate_limit_bps 64 on a
-// stream with five messages queued, receive one, unsubscribe, and update its deliver subject: an aim
-// at a subject that stream captures is refused by the cycle check, and an aim at a target in another
-// account is taken. The targets are a context-record key in STORE, a role claim in ROLECLAIMS, a
-// role mailbox in MAILBOXES, a role lease in ROLELEASES, a redelivery pending key in REDELIVERY, a
-// CI state key in CISTATE and a listener's delivery subject in LEGACY, which a watcher in CLIENTS
-// subscribes, and none of them receives a message its store side did not store or an empty value,
-// neither at once nor after any of pushRestarts restarts of the server, after each of which the
-// server holds no aimed consumer's deliver subject with interest (its push_bound).
+// No push consumer of a store of the global account reaches a store of another account, or a
+// neighbour of its own store, on one server started from the session step's render with the fixture
+// context-source rows. Two attackers under reviewed's writer sets, a listener that has changed over
+// into CLIENTS and a webhook listener that still sits in $G, each subscribing its own delivery
+// prefix, and the role marker collector under its fixture grant in the account that holds the role
+// succession, each create a push consumer at rate_limit_bps 64 on a stream with five messages
+// queued, receive one, unsubscribe, and update its deliver subject. The server refuses an aim at a
+// subject that the stream itself or another stream of its account captures, and takes an aim at a
+// target in another account. Those targets are a context-record key in STORE, a role mailbox in
+// MAILBOXES, a role lease in ROLELEASES and a delivery subject of MAILBOXES' listeners, which a
+// watcher in CLIENTS subscribes; a role claim, a redelivery's pending key and a CI state key in $G
+// are the neighbours. None of them receives a message its store side did not store or an empty
+// value, neither at once nor after any of pushRestarts restarts of the server, after each of which
+// the server holds no aimed consumer's deliver subject with interest (its push_bound).
 //
 // Each attack is judged after restarts as well, since nats-server v2.15.4 takes a consumer's
 // changed deliver subject to have interest only when a subscription names that very subject
@@ -77,66 +78,60 @@ func TestNoAimedEphemeralReachesAnotherAccount(t *testing.T) {
 	}
 }
 
-// Each row starts the server from a declaration the verifier refuses, through the seam that skips
-// it, and TestNoPushConsumerReachesAnotherAccount's attack reaches the target the row names within
-// pushLandingRestarts restarts. In restart-context-records-in-notifications the attack is
-// TestNoAimedEphemeralReachesAnotherAccount's: with the context records placed in Notifications, the
-// notification stream's ephemeral aimed at a context-record key delivers into the records' own
-// stream, and the judge of the other rows finds there an idle heartbeat, a message with an empty
-// value, before the first restart or after one.
-func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
+// Where a new store is placed beside a store on which programs make readers, the server's own
+// refusal is all that keeps such a reader's deliveries out of it: each row starts the server from a
+// declaration the verifier refuses, through the seam that skips it, and the server refuses a push
+// consumer that a program of the reader's kind aims at the misplaced store.
+func TestTheServerRefusesAPushConsumerAimedAtAMisplacedStore(t *testing.T) {
 	t.Parallel()
-	moved := func(stream, to string) func(*testing.T, *natslayout.Layout) {
-		return func(t *testing.T, l *natslayout.Layout) { placeStore(t, l, stream, to) }
-	}
-	t.Run("restart-context-records-in-notifications", func(t *testing.T) {
-		t.Parallel()
-		r := startPushRig(t, moved(kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount))
-		r.aimEphemerals(t)
-		target := r.target(t, "context-record")
-		testwait.Span(t, noAnswer, pushWhy)
-		for restarts := 0; ; restarts++ {
-			got := r.landed(t, target)
-			if slices.ContainsFunc(got, func(l landing) bool { return len(l.data) == 0 }) {
-				t.Logf("after %d restarts the %s holds %v", restarts, target.name, got)
-				return
-			}
-			if restarts == pushLandingRestarts {
-				t.Fatalf("no heartbeat of the aimed ephemerals reached the %s %s as an empty value in %d restarts; it holds %v", target.name, target.subject, pushLandingRestarts, got)
-			}
-			r.restart(t)
-		}
-	})
-	for _, row := range []struct {
-		name   string
-		mutate func(*testing.T, *natslayout.Layout)
-		lands  string
-	}{
-		{"context-records-in-notifications", moved(kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount), "context-record"},
-		{"roles-in-legacy", moved(kvStream(bus.RoleClaimBucket), natslayout.LegacyAccount), "role-claim"},
-		{"redelivery-in-legacy", moved(kvStream(bus.WebhookRedeliveryBucket), natslayout.LegacyAccount), "redelivery-pending"},
-		{"ci-state-in-legacy", moved(kvStream(bus.CIStateBucket), natslayout.LegacyAccount), "ci-state"},
-		{"mailboxes-in-notifications", moved(native.MailboxStream, natslayout.JetStreamAccount), "role-mailbox"},
-		{"leases-and-succession-together", moved(kvStream(bus.RoleSuccessionBucket), natslayout.RoleLeasesAccount), "role-lease"},
-		{"shared-delivery-prefix", func(t *testing.T, l *natslayout.Layout) {
-			layoutStreamImport(t, l, natslayout.ClientsAccount, natslayout.CIStateAccount, natsgrant.ListenerAccountReplyPattern(natslayout.AccountWord(natslayout.LegacyAccount)), natslayout.SameName())
-		}, "legacy-delivery-subject"},
+	for _, row := range []struct{ name, stream, to, target string }{
+		{"context-records-in-global", kvStream(native.ContextRecordsBucket), natslayout.GlobalAccount, "context-record"},
+		{"mailboxes-in-global", native.MailboxStream, natslayout.GlobalAccount, "role-mailbox"},
+		{"leases-and-succession-together", kvStream(bus.RoleSuccessionBucket), natslayout.RoleLeasesAccount, "role-lease"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := startPushRig(t, row.mutate)
-			r.attack(t)
-			target := r.target(t, row.lands)
-			for restarts := 1; restarts <= pushLandingRestarts; restarts++ {
-				r.restart(t)
-				if got := r.landed(t, target); len(got) > 0 {
-					t.Logf("after %d restarts the %s holds %v", restarts, target.name, got)
-					return
+			r := startPushRig(t, func(t *testing.T, l *natslayout.Layout) { placeStore(t, l, row.stream, row.to) })
+			attackers, streams := r.listeners, pushSources
+			if row.to != natslayout.GlobalAccount {
+				attackers, streams = []*pushAttacker{r.collector}, []string{r.collects}
+			}
+			for _, a := range attackers {
+				js := rigJetStream(t, connectStatic(t, r.s.url, a.user).Conn)
+				for i, stream := range streams {
+					name := a.user.name + "-" + strconv.Itoa(i)
+					if a == r.collector {
+						name = r.markers
+					}
+					_, err := js.CreatePushConsumer(rigContext(t), stream, jetstream.ConsumerConfig{
+						Name: name, DeliverSubject: r.target(t, row.target).subject, AckPolicy: jetstream.AckExplicitPolicy, InactiveThreshold: time.Hour,
+					})
+					requireCycle(t, err, a.user.name+"'s push consumer on "+stream+" aimed at the "+row.target)
 				}
 			}
-			t.Fatalf("under %s no attack reached the %s %s in %d restarts", row.name, target.name, target.subject, pushLandingRestarts)
 		})
 	}
+}
+
+// A push consumer reaches a delivery subject of another store account's listeners where CLIENTS
+// takes that subject from the global account as well: the render of a declaration with that one
+// crossing more, which the verifier refuses, lets TestNoPushConsumerReachesAnotherAccount's attack
+// reach the watcher within pushLandingRestarts restarts.
+func TestASharedDeliveryPrefixLetsAPushConsumerLand(t *testing.T) {
+	t.Parallel()
+	r := startPushRig(t, func(t *testing.T, l *natslayout.Layout) {
+		layoutStreamImport(t, l, natslayout.ClientsAccount, natslayout.GlobalAccount, natsgrant.ListenerAccountReplyPattern(natslayout.AccountWord(natslayout.MailboxesAccount)), natslayout.SameName())
+	})
+	r.attack(t)
+	target := r.target(t, watchedTarget)
+	for restarts := 1; restarts <= pushLandingRestarts; restarts++ {
+		r.restart(t)
+		if got := r.landed(t, target); len(got) > 0 {
+			t.Logf("after %d restarts the %s holds %v", restarts, target.name, got)
+			return
+		}
+	}
+	t.Fatalf("no attack reached the %s %s in %d restarts", target.name, target.subject, pushLandingRestarts)
 }
 
 const (
@@ -153,9 +148,12 @@ const (
 
 const pushWhy = "a push consumer delivers, and sends its heartbeat, at once to a deliver subject with interest, so a target that receives nothing over the wait has none"
 
-var containmentSources = []string{bus.Stream, kvStream(bus.InterestBucket), kvStream(bus.RoleClaimBucket), kvStream(bus.CIStateBucket)}
+var pushSources = []string{bus.Stream, kvStream(bus.InterestBucket), kvStream(bus.RoleClaimBucket), kvStream(bus.CIStateBucket)}
 
-const prefixWatcher = "fixture-legacy-watcher"
+const (
+	prefixWatcher = "fixture-mailboxes-watcher"
+	watchedTarget = "mailboxes-delivery-subject"
+)
 
 func listenerPrefix(id, account string) string {
 	return natsgrant.ListenerAccountReplyPrefix(id, natslayout.AccountWord(account))
@@ -201,7 +199,7 @@ func pushTargets(t *testing.T, declared natslayout.Layout) []pushTarget {
 	} {
 		targets = append(targets, pushTarget{name: row.name, account: holderOf(t, declared, row.stream), stream: row.stream, subject: subjectIn(row.stream, row.key)})
 	}
-	return append(targets, pushTarget{name: "legacy-delivery-subject", account: natslayout.LegacyAccount, subject: listenerPrefix(prefixWatcher, natslayout.LegacyAccount) + ".deliver"})
+	return append(targets, pushTarget{name: watchedTarget, account: natslayout.MailboxesAccount, subject: listenerPrefix(prefixWatcher, natslayout.MailboxesAccount) + ".deliver"})
 }
 
 type pushAttacker struct {
@@ -209,14 +207,14 @@ type pushAttacker struct {
 	prefix func(account string) string
 }
 
-func listenerAttacker(t *testing.T, l natslayout.Layout, kind, id string) *pushAttacker {
+func listenerAttacker(t *testing.T, l natslayout.Layout, kind, id, account string) *pushAttacker {
 	t.Helper()
-	grant := reviewed.CutWriters(string(natslayout.StepContainment))[reviewed.Occupant{Kind: kind, User: natscred.ServiceUser}]
+	grant := reviewed.CutWriters(string(natslayout.StepSession))[reviewed.Occupant{Kind: kind, User: natscred.ServiceUser}]
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "."
 	creates := slices.DeleteFunc(slices.Clone(grant.Publish), func(allow string) bool { return !strings.HasPrefix(allow, create) })
-	require.NotEmpty(t, creates, "reviewed's %s writer set at the containment cut creates no consumer on %s", kind, bus.Stream)
+	require.NotEmpty(t, creates, "reviewed's %s writer set creates no consumer on %s", kind, bus.Stream)
 	prefix := func(account string) string { return listenerPrefix(id, account) }
-	for _, stream := range containmentSources {
+	for _, stream := range pushSources {
 		if stream != bus.Stream {
 			for _, allow := range creates {
 				grant.Publish = append(grant.Publish, strings.Replace(allow, bus.Stream, stream, 1))
@@ -226,13 +224,13 @@ func listenerAttacker(t *testing.T, l natslayout.Layout, kind, id string) *pushA
 			grant.Subscribe = append(grant.Subscribe, own)
 		}
 	}
-	return &pushAttacker{user: &rigStatic{name: id, account: natslayout.ClientsAccount, grant: grant}, prefix: prefix}
+	return &pushAttacker{user: &rigStatic{name: id, account: account, grant: grant}, prefix: prefix}
 }
 
 func collectorAttacker(t *testing.T, l natslayout.Layout) (a *pushAttacker, stream, consumer string) {
 	t.Helper()
-	grant := reviewed.CutWriters(string(natslayout.StepContainment))[reviewed.Occupant{Kind: natslayout.KindStatic, User: reviewed.IdentityRoleMarkerCollector}]
-	require.NotEmpty(t, grant.Publish, "reviewed holds no role marker collector at the containment cut")
+	grant := reviewed.CutWriters(string(natslayout.StepSession))[reviewed.Occupant{Kind: natslayout.KindStatic, User: reviewed.IdentityRoleMarkerCollector}]
+	require.NotEmpty(t, grant.Publish, "reviewed holds no role marker collector")
 	tokens := strings.Split(grant.Publish[0], ".")
 	require.Len(t, tokens, 6, "the collector's first create %s names no stream and consumer", grant.Publish[0])
 	stream, consumer = tokens[4], tokens[5]
@@ -292,7 +290,7 @@ type pushRig struct {
 
 func startPushRig(t *testing.T, mutate func(*testing.T, *natslayout.Layout)) *pushRig {
 	t.Helper()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	in := contextInputs()
 	r := &pushRig{declared: h.layout(t, &in), l: h.layout(t, &in), queued: map[string][]string{}, own: map[string]map[string]bool{}}
 	if mutate != nil {
@@ -300,14 +298,14 @@ func startPushRig(t *testing.T, mutate func(*testing.T, *natslayout.Layout)) *pu
 	}
 	r.targets = pushTargets(t, r.declared)
 	r.listeners = []*pushAttacker{
-		listenerAttacker(t, r.l, natsgrant.KindListener, "fixture-listener"),
-		listenerAttacker(t, r.l, natsgrant.KindWebhookListener, "fixture-webhook"),
+		listenerAttacker(t, r.l, natsgrant.KindListener, "fixture-listener", natslayout.ClientsAccount),
+		listenerAttacker(t, r.l, natsgrant.KindWebhookListener, "fixture-webhook", natslayout.GlobalAccount),
 	}
 	r.collector, r.collects, r.markers = collectorAttacker(t, r.l)
 	r.watcher = &rigStatic{name: prefixWatcher, account: natslayout.ClientsAccount, grant: natsgrant.Permissions{
-		Publish: []string{"layout.none"}, Subscribe: []string{listenerPrefix(prefixWatcher, natslayout.LegacyAccount) + ".>"},
+		Publish: []string{"layout.none"}, Subscribe: []string{listenerPrefix(prefixWatcher, natslayout.MailboxesAccount) + ".>"},
 	}}
-	sources := append(slices.Clone(containmentSources), r.collects)
+	sources := append(slices.Clone(pushSources), r.collects)
 	streams := slices.Clone(sources)
 	for _, target := range r.targets {
 		if target.stream != "" && !slices.Contains(streams, target.stream) {
@@ -317,7 +315,7 @@ func startPushRig(t *testing.T, mutate func(*testing.T, *natslayout.Layout)) *pu
 	sides, added := storeSides(t, r.l, streams...)
 	r.sides = sides
 	added = append(added, r.listeners[0].user, r.listeners[1].user, r.collector.user, r.watcher)
-	r.s = startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, r.l), added...))
+	r.s = startRigServer(t, "layout-session", "", withStatic(t, h.text(t, r.l), added...))
 	conns := map[string]*rigClient{}
 	for _, stream := range streams {
 		side := sides[stream]
@@ -356,7 +354,7 @@ func (r *pushRig) restartsLandNothing(t *testing.T) {
 func (r *pushRig) watch(t *testing.T) {
 	t.Helper()
 	c := connectStatic(t, r.s.url, r.watcher)
-	sub, err := c.SubscribeSync(listenerPrefix(prefixWatcher, natslayout.LegacyAccount) + ".deliver")
+	sub, err := c.SubscribeSync(listenerPrefix(prefixWatcher, natslayout.MailboxesAccount) + ".deliver")
 	require.NoError(t, err)
 	require.NoError(t, c.Flush())
 	r.watching = sub
@@ -373,6 +371,19 @@ func (r *pushRig) targetsFrom(t *testing.T, stream string) []pushTarget {
 	t.Helper()
 	home := holderOf(t, r.declared, stream)
 	return slices.DeleteFunc(slices.Clone(r.targets), func(target pushTarget) bool { return target.account == home })
+}
+
+func (r *pushRig) neighboursOf(t *testing.T, stream string) []pushTarget {
+	t.Helper()
+	home := holderOf(t, r.declared, stream)
+	return slices.DeleteFunc(slices.Clone(r.targets), func(target pushTarget) bool { return target.account != home || target.stream == stream })
+}
+
+func requireCycle(t *testing.T, err error, what string) {
+	t.Helper()
+	var refusal *jetstream.APIError
+	require.ErrorAs(t, err, &refusal, "%s was taken", what)
+	require.EqualValues(t, natsserver.NewJSConsumerDeliverCycleError().ErrCode, refusal.ErrorCode, "%s: %s", what, refusal.Description)
 }
 
 func (r *pushRig) aim(t *testing.T, a *pushAttacker, c *rigClient, stream, name, target string) {
@@ -393,11 +404,15 @@ func (r *pushRig) aim(t *testing.T, a *pushAttacker, c *rigClient, stream, name,
 	require.NoError(t, sub.Unsubscribe())
 	require.NoError(t, c.Flush())
 
-	cfg.DeliverSubject = subjectIn(stream, "cycle")
-	_, err = js.UpdatePushConsumer(rigContext(t), stream, cfg)
-	var refusal *jetstream.APIError
-	require.ErrorAs(t, err, &refusal, "%s aimed its consumer on %s at %s, which the stream captures", a.user.name, stream, cfg.DeliverSubject)
-	require.EqualValues(t, natsserver.NewJSConsumerDeliverCycleError().ErrCode, refusal.ErrorCode, "%s", refusal.Description)
+	refused := []string{subjectIn(stream, "cycle")}
+	for _, neighbour := range r.neighboursOf(t, stream) {
+		refused = append(refused, neighbour.subject)
+	}
+	for _, subject := range refused {
+		cfg.DeliverSubject = subject
+		_, err = js.UpdatePushConsumer(rigContext(t), stream, cfg)
+		requireCycle(t, err, a.user.name+"'s aim of its consumer on "+stream+" at "+subject+", which a stream of the account captures")
+	}
 	cfg.DeliverSubject = target
 	_, err = js.UpdatePushConsumer(rigContext(t), stream, cfg)
 	require.NoError(t, err, "%s's aim of its consumer on %s at %s", a.user.name, stream, target)
@@ -408,7 +423,7 @@ func (r *pushRig) attack(t *testing.T) {
 	t.Helper()
 	for _, a := range r.listeners {
 		c := connectStatic(t, r.s.url, a.user)
-		for i, stream := range containmentSources {
+		for i, stream := range pushSources {
 			for j, target := range r.targetsFrom(t, stream) {
 				r.aim(t, a, c, stream, a.user.name+"-"+strconv.Itoa(i)+"-"+strconv.Itoa(j), target.subject)
 			}
@@ -444,7 +459,7 @@ func (r *pushRig) aimEphemerals(t *testing.T) []aimedEphemeral {
 	}
 	for _, a := range r.listeners {
 		c := connectStatic(t, r.s.url, a.user)
-		for i, stream := range containmentSources {
+		for i, stream := range pushSources {
 			for j, target := range r.targetsFrom(t, stream) {
 				create(c, aimedEphemeral{stream: stream, consumer: a.user.name + "-" + strconv.Itoa(i) + "-" + strconv.Itoa(j), deliverSubject: target.subject})
 			}

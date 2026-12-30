@@ -1,8 +1,8 @@
 # nats-verify-intake-clients-admitted: classification judges no crossing that comes from CLIENTS, so an intake family crossing with CLIENTS passes.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/intake-crossing-into-clients-containment
 # must fail: TestTheVerifierRefuses/intake-deliveries-crossing-into-clients
 # must fail: TestTheVerifierRefuses/intake-export-from-clients
+# must fail: TestTheVerifierRefuses/intake-bodies-crossing-into-clients
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -257,9 +257,9 @@

@@ -129,18 +129,16 @@ func (a Authorization) calloutParts() (block, tail, timeout string) {
 		return "", "", ""
 	}
 	tail = calloutPingLines
-	account := ""
 	switch {
 	case a.Layout != natslayout.StepNone:
-		account = natslayout.ClientsAccount
 		tail += stepTagLines(a.Layout, a.PrivateProjects)
 	case a.PrivateProjects:
 		tail += privateProjectsTagLines
 	}
-	return a.Callout.block(a.Users, account), tail, "  timeout: 2\n"
+	return a.Callout.block(a.Users), tail, "  timeout: 2\n"
 }
 
-func (c AuthCallout) block(users []User, account string) string {
+func (c AuthCallout) block(users []User) string {
 	keys := []string{}
 	for _, u := range users {
 		if u.NKey != "" {
@@ -148,12 +146,8 @@ func (c AuthCallout) block(users []User, account string) string {
 		}
 	}
 	ascii := PyJSONOptions{EnsureASCII: true}
-	text := "  auth_callout {\n" +
-		"    issuer: " + PyJSON(c.Issuer, ascii) + "\n"
-	if account != "" {
-		text += "    account: " + PyJSON(account, ascii) + "\n"
-	}
-	return text +
+	return "  auth_callout {\n" +
+		"    issuer: " + PyJSON(c.Issuer, ascii) + "\n" +
 		"    auth_users: " + PyJSON(keys, ascii) + "\n" +
 		"    xkey: " + PyJSON(c.XKey, ascii) + "\n" +
 		"  }\n"

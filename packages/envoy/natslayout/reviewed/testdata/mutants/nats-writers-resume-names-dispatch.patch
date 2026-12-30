@@ -3,7 +3,7 @@
 # must fail: TestThePublisherCoverageRowsNameTheStatedWriters
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -113,7 +113,7 @@
+@@ -121,7 +121,7 @@
    },
    {
      "pattern": "notifications.envoy.resume.>",
@@ -11,4 +11,4 @@
 +    "writers": ["listener", "webhook-listener", "edge-listener", "dispatch-listener"],
      "except": [],
      "class": "may-join",
-     "writer_accounts": { "containment": ["CLIENTS"] },
+     "writer_accounts": { "session": ["CLIENTS"] },
