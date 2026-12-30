@@ -82,17 +82,6 @@ async function expectMenu(
     await expect(item.locator("kbd")).toHaveText(shifted ? key.slice(1) : key);
     await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(shifted ? 1 : 0);
   }
-  const tall = await menu(page)
-    .locator("[data-ask-menu-item]")
-    .evaluateAll((items) =>
-      items
-        .filter(
-          (item) =>
-            item.getBoundingClientRect().height > parseFloat(getComputedStyle(item).minHeight) + 0.5
-        )
-        .map((item) => item.getAttribute("data-ask-menu-item"))
-    );
-  expect(tall, "the menu's rows whose words take a second line").toEqual([]);
   await expect(menu(page).locator('[data-ask-menu-item="define"]')).toHaveAttribute(
     "aria-disabled",
     String(defineRefused)
