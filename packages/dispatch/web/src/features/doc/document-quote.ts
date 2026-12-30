@@ -4,10 +4,11 @@ import { useNavigate } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
 import { issueDocumentCommentKey } from "../conversation/composer-model";
+import { useConversationAsked } from "../conversation-tree/tree-here";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMargin } from "../margin/margin-context";
 import { withBlock } from "../refs/block-reference";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, CONVERSATION_TODAY } from "../refs/page-routes";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { type KeyBinding, takesText } from "../shell/keymap";
 import { quoteInto, quoteReplyKey } from "../threads/quote-reply";
@@ -26,11 +27,18 @@ export function useDocumentQuoteReply(
 ): DocumentQuoteReply {
   const navigate = useNavigate();
   const [choice] = useIssuePageChoice();
+  const outline = choice === "outline";
+  const conversation = useConversationAsked("");
+  const search =
+    outline || conversation === CONVERSATION_TODAY.value
+      ? ""
+      : `?${CONVERSATION_TODAY.name}=${CONVERSATION_TODAY.value}`;
   const margin = useMargin();
-  const current = useRef({ artifact, choice, liveEditor, margin, navigate, page, refuse, version });
-  current.current = { artifact, choice, liveEditor, margin, navigate, page, refuse, version };
+  const reply = { outline, search };
+  const current = useRef({ artifact, liveEditor, margin, navigate, page, refuse, reply, version });
+  current.current = { artifact, liveEditor, margin, navigate, page, refuse, reply, version };
   return useCallback((view, selection) => {
-    const { artifact, choice, margin, navigate, page, refuse, version } = current.current;
+    const { artifact, margin, navigate, page, refuse, reply, version } = current.current;
     if (artifact === undefined) return;
     const { blocks, firstContentNode, lastContentNode } = readSelectionMarkdown(
       selection,
@@ -69,8 +77,8 @@ export function useDocumentQuoteReply(
     const source = buildDispatchReference(block ?? route);
     const quoteBlocks = [...blocks, `[Source document](${source})`];
     if (key !== null) {
-      quoteInto(issueDocumentCommentKey(key, choice === "outline"), quoteBlocks);
-      void navigate(buildIssuePath({ key, kind: "conversation" }));
+      quoteInto(issueDocumentCommentKey(key, reply.outline), quoteBlocks);
+      void navigate(buildIssuePath({ key, kind: "conversation" }) + reply.search);
     } else if (route.kind === "document") {
       let sourceSnapshot: { snapshot: string; quote: string } | undefined;
       if (range === undefined && version === undefined) {

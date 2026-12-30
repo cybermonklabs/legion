@@ -2171,25 +2171,29 @@ test("embedded decision controls do not quote with the button or q", async ({ pa
   await expect(page).toHaveURL(new RegExp(`${path}$`));
 });
 
-test("authored decision text quotes into the issue composer", async ({ page }) => {
-  await seedProject();
-  const seeded = await seedSurface("decision block");
-  await page.goto(`/issues/${seeded.issueKey}/spec`);
-  const content = page.locator('[data-proof-block-type="ask"] [data-proof-block-content]');
-  await expect(content).toContainText("flip audit");
-  await dragOver(page, content, "flip audit");
-  const button = page
-    .locator(".dispatch-action-bar:visible")
-    .getByRole("button", { name: "Quote reply" });
-  await expect(button).toBeVisible();
-  await button.click();
-  const field = page
-    .getByRole("form", { name: "Comment composer" })
-    .getByRole("textbox", { name: "Comment" });
-  await expectQuoted(
-    field,
-    `> flip audit\n>\n> [Source document](dispatch://${seeded.issueKey}/spec#b-flip-order)\n\n`
-  );
+test.describe(() => {
+  test.use({ conversation: "rule" });
+
+  test("authored decision text quotes into the issue composer", async ({ page }) => {
+    await seedProject();
+    const seeded = await seedSurface("decision block");
+    await page.goto(`/issues/${seeded.issueKey}/spec`);
+    const content = page.locator('[data-proof-block-type="ask"] [data-proof-block-content]');
+    await expect(content).toContainText("flip audit");
+    await dragOver(page, content, "flip audit");
+    const button = page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: "Quote reply" });
+    await expect(button).toBeVisible();
+    await button.click();
+    const field = page
+      .getByRole("form", { name: "Comment composer" })
+      .getByRole("textbox", { name: "Comment" });
+    await expectQuoted(
+      field,
+      `> flip audit\n>\n> [Source document](dispatch://${seeded.issueKey}/spec#b-flip-order)\n\n`
+    );
+  });
 });
 
 // SLOW(>=2s): the phone Inbox, a touch selection's settling time, and one quote.
