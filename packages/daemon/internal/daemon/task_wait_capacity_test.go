@@ -1190,6 +1190,27 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		worker.shim.send(shimwire.AgentEnd{})
 		worker.shim.send(shimwire.PromptResult{ID: worker.prompt.ID, AgentInvoked: true})
 	}
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+		aClaim, found, err := built.store.ReadClaim(ctx, a.request.ClaimToken)
+		if err != nil || !found || aClaim.State != supervise.StateIdle {
+			return false
+		}
+		var unconfirmed int
+		if err := built.store.Pool().QueryRow(ctx, `select count(*) from pending_task_deliveries where claim_token = $1 and confirmed_at is null`,
+			string(a.request.ClaimToken)).Scan(&unconfirmed); err != nil || unconfirmed != 0 {
+			return false
+		}
+		snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
+		return err == nil && slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool { return wait.ID == waitID && wait.Current })
+	}) {
+		t.Fatalf("A did not become idle with its delivery confirmed and its wait %s current while B works", waitID)
+	}
+	status, body = d.request(http.MethodPost, "/legion/v1/claims/task",
+		api.ClaimTaskRequest{ClaimToken: a.request.ClaimToken, SessionID: a.request.SessionID, Secret: a.request.Secret}, false)
+	var asked api.ClaimTaskResponse
+	if status != http.StatusOK || json.Unmarshal(body, &asked) != nil || asked.Task != "" || asked.DeliveryID != "" {
+		t.Fatalf("A's ask for its task while its wait %s stands and B still works = %d %s, want 200 with no task and no delivery id", waitID, status, body)
+	}
 	finishWork(b)
 	if held, err := readSlot(); err != nil || held != original {
 		t.Fatalf("ending B while C is working changed the slot from %+v to %+v (%v)", original, held, err)
