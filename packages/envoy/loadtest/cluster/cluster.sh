@@ -1868,10 +1868,12 @@ if mkdir "$d" 2>/dev/null; then
   cat >"$d/in"
   [ "$(wc -c <"$d/in")" -eq "$bytes" ] || { rm -rf "$d"; exit 1; }
   apart=$(command -v setsid) || apart=""
-  $apart sh -c '\''d=$1; umask "$2"; shift 2; "$@"; echo "$?" >"$d/rc.new"; mv "$d/rc.new" "$d/rc"'\'' sh "$d" "$mask" "$@" <"$d/in" >"$d/out" 2>"$d/err" &
+  exec 3<"$d/in"
+  rm -f "$d/in"
+  $apart sh -c '\''d=$1; umask "$2"; shift 2; "$@"; echo "$?" >"$d/rc.new"; mv "$d/rc.new" "$d/rc"'\'' sh "$d" "$mask" "$@" <&3 3<&- >"$d/out" 2>"$d/err" &
+  exec 3<&-
   set -- "$!" $(cat "/proc/$!/stat" 2>/dev/null)
   echo "$1 ${23:-}" >"$d/pid.new"; mv "$d/pid.new" "$d/pid"
-  rm -f "$d/in"
 fi
 while [ ! -f "$d/pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 [ ! -f "$d/pid" ] || echo "$d"'

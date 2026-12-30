@@ -8524,6 +8524,31 @@ FAKE_EXEC_RAW='-c checkpoint' run_cluster "${args[@]}"
   ! postgres_exec -t 1 true >"$tmp/said" 2>"$tmp/out" || fail "a step with no exit status passed"
   { grep -qxF -- "$mark" "$tmp/said" && grep -qxF -- "$mark" "$tmp/out"; } || fail "what a step said is withheld from its caller where the database holds no source data: $(cat "$tmp/said" "$tmp/out")"
 )
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  mkdir -p "$tmp/step-bin"
+  cat >"$tmp/step-bin/rm" <<'EOF'
+#!/bin/sh
+for path in "$@"; do
+  case $path in */in) ls -l "/proc/$PPID/fd" | grep -qF -- "$path" || : >"$STEP_INPUT_LOST" ;; esac
+done
+exec "$REAL_RM" "$@"
+EOF
+  chmod +x "$tmp/step-bin/rm"
+  REAL_RM=$(command -v rm)
+  export REAL_RM STEP_INPUT_LOST=$tmp/step-input-lost
+  step=$(printf 'the input' | PATH="$tmp/step-bin:$PATH" sh -c "$EXEC_START_SCRIPT" loadtest-exec-start "$BASHPID-input" 9 sh -c 'cat; exit 3') || fail "a step did not start"
+  said=""
+  for ((i = 0; i < 100; i++)); do
+    said=$(sh -c "$EXEC_LOOK_SCRIPT" loadtest-exec-look look "$step")
+    [ "$said" = runs ] || break
+    sleep 0.1
+  done
+  [ "$said $(cat "$step/out")" = "ended 3 9 0 the input" ] || fail "a step that prints its input and exits 3 said '$said' and '$(cat "$step/out")'"
+  rm -rf -- "$step"
+  [ ! -e "$STEP_INPUT_LOST" ] || fail "a step's input is deleted while nothing that gives it to the step holds it open, so a step that starts late never runs and leaves no exit status"
+)
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
 pass "what psql and a pod's commands say from the restore's start to the scrub's end goes to the run's private log alone, on a failure, a refused start, a lost step and a deadline alike, with the class, exit status, stage and time in the output and the values of a command that passed given to its caller; after the scrub a failure is printed as before"
