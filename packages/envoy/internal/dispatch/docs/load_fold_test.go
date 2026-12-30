@@ -422,8 +422,12 @@ func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 			_, err := editDocument(ctx, memoryUpdates(rows), crdt.NewClientID(), maxUpdateItems)
 			return err
 		}},
-		{"the source of a rebuild", len(rows) + 1, func(ctx context.Context) error {
-			_, err := readRebuildSource(ctx, memoryUpdates(rows), maxUpdateItems)
+		{"the source of a rebuild, with a guarded part and an update that cannot be read", 6, func(ctx context.Context) error {
+			cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update}}
+			source, err := NewPgVersioned(nil).rebuildSourceFrom(ctx, "room", memoryUpdates([][]byte{guarded.base, {0xff}}), cuts)
+			if err == nil && (source.Refused == nil || source.Doc != nil) {
+				return fmt.Errorf("the update that cannot be read was taken: %+v", source)
+			}
 			return err
 		}},
 		{"the state with its guarded part", 2, func(ctx context.Context) error {
