@@ -968,9 +968,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	}
 	if len(b.textIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s", version, artifactID), `
-			insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+			insert into document_block_texts (artifact_id, block_id, version, text)
 			select $1::uuid, t.id, t.version, t.text from unnest($2::text[], $3::text[], $4::int[]) as t (id, text, version)
-			on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
+			on conflict (artifact_id, block_id, version) do update set text = excluded.text
 		`, artifactID, b.textIDs, b.texts, b.textVersions)
 	}
 	b.queueBlockParents(batch)
@@ -1443,19 +1443,11 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		Text   string   `json:"text"`
 		Covers []string `json:"covers"`
 	}
-	rows := make([]row, 0, len(windows))
-	ids := make([]string, 0, len(windows))
-	places := make(map[string]int, len(windows))
-	for _, window := range windows {
-		written := row{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
-		// A block can carry the very id that names a piece of a longer one (itemblocks.Windows), and
-		// one insert cannot write a row twice.
-		if place, named := places[window.IDSuffix]; named {
-			rows[place] = written
-			continue
-		}
-		places[window.IDSuffix] = len(rows)
-		rows, ids = append(rows, written), append(ids, ownerKey+"#"+window.IDSuffix)
+	rows := make([]row, len(windows))
+	ids := make([]string, len(windows))
+	for i, window := range windows {
+		rows[i] = row{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
+		ids[i] = ownerKey + "#" + window.IDSuffix
 	}
 	payload, err := json.Marshal(rows)
 	if err != nil {
