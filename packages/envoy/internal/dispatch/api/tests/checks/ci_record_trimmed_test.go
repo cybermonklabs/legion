@@ -49,7 +49,9 @@ type ciTrimRun struct {
 
 // The length of the padding of each run's URL. A run of the long padding is about three times the
 // size of a run of the short one, so a head of such runs reaches the record's bound after about a
-// third as many dispatches.
+// third as many dispatches. A delivery cuts a URL to 2,048 runes (contracts.NormalizeCIObservation's
+// maxEnvelopeTextRunes), so no real run is as long as the long padding; these tests write their runs
+// to the store directly, and the trim reads no URL.
 const (
 	ciTrimShortPad = 1900
 	ciTrimLongPad  = 5900
