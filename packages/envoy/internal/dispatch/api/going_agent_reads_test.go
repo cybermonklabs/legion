@@ -287,24 +287,26 @@ func TestAGitHubReadIsOneGetUnderARepositoryDispatchMapsToAProject(t *testing.T)
 		t.Fatalf("the App was asked %v, want one GET of the path with its query", got)
 	}
 
-	if _, err := read(t, "/repos/acme/unmapped/pulls/1", ""); true {
-		requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	_, err = read(t, "/repos/acme/unmapped/pulls/1", "")
+	requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	_, err = read(t, "/repos/acme/sealed/pulls/1", "")
+	requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	for path, code := range map[string]string{
+		"/user":                                 agentwire.CodeCallRefused,
+		"/orgs/acme/repos":                      agentwire.CodeCallRefused,
+		"/repositories/1":                       agentwire.CodeCallRefused,
+		"repos/acme/widgets/pulls/1":            agentwire.CodeCallRefused,
+		"/repos/acme":                           agentwire.CodeCallRefused,
+		"/repos/acme/widgets/../sealed/pulls/1": agentwire.CodeBadRequest,
+		"/repos/acme/widgets/./pulls/1":         agentwire.CodeBadRequest,
+		"https://api.github.com/repos/acme/widgets/pulls/1": agentwire.CodeBadRequest,
+		"/repos/acme/widgets/pulls?state=open":              agentwire.CodeBadRequest,
+	} {
+		_, err := read(t, path, "")
+		requireAgentCode(t, err, code)
 	}
-	if _, err := read(t, "/repos/acme/sealed/pulls/1", ""); true {
-		requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
-	}
-	for _, path := range []string{"/user", "/orgs/acme/repos", "/repositories/1", "repos/acme/widgets/pulls/1",
-		"/repos/acme/widgets/../sealed/pulls/1", "/repos/acme", "https://api.github.com/repos/acme/widgets/pulls/1"} {
-		if _, err := read(t, path, ""); err == nil {
-			t.Errorf("a GitHub read of %q was answered, want it refused before anything is read", path)
-		}
-	}
-	if _, err := read(t, "/repos/acme/widgets/pulls?state=open", ""); err == nil {
-		t.Error("a path carrying its own query was answered, want the query beside the path")
-	}
-	if _, err := read(t, "/repos/acme/widgets/pulls", "%zz"); err == nil {
-		t.Error("a query that is no query was answered, want it refused")
-	}
+	_, err = read(t, "/repos/acme/widgets/pulls", "%zz")
+	requireAgentCode(t, err, agentwire.CodeBadRequest)
 	if got := reads(); len(got) != 1 {
 		t.Errorf("the App was asked %v, want the one read of the mapped repository alone", got)
 	}
