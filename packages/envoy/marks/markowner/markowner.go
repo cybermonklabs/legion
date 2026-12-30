@@ -119,8 +119,9 @@
 // An agent that the program itself keeps suspended for something else, as for maintenance, is compared too, and the program
 // saves marks.Agent.FoundHeld for it. That leaves the record alone where the maintenance explains the sleep. It explains none
 // where the owner could end a mark of the agent: a record can have come back as suspending, and once that suspend is given up,
-// the mark under which the agent sleeps would end. The program starts the agent only once the maintenance is over, whatever the
-// record says. It starts none that it deletes.
+// the mark under which the agent sleeps would end. A record that is starting already is not saved again, unless the program has
+// started the agent since: each save would ask for another report. The program starts the agent only once the maintenance is
+// over, whatever the record says. It starts none that it deletes.
 //
 // The program starts each other agent that the record has as starting. It compares that one too, and starts it again where
 // the runtime still shows it suspended: a start can have had no effect.
