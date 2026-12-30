@@ -1,4 +1,4 @@
-package sandbox
+package launcherconn
 
 import (
 	"bufio"
@@ -20,11 +20,11 @@ import (
 
 const loginPod = "pod-login"
 
-func serveAgentLogin(t *testing.T, hello shimwire.LauncherHello, state shimwire.LauncherState) (*Runtime, *launcherPeer) {
+func serveAgentLogin(t *testing.T, hello shimwire.LauncherHello, state shimwire.LauncherState) (Agents, *launcherPeer) {
 	t.Helper()
-	r := &Runtime{launchers: testLaunchers()}
+	d := testLaunchers()
 	hello.PodUID, hello.LauncherID = loginPod, "launcher"
-	session := r.launchers.accept(workerToken, testTree, time.Time{}, hello)
+	session := d.Accept(workerToken, testTree, time.Time{}, hello)
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	if err := peer.SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
@@ -35,10 +35,10 @@ func serveAgentLogin(t *testing.T, hello shimwire.LauncherHello, state shimwire.
 	if err := side.write.WriteFrame(state); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.launchers.await(t.Context(), workerToken, loginPod); err != nil {
+	if _, err := d.Await(t.Context(), workerToken, loginPod); err != nil {
 		t.Fatalf("the launcher's state never made its session ready: %v", err)
 	}
-	return r, side
+	return d.Agents(), side
 }
 
 func agentLoginState(generation uint64, agent *shimwire.LauncherAgent) shimwire.LauncherState {
@@ -260,9 +260,9 @@ func TestEachStateOfALauncherThatRunsAnAgentProgramReachesTheDaemon(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			runs := &tellingAgentRuns{}
-			r := &Runtime{launchers: testLaunchers()}
-			r.launchers.agentRuns = runs
-			session := r.launchers.accept(workerToken, testTree, time.Time{},
+			d := testLaunchers()
+			d.AgentRuns = runs
+			session := d.Accept(workerToken, testTree, time.Time{},
 				shimwire.LauncherHello{PodUID: loginPod, LauncherID: "launcher", AgentPrograms: tc.programs})
 			server, peer := net.Pipe()
 			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
@@ -279,7 +279,7 @@ func TestEachStateOfALauncherThatRunsAnAgentProgramReachesTheDaemon(t *testing.T
 					t.Fatal(err)
 				}
 			}
-			if _, err := r.launchers.await(t.Context(), workerToken, loginPod); err != nil {
+			if _, err := d.Await(t.Context(), workerToken, loginPod); err != nil {
 				t.Fatalf("the launcher's state never made its session ready: %v", err)
 			}
 			if tc.told == 0 {
@@ -311,8 +311,8 @@ func TestALauncherStateWithAnInvalidLoginIsRefusedBeforeItReachesTheClaim(t *tes
 		t.Run(name, func(t *testing.T) {
 			runs := &tellingAgentRuns{}
 			d := testLaunchers()
-			d.agentRuns = runs
-			session := d.accept(workerToken, testTree, time.Time{},
+			d.AgentRuns = runs
+			session := d.Accept(workerToken, testTree, time.Time{},
 				shimwire.LauncherHello{PodUID: loginPod, LauncherID: "launcher", AgentPrograms: []string{"claude-code"}})
 			server, peer := net.Pipe()
 			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })

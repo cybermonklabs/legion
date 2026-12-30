@@ -1,4 +1,4 @@
-package sandbox
+package launcherconn
 
 import (
 	"bufio"
@@ -18,7 +18,7 @@ type launcherPeer struct {
 func serveAgentLauncher(t *testing.T) *launcherPeer {
 	t.Helper()
 	launchers := testLaunchers()
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{
 		PodUID: "pod", LauncherID: "launcher", AgentPrograms: []string{"claude-code"},
 	})
 	server, peer := net.Pipe()

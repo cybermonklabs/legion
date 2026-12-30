@@ -1,4 +1,4 @@
-package sandbox
+package launcherconn
 
 import (
 	"context"
@@ -37,31 +37,31 @@ type AgentRuns interface {
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
 }
 
-func (s *launcherSession) agentStateTold(state shimwire.LauncherState) {
-	if len(s.agentPrograms) == 0 || s.owner.agentRuns == nil {
+func (s *Session) agentStateTold(state shimwire.LauncherState) {
+	if len(s.agentPrograms) == 0 || s.owner.AgentRuns == nil {
 		return
 	}
 	if state.Child == nil {
 		return
 	}
-	s.owner.agentRuns.AgentStateTold(s.token, s.podUID, s.sequence, *state.Child)
+	s.owner.AgentRuns.AgentStateTold(s.Token, s.PodUID, s.sequence, *state.Child)
 }
 
-func (s *launcherSession) startTask(ctx context.Context, ask shimwire.LauncherStartTask) {
+func (s *Session) startTask(ctx context.Context, ask shimwire.LauncherStartTask) {
 	wait := shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskWait, Reason: startTaskUndecided}
 	if err := ask.Validate(); err != nil {
-		s.owner.log.Warn("launcher: a request to start a task cannot be read; it is answered with a wait", "launcher", s.token, "pod", s.podUID, "error", err)
+		s.owner.log.Warn("launcher: a request to start a task cannot be read; it is answered with a wait", "launcher", s.Token, "pod", s.PodUID, "error", err)
 		s.answer(ctx, wait)
 		return
 	}
-	if s.owner.agentRuns == nil {
+	if s.owner.AgentRuns == nil {
 		s.answer(ctx, wait)
 		return
 	}
 	deciding, cancel := context.WithTimeout(ctx, startTaskAnswerBound)
 	defer cancel()
 	decided := make(chan shimwire.LauncherStartTaskAnswer, 1)
-	go func() { decided <- s.owner.agentRuns.StartTask(deciding, s.token, s.podUID, ask) }()
+	go func() { decided <- s.owner.AgentRuns.StartTask(deciding, s.Token, s.PodUID, ask) }()
 	select {
 	case answer := <-decided:
 		answer.ID = ask.ID
@@ -71,35 +71,35 @@ func (s *launcherSession) startTask(ctx context.Context, ask shimwire.LauncherSt
 	}
 }
 
-func (s *launcherSession) turnEnded(ctx context.Context, ended shimwire.LauncherTurnEnded) {
+func (s *Session) turnEnded(ctx context.Context, ended shimwire.LauncherTurnEnded) {
 	answer := shimwire.LauncherTurnEndedAnswer{ID: ended.ID}
 	if err := s.saveTurnEnd(ctx, ended); err != nil {
 		answer.Error = err.Error()
 		s.owner.log.Warn("launcher: the end of a turn is not saved; the launcher sends it again",
-			"launcher", s.token, "pod", s.podUID, "session", ended.Session, "turn", ended.End.Turn, "error", err)
+			"launcher", s.Token, "pod", s.PodUID, "session", ended.Session, "turn", ended.End.Turn, "error", err)
 	}
 	s.answer(ctx, answer)
 }
 
-func (s *launcherSession) saveTurnEnd(ctx context.Context, ended shimwire.LauncherTurnEnded) error {
+func (s *Session) saveTurnEnd(ctx context.Context, ended shimwire.LauncherTurnEnded) error {
 	if err := ended.Validate(); err != nil {
 		return err
 	}
-	if s.owner.agentRuns == nil {
+	if s.owner.AgentRuns == nil {
 		return errTurnEndsNotSaved
 	}
 	saving, cancel := context.WithTimeout(ctx, turnEndedSaveBound)
 	defer cancel()
-	return s.owner.agentRuns.TurnEnded(saving, s.token, s.podUID, ended)
+	return s.owner.AgentRuns.TurnEnded(saving, s.Token, s.PodUID, ended)
 }
 
-func (s *launcherSession) savedReport(ctx context.Context, saved shimwire.LauncherSavedReport) {
+func (s *Session) savedReport(ctx context.Context, saved shimwire.LauncherSavedReport) {
 	answer := shimwire.LauncherSavedReportAnswer{ID: saved.ID}
 	status, body, err := s.sendReport(ctx, saved)
 	if err != nil {
 		answer.Error = err.Error()
 		s.owner.log.Warn("launcher: a saved report has no final answer; the launcher sends it again",
-			"launcher", s.token, "pod", s.podUID, "error", err)
+			"launcher", s.Token, "pod", s.PodUID, "error", err)
 	} else {
 		answer.Status, answer.Body = status, body
 		if size, err := shimwire.FrameLen(answer); err != nil || size > shimwire.MaxFrameBytes {
@@ -109,16 +109,16 @@ func (s *launcherSession) savedReport(ctx context.Context, saved shimwire.Launch
 	s.answer(ctx, answer)
 }
 
-func (s *launcherSession) sendReport(ctx context.Context, saved shimwire.LauncherSavedReport) (status int, body string, err error) {
+func (s *Session) sendReport(ctx context.Context, saved shimwire.LauncherSavedReport) (status int, body string, err error) {
 	if err := saved.Validate(); err != nil {
 		return 0, "", err
 	}
-	if s.owner.agentRuns == nil {
+	if s.owner.AgentRuns == nil {
 		return 0, "", errReportsNotSent
 	}
 	sending, cancel := context.WithTimeout(ctx, savedReportBound)
 	defer cancel()
-	return s.owner.agentRuns.SendReport(sending, s.token, saved.Request)
+	return s.owner.AgentRuns.SendReport(sending, s.Token, saved.Request)
 }
 
 func receiptWithoutItsReport(body string) string {
@@ -129,19 +129,19 @@ func receiptWithoutItsReport(body string) string {
 	return string(short)
 }
 
-func (s *launcherSession) answer(ctx context.Context, frame shimwire.Frame) {
+func (s *Session) answer(ctx context.Context, frame shimwire.Frame) {
 	s.mu.Lock()
 	if s.closed || s.write == nil {
 		s.mu.Unlock()
 		return
 	}
-	err := s.conn.SetWriteDeadline(time.Now().Add(apiTimeout))
+	err := s.conn.SetWriteDeadline(time.Now().Add(writeBound))
 	if err == nil {
 		err = s.owner.writeFrame(ctx, s, frame)
 		_ = s.conn.SetWriteDeadline(time.Time{})
 	}
 	s.mu.Unlock()
 	if err != nil {
-		s.close()
+		s.Close()
 	}
 }
