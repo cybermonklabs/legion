@@ -86,10 +86,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
   and continues the turn once when any is due (below, "Turn-end stale-ask check"). Before each
   `AskUserQuestion` call (`PreToolUse`), `dist/session-hook.js no-native-ask` (20 s `timeout`)
-  turns the call down when Dispatch is on in the directory the call runs in, read as the `dispatch`
-  command reads it there, so the person sees no question form in Claude Code and the agent reads
-  one line that tells it to ask with `dispatch ask`; with Dispatch off there the hook prints
-  nothing and the tool works as before.
+  turns the call down when the `dispatch` command would find Dispatch on in the directory the call
+  runs in, with the environment the `open-asks` hook hands the session's Bash (`DISPATCH_HOST` and
+  `ENVOY_CONFIG_FILE`, above), so the person sees no question form in Claude Code and the agent
+  reads one line that tells it to ask with `dispatch ask`; where the command would find Dispatch
+  off, the hook prints nothing and the tool works as before.
 - The answers hook leaves an item with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.

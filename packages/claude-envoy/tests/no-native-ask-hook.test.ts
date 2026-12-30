@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { refusingOrigin } from "@legion/test-fixtures/refused-port"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import hooks from "../hooks/hooks.json" with { type: "json" }
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-const hookEntry = join(resolve(import.meta.dir, ".."), "hooks", "session-hook.ts")
+const packageRoot = resolve(import.meta.dir, "..")
+const hookEntry = join(packageRoot, "hooks", "session-hook.ts")
+const dispatchEntry = join(packageRoot, "..", "envoy-client", "bin", "dispatch.ts")
 const makeDirectory = temporaryDirectories("claude-envoy-no-native-ask")
 const askCall = {
   session_id: "s-1",
@@ -16,26 +19,46 @@ const askCall = {
 }
 const withDispatch = { DISPATCH_URL: "http://127.0.0.1:9", DISPATCH_TOKEN: fixtureSecret("dsp") }
 
-async function runHook(
+type Ran = { readonly exitCode: number; readonly stdout: string; readonly stderr: string }
+
+async function run(
+  argv: readonly string[],
   env: Record<string, string>,
-  input: Record<string, unknown> | string = askCall,
-): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
-  const home = makeDirectory()
-  const run = Bun.spawn([process.execPath, hookEntry, "no-native-ask"], {
-    cwd: home,
-    env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, HOME: home, ...env },
-    stdin: new TextEncoder().encode(
-      typeof input === "string" ? input : JSON.stringify({ cwd: home, ...input }),
-    ),
+  cwd: string,
+  stdin = "",
+): Promise<Ran> {
+  const child = Bun.spawn([...argv], {
+    cwd,
+    env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
+    stdin: new TextEncoder().encode(stdin),
     stdout: "pipe",
     stderr: "pipe",
   })
   const [exitCode, stdout, stderr] = await Promise.all([
-    run.exited,
-    new Response(run.stdout).text(),
-    new Response(run.stderr).text(),
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
   ])
   return { exitCode, stdout, stderr }
+}
+
+async function runHook(
+  env: Record<string, string>,
+  input: Record<string, unknown> | string = askCall,
+): Promise<Ran> {
+  const home = makeDirectory()
+  return await run(
+    [process.execPath, hookEntry, "no-native-ask"],
+    { HOME: home, ...env },
+    home,
+    typeof input === "string" ? input : JSON.stringify({ cwd: home, ...input }),
+  )
+}
+
+async function envoyFile(path: string, dispatch: Record<string, unknown>): Promise<string> {
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, JSON.stringify({ dispatch }))
+  return path
 }
 
 test("with Dispatch on, AskUserQuestion is denied with one line that sends the agent to dispatch ask", async () => {
@@ -62,24 +85,145 @@ test("with Dispatch off, or for another tool, the hook prints nothing and Claude
   expect(other.stdout).toBe("")
 })
 
-test("the hook reads the Dispatch settings of the directory the call runs in, as the dispatch command does, not those of the session's start", async () => {
-  const checkout = async (dispatch: Record<string, unknown>): Promise<string> => {
-    const directory = makeDirectory()
-    await mkdir(join(directory, ".envoy"))
-    await writeFile(join(directory, ".envoy", "envoy.json"), JSON.stringify({ dispatch }))
-    return directory
-  }
-  const on = await checkout({ serverUrl: "http://127.0.0.1:9", token: fixtureSecret("dsp") })
-  const off = await checkout({ enabled: false })
+const named = (origin: string) => ({ serverUrl: origin, token: fixtureSecret("dsp") })
 
-  const intoOff = await runHook({ CLAUDE_PROJECT_DIR: on }, { ...askCall, cwd: off })
-  expect(intoOff.exitCode).toBe(0)
-  expect(intoOff.stdout).toBe("")
+const AGENT_SHELLS: readonly {
+  readonly name: string
+  readonly asks: "with dispatch" | "natively"
+  readonly place: (
+    root: string,
+    origin: string,
+  ) => Promise<{ readonly env: Record<string, string>; readonly cwd?: string }>
+}[] = [
+  {
+    name: "broker token files beside DISPATCH_URL, which nothing reads before a request",
+    asks: "with dispatch",
+    place: async (root, origin) => ({
+      env: {
+        DISPATCH_URL: origin,
+        DISPATCH_BROKER_TOKEN_FILE: join(root, "token"),
+        DISPATCH_BROKER_DPOP_KEY_FILE: join(root, "dpop-key"),
+      },
+    }),
+  },
+  {
+    name: "Claude Code's envoy.json names Dispatch, and an inherited ENVOY_CONFIG_FILE turns it off",
+    asks: "with dispatch",
+    place: async (root, origin) => ({
+      env: {
+        CLAUDE_CONFIG_DIR: dirname(
+          await envoyFile(join(root, "claude", "envoy.json"), named(origin)),
+        ),
+        ENVOY_CONFIG_FILE: await envoyFile(join(root, "inherited", "envoy.json"), {
+          enabled: false,
+        }),
+      },
+    }),
+  },
+  {
+    name: "Claude Code's envoy.json turns Dispatch off, and an inherited ENVOY_CONFIG_FILE names it",
+    asks: "natively",
+    place: async (root, origin) => ({
+      env: {
+        CLAUDE_CONFIG_DIR: dirname(
+          await envoyFile(join(root, "claude", "envoy.json"), { enabled: false }),
+        ),
+        ENVOY_CONFIG_FILE: await envoyFile(join(root, "inherited", "envoy.json"), named(origin)),
+      },
+    }),
+  },
+  {
+    name: "CLAUDE_CONFIG_DIR is relative, and an inherited ENVOY_CONFIG_FILE names Dispatch",
+    asks: "with dispatch",
+    place: async (root, origin) => ({
+      env: {
+        CLAUDE_CONFIG_DIR: "relative/claude",
+        ENVOY_CONFIG_FILE: await envoyFile(join(root, "inherited", "envoy.json"), named(origin)),
+      },
+    }),
+  },
+  {
+    name: "the call runs in a checkout that turns Dispatch off, and the session started in one that names it",
+    asks: "natively",
+    place: async (root, origin) => {
+      await envoyFile(join(root, "start", ".envoy", "envoy.json"), named(origin))
+      await envoyFile(join(root, "call", ".envoy", "envoy.json"), { enabled: false })
+      return { env: { CLAUDE_PROJECT_DIR: join(root, "start") }, cwd: join(root, "call") }
+    },
+  },
+  {
+    name: "the call runs in a checkout that names Dispatch, and the session started in one that turns it off",
+    asks: "with dispatch",
+    place: async (root, origin) => {
+      await envoyFile(join(root, "start", ".envoy", "envoy.json"), { enabled: false })
+      await envoyFile(join(root, "call", ".envoy", "envoy.json"), named(origin))
+      return { env: { CLAUDE_PROJECT_DIR: join(root, "start") }, cwd: join(root, "call") }
+    },
+  },
+  {
+    name: "nothing names Dispatch",
+    asks: "natively",
+    place: async () => ({ env: {} }),
+  },
+]
 
-  const intoOn = await runHook({ CLAUDE_PROJECT_DIR: off }, { ...askCall, cwd: on })
-  expect(intoOn.exitCode).toBe(0)
-  expect(JSON.parse(intoOn.stdout).hookSpecificOutput.permissionDecision).toBe("deny")
-})
+test.each(AGENT_SHELLS.map((shell) => [shell.name, shell] as const))(
+  "the hook decides as the dispatch command does in the Bash the open-asks hook sets up: %s",
+  async (_name, { asks, place }) => {
+    const root = makeDirectory()
+    const home = join(root, "home")
+    await mkdir(home)
+    const placed = await place(root, refusingOrigin())
+    const env = { HOME: home, CLAUDE_PLUGIN_DATA: join(root, "plugin-data"), ...placed.env }
+    const cwd = placed.cwd ?? home
+    const envFile = join(root, "session-env.sh")
+    const start = await run(
+      [process.execPath, hookEntry, "open-asks"],
+      { ...env, CLAUDE_ENV_FILE: envFile },
+      home,
+      JSON.stringify({
+        session_id: "s-1",
+        cwd: home,
+        hook_event_name: "SessionStart",
+        source: "startup",
+      }),
+    )
+    expect(start.exitCode).toBe(0)
+
+    const [hook, command] = await Promise.all([
+      run(
+        [process.execPath, hookEntry, "no-native-ask"],
+        env,
+        home,
+        JSON.stringify({ ...askCall, cwd }),
+      ),
+      run(
+        [
+          "/bin/sh",
+          "-c",
+          '. "$1" && exec "$2" "$3" read --issue LINUX-1',
+          "sh",
+          envFile,
+          process.execPath,
+          dispatchEntry,
+        ],
+        { ...env, CLAUDE_CODE_CHILD_SESSION: "1", CLAUDE_CODE_SESSION_ID: "s-1" },
+        cwd,
+      ),
+    ])
+
+    expect(hook.exitCode).toBe(0)
+    expect({
+      hook:
+        hook.stdout === ""
+          ? "natively"
+          : JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision === "deny"
+            ? "with dispatch"
+            : hook.stdout,
+      command: command.exitCode === 2 ? "natively" : "with dispatch",
+    }).toEqual({ hook: asks, command: asks })
+  },
+)
 
 test("a hook that cannot read its call exits 1 with no decision", async () => {
   const result = await runHook(withDispatch, "not json")

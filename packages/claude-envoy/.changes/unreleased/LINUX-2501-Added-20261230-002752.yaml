@@ -1,12 +1,14 @@
 kind: Added
 body: |-
   In a Claude Code session, the plugin turns down each `AskUserQuestion` call before Claude Code
-  shows the question when Dispatch is on in the directory the call runs in, read as the `dispatch`
-  command reads it there, and the agent reads one line that tells it to ask with `dispatch ask`.
-  The new `PreToolUse` hook matches `AskUserQuestion` alone, so no other tool call starts it. With
-  Dispatch off there, the hook prints nothing and Claude Code keeps the tool. A hook that fails
-  gives no decision, so Claude Code goes on with the call; in Code Mode, Claude Code refuses a call
-  whose hook timed out. The Codex plugin does not get the hook, since it ships its own hooks file.
+  shows the question when the `dispatch` command would find Dispatch on in the directory the call
+  runs in, with the environment the plugin hands the session's Bash, and the agent reads one line
+  that tells it to ask with `dispatch ask`. Where the command would find Dispatch off, the hook
+  prints nothing and Claude Code keeps the tool. The new `PreToolUse` hook matches
+  `AskUserQuestion` alone, so no other tool call starts it. A hook that fails, or reaches its
+  ordinary timeout, gives no decision, and Claude Code normally goes on to its permission checks;
+  in Code Mode, Claude Code refuses a call whose hook timed out. The Codex plugin does not get the
+  hook, since it ships its own hooks file.
 time: 2026-12-30T00:27:52Z
 custom:
   Issue: LINUX-2501

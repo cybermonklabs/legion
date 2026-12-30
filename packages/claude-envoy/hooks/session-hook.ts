@@ -30,6 +30,8 @@ import {
   sessionAnswersSettled,
 } from "@legion/envoy-client/session-answers"
 import {
+  handedConfigFile,
+  type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
   sessionDispatchUrl,
@@ -150,7 +152,15 @@ function nameRefresher(pid: number): void {
   writeAnswersTiming({})
 }
 
-const DISPATCH_HOST_LINE = "export DISPATCH_HOST=claude"
+function agentShellVariables(chosen: SessionConfigFile): {
+  readonly DISPATCH_HOST: "claude"
+  readonly ENVOY_CONFIG_FILE?: string
+} {
+  return chosen.path === null
+    ? { DISPATCH_HOST: "claude" }
+    : { DISPATCH_HOST: "claude", ENVOY_CONFIG_FILE: chosen.path }
+}
+
 const JJ_CONFIG_EXPORT = "export JJ_CONFIG="
 
 function singleQuoted(value: string): string {
@@ -236,9 +246,10 @@ async function openAsks(raw: unknown): Promise<void> {
   const envFile = process.env["CLAUDE_ENV_FILE"]
   const chosen = sessionConfigFile(HOST, process.env)
   if (envFile) {
-    appendOnce(envFile, DISPATCH_HOST_LINE)
-    if (chosen.path !== null) {
-      appendOnce(envFile, `export ENVOY_CONFIG_FILE=${singleQuoted(chosen.path)}`)
+    const shell = agentShellVariables(chosen)
+    appendOnce(envFile, `export DISPATCH_HOST=${shell.DISPATCH_HOST}`)
+    if (shell.ENVOY_CONFIG_FILE !== undefined) {
+      appendOnce(envFile, `export ENVOY_CONFIG_FILE=${singleQuoted(shell.ENVOY_CONFIG_FILE)}`)
     }
     const stateDir = process.env["LEGION_STATE_DIR"]
     if (stateDir) {
@@ -335,10 +346,12 @@ const NoNativeAskInput = z.object({
 async function noNativeAsk(raw: unknown): Promise<void> {
   const input = NoNativeAskInput.parse(raw)
   if (input.tool_name !== "AskUserQuestion") return
-  const chosen = sessionConfigFile(HOST, process.env)
-  const { dispatch } = await sessionDispatchSettings(chosen, process.env, {
+  const shell = { ...process.env, ...agentShellVariables(sessionConfigFile(HOST, process.env)) }
+  const file = handedConfigFile(shell) ?? sessionConfigFile(HOST, shell)
+  const { dispatch } = await sessionDispatchSettings(file, shell, {
     cwd: input.cwd ?? process.cwd(),
     session: input.session_id,
+    tokenFiles: true,
   })
   if (!dispatch.enabled) return
   process.stdout.write(
