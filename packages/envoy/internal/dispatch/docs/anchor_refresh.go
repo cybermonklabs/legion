@@ -340,7 +340,7 @@ func recordRemovedMarkBlocks(
 func anchorMarkIDs(tree *pmdoc.Node) []string {
 	var ids []string
 	for _, mark := range pmdoc.ListMarks(tree) {
-		if _, anchors := anchorKinds[mark.Type]; anchors {
+		if _, anchors := anchorKinds[mark.Type]; anchors && storableID(mark.ID) {
 			ids = append(ids, mark.ID)
 		}
 	}
