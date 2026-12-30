@@ -92,6 +92,7 @@ func TestLoadManagedPodWorkerProtection(t *testing.T) {
 			values["BROKER_PERSON_POD_ISSUER"] = "fixture"
 			values["BROKER_PERSON_POD_API"] = "https://kubernetes.example.com"
 			values["BROKER_PERSON_POD_ACCOUNT"] = "pod-reader@fixture.iam.gserviceaccount.com"
+			values["BROKER_DIRECTORY_ACCOUNT"] = "directory-reader@fixture.iam.gserviceaccount.com"
 			values["BROKER_PERSON_DOMAIN"] = "example.com"
 			values["BROKER_MANAGED_PERSON_PODS"] = tc.settings
 			_, err := Load(env(values))
