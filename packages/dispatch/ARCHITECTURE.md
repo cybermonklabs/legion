@@ -28,6 +28,13 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
+- Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages and assembles one complete array for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
+  Every other list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
+  Walks share their request capacity within a tab, and check the rows where pages meet and each page's total before accepting the array, because a concurrent change can shift offset pages.
+  That check is no full guarantee: an issue that itself moves or joins while another leaves, within one walk, can be missing from that walk, and the one that left can still be in it.
+  An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
+  Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
+
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
@@ -49,6 +56,12 @@ Each concern goes through one module (paths under `web/src/`):
   An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
 
 - Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
+
+- Dispatch's clock: `api/dispatch-clock.ts` projects the `Date` of Dispatch's answer to the read of an agent's stored messages on the page's monotonic clock, so a step of the system clock moves nothing that waits on a window Dispatch keeps.
+  In the agent live view, a person's steer or aside Send that no row carries waits below the session's streamed rows in the page that sent it, once a stored read holds it, until Dispatch's accept window has passed since its latest delivery attempt opened, and then stands at its stored place (`features/agent-view/send-window.ts`).
+  A reload or another page draws it at its stored place at once.
+  When a row that carries the Send arrives, late or not, the Send stands at that row.
+  Dispatch can still accept a Send after the window, so the window's end says only where the view draws the Send, not that no turn will take it.
 
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
 

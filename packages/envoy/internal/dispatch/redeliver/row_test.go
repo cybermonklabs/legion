@@ -5,14 +5,14 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
-const redeliveryStream = "KV_" + bus.WebhookRedeliveryBucket
+const redeliveryStream = "KV_" + envoybustest.WebhookRedeliveryBucket
 
 func redeliveryRow(t *testing.T) []topology.Store {
 	t.Helper()
@@ -49,7 +49,7 @@ func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 		if _, err := reconcile.Apply(testwait.Context(t), conn, redeliveryRow(t)); err != nil {
 			t.Fatalf("apply the row of %s: %v", redeliveryStream, err)
 		}
-		cluster.AwaitStream(t, redeliveryStream, "$KV."+bus.WebhookRedeliveryBucket+".topology-settled")
+		cluster.AwaitStream(t, redeliveryStream, "$KV."+envoybustest.WebhookRedeliveryBucket+".topology-settled")
 		writes := testnats.WatchStreamWrites(t, url)
 		if _, err := OpenState(testwait.Context(t), conn, js, 3); err != nil {
 			t.Fatalf("OpenState over the applied row: %v", err)

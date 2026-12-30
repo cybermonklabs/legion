@@ -221,6 +221,7 @@ export function DrawnTurns({
   useEffect(() => {
     onFocusDrawn(focusDrawn ? focusId : undefined);
   }, [focusDrawn, focusId, onFocusDrawn]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `cards`, `shown` and `turnProps` are what the kept elements are drawn from, so a new one of them starts the map afresh; the map reads none of them
   const elements = useMemo(() => new Map<string, ReactNode>(), [cards, shown, turnProps]);
   return shown.slice(0, drawnCount).map((item, index) => {
     const kept = elements.get(item.id);

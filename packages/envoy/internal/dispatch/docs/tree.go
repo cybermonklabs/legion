@@ -216,8 +216,33 @@ func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
 	return tree, err
 }
 
+type uploadParser func(markdown string, live *pmdoc.Node) (*pmdoc.Node, pmdoc.WrittenReadBack, error)
+
+type uploadReading struct {
+	live   *pmdoc.Node
+	stored renderedTree
+	read   pmdoc.WrittenReadBack
+}
+
+func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadReading, error) {
+	upload := uploadReading{live: live}
+	stored := &upload.stored
+	var err error
+	if stored.tree, upload.read, err = parseUploadWith(parse, live, markdown); err != nil {
+		return uploadReading{}, &textRefusalError{err}
+	}
+	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
+		return uploadReading{}, &textRefusalError{err}
+	}
+	return upload, nil
+}
+
 func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	parsed, read, err := pmdoc.ParseWritten(markdown, live)
+	return parseUploadWith(pmdoc.ParseWritten, live, markdown)
+}
+
+func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+	parsed, read, err := parse(markdown, live)
 	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
 		return nil, pmdoc.WrittenReadBack{}, err
@@ -316,14 +341,25 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 	return tree, nil
 }
 
-func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
-	return rewriteLiveWith(doc, origin, edit, pmdoc.Update)
+func rewriteLive(doc *crdt.Doc, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+	return rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite func(*crdt.Transaction) error) error {
+		return doc.TransactE(rewrite, nil)
+	})
 }
 
-func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool, write func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
+func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) error {
+	_, err := rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite func(*crdt.Transaction) error) error {
+		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
+	})
+	return err
+}
+
+type treeWrite func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error
+
+func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write treeWrite, transact func(rewrite func(*crdt.Transaction) error) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
-	err := doc.TransactE(func(transaction *crdt.Transaction) error {
+	err := transact(func(transaction *crdt.Transaction) error {
 		var readErr error
 		if live, readErr = treeOfTransaction(transaction, fragment); readErr != nil {
 			return readErr
@@ -332,7 +368,7 @@ func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool
 			return nil
 		}
 		return write(transaction, fragment, live)
-	}, origin)
+	})
 	if err != nil {
 		return nil, err
 	}

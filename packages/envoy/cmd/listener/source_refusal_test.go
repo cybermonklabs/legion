@@ -71,8 +71,8 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 		}
 		const team = "notifications.team.source-refusal"
 
-		t.Run("source dispatch or github on a team topic is refused 400 naming source", func(t *testing.T) {
-			for _, source := range []string{"dispatch", "github", " dispatch "} {
+		t.Run("another publisher's source on a team topic is refused 400 naming source", func(t *testing.T) {
+			for _, source := range []string{"dispatch", "github", " dispatch ", "program", " program "} {
 				refused := publish(t, false, fields(team, source))
 				requireRefusalNaming(t, fmt.Sprintf("a publish as source %q to %s", source, team), refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 			}
@@ -101,15 +101,16 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 			requireNoWake(t, d.wakes, wakes, wakeKindRole, role)
 		})
 
-		t.Run("source dispatch or github on an agent topic, a publisher's lane, the wake topic or the listener's own lane is refused 400 naming source", func(t *testing.T) {
+		t.Run("another publisher's source on an agent topic, a publisher's lane, a program's topic, the wake topic or the listener's own lane is refused 400 naming source", func(t *testing.T) {
 			for _, topic := range []string{
 				contracts.AgentTopicPrefix + "ses_source_refusal_target",
 				bus.DispatchTopicPrefix + "issue.INFRA.INFRA-1.comment.created",
 				contracts.GithubTopicPrefix + "example-org.example-repo.pr.1.review",
+				"notifications.team.program.deploys",
 				bus.LegionWakeTopic,
 				bus.KeptRoleSubject("source-refusal"),
 			} {
-				for _, source := range []string{"dispatch", "github"} {
+				for _, source := range []string{"dispatch", "github", "program"} {
 					refused := publish(t, false, fields(topic, source))
 					requireRefusalNaming(t, fmt.Sprintf("a publish as source %s to %s", source, topic), refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 				}
@@ -123,6 +124,40 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 				refusal := requireRefusalNaming(t, "a publish as source agent to "+topic, refused.Code, refused.Body.String(), http.StatusBadRequest, "topic")
 				if !strings.Contains(refusal.Error, lane) {
 					t.Fatalf("the refusal of a publish to %s reads %q, want it to name the lane %s", topic, refusal.Error, lane)
+				}
+			}
+		})
+
+		t.Run("a topic kept for programs, a daemon's agent input and the refused-message end lane take a publish from no caller, whatever its source, and are refused 400 naming topic", func(t *testing.T) {
+			addStreamSubject(t, client.JS(), "notifications.envoy.refused_message_end.>")
+			for _, reserved := range []struct {
+				named  string
+				topics []string
+			}{
+				{"notifications.team.program.", []string{
+					"notifications.team.program.deploys", "notifications.team.program.deploys.started", "notifications.team.program.*",
+					"notifications.team.program.>", "notifications.team.program.deploys ", "notifications.team.program.",
+				}},
+				{"notifications.envoy.refused_message_end.", []string{
+					"notifications.envoy.refused_message_end.ses_a", "notifications.envoy.refused_message_end.*",
+					"notifications.envoy.refused_message_end.>", "notifications.envoy.refused_message_end.ses_a.more", "notifications.envoy.refused_message_end.ses_a ",
+				}},
+				{".input.v1.", []string{
+					"notifications.legion.infra.input.v1.ses_a.instruction", "notifications.legion.infra.input.v1.ses_a.control",
+					"notifications.legion.infra.input.v1.ses_a.later-kind", "notifications.legion.infra.input.v1.ses_a.control.more",
+					"notifications.legion.*.input.v1.ses_a.instruction", "notifications.legion.infra.input.v1.*.instruction",
+					"notifications.legion.infra.input.v1.>", "notifications.legion.infra.input.v1.ses_a.instruction ",
+				}},
+			} {
+				for _, topic := range reserved.topics {
+					for _, source := range append([]string{""}, sourceRefusalOtherSources...) {
+						what := fmt.Sprintf("a publish as source %q to %q", source, topic)
+						refused := publish(t, false, fields(topic, source))
+						refusal := requireRefusalNaming(t, what, refused.Code, refused.Body.String(), http.StatusBadRequest, "topic")
+						if !strings.Contains(refusal.Error, reserved.named) {
+							t.Fatalf("%s reads %q, want it to name %s", what, refusal.Error, reserved.named)
+						}
+					}
 				}
 			}
 		})
@@ -169,6 +204,17 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 				var item contracts.Envelope
 				if err := json.Unmarshal(taken.Body.Bytes(), &item); taken.Code != http.StatusOK || err != nil || item.Source != source {
 					t.Fatalf("a publish as source %s to %s: status %d body %s (%v); want 200 from %s", source, team, taken.Code, taken.Body.String(), err, source)
+				}
+			}
+		})
+
+		t.Run("a topic beside a reserved one is taken", func(t *testing.T) {
+			for _, topic := range []string{
+				"notifications.team.linux-owners", "notifications.team.linux-owners.all", "notifications.team.program", "notifications.team.programs.deploys",
+				"notifications.legion.infra.inputs.v1.ses_a.instruction", "notifications.legion.infra.input",
+			} {
+				if taken := publish(t, false, fields(topic, "agent")); taken.Code != http.StatusOK {
+					t.Fatalf("a publish to %s: status %d body %s; want 200", topic, taken.Code, taken.Body.String())
 				}
 			}
 		})
@@ -268,14 +314,19 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			})
 		})
 
-		t.Run("source legion-daemon from any caller is refused 400 naming source, and its request line records the 400 and source legion-daemon", func(t *testing.T) {
-			for _, caller := range []struct{ name, token string }{{"the shared token", shared}, {"Dispatch's own principal", dispatch}} {
-				refused := send(t, bearerPost("/v1/messages/send", caller.token, body(t, target, "legion-daemon", nil)))
-				requireRefusalNaming(t, "a send as source legion-daemon on "+caller.name, refused.status, refused.raw, http.StatusBadRequest, "source")
-				assertRecordFields(t, refused.line, map[string]any{
-					"msg": "listener send", "level": "WARN", "outcome": string(outcomeInvalidRequest),
-					"status": float64(http.StatusBadRequest), "source": "legion-daemon", "target_session": target,
-				})
+		t.Run("source legion-daemon or program from any caller is refused 400 naming source, and its request line records the 400 and that source", func(t *testing.T) {
+			for _, source := range []string{"legion-daemon", "program"} {
+				for _, caller := range []struct{ name, token string }{{"the shared token", shared}, {"Dispatch's own principal", dispatch}} {
+					refused := send(t, bearerPost("/v1/messages/send", caller.token, body(t, target, source, nil)))
+					refusal := requireRefusalNaming(t, "a send as source "+source+" on "+caller.name, refused.status, refused.raw, http.StatusBadRequest, "source")
+					if !strings.HasPrefix(refusal.Error, "source "+source+" is refused") {
+						t.Fatalf("a send as source %s on %s reads %q, want it to say that the source is refused", source, caller.name, refusal.Error)
+					}
+					assertRecordFields(t, refused.line, map[string]any{
+						"msg": "listener send", "level": "WARN", "outcome": string(outcomeInvalidRequest),
+						"status": float64(http.StatusBadRequest), "source": source, "target_session": target,
+					})
+				}
 			}
 		})
 

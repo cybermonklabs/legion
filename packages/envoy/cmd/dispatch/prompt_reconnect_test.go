@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 )
 
@@ -16,7 +17,8 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		"client": func(environment func(string) (string, bool)) []bus.ConnectOption {
 			return serverClient(bus.WithEnvironment(environment), bus.WithName("dispatch"))
 		},
-		"ci-backfill": ciBackfillClient,
+		"ci-backfill":        ciBackfillClient,
+		"redeliver-webhooks": redeliveryClient,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -34,5 +36,13 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(conn.Close)
 		hub.RequireBackAfterTwoCuts(t, conn.IsConnected)
+	})
+	t.Run("outbox", func(t *testing.T) {
+		t.Parallel()
+		hub := testnatscallout.StartEndingLogins(t, "dispatch/example-dispatch/*")
+		path, err := dialOutbox([]string{hub.URL()}, hub.Environment, natsgrant.DispatchOutboxInbox("example-dispatch"), nil, bus.WithReconnectWait(time.Hour))
+		require.NoError(t, err)
+		t.Cleanup(path.Close)
+		hub.RequireBackAfterTwoCuts(t, path.Connected)
 	})
 }

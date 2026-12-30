@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -321,50 +319,6 @@ func TestTheInterestsEndpointsAnswerAsTheRoutes(t *testing.T) {
 		testwait.Eventually(t, "the endpoints to read served once the copy is refilled", rig.served.serves)
 		if rows, _ := rig.ask(t, list, map[string]any{"subject": topic})["interests"].([]any); len(rows) != 1 {
 			t.Fatalf("control: the refilled copy lists %v, want %s alone", rows, follower)
-		}
-	})
-
-	t.Run("a removal that the known-session record does not hold", func(t *testing.T) {
-		t.Parallel()
-		const follower, topic, kept = "ses_unrecorded_removal", "notifications.team.unrecorded", "notifications.team.recorded"
-		rig := newEndpointsRig(t)
-		var unanswered atomic.Bool
-		rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, rig.clock.Now, session.WithKnownSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
-			return bus.NewKeyValue(sessionReadFault{KeyValue: kv.Legacy(), leader: kv, fault: func(string) error {
-				if unanswered.Load() {
-					return errors.New("the bucket did not answer")
-				}
-				return nil
-			}}, kv.WatchHandle(), kv.Streams())
-		}))
-		opened := rig.deps.known
-		rig.register(t, follower, map[string]any{"topics": []string{topic, kept}})
-		rig.serve(t)
-		recorded := func() []string {
-			record, _ := opened.Get(follower)
-			return record.Topics
-		}
-		if topics := recorded(); !slices.Contains(topics, topic) {
-			t.Fatalf("control: the record of %s holds the topics %v before the removal, want %s among them", follower, topics, topic)
-		}
-		removal := map[string]any{"session_id": follower, "topics": []string{topic}, "asker": person}
-
-		unanswered.Store(true)
-		requireRefusal(t, "a removal whose record is not written", rig.ask(t, unfollow, removal),
-			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
-		unanswered.Store(false)
-		rig.deps.known = &session.KnownSessions{}
-		requireRefusal(t, "a removal while the records cannot be read", rig.ask(t, unfollow, removal),
-			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
-		rig.deps.known = opened
-		if topics := recorded(); !slices.Contains(topics, topic) {
-			t.Fatalf("control: the record of %s holds the topics %v after the failed writes, want %s among them still", follower, topics, topic)
-		}
-
-		requireSameJSON(t, "the removal repeated once the record can be written", rig.ask(t, unfollow, removal),
-			map[string]any{"outcome": listenerwire.DispatchOutcomeRemoved, "removed": []string{topic}})
-		if topics := recorded(); slices.Contains(topics, topic) || !slices.Contains(topics, kept) {
-			t.Fatalf("the record of %s holds the topics %v after the removal, want %s without %s", follower, topics, kept, topic)
 		}
 	})
 

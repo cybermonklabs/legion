@@ -40,9 +40,9 @@ paths:
   - packages/envoy/internal/cistore/verify_window_test.go
   - packages/envoy/internal/cistore/marks.go
   - packages/envoy/internal/cistore/marks_test.go
-  - packages/envoy/dispatchwire/checks
-  - packages/envoy/dispatchwire/events/checks.go
   - packages/envoy/internal/dispatch/api/deps_checks.go
+  - packages/envoy/internal/dispatch/api/core/deps_checks.go
   - packages/envoy/internal/dispatch/api/server_results_state.go
-  - packages/envoy/internal/dispatch/api/testserver_checks_test.go
+  - packages/envoy/internal/dispatch/api/core/server_results_state.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_checks.go
 ---

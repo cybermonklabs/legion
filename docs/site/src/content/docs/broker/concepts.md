@@ -105,8 +105,10 @@ A passed not-held deadline remains a separate unavailable outcome, and a live he
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
+It ends the role service's user at most 600 seconds after that time (`natsgrant.MailLoginLife`).
 It works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+Both users of the read service end at most 600 seconds after the decision began (`natsgrant.MailLoginLife`).
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
 The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
@@ -829,6 +831,19 @@ marked with tags or annotations:
   characters, which five whole scope URLs are longer than. A comma, a list naming no scope, a
   whole scope URL, a name with a capital letter, and a name given twice are each refused
   `scopes-malformed`. Set it with `agent-secrets secret create|retag --scopes "<scope> <scope>"`.
+- **`one-live-token`** takes only `true` and applies to human-tier `google-service-account` secrets with a configured account binding.
+  Each grant requires an owner's approval.
+  The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, even if the client loses the response.
+  While the account is held, another release gets HTTP `409 ACCOUNT_TOKEN_LIVE` with the token's expiry, and the refused grant ends.
+  If the response is lost, wait for the token to expire and make a new request that an owner must approve.
+  The limit holds across sessions, grants, secret names, and profiles, even if the account's last tag is removed while the token lives.
+  A name whose `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` entry names the account is refused `one-live-token-mint-source` while the tag stands. Its release also reads the account's hold before it mints, so after the tag is removed it gets the same `409` answers.
+  The broker refuses an untagged secret while another secret bound to the account carries the tag.
+  It also refuses a tagged secret or profile behind the proxy.
+  A request for two names of one protected account is refused `DUPLICATE_GOOGLE_ACCOUNT` before approval.
+  A mint already in progress can temporarily refuse a release with `ACCOUNT_TOKEN_PENDING`.
+  Adding or removing the tag ends the grants of that secret and its profiles.
+  See [Google account bindings](/legion/broker/operate/#google-service-account-bindings).
 - **`admin`** is optional, and `true` is its only value; anything else is refused
   `admin-malformed`. It marks a secret whose grant is an administrator's, which the broker cannot
   read off the type, an admin console password and a personal API key both being stored strings.
@@ -1169,7 +1184,7 @@ no person owns it, it carries a `proxy` or `proxy-narrowed` tag, another profile
 name, or a profile of another name that is no alias uses the source.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
-grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
+grant, `requesters` list, `scopes` list, `admin` mark, project, project channels and `one-live-token` account, and of the
 fingerprint of each profile it serves, recorded on every request. A type secret's source names its
 type, so a type change moves the version too, and so does any change to a list, to a project tag or
 to a profile's entry, which ends that profile's grants. A secret with no list, no project tag and no
@@ -2695,7 +2710,7 @@ allowed request on the pod, and again on that pod after the broker's policy vers
 the token it holds into every later allowed request while the grant lives; it never releases the
 token. The broker logs each such token's SHA-256 and the thumbprint of the key it is bound to
 (`broker: minted a grant's token`), one line per token it mints, never the token.
-Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `POST /api/v2/me/capability-checks`, `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
 Among asks it may answer only approval requests.
 Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
