@@ -863,7 +863,7 @@ export function MentionComposer({
     lastFocusedFieldRef: lastFocusedField,
     onCancelReply,
     onClose,
-    outline,
+    outline: outline && { aimed: outline.target !== undefined, end: outline.end },
     replacement,
     sendingNow: outgoing.sendingNow,
     setConfirmingDiscard,

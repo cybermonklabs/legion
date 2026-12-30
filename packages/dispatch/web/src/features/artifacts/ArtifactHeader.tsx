@@ -150,13 +150,13 @@ export function ArtifactHeader({
           {}
           <div className="flex min-w-0 items-start gap-1">
             <h2
-              className={`min-w-0 break-words text-xl font-semibold ${textPrimaryOnSurface}`}
+              className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
               {...{ elementtiming: nameTiming }}
               key={nameTiming === undefined ? "unmarked" : "marked"}
             >
               {artifact.name}
             </h2>
-            <CopyRefButton className="-my-2 md:-my-1" route={documentRoute(artifact, version)} />
+            <CopyRefButton className="-my-2 md:-my-0.5" route={documentRoute(artifact, version)} />
           </div>
           {artifact.approval === undefined ? null : (
             <div className="mt-1">
