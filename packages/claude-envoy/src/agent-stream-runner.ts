@@ -128,7 +128,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let restoredKeys: ReadonlyMap<string, string> | undefined
   let restoring: RestoreAttempt | undefined
   let observedSession = session
-  let turn: BridgeTurn | undefined
+  let turn: BridgeTurn | { readonly running: false; readonly reset: true } | undefined
   let lastTurnId: string | undefined
   let discardedTurnId: string | undefined
   const seenRows = new Set<string>()
@@ -494,7 +494,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const running =
       turn?.running === true
         ? { running: true as const, turnId: turn.turn }
-        : { running: false as const }
+        : {
+            running: false as const,
+            ...(turn === undefined || "reset" in turn ? {} : { idle: true as const }),
+          }
     publisher.setTurn(
       framesSubject(),
       reason === undefined
@@ -515,7 +518,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
 
   function resetTurn(): void {
     discardedTurnId = lastTurnId
-    if (turn?.running === true) turn = { running: false }
+    if (turn?.running === true) turn = { reset: true, running: false }
     publishTurn()
   }
 
