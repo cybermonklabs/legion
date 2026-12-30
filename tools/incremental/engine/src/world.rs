@@ -2465,12 +2465,29 @@ pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> i
     })
 }
 
-fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
+fn copy_from(from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
+    copy_by(from, to, see, clone)
+}
+
+/// [`copy_from`], where `clone` makes the empty copy share the file's blocks, or says that it can't.
+fn copy_by(
+    mut from: File,
+    to: Option<&Path>,
+    see: &mut (dyn FnMut(&[u8]) + Send),
+    clone: impl FnOnce(&File, &File) -> io::Result<bool>,
+) -> io::Result<String> {
     thread_local! {
         /// Most files are small, and to have so much memory anew for each costs more than to read it.
         static PART: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
     }
-    let mut to = to.map(File::create).transpose()?;
+    let create = |to: &Path| fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(to);
+    let mut to = to.map(create).transpose()?;
+    // Where the file system can, the copy shares the file's blocks; its digest is then read from the copy.
+    if let Some(copy) = &to
+        && clone(&from, copy)?
+    {
+        from = to.take().expect("the copy is there");
+    }
     let mut hash = Sha256::new();
     let mut part = PART.take();
     part.resize(1 << 17, 0);
@@ -2487,6 +2504,37 @@ fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Se
             to.write_all(&part[..size])?;
         }
     }
+}
+
+/// Whether the empty file `copy` now shares each block of `file` (FICLONE: a reflink on XFS, btrfs and others), which costs no
+/// space and no write until one of the two changes. Where the call fails, `copy` is empty again; a file system that shares no
+/// blocks fails it at once, so to ask costs one call.
+#[cfg(target_os = "linux")]
+fn clone(file: &File, copy: &File) -> io::Result<bool> {
+    clone_by(file, copy, |file, copy| {
+        // SAFETY: both descriptors are of files that the caller holds open.
+        match unsafe { libc::ioctl(copy, libc::FICLONE, file) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn clone(_: &File, _: &File) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// [`clone`] by `call`, which gets the two descriptors. Any error of it is left to the copy that follows, which meets the same
+/// fault as a copy without this one.
+#[cfg(target_os = "linux")]
+fn clone_by(file: &File, copy: &File, call: impl FnOnce(i32, i32) -> io::Result<()>) -> io::Result<bool> {
+    use std::os::fd::AsRawFd as _;
+    if call(file.as_raw_fd(), copy.as_raw_fd()).is_ok() {
+        return Ok(true);
+    }
+    copy.set_len(0)?; // what a clone that failed half-way left
+    Ok(false)
 }
 
 /// What a content is of.
@@ -3312,5 +3360,85 @@ mod tests {
         });
         fs::remove_dir_all(&root).unwrap();
         assert!(!is_kept, "the file may not be written to any more");
+    }
+
+    /// What a copy gives as its digest is that of the bytes the copy holds: where the file system shares the blocks, it is read
+    /// from the copy, so a clone that gave other bytes or fewer is not taken for the file. Where the clone fails, nothing that
+    /// it wrote is left: the copy holds the file's bytes alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_gives_the_digest_of_what_it_holds_however_its_clone_went() {
+        let root = std::env::temp_dir().join(format!("incremental-clone-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let bytes: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(root.join("in"), &bytes).unwrap();
+        let mut other = bytes.clone();
+        other[150_000] ^= 1;
+        let long: Vec<u8> = vec![b'x'; 3 * bytes.len()];
+        // What the clone writes, at the start of the copy and without moving its offset, and whether it then fails
+        let cases: [(&[u8], Option<i32>, &[u8]); 6] = [
+            (&bytes, None, &bytes),
+            (&other, None, &other),
+            (&bytes[..1000], None, &bytes[..1000]),
+            (&long, Some(libc::EIO), &bytes),
+            (&long, Some(libc::ENOSPC), &bytes),
+            (b"", Some(libc::EOPNOTSUPP), &bytes),
+        ];
+        for (written, error, held) in cases {
+            let planted = |file: &File, copy: &File| {
+                clone_by(file, copy, |_, copy| {
+                    // SAFETY: the copy's descriptor is open, and `written` lives through the call.
+                    let done = unsafe { libc::pwrite(copy, written.as_ptr().cast(), written.len(), 0) };
+                    assert_eq!(usize::try_from(done).ok(), Some(written.len()));
+                    error.map_or(Ok(()), |error| Err(io::Error::from_raw_os_error(error)))
+                })
+            };
+            let got =
+                copy_by(File::open(root.join("in")).unwrap(), Some(&root.join("copy")), &mut |_| {}, planted).unwrap();
+            let what = format!("{} bytes written, {error:?}", written.len());
+            assert_eq!(fs::read(root.join("copy")).unwrap(), held, "{what}");
+            assert_eq!(got, digest(held), "{what}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A copy of a store's file gives its digest, and the copy holds its bytes, whether or not the file system shares blocks:
+    /// on one that can, the copy takes no new space where a write of the same bytes takes them, and a write to the copy leaves
+    /// the store's file as it was. With `INCREMENTAL_MUST_SHARE` set, a copy that shares no blocks fails.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_holds_the_bytes_of_its_digest_and_shares_blocks_where_it_can() {
+        let root = std::env::temp_dir().join(format!("incremental-copy-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let bytes: Vec<u8> = (0..16 << 20).map(|i: u32| (i % 251) as u8).collect();
+        let free = || {
+            let mut status = unsafe { std::mem::zeroed::<libc::statvfs>() };
+            let at = std::ffi::CString::new(root.as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::statvfs(at.as_ptr(), &mut status) }, 0);
+            status.f_bfree * status.f_frsize
+        };
+        let taken = |make: &dyn Fn(&Path), path: &Path| {
+            let before = free();
+            make(path);
+            File::open(path).unwrap().sync_all().unwrap();
+            before.saturating_sub(free())
+        };
+        let written = taken(&|path| fs::write(path, &bytes).unwrap(), &root.join("object"));
+        let got = Cell::new(String::new());
+        let copied = taken(&|path| got.set(copy(&root.join("object"), Some(path)).unwrap()), &root.join("copy"));
+        assert_eq!(got.take(), digest(&bytes));
+        assert_eq!(fs::read(root.join("copy")).unwrap(), bytes);
+        let shares = copied < 4 << 20;
+        eprintln!(
+            "a write took {written} bytes of the file system, the copy {copied}: it shares {}blocks",
+            ["no ", ""][usize::from(shares)]
+        );
+        assert!(written >= 12 << 20, "a write of 16 MiB took {written} bytes: the file system's count says nothing");
+        if std::env::var_os("INCREMENTAL_MUST_SHARE").is_some() {
+            assert!(shares, "the copy took {copied} bytes where it must share the blocks");
+        }
+        fs::OpenOptions::new().write(true).open(root.join("copy")).unwrap().write_all(b"another").unwrap();
+        assert_eq!(fs::read(root.join("object")).unwrap(), bytes);
+        fs::remove_dir_all(&root).unwrap();
     }
 }
