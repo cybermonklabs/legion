@@ -174,7 +174,7 @@ func newWritersRig(t *testing.T) *writersRig {
 		BrokerURL: tokenBroker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:   []string{writersServerURL},
-		Replay:    dpopreplay.NewDPoPProofs(rig.database.Pool),
+		Replay:    dpopreplay.NewDPoPProofs(rig.database.Pool).WithWaitArm(testwait.BoundArm(t)),
 		Address:   auth.ForwardedAddress,
 	})
 	if err != nil {

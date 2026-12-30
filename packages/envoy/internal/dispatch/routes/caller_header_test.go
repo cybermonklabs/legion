@@ -90,7 +90,7 @@ func newCallerRig(t *testing.T) *callerRig {
 		BrokerURL:         broker.Server.URL,
 		Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:           []string{devSignInOrigin},
-		Replay:            dpopreplay.NewDPoPProofs(database.Pool),
+		Replay:            dpopreplay.NewDPoPProofs(database.Pool).WithWaitArm(testwait.BoundArm(t)),
 		Address:           auth.ForwardedAddress,
 		ServesReadOnly:    true,
 		ServesResults:     true,

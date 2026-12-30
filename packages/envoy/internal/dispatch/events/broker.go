@@ -156,7 +156,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	event := &e
 	lockEventOwner(batch, event)
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, ReachesNobody(e.Type, payload)}
+	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, ReachesNobody(e)}
 	if logins != nil {
 		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
@@ -407,20 +407,16 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 	})
 }
 
-// ReachesNobody reports whether an event of eventType with the stored payload is sent to nobody:
+// ReachesNobody reports whether an event is sent to nobody:
 // a withdrawn message, and an agent's report that it ended its own subscription. Such an event is
 // stored as published, so the outbox never takes it up, and the write that made it names no
 // recipient.
-func ReachesNobody(eventType string, payload []byte) bool {
-	switch eventType {
+func ReachesNobody(e model.Event) bool {
+	switch e.Type {
 	case "message.withdrawn":
 		return true
 	case "subscription.removed":
-		stored, err := model.DecodeEventPayload(eventType, payload)
-		if err != nil {
-			return false
-		}
-		removal, err := model.SubscriptionRemoved.Payload(model.Event{Type: eventType, Payload: stored})
+		removal, err := model.SubscriptionRemoved.Payload(e)
 		return err == nil && removal.Reported
 	}
 	return false

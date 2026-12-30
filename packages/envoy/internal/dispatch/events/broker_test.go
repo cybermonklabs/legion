@@ -1040,14 +1040,17 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 			t.Fatalf("non-report subscription.removed event %d has published_at set, want pending for the outbox", id)
 		}
 	}
-	for raw, want := range map[string]bool{
-		`{"session_id":"s1","reported":true}`:  true,
-		`{"session_id":"s1","reported":false}`: false,
-		`{"session_id":"s1"}`:                  false,
-		`{"session_id":7,"reported":true}`:     false,
+	for _, row := range []struct {
+		payload any
+		want    bool
+	}{
+		{scannedPayload(t, "subscription.removed", `{"session_id":"s1","reported":true}`), true},
+		{scannedPayload(t, "subscription.removed", `{"session_id":"s1","reported":false}`), false},
+		{scannedPayload(t, "subscription.removed", `{"session_id":"s1"}`), false},
+		{model.UndecodedEventPayload(`{"session_id":7,"reported":true}`), false},
 	} {
-		if got := ReachesNobody("subscription.removed", []byte(raw)); got != want {
-			t.Errorf("a subscription.removed of %s reaches nobody: %t, want %t", raw, got, want)
+		if got := ReachesNobody(model.Event{Type: "subscription.removed", Payload: row.payload}); got != row.want {
+			t.Errorf("a subscription.removed of %+v reaches nobody: %t, want %t", row.payload, got, row.want)
 		}
 	}
 }

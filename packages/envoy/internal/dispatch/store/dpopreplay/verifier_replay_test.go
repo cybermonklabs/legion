@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -41,7 +42,7 @@ func newReplayRig(t *testing.T, token string, origins ...string) *replayRig {
 		BrokerURL: broker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", path),
 		Origins:   origins,
-		Replay:    NewDPoPProofs(database.Pool),
+		Replay:    NewDPoPProofs(database.Pool).WithWaitArm(testwait.BoundArm(t)),
 		Address:   func(r *http.Request) string { return r.RemoteAddr },
 		Now:       func() time.Time { return now },
 	})

@@ -17,7 +17,7 @@ import (
 func proofFixture(t *testing.T) (*DPoPProofs, time.Time) {
 	t.Helper()
 	database := storetest.Open(t)
-	return NewDPoPProofs(database.Pool), databaseNow(t, database.Pool)
+	return NewDPoPProofs(database.Pool).WithWaitArm(testwait.BoundArm(t)), databaseNow(t, database.Pool)
 }
 
 const windowProofURI = "https://dispatch.test/window"
@@ -156,6 +156,13 @@ func TestTheSpendGivesUpAtItsTimeout(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	proofs := NewDPoPProofs(database.Pool)
+	arm := proofs.arm
+	proofs.WithWaitArm(func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		if bound != 2*time.Second {
+			t.Errorf("a spend waits up to %s, want 2s: its request holds the caller that long", bound)
+		}
+		return arm(ctx, bound)
+	})
 	const jti, htu = "jti-held", "https://dispatch.test/a"
 	exp := time.Now().Add(time.Minute)
 

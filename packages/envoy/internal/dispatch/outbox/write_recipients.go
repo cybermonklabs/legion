@@ -43,7 +43,7 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 			return nil, err
 		}
 		item.event.Payload = storedPayload(deps, item.event, payload)
-		item.reachesNobody = events.ReachesNobody(item.event.Type, payload)
+		item.reachesNobody = events.ReachesNobody(item.event)
 		item.event, item.asksUnfollow = asPublished(item.event)
 		return item, nil
 	})

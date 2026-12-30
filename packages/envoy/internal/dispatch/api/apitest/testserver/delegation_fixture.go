@@ -76,7 +76,7 @@ func NewDelegationAPIRigOn(t *testing.T, roles *apitest.RoleRouteListener, servi
 		options := ciphertoken.Options{
 			BrokerURL: fixture.Broker.URL,
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, fixture.Broker.UIToken)),
-			Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewPatientDPoPProofsForTest(database.Pool), Address: auth.ForwardedAddress,
+			Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewDPoPProofs(database.Pool).WithWaitArm(testwait.BoundArm(t)), Address: auth.ForwardedAddress,
 			ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
 		}
 		apitest.ServeDelegationForTest(&options)

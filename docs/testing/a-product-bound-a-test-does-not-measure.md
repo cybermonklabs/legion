@@ -38,6 +38,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
   `TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers` keeps the bound itself, with no arm.
 
+- Give the proof store of a verifier that spends DPoP proofs in the test's own database `WithWaitArm(testwait.BoundArm(t))`, as `StubBrokerTokens` does.
+  Dispatch's store (`dpopreplay.DPoPProofs`) ends each spend after `proofSpendTimeout` (2 s) and the request answers 503 `PROOF_STORE_UNAVAILABLE`, which a slow machine reaches.
+  `TestTheSpendGivesUpAtItsTimeout` and `TestAProofStoreThatHangsRefusesWithinItsBound` keep the bound itself.
+
 - Give `secrets.SlackLogin.WaitArm` an arm when a test of the minter's answers runs it against the test's own stand-in Slack and database, as `newSlackFixture` in `packages/envoy/internal/cipher/secrets` does with `slackFixtureArm`.
   That arm ends each span at the later of the span's own bound and the test's give-up (`testwait.GiveUpAt`), not at the give-up alone as `testwait.BoundArm` does: the retry's decision reads the refresh's deadline (`retryFits`), so a refresh cut short near the end of a run would send no retry where production sends one.
   The arm bounds, each in place of its own span: every attempt of a refresh (`mintAttemptTimeout`, 5 s), the whole refresh (25 s), a wait for another broker's refresh (15 s), each wait for the source's lock (PostgreSQL's `lock_timeout`, 20 s, which an armed wait drops for the arm's context), the settle of a refresh that ended without a pair (5 s), each try of a background store (10 s), the record of a refreshed pair's team and user (5 s), and each auth.test check (5 s, and `mintAttemptTimeout` for its one attempt).
