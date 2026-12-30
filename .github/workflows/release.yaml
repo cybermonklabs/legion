@@ -439,7 +439,6 @@ jobs:
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # A hosted runner is discarded after the job; removing the builder took about 2 minutes.
           cleanup: false
           driver-opts: |
             provenance-add-gha=false
@@ -991,7 +990,6 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # Each target builds in a job of its own: one cross build takes most of a runner's cores.
   infra_build:
     needs: plan_and_reserve
     if: >-
@@ -1019,11 +1017,16 @@ jobs:
           cache: false
       - uses: ./.github/actions/install-pulumi
         if: matrix.target == 'linux/amd64'
-      - name: Build the infrastructure archives, and smoke-test them on linux/amd64
+      - name: Build the infrastructure archives
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
           TARGET: ${{ matrix.target }}
         run: .github/scripts/release-build-envoy-infra.sh "$TARGET"
+      - name: Smoke test
+        if: matrix.target == 'linux/amd64'
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
+        run: .github/scripts/release-smoke-envoy-infra.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: envoy-infra-assets-${{ strategy.job-index }}
@@ -1270,7 +1273,7 @@ jobs:
       needs.plan_and_reserve.result == 'success' &&
       (needs.nats_hub_build.result == 'success' ||
       needs.postgres_fixture_build.result == 'success' ||
-      (needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success'))
+      (needs.infra_check.result == 'success' && needs.infra_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write
@@ -1278,8 +1281,8 @@ jobs:
       attestations: write
       id-token: write
     with:
-      infra_version: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
-      infra_notes: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
+      infra_version: ${{ needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
+      infra_notes: ${{ needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
       provider_version: ${{ needs.infra_check.outputs.provider_version }}
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
       postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}
