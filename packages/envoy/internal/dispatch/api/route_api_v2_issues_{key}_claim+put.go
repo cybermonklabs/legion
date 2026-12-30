@@ -11,8 +11,9 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/claim", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Claim the issue for the calling session or person, a bearer naming its session in actor: " +
-			"records who is working it. The holder's own claim answers the issue and writes nothing, the claim keeping " +
+		Description: "Claim the issue for the person who calls, or for their session, never for another person, whom the " +
+			"issue's assignee names, a bearer naming its session in actor: records that the caller works on it. The holder's " +
+			"own claim answers the issue and writes nothing, the claim keeping " +
 			"the time work started. " + issueClaimText + " 409 ISSUE_CLAIMED names a holder that keeps its claim: a " +
 			"live session, an unresponsive one last seen 20 minutes ago or less (or never dated), or a person, whose " +
 			"claim has no session to end; force true takes it anyway, which needs a credential holding the person scope " +

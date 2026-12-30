@@ -8,7 +8,8 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/messages", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Post a message on an issue, a bearer naming its session in actor. " +
+		Description: "Post a message on an issue, also one delivered to the agent session that works on it, a bearer " +
+			"naming its session in actor. " +
 			projectNamesDescription + limitedLinkMentionDescription +
 			"A reply names the message of this issue it answers in in_reply_to and " +
 			"one block of it in in_reply_to_block; target (role:<name> or session:<id>) with delivery (btw, aside or " +
