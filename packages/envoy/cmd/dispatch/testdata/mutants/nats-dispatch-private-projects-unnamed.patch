@@ -1,0 +1,18 @@
+# nats-dispatch-private-projects-unnamed: Dispatch's connection for the private projects takes its bucket's messages under an address without an account's word.
+# package: ./cmd/dispatch/
+# must fail: TestEveryDeliveryAddressOfADispatchProcessNamesTheAccountOfItsStore/on-a-hub-without-accounts
+--- a/packages/envoy/envoybus/private_projects.go
++++ b/packages/envoy/envoybus/private_projects.go
+@@ -53,7 +53,11 @@
+ 		return nil, err
+ 	}
+ 	options = append(options, connectOptions(name, environment)...)
+-	options = append(options, bus.WithStoreReplies("KV_"+bus.PrivateProjectsBucket, natslayout.SharedReplies))
++	if natslayout.JetStreamAccount != "" {
++		options = append(options, bus.WithUnnamedStoreReplies())
++	} else {
++		options = append(options, bus.WithStoreReplies("KV_"+bus.PrivateProjectsBucket, natslayout.SharedReplies))
++	}
+ 	writer, err := bus.ConnectPrivateProjects(urls, append(options, option)...)
+ 	if err != nil {
+ 		return nil, err

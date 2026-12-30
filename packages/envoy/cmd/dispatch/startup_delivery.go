@@ -160,7 +160,7 @@ func dispatchIntakeOptions(boot bootConfig, env settingValues, name string) ([]b
 	if err != nil {
 		return nil, err
 	}
-	return serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName(name),
+	return serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName(name), storeReplies(),
 		bus.WithWriteDeadline(delivery.IntakeWriteDeadline)), nil
 }
 
