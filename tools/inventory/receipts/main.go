@@ -48,6 +48,7 @@ type packageRun struct {
 	started, failedBuild, cached bool
 	namedFailure                 bool
 	startTime, terminal          string
+	outputLine                   strings.Builder
 	tests                        map[string]*observation
 }
 
@@ -57,7 +58,14 @@ func (r *packageRun) complete() bool {
 
 func (r *packageRun) record(e testEvent, line int) {
 	if e.name == "" {
-		r.cached = r.cached || e.cached
+		if e.action == "output" && !r.cached {
+			r.outputLine.WriteString(e.output)
+			if strings.HasSuffix(e.output, "\n") {
+				summary := strings.Fields(r.outputLine.String())
+				r.cached = len(summary) >= 3 && summary[0] == "ok" && summary[1] == e.pkg && summary[2] == "(cached)"
+				r.outputLine.Reset()
+			}
+		}
 		if terminal(e.action) {
 			r.terminal, r.failedBuild = e.action, e.failedBuild
 		}
@@ -127,8 +135,8 @@ func validName(name string) bool {
 
 type testEvent struct {
 	testID
-	action, time        string
-	failedBuild, cached bool
+	action, time, output string
+	failedBuild          bool
 }
 
 func readEvent(raw []byte) (testEvent, error) {
@@ -153,7 +161,6 @@ func readEvent(raw []byte) (testEvent, error) {
 	if !validName(pkg) || hasTestField && !validName(name) || hasTimeField && !hasTime {
 		return testEvent{}, invalid
 	}
-	var cached bool
 	switch action {
 	case "start":
 		start, err := time.Parse(time.RFC3339Nano, timestamp)
@@ -169,16 +176,12 @@ func readEvent(raw []byte) (testEvent, error) {
 		if !hasOutput {
 			return testEvent{}, invalid
 		}
-		if name == "" {
-			summary := strings.Fields(output)
-			cached = len(summary) == 3 && summary[0] == "ok" && summary[1] == pkg && summary[2] == "(cached)"
-		}
 	case "pass", "fail", "skip", "attr", "artifacts":
 	default:
 		return testEvent{}, invalid
 	}
 	_, failedBuild := fields["FailedBuild"]
-	return testEvent{testID: testID{pkg, name}, action: action, time: timestamp, failedBuild: failedBuild, cached: cached}, nil
+	return testEvent{testID: testID{pkg, name}, action: action, time: timestamp, output: output, failedBuild: failedBuild}, nil
 }
 
 type log struct {
@@ -534,6 +537,9 @@ func packageOutcome(r *packageRun, name string, incomplete bool, required []stri
 	}
 	if problem := exact.problem(); problem != "" {
 		return "UNKNOWN", problem, nil
+	}
+	if !r.started || r.cached {
+		return "UNKNOWN", "incomplete-package", nil
 	}
 	switch {
 	case exact.terminal == "fail":

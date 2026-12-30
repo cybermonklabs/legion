@@ -455,12 +455,32 @@ func TestReceiptIdentifiesSubstitutedBaselineRoot(t *testing.T) {
 }
 
 func TestReceiptRejectsCachedPackage(t *testing.T) {
-	for _, status := range []string{"ok", "ok  "} {
-		t.Run(status, func(t *testing.T) {
-			cachedSummary := `{"Action":"output","Package":"example.org/project/internal/api","Output":"` + status + `\texample.org/project/internal/api\t(cached)\n"}` + "\n"
-			candidate := strings.Replace(passingCandidate(), eventLine("pass", newPackage, ""), cachedSummary+eventLine("pass", newPackage, ""), 1)
-			rows, _, _ := compareFixture(t, 2, defaultMap(), candidate)
+	for _, tc := range []struct {
+		name   string
+		output []string
+	}{
+		{"unpadded", []string{"ok\t" + newPackage + "\t(cached)\n"}},
+		{"padded", []string{"ok  \t" + newPackage + "\t(cached)\n"}},
+		{"coverage", []string{"ok  \t" + newPackage + "\t(cached)\tcoverage: 100.0% of statements\n"}},
+		{"split", []string{"ok  \t", newPackage + "\t(cached)\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := caseLog(newPackage, failedCase, "pass") + caseLog(newPackage, skippedCase, "skip")
+			for _, output := range tc.output {
+				raw, err := json.Marshal(map[string]string{"Action": "output", "Package": newPackage, "Output": output})
+				if err != nil {
+					t.Fatal(err)
+				}
+				events += string(raw) + "\n"
+			}
+			rows, _, _ := compareFixture(t, 2, defaultMap(), packageLog(newPackage, "pass", events))
 			wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
 		})
 	}
+}
+
+func TestReceiptRejectsReplayWithoutPackageStart(t *testing.T) {
+	_, replay, _ := strings.Cut(failingBaseline(), "\n")
+	rows, _, _ := compareFixture(t, 2, defaultMap(), replay)
+	wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
 }
