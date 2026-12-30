@@ -12,7 +12,7 @@ export const CONTROL_HEIGHT = { coarse: 36, fine: 28 } as const;
 
 export const NOTHING_READ = "nothing read:";
 
-const COVERED = /'s press square(?: \(\d+ times\))?$/u;
+const COVERED = /'s press square$/u;
 
 export async function coveredPresses(page: Page, roots: string): Promise<string[]> {
   return (await designFindings(page, roots, "presses")).filter(
