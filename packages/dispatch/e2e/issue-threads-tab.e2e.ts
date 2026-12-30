@@ -28,7 +28,7 @@ import {
   shutDisplayMenu,
 } from "./filters";
 import { nextFrames } from "./frames";
-import { openCardMore } from "./inbox-pane";
+import { openCardMore, openFootConversation } from "./inbox-pane";
 import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -155,6 +155,7 @@ async function fit(page: Page): Promise<Fit> {
       "#issue-threads-panel [data-testid='inbox-pane']"
     );
     const scroller = shown?.querySelector<HTMLElement>("[data-testid='inbox-pane-scroller']");
+    const replies = shown?.querySelector<HTMLElement>("[data-held-foot] [data-foot-replies]");
     const tab = document.querySelector<HTMLElement>("[data-issue-threads]");
     const heading = document.querySelector("h1")?.getBoundingClientRect();
     const box = tab?.getBoundingClientRect();
@@ -166,10 +167,9 @@ async function fit(page: Page): Promise<Fit> {
         (main !== null &&
           main.scrollHeight > main.clientHeight + 1 &&
           getComputedStyle(main).overflowY !== "visible"),
-      paneScrolls:
-        scroller !== null &&
-        scroller !== undefined &&
-        scroller.scrollHeight > scroller.clientHeight + 1,
+      paneScrolls: [scroller, replies].some(
+        (part) => part !== null && part !== undefined && part.scrollHeight > part.clientHeight + 1
+      ),
       scrollY: window.scrollY,
       sideways: root.scrollWidth > root.clientWidth + 1,
       tabBottom: box?.bottom ?? Number.POSITIVE_INFINITY,
@@ -306,6 +306,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
       await page.goto(threadsAt(seeded.key, seeded.long));
       await expect(pane(page).getByText(LAST_TURN, { exact: true })).toBeVisible();
       if (phone) await expectFillsWindow(page, width);
+      await openFootConversation(pane(page));
       await pane(page)
         .getByRole("button", { name: /^Show \d+ earlier replies$/ })
         .click();
@@ -352,17 +353,26 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
         expect(placed.scrollY, `the page's own scroll at ${width} px`).toBe(0);
       }
 
-      const scroller = pane(page).getByTestId("inbox-pane-scroller");
-      await scroller.evaluate((element) => {
-        element.scrollTop = 0;
-      });
-      await scroller.hover();
-      await page.mouse.wheel(0, 300);
-      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-      expect(
-        (await fit(page)).scrollY,
-        `the page stands while the pane scrolls at ${width} px`
-      ).toBe(placed.scrollY);
+      for (const scroller of [
+        pane(page).getByTestId("inbox-pane-scroller"),
+        pane(page).locator("[data-held-foot] [data-foot-replies]"),
+      ]) {
+        if (!(await scroller.evaluate((part) => part.scrollHeight > part.clientHeight + 1))) {
+          continue;
+        }
+        await scroller.evaluate((element) => {
+          element.scrollTop = 0;
+        });
+        await scroller.hover();
+        await page.mouse.wheel(0, 300);
+        await expect
+          .poll(() => scroller.evaluate((element) => element.scrollTop))
+          .toBeGreaterThan(0);
+        expect(
+          (await fit(page)).scrollY,
+          `the page stands while the pane scrolls at ${width} px`
+        ).toBe(placed.scrollY);
+      }
     }
 
     await page.mouse.wheel(0, -2000);
@@ -1004,17 +1014,22 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     await shutDisplayMenu(page, head);
 
     await viewRow(page, seeded, seeded.mine).locator("time").first().click();
+    await openFootConversation(pane(page));
     await expect(pane(page).getByText("And the checkpoint stores it.")).toBeVisible();
     expect(await turnOrder(page)).toEqual([
       "Its own clock, one per mirror.",
       "And the checkpoint stores it.",
     ]);
     menu = await openDisplayMenu(page, "View", head);
-    await displayChoice(menu, "Thread order", "newest").click();
+    const newestFirst = displayChoice(menu, "Thread order", "newest");
+    await newestFirst.click();
+    await expect(newestFirst, "the reader's Thread order is Newest first").toBeChecked();
     await shutDisplayMenu(page, head);
-    await expect
-      .poll(() => turnOrder(page), "the turns after Newest first")
-      .toEqual(["And the checkpoint stores it.", "Its own clock, one per mirror."]);
+    await nextFrames(page);
+    expect(
+      await turnOrder(page),
+      "the foot keeps the turns oldest first after Newest first"
+    ).toEqual(["Its own clock, one per mirror.", "And the checkpoint stores it."]);
 
     await search.fill("clock");
     await sections.getByRole("button", { exact: true, name: "Mine" }).click();
