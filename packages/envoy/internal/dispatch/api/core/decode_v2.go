@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -262,7 +263,7 @@ func (schema *QuerySchema) collect(typ reflect.Type, index []int) error {
 			}
 			continue
 		}
-		if !PublicWireField(field) {
+		if !apiform.OnWire(field) {
 			continue
 		}
 		if !tagged {

@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"encoding/json"
 	"iter"
 	"maps"
 	"slices"
@@ -90,7 +91,8 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		"urgency": {values: pmdoc.AskUrgencyChoices, checks: []check{
 			{name: "a message's urgency", takes: core.ValidMessageUrgencyForTest},
 			{name: "an ask's urgency, where a blank one is none given", also: []string{""}, takes: func(value string) bool {
-				return askroutes.RefuseNewAsk(askroutes.CreateAskInput{Urgency: value}, false) == nil
+				_, err := askroutes.NewAskOf(askroutes.CreateAskInput{Urgency: value}, false)
+				return err == nil
 			}},
 			{name: "the Inbox's urgency filter", also: []string{core.QueryNone}, takes: func(value string) bool {
 				_, err := api.ParseInboxScopeFiltersForTest(api.InboxScopeFiltersForTest{Urgency: []string{value}})
@@ -107,9 +109,12 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		"PatchIssueV2Input.status":   nil,
 	}
 
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	documents, err := testserver.RenderedOpenAPI()
+	if err != nil {
+		t.Fatalf("render the documents: %v", err)
+	}
 	seen, offered, listing := map[string]bool{}, map[string]bool{"": true}, map[string]int{}
-	apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
+	readMembers := func(path string, node map[string]any) {
 		enum, _ := node["enum"].([]any)
 		for _, entry := range enum {
 			if value, isString := entry.(string); isString {
@@ -153,17 +158,27 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 					"name in alsoLists the value that it takes beside the set's, or say in openAPIMembersOfOtherSets what it holds", key, listed, want)
 			}
 		}
-	})
+	}
+	for _, document := range documents {
+		if document.Path == api.OpenAPIDocumentPath {
+			continue
+		}
+		var tree any
+		if err := json.Unmarshal(document.Bytes, &tree); err != nil {
+			t.Fatalf("read %s: %v", document.Path, err)
+		}
+		apitest.WalkOpenAPI(tree, "", readMembers)
+	}
 	for _, keys := range []iter.Seq[string]{maps.Keys(openAPIMembersOfOtherSets), maps.Keys(otherNames), maps.Keys(listsOfTheirOwn), maps.Keys(alsoLists)} {
 		for key := range keys {
 			if !seen[key] {
-				t.Errorf("the document has no string member %s, which this test names", key)
+				t.Errorf("the documents have no string member %s, which this test names", key)
 			}
 		}
 	}
 	for word, set := range sets {
 		if listing[word] == 0 {
-			t.Errorf("no member of the document lists the values of a %s, so this test proves nothing for it", word)
+			t.Errorf("no member of the documents lists the values of a %s, so this test proves nothing for it", word)
 		}
 		for _, check := range set.checks {
 			want := slices.Concat(set.values, check.also)
