@@ -120,9 +120,7 @@ begin
                     join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = s.repo and h.number = s.number
                     where s.repo = v_repo and s.number = p_number and ` + itemClaimInputsWhole + `
                     group by s.repo having not bool_or(` + itemClaimInputsDiffer + `))
-            -- A mark can be younger than that read, so its keys stay until the next settlement.
-            then array(select distinct k.key from public.pull_request_item_claim_marks m cross join lateral unnest(m.own_issue_keys) k(key)
-                where m.id = any(v_seen_ids) order by k.key)
+            then '{}'::text[]
             else array(select distinct k.key from (
                 select unnest(i.own_issue_keys) as key
                 union all

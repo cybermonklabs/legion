@@ -182,9 +182,7 @@ begin
             or h.head_ref is distinct from s.own_inputs->>'head_ref'
             or h.title is distinct from s.own_inputs->>'title'
             or h.read_inputs_digest is distinct from s.own_inputs->>'read_inputs_digest')))
-            -- A mark can be younger than that read, so its keys stay until the next settlement.
-            then array(select distinct k.key from public.pull_request_item_claim_marks m cross join lateral unnest(m.own_issue_keys) k(key)
-                where m.id = any(v_seen_ids) order by k.key)
+            then '{}'::text[]
             else array(select distinct k.key from (
                 select unnest(i.own_issue_keys) as key
                 union all

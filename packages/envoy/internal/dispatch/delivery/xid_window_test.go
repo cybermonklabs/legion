@@ -62,7 +62,7 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	}
 	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(6,
 		"the row's locked read of the issue it held, the row's upsert, "+
-			"the write phase's two parts: the write of the row's read inputs and the lock of both issues' owners, "+
+			"the write phase's two parts: the write of the row's read inputs, "+
 			"split before the owner retake is prepared, then one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
 			"the write of the delivery row's issue, and the COMMIT"))
@@ -100,11 +100,12 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(12,
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(13,
 		"the delivery's claim, the shared evidence lock and row's advisory lock in two parts, split before their locks are prepared, "+
 			"the read of the commit's holds, their delete, "+
-			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
-			"the write phase's two parts: the write of the row's read inputs, the attribution's claim and the lock of both issues' owners, "+
+			"the read of the row's stored spelling, the lock of both issues' owners, "+
+			"the row's locked read of the issue it held, the row's upsert, "+
+			"the write phase's two parts: the write of the row's read inputs and the attribution's claim, "+
 			"split before the owner retake is prepared, then one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
 			"the write of the delivery row's issue, and the COMMIT"))

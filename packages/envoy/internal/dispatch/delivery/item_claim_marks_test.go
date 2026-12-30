@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func claimMarkExec(t *testing.T, q interface {
+type claimMarkWriter interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}, sql string, args ...any) {
+}
+
+func claimMarkExec(t *testing.T, q claimMarkWriter, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(t.Context(), sql, args...); err != nil {
 		t.Fatal(err)

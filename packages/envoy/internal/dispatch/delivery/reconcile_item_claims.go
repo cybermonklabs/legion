@@ -82,10 +82,10 @@ const lockItemHeads = `
 	order by h.repo for no key update`
 
 func (r *Reconcile) storeObservedPullRequest(ctx context.Context, pull PullRequestKey, now time.Time, budget *callBudget) error {
-	if !budget.reserve(maxAttributionCalls) {
+	if !budget.reserve(observedItemReadCalls) {
 		return nil
 	}
-	defer budget.settle(maxAttributionCalls, maxAttributionCalls)
+	defer budget.settle(observedItemReadCalls, observedItemReadCalls)
 	_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, itemSpelling(pull.Repo), pull.Number, now, false)
 	return err
 }

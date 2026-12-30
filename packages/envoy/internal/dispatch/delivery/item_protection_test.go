@@ -641,14 +641,19 @@ func TestAnAnswerReadThroughAForkLeavesTheWordsUnread(t *testing.T) {
 				serveForkOf(t, fake, forkRepo, parentRepo)
 			}
 			fake.handle("GET /repos/"+from+"/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{pull}) })
-			fake.handle("GET /repos/"+from+"/pulls/941", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
-			fake.handle("GET /repos/"+from+"/pulls/941/commits", func(w http.ResponseWriter, _ *http.Request) {
-				mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "feat: work"}}})
-			})
+			for _, repo := range []string{forkRepo, parentRepo} {
+				fake.handle("GET /repos/"+repo+"/pulls/941", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
+				fake.handle("GET /repos/"+repo+"/pulls/941/commits", func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "feat: work\n\nDispatch: " + rig.own}}})
+				})
+			}
 			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
 			pulls, err := NewAttributor().ReadCommitPulls(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{}, from, sha, time.Now())
-			if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil || !pulls.Heads[0].itemEvidence.whole {
+			if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
 				t.Fatalf("read the pull request of the commit: %+v, %v", pulls, err)
+			}
+			if evidence := pulls.Heads[0].itemEvidence; !evidence.whole {
+				t.Fatalf("control: every commit was read, and the evidence holds whole: %t, commits read: %t", evidence.whole, evidence.commitsRead)
 			}
 			var answers HeadAnswers
 			answers.Add(pulls)

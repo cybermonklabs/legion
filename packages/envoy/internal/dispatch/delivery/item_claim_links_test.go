@@ -6,6 +6,13 @@ import (
 	"testing"
 )
 
+func citingDelivery(t *testing.T, q claimMarkWriter, number int, cited []string) {
+	t.Helper()
+	claimMarkExec(t, q, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
+			attribution_branch_keys, attribution_commit_keys)
+		values ($1, $2, 'Work', $3, 'octocat', '{}', $4, '{}', '{}')`, gadgetsRepo, number, firstSourceURL(number), cited)
+}
+
 func TestEveryAddressOfACitedIssueClaimsThePullRequest(t *testing.T) {
 	t.Parallel()
 	const number, cited = 906, "https://github.com/acme/gadgets/issues/60"
@@ -32,8 +39,7 @@ func TestEveryAddressOfACitedIssueClaimsThePullRequest(t *testing.T) {
 				if linkedFirst {
 					rig.link(t, hiddenIssue, tc.link)
 				}
-				claimMarkExec(t, rig.pool, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_cited_issues)
-					values ($1, $2, 'Work', $3, 'octocat', array[$4::text])`, gadgetsRepo, number, firstSourceURL(number), cited)
+				citingDelivery(t, rig.pool, number, []string{cited})
 				if !linkedFirst {
 					rig.link(t, hiddenIssue, tc.link)
 				}
@@ -90,8 +96,7 @@ func TestALinkedPullRequestIsHiddenUntilItsWordsAreRead(t *testing.T) {
 				rig.link(t, rig.own, tc.link)
 			}
 			if tc.cites {
-				claimMarkExec(t, rig.pool, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_cited_issues)
-					values ($1, $2, 'Work', $3, 'octocat', array[$4::text])`, gadgetsRepo, number, firstSourceURL(number), cited)
+				citingDelivery(t, rig.pool, number, []string{cited})
 			}
 			rig.settle(t)
 			var wordsUnread, named bool

@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -75,8 +76,7 @@ func TestANewHeadLocksEveryKeyOfItsWordsBeforeAnAddress(t *testing.T) {
 	rig := newItemProtectionRig(t)
 	const number, unmade = 934, "GDGT-900"
 	claimMarkExec(t, rig.pool, `alter table delivery_pull_requests disable trigger user`)
-	claimMarkExec(t, rig.pool, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_cited_issues)
-		values ($1, $2, 'Work', $3, 'octocat', array['https://github.com/acme/gadgets/issues/9'])`, gadgetsRepo, number, firstSourceURL(number))
+	citingDelivery(t, rig.pool, number, []string{"https://github.com/acme/gadgets/issues/9"})
 	claimMarkExec(t, rig.pool, `alter table delivery_pull_requests enable trigger user`)
 
 	holder, err := rig.pool.Begin(rig.ctx)
@@ -115,9 +115,11 @@ func TestTheWordsOfOnePullRequestTakeABoundedNumberOfLocks(t *testing.T) {
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	claimMarkExec(t, tx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, commit_keys, commit_trailer_keys)
 		select $1, $2, 'first', 'work', 'main', 'open', 'Work', array(select 'GDGT-' || n from generate_series(1000, 999 + $3::integer) n), '{}'`, gadgetsRepo, number, named)
-	claimMarkExec(t, tx, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_cited_issues)
-		select $1, $2, 'Work', $3, 'octocat', array(select 'https://github.com/acme/cited/issues/' || n from generate_series(1, $4::integer) n)`,
-		gadgetsRepo, number, firstSourceURL(number), named)
+	cited := make([]string, named)
+	for index := range cited {
+		cited[index] = fmt.Sprintf("https://github.com/acme/cited/issues/%d", index+1)
+	}
+	citingDelivery(t, tx, number, cited)
 	claimMarkExec(t, tx, `select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, number)
 	var keys, addresses int
 	if err := tx.QueryRow(rig.ctx, `select cardinality(unfound_issue_keys), cardinality(cited_addresses) from pull_request_items where repo = $1 and number = $2`,
