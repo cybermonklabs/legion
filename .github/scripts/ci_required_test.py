@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -586,17 +586,24 @@ service_test rule //packages/envoy/sub:smoke
 
 
 class GazelleInputsTest(unittest.TestCase):
+    def label_path(self, label):
+        for prefix in ('@@//', '@//', '//'):
+            label = label.removeprefix(prefix)
+        package, colon, name = label.partition(':')
+        return PurePosixPath(package, name if colon else PurePosixPath(package).name)
+
     def assert_named(self, paths):
         inputs = runpy.run_path(str(SCRIPT))['GAZELLE_INPUTS']
         env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
         with tempfile.TemporaryDirectory() as work:
             for path in paths:
+                self.assertTrue(path.parts and not path.is_absolute() and '..' not in path.parts, path)
                 Path(work, path).parent.mkdir(parents=True, exist_ok=True)
                 Path(work, path).touch()
             for args in (('init', '-q'), ('add', '-A')):
                 subprocess.run(['git', '-C', work, *args], env=env, check=True)
             listed = subprocess.check_output(['git', '-C', work, 'ls-files', '-z', '--', *inputs], env=env, text=True)
-        self.assertEqual(set(), set(paths) - set(listed.split('\0')))
+        self.assertEqual(set(), {str(path) for path in paths} - set(listed.split('\0')[:-1]))
 
     def test_gazelle_inputs_name_each_patch_of_gazelle_and_rules_go(self):
         patches = []
@@ -607,7 +614,7 @@ class GazelleInputsTest(unittest.TestCase):
                 if override['module_name'] in ('gazelle', 'rules_go'):
                     patches += override.get('patches', [])
         self.assertTrue(patches)
-        self.assert_named(['/'.join(filter(None, label.partition('//')[2].split(':'))) for label in patches])
+        self.assert_named([self.label_path(label) for label in patches])
 
     def test_gazelle_inputs_name_each_file_type_of_gazelle_files(self):
         calls = [{keyword.arg: keyword.value for keyword in node.keywords}
@@ -619,7 +626,7 @@ class GazelleInputsTest(unittest.TestCase):
         elsewhere = {'**/*.go', '**/BUILD', '**/BUILD.bazel'}
         include = set(ast.literal_eval(srcs.args[0]))
         self.assertLess(elsewhere, include)
-        self.assert_named([glob.replace('**/', prefix).replace('*', 'name')
+        self.assert_named([PurePosixPath(glob.replace('**/', prefix).replace('*', 'name'))
                            for glob in include - elsewhere for prefix in ('', 'deep/dir/')])
 
 
