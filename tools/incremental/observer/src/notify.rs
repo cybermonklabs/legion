@@ -8,8 +8,8 @@ use crate::world::{Call, World};
 use libc::*;
 use std::io::Error;
 use std::os::fd::AsRawFd;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -75,6 +75,7 @@ pub struct Watching {
 
 struct Shared {
     listener: i32,
+    hand_over: HandOver,
     world: Arc<World>,
     is_hasty: bool,
     done: AtomicBool,
@@ -82,20 +83,72 @@ struct Shared {
 
 extern "C" fn nothing(_: c_int) {}
 
-/// Serves the stops of a filter. With `hand_over`, a stopped thread gives its processor to the one that serves it, and
-/// gets it back (Linux 6.6). An older kernel refuses that, and the stops only cost more.
-pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize, hand_over: bool) -> Watching {
-    let listener = keeper.listener.as_raw_fd();
-    if hand_over {
-        unsafe { ioctl(listener, SET_FLAGS as _, SYNC_WAKE_UP) };
+/// Whether a stopped thread gives its processor to the one that serves it, and gets it back (Linux 6.6; an older kernel
+/// refuses that, and the stops only cost more). Where the work asks one call at a time, such a stop costs little more than half.
+/// Where several threads ask at once, the one that serves takes the next call instead of a pause, and the one that it let go
+/// waits behind it for the same processor. So this follows how often of late a call came while another one was served.
+struct HandOver {
+    listener: i32,
+    is_on: AtomicBool,
+    changes: Mutex<()>,
+    /// How many calls are served now.
+    served: AtomicU32,
+    /// How many of the last calls came beside another one, of [`ALL`].
+    beside: AtomicU32,
+}
+
+const ALL: u32 = 1024;
+
+impl HandOver {
+    fn new(listener: i32) -> Self {
+        let new = Self { listener, is_on: false.into(), changes: Mutex::new(()), served: 0.into(), beside: 0.into() };
+        new.change(true);
+        new
     }
+
+    fn change(&self, is_on: bool) {
+        // One that finds another one at it leaves this to the next call.
+        if let Ok(_alone) = self.changes.try_lock() {
+            self.is_on.store(is_on, Relaxed);
+            unsafe { ioctl(self.listener, SET_FLAGS as _, if is_on { SYNC_WAKE_UP } else { 0 }) };
+        }
+    }
+
+    /// A thread that serves took a call.
+    fn takes(&self) {
+        let is_beside = self.served.fetch_add(1, Relaxed) > 0;
+        // Two can write this at the same moment, and then one call does not count.
+        let old = self.beside.load(Relaxed);
+        let beside = old - old / 32 + if is_beside { ALL / 32 } else { 0 };
+        self.beside.store(beside, Relaxed);
+        let is_on = self.is_on.load(Relaxed);
+        if is_on != (beside < if is_on { ALL / 4 } else { ALL / 8 }) {
+            self.change(!is_on);
+        }
+    }
+
+    /// It is about to answer it. After the answer the same thread of the work could make its next call at once.
+    fn answers(&self) {
+        self.served.fetch_sub(1, Relaxed);
+    }
+}
+
+/// Serves the stops of a filter.
+pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize) -> Watching {
+    let listener = keeper.listener.as_raw_fd();
     unsafe {
         let mut action: sigaction = std::mem::zeroed();
         action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
         sigaction(wake(), &raw const action, std::ptr::null_mut());
     }
     let done = AtomicBool::new(false);
-    let shared = Arc::new(Shared { listener, world: world.clone(), is_hasty: is_hasty(), done });
+    let shared = Arc::new(Shared {
+        listener,
+        hand_over: HandOver::new(listener),
+        world: world.clone(),
+        is_hasty: is_hasty(),
+        done,
+    });
     let one = |_| {
         let shared = shared.clone();
         let (say, said) = std::sync::mpsc::channel();
@@ -120,6 +173,7 @@ impl Shared {
         while !self.done.load(Relaxed) {
             let mut call: Notif = unsafe { std::mem::zeroed() };
             if unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0 {
+                self.hand_over.takes();
                 self.answer(&call);
             } else if Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(self.listener, Duration::ZERO) {
                 return; // Since Linux 6.11 each try fails so from now on.
@@ -145,6 +199,7 @@ impl Shared {
         if told.is_some() && self.is_hasty {
             self.hold_fast(call.id);
         }
+        self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, so its call never ran.
         unsafe { ioctl(self.listener, SEND as _, &raw const answer) };
         if is_awaited {
@@ -227,5 +282,36 @@ impl Drop for Watching {
             }
             std::thread::sleep(Duration::from_micros(200));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_processor_is_handed_over_only_while_the_work_asks_one_call_at_a_time() {
+        let hand_over = HandOver::new(-1);
+        let is_on = || hand_over.is_on.load(Relaxed);
+        let one = || {
+            hand_over.takes();
+            hand_over.answers();
+        };
+        (0..1000).for_each(|_| one());
+        assert!(is_on(), "one call at a time");
+        // One in eight comes beside another one, as where a program starts a second one.
+        for _ in 0..200 {
+            (0..6).for_each(|_| one());
+            hand_over.takes();
+            one();
+            hand_over.answers();
+        }
+        assert!(is_on(), "seldom two");
+        hand_over.takes();
+        (0..100).for_each(|_| one());
+        assert!(!is_on(), "always two");
+        hand_over.answers();
+        (0..100).for_each(|_| one());
+        assert!(is_on(), "one call at a time again");
     }
 }

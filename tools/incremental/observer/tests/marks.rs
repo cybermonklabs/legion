@@ -1036,6 +1036,90 @@ fn nothing_is_of_a_program_where_the_client_does_not_answer_for_what_one_hands_t
     worker.end();
 }
 
+#[test]
+fn a_file_that_somebody_still_holds_at_the_look_is_not_of_the_start() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        ("it is mapped", &["map a.txt", "ready one"], &[]),
+        ("it is mapped and has no name any more", &["read b.txt", "map a.txt", "take a.txt", "ready one"], &[]),
+        ("it is on its way over a socket", &["send a.txt", "ready one"], &[]),
+        (
+            "an earlier unit sent it",
+            &["begin two", "send a.txt", "end two", "begin one", "read a.txt", "ready one"],
+            &[],
+        ),
+        ("a thread has it open in a table of its own", &["apart a.txt", "ready one"], &[]),
+        // The recorder let that call go on, and it is open a moment later.
+        ("a thread is opening one, and nobody can tell which", &["read a.txt", "opens pipe", "ready one"], &[]),
+        ("the process that forked the one of the unit has it open", &["hold a.txt", "forks one", "let-go"], &[]),
+        ("that one had it open", &["hold a.txt", "let-go", "forks one"], &["a.txt"]),
+        ("another unit beside it has it open", &["read a.txt", "beside a.txt", "forks one"], &["a.txt"]),
+    ];
+    let mut bad = Vec::new();
+    for is_accepted in [false, true] {
+        for (name, orders, wants) in cases {
+            let begins = orders.contains(&"begin one");
+            let forks = orders.iter().any(|order| order.starts_with("forks"));
+            // Without that the unit has nothing of what was used before it began.
+            if forks && !is_accepted {
+                continue;
+            }
+            let before: &[&str] = if forks || begins { &[] } else { &["begin one"] };
+            let after: &[&str] = if forks { &[] } else { &["end one"] };
+            let (at_start, _) = started(is_accepted, &[before, *orders, after].concat(), "one", &["a.txt", "b.txt"]);
+            if at_start != *wants {
+                bad.push(format!("{name}, {is_accepted}: {at_start:?}"));
+            }
+        }
+    }
+    // The program that the process runs is mapped too, and that alone says nothing.
+    let program = worker().to_str().expect("its path").to_owned();
+    let (at_start, _) = started(true, &["begin one", "ready one", "end one"], "one", &[&program]);
+    if at_start != [program] {
+        bad.push(format!("the program itself: {at_start:?}"));
+    }
+    assert_eq!(bad, Vec::<String>::new());
+}
+
+/// Whose use it is what a thread does changes where another process ends the unit that its own began.
+#[test]
+fn what_a_process_does_after_another_one_ended_its_unit_counts_for_the_next() {
+    let (scratch, settings) = ready("ended-by-another");
+    script(&scratch, "end", "test -e $M/end/one");
+    let mut worker = start(&settings, &scratch.at);
+    // It uses something in its first unit, so that it is known whose its uses are. And the unit of a process below it is still
+    // open when the first one ends, since else nobody has to ask whose a use is.
+    for order in ["begin one", "read c.txt", "begins three", "run ./end", "read b.txt", "begin two", "end two"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let mut lists = Lists::default();
+    let two = files(&lists.all(&worker.watched.seen("two", &[], &[])));
+    assert!(two.contains(&"b.txt".to_owned()), "{two:?}");
+    worker.end();
+}
+
+/// The same for a process below the one that makes the marks, which was at work for its unit before.
+#[test]
+fn what_a_helper_does_in_the_next_unit_counts_for_that_one() {
+    for accepted in [vec![], vec![observer::PLUG_IN.to_owned()]] {
+        let (scratch, mut settings) = ready("helper-goes-on");
+        settings.accepted = accepted;
+        let mut worker = start(&settings, &scratch.at);
+        for order in ["reader", "begin one", "ask c.txt", "end one", "begin two", "ask a.txt", "end two"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let mut lists = Lists::default();
+        let two = files(&lists.all(&worker.watched.seen("two", &[], &[])));
+        assert!(two.contains(&"a.txt".to_owned()), "{:?}: {two:?}", settings.accepted);
+        worker.end();
+    }
+}
+
+fn script(scratch: &Scratch, name: &str, lines: &str) {
+    scratch.write(name, &format!("#!/bin/sh\nM=$INCREMENTAL_MARK\n{lines}\n"));
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(scratch.at.join(name), mode).expect("a program");
+}
+
 /// Does these orders. Gives whether the unit `one` looked at this path, and the same once its record is made.
 fn looked_at(number: usize, orders: &[&str], file: &str, accepts: bool) -> (bool, bool) {
     let (scratch, mut settings) = ready(&format!("looked-at-{number}"));
@@ -1111,4 +1195,73 @@ fn a_unit_looked_at_a_path_whoever_did_it_for_it_and_whatever_was_there() {
     }
     let nothing = ["begin one", "end one"];
     assert!(looked_at(99, &nothing, "tool/x", false).0, "what it made itself is not noted, so nobody can tell");
+}
+
+/// The kernel makes a call only once the recorder has taken it. With many units at once a call waits for that, and its
+/// process can end meanwhile. Nobody can say then whose the call was, and it asked nothing.
+#[test]
+fn a_call_that_its_process_did_not_live_to_make_counts_for_nobody() {
+    for is_accepted in [false, true] {
+        let (scratch, mut settings) = ready(&format!("dies-{is_accepted}"));
+        settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
+        let mut worker = start(&settings, &scratch.at);
+        for order in ["begin one", "serve ours", "dies ours c.txt", "end one", "begin two", "read b.txt", "end two"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let mut lists = Lists::default();
+        let [one, two] = ["one", "two"].map(|unit| worker.watched.seen(unit, &[], &[]));
+        assert_eq!([&one.gaps, &two.gaps], [&Vec::<String>::new(); 2], "{is_accepted}");
+        let [one, two] = [one, two].map(|seen| files(&lists.all(&seen)));
+        assert!(one.contains(&"c.txt".to_owned()), "{is_accepted}: the calls that were made count: {one:?}");
+        assert!(!two.contains(&"c.txt".to_owned()), "{is_accepted}: {two:?}");
+        worker.end();
+    }
+}
+
+/// The other side of that: a call that the kernel made counts, also where its process ended right after it, and where a signal
+/// ended its wait and the kernel made it again.
+#[test]
+fn each_call_that_was_made_is_in_the_record_once() {
+    const MANY: usize = 300;
+    for (order, is_accepted) in ["leaves", "rings"].into_iter().flat_map(|order| [(order, false), (order, true)]) {
+        let (scratch, mut settings) = ready(&format!("{order}-{is_accepted}"));
+        settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
+        let mut wanted: Vec<String> = (0..MANY).map(|number| format!("many/{number}")).collect();
+        wanted.sort();
+        wanted.iter().for_each(|name| drop(scratch.write(name, "x\n")));
+        let mut worker = start(&settings, &scratch.at);
+        for order in ["begin one", &format!("{order} many {MANY}"), "end one"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let mut lists = Lists::default();
+        let one = worker.watched.seen("one", &[], &[]);
+        assert_eq!(one.gaps, Vec::<String>::new(), "{order} {is_accepted}");
+        let used: Vec<String> = files(&lists.all(&one)).into_iter().filter(|path| path.starts_with("many/")).collect();
+        assert_eq!(used, wanted, "{order} {is_accepted}");
+        worker.end();
+    }
+}
+
+/// The kernel gives the orphans of two works to the one program that records both. A unit left only those of its own.
+#[test]
+fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
+    for is_accepted in [false, true] {
+        let (there, settings) = ready(&format!("orphan-there-{is_accepted}"));
+        let line = "read go; (/bin/sh -c 'echo ok; exec sleep 3' &); read stop";
+        let mut other = Worker::start(&["/bin/sh", "-c", line], &there.at, &settings);
+        let (here, mut settings) = ready(&format!("orphan-here-{is_accepted}"));
+        settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
+        here.write("leave.sh", "(sleep 3 >/dev/null &)\n");
+        let mut worker = start(&settings, &here.at);
+        assert_eq!(worker.ask("begin one"), "ok");
+        assert_eq!(other.ask("go"), "ok");
+        for order in ["run /bin/true", "end one", "begin two", "runs /bin/sh leave.sh", "end two"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let [one, two] = ["one", "two"].map(|unit| worker.watched.seen(unit, &[], &[]).gaps);
+        assert_eq!(one, Vec::<String>::new(), "{is_accepted}");
+        assert!(two.iter().any(|gap| gap.starts_with("mark: it left the process ")), "{is_accepted}: {two:?}");
+        worker.end();
+        other.end();
+    }
 }

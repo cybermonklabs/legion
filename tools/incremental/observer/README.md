@@ -17,9 +17,10 @@ is ever there, and the look is the message:
 
 - `$INCREMENTAL_MARK/begin/<name>` just before a unit's work, `$INCREMENTAL_MARK/end/<name>` just after it.
 - `$INCREMENTAL_MARK/ready/<name>`, if it wants to, just before the unit's own code. What was used until then was used only to
-  start, and the client can ask which files these are (`Watched::at_start`). It can ask as well which files only some
-  programs used, such as a compiler's cache (`Watched::used_by`), and whether the unit looked at a path, whoever did it
-  (`Watched::looked_at`).
+  start, and the client can ask which files these are (`Watched::at_start`). A file that a process of the unit or of its
+  family still holds then is none of these, since a read of it can come later and does not stop. It can ask as well which
+  files only some programs used, such as a compiler's cache (`Watched::used_by`), and whether the unit looked at a path,
+  whoever did it (`Watched::looked_at`).
 - Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
 - `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
   `//pkg:target` is `%2F%2Fpkg%3Atarget`.
@@ -40,7 +41,8 @@ family: where the stack of a program begins says of which program a process is, 
 program and a fork keeps it. Where the kernel picks no places (`setarch -R`), what such a process does counts for all.
 
 A process that did something for one unit and lives on, such as a helper that answers over a pipe, can hand that to a later
-unit. So all that the first unit used counts for the later ones as well.
+unit. So all that the first unit used counts for the later ones as well. The same goes for a unit whose process ended without
+the end mark and left another one running.
 
 These make a record that is never used:
 

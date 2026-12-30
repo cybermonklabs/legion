@@ -17,7 +17,7 @@ use crate::cache::Cache;
 use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::own::{Doer, Owned, Owner, below, join, split, ups};
-use crate::span::{By, FILE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
+use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
 use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::borrow::Cow;
@@ -253,9 +253,11 @@ impl State {
         self.owned.owner(path, kind, target, &|by| self.spans.is_own(by, target))
     }
 
-    /// Who a thread is: whose use it is what it does, and which program it runs.
-    fn doer(&mut self, tid: i32) -> Doer {
-        Doer { span: self.spans.target(tid), program: self.spans.program(tid) }
+    /// Who a thread is: whose use it is what it does, and which program it runs. `None` where it ended before the kernel made
+    /// its call, so that it did nothing.
+    fn doer(&mut self, tid: i32) -> Option<Doer> {
+        let span = self.spans.target(tid);
+        (span != GONE).then(|| Doer { span, program: self.spans.program(tid) })
     }
 
     /// A program uses what the span itself did at a path. No question says so, but the look has to be known
@@ -310,7 +312,7 @@ impl World {
     /// Asks one question about a path, for the unit whose thread this is. Gives whether it is a new one for that unit.
     fn ask(&self, tid: i32, path: &[u8], kind: u8, look: Look) -> bool {
         let mut state = self.state();
-        let who = state.doer(tid);
+        let Some(who) = state.doer(tid) else { return false };
         let target = who.span;
         if self.gave_away.load(Relaxed) && mem::may_less(tid) {
             let what = "a process that took rights from itself asked for a path, and the client has these rights";
@@ -675,7 +677,7 @@ impl World {
     /// The same, where that is known and what is there was asked.
     fn make_new(&self, tid: i32, path: &[u8], is_link: bool) {
         let mut state = self.state();
-        let who = state.doer(tid);
+        let Some(who) = state.doer(tid) else { return };
         self.close(&mut state, path);
         self.close_listing(&mut state, path);
         if is_link {
@@ -697,7 +699,7 @@ impl World {
             self.look(tid, &end);
         }
         let mut state = self.state();
-        let who = state.doer(tid);
+        let Some(who) = state.doer(tid) else { return };
         let mut names = vec![path.to_vec(), end.clone()];
         for place in self.settle_file(&mut state, &end) {
             if state.spans.targets[who.span].has(&Item::Path(place, FILE)) {
@@ -740,7 +742,7 @@ impl World {
             self.names(tid, path); // only an empty directory goes
         }
         let mut state = self.state();
-        let who = state.doer(tid);
+        let Some(who) = state.doer(tid) else { return };
         if leads && state.owned.made_at(path).is_none() {
             self.close_below(&mut state, path); // paths such as `path/../file`, which lead nowhere afterwards
         }
@@ -813,7 +815,7 @@ impl World {
             self.names(tid, to); // it goes only over an empty one
         }
         let mut state = self.state();
-        let who = state.doer(tid);
+        let Some(who) = state.doer(tid) else { return };
         let target = who.span;
         let is_own = matches!(state.owner(from, LINK, target), Owner::Own);
         if is_dir && !is_own {
@@ -1134,7 +1136,12 @@ impl World {
             Ok((path, ends, is_whole)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
-                    self.state().spans.look(tid, &path);
+                    let look = self.state().spans.look(tid, &path);
+                    if let Some(look) = look {
+                        // Without the state, since a call that it waits for can need that to end.
+                        let held = mem::held(&look.of);
+                        self.state().spans.held(&look, held);
+                    }
                     return None;
                 }
                 if path == crate::child::CANARY.to_bytes() {
@@ -1683,9 +1690,16 @@ impl World {
             return;
         }
         for which in 0..many {
-            match mem::words::<2>(call.tid, at + which * step) {
-                Ok([0, _]) => {}
-                Ok([name, len]) => self.peer(call, name, len & 0xffff_ffff),
+            match mem::words::<6>(call.tid, at + which * step) {
+                Ok([name, name_len, _, _, parts, len]) => {
+                    if name != 0 {
+                        self.peer(call, name, name_len & 0xffff_ffff);
+                    }
+                    if parts != 0 && self.mark.is_some() {
+                        let files = mem::sent(call.tid, parts, len);
+                        self.state().spans.sends(files);
+                    }
+                }
                 Err(error) => return self.unread(call, error),
             }
         }
@@ -1935,7 +1949,7 @@ impl World {
     /// See [`crate::Watched::at_start`].
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         let state = self.state();
-        let Some((uses, open)) = state.spans.of_start(unit) else { return Vec::new() };
+        let Some((uses, held)) = state.spans.of_start(unit) else { return Vec::new() };
         let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
         let (mut early, mut late) = (BTreeSet::new(), BTreeSet::new());
         for (place, is_early) in uses {
@@ -1945,9 +1959,9 @@ impl World {
             }
             let now = || answer::stat(&had.path, true).ok().map(|there| (there.st_dev, there.st_ino));
             let file = had.stamp.map(|(stamp, _)| (stamp.dev, stamp.ino)).or_else(now);
-            // What can not be asked any more can be one of those that were open.
-            let is_open = file.map_or(!open.is_empty(), |file| open.contains(&file));
-            if is_early && !is_open {
+            // What can not be asked any more can be one of those that were held.
+            let is_held = file.map_or(!held.is_empty(), |file| held.contains(&file));
+            if is_early && !is_held {
                 early.insert(&had.path)
             } else {
                 late.insert(&had.path)
