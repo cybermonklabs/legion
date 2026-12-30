@@ -125,7 +125,7 @@ run_inventory() {
   local -a timeout_flags=(--kill-after=10s)
   # The warm workflow owns this process group and reaps it on cancellation or failure.
   if [[ -n $base_rules ]]; then timeout_flags+=(--foreground); fi
-  (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
+  (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 \
     timeout "${timeout_flags[@]}" 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
