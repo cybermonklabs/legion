@@ -357,6 +357,8 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 	case errors.Is(err, policy.ErrUnknownSecret):
 		writeError(w, http.StatusBadRequest, "UNKNOWN_SECRET", err.Error())
 		return
+	case refuseJudged(w, err):
+		return
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
 		writeProjectAccessUnavailable(w, "create request", err)
 		return
@@ -777,6 +779,8 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
+		return
+	case refuseJudged(w, err):
 		return
 	case errors.Is(err, requests.ErrMintFailed):
 		writeError(w, http.StatusBadGateway, "MINT_FAILED", err.Error())

@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/serviceends",
         "//packages/envoy/natsgrant",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -26,12 +27,15 @@ go_test(
         "read_test.go",
         "snapshot_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":natshold"],
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/openanswer",
+        "//packages/envoy/internal/cipher/store/serviceends",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

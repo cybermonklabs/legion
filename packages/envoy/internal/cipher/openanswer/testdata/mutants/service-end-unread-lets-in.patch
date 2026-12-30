@@ -1,0 +1,22 @@
+# service-end-unread-lets-in: a caller is let in while nobody can read whether it has ended.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndedServiceIsRefusedOnEveryRoute/nobody_can_read_the_ends
+--- a/packages/envoy/internal/cipher/openanswer/openanswer.go
++++ b/packages/envoy/internal/cipher/openanswer/openanswer.go
+@@ -11,7 +11,6 @@
+ 
+ import (
+ 	"context"
+-	"fmt"
+ 	"log/slog"
+ 	"net"
+ 	"net/http"
+@@ -109,7 +108,7 @@
+ 	ended, err := a.ends.Ended(ctx, origin)
+ 	switch {
+ 	case err != nil:
+-		return fmt.Errorf("%w: %w", serviceends.ErrUnjudged, err)
++		return nil
+ 	case ended[0]:
+ 		return serviceends.ErrEnded
+ 	}

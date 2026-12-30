@@ -30,6 +30,8 @@ type Enrollment struct {
 
 	Kind string
 
+	Pod string
+
 	Session string
 
 	Operator, Service, Subject, Issuer *string

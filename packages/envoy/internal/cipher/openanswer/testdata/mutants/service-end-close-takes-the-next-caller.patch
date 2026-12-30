@@ -1,0 +1,15 @@
+# service-end-close-takes-the-next-caller: a late close takes the connection from the next caller's answer.
+# package: ./internal/cipher/openanswer/
+# must fail: TestAConnectionIsClosedForTheAnswerItCarriesAlone/the_answer_of_the_next_caller
+--- a/packages/envoy/internal/cipher/openanswer/openanswer.go
++++ b/packages/envoy/internal/cipher/openanswer/openanswer.go
+@@ -173,9 +173,6 @@
+ func (r *request) close(origin serviceends.Origin) {
+ 	r.ending.Lock()
+ 	defer r.ending.Unlock()
+-	if r.over {
+-		return
+-	}
+ 	r.over = true
+ 	r.cancel(serviceends.ErrEnded)
+ 	if tcp, ok := r.conn.(interface{ SetLinger(seconds int) error }); ok {
