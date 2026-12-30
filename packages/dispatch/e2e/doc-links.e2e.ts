@@ -261,6 +261,7 @@ interface Run {
   readonly references: ReadonlySet<string>;
   readonly loads: Record<string, Load>;
   readonly loadFailures: string[];
+  nativeLinks: boolean;
   readonly marginStates: Record<string, "absent" | "open" | "shut">;
 }
 
@@ -524,14 +525,49 @@ async function liveFrame(opened: Opened, from: number, type: string, what: strin
     .toContain(type);
 }
 
+function fixtureHref(target: string, link: SeededPage["links"][number]): string {
+  const tail = link.written.slice(link.written.lastIndexOf("/") + 1);
+  switch (link.family) {
+    case "ask":
+      return `/issues/${target}/asks/${tail}`;
+    case "comment":
+      return `/issues/${target}/comments/${tail}`;
+    case "message":
+      return `/issues/${target}/messages/${tail}`;
+    case "summary":
+      return `/issues/${tail}`;
+    case "block":
+    case "document":
+      return `/projects/CORE/documents/${tail}`;
+  }
+}
+
+function comparableHref(
+  run: Run,
+  actual: string | null,
+  expected: string,
+  legacy: string | null
+) {
+  if (actual === expected || (!run.nativeLinks && actual === legacy)) return legacy;
+  return { actual, expected };
+}
+
+function documentDrawing(run: Run, link: DocLink | undefined, index: number): unknown {
+  const seed = run.world.first.links[index];
+  if (link === undefined || seed === undefined) return run.normalize(link);
+  const { anchor, title, written } = link;
+  const href = comparableHref(run, anchor.href, fixtureHref(run.world.target, seed), "");
+  return run.normalize({ anchor: { ...anchor, href }, title, written });
+}
+
 async function documentDrawn(run: Run, page: Page): Promise<unknown[]> {
   const links = await readDocLinks(page);
-  return links.map((link) => run.normalize(link));
+  return links.map((link, index) => documentDrawing(run, link, index));
 }
 
 function observedLink(run: Run, links: readonly DocLink[], index: number): Observed {
   const link = links[index];
-  return { drawing: run.normalize(link), titles: [link?.title?.text ?? null] };
+  return { drawing: documentDrawing(run, link, index), titles: [link?.title?.text ?? null] };
 }
 
 async function linkObserved(run: Run, page: Page, index: number): Promise<Observed> {
@@ -541,7 +577,7 @@ async function linkObserved(run: Run, page: Page, index: number): Promise<Observ
 function observedPointer(run: Run, reading: readonly Pointer[], block: string): Observed {
   const pointers = pointersByBlock(run, reading)[block] ?? [];
   return {
-    drawing: pointers.map((one) => run.normalize(one)),
+    drawing: pointerDrawings(run, block, pointers),
     titles: pointers.map((one) => one.text),
   };
 }
@@ -605,6 +641,23 @@ function pointersByBlock(run: Run, pointers: readonly Pointer[]): Record<string,
     blocks[block] = pointers.filter((pointer) => pointer.target?.includes(ask) === true);
   }
   return blocks;
+}
+
+function pointerDrawings(run: Run, block: string, pointers: readonly Pointer[]): unknown[] {
+  const path = `/issues/${run.world.first.issue}/asks/${run.world.first.blockAsks[block]}`;
+  return pointers.map((pointer) => {
+    if (pointer.kind === "link") return run.normalize(pointer);
+    return run.normalize({ ...pointer, href: comparableHref(run, pointer.href, path, null) });
+  });
+}
+
+function blockDrawings(
+  run: Run,
+  blocks: Readonly<Record<string, readonly Pointer[]>>
+): Record<string, unknown[]> {
+  return Object.fromEntries(
+    Object.entries(blocks).map(([block, pointers]) => [block, pointerDrawings(run, block, pointers)])
+  );
 }
 
 function linkIndex(run: Run, key: string): number {
@@ -691,11 +744,11 @@ function releasedHolds(run: Run) {
   return {
     document: ({ links }: Pick<EditorDrawing, "links">) =>
       same(
-        links.map((link) => run.normalize(link)),
+        links.map((link, index) => documentDrawing(run, link, index)),
         run.expected.document
       ),
     pointers: ({ pointers }: Pick<EditorDrawing, "pointers">) =>
-      same(normalizedLists(run, pointersByBlock(run, pointers)), run.expected.pointers),
+      same(blockDrawings(run, pointersByBlock(run, pointers)), run.expected.pointers),
     margin: ({ margin }: Pick<EditorDrawing, "margin">) => {
       const now = run.normalize(margin ?? {}) as Record<string, MarginCard>;
       const threads = marginUnlike(now, run.expected.margin, threadOf);
@@ -1106,16 +1159,17 @@ async function firstLoad(run: Run): Promise<void> {
       "the first document draws a paragraph of each seeded link, in its order"
     ).toEqual(world.first.links.map((link) => link.written));
     const s3Failures: string[] = [];
+    run.nativeLinks = links.some((link) => link.wrappedTitle);
     const titled = links.filter((link) => link.title !== null).length;
     scoped(run, s3Failures, titled > 0, "the document draws a title over at least one link");
-    run.written.drawings.document = links.map((link) => run.normalize(link));
+    run.written.drawings.document = links.map((link, index) => documentDrawing(run, link, index));
     const blocks = pointersByBlock(run, pointers);
     const unnamed = Object.entries(blocks)
       .filter(([block, drawn]) => !drawn.some((one) => one.text.includes(`block ${block} go`)))
       .map(([block]) => block);
     const named = `each ask block's #id draws the question it names (not ${unnamed.join(" ")})`;
     scoped(run, s3Failures, unnamed.length === 0, named);
-    run.written.drawings.pointers = normalizedLists(run, blocks);
+    run.written.drawings.pointers = blockDrawings(run, blocks);
 
     const margin = await marginDrawn(run, a.page);
     run.written.drawings.margin = margin;
@@ -1186,6 +1240,15 @@ async function firstLoad(run: Run): Promise<void> {
     run.written.steps.s3 = {
       document_links: links.length,
       margin_cards: drawnIds.length,
+      navigation: run.normalize({
+        links: links.map(({ anchor, title, wrappedTitle, written }) => ({
+          href: anchor.href,
+          title_href: title?.href ?? null,
+          wrapped_title: wrappedTitle,
+          written,
+        })),
+        pointers: blocks,
+      }),
       posts_mounted_once_opened: POST_KINDS.length,
       posts_mounted_through_the_load: 0,
       replied_card_thread: margin[String(run.normalize(world.replied.ask))]?.thread ?? null,
@@ -1273,7 +1336,7 @@ async function heldThenHidden(run: Run): Promise<void> {
     if (undrawn.length > 0) s4Failures.push(`${undrawn.length} links drew no text or target`);
     const untitled = held.filter((link) => link.title === null).length;
     scoped(run, s4Failures, untitled > 0, "a link draws no title while its read is held");
-    run.written.drawings.held = held.map((link) => run.normalize(link));
+    run.written.drawings.held = held.map((link, index) => documentDrawing(run, link, index));
     const marginDrawnAt = await heldBy(
       Date.now() + DRAW_MS,
       async () =>
@@ -1976,6 +2039,7 @@ test("c-doc-links: a document's link titles are read together, and a reference a
       loadFailures: [],
       loads,
       marginStates,
+      nativeLinks: false,
       mode: inputs.mode,
       network,
       normalize: normalizerOf(world.tokens),
