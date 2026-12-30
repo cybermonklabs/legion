@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { specFormRefusal } from "../../__tests__/spec-form-fixture";
 import { ApiError } from "../../api/client";
 import { leftOpenBy } from "../writes/keyed-write";
+import { refusalFrom } from "../writes/write-storage";
 import { answerFailure } from "./answer-failure";
 
 const DOUBT = "Dispatch has not confirmed your answer: it may have been saved.";
@@ -47,4 +48,15 @@ test.each([
     message: `${DOUBT} ${after}`,
     retryable: false,
   });
+});
+
+test("findings that main's build kept with their message alone are said by that message", () => {
+  const { message } = specFormRefusal();
+  const stored = refusalFrom(
+    { code: "SPEC_FORM", kind: "api", message, status: 422 },
+    "a-key",
+    { method: "POST" },
+    Date.now()
+  );
+  expect(answerFailure({ error: stored, method: "POST" })).toEqual({ message, retryable: false });
 });

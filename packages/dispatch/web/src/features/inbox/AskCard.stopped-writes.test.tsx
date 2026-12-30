@@ -9,6 +9,7 @@ import {
   answerAskHandOns,
   answerIssueComments,
 } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
@@ -166,7 +167,8 @@ test("a clarification the reader stopped says Retry asks again under its key, no
 
 test.each([
   { code: "FORBIDDEN", offered: 1, said: "Could not send your clarification.", status: 403 },
-  { code: "ISSUE_CLOSED", offered: 0, said: "Dispatch answers ISSUE_CLOSED", status: 409 },
+  { code: "ISSUE_CLOSED", offered: 1, said: "Could not send your clarification.", status: 409 },
+  { code: "CAP_EXCEEDED", offered: 0, said: "Dispatch answers CAP_EXCEEDED", status: 413 },
 ])(
   "a question back that Dispatch refuses with $code offers $offered Retry on the card",
   async ({ code, offered, said, status }) => {
@@ -483,5 +485,36 @@ test("a stopped upload's Retry after the card moves to another ask adds the file
     realClock();
     view.unmount();
     uploadArtifact.mockRestore();
+  }
+});
+
+test("a card drawn again while its Approve is out gives the findings and takes the focus when Dispatch refuses it", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({
+    answer: null,
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    state: "open",
+  });
+  const refused = Promise.withResolvers<never>();
+  const answerAsk = answerAskAnswers().mockImplementation(() => refused.promise);
+  const card = (time: number) => <AskCard ask={open} initialThread={thread(open, [])} key={time} />;
+  const { rerender, view } = renderCard(card(1));
+  const drawn = within(view.container);
+  try {
+    await user.click(await drawn.findByRole("radio", { name: "Approve" }));
+    await user.click(drawn.getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    rerender(card(2));
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => refused.reject(specFormRefusal()));
+    await waitFor(() =>
+      expect(drawn.getByLabelText("Reason (required)")).toHaveValue(
+        specFormRefusalBody.changes_reason
+      )
+    );
+    await waitFor(() => expect(drawn.getByRole("button", { name: "Answer" })).toHaveFocus());
+  } finally {
+    view.unmount();
   }
 });

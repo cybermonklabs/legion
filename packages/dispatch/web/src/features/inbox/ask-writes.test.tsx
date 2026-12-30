@@ -114,7 +114,6 @@ const INBOX_WRITES = [
   {
     answers: answerAskHandOns,
     doubt: "Dispatch has not confirmed the hand-on of this question: it may have been made.",
-    ends: refusedNamingNoKey(409, "ASK_NOT_OPEN", "only open asks may be handed to another person"),
     name: "hand-on",
     refusal: FORBIDDEN,
     useShown: (): ((ask: Ask) => ShownWrite) => {

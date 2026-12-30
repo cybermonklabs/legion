@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { onFakeClock } from "../../__tests__/fake-clock";
@@ -17,11 +17,13 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, answerAskRequest, api } from "../../api/client";
 import type { AskRead, InboxRow } from "../../api/types";
+import { resetFormRefusals } from "../doc/form-refusals";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { answerAskInput } from "./answer-ask";
+import { answerDraftsSignedIn, reloadAnswerDrafts } from "./answer-drafts";
 import { askCommentRequest } from "./ask-comment";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {
@@ -373,4 +375,240 @@ test("Discard in Pending changes ends the Inbox's words about a kept answer that
     expect(within(place).queryByRole("alert")).toBeNull();
     expect(place.textContent).not.toContain(UNSURE);
   });
+});
+
+const OWN_NOTE = "Only section 2, please.";
+const pane = () => screen.getByTestId("inbox-pane");
+const REFUSED_ROW = "dispatch.write:";
+
+async function leaveOwnAnswer(note: string, pick: "Approve" | "Request changes"): Promise<void> {
+  const user = userEvent.setup();
+  const reason = within(pane()).getByLabelText("Reason (required)");
+  await user.clear(reason);
+  await user.click(reason);
+  await user.paste(note);
+  await user.click(within(pane()).getByRole("radio", { name: pick }));
+}
+
+async function expectOwnAnswer(note: string, pick: "Approve" | "Request changes"): Promise<void> {
+  await waitFor(() => expect(pane().textContent).toContain(FINDINGS));
+  expect(within(pane()).getByRole("radio", { name: pick })).toBeChecked();
+  const label = pick === "Approve" ? "Note (optional)" : "Reason (required)";
+  expect(within(pane()).getByLabelText(label)).toHaveValue(note);
+}
+
+async function lookAway(): Promise<void> {
+  await selectAsk("ask-b");
+  await selectAsk("ask-a");
+}
+
+function storedRow(client: QueryClient): { readonly entry: string; readonly name: string } {
+  const name = `${REFUSED_ROW}${writesOf(client).rows()[0]?.key}`;
+  return { entry: window.sessionStorage.getItem(name) ?? "", name };
+}
+
+async function onReloadedPage(
+  { entry, name }: ReturnType<typeof storedRow>,
+  body: (place: HTMLElement, client: QueryClient) => Promise<void>,
+  ask: InboxRow = approval
+): Promise<ReturnType<typeof storedRow>> {
+  window.sessionStorage.setItem(name, entry);
+  resetFormRefusals();
+  reloadAnswerDrafts();
+  answerDraftsSignedIn("alice");
+  const client = signedInClient();
+  writesOf(client).resume("alice");
+  let left = { entry, name };
+  await onPage(
+    "the Inbox",
+    client,
+    async (place) => {
+      await body(place, client);
+      left = storedRow(client);
+    },
+    ask
+  );
+  return left;
+}
+
+test.each([
+  { note: OWN_NOTE, pages: [1], pick: "Approve", walk: "another question and back" },
+  { note: OWN_NOTE, pages: [0, 0], pick: "Approve", walk: "a reload" },
+  { note: OWN_NOTE, pages: [2, 1, 1], pick: "Approve", walk: "both, one after the other" },
+  {
+    note: `${OWN_NOTE}\n\n${specFormRefusalBody.changes_reason}`,
+    pages: [1, 1],
+    pick: "Request changes",
+    walk: "both, with their words above the findings",
+  },
+] as const)(
+  "the note and the choice that a person leaves after the findings stand as they left them: $walk",
+  async ({ note, pages, pick }) => {
+    answerDraftsSignedIn("alice");
+    let left = { entry: "", name: "" };
+    const lookAwayTimes = async (times: number) => {
+      for (let time = 0; time < times; time++) {
+        await lookAway();
+        await expectOwnAnswer(note, pick);
+      }
+    };
+    await withKeptAnswer(
+      "the Inbox",
+      async (place, answers, client) => {
+        answers.mockImplementation(() => Promise.reject(specFormRefusal()));
+        const retry = await within(place).findByRole("button", { name: "Retry" });
+        await userEvent.setup().click(retry);
+        await waitFor(() => expect(place.textContent).toContain(FINDINGS));
+        expectFindings(place);
+        await leaveOwnAnswer(note, pick);
+        await lookAwayTimes(pages[0]);
+        left = storedRow(client);
+      },
+      APPROVE
+    );
+    for (const times of pages.slice(1)) {
+      left = await onReloadedPage(left, async () => {
+        await expectOwnAnswer(note, pick);
+        await lookAwayTimes(times);
+      });
+    }
+  }
+);
+
+test("an Approve refused for the form of The Spec while another question is shown gives its findings once, after a reload", async () => {
+  answerDraftsSignedIn("alice");
+  const refused = Promise.withResolvers<never>();
+  answerAskAnswers().mockImplementation(() => refused.promise);
+  let left = { entry: "", name: "" };
+  await onPage(
+    "the Inbox",
+    signedInClient(),
+    async (place, client) => {
+      const user = userEvent.setup();
+      await user.click(await within(place).findByRole("radio", { name: "Approve" }));
+      await user.click(within(place).getByRole("button", { name: "Answer" }));
+      await waitFor(() => expect(writesOf(client).rows()).toHaveLength(1));
+      await selectAsk("ask-b");
+      await act(async () => refused.reject(specFormRefusal()));
+      await waitFor(() => expect(writesOf(client).rows()).toMatchObject([{ status: "refused" }]));
+      left = storedRow(client);
+    },
+    approval
+  );
+  left = await onReloadedPage(left, async (place) => {
+    await waitFor(() => expect(place.textContent).toContain(FINDINGS));
+    expectFindings(place);
+    await leaveOwnAnswer(OWN_NOTE, "Approve");
+  });
+  await onReloadedPage(left, () => expectOwnAnswer(OWN_NOTE, "Approve"));
+});
+
+test("a choice that the reader takes back after a reload is not filled again from the kept answer", async () => {
+  answerDraftsSignedIn("alice");
+  const several = inboxIssue("ask-a", "CORE-1", "Which formats?", {
+    multiple: true,
+    options: [{ label: "Text" }, { label: "Table" }],
+  });
+  const box = () => within(pane()).findByRole("checkbox", { name: "Text" });
+  let left = { entry: "", name: "" };
+  await withKeptAnswer(
+    "the Inbox",
+    async (_place, _answers, client) => {
+      expect(await box()).toBeChecked();
+      await userEvent.setup().click(await box());
+      expect(await box()).not.toBeChecked();
+      await lookAway();
+      expect(await box()).not.toBeChecked();
+      left = storedRow(client);
+    },
+    { ask: several, selected: ["Text"], text: "" }
+  );
+  await onReloadedPage(
+    left,
+    async () => {
+      expect(await box()).not.toBeChecked();
+    },
+    several
+  );
+});
+
+test("a kept answer refused because the question changed reads the question again once, however often its card is drawn", async () => {
+  await withKeptAnswer("the Inbox", async (place, answers, client) => {
+    const reads = spyOn(client, "invalidateQueries");
+    const readsAgain = () =>
+      reads.mock.calls.filter(
+        ([filters]) => JSON.stringify(filters?.queryKey) === '["ask-thread","ask-a"]'
+      ).length;
+    answers.mockImplementation(() =>
+      Promise.reject(new ApiError(409, { code: "ASK_EDITED", error: "the question changed" }))
+    );
+    const changed = "was not saved, because the question changed";
+    await userEvent.setup().click(await within(place).findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(place.textContent).toContain(changed));
+    expect(readsAgain()).toBe(1);
+    await lookAway();
+    await waitFor(() => expect(pane().textContent).toContain(changed));
+    await lookAway();
+    expect(readsAgain()).toBe(1);
+  });
+});
+
+test("a new change of an answer leaves an older refused change, whose words stand nowhere else, in Pending changes", async () => {
+  const given = { at: "2026-10-12T00:00:00Z", selected: [], text: "Ship it.", user: "alice" };
+  const answered: InboxRow = { ...asked, answer: given, state: "answered" };
+  const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  await withKeptWrite(
+    "a card of its own",
+    {
+      label: "Answer to “Which approach?”",
+      request: answerAskRequest("ask-a", answerAskInput(asked, [], "Ship it on Friday.", given)),
+      subject: "answer:ask-a",
+    },
+    async (place, client) => {
+      const user = userEvent.setup();
+      answers.mockImplementation(() =>
+        Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "not now" }))
+      );
+      await user.click(within(listed()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(listed().textContent).toContain("not now"));
+
+      answers.mockImplementation(() => new Promise<never>(() => {}));
+      await user.click(await within(place).findByRole("button", { name: "Change answer" }));
+      const field = within(place).getByLabelText("Your answer");
+      await user.clear(field);
+      await user.type(field, "Ship it on Monday.");
+      await user.click(within(place).getByRole("button", { name: "Save answer" }));
+      await waitFor(() =>
+        expect(
+          writesOf(client)
+            .rows()
+            .map(({ status }) => status)
+        ).toEqual(["refused", "sending"])
+      );
+    },
+    answered
+  );
+});
+
+test("findings about an older version, asked again from Pending changes, put nothing into the card", async () => {
+  const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  await withKeptWrite(
+    "the Inbox",
+    {
+      about: "artifact-1@2",
+      label: "Answer to “Approve the plan?”",
+      request: answerAskRequest("ask-a", answerAskInput(approval, ["Approve"], "")),
+      subject: "answer:ask-a",
+    },
+    async (place) => {
+      await within(place).findByRole("button", { name: "Retry" });
+      answers.mockImplementation(() => Promise.reject(specFormRefusal()));
+      await userEvent.setup().click(within(listed()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(listed().textContent).toContain(specFormRefusalBody.refusal));
+      expect(place.textContent).not.toContain(specFormRefusalBody.refusal);
+      expect(within(place).getByRole("radio", { name: "Approve" })).toBeChecked();
+      expect(within(place).getByLabelText("Note (optional)")).toHaveValue("");
+    },
+    approval
+  );
 });

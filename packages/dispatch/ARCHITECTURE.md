@@ -40,11 +40,11 @@ Each concern goes through one module (paths under `web/src/`):
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
   The alert of "Stop turn", the alert of a file's upload, and each alert and each row of the Inbox's list that takes its words from `stoppedNote` or `keptNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
-  Where the handler gave that answer after a doubt (`refusedByItsHandler`), each further try is refused too, so the alert and the row of Pending changes say the doubt and that answer, and offer no Retry.
-  A refusal that each repeat of the same request gets takes the Retry away without a doubt too: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is closed or was edited, and a version that is no longer the current one (`isPreconditionFailed`).
-  `retryCanHelp` answers for both, and the alerts and the rows ask it alone.
+  Where the handler gave that answer after a doubt, the alert and the row of Pending changes say the doubt and that answer, and the Retry goes by the answer as it does without a doubt.
+  A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, and a version that is no longer the current one (`isPreconditionFailed`).
+  So a closed issue and a resolved question keep the Retry, since the issue can open again and its questions with it, and a possible duplicate keeps it, since the other issue can be closed.
+  `retryCanHelp` answers for it, and the alerts and the rows ask it alone; the alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
   An alert with a short line of its own, such as the one of a reply, gives Dispatch's reason in its place where it offers no Retry (`failedWords`).
-  A PUT or a DELETE without a key is known by those codes alone, since Dispatch names no key on its answers, so after a doubt every other refusal of one keeps its Retry.
   The sentence on what a Retry does is left out for a hand-on and for a release of a claim (`repeatActsAgain`), since a second one can undo what somebody did in between.
   The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
   The row in Pending changes of any write that names a version which is no longer the current one (`isPreconditionFailed`), such as an upload or an edit of a comment, says so and offers no Retry, since the row can only send the same version again.
@@ -55,14 +55,25 @@ Each concern goes through one module (paths under `web/src/`):
   A refused row stays until the reader discards it or presses anew, or until a Retry lands, and each place that draws its subject says it, whichever place made the Retry.
   `useSubjectWrites` gives such a place the row, with a Retry where `retryCanHelp` allows one; `useHeldDecline` reads the row of a decline, and `useHeldRefusalOf` the one that a row of the Inbox's list says.
   A place keeps for itself only which refusal it has read aloud, as `AskRetryRefusals` does for the Inbox, so a refusal is one alert and is not read again after a reload.
-  A new press that stands for the refused one takes its row away (`replacesRefused`), but never a row in doubt; a text keeps the row, since the row holds the words.
-  The findings on the form of The Spec stay on a card as long as the row still has that refusal (`form-refusals.ts`), and are an alert each time a card draws them, since they change what the card has picked.
+  A new press that stands for the refused one takes its row away (`replacesRefused`), but never a row in doubt, and only where the words of the person stand somewhere else on the page: a request for changes and a changed answer keep their row, since the row alone holds the words.
+  The dialog of a decline is the exception to both: it keeps the refusal that it sent again, so its words stay while the Retry is out, and a new decline takes the place of a row in doubt too, since the dialog holds the note and a question is declined once.
+  The findings on the form of The Spec stay on a card as long as the row still has that refusal (`form-refusals.ts`), and are an alert each time a card draws them.
   `useKeyedWrite` keeps one link from a failed press to its row in Pending changes: the id of the row.
   A Retry of the alert reads that row first: it waits for a send of the row that is out, sends the row again where its refusal retries under its key, and otherwise takes the row's place under a new key.
   A Retry of the row that lands ends the alert, and so does a Discard; one that is refused or stopped gives the alert that ending.
   So neither place offers a write again that the other has made.
   A list that unsubscribes or unfollows its agents draws the press from the stored write (`useListedWrite`), not from the press of its own page, so its alert and its held buttons go by the same outcome as the row in Pending changes, also after a reload and after a Retry in either place.
   The list draws its newest refusal alone, and none that is older than a press it has seen taken since; the row stays until the reader retries it, discards it or presses the same agent again.
+
+- What a page does for a kept refusal: drawing only shows, and what belongs once is tied to the answer, with a mark in the row that it was done (`Writes.once`), since a page draws a row again at each visit and after each reload.
+  The first card that draws the findings on the form of The Spec takes that mark and writes the note and the choice together (`takeFormFindings`), so what the person changes afterwards stays as they left it.
+  The same mark guards the new read of a question that was edited, and a mark of its own guards the choice that is filled from the answer that was sent.
+  A new refusal of the row clears the first mark and keeps the second.
+  The box of Request changes on a document takes no mark: it has the findings as its first text at each opening.
+  The row also keeps which versions of the documents its press was about (`about`), written when the person presses and not again at a Retry, since a Retry under the same key can get the answer about the old versions.
+  A card and that box take the findings only where the page shows those versions; a place that shows others says nothing of them, unless the person pressed its Retry there (`keptOfVersions`), and Pending changes says them in either case.
+  A row without versions, which an older build kept, says its message and fills no box.
+  Rows and drafts belong to one tab (`sessionStorage`), so two tabs that draw the same question have a row, a mark, a note and a choice each, and neither changes those of the other.
 
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
 

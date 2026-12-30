@@ -21,6 +21,14 @@ export function keptAnswerText(body: unknown): string | undefined {
   return typeof text === "string" ? text : "";
 }
 
+export function firstAnswerOrNoWords(body: unknown): boolean {
+  const { expected_answer_at, text } = (body ?? {}) as {
+    readonly expected_answer_at?: unknown;
+    readonly text?: unknown;
+  };
+  return expected_answer_at === undefined || typeof text !== "string" || text.trim() === "";
+}
+
 export function keptAnswerPick(body: unknown): AnswerPick | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const { selected } = body as { readonly selected?: unknown };

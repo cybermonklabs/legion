@@ -4449,12 +4449,15 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
 
     await act(async () => {
       firstHandOn.reject(
-        new ApiError(403, { code: "FORBIDDEN", error: "you may not hand this question on" })
+        new ApiError(409, {
+          code: "ASK_NOT_OPEN",
+          error: "only open asks may be handed to another person",
+        })
       );
       await firstHandOn.promise.catch(() => undefined);
     });
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("you may not hand this question on");
+    expect(alert).toHaveTextContent("only open asks may be handed to another person");
     expect(rowIds()).toEqual(["ask-mine"]);
 
     getInbox.mockResolvedValue([handedBack]);
@@ -4571,12 +4574,15 @@ test("a hand-on Retry that lands takes its row out of the reader's list, though 
 
     await act(async () => {
       firstHandOn.reject(
-        new ApiError(403, { code: "FORBIDDEN", error: "you may not hand this question on" })
+        new ApiError(409, {
+          code: "ASK_NOT_OPEN",
+          error: "only open asks may be handed to another person",
+        })
       );
       await firstHandOn.promise.catch(() => undefined);
     });
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("you may not hand this question on");
+    expect(alert).toHaveTextContent("only open asks may be handed to another person");
     expect(rowIds()).toEqual(["ask-mine", "ask-other"]);
 
     getInbox.mockResolvedValue([handedBack, other]);
@@ -11651,13 +11657,16 @@ test("a hand-on from the column's card keeps its row while it is out after the s
 
     await act(async () => {
       refusal.reject(
-        new ApiError(403, { code: "FORBIDDEN", error: "you may not hand this question on" })
+        new ApiError(409, {
+          code: "ASK_NOT_OPEN",
+          error: "only open asks may be handed to another person",
+        })
       );
       await refusal.promise.catch(() => undefined);
     });
     await waitFor(() =>
       expect(within(shortRow("ask-a")).getByRole("alert")).toHaveTextContent(
-        "you may not hand this question on"
+        "only open asks may be handed to another person"
       )
     );
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -11666,7 +11675,7 @@ test("a hand-on from the column's card keeps its row while it is out after the s
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const refused = within(screen.getByTestId("inbox-pane")).getByRole("alert");
-    expect(refused).toHaveTextContent("you may not hand this question on");
+    expect(refused).toHaveTextContent("only open asks may be handed to another person");
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(2));
 
@@ -12589,7 +12598,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
     withoutKey: {
-      retry: false,
+      retry: true,
       said: 'Dispatch has not confirmed the hand-on of this question: it may have been made. Dispatch\'s last answer: "only open asks may be handed to another person".',
       status: 409,
     },
@@ -12622,6 +12631,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     code: "CAP_EXCEEDED",
     doubt: { made: "recorded", what: "your approval" },
     kept: {
+      about: "artifact-1@4",
       label: "Approval of spec.md",
       request: answerAskRequest("ask-c", answerAskInput(RETRY_APPROVAL, ["Approve"], "")),
       subject: "approval:ask-c",
@@ -12809,7 +12819,7 @@ for (const surface of INBOX_RETRY_SURFACES) {
         },
         {
           offers: false,
-          refusal: () => new ApiError(422, { code: surface.code, error: surface.words }),
+          refusal: () => new ApiError(413, { code: "CAP_EXCEEDED", error: surface.words }),
           text: said(surface.words),
         },
       ];

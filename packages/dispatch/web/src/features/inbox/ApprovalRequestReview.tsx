@@ -18,11 +18,14 @@ import {
   approvalDocuments,
   approvalRefusalRead,
   type FormRefusalPress,
+  keptOfVersions,
   pressOfKeptRetry,
   pressOn,
   requestRefusalKey,
   setFormRefusal,
   settlePress,
+  showFormRefusal,
+  showKeptRefusal,
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
@@ -30,12 +33,13 @@ import { reviewReadKeys } from "../doc/review-reads";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import {
   endedWithoutVerdict,
-  refusedForGood,
+  retryCanHelp,
   type WriteFailure,
   writeFailure,
 } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
 import { stillSendingText } from "../writes/write-words";
 import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";
@@ -150,7 +154,7 @@ export function approvalFailure(write: {
 }): WriteFailure {
   const { made, what } = APPROVAL_REQUEST_WORDS;
   const reason = approvalFailureReason(write.error);
-  return writeFailure(write, what, made, reason, refusedForGood(write.error) ? reason : undefined);
+  return writeFailure(write, what, made, reason, retryCanHelp(write.error) ? undefined : reason);
 }
 
 export const APPROVAL_SCOPE = "request-approval";
@@ -164,6 +168,10 @@ export function keptApprovalNote(kept: KeptEnding): string {
 
 export function approvalSubject(askId: string): string {
   return `approval:${askId}`;
+}
+
+function askEdited(error: Error): boolean {
+  return error instanceof ApiError && error.code === "ASK_EDITED";
 }
 
 function invalidateRequestDocuments(
@@ -206,20 +214,13 @@ export function ApprovalRequestReview({
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
+  const writes = useWrites();
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);
   const approveButton = useRef<HTMLButtonElement>(null);
   const keptNotice = useRef<HTMLDivElement>(null);
-  const keptRefused = (error: Error, row: number) => {
-    const press = pressOfKeptRetry(queryClient, row, refusalSurface, versions);
-    if (isSpecFormRefusal(error)) return setFormRefusal(formRefusalKey, { error, press, row });
-    settlePress(press);
-    if (error instanceof ApiError && error.code === "ASK_EDITED") {
-      invalidateRequestDocuments(queryClient, ask.approval);
-    }
-  };
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {
@@ -227,21 +228,30 @@ export function ApprovalRequestReview({
     label: (press) => `Approval of ${press.names}`,
     made: APPROVAL_REQUEST_WORDS.made,
     request: (press) => answerAskRequest(press.ask.id, answerAskInput(press.ask, ["Approve"], "")),
-    replacesRefused: true,
+    about: (press) => press.at.versions,
+    replacesRefused: () => true,
     scope: APPROVAL_SCOPE,
     subject: (press) => approvalSubject(press.ask.id),
-    onError: (error, press) => {
-      if (isSpecFormRefusal(error)) {
-        setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
-      }
-      if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        settlePress(press.at);
-        invalidateRequestDocuments(queryClient, press.ask.approval);
+    onError: (error, { ask: pressed, at }) => {
+      if (showFormRefusal(queryClient, requestRefusalKey(pressed.id), error, at)) return;
+      if (!askEdited(error)) return;
+      settlePress(at);
+      invalidateRequestDocuments(queryClient, pressed.approval);
+    },
+    onKeptRefusal: (error, row) => {
+      showKeptRefusal({
+        client: queryClient,
+        error,
+        key: formRefusalKey,
+        row,
+        surface: refusalSurface,
+      });
+      if (askEdited(error) && writes.once(row, "for its refusal")) {
+        invalidateRequestDocuments(queryClient, ask.approval);
       }
     },
-    onKeptRefusal: keptRefused,
     onKeptSuccess: (_result, write) => {
-      settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, versions));
+      settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, write.about));
       setFormRefusal(formRefusalKey, undefined);
       onAnswered(ask.id);
       invalidateRequestReviewReads(queryClient, ask, artifact);
@@ -269,7 +279,8 @@ export function ApprovalRequestReview({
           method: refusal === ownRefusal ? approve.method : undefined,
         });
   const pending = approve.isPending || approve.keptPending;
-  const kept = approve.kept?.refusal === formRefusal ? undefined : approve.kept;
+  const kept =
+    approve.kept?.refusal === formRefusal ? undefined : keptOfVersions(approve.kept, versions);
   const retryKept = kept?.retry;
   return (
     <>

@@ -9,11 +9,11 @@ import { stopTheLateWrite } from "./stop-late-write";
 import { userOnFakeClock } from "./user";
 
 const DENIED = "You may not do this";
-const CLOSED = "This issue is closed now";
+const LONG = "This text is too long";
 
 const ENDS = {
   denied: () => new ApiError(403, { code: "FORBIDDEN", error: DENIED }),
-  final: () => new ApiError(409, { code: "ISSUE_CLOSED", error: CLOSED }),
+  final: () => new ApiError(400, { code: "CAP_EXCEEDED", error: LONG }),
   refused: refusedBeforeKey,
   stopped: () => new NetworkError("/", new TypeError("lost")),
 } as const;
@@ -165,5 +165,5 @@ export async function walkKeptRefusals({
   expect(screen.queryByTestId("pending-writes")).toBeNull();
   const left = place()?.textContent ?? "";
   expect(left, "after Discard").not.toContain(doubt);
-  expect(left, "after Discard").not.toContain(CLOSED);
+  expect(left, "after Discard").not.toContain(LONG);
 }

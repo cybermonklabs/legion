@@ -452,7 +452,8 @@ test("a reply goes as written and its landing empties the box, and whitespace al
 
 test.each([
   { code: "FORBIDDEN", offered: 1, said: "Could not post your reply.", status: 403 },
-  { code: "ISSUE_CLOSED", offered: 0, said: "Dispatch answers ISSUE_CLOSED", status: 409 },
+  { code: "ISSUE_CLOSED", offered: 1, said: "Could not post your reply.", status: 409 },
+  { code: "CAP_EXCEEDED", offered: 0, said: "Dispatch answers CAP_EXCEEDED", status: 413 },
 ])(
   "a reply that Dispatch refuses with $code offers $offered Retry, beside the box and in Pending changes",
   async ({ code, offered, said, status }) => {

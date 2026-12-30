@@ -3505,3 +3505,41 @@ test("a reader of a name's prefix reads each write named under it, and hears of 
     writes.clear();
   }
 });
+
+test("what a page does once for a write is done once over a reload, and once more for a new refusal", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const refusal = { code: "FORBIDDEN", kind: "api", message: "not now", status: 403 } as const;
+    const sent = recordedKeys(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ code: "FORBIDDEN", error: "still not" }), {
+          headers: { "Content-Type": "application/json" },
+          status: 403,
+        })
+      )
+    );
+    try {
+      const before = resuming(tab, "a-key", { refusal, status: "refused" });
+      const id = row(before)?.id ?? 0;
+      expect(before.once(id, "for its refusal")).toBe(true);
+      expect(before.once(id, "for its refusal")).toBe(false);
+      expect(before.once(id, "for its body")).toBe(true);
+      await settle();
+
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      const again = row(after)?.id ?? 0;
+      expect(after.once(again, "for its refusal")).toBe(false);
+
+      after.retry(again);
+      await settle();
+      expect(sent.keys).toHaveLength(1);
+      expect(row(after)).toMatchObject({ refusal: { message: "still not" }, status: "refused" });
+      expect(after.once(again, "for its body")).toBe(false);
+      expect(after.once(again, "for its refusal")).toBe(true);
+    } finally {
+      sent.restore();
+      tab.close();
+    }
+  });
+});

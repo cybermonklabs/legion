@@ -5,7 +5,12 @@ import type { UserEvent } from "@testing-library/user-event";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
-import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -16,6 +21,7 @@ import type { Artifact } from "../../api/types";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalChip } from "./ApprovalChip";
+import { resetFormRefusals } from "./form-refusals";
 
 const awaiting: Artifact = {
   approval: { carries_version: null, latest_version: 3, state: "awaiting" },
@@ -85,18 +91,20 @@ test("a stopped approval that Pending changes sends again and Dispatch refuses f
 
 test.each([
   {
-    refused: new ApiError(409, { code: "VERSION_MOVED", error: "a newer version waits" }),
-    said: `${UNSURE} Dispatch's last answer: "a newer version waits".`,
-    why: "good",
+    refused: new ApiError(422, { code: "REVIEW_INVALID", error: "no review now" }),
+    retries: 1,
+    said: `${UNSURE} Dispatch's last answer: "no review now". With a Retry, it can be made twice.`,
+    why: "a reason that can pass",
   },
   {
     refused: specFormRefusal(),
+    retries: 0,
     said: `${UNSURE} ${specFormRefusalBody.error}`,
     why: "the form of The Spec",
   },
 ])(
-  "an approval that Dispatch refuses for $why after a doubt says both on the chip, with no Retry",
-  async ({ refused, said }) => {
+  "an approval that Dispatch refuses for $why after a doubt says both on the chip, with a Retry only where one can help",
+  async ({ refused, retries, said }) => {
     const reviews = answerArtifactReviews()
       .mockRejectedValueOnce(lost())
       .mockRejectedValueOnce(refusedBeforeKey());
@@ -109,8 +117,9 @@ test.each([
       await user.click(retryIn(chip) as HTMLElement);
       await tick(0);
       expect(reviews).toHaveBeenCalledTimes(3);
-      expect(within(chip).getByRole("alert").textContent).toBe(said);
-      expect(retryIn(chip)).toBeNull();
+      expect(within(chip).getByRole("alert").textContent).toBe(
+        `${said}${retries === 0 ? "" : "Retry"}`
+      );
     });
   }
 );
@@ -196,3 +205,138 @@ test("a kept approval that Dispatch refused does not come back when a refused Re
     expect(rows.map(({ label }) => label)).toEqual(["Change request on spec.md"]);
   });
 });
+
+const FORM_WORDS = "Dispatch refused this approval";
+
+async function openRequestChanges(chip: HTMLElement, user: UserEvent): Promise<HTMLElement> {
+  await user.click(within(chip).getByRole("button", { name: "Request changes" }));
+  return screen.getByRole("dialog", { name: "Request changes" });
+}
+
+const boxText = (dialog: HTMLElement) =>
+  (within(dialog).getByRole("textbox") as HTMLTextAreaElement).value;
+
+test.each([
+  {
+    about: "artifact-1@3",
+    filled: specFormRefusalBody.changes_reason,
+    says: true,
+    when: "this version",
+  },
+  { about: "artifact-1@2", filled: "", says: false, when: "an older version" },
+  { about: undefined, filled: "", says: true, when: "a version that its row does not name" },
+])(
+  "after a reload, findings about $when: the chip says them $says, and Request changes opens with them only for the version that has them",
+  async ({ about, filled, says }) => {
+    const reviews = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
+    const before = await keptBeforeReload({
+      about,
+      label: "Approval on spec.md",
+      request: createArtifactReviewRequest(awaiting.id, { state: "approved" }),
+      subject: `review:${awaiting.id}`,
+    });
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    const first = reloadWith(before.key, before.kept).client;
+    await onChip(first, async (chip, user) => {
+      reviews.mockImplementation(() => Promise.reject(specFormRefusal()));
+      await user.click(retryIn(chip) as HTMLElement);
+      await tick(0);
+      key = writesOf(first).rows()[0]?.key ?? "";
+      kept = keptWriteOf(key);
+      expect(kept.state).toMatchObject({ status: "refused" });
+    });
+
+    window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+    resetFormRefusals();
+    const second = signedInClient();
+    writesOf(second).resume("alice");
+    await onChip(second, async (chip, user) => {
+      await tick(0);
+      expect(chip.textContent?.includes(FORM_WORDS)).toBe(says);
+      expect(screen.getByTestId("pending-writes").textContent).toContain(FORM_WORDS);
+      for (let opened = 0; opened < 2; opened++) {
+        const dialog = await openRequestChanges(chip, user);
+        expect(boxText(dialog)).toBe(filled);
+        await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+        await tick(0);
+      }
+    });
+  }
+);
+
+test.each(["Approve", "another change request"] as const)(
+  "%s leaves an older refused change request, whose words stand nowhere else, in Pending changes",
+  async (press) => {
+    const reviews = answerArtifactReviews().mockImplementation(() => Promise.reject(refusedNow()));
+    const client = signedInClient();
+    const words = "Section 2 has no numbers.";
+    const request = async (chip: HTMLElement, user: UserEvent, reason: string) => {
+      const dialog = await openRequestChanges(chip, user);
+      await user.type(within(dialog).getByRole("textbox"), reason);
+      await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+      await tick(0);
+      return dialog;
+    };
+    await onChip(client, async (chip, user) => {
+      const dialog = await request(chip, user, words);
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await tick(0);
+      expect(writesOf(client).rows()).toMatchObject([{ status: "refused" }]);
+
+      reviews.mockImplementation(() => new Promise<never>(() => {}));
+      if (press === "Approve") {
+        await user.click(within(chip).getByRole("button", { name: "Approve" }));
+        await tick(0);
+      } else {
+        await request(chip, user, "Say who decides.");
+      }
+      const rows = writesOf(client).rows();
+      expect(rows.map(({ status }) => status)).toEqual(["refused", "sending"]);
+      expect(writesOf(client).requestOf(rows[0]?.id ?? 0)?.body).toMatchObject({ reason: words });
+    });
+  }
+);
+
+test.each(["the chip", "Pending changes"] as const)(
+  "a chip drawn again gives the findings of a stopped Approve that is sent again from %s",
+  async (from) => {
+    const reviews = answerArtifactReviews().mockImplementation(() => Promise.reject(lost()));
+    const client = signedInClient();
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const page = (chip: boolean) => (
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        {chip ? (
+          <div data-testid="chip">
+            <ApprovalChip artifact={awaiting} variant="header" />
+          </div>
+        ) : null}
+      </QueryClientProvider>
+    );
+    const view = render(page(true));
+    try {
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      await stopTheLateWrite(client);
+      view.rerender(page(false));
+      view.rerender(page(true));
+      await tick(0);
+
+      reviews.mockImplementation(() => Promise.reject(specFormRefusal()));
+      const place = screen.getByTestId(from === "the chip" ? "chip" : "pending-writes");
+      await user.click(retryIn(place) as HTMLElement);
+      await tick(0);
+      expect(within(screen.getByTestId("chip")).getByRole("alert").textContent).toBe(
+        specFormRefusalBody.error
+      );
+      expect(screen.getByTestId("pending-writes").textContent).toContain(FORM_WORDS);
+      const dialog = await openRequestChanges(screen.getByTestId("chip"), user);
+      expect(boxText(dialog)).toBe(specFormRefusalBody.changes_reason);
+    } finally {
+      view.unmount();
+      writesOf(client).clear();
+      realClock();
+    }
+  }
+);

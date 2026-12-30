@@ -2398,6 +2398,7 @@ for (const moved of [false, true]) {
     );
     const doc = artifact({ latest_version: 3, state: "awaiting" });
     const { key, kept } = await keptBeforeReload({
+      about: `${doc.id}@3`,
       label: "Approval on Design notes",
       request: createArtifactReviewRequest(doc.id, { state: "approved" }),
       subject: `review:${doc.id}`,

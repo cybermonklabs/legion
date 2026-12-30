@@ -11,7 +11,13 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteBounds, type WriteMethod, type WriteRequest } from "../../api/client";
+import {
+  api,
+  isSpecFormRefusal,
+  type WriteBounds,
+  type WriteMethod,
+  type WriteRequest,
+} from "../../api/client";
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
@@ -22,6 +28,7 @@ import {
   type KeyedPress,
   type KeyedWriteOptions,
   type SubjectWrites,
+  useDrawn,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
 import type { Write } from "../writes/write-store";
@@ -53,8 +60,9 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly request: (variables: TVariables) => WriteRequest<TData>;
   readonly write?: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
   readonly subject?: (variables: TVariables) => string;
+  readonly about?: (variables: TVariables) => string | undefined;
   readonly keepsRefusal?: boolean;
-  readonly replacesRefused?: boolean;
+  readonly replacesRefused?: (refused: unknown) => boolean;
   readonly removesRow?: (variables: TVariables) => boolean;
   readonly takesRow?: (variables: TVariables) => boolean;
   readonly onPress?: (variables: TVariables) => void;
@@ -86,20 +94,23 @@ export interface OutstandingAnswerWrite<TVariables> extends SubjectWrites {
 
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
-  surfaceOf: (press: TVariables) => OutstandingAnswerWriteOptions<TData, TVariables>
+  surfaceOf: (press: TVariables) => OutstandingAnswerWriteOptions<TData, TVariables>,
+  drawn: (press: TVariables) => boolean
 ): KeyedWriteOptions<TData, TVariables, AnswerAttempt> {
   const removes = (press: TVariables) => surfaceOf(press).removesRow?.(press) ?? true;
   return {
+    about: (press) => surfaceOf(press).about?.(press),
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
       keys: removes(press) ? inboxAsksKeys(queryClient) : [],
     }),
-    inline: (press) => surfaceOf(press).keepsRefusal !== true,
+    inline: (press, refusal) =>
+      surfaceOf(press).keepsRefusal !== true && (!isSpecFormRefusal(refusal) || drawn(press)),
     mutationKey: OUTSTANDING_ANSWER_KEY,
     label: (press) => surfaceOf(press).label(press),
     made: (press) => surfaceOf(press).made,
     refreshesUnanswered: (press) => surfaceOf(press).refreshesUnanswered?.(press) ?? false,
-    replacesRefused: (press) => surfaceOf(press).replacesRefused === true,
+    replacesRefused: (press, refused) => surfaceOf(press).replacesRefused?.(refused) === true,
     request: (press) => surfaceOf(press).request(press),
     subject: (press) => surfaceOf(press).subject?.(press),
     target: () => undefined,
@@ -182,8 +193,10 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
     }
     return options;
   };
-  const writes = useAskWrites(pressAsk, outstandingAnswerWrite(queryClient, surfaceOf), (askId) =>
-    drawn.has(askId)
+  const writes = useAskWrites(
+    pressAsk,
+    outstandingAnswerWrite(queryClient, surfaceOf, ({ ask }) => drawn.has(ask.id)),
+    (askId) => drawn.has(askId)
   );
   const { forgetLanded } = writes;
   const draw = useCallback(
@@ -352,8 +365,13 @@ export const AskReplyWritesContext = createContext<OutstandingAnswerWrites | und
 export function useOwnAnswerWrite<TData, TVariables extends AskPress>(
   options: OutstandingAnswerWriteOptions<TData, TVariables>
 ): OutstandingAnswerWrite<TVariables> {
+  const drawn = useDrawn(options.drawnFor);
   return useKeyedWrite({
-    ...outstandingAnswerWrite(useQueryClient(), () => options),
+    ...outstandingAnswerWrite(
+      useQueryClient(),
+      () => options,
+      (press) => drawn.current !== undefined && drawn.current === options.subject?.(press)
+    ),
     drawnFor: options.drawnFor,
     onKeptRefusal: options.onKeptRefusal,
     onKeptSuccess: options.onKeptSuccess,

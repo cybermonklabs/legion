@@ -124,7 +124,7 @@ export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
 
-function refusedByItsHandler(ending: Error): ending is ApiError {
+function refusedByItsHandler(ending: Error): boolean {
   return (
     ending instanceof ApiError &&
     !ending.beforeKey &&
@@ -141,32 +141,17 @@ const REFUSED_EVERY_TIME: ReadonlySet<string | undefined> = new Set([
   "ASK_CLOSED",
   "ASK_EDITED",
   "ASK_NOT_DECLINABLE",
-  "ASK_NOT_OPEN",
-  "ASK_RESOLVED",
   "CAP_EXCEEDED",
   "INVALID_ANSWER",
   "INVALID_ASK_BLOCK",
   "INVALID_MARKDOWN",
   "INVALID_OP",
-  "ISSUE_CLOSED",
   "NOT_ANSWERER",
-  "POSSIBLE_DUPLICATE",
   "PROJECTS_REQUIRED",
   "SNOOZE_INPUT",
   "SPEC_FORM",
   "TOKEN_PROJECTS_INPUT",
 ]);
-
-function refusedEveryTime(refusal: unknown): refusal is ApiError {
-  return (
-    isPreconditionFailed(refusal) ||
-    (refusal instanceof ApiError && REFUSED_EVERY_TIME.has(refusal.code))
-  );
-}
-
-export function refusedForGood(refusal: unknown): refusal is ApiError {
-  return refusedEveryTime(refusal) || (refusal instanceof ApiError && refusedByItsHandler(refusal));
-}
 
 export function endingOf<E>(ending: E, unseen: Unseen | undefined): E {
   if (unseen === undefined || !(ending instanceof Error)) return ending;
@@ -187,7 +172,10 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
 }
 
 export function retryCanHelp(refusal: unknown): boolean {
-  return !(refusedEveryTime(refusal) || (endedWithoutVerdict(refusal) && refusedForGood(refusal)));
+  return !(
+    isPreconditionFailed(refusal) ||
+    (refusal instanceof ApiError && REFUSED_EVERY_TIME.has(refusal.code))
+  );
 }
 
 export function failedWords(refusal: unknown, failed: string): string {
@@ -279,7 +267,7 @@ export function stoppedNote(
   made: string
 ): string | undefined {
   if (!(error instanceof Error) || !endedWithoutVerdict(error)) return undefined;
-  return method === undefined || refusedForGood(error)
+  return method === undefined || !retryCanHelp(error)
     ? doubtNote(what, made, error)
     : stoppedWriteNote(what, made, { method, repeatActsAgain, stopped: error });
 }

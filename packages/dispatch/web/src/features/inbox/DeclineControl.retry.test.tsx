@@ -280,7 +280,7 @@ test("a decline that Dispatch refuses for good after a doubt says both, with no 
     );
 
     declines.mockRejectedValueOnce(
-      new ApiError(409, { code: "ASK_NOT_OPEN", error: "the question is closed" })
+      new ApiError(409, { code: "ASK_ANSWERED", error: "the question is closed" })
     );
     await user.click(within(dialog).getByRole("button", { name: "Retry" }));
     await tick(0);

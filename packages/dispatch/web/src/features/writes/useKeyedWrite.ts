@@ -81,10 +81,11 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   readonly onEndedElsewhere?: (variables: TVariables, refusal?: Error) => void;
   readonly reread?: (variables: TVariables) => Promise<unknown>;
   readonly rereads?: (variables: TVariables) => QueryKey;
-  readonly replacesRefused?: (variables: TVariables) => boolean;
+  readonly replacesRefused?: (variables: TVariables, refused: unknown) => boolean;
   readonly keyed?: false;
   readonly stored?: false;
   readonly subject?: (variables: TVariables) => string | undefined;
+  readonly about?: (variables: TVariables) => string | undefined;
 } & SubjectWriteOptions<TData> &
   KeyedWriteMade<TData, TVariables> &
   KeyedWriteKind<TVariables, D, K>;
@@ -153,6 +154,7 @@ export interface KeptEnding {
 }
 
 export interface KeptSurfaceWrite extends KeptEnding {
+  readonly about?: string | undefined;
   readonly alert: boolean;
   readonly id: number;
   readonly body: unknown;
@@ -181,10 +183,16 @@ export function keptRefusedRow(
   );
 }
 
-function takeAwayRefused(writes: Writes, subject: string, anew: number | undefined): void {
+function takeAwayRefused(
+  writes: Writes,
+  subject: string,
+  made: number | undefined,
+  replaces: (body: unknown) => boolean
+): void {
   for (const row of writes.picked({ subject })) {
-    if (row.id === anew || row.status !== "refused" || row.claimed) continue;
-    if (!endedWithoutVerdict(row.refusal)) writes.supersede(row.id);
+    if (row.id === made || row.status !== "refused" || row.claimed) continue;
+    if (endedWithoutVerdict(row.refusal)) continue;
+    if (replaces(writes.requestOf(row.id)?.body)) writes.supersede(row.id);
   }
 }
 
@@ -274,6 +282,7 @@ export interface SubjectWrites {
   readonly stop: () => void;
   readonly kept: KeptSurfaceWrite | undefined;
   readonly keptPending: boolean;
+  readonly keptPendingId: number | undefined;
   readonly keptPendingRequest: WriteRequest | undefined;
 }
 
@@ -359,6 +368,7 @@ function pressCallbacks<TData, TVariables, TContext>(
 }
 
 export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = null, K = D>({
+  about,
   detail,
   drawnFor,
   endsWithSession,
@@ -394,6 +404,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   TContext
 > {
   const writes = useWrites();
+  const here = useDrawn(true);
   const ownKeys = useRef(new Set<string>());
   const failed = useRef<readonly FailedPress<TVariables>[]>([]);
   const newestMade = useRef<Press<TVariables> | undefined>(undefined);
@@ -418,11 +429,14 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       let { row } = press;
       setUnanswered(undefined);
       const spec = {
+        about: about?.(variables),
         detail: (detail === undefined ? null : detail(variables)) as D,
         endsWithSession,
         file: file?.(variables),
-        inline:
-          typeof inline === "function" ? (refusal: Error) => inline(variables, refusal) : inline,
+        inline: (refusal: Error, awaited: boolean) => {
+          if (inline === undefined || !(awaited || here.current === true)) return false;
+          return typeof inline === "function" ? inline(variables, refusal) : inline;
+        },
         issue,
         key,
         keyed,
@@ -474,8 +488,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       const anew = row === undefined;
       try {
         const answered = start();
-        if (anew && spec.subject !== undefined && replacesRefused?.(variables) === true) {
-          takeAwayRefused(writes, spec.subject, row);
+        if (anew && spec.subject !== undefined && replacesRefused !== undefined) {
+          takeAwayRefused(writes, spec.subject, row, (body) => replacesRefused(variables, body));
         }
         return answered.then((answer) => {
           if (answer === null) setUnanswered({ at: Date.now(), variables });
@@ -747,8 +761,6 @@ export function useSubjectWrites<TData>({
   onKeptRefusalRef.current = onKeptRefusal;
 
   const retries = hold?.retries;
-  const retriesRef = useRef(retries);
-  retriesRef.current = retries;
   const [surface] = useState<KeptRetrySurface>(() => ({ inRow: hold?.inRow ?? false }));
   useLayoutEffect(() => {
     if (retries === undefined || drawnFor === undefined) return undefined;
@@ -836,6 +848,7 @@ export function useSubjectWrites<TData>({
     const keptRequest = writes.requestOf(id);
     if (keptRequest === undefined) return undefined;
     return {
+      about: writes.picked({ id })[0]?.about,
       alert: id === aloudId,
       body: keptRequest.body,
       discard: () => {
@@ -881,5 +894,5 @@ export function useSubjectWrites<TData>({
       }),
     [tell, writes]
   );
-  return { kept, keptPending, keptPendingRequest, late, stop };
+  return { kept, keptPending, keptPendingId, keptPendingRequest, late, stop };
 }

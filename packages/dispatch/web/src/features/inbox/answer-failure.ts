@@ -1,5 +1,6 @@
 import {
   ApiError,
+  apiErrorCodeIn,
   apiErrorMessage,
   isCapExceeded,
   isSpecFormRefusal,
@@ -14,6 +15,8 @@ import {
   writeFailure,
 } from "../writes/keyed-write";
 import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
+
+const HELD_BY_THE_CARD: ReadonlySet<string> = new Set(["ASK_RESOLVED"]);
 
 const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
 
@@ -46,7 +49,9 @@ function cardReason(error: Error): string | undefined {
 }
 
 function dispatchReason(error: Error): string | undefined {
-  if (isSpecFormRefusal(error)) return `${error.refusal}\n${CARD_FORM_NEXT_STEP}`;
+  if (isSpecFormRefusal(error)) {
+    return error.refusal === undefined ? error.message : `${error.refusal}\n${CARD_FORM_NEXT_STEP}`;
+  }
   if (!isCapExceeded(error)) return undefined;
   const tried = endedWithoutVerdict(error) ? "The last try" : "Your answer";
   return apiErrorMessage(
@@ -61,7 +66,7 @@ export function answerFailure(answer: {
   readonly method: WriteMethod | undefined;
 }): WriteFailure {
   const closed = answer.closed === true && endedWithoutVerdict(answer.error);
-  return writeFailure(
+  const failure = writeFailure(
     answer,
     "your answer",
     "saved",
@@ -70,6 +75,9 @@ export function answerFailure(answer: {
       dispatchReason(answer.error) ??
       (closed ? ASK_FORM_WORDS.stopped.closed : undefined)
   );
+  return apiErrorCodeIn(answer.error, HELD_BY_THE_CARD)
+    ? { ...failure, retryable: false }
+    : failure;
 }
 
 export function keptAnswerNote(kept: KeptEnding, closed = false): string {

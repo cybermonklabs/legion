@@ -76,6 +76,8 @@ export interface WriteBase<D = unknown> {
   readonly made: string;
   readonly presentation: Presentation;
   readonly subject: string | undefined;
+  readonly about?: string | undefined;
+  readonly done?: readonly string[] | undefined;
   readonly target: string | undefined;
   readonly issue: string | undefined;
   readonly pressedAt: number;
@@ -96,6 +98,10 @@ export function isLive(write: Write): boolean {
   return write.status === "queued" || write.status === "sending" || write.status === "late";
 }
 
+export type OnceAct = "for its body" | "for its refusal";
+
+const FOR_ITS_REFUSAL: OnceAct = "for its refusal";
+
 export type RefusedWrite = Extract<Write, { readonly status: "refused" }>;
 
 export function newestOf<W extends Write>(rows: readonly W[]): W | undefined {
@@ -110,11 +116,13 @@ export function newestRefused(rows: readonly Write[]): RefusedWrite | undefined 
 }
 
 function baseOf<D>(write: Write<D>): WriteBase<D> {
-  const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
-  const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;
-  const { stored, subject, target, unseen, uploaded } = write;
+  const { about, detail, done, id, issue, joined, key, keyed, kind, label, login } = write;
+  const { made, presentation, pressedAt, pressedKey, resumed, retried, sent } = write;
+  const { signingOutElsewhere, stored, subject, target, unseen, uploaded } = write;
   return {
+    about,
     detail,
+    done,
     id,
     issue,
     joined,
@@ -243,7 +251,7 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
       }
   );
 
-type InlineRefusal = boolean | ((refusal: Error) => boolean | "claim");
+type InlineRefusal = boolean | ((refusal: Error, awaited: boolean) => boolean | "claim");
 
 type WriteShown =
   | {
@@ -259,6 +267,7 @@ interface WriteSpecBase<D, K> {
   readonly made?: string;
   readonly inline?: InlineRefusal;
   readonly subject?: string;
+  readonly about?: string;
   readonly refreshesUnanswered?: boolean;
   readonly rereads?: QueryKey;
   readonly target?: string;
@@ -559,6 +568,7 @@ export class Writes {
       turn: undefined,
       unkept: false,
       write: {
+        about: spec.about,
         detail: spec.detail,
         id: this.#nextId(),
         issue: spec.issue ?? issueOfPath(request?.path),
@@ -702,6 +712,20 @@ export class Writes {
     this.#advance(entry.write.target);
     this.#signOutEnded(entry);
     return true;
+  }
+
+  once(id: number, act: OnceAct): boolean {
+    const entry = this.#entries.get(id);
+    if (entry === undefined || entry.write.done?.includes(act) === true) return false;
+    this.#update(entry, { ...entry.write, done: [...(entry.write.done ?? []), act] });
+    return true;
+  }
+
+  refusedWith(refusal: unknown): RefusedWrite | undefined {
+    for (const { write } of this.#entries.values()) {
+      if (write.status === "refused" && write.refusal === refusal) return write;
+    }
+    return undefined;
   }
 
   supersede(id: number): boolean {
@@ -998,7 +1022,9 @@ export class Writes {
       turn: undefined,
       unkept: false,
       write: {
+        about: kept.about,
         detail,
+        done: kept.done,
         id: this.#nextId(),
         issue: kept.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
@@ -1305,13 +1331,15 @@ export class Writes {
       void askSignInAgain(this.#client);
       return;
     }
-    const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
+    const awaited = press !== undefined;
+    const inline =
+      typeof entry.inline === "function" ? entry.inline(refusal, awaited) : awaited && entry.inline;
     const stays = inline !== true && entry.write.presentation !== "quiet";
     const unseen = endedWithoutVerdict(refusal) ? entry.write.unseen : undefined;
-    entry.write = { ...entry.write, unseen };
+    const done = entry.write.done?.filter((act) => act !== FOR_ITS_REFUSAL);
+    entry.write = { ...entry.write, done, unseen };
     const refused: Write = { ...baseOf(entry.write), claimed: false, refusal, status: "refused" };
-    const claimed =
-      stays && ((inline === "claim" && press !== undefined) || this.#claimed(refused, refusal));
+    const claimed = stays && ((inline === "claim" && awaited) || this.#claimed(refused, refusal));
     const write = claimed ? { ...refused, claimed } : refused;
     if (stays) this.#update(entry, write);
     else this.#remove(entry);
@@ -1441,6 +1469,8 @@ export class Writes {
     const kept = this.#kept.keep({
       carried: this.#carried.get(write.key) ?? null,
       detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
+      ...(write.about === undefined ? {} : { about: write.about }),
+      ...(write.done === undefined ? {} : { done: write.done }),
       issue: write.issue ?? null,
       key: write.key,
       keyed: write.keyed,

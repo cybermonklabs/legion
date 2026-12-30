@@ -239,9 +239,9 @@ async function handTo(login: string, user: UserEvent = userEvent.setup()): Promi
 
 test.each([
   {
-    ending: "for good",
+    ending: "as closed",
     refusal: refusedNamingNoKey(409, "ASK_NOT_OPEN", "the question is closed"),
-    retries: false,
+    retries: true,
     said: `${UNSURE_HAND_ON} Dispatch's last answer: "the question is closed".`,
   },
   {
@@ -441,17 +441,17 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
         .setup()
         .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(2));
-      const words = "only open asks may be handed to another person";
+      const words = "bob cannot be asked this question";
       await act(async () => {
-        refused.reject(refusedNamingNoKey(409, "ASK_NOT_OPEN", words));
+        refused.reject(new ApiError(422, { code: "ASKED_OF_INVALID", error: words }));
       });
       await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
       const alert = screen.getByRole("alert");
       expect(alert.textContent).toContain(words);
       expect(control).toContainElement(alert);
-      expect(within(control).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(within(control).getByRole("button", { name: "Retry" })).toBeInTheDocument();
       const corner = screen.getByTestId("pending-writes");
-      expect(within(corner).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(within(corner).getByRole("button", { name: "Retry" })).toBeInTheDocument();
       expect(corner).not.toContainElement(alert);
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(

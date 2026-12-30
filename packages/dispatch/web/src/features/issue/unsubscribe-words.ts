@@ -4,7 +4,7 @@ import { sessionPart } from "../refs/AgentName";
 import {
   endedWithoutVerdict,
   type RetryWords,
-  refusedForGood,
+  retryCanHelp,
   retryNote,
   SendInterruptedError,
 } from "../writes/keyed-write";
@@ -66,9 +66,9 @@ export function unsubscribeFailure(error: unknown): string {
     return notSentSendNote({ made: DEFAULT_MADE, what: "your unsubscribe request" });
   }
   if (!(error instanceof Error) || !endedWithoutVerdict(error)) return UNSUBSCRIBE_NOT_TAKEN;
-  const next = refusedForGood(error)
-    ? lastAnswerText(error.message)
-    : retryNote(true, error, DEFAULT_MADE, UNSUBSCRIBE_RETRY_WORDS);
+  const next = retryCanHelp(error)
+    ? retryNote(true, error, DEFAULT_MADE, UNSUBSCRIBE_RETRY_WORDS)
+    : lastAnswerText(error.message);
   return `Your unsubscribe request may have been saved. ${next}`;
 }
 

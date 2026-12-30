@@ -82,6 +82,8 @@ export interface KeptWrite {
   readonly keyed: boolean;
   readonly made: string;
   readonly subject?: string;
+  readonly about?: string;
+  readonly done?: readonly string[];
   readonly detail: unknown;
 }
 
@@ -132,8 +134,10 @@ type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made"> & {
 };
 
 const keptEntryShape = shape.record({
+  about: shape.optional(shape.string),
   carried: shape.optional(shape.nullable(shape.oneOf(...WRITE_METHODS))),
   detail: shape.unknown,
+  done: shape.optional(shape.array(shape.string)),
   issue: shape.optional(shape.nullable(shape.string)),
   key: shape.string,
   keyed: shape.optional(shape.boolean),

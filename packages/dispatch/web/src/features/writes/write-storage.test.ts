@@ -8,7 +8,6 @@ import {
   endedWithoutVerdict,
   endingOf,
   notConfirmedRowNote,
-  refusedForGood,
   retriesUnderItsKey,
   retryCanHelp,
   retryNote,
@@ -422,7 +421,6 @@ test("a refusal kept by a build that stored no place of it comes back as one a R
   expect(beforeKey).toBe(true);
   const doubted = refusalFrom(older, KEY, KEYED, PRESSED_AT, "under-key");
   expect(retryCanHelp(doubted)).toBe(true);
-  expect(refusedForGood(refusalFrom(older, KEY, KEYED, PRESSED_AT))).toBe(true);
 });
 
 test("a press sent elsewhere and never under this key comes back as one whose Retry is a new write", () => {
@@ -547,4 +545,21 @@ test("a page with no storage keeps nothing and still asks before the tab is clos
   expect(page.load("alice")).toEqual([]);
   page.forget("out");
   expect(asks()).toBe(false);
+});
+
+test("what a write was about and what was done for it are kept, and an entry without them loads", () => {
+  const tab = keptTab();
+  try {
+    const page = tab.page();
+    page.keep(kept("whole", { about: "artifact-1@3", done: ["for its body"] }));
+    page.keep(kept("older"));
+    expect(tab.page().load("alice")).toMatchObject([
+      { about: "artifact-1@3", done: ["for its body"], key: "whole" },
+      { key: "older" },
+    ]);
+    expect(tab.kept("older")).not.toHaveProperty("about");
+    expect(tab.kept("older")).not.toHaveProperty("done");
+  } finally {
+    tab.close();
+  }
 });

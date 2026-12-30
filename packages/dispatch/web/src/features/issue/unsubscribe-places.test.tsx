@@ -68,7 +68,6 @@ const NEW_REQUEST = "A Retry makes a new request, which also ends a subscription
 const PERHAPS_NEW = "A Retry can make a new request, which also ends a subscription made since.";
 
 const LOST = "Your unsubscribe request may have been saved.";
-const REFUSED_LAST = 'Dispatch\'s last answer: "refused".';
 
 const ISSUE: IssueDetails = { ...issueDetails(), artifacts: [] };
 
@@ -748,7 +747,7 @@ test.each(
 );
 
 test.each(LISTS)(
-  "$name still says that a request may have been saved, and offers no Retry, where the Retry after a refused repeat is refused for good",
+  "$name still says that a request may have been saved where the Retry after a refused repeat is refused too",
   async (place) => {
     answer = lost;
     const page = await place.open();
@@ -766,9 +765,8 @@ test.each(LISTS)(
       await tick(1_000);
       expect(sent).toHaveLength(first + 1);
       expect(sent.at(-1)?.key).not.toBe(sent[0]?.key);
-      expect(alertText(page)).toBe(`${LOST} ${REFUSED_LAST}`);
-      expect(within(page.container).queryByRole("button", { name: "Retry" })).toBeNull();
-      expect(pendingRows(page)).toEqual([notConfirmed(place, REFUSED_LAST)]);
+      expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
+      expect(pendingRows(page)).toEqual([notConfirmed(place, NEW_REQUEST)]);
     } finally {
       realClock();
       page.close();
@@ -822,7 +820,7 @@ test.each([
   {
     answers: [lost, refusedBeforeKey("SESSION_SCOPE", 403), refusedWith("NOT_REMOVABLE", 409)],
     ending: "may have been saved and whose Retry under a new key was refused",
-    row: notConfirmed(ON_ISSUE, REFUSED_LAST),
+    row: notConfirmed(ON_ISSUE, NEW_REQUEST),
   },
   {
     answers: [lost, refusedBeforeKey("SESSION_SCOPE", 403), lost],
@@ -1381,7 +1379,7 @@ test.each([
 ] as const)(
   "a press that the earlier release kept may have been saved, also after two reloads, where Dispatch refuses its repeat with %s",
   async (code, status) => {
-    const line = notConfirmed(ON_ISSUE, REFUSED_LAST);
+    const line = `Not confirmed: Unsubscribe requested for Planner from CORE-1 — it may have been saved. ${NEW_REQUEST}`;
     answer = lost;
     keepEarlierPress({ ...ON_ISSUE, name: "the issue page" }, { status: "sending" });
     let page: RenderResult | undefined;
@@ -1400,7 +1398,6 @@ test.each([
       reloadKeepingWrites(page.unmount);
       page = takeUpKeptWrites();
       expect(pendingLines()).toEqual([line]);
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     } finally {
       realClock();
       page?.unmount();

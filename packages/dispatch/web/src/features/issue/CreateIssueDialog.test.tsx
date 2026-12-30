@@ -730,7 +730,7 @@ test("a create in doubt gives Dispatch's last answer, and offers no Retry once D
   const endings = [
     new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")),
     refusedBeforeKey(),
-    new ApiError(422, { code: "SPEC_TOO_LARGE", error: "the spec is too large" }),
+    new ApiError(413, { code: "CAP_EXCEEDED", error: "the spec is too large" }),
   ];
   const view = renderDialog(userOnFakeClock(), async (_input, bounds) => {
     bounds.sent?.({ method: "POST", path: "/api/v1/issues" });

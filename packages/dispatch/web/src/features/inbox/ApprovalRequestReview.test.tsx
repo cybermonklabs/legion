@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -638,6 +638,7 @@ for (const moved of [true, false]) {
     const doc = leadDocument();
     const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
     const { key, kept } = await keptBeforeReload({
+      about: "artifact-1@4,artifact-v@2",
       label: "Approval of spec.md and verification.md",
       request: answerAskRequest(ask.id, {
         expected_edited_at: ask.edited_at,
@@ -724,19 +725,22 @@ for (const moved of [true, false]) {
 async function withKeptApproval(
   body: (page: {
     readonly client: QueryClient;
+    readonly drawAgain: () => void;
     readonly place: () => HTMLElement;
     readonly sent: ReturnType<typeof answerAskAnswers>;
-  }) => Promise<void>
+  }) => Promise<void>,
+  about = "artifact-1@4,artifact-v@2"
 ): Promise<void> {
   const ask = approvalRow();
   const sent = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
   const { key, kept } = await keptBeforeReload({
+    about,
     label: "Approval of spec.md",
     request: answerAskRequest(ask.id, answerAskInput(ask, ["Approve"], "")),
     subject: approvalSubject(ask.id),
   });
   const { client, writes } = reloadWith(key, kept);
-  const page = render(
+  const drawing = (time: number) => (
     <QueryClientProvider client={client}>
       <PendingWritesIndicator />
       <div data-testid="column">
@@ -744,15 +748,18 @@ async function withKeptApproval(
           artifact={leadDocument()}
           ask={ask}
           documents={waitingDocuments}
+          key={time}
           onAnswered={() => undefined}
         />
       </div>
     </QueryClientProvider>
   );
+  let times = 1;
+  const page = render(drawing(times));
   try {
     const place = () => screen.getByTestId("column");
     await within(place()).findByRole("button", { name: "Retry" });
-    await body({ client, place, sent });
+    await body({ client, drawAgain: () => page.rerender(drawing(++times)), place, sent });
   } finally {
     page.unmount();
     writes.clear();
@@ -789,5 +796,42 @@ test.each([...FINAL_REFUSALS])(
       expect(within(row).queryByRole("button", { name: "Retry" })).toBeNull();
       expect(within(row).getByRole("button", { name: "Discard" })).toBeInTheDocument();
     });
+  }
+);
+
+test("a kept Approve refused because the request changed reads its documents again once, however often it is drawn", async () => {
+  await withKeptApproval(async ({ client, drawAgain, place, sent }) => {
+    const reads = spyOn(client, "invalidateQueries");
+    const readsAgain = () =>
+      reads.mock.calls.filter(
+        ([filters]) => JSON.stringify(filters?.queryKey) === '["artifact","artifact-1"]'
+      ).length;
+    sent.mockImplementation(() =>
+      Promise.reject(new ApiError(409, { code: "ASK_EDITED", error: "the question changed" }))
+    );
+    await userEvent.setup().click(within(place()).getByRole("button", { name: "Retry" }));
+    await within(place()).findByRole("alert");
+    expect(readsAgain()).toBe(1);
+    drawAgain();
+    await within(place()).findByRole("button", { name: "Discard" });
+    drawAgain();
+    expect(readsAgain()).toBe(1);
+  });
+});
+
+test.each([
+  { from: "the card", says: true },
+  { from: "Pending changes", says: false },
+] as const)(
+  "findings about an older version of the request, asked again from $from: the card says them $says",
+  async ({ from, says }) => {
+    await withKeptApproval(async ({ place, sent }) => {
+      sent.mockImplementation(() => Promise.reject(specFormRefusal()));
+      const row = () => within(screen.getByTestId("pending-writes")).getByRole("listitem");
+      const pressed = from === "the card" ? place() : row();
+      await userEvent.setup().click(within(pressed).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(row().textContent).toContain(specFormRefusalBody.refusal));
+      expect(place().textContent?.includes(specFormRefusalBody.refusal)).toBe(says);
+    }, "artifact-1@3,artifact-v@2");
   }
 );
