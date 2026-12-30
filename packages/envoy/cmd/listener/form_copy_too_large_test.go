@@ -120,7 +120,7 @@ func TestAHandOverEndsAMessageItCannotCopyAndMovesTheNext(t *testing.T) {
 
 // TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender holds the kept walk over a copy whose forward
 // does not fit: the walk ends that copy at once as it ends an expired one, telling whoever its sender's
-// kind has to be told, and forwards the next copy.
+// kind has to be told, and forwards the next copy. The end counts its dead letter and no expiry.
 func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 	t.Parallel()
 	const role, previous, holder, sender = "form-walk", "ses_form_walk_old", "ses_form_walk_new", "ses_form_walk_sender"
@@ -142,6 +142,7 @@ func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
 			ctx := testwait.Context(t)
 			cfg := harness.config
+			cfg.outcomes = newDeliveryOutcomes(harness.metrics)
 			cfg.roleKeptExpiredUnaccounted = harness.metrics.NewCounter(hourExpiredUnaccounted, "test")
 			release, held := cfg.roleKeepDrains.hold(ctx, role)
 			if !held {
@@ -252,6 +253,7 @@ func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 				t.Errorf("%v copies ended telling no one, want %d", got, row.unspoken)
 			}
 			requireOriginCopiesEnded(t, harness, "ERROR", originCopyDrain, refused, 1)
+			requireCounts(t, harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): float64(row.letters), outcomeSeries(outcomeExpired): 0, expirySeries(expiryKeptHour): 0})
 		})
 	}
 }

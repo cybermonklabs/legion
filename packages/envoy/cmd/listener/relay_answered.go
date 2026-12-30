@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
@@ -96,7 +97,7 @@ func (m *sessionRelays) holdsAnswer(frame *relayFrame) bool {
 	if frame.write.first && frame.write.err != nil && m.expiryAnswerMarked(sessionID) && m.reserveAnswerLocked(sessionID, key) {
 		held := m.heldAnswers[sessionID][key]
 		held.frame = frame
-		if m.lastTries && !held.lastTried {
+		if m.lastTries != nil && m.lastTries.Err() == nil && !held.lastTried {
 			m.tryLastLocked(held)
 		}
 		return true
@@ -148,10 +149,13 @@ func (m *sessionRelays) answerAgainLocked(frame *relayFrame) {
 	m.lines.Go(func() { m.acknowledgeAnswered(frame) })
 }
 
-func (m *sessionRelays) retryHeldAnswers() {
+func (m *sessionRelays) retryHeldAnswers(stop context.Context) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	m.lastTries = true
+	m.lastTries = stop
+	if stop.Err() != nil {
+		return
+	}
 	for _, answers := range m.heldAnswers {
 		for _, held := range answers {
 			if held.frame != nil {
@@ -159,12 +163,6 @@ func (m *sessionRelays) retryHeldAnswers() {
 			}
 		}
 	}
-}
-
-func (m *sessionRelays) endLastTries() {
-	m.framesMu.Lock()
-	defer m.framesMu.Unlock()
-	m.lastTries = false
 }
 
 func (m *sessionRelays) tryLastLocked(held *heldRelayAnswer) {
