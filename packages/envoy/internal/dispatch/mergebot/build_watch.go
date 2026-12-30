@@ -24,6 +24,7 @@ type buildWatched struct {
 	manager     map[string]map[string]BuildJob
 	workerLists map[string]bool
 	retired     map[string]bool
+	restoreGone map[string]map[string]bool
 	reads       map[string]buildReadMark
 }
 
@@ -72,6 +73,9 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 // worker, until ctx ends. Each change of a Job or pod of a run that Dispatch reads calls wake.
 // Before the worker watches open, it reads from the journal each run that has no result, so a
 // worker's delete of such a run's Job and pods keeps what Dispatch saw of them for the run's read.
+// While that read runs, the manager's watch keeps the last version of each Job deleted on the
+// manager, and after it keeps those only for the runs read. A complete or failed version of a
+// Job on the manager stays against a later version of the same Job that is neither.
 // Until each worker's first read of its Jobs and of its pods ends, a run whose Jobs ended with no
 // worker evidence waits, up to its Jobs' deadline and end grace; the end of each such first read
 // calls wake. After a lost connection, a watch reads its objects once and opens again after the
@@ -97,12 +101,25 @@ func (t *BuildTester) Watch(ctx context.Context, wake func()) {
 
 func (t *BuildTester) restoreRuns(ctx context.Context) bool {
 	t.mu.Lock()
-	t.watchedLocked().retired = map[string]bool{}
+	w := t.watchedLocked()
+	w.retired, w.restoreGone = map[string]bool{}, map[string]map[string]bool{}
 	t.mu.Unlock()
 	defer func() {
 		t.mu.Lock()
-		t.watchedLocked().retired = nil
-		t.mu.Unlock()
+		defer t.mu.Unlock()
+		w := t.watchedLocked()
+		for token, uids := range w.restoreGone {
+			if w.tokens[token] {
+				continue
+			}
+			for uid := range uids {
+				delete(w.manager[token], uid)
+			}
+			if len(w.manager[token]) == 0 {
+				delete(w.manager, token)
+			}
+		}
+		w.retired, w.restoreGone = nil, nil
 	}()
 	var wait time.Duration
 	for {
@@ -288,10 +305,19 @@ func (w *buildWatched) seeManager(o BuildWatchObject) {
 	}
 	jobs := w.manager[o.Token]
 	if o.Deleted && !w.tokens[o.Token] {
-		delete(jobs, o.Job.UID)
-		if len(jobs) == 0 {
-			delete(w.manager, o.Token)
+		if w.restoreGone == nil {
+			delete(jobs, o.Job.UID)
+			if len(jobs) == 0 {
+				delete(w.manager, o.Token)
+			}
+			return
 		}
+		if w.restoreGone[o.Token] == nil {
+			w.restoreGone[o.Token] = map[string]bool{}
+		}
+		w.restoreGone[o.Token][o.Job.UID] = true
+	}
+	if old, ok := jobs[o.Job.UID]; ok && (old.Complete || old.Failed) && !o.Job.Complete && !o.Job.Failed {
 		return
 	}
 	if jobs == nil {
